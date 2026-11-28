@@ -8,6 +8,7 @@ docs/evidence/
 
 # Historical validation and mutation ledger records; skip formatting scans on every CI run.
 docs/ledger/
+docs/ValidationLedger.md
 
 # Recorded fixtures captured from other releases and tools. Tests compare their exact content.
 tests/fixtures/

@@ -124,7 +124,7 @@ jobs:
           filter: blob:none
       # The image ships its own Node. This puts the repository's pinned one first on PATH for pnpm install and the tests.
       - uses: ./.github/actions/setup-node-pnpm
-      - run: pnpm run build
+      - run: pnpm run build:client
       - run: pnpm exec playwright test --project=${{ matrix.project }}
       - name: Upload the report and traces
         if: failure()
