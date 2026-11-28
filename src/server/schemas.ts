@@ -51,6 +51,7 @@ export const botInput = z.object({
   model: z.string().min(1).max(200),
   provider: z.string().min(1).max(200).optional(),
   harness: z.string().min(1).max(64).optional(),
+  credentialId: id.optional(),
   enabledMcpServers: z.array(id).max(100).optional(),
   shared: z.boolean(),
   enabledTools: z.array(id).optional(),
@@ -88,7 +89,9 @@ export const notifications = z
       (!value.quietStart || value.quietStart !== value.quietEnd),
     "Choose different quiet start and end times.",
   );
-export const modelFavoriteList = z.array(z.object({ provider: id, model: id })).max(100);
+export const modelFavoriteList = z
+  .array(z.object({ provider: id, model: id, harness: z.string().min(1).max(64).optional() }))
+  .max(100);
 export const preferences = z.object({
   presentation: z.enum(["simple", "advanced"]),
   theme: z.enum(["system", "light", "dark"]),

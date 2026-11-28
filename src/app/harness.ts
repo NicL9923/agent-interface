@@ -7,10 +7,7 @@ import type {
   HarnessOption,
 } from "../shared/types";
 
-/**
- * The bot settings form. `harness` travels beside BotInput until the server's bot schema carries it;
- * a server from before harnesses drops the field and keeps Hermes.
- */
+/** The bot settings form, carrying harness and optional model account beside BotInput. */
 export type BotForm = BotInput & { harness?: string };
 
 const labels: Record<HarnessId, string> = {

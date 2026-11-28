@@ -581,6 +581,14 @@ export class StoreDatabase {
     );
     migrate(this.db);
     this.db.exec(additions);
+    // Provider account metadata. Rollback-safe: older releases ignore these nullable columns.
+    addColumn(this.db, "bot_credentials", "source", "TEXT");
+    addColumn(this.db, "bot_credentials", "use_host_home", "INTEGER");
+    addColumn(this.db, "bot_credentials", "key_hint", "TEXT");
+    addColumn(this.db, "bot_credentials", "account_label", "TEXT");
+    addColumn(this.db, "bot_credentials", "last_state", "TEXT");
+    addColumn(this.db, "bot_credentials", "last_detail", "TEXT");
+    addColumn(this.db, "bot_credentials", "checked_at", "INTEGER");
     this.db.exec(
       "INSERT INTO notification_ingestion(event_id) SELECT id FROM notification_events e WHERE NOT EXISTS(SELECT 1 FROM notification_ingestion i WHERE i.event_id=e.id) ORDER BY e.rowid",
     );

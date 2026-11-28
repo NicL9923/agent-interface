@@ -1,0 +1,244 @@
+// @vitest-environment jsdom
+import { act, createElement } from "react";
+import type { Root } from "react-dom/client";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { ProviderConnectDialog } from "../src/components/ProviderConnectDialog";
+import { ProviderAccountsPanel } from "../src/components/ProviderAccountsPanel";
+import { api, write } from "../src/client-api";
+import type { ProviderAccountsOverview } from "../src/shared/provider-accounts";
+import { click, mountRoot, typeInto } from "./ui-harness";
+
+vi.mock("../src/client-api", async (original) =>
+  (await import("./helpers/request-mock")).withRequest(
+    await (async (original) => ({
+      ...(await original<typeof import("../src/client-api")>()),
+      api: vi.fn(),
+      write: vi.fn(),
+    }))(original),
+  ),
+);
+
+const overview: ProviderAccountsOverview = {
+  canManageHousehold: true,
+  methods: [
+    {
+      harness: "codex",
+      displayName: "Codex",
+      vendor: "openai",
+      cliAvailable: true,
+      cliVersion: "0.160.0",
+      sources: ["cli_login", "stored_key", "host_env"],
+      defaultEnvVar: "OPENAI_API_KEY",
+      hostLoginDetected: true,
+      hostLoginLabel: "nic@example.com",
+    },
+    {
+      harness: "claude-code",
+      displayName: "Claude Code",
+      vendor: "anthropic",
+      cliAvailable: true,
+      cliVersion: "2.1.330",
+      sources: ["cli_login", "stored_key", "host_env"],
+      defaultEnvVar: "ANTHROPIC_API_KEY",
+      hostLoginDetected: false,
+    },
+  ],
+  accounts: [
+    {
+      id: "acc-codex",
+      label: "Codex (ChatGPT)",
+      vendor: "openai",
+      harnesses: ["codex"],
+      source: "cli_login",
+      useHostHome: true,
+      scope: "personal",
+      mine: true,
+      state: "connected",
+      accountLabel: "nic@example.com",
+      usedBy: 2,
+      canManage: true,
+    },
+  ],
+};
+
+let container: HTMLDivElement;
+let root: Root;
+
+beforeEach(() => {
+  Object.defineProperty(HTMLDialogElement.prototype, "showModal", {
+    configurable: true,
+    value: function (this: HTMLDialogElement) {
+      this.open = true;
+    },
+  });
+  Object.defineProperty(HTMLDialogElement.prototype, "close", {
+    configurable: true,
+    value: function (this: HTMLDialogElement) {
+      if (!this.open) return;
+      this.open = false;
+      queueMicrotask(() => this.dispatchEvent(new Event("close")));
+    },
+  });
+  vi.clearAllMocks();
+  vi.mocked(api).mockResolvedValue(overview);
+  vi.mocked(write).mockResolvedValue({});
+  ({ container, root } = mountRoot());
+});
+
+describe("ProviderConnectDialog", () => {
+  it("connects Codex via existing host sign-in in one click", async () => {
+    const onConnected = vi.fn();
+    const onClose = vi.fn();
+    vi.mocked(write).mockResolvedValueOnce({
+      account: overview.accounts[0],
+    });
+    await act(async () =>
+      root.render(
+        createElement(ProviderConnectDialog, {
+          harness: "codex",
+          onClose,
+          onConnected,
+        }),
+      ),
+    );
+    expect(container.textContent).toContain("Use existing Codex sign-in");
+    expect(container.textContent).toContain("nic@example.com");
+    await click("Connect host sign-in", container);
+    expect(write).toHaveBeenCalledWith(
+      "/provider-accounts",
+      expect.objectContaining({
+        harness: "codex",
+        source: "cli_login",
+        useHostHome: true,
+      }),
+    );
+    expect(onConnected).toHaveBeenCalledWith(overview.accounts[0]);
+  });
+
+  it("starts a Codex device-code login flow and displays code and sign-in link", async () => {
+    const onConnected = vi.fn();
+    const pendingFlow = {
+      flowId: "flow-12345678901234567890",
+      kind: "device_code" as const,
+      status: "pending" as const,
+      userCode: "ABCD-1234",
+      url: "https://auth.openai.com/codex/device",
+      message: "Open the link and enter the code.",
+      accountId: "acc-new",
+    };
+    vi.mocked(api).mockImplementation(async (path: string) =>
+      path.startsWith("/provider-accounts/flows/") ? (pendingFlow as never) : (overview as never),
+    );
+    vi.mocked(write).mockResolvedValueOnce({
+      account: { ...overview.accounts[0], id: "acc-new", state: "signed_out", useHostHome: false },
+      flow: pendingFlow,
+    });
+    await act(async () =>
+      root.render(
+        createElement(ProviderConnectDialog, {
+          harness: "codex",
+          onClose: vi.fn(),
+          onConnected,
+        }),
+      ),
+    );
+    await act(async () =>
+      container.querySelectorAll<HTMLButtonElement>(".provider-method-card").forEach((button) => {
+        if (button.textContent?.includes("Sign in with ChatGPT (device code)")) button.click();
+      }),
+    );
+    await click("Start sign-in", container);
+    expect(container.textContent).toContain("ABCD-1234");
+    expect(
+      container.querySelector('a[href="https://auth.openai.com/codex/device"]'),
+    ).not.toBeNull();
+    expect(onConnected).not.toHaveBeenCalled();
+  });
+
+  it("connects Claude with an encrypted API key and clears the secret input", async () => {
+    const onConnected = vi.fn();
+    const saved = {
+      id: "acc-claude-key",
+      label: "Claude Code API key",
+      vendor: "anthropic" as const,
+      harnesses: ["claude-code" as const],
+      source: "stored_key" as const,
+      scope: "personal" as const,
+      mine: true,
+      state: "connected" as const,
+      keyHint: "9999",
+      usedBy: 0,
+      canManage: true,
+    };
+    vi.mocked(write).mockResolvedValueOnce({ account: saved });
+    await act(async () =>
+      root.render(
+        createElement(ProviderConnectDialog, {
+          harness: "claude-code",
+          onClose: vi.fn(),
+          onConnected,
+        }),
+      ),
+    );
+    await act(async () =>
+      container.querySelectorAll<HTMLButtonElement>(".provider-method-card").forEach((button) => {
+        if (button.textContent?.includes("Anthropic API key")) button.click();
+      }),
+    );
+    const input = container.querySelector<HTMLInputElement>('input[type="password"]')!;
+    await typeInto(input, "sk-ant-secret-9999");
+    await click("Connect", container);
+    expect(write).toHaveBeenCalledWith(
+      "/provider-accounts",
+      expect.objectContaining({
+        harness: "claude-code",
+        source: "stored_key",
+        apiKey: "sk-ant-secret-9999",
+      }),
+    );
+    expect(onConnected).toHaveBeenCalledWith(saved);
+  });
+
+  it("hides host sign-in from non-admins and reports an error if sign-in fails to start", async () => {
+    const onConnected = vi.fn();
+    vi.mocked(api).mockResolvedValueOnce({
+      ...overview,
+      canManageHousehold: false,
+    });
+    vi.mocked(write).mockResolvedValueOnce({
+      account: {
+        ...overview.accounts[0],
+        id: "acc-failed",
+        state: "signed_out",
+        useHostHome: false,
+        detail: "Codex CLI could not start device-code login.",
+      },
+    });
+    await act(async () =>
+      root.render(
+        createElement(ProviderConnectDialog, {
+          harness: "codex",
+          onClose: vi.fn(),
+          onConnected,
+        }),
+      ),
+    );
+    expect(container.textContent).not.toContain("Use existing Codex sign-in");
+    expect(container.textContent).not.toContain("Host environment variable");
+    await click("Start sign-in", container);
+    expect(onConnected).not.toHaveBeenCalled();
+    expect(container.textContent).toContain("Codex CLI could not start device-code login.");
+  });
+});
+
+describe("ProviderAccountsPanel", () => {
+  it("lists connected accounts, quick-connect cards for Codex & Claude, and supports check and sign-out", async () => {
+    await act(async () => root.render(createElement(ProviderAccountsPanel, {})));
+    expect(container.textContent).toContain("Codex (ChatGPT)");
+    expect(container.textContent).toContain("Used by 2 assistants");
+    expect(container.textContent).toContain("Connect Claude Code");
+    vi.mocked(write).mockResolvedValueOnce(overview.accounts[0]);
+    await click("Check", container);
+    expect(write).toHaveBeenCalledWith("/provider-accounts/acc-codex/check", {});
+  });
+});

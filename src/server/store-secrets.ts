@@ -28,7 +28,12 @@ type SecretRow = {
 const keyName = "wildbots_vault_key";
 const keyCheckName = "wildbots_vault_key_check";
 const householdScope: SecretScope = Object.freeze({ kind: "household", id: "" });
-const reservedModelSecretPrefixes = ["login:", "mcp:", "integration_key:"] as const;
+const reservedModelSecretPrefixes = [
+  "login:",
+  "mcp:",
+  "integration_key:",
+  "provider_key:",
+] as const;
 
 export function isReservedSecretName(name: string): boolean {
   return reservedModelSecretPrefixes.some((prefix) => name.startsWith(prefix));

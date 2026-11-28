@@ -37,6 +37,8 @@ export type ErrorCode =
   | "sharing_changed"
   // A request ID came back with different content: another tab or device already sent under it.
   | "submission_conflict"
+  // A native harness has no provider account this assistant may use: connect one first.
+  | "credential_required"
   | "conversation_changed"
   | "queue_item_not_found"
   | "queue_item_not_queued"

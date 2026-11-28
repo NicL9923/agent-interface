@@ -186,9 +186,8 @@ describe("credential ownership policy", () => {
     );
   });
 
-  it("allows API keys on personal or shared bots, including the contexts restricted for subscriptions", () => {
-    const ownedKey = { ...apiKey, ownerId: "bob" };
-    expect(() => assertCredentialPolicy(personalBot, ownedKey, configure)).not.toThrow();
+  it("allows household API keys on personal or shared bots, including the contexts restricted for subscriptions", () => {
+    expect(() => assertCredentialPolicy(personalBot, apiKey, configure)).not.toThrow();
     const shared = { ...personalBot, shared: true };
     const uses: CredentialUse[] = [
       configure,
@@ -196,8 +195,89 @@ describe("credential ownership policy", () => {
       { kind: "handoff", sourceOwnerId: "bob" },
       { kind: "routine", destination: "group" },
     ];
-    for (const use of uses)
-      expect(() => assertCredentialPolicy(shared, ownedKey, use)).not.toThrow();
+    for (const use of uses) expect(() => assertCredentialPolicy(shared, apiKey, use)).not.toThrow();
+  });
+
+  it("spends a personal API key only on its owner's personal assistants", () => {
+    const aliceKey = { ...apiKey, ownerId: "alice" };
+    expect(() => assertCredentialPolicy(personalBot, aliceKey, configure)).not.toThrow();
+    for (const bot of [
+      { ...personalBot, ownerId: "bob" },
+      { ...personalBot, shared: true },
+      { ...personalBot, shared: true, ownerId: "" },
+    ])
+      expectRefusal(
+        () => assertCredentialPolicy(bot, aliceKey, configure),
+        InvalidInput,
+        "Choose a household API key, or a personal key owned by this assistant's owner.",
+      );
+  });
+
+  it("keeps a member's subscription usable by shared household assistants", () => {
+    // Shared household bots may run on any member's subscription; personal bots only on their owner's.
+    expect(() =>
+      assertCredentialPolicy(
+        { ...personalBot, shared: true, ownerId: "bob" },
+        { ...subscription, source: "cli_login" },
+        configure,
+      ),
+    ).not.toThrow();
+  });
+
+  it("checks each source against its kind and refuses fields another source owns", () => {
+    expectRefusal(
+      () => assertCredentialConfiguration({ ...apiKey, source: "oauth" as never }),
+      InvalidInput,
+      "Choose a CLI sign-in, a stored API key, or a host environment key.",
+    );
+    expectRefusal(
+      () => assertCredentialConfiguration({ ...apiKey, source: "cli_login" }),
+      InvalidInput,
+      "A CLI sign-in is a subscription; stored and host keys are API keys.",
+    );
+    expectRefusal(
+      () =>
+        assertCredentialConfiguration({
+          ...subscription,
+          source: "stored_key",
+        }),
+      InvalidInput,
+      "A CLI sign-in is a subscription; stored and host keys are API keys.",
+    );
+    expectRefusal(
+      () => assertCredentialConfiguration({ ...apiKey, source: "stored_key" }),
+      InvalidInput,
+      "A stored API key does not read a host environment variable.",
+    );
+    expectRefusal(
+      () =>
+        assertCredentialConfiguration({
+          ...apiKey,
+          source: "host_env",
+          envVar: undefined,
+        }),
+      InvalidInput,
+      "Enter the environment variable name for this API key.",
+    );
+    expectRefusal(
+      () => assertCredentialConfiguration({ ...apiKey, useHostHome: true }),
+      InvalidInput,
+      "Only a CLI sign-in can reuse the host's CLI login.",
+    );
+    expect(() =>
+      assertCredentialConfiguration({
+        ...subscription,
+        source: "cli_login",
+        useHostHome: false,
+      }),
+    ).not.toThrow();
+    expect(() =>
+      assertCredentialConfiguration({
+        ...apiKey,
+        source: "stored_key",
+        envVar: undefined,
+      }),
+    ).not.toThrow();
   });
 });
 
@@ -269,6 +349,76 @@ describe("managed bot repository", () => {
     expect(bots.deleteCredential(apiKey.id)).toBe(false);
     expect(bots.getCredential(apiKey.id)).toBeUndefined();
     expect(bots.listCredentials()).toEqual([subscription]);
+  });
+
+  it("stores provider account metadata and reads legacy rows without it", () => {
+    const bots = open().managedBots;
+    const account: CredentialRecord = {
+      ...apiKey,
+      id: "stored",
+      envVar: undefined,
+      source: "stored_key",
+      ownerId: "alice",
+      keyHint: "9f3c",
+      accountLabel: "Alice's org",
+      lastState: "invalid",
+      lastDetail: "The provider rejected this API key.",
+      checkedAt: 99,
+    };
+    const { envVar: _envVar, ...stored } = account;
+    expect(bots.upsertCredential(account)).toEqual(stored);
+    const signIn = {
+      ...subscription,
+      id: "isolated",
+      source: "cli_login" as const,
+      useHostHome: false,
+    };
+    expect(bots.upsertCredential(signIn)).toEqual(signIn);
+    // A row written before these columns existed reads back exactly as it was written.
+    expect(bots.upsertCredential(subscription)).toEqual(subscription);
+    expect(bots.getCredential(subscription.id)).not.toHaveProperty("source");
+  });
+
+  it("records a health check without touching configuration and lists the bots that use a credential", () => {
+    const bots = open().managedBots;
+    bots.upsertCredential(subscription);
+    bots.upsertManagedBot(personalBot);
+    bots.upsertManagedBot({ ...personalBot, id: "archived", archivedAt: 5 });
+    expect(
+      bots.recordCredentialHealth(
+        subscription.id,
+        { lastState: "connected", accountLabel: "alice@example.net" },
+        40,
+      ),
+    ).toEqual({
+      ...subscription,
+      lastState: "connected",
+      accountLabel: "alice@example.net",
+      checkedAt: 40,
+    });
+    // A later check without a label keeps the one the vendor reported before.
+    expect(
+      bots.recordCredentialHealth(
+        subscription.id,
+        { lastState: "signed_out", lastDetail: "Out" },
+        41,
+      ),
+    ).toMatchObject({
+      lastState: "signed_out",
+      lastDetail: "Out",
+      accountLabel: "alice@example.net",
+    });
+    expect(bots.recordCredentialHealth("missing", { lastState: "connected" })).toBeUndefined();
+    expect(bots.botsUsingCredential(subscription.id).map(({ id }) => id)).toEqual([personalBot.id]);
+  });
+
+  it("reads an unknown source or health value from a newer release as unset", () => {
+    const store = open();
+    store.managedBots.upsertCredential(subscription);
+    store.db
+      .prepare("UPDATE bot_credentials SET source='future',last_state='glowing' WHERE id=?")
+      .run(subscription.id);
+    expect(store.managedBots.getCredential(subscription.id)).toEqual(subscription);
   });
 
   it("rejects an ownerless subscription before writing it", () => {
@@ -455,11 +605,32 @@ describe("managed bot repository", () => {
 
     expect(schemaVersion).toBe(previousRelease.schemaVersion);
     const store = new Store(path);
+    const account = {
+      ...subscription,
+      id: "isolated",
+      source: "cli_login" as const,
+      useHostHome: false,
+    };
     try {
       store.managedBots.upsertCredential(subscription);
+      store.managedBots.upsertCredential(account);
       store.managedBots.upsertManagedBot(personalBot);
     } finally {
       store.close();
+    }
+    // The previous release reads bot_credentials by its own column list, which is still there.
+    const previous = new DatabaseSync(path);
+    try {
+      expect(
+        previous
+          .prepare(
+            "SELECT id,label,vendor,kind,owner_id,allowed_harnesses,env_var,os_user FROM bot_credentials ORDER BY id",
+          )
+          .all()
+          .map((row) => (row as { id: string }).id),
+      ).toEqual(["alice-plan", "isolated"]);
+    } finally {
+      previous.close();
     }
     const reopened = open(path);
     expect(reopened.db.prepare("PRAGMA user_version").get()).toEqual({
@@ -467,5 +638,6 @@ describe("managed bot repository", () => {
     });
     expect(reopened.managedBots.getManagedBot(personalBot.id)).toEqual(personalBot);
     expect(reopened.managedBots.getCredential(subscription.id)).toEqual(subscription);
+    expect(reopened.managedBots.getCredential(account.id)).toEqual(account);
   });
 });

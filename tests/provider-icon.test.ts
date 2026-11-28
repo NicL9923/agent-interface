@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { providerIconKey, providerIconPaths } from "../src/shared/provider-icon";
+import { harnessIconKey, providerIconKey, providerIconPaths } from "../src/shared/provider-icon";
 
 describe("providerIconKey", () => {
   it.each([
@@ -11,8 +11,10 @@ describe("providerIconKey", () => {
     ["openai-codex", "openai"],
     ["openai-api", "openai"],
     ["chatgpt", "openai"],
+    ["codex", "openai"],
     ["gemini", "google"],
     ["google", "google"],
+    ["antigravity", "google"],
     ["google-gemini-cli", "google"],
     ["google-ai-studio", "google"],
     ["xai", "xai"],
@@ -34,6 +36,13 @@ describe("providerIconKey", () => {
     ["", "generic"],
     [undefined, "generic"],
   ] as const)("%s gets the %s mark", (slug, key) => expect(providerIconKey(slug)).toBe(key));
+  it("maps native harnesses to their provider mark", () => {
+    expect(harnessIconKey("codex")).toBe("openai");
+    expect(harnessIconKey("claude-code")).toBe("anthropic");
+    expect(harnessIconKey("antigravity")).toBe("google");
+    expect(harnessIconKey("grok")).toBe("xai");
+    expect(harnessIconKey("pi")).toBe("generic");
+  });
   it("draws the iOS marks from the same paths, as ios/tools/sync-provider-icons.mjs writes them", () => {
     const catalog = "ios/AgentInterface/Assets.xcassets/ProviderIcons";
     for (const [key, path] of Object.entries(providerIconPaths)) {

@@ -430,6 +430,12 @@ export function IntegrationList({
                         : item.detail}
                     </p>
                     {item.uses && <p className="muted">{item.uses}</p>}
+                    {(item.id === "key:openai" || item.id === "key:anthropic") && (
+                      <p className="muted">
+                        Assistant models for Codex and Claude Code are configured under Settings →
+                        Model accounts.
+                      </p>
+                    )}
                     <dl>
                       <div>
                         <dt>Managed by</dt>

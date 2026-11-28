@@ -18,7 +18,12 @@ const server = await composeServerRuntime({ config, store, files });
 const { app, directRoutes, macs } = await createApp(
   { ...config, logLevel: config.logLevel ?? "info" },
   server.runtime,
-  { store, probeHarnesses: server.probeHarnesses, closeServices: () => server.close() },
+  {
+    store,
+    probeHarnesses: server.probeHarnesses,
+    providerAccounts: server.providerAccounts,
+    closeServices: () => server.close(),
+  },
 );
 server.attachMacs(macs);
 if (server.sweptQueueItems)

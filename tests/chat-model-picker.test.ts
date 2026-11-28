@@ -425,3 +425,97 @@ it("dismisses when another page control is pressed without saving", async () => 
   expect(document.body.querySelector('[role="dialog"]')).toBeNull();
   expect(write).not.toHaveBeenCalled();
 });
+
+it("filters reasoning options and hides speed when the server reports per-model inference options", async () => {
+  vi.mocked(api).mockImplementation(
+    async <T>(path: string) =>
+      (path.endsWith("/inference")
+        ? {
+            reasoning: "high",
+            speed: "normal",
+            options: {
+              reasoning: ["low", "medium", "high", "max"],
+              speed: ["normal"],
+              defaultReasoning: "medium",
+              defaultSpeed: "normal",
+            },
+          }
+        : path === "/bots/ranch"
+          ? bot
+          : catalog) as T,
+  );
+  await render({ ...bot, modelName: "Claude Opus 5.5" });
+  await openPicker();
+  const groups = [...document.body.querySelectorAll('[role="radiogroup"]')].map(
+    (item) => document.getElementById(item.getAttribute("aria-labelledby")!)?.textContent,
+  );
+  expect(groups).toEqual(["Reasoning"]);
+  const reasoningLabels = [...document.body.querySelectorAll('[role="radio"]')].map(
+    (item) => item.textContent,
+  );
+  expect(reasoningLabels).toEqual(["Low", "Med", "High", "Max"]);
+  expect(document.body.textContent).toContain("Effort for Claude Opus 5.5.");
+  expect(document.body.textContent).not.toContain("Auto uses Fast");
+});
+
+it("asks for confirmation when switching to a model on another harness and sends harness + credentialId", async () => {
+  const crossCatalog: ModelCatalog = {
+    provider: "google",
+    model: "gemini-4-neon",
+    harness: "antigravity",
+    providers: [
+      {
+        id: "google",
+        name: "Antigravity (Google)",
+        harness: "antigravity",
+        authenticated: true,
+        connection: { state: "connected", accountId: "cred-agy" },
+        models: [{ id: "gemini-4-neon", name: "Gemini 4 Neon", available: true }],
+      },
+      {
+        id: "anthropic",
+        name: "Anthropic",
+        harness: "claude-code",
+        authenticated: true,
+        connection: { state: "connected", accountId: "cred-claude" },
+        models: [{ id: "claude-opus-5-5", name: "Claude Opus 5.5", available: true }],
+      },
+    ],
+  };
+  const agyBot: Bot = {
+    ...bot,
+    harness: "antigravity",
+    provider: "google",
+    model: "gemini-4-neon",
+  };
+  vi.mocked(api).mockImplementation(
+    async <T>(path: string) =>
+      (path.endsWith("/inference")
+        ? { reasoning: "high", speed: "normal" }
+        : path === "/bots/ranch"
+          ? agyBot
+          : crossCatalog) as T,
+  );
+  vi.mocked(write).mockResolvedValue({});
+  await render(agyBot);
+  await openPicker();
+  const claudeChoice = [...document.body.querySelectorAll<HTMLButtonElement>(".model-choice")].find(
+    (button) => button.textContent?.includes("Claude Opus 5.5"),
+  )!;
+  await act(async () => claudeChoice.click());
+  expect(document.body.textContent).toContain("Switch to Claude Code?");
+  expect(document.body.textContent).toContain("Starts a fresh session on Claude Code.");
+  expect(write).not.toHaveBeenCalled();
+  await press("Switch to Claude Code");
+  expect(write).toHaveBeenCalledWith(
+    "/bots/ranch",
+    expect.objectContaining({
+      harness: "claude-code",
+      provider: "anthropic",
+      model: "claude-opus-5-5",
+      credentialId: "cred-claude",
+    }),
+    "PATCH",
+  );
+  expect(onSaved).toHaveBeenCalledOnce();
+});

@@ -179,8 +179,33 @@ export function installBootstrapRoutes(
     },
   );
   apiRoute(app, "GET /models", {}, async (req) => {
-    const { botId } = z.object({ botId: id.optional() }).parse(req.query);
+    const { botId, scope, harness, credentialId, shared, refresh } = z
+      .object({
+        botId: id.optional(),
+        scope: z.enum(["bot", "all"]).optional(),
+        harness: z.string().min(1).max(64).optional(),
+        credentialId: id.optional(),
+        shared: z.enum(["1", "0"]).optional(),
+        refresh: z.literal("1").optional(),
+      })
+      .parse(req.query);
     if (!runtime.modelOptions) throw httpError(409, "This runtime does not expose model options.");
-    return runtime.modelOptions(botId);
+    // An older client asks with botId alone and gets the one-harness catalog it always did.
+    if (
+      scope === undefined &&
+      harness === undefined &&
+      credentialId === undefined &&
+      shared === undefined &&
+      !refresh
+    )
+      return runtime.modelOptions(botId);
+    return runtime.modelOptions(botId, {
+      scope,
+      harness,
+      credentialId,
+      ...(shared !== undefined ? { shared: shared === "1" } : {}),
+      refresh: refresh === "1",
+      userId: signedIn(req).id,
+    });
   });
 }

@@ -1,10 +1,17 @@
 import { Conflict, InvalidInput, NotFound } from "../shared/errors.js";
 import {
   CREDENTIAL_KINDS,
+  CREDENTIAL_SOURCES,
   NATIVE_HARNESS_KINDS,
+  credentialSourceOf,
   type CredentialRecord,
   type ManagedBotRecord,
 } from "../shared/harness.js";
+
+type PolicyCredential = Pick<
+  CredentialRecord,
+  "kind" | "ownerId" | "allowedHarnesses" | "envVar" | "osUser" | "source" | "useHostHome"
+>;
 
 export type CredentialUse =
   | { kind: "configure" }
@@ -23,15 +30,25 @@ export function assertBotHandoffAllowed(
 }
 
 export function assertCredentialConfiguration(
-  credential: Pick<CredentialRecord, "kind" | "ownerId" | "allowedHarnesses" | "envVar">,
+  credential: Pick<
+    CredentialRecord,
+    "kind" | "ownerId" | "allowedHarnesses" | "envVar" | "source" | "useHostHome"
+  >,
 ): void {
   if (!CREDENTIAL_KINDS.includes(credential.kind))
     throw new InvalidInput("Choose a subscription or API key credential.");
+  if (credential.source !== undefined && !CREDENTIAL_SOURCES.includes(credential.source))
+    throw new InvalidInput("Choose a CLI sign-in, a stored API key, or a host environment key.");
   if (
     !Array.isArray(credential.allowedHarnesses) ||
     !credential.allowedHarnesses.every((kind) => NATIVE_HARNESS_KINDS.includes(kind))
   )
     throw new InvalidInput("Choose only supported native harnesses for this credential.");
+  const source = credentialSourceOf(credential);
+  if ((credential.kind === "subscription") !== (source === "cli_login"))
+    throw new InvalidInput("A CLI sign-in is a subscription; stored and host keys are API keys.");
+  if (credential.useHostHome !== undefined && source !== "cli_login")
+    throw new InvalidInput("Only a CLI sign-in can reuse the host's CLI login.");
   if (credential.kind === "subscription") {
     if (typeof credential.ownerId !== "string" || !credential.ownerId.trim())
       throw new InvalidInput("Set an owner for this subscription credential.");
@@ -42,19 +59,33 @@ export function assertCredentialConfiguration(
     (typeof credential.envVar !== "string" || !/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(credential.envVar))
   ) {
     throw new InvalidInput("Enter the environment variable name for this API key.");
+  } else if (source === "host_env" && credential.envVar === undefined) {
+    throw new InvalidInput("Enter the environment variable name for this API key.");
+  } else if (source === "stored_key" && credential.envVar !== undefined) {
+    throw new InvalidInput("A stored API key does not read a host environment variable.");
   }
 }
 
 /** Checks the proposed bot configuration and its use. Supply context from server-owned chat and bot records. */
 export function assertCredentialPolicy(
   bot: Pick<ManagedBotRecord, "harness" | "ownerId" | "ownerOsUser" | "shared">,
-  credential: Pick<CredentialRecord, "kind" | "ownerId" | "allowedHarnesses" | "envVar" | "osUser">,
+  credential: PolicyCredential,
   use: CredentialUse,
 ): void {
   assertCredentialConfiguration(credential);
   if (!credential.allowedHarnesses.some((harness) => harness === bot.harness))
     throw new InvalidInput(`Choose a credential that supports the ${bot.harness} harness.`);
-  if (credential.kind === "api_key") return;
+  if (credential.kind === "api_key") {
+    // A personal key bills one member, so only that member's personal assistants may spend it.
+    if (
+      credential.ownerId !== undefined &&
+      (bot.shared !== false || bot.ownerId !== credential.ownerId)
+    )
+      throw new InvalidInput(
+        "Choose a household API key, or a personal key owned by this assistant's owner.",
+      );
+    return;
+  }
 
   if (bot.shared === false && bot.ownerId !== credential.ownerId)
     throw new InvalidInput("Choose a subscription credential owned by this bot's owner.");
@@ -78,9 +109,7 @@ export function assertCredentialPolicy(
  */
 export function assertGroupChatAllowed(
   bot: Pick<ManagedBotRecord, "name" | "harness" | "ownerId" | "ownerOsUser" | "shared">,
-  credential:
-    | Pick<CredentialRecord, "kind" | "ownerId" | "allowedHarnesses" | "envVar" | "osUser">
-    | undefined,
+  credential: PolicyCredential | undefined,
   multiUser: boolean,
 ): void {
   if (!credential)

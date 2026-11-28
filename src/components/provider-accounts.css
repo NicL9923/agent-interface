@@ -1,0 +1,256 @@
+@layer components {
+  .provider-connect-dialog {
+    width: min(480px, calc(100vw - 24px));
+    max-height: min(680px, 88dvh);
+    padding: 0;
+    border: 1px solid var(--line);
+    border-radius: 16px;
+    background: var(--raised);
+    color: var(--ink);
+    overflow: hidden;
+  }
+  .provider-connect-dialog > header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 14px 16px;
+    border-bottom: 1px solid var(--line);
+  }
+  .provider-connect-heading {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+  }
+  .provider-connect-heading h2 {
+    margin: 0;
+    font-size: 1.0625rem;
+  }
+  .provider-connect-body {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    padding: 16px;
+    max-height: calc(min(680px, 88dvh) - 68px);
+    overflow-y: auto;
+  }
+  .provider-connect-body p {
+    margin: 0;
+    font-size: 0.9375rem;
+    line-height: 1.5;
+  }
+  .provider-method-list {
+    display: grid;
+    gap: 8px;
+  }
+  .provider-method-card {
+    display: flex;
+    align-items: flex-start;
+    gap: 12px;
+    width: 100%;
+    padding: 12px 14px;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    background: var(--surface);
+    color: var(--ink);
+    text-align: left;
+    cursor: pointer;
+    min-height: 54px;
+  }
+  .provider-method-card:hover:enabled {
+    border-color: var(--accent);
+    background: var(--accent-soft);
+  }
+  .provider-method-card[aria-pressed="true"] {
+    border-color: var(--accent);
+    background: var(--accent-soft);
+  }
+  .provider-method-copy {
+    display: grid;
+    gap: 3px;
+    flex: 1;
+    min-width: 0;
+  }
+  .provider-method-copy strong {
+    font-size: 0.9375rem;
+  }
+  .provider-method-copy small {
+    color: var(--muted);
+    font-size: 0.8125rem;
+    line-height: 1.4;
+  }
+  .provider-connect-form {
+    display: grid;
+    gap: 12px;
+  }
+  .provider-connect-form label {
+    display: grid;
+    gap: 6px;
+    font-size: 0.875rem;
+    font-weight: 600;
+  }
+  .provider-connect-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    justify-content: flex-end;
+    padding-top: 4px;
+  }
+  .provider-flow-box {
+    display: grid;
+    gap: 12px;
+    padding: 14px;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    background: var(--surface);
+  }
+  .provider-device-code {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 12px 14px;
+    border-radius: 10px;
+    background: var(--raised);
+    border: 1px solid var(--line);
+  }
+  .provider-device-code code {
+    font-size: 1.375rem;
+    font-weight: 700;
+    letter-spacing: 0.14em;
+    word-break: break-all;
+  }
+  .provider-command-box {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 10px 12px;
+    border-radius: 10px;
+    background: var(--raised);
+    border: 1px solid var(--line);
+  }
+  .provider-command-box code {
+    font-size: 0.8125rem;
+    overflow-wrap: anywhere;
+    user-select: all;
+  }
+  .provider-flow-link {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    min-height: 44px;
+    padding: 0 16px;
+    border-radius: 10px;
+    background: var(--accent);
+    color: var(--accent-ink, #fff);
+    font-weight: 600;
+    text-decoration: none;
+  }
+  .provider-accounts-panel {
+    display: grid;
+    gap: 16px;
+  }
+  .provider-quick-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+    gap: 10px;
+  }
+  .provider-quick-card {
+    display: grid;
+    gap: 10px;
+    padding: 12px 14px;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    background: var(--surface);
+  }
+  .provider-quick-card-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .provider-quick-card-head strong {
+    font-size: 0.9375rem;
+  }
+  .provider-quick-card p {
+    margin: 0;
+    font-size: 0.8125rem;
+    line-height: 1.45;
+    color: var(--muted);
+  }
+  .provider-account-list {
+    display: grid;
+    gap: 10px;
+  }
+  .provider-account-card {
+    display: grid;
+    gap: 10px;
+    padding: 12px 14px;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    background: var(--surface);
+  }
+  .provider-account-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+  .provider-account-title {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+  .provider-account-title strong {
+    overflow-wrap: anywhere;
+  }
+  .provider-account-meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 12px;
+    font-size: 0.8125rem;
+    color: var(--muted);
+  }
+  .provider-account-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .provider-state-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 0.75rem;
+    font-weight: 600;
+    border: 1px solid var(--line);
+    color: var(--muted);
+    white-space: nowrap;
+  }
+  .provider-state-pill[data-state="connected"] {
+    color: var(--accent);
+    border-color: var(--accent);
+    background: var(--accent-soft);
+  }
+  .provider-state-pill[data-state="invalid"],
+  .provider-state-pill[data-state="unavailable"] {
+    color: var(--danger, #c62828);
+    border-color: currentColor;
+  }
+  .provider-rotate-form {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: center;
+    padding-top: 6px;
+    border-top: 1px solid var(--line);
+  }
+  .provider-rotate-form input {
+    flex: 1;
+    min-width: 180px;
+  }
+}

@@ -1,4 +1,4 @@
-import type { ModelProvider } from "../../shared/types.js";
+import type { ModelProvider, ReasoningLevel, ServiceTier } from "../../shared/types.js";
 
 /**
  * Canonical native harness identifiers matching the Web/iOS picker (`src/shared/types.ts`).
@@ -118,6 +118,11 @@ export interface HarnessSessionSpec {
   mcpServers?: HarnessMcpServerSpec[];
   /** Explicit non-secret or API-key env overrides for this session. */
   env?: Record<string, string>;
+  /**
+   * Ambient variable names the harness process must not inherit, such as a host `OPENAI_API_KEY`
+   * that would silently flip a subscription session onto API billing. Never removes `env` keys.
+   */
+  unsetEnv?: string[];
   /** When true, run without interactive tool/command approval prompts. */
   fullPermissions: boolean;
 }
@@ -214,6 +219,116 @@ export interface HarnessProbeResult {
   reason?: string;
 }
 
+/**
+ * The account a harness call runs as: the env a credential resolved to, the ambient variables it
+ * strips, and a cache key that keeps one account's catalog or auth status from answering another's.
+ */
+export interface HarnessAuthContext {
+  /** Stable per-account key (for example a credential ID). Omitted means the host default login. */
+  cacheKey?: string;
+  env?: Record<string, string>;
+  unsetEnv?: string[];
+  osUser?: string;
+}
+
+export interface HarnessAuthStatus {
+  state: "connected" | "signed_out" | "invalid" | "unavailable";
+  /** Non-secret account label such as an email or plan name. */
+  accountLabel?: string;
+  detail?: string;
+}
+
+export type HarnessLoginFlow =
+  | {
+      kind: "device_code";
+      url: string;
+      userCode: string;
+      expiresAt?: number;
+      /** Resolves when the vendor reports completion. Rejects with a user-facing reason. */
+      completion: Promise<HarnessAuthStatus>;
+      cancel(): Promise<void>;
+    }
+  | {
+      kind: "host_command";
+      /** The exact command the person runs on the server host. */
+      command: string;
+      message: string;
+    };
+
+/** Optional sign-in and key checks a driver supports for provider accounts. */
+export interface HarnessDriverAuth {
+  status?(ctx: HarnessAuthContext): Promise<HarnessAuthStatus>;
+  startLogin?(ctx: HarnessAuthContext): Promise<HarnessLoginFlow>;
+  logout?(ctx: HarnessAuthContext): Promise<void>;
+  /** Checks an API key against the vendor without storing it. */
+  validateKey?(key: string, signal?: AbortSignal): Promise<HarnessAuthStatus>;
+}
+
+/** Applies a session's env and `unsetEnv` on top of an inherited base environment. */
+export function launchEnvironment(
+  base: NodeJS.ProcessEnv,
+  overrides: Record<string, string> | undefined,
+  unset: readonly string[] | undefined,
+): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...base };
+  for (const key of unset ?? []) delete env[key];
+  return { ...env, ...overrides };
+}
+
+/** Per-model reasoning metadata for a catalog entry, omitting empty lists. */
+export function reasoningInfo(
+  levels: readonly ReasoningLevel[],
+  fallback?: ReasoningLevel,
+): { levels: ReasoningLevel[]; default?: ReasoningLevel } | undefined {
+  if (!levels.length) return undefined;
+  return {
+    levels: [...levels],
+    ...(fallback && levels.includes(fallback) ? { default: fallback } : {}),
+  };
+}
+
+export function speedInfo(
+  tiers: readonly ServiceTier[],
+  fallback?: ServiceTier,
+): { tiers: ServiceTier[]; default?: ServiceTier } | undefined {
+  if (!tiers.length) return undefined;
+  return {
+    tiers: [...tiers],
+    ...(fallback && tiers.includes(fallback) ? { default: fallback } : {}),
+  };
+}
+
+/** Bounded vendor key check: true for 2xx, a reason for 401/403, unavailable otherwise. */
+export async function checkVendorKey(
+  url: string,
+  headers: Record<string, string>,
+  signal?: AbortSignal,
+  fetcher: typeof fetch = fetch,
+): Promise<HarnessAuthStatus> {
+  try {
+    const response = await fetcher(url, {
+      headers,
+      signal: signal ?? AbortSignal.timeout(10_000),
+    });
+    await response.body?.cancel().catch(() => undefined);
+    if (response.ok) return { state: "connected" };
+    if (response.status === 401 || response.status === 403)
+      return {
+        state: "invalid",
+        detail: "The provider rejected this API key.",
+      };
+    return {
+      state: "unavailable",
+      detail: `The provider answered ${response.status}.`,
+    };
+  } catch {
+    return {
+      state: "unavailable",
+      detail: "Could not reach the provider to check this key.",
+    };
+  }
+}
+
 /** A single live harness process/thread session driven through a structured protocol. */
 export interface HarnessSession {
   readonly id: string;
@@ -236,7 +351,11 @@ export interface HarnessDriver {
   readonly displayName: string;
   readonly capabilities: HarnessDriverCapabilities;
   probe(): Promise<HarnessProbeResult>;
-  listModels(): Promise<ModelProvider[]>;
+  /** Lists models for the account in `ctx`, or the host default login when omitted. */
+  listModels(ctx?: HarnessAuthContext): Promise<ModelProvider[]>;
+  /** Drops a cached catalog for one account key, or every key when omitted. */
+  invalidateModels?(cacheKey?: string): void;
+  auth?: HarnessDriverAuth;
   openSession(spec: HarnessSessionSpec): Promise<HarnessSession>;
   close?(): Promise<void>;
 }

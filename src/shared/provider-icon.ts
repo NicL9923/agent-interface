@@ -18,8 +18,8 @@ export type ProviderIconKey =
 
 const rules: [RegExp, ProviderIconKey][] = [
   [/^(anthropic|claude)([-_.]|$)/, "anthropic"],
-  [/^(openai|chatgpt)([-_.]|$)/, "openai"],
-  [/^(google|gemini|vertex)([-_.]|$)/, "google"],
+  [/^(openai|chatgpt|codex)([-_.]|$)/, "openai"],
+  [/^(google|gemini|vertex|antigravity)([-_.]|$)/, "google"],
   [/^(xai|x-ai|x\.ai|grok)([-_.]|$)/, "xai"],
   [/^openrouter$/, "openrouter"],
   [/^nous([-_.]|$)/, "nous"],
@@ -31,6 +31,22 @@ const rules: [RegExp, ProviderIconKey][] = [
 export function providerIconKey(provider: string | undefined): ProviderIconKey {
   const slug = (provider ?? "").trim().toLowerCase();
   return rules.find(([pattern]) => pattern.test(slug))?.[1] ?? "generic";
+}
+
+const harnessIcons: Record<string, ProviderIconKey> = {
+  codex: "openai",
+  "claude-code": "anthropic",
+  claude: "anthropic",
+  antigravity: "google",
+  agy: "google",
+  grok: "xai",
+  pi: "generic",
+};
+
+/** Provider mark for a native harness id when the provider slug is missing or generic. */
+export function harnessIconKey(harness: string | undefined): ProviderIconKey {
+  const slug = (harness ?? "").trim().toLowerCase();
+  return harnessIcons[slug] ?? providerIconKey(slug);
 }
 
 /**

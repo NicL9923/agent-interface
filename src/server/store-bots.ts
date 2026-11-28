@@ -1,6 +1,11 @@
 import { assistantNotFoundMessage, Conflict, InvalidInput, NotFound } from "../shared/errors.js";
-import { HARNESS_KINDS } from "../shared/harness.js";
-import type { CredentialRecord, HarnessKind, ManagedBotRecord } from "../shared/harness.js";
+import { CREDENTIAL_SOURCES, HARNESS_KINDS } from "../shared/harness.js";
+import type {
+  CredentialHealthState,
+  CredentialRecord,
+  HarnessKind,
+  ManagedBotRecord,
+} from "../shared/harness.js";
 import { assertCredentialConfiguration, assertCredentialPolicy } from "./credential-policy.js";
 import type { StoreDatabase } from "./store-database.js";
 
@@ -15,7 +20,25 @@ const botColumns = `id,name,description,instructions,harness,model,provider,reas
   enabled_tools AS enabledTools,enabled_skills AS enabledSkills,enabled_mcp_servers AS enabledMcpServers,
   created_at AS createdAt,updated_at AS updatedAt,archived_at AS archivedAt`;
 const credentialColumns = `id,label,vendor,kind,owner_id AS ownerId,allowed_harnesses AS allowedHarnesses,
-  env_var AS envVar,os_user AS osUser,created_at AS createdAt,updated_at AS updatedAt`;
+  env_var AS envVar,os_user AS osUser,source,use_host_home AS useHostHome,key_hint AS keyHint,
+  account_label AS accountLabel,last_state AS lastState,last_detail AS lastDetail,checked_at AS checkedAt,
+  created_at AS createdAt,updated_at AS updatedAt`;
+const healthStates: readonly CredentialHealthState[] = [
+  "connected",
+  "signed_out",
+  "invalid",
+  "unavailable",
+];
+/** Optional columns a previous release never writes; each reads back only when set. */
+const optionalCredentialFields = [
+  "ownerId",
+  "envVar",
+  "osUser",
+  "keyHint",
+  "accountLabel",
+  "lastDetail",
+  "checkedAt",
+] as const;
 
 type BotRow = Omit<
   ManagedBotRecord,
@@ -29,12 +52,18 @@ type BotRow = Omit<
 };
 type CredentialRow = Omit<
   CredentialRecord,
-  "ownerId" | "allowedHarnesses" | "envVar" | "osUser"
+  | (typeof optionalCredentialFields)[number]
+  | "allowedHarnesses"
+  | "source"
+  | "useHostHome"
+  | "lastState"
 > & {
-  ownerId: string | null;
+  [K in (typeof optionalCredentialFields)[number]]: NonNullable<CredentialRecord[K]> | null;
+} & {
   allowedHarnesses: string;
-  envVar: string | null;
-  osUser: string | null;
+  source: string | null;
+  useHostHome: number | null;
+  lastState: string | null;
 };
 
 function readBot(row: BotRow): ManagedBotRecord {
@@ -50,14 +79,28 @@ function readBot(row: BotRow): ManagedBotRecord {
 }
 
 function readCredential(row: CredentialRow): CredentialRecord {
-  const { ownerId, allowedHarnesses, envVar, osUser, ...fields } = row;
-  return {
-    ...fields,
+  const { allowedHarnesses, source, useHostHome, lastState, ...fields } = row;
+  const record: CredentialRecord = {
+    id: fields.id,
+    label: fields.label,
+    vendor: fields.vendor,
+    kind: fields.kind,
     allowedHarnesses: JSON.parse(allowedHarnesses) as CredentialRecord["allowedHarnesses"],
-    ...(ownerId === null ? {} : { ownerId }),
-    ...(envVar === null ? {} : { envVar }),
-    ...(osUser === null ? {} : { osUser }),
+    createdAt: fields.createdAt,
+    updatedAt: fields.updatedAt,
   };
+  for (const field of optionalCredentialFields) {
+    const value = fields[field];
+    if (value !== null) Object.assign(record, { [field]: value });
+  }
+  // An unknown value, as from a newer release after a rollback, reads as unset: consumers then
+  // derive the source from `kind` and `envVar` through credentialSourceOf.
+  const known = CREDENTIAL_SOURCES.find((entry) => entry === source);
+  if (known) record.source = known;
+  if (useHostHome !== null) record.useHostHome = useHostHome === 1;
+  const state = healthStates.find((entry) => entry === lastState);
+  if (state) record.lastState = state;
+  return record;
 }
 
 /** Bot configuration and references to credentials configured on the host. */
@@ -203,12 +246,15 @@ export class ManagedBotRepository {
       const row = this.db
         .prepare(
           `INSERT INTO bot_credentials(
-            id,label,vendor,kind,owner_id,allowed_harnesses,env_var,os_user,created_at,updated_at
-          ) VALUES(?,?,?,?,?,?,?,?,?,?)
+            id,label,vendor,kind,owner_id,allowed_harnesses,env_var,os_user,source,use_host_home,
+            key_hint,account_label,last_state,last_detail,checked_at,created_at,updated_at
+          ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
           ON CONFLICT(id) DO UPDATE SET
             label=excluded.label,vendor=excluded.vendor,kind=excluded.kind,owner_id=excluded.owner_id,
             allowed_harnesses=excluded.allowed_harnesses,env_var=excluded.env_var,os_user=excluded.os_user,
-            updated_at=excluded.updated_at
+            source=excluded.source,use_host_home=excluded.use_host_home,key_hint=excluded.key_hint,
+            account_label=excluded.account_label,last_state=excluded.last_state,
+            last_detail=excluded.last_detail,checked_at=excluded.checked_at,updated_at=excluded.updated_at
           RETURNING ${credentialColumns}`,
         )
         .get(
@@ -220,11 +266,50 @@ export class ManagedBotRepository {
           JSON.stringify(credential.allowedHarnesses),
           credential.envVar ?? null,
           credential.osUser ?? null,
+          credential.source ?? null,
+          credential.useHostHome === undefined ? null : Number(credential.useHostHome),
+          credential.keyHint ?? null,
+          credential.accountLabel ?? null,
+          credential.lastState ?? null,
+          credential.lastDetail ?? null,
+          credential.checkedAt ?? null,
           credential.createdAt ?? now,
           credential.updatedAt ?? now,
         ) as CredentialRow;
       return readCredential(row);
     });
+  }
+
+  /** Records a health check without touching configuration or the bots that use the credential. */
+  recordCredentialHealth(
+    id: string,
+    health: Pick<CredentialRecord, "lastState" | "lastDetail" | "accountLabel">,
+    checkedAt = Date.now(),
+  ): CredentialRecord | undefined {
+    const row = this.db
+      .prepare(
+        `UPDATE bot_credentials SET last_state=?,last_detail=?,account_label=COALESCE(?,account_label),checked_at=?
+         WHERE id=? RETURNING ${credentialColumns}`,
+      )
+      .get(
+        health.lastState ?? null,
+        health.lastDetail ?? null,
+        health.accountLabel ?? null,
+        checkedAt,
+        id,
+      ) as CredentialRow | undefined;
+    return row && readCredential(row);
+  }
+
+  /** Live (unarchived) bots that reference a credential. */
+  botsUsingCredential(id: string): ManagedBotRecord[] {
+    return (
+      this.db
+        .prepare(
+          `SELECT ${botColumns} FROM managed_bots WHERE credential_id=? AND archived_at IS NULL ORDER BY created_at,id`,
+        )
+        .all(id) as BotRow[]
+    ).map(readBot);
   }
 
   deleteCredential(id: string): boolean {

@@ -1,0 +1,79 @@
+import type { FastifyInstance, FastifyRequest } from "fastify";
+import { z } from "zod";
+import { CREDENTIAL_SOURCES, NATIVE_HARNESS_KINDS } from "../shared/harness.js";
+import { apiRoute } from "./api-route.js";
+import { signedIn } from "./auth.js";
+import { httpError } from "./http-error.js";
+import type { ProviderAccountActor, ProviderAccountsService } from "./provider-accounts.js";
+
+const VENDORS = ["anthropic", "openai", "xai", "openrouter", "google", "custom"] as const;
+const accountId = z.object({ id: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/) });
+const flowId = z.object({
+  flowId: z.string().regex(/^[A-Za-z0-9_-]{20,128}$/),
+});
+// Keys are write-only: they arrive here, go to the vault, and never return or reach a log line.
+const apiKey = z.string().min(1).max(4096);
+const label = z.string().trim().min(1).max(120);
+const createBody = z
+  .object({
+    harness: z.enum(NATIVE_HARNESS_KINDS),
+    source: z.enum(CREDENTIAL_SOURCES),
+    scope: z.enum(["personal", "household"]),
+    label: label.optional(),
+    vendor: z.enum(VENDORS).optional(),
+    apiKey: apiKey.optional(),
+    envVar: z.string().min(1).max(128).optional(),
+    useHostHome: z.boolean().optional(),
+  })
+  .strict();
+const updateBody = z.object({ label: label.optional(), apiKey: apiKey.optional() }).strict();
+
+/**
+ * `/api/provider-accounts*`: model provider sign-ins and API keys. Every route needs a signed-in
+ * person, and the auth hook checks origin and CSRF on every write. Household accounts and host
+ * keys need an integration admin.
+ */
+export function installProviderAccountRoutes(
+  app: FastifyInstance,
+  options: {
+    service?: ProviderAccountsService;
+    canManageHousehold: (req: FastifyRequest) => boolean;
+  },
+) {
+  const actor = (req: FastifyRequest): ProviderAccountActor => ({
+    userId: signedIn(req).id,
+    canManageHousehold: options.canManageHousehold(req),
+  });
+  const service = () => {
+    if (!options.service)
+      throw httpError(409, "Provider accounts need the native harness runtime.");
+    return options.service;
+  };
+
+  apiRoute(app, "GET /provider-accounts", {}, async (req) => service().listOverview(actor(req)));
+  apiRoute(app, "POST /provider-accounts", { body: createBody }, async (req, body) =>
+    service().createAccount(actor(req), body),
+  );
+  apiRoute(app, "PATCH /provider-accounts/:id", { body: updateBody }, async (req, body) =>
+    service().updateAccount(actor(req), accountId.parse(req.params).id, body),
+  );
+  apiRoute(app, "DELETE /provider-accounts/:id", {}, async (req) => {
+    await service().deleteAccount(actor(req), accountId.parse(req.params).id);
+    return { ok: true as const };
+  });
+  apiRoute(app, "POST /provider-accounts/:id/check", {}, async (req) =>
+    service().checkAccount(actor(req), accountId.parse(req.params).id),
+  );
+  apiRoute(app, "POST /provider-accounts/:id/sign-in", {}, async (req) =>
+    service().startSignIn(actor(req), accountId.parse(req.params).id),
+  );
+  apiRoute(app, "POST /provider-accounts/:id/sign-out", {}, async (req) =>
+    service().signOut(actor(req), accountId.parse(req.params).id),
+  );
+  apiRoute(app, "GET /provider-accounts/flows/:flowId", {}, async (req) =>
+    service().getFlow(actor(req), flowId.parse(req.params).flowId),
+  );
+  apiRoute(app, "DELETE /provider-accounts/flows/:flowId", {}, async (req) =>
+    service().cancelFlow(actor(req), flowId.parse(req.params).flowId),
+  );
+}

@@ -94,6 +94,8 @@ export interface HarnessProcessOptions {
   osUser?: string;
   /** Session-scoped values supplied by trusted server configuration. */
   env?: Record<string, string>;
+  /** Ambient names the child must not inherit. Explicit `env` values still apply. */
+  unsetEnv?: readonly string[];
 }
 
 export function spawnHarnessProcess(
@@ -103,7 +105,10 @@ export function spawnHarnessProcess(
 ): { child: ChildProcessWithoutNullStreams; close: () => Promise<void> } {
   const otherUser = otherHarnessUser(options.osUser);
   const explicit = explicitEnvironment(options.env);
-  const ambient = Object.fromEntries(locale.map((key) => [key, process.env[key]]));
+  const unset = new Set(options.unsetEnv ?? []);
+  const ambient = Object.fromEntries(
+    locale.filter((key) => !unset.has(key)).map((key) => [key, process.env[key]]),
+  );
   const { homedir, username, shell } = userInfo();
   const env = otherUser
     ? { PATH: systemPath, ...ambient, ...explicit }
@@ -129,7 +134,7 @@ export function spawnHarnessProcess(
         "-e",
         supervise,
         "--",
-        JSON.stringify([...locale, ...Object.keys(explicit)]),
+        JSON.stringify([...locale.filter((key) => !unset.has(key)), ...Object.keys(explicit)]),
         command,
         ...args,
       ]

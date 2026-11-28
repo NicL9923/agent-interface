@@ -8,6 +8,7 @@ import type { HarnessDriver, HarnessDriverId, HarnessMcpServerSpec } from "./har
 import { createDefaultHarnessDrivers, type HarnessVoiceDelegate } from "./harness/index.js";
 import { createNativeComputerService } from "./harness/native-computer.js";
 import { createServerHarnessRuntime } from "./harness/wiring.js";
+import { createProviderAccounts, type ProviderAccountsService } from "./provider-accounts.js";
 import { createComputerMcpTools } from "./mcp/computer-tools.js";
 import { createConfirmationMcpTools } from "./mcp/confirmation-tools.js";
 import { createMacMcpTools, type MacLinkRelay } from "./mcp/mac-tools.js";
@@ -29,6 +30,8 @@ export interface ServerRuntime {
   attachMacs(relay: MacLinkRelay): void;
   /** Running queue rows nothing recovered at startup, for the start-up log. */
   sweptQueueItems: number;
+  /** Model provider sign-ins and keys, for `/api/provider-accounts`. */
+  providerAccounts: ProviderAccountsService;
   /** Closes the WildBots MCP server. The runtime closes with the app. */
   close(): Promise<void>;
 }
@@ -226,6 +229,13 @@ export async function composeServerRuntime({
       voice,
       computer,
     });
+    const providerAccounts = createProviderAccounts({
+      store,
+      drivers,
+      workspaceRoot: config.nativeHarness.workspaceRoot,
+      onChanged: (credential) =>
+        void server.harnessRuntime.retireCredentialSessions(credential.id).catch(() => undefined),
+    });
     deliverMessage = server.harnessRuntime.deliverBotMessage;
     requestSecret = server.harnessRuntime.requestSecret;
     requestLogin = server.harnessRuntime.requestLogin;
@@ -237,6 +247,7 @@ export async function composeServerRuntime({
         macs = broker;
       },
       sweptQueueItems: server.sweptQueueItems,
+      providerAccounts,
       close: async () => {
         await Promise.allSettled([computer.close(), mcp.close()]);
       },

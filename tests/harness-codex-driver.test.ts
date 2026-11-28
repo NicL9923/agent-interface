@@ -1,8 +1,9 @@
 // @vitest-environment node
-import { userInfo } from "node:os";
-import { resolve } from "node:path";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir, userInfo } from "node:os";
+import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createCodexDriver } from "../src/server/harness/codex-driver.js";
 import type {
   HarnessDriver,
@@ -116,8 +117,19 @@ describe("Codex app-server HarnessDriver", () => {
         },
       ],
     });
+    // The shared catalog shape: Codex tier IDs become WildBots speeds, efforts become levels.
+    expect(catalog.models[0]).toMatchObject({
+      reasoning: { levels: ["low", "high"], default: "low" },
+      speeds: { tiers: ["normal", "fast"], default: "fast" },
+    });
+    expect(catalog.models[1]).toMatchObject({
+      speeds: { tiers: ["normal", "fast"], default: "normal" },
+    });
+    expect(catalog.models[1]).not.toHaveProperty("reasoning");
+    expect(catalog.warning).toBeUndefined();
     const [signedOut] = await driver("signed-out").listModels();
     expect(signedOut.authenticated).toBe(false);
+    expect(signedOut.warning).toBe("Sign in to Codex with ChatGPT or connect an OpenAI API key.");
     expect(signedOut.models.every((model) => !model.available)).toBe(true);
     await expect(driver("bad-cursor").listModels()).rejects.toThrow("repeated a model list cursor");
   });
@@ -318,6 +330,130 @@ describe("Codex app-server HarnessDriver", () => {
       unexpected: true,
       reason: "Could not confirm Codex turn start",
     });
+  });
+});
+
+describe("Codex accounts", () => {
+  let scratch: string;
+  const records = () =>
+    readFileSync(join(scratch, "record.jsonl"), "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+  const accountDriver = (scenario: string, home = "") =>
+    createCodexDriver({
+      ...launches,
+      env: {
+        CODEX_MOCK_SCENARIO: scenario,
+        CODEX_MOCK_SESSION_ENV: "session override",
+        CODEX_MOCK_RECORD: join(scratch, "record.jsonl"),
+        CODEX_MOCK_EXPECT_HOME: home,
+        // A host key a ChatGPT sign-in must never inherit.
+        OPENAI_API_KEY: "host-key-would-bill-the-api",
+      },
+    });
+
+  beforeEach(() => {
+    scratch = mkdtempSync(join(tmpdir(), "codex-accounts-"));
+  });
+  afterEach(() => rmSync(scratch, { recursive: true, force: true }));
+
+  it("signs in with a device code in the account's own Codex home and reports the account", async () => {
+    const home = join(scratch, "codex");
+    const codex = accountDriver("login", home);
+    const ctx = {
+      cacheKey: "acct-1",
+      env: { CODEX_HOME: home },
+      unsetEnv: ["OPENAI_API_KEY"],
+    };
+    await expect(codex.auth?.status?.(ctx)).resolves.toMatchObject({
+      state: "signed_out",
+    });
+    const flow = await codex.auth!.startLogin!(ctx);
+    expect(flow).toMatchObject({
+      kind: "device_code",
+      url: "https://auth.openai.com/codex/device",
+      userCode: "WILD-1234",
+    });
+    if (flow.kind !== "device_code") throw new Error("Expected a device code");
+    await expect(flow.completion).resolves.toEqual({
+      state: "connected",
+      accountLabel: "sam@example.net",
+    });
+  });
+
+  it("reports a denied device sign-in and cancels a pending one", async () => {
+    const denied = await accountDriver("login-fail").auth!.startLogin!({});
+    if (denied.kind !== "device_code") throw new Error("Expected a device code");
+    await expect(denied.completion).rejects.toThrow("The code was denied.");
+    const pending = await accountDriver("turn").auth!.startLogin!({});
+    if (pending.kind !== "device_code") throw new Error("Expected a device code");
+    await pending.cancel();
+    await expect(pending.completion).rejects.toThrow("cancelled");
+  });
+
+  it("bills an OpenAI API key through the API-key provider, never the ChatGPT login", async () => {
+    const codex = accountDriver("api-key");
+    const ctx = {
+      cacheKey: "key",
+      env: { OPENAI_API_KEY: "sk-synthetic-openai-key" },
+    };
+    const [catalog] = await codex.listModels(ctx);
+    expect(catalog.authenticated).toBe(true);
+    await expect(codex.auth?.status?.(ctx)).resolves.toEqual({
+      state: "connected",
+      accountLabel: "API key",
+    });
+    await open(codex, {
+      env: { OPENAI_API_KEY: "sk-synthetic-openai-key" },
+      provider: "openai",
+    });
+    // A ChatGPT session strips the host key and keeps the stock provider and args.
+    await open(accountDriver("api-key"), {
+      provider: "codex",
+      env: { CODEX_HOME: join(scratch, "codex") },
+      unsetEnv: ["OPENAI_API_KEY", "CODEX_API_KEY"],
+    });
+    expect(records()).toEqual([
+      expect.objectContaining({
+        apiKeyProvider: true,
+        modelProvider: "openai-api",
+        openaiKey: "sk-synthetic-openai-key",
+      }),
+      expect.objectContaining({
+        apiKeyProvider: false,
+        modelProvider: null,
+        openaiKey: null,
+      }),
+    ]);
+  });
+
+  it("drops a stored effort or speed the cached catalog says the model lacks", async () => {
+    const codex = accountDriver("clamped");
+    await codex.listModels();
+    // gpt-6-sol offers low and high effort and serves Fast as its priority tier.
+    await open(codex, { reasoning: "xhigh", speed: "fast" });
+    await open(codex, { reasoning: "high", speed: "ultrafast" });
+    expect(records()).toEqual([
+      expect.objectContaining({ effort: null, serviceTier: "priority" }),
+      expect.objectContaining({ effort: "high", serviceTier: null }),
+    ]);
+  });
+
+  it("caches catalogs per account and invalidates one account at a time", async () => {
+    const codex = createCodexDriver({
+      ...launches,
+      env: { CODEX_MOCK_SCENARIO: "catalog" },
+      modelCacheTtlMs: 300_000,
+      now: () => 1_000,
+    });
+    const host = await codex.listModels();
+    const account = await codex.listModels({ cacheKey: "acct-1" });
+    expect(account).not.toBe(host);
+    expect(await codex.listModels({ cacheKey: "acct-1" })).toBe(account);
+    codex.invalidateModels?.("acct-1");
+    expect(await codex.listModels({ cacheKey: "acct-1" })).not.toBe(account);
+    expect(await codex.listModels()).toBe(host);
   });
 });
 

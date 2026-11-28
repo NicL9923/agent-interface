@@ -61,6 +61,9 @@ interface Recorded {
   mcpConfig?: unknown;
   stdin?: Record<string, any>;
   authStatus?: boolean;
+  authLogout?: boolean;
+  configDir?: string;
+  apiKey?: boolean;
 }
 
 function records(): Recorded[] {
@@ -123,11 +126,37 @@ describe("listModels", () => {
   it("lists the current catalog and marks models the CLI is too old for", async () => {
     const [provider] = await driver({ CLAUDE_MOCK_VERSION: "2.1.290" }).listModels();
     expect(provider?.authenticated).toBe(true);
+    const reasoning = { levels: ["low", "medium", "high", "xhigh", "max"], default: "medium" };
+    const fast = { tiers: ["normal", "fast"], default: "normal" };
     expect(provider?.models).toEqual([
-      { id: "claude-opus-5-5", name: "Claude Opus 5.5", available: true },
-      { id: "claude-sonnet-5-5", name: "Claude Sonnet 5.5", available: true },
-      { id: "claude-haiku-5-5", name: "Claude Haiku 5.5", available: false },
-      { id: "claude-fable-5-2", name: "Claude Fable 5.2", available: false },
+      {
+        id: "claude-opus-5-5",
+        name: "Claude Opus 5.5",
+        available: true,
+        reasoning,
+        speeds: fast,
+      },
+      {
+        id: "claude-sonnet-5-5",
+        name: "Claude Sonnet 5.5",
+        available: true,
+        reasoning,
+      },
+      {
+        id: "claude-haiku-5-5",
+        name: "Claude Haiku 5.5",
+        available: false,
+        reasoning,
+        unavailableReason: "Update Claude Code to 2.1.293 or newer to use Claude Haiku 5.5.",
+      },
+      {
+        id: "claude-fable-5-2",
+        name: "Claude Fable 5.2",
+        available: false,
+        reasoning,
+        speeds: fast,
+        unavailableReason: "Update Claude Code to 2.1.321 or newer to use Claude Fable 5.2.",
+      },
     ]);
     expect(provider?.warning).toContain("Claude Haiku 5.5, Claude Fable 5.2");
   });
@@ -139,7 +168,95 @@ describe("listModels", () => {
     ).listModels();
     expect(provider?.authenticated).toBe(false);
     expect(provider?.warning).toContain("not signed in");
-    expect(provider?.models).toEqual([{ id: "claude-custom", name: "Custom", available: true }]);
+    expect(provider?.models).toEqual([
+      {
+        id: "claude-custom",
+        name: "Custom",
+        available: true,
+        reasoning: { levels: ["low", "medium", "high", "xhigh", "max"], default: "medium" },
+      },
+    ]);
+  });
+
+  it("checks one account's isolated config dir and keeps its catalog apart from the host login", async () => {
+    const claude = driver({}, { modelCacheTtlMs: 300_000, now: () => 10_000 });
+    const account = {
+      cacheKey: "acct-1",
+      env: { CLAUDE_CONFIG_DIR: join(dir, "claude") },
+    };
+    await claude.listModels(account);
+    await claude.listModels();
+    expect(
+      records()
+        .filter((entry) => entry.authStatus)
+        .map((entry) => entry.configDir),
+    ).toEqual([join(dir, "claude"), undefined]);
+    // Each account is cached on its own key, and invalidating one leaves the other cached.
+    await claude.listModels(account);
+    await claude.listModels();
+    expect(records().filter((entry) => entry.authStatus)).toHaveLength(2);
+    claude.invalidateModels?.("acct-1");
+    await claude.listModels(account);
+    await claude.listModels();
+    expect(records().filter((entry) => entry.authStatus)).toHaveLength(3);
+  });
+
+  it("treats an Anthropic API key as signed in without asking the CLI", async () => {
+    const claude = driver({ CLAUDE_MOCK_LOGGED_IN: "0" });
+    const [provider] = await claude.listModels({
+      cacheKey: "key",
+      env: { ANTHROPIC_API_KEY: "sk-ant-synthetic" },
+    });
+    expect(provider?.authenticated).toBe(true);
+    expect(records().filter((entry) => entry.authStatus)).toEqual([]);
+    await expect(claude.auth?.status?.({ env: { ANTHROPIC_API_KEY: "x" } })).resolves.toEqual({
+      state: "connected",
+      accountLabel: "API key",
+    });
+  });
+});
+
+describe("auth", () => {
+  it("reports the signed-in account label and a signed-out CLI", async () => {
+    await expect(driver().auth?.status?.({})).resolves.toEqual({
+      state: "connected",
+      accountLabel: "sam@example.net",
+    });
+    await expect(driver({ CLAUDE_MOCK_LOGGED_IN: "0" }).auth?.status?.({})).resolves.toMatchObject({
+      state: "signed_out",
+    });
+    await expect(
+      createClaudeDriver({ command: join(dir, "no-claude") }).auth?.status?.({}),
+    ).resolves.toMatchObject({ state: "unavailable" });
+  });
+
+  it("hands the person the exact host sign-in command, quoting an isolated config dir", async () => {
+    const claude = createClaudeDriver({ command: "claude" });
+    await expect(claude.auth?.startLogin?.({})).resolves.toMatchObject({
+      kind: "host_command",
+      command: "claude auth login",
+    });
+    await expect(
+      claude.auth?.startLogin?.({
+        env: { CLAUDE_CONFIG_DIR: "/srv/wild bots/auth/a'1/claude" },
+      }),
+    ).resolves.toMatchObject({
+      kind: "host_command",
+      command: "CLAUDE_CONFIG_DIR='/srv/wild bots/auth/a'\\''1/claude' claude auth login",
+    });
+  });
+
+  it("signs out in the account's own config dir and drops its cached catalog", async () => {
+    const claude = driver({}, { modelCacheTtlMs: 300_000 });
+    const account = {
+      cacheKey: "acct-1",
+      env: { CLAUDE_CONFIG_DIR: join(dir, "claude") },
+    };
+    await claude.listModels(account);
+    await claude.auth?.logout?.(account);
+    expect(records().find((entry) => entry.authLogout)?.configDir).toBe(join(dir, "claude"));
+    await claude.listModels(account);
+    expect(records().filter((entry) => entry.authStatus)).toHaveLength(2);
   });
 
   it("marks every model unavailable when the CLI is missing", async () => {
@@ -178,6 +295,7 @@ describe("session launch", () => {
     const { session, events } = await start(
       { WILDBOTS_TEST_VAR: "driver" },
       {
+        model: "claude-opus-5-5",
         reasoning: "ultra",
         speed: "fast",
         systemPrompt: "You are Ranger.",
@@ -192,7 +310,7 @@ describe("session launch", () => {
     expect(flag("--input-format")).toBe("stream-json");
     expect(flag("--output-format")).toBe("stream-json");
     expect(flag("--permission-prompt-tool")).toBe("stdio");
-    expect(flag("--model")).toBe("claude-sonnet-5-5");
+    expect(flag("--model")).toBe("claude-opus-5-5");
     expect(flag("--effort")).toBe("max");
     expect(flag("--append-system-prompt")).toBe("You are Ranger.");
     expect(JSON.parse(flag("--settings"))).toEqual({ fastMode: true });
@@ -209,6 +327,23 @@ describe("session launch", () => {
       type: "session.ready",
       providerSessionId: session.providerSessionId,
     });
+  });
+
+  it("drops fast mode for a model that lacks it and strips ambient keys a sign-in must not inherit", async () => {
+    await start(
+      { ANTHROPIC_API_KEY: "host-key-would-bill-the-api" },
+      {
+        model: "claude-sonnet-5-5",
+        speed: "fast",
+        env: { CLAUDE_CONFIG_DIR: join(dir, "claude") },
+        unsetEnv: ["ANTHROPIC_API_KEY", "CLAUDE_CONFIG_DIR"],
+      },
+    );
+    const { argv, env } = launch();
+    expect(argv).not.toContain("--settings");
+    expect(env?.ANTHROPIC_API_KEY).toBeUndefined();
+    // An unset name the session itself supplies still reaches the CLI.
+    expect(env?.CLAUDE_CONFIG_DIR).toBe(join(dir, "claude"));
   });
 
   it("resumes a provider session instead of minting one", async () => {

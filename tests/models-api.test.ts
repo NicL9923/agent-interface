@@ -63,6 +63,39 @@ it("requires sign-in for the scoped model catalog and explains unsupported Herme
   expect((await s.app.inject({ url: "/api/models", headers: s.one })).statusCode).toBe(409);
 });
 
+it("passes the all-harness scope, a pending harness, an account and a refresh with the signed-in person", async () => {
+  const s = await setup();
+  await s.app.inject({ url: "/api/models?scope=all&refresh=1", headers: s.two });
+  expect(s.modelOptions).toHaveBeenLastCalledWith(undefined, {
+    scope: "all",
+    harness: undefined,
+    credentialId: undefined,
+    refresh: true,
+    userId: "two",
+  });
+  await s.app.inject({
+    url: "/api/models?botId=house&harness=codex&credentialId=acct_1&shared=1",
+    headers: s.one,
+  });
+  expect(s.modelOptions).toHaveBeenLastCalledWith("house", {
+    scope: undefined,
+    harness: "codex",
+    credentialId: "acct_1",
+    shared: true,
+    refresh: false,
+    userId: "one",
+  });
+  for (const query of [
+    "scope=everything",
+    "refresh=yes",
+    "shared=yes",
+    `harness=${"x".repeat(65)}`,
+  ])
+    expect((await s.app.inject({ url: `/api/models?${query}`, headers: s.one })).statusCode).toBe(
+      400,
+    );
+});
+
 it("keeps model favorites per user and preserves unrelated preferences including older-client updates", async () => {
   const s = await setup();
   s.store.savePreferences("one", {

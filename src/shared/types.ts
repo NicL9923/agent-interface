@@ -1,3 +1,4 @@
+import type { CredentialHealthState, CredentialSource } from "./harness.js";
 import type { AutomationRequester } from "./automation.js";
 import type { ExperienceRequester } from "./experience.js";
 import type {
@@ -212,31 +213,74 @@ export const reasoningLevels = [
   "max",
   "ultra",
 ] as const;
+export type ReasoningLevel = (typeof reasoningLevels)[number];
 /**
- * Auto is Hermes's bounded fast window: Fast opens at the start of every reply and closes after
- * `agent.fast_auto_seconds`. Hermes's first-turn-only `cold` mode is not offered.
+ * Speed tiers supported across harnesses. `normal` and `fast` are active native tiers; `auto` and
+ * `ultrafast` remain valid legacy values for older persisted settings.
  */
 export const serviceTiers = ["normal", "auto", "fast", "ultrafast"] as const;
-export interface InferenceSettings {
-  reasoning: (typeof reasoningLevels)[number];
-  speed: (typeof serviceTiers)[number];
+export type ServiceTier = (typeof serviceTiers)[number];
+export interface InferenceOptions {
+  reasoning: ReasoningLevel[];
+  speed: ServiceTier[];
+  defaultReasoning?: ReasoningLevel;
+  defaultSpeed?: ServiceTier;
 }
+export interface InferenceSettings {
+  reasoning: ReasoningLevel;
+  speed: ServiceTier;
+  /** Supported options for the assistant's current harness and model. Omitted by older servers. */
+  options?: InferenceOptions;
+}
+export type InferenceSettingsUpdate = Partial<Pick<InferenceSettings, "reasoning" | "speed">>;
 export interface ModelChoice {
   provider: string;
   model: string;
+  /** Target harness when choosing across harnesses. Omitted by older clients. */
+  harness?: string;
+}
+export interface ModelInfo {
+  id: string;
+  name: string;
+  available: boolean;
+  reasoning?: { levels: ReasoningLevel[]; default?: ReasoningLevel };
+  speeds?: { tiers: ServiceTier[]; default?: ServiceTier };
+  /** Actionable reason when this specific model is unavailable (e.g. CLI upgrade required). */
+  unavailableReason?: string;
+}
+export interface ModelProviderConnection {
+  state: "connected" | "needs_account" | "signed_out" | "unavailable";
+  accountId?: string;
+  accountLabel?: string;
+  sources?: CredentialSource[];
+  reason?: string;
 }
 export interface ModelProvider {
   id: string;
   name: string;
   aliases?: string[];
+  /** The harness that serves this provider section. Omitted by older servers. */
+  harness?: HarnessId;
   authenticated: boolean;
+  /** Structured connection status for inline provider setup in model pickers. */
+  connection?: ModelProviderConnection;
   warning?: string;
-  models: { id: string; name: string; available: boolean }[];
+  models: ModelInfo[];
 }
 export interface ModelCatalog {
   providers: ModelProvider[];
   provider: string;
   model: string;
+  harness?: HarnessId;
+  credentialId?: string;
+}
+export interface ModelOptionsRequest {
+  scope?: "bot" | "all";
+  harness?: string;
+  credentialId?: string;
+  refresh?: boolean;
+  userId?: string;
+  shared?: boolean;
 }
 export interface Capability {
   supported: boolean;
@@ -290,6 +334,13 @@ export interface Bot {
   /** A readable name for the model, filled by the server. Clients show it as given. */
   modelName?: string;
   provider?: string;
+  /** The model account backing this assistant on native harnesses. Detail only. */
+  credential?: {
+    id: string;
+    label: string;
+    source: CredentialSource;
+    state: CredentialHealthState;
+  };
   enabledMcpServers?: string[];
   /** Every MCP server configured for this profile, enabled or not. Detail only. */
   availableMcpServers?: string[];
@@ -324,6 +375,7 @@ export interface BotInput {
   model: string;
   provider?: string;
   harness?: string;
+  credentialId?: string;
   enabledMcpServers?: string[];
   shared: boolean;
   enabledTools?: string[];
@@ -726,9 +778,9 @@ export interface Runtime {
   connectComputerDisplay?: (attachment: ComputerAttachment) => import("ws").WebSocket;
   inferenceSettings?: (
     botId: string,
-    update?: Partial<InferenceSettings>,
+    update?: InferenceSettingsUpdate,
   ) => Promise<InferenceSettings>;
-  modelOptions?: (profile?: string) => Promise<ModelCatalog>;
+  modelOptions?: (profile?: string, options?: ModelOptionsRequest) => Promise<ModelCatalog>;
   integrationRequest?: (
     input: IntegrationRequest,
   ) => Promise<IntegrationCatalog | IntegrationConnection | IntegrationFlow | { ok: true }>;

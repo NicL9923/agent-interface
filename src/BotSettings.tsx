@@ -4,10 +4,13 @@ import { Dialog } from "./components/ui/dialog";
 import { Button } from "./components/ui/button";
 import { Input } from "./components/ui/input";
 import { Textarea } from "./components/ui/textarea";
-import { useEffect, useRef, useState, type FormEvent, type RefObject } from "react";
+import { Suspense, useEffect, useRef, useState, type FormEvent, type RefObject } from "react";
 import { stayAlso, useCloseRequest, type SheetClose } from "./app/close-request";
+import type { NativeHarnessKind } from "./shared/harness";
 import type { Avatar as AvatarConfig, Bootstrap, Bot } from "./shared/types";
+import { formatModelSlugName } from "./shared/model-name";
 import { defaultHarness, harnessLabel, harnessOf, type BotForm } from "./app/harness";
+import { ProviderConnectDialog } from "./app/panels";
 import { api, ApiError, request } from "./client-api";
 import { routeUrl, type ApiResponse } from "./shared/api";
 import { useAction } from "./app/use-action";
@@ -239,6 +242,8 @@ function LoadedBotSettings({
       show ? { kind: "personal" } : current?.kind === "personal" ? null : current,
     );
   const [personalConfirmed, setPersonalConfirmed] = useState(false);
+  const [connectHarness, setConnectHarness] = useState<NativeHarnessKind | null>(null);
+  const [catalogRefresh, setCatalogRefresh] = useState(0);
   const shownError = error || routinesResource.error;
   const [prompt, setPrompt] = useState("");
   const [portraitOperation, setPortraitOperation] = useState<"upload" | "generate" | null>(null);
@@ -310,6 +315,10 @@ function LoadedBotSettings({
             setConfirmation({ kind: "main" });
             return null;
           }
+          if (cause instanceof ApiError && cause.code === "credential_required") {
+            setConnectHarness((form.harness ?? existing?.harness ?? "codex") as NativeHarnessKind);
+            return null;
+          }
           if (cause instanceof ApiError && cause.confirmRequired) {
             setConfirmModel(cause.message);
             return null;
@@ -354,6 +363,10 @@ function LoadedBotSettings({
       },
       {
         onError: (cause) => {
+          if (cause instanceof ApiError && cause.code === "credential_required") {
+            setConnectHarness((submitted.harness ?? "codex") as NativeHarnessKind);
+            return null;
+          }
           if (cause instanceof ApiError && cause.confirmRequired) {
             setConfirmModel(cause.message);
             return null;
@@ -508,7 +521,8 @@ function LoadedBotSettings({
     // A phone replaces the whole view, so focus starts again at its heading.
     if (compactSettings) requestAnimationFrame(focusTitle);
   };
-  const modelSummary = existing?.modelName || form.model || "No model chosen";
+  const modelSummary =
+    existing?.modelName || (form.model ? formatModelSlugName(form.model) : "No model chosen");
   const savedHarness = baseline.form.harness;
   const summaries: Record<SettingsTab, string> = {
     profile: form.shared ? "Shared with your household" : "Personal",
@@ -855,6 +869,7 @@ function LoadedBotSettings({
                   profile={undefined}
                   savedHarness={undefined}
                   bootstrap={bootstrap}
+                  refreshToken={catalogRefresh}
                   onModelChange={() => {
                     setConfirmModel(null);
                     setError("");
@@ -1021,6 +1036,7 @@ function LoadedBotSettings({
                   profile={existing.id}
                   savedHarness={savedHarness}
                   bootstrap={bootstrap}
+                  refreshToken={catalogRefresh}
                   onModelChange={() => {
                     setConfirmModel(null);
                     setError("");
@@ -1169,6 +1185,25 @@ function LoadedBotSettings({
             )}
           </div>
         </>
+      )}
+      {connectHarness && (
+        <Suspense fallback={null}>
+          <ProviderConnectDialog
+            harness={connectHarness}
+            onClose={() => setConnectHarness(null)}
+            onConnected={(account) => {
+              setConnectHarness(null);
+              setCatalogRefresh((n) => n + 1);
+              setForm((current) => ({
+                ...current,
+                ...(account.harnesses[0] ? { harness: account.harnesses[0] } : {}),
+                credentialId: account.id,
+              }));
+              setNotice(`Connected ${account.label}. Save changes to finish.`);
+              onSaved();
+            }}
+          />
+        </Suspense>
       )}
     </Dialog>
   );

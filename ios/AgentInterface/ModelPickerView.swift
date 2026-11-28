@@ -3,9 +3,13 @@ import SwiftUI
 /// Shared searchable catalog for assistant settings and the Advanced composer.
 struct ModelCatalogSections: View {
   var botId: String?
+  var scopeAll = false
+  var shared: Bool? = nil
+  var currentHarness: String? = nil
   var selection: ModelChoice
   var disabled = false
-  var choose: (ModelChoice) -> Void
+  var onConnect: ((String) -> Void)? = nil
+  var choose: (ModelChoice, ModelProviderInfo?) -> Void
   @Environment(AppStore.self) private var store
   @State private var providers: [ModelProviderInfo] = []
   @State private var expanded: Set<String> = []
@@ -16,6 +20,7 @@ struct ModelCatalogSections: View {
   @State private var favoriteError: String?
   private var favorites: [ModelChoice] { store.bootstrap?.preferences.modelFavorites ?? [] }
   private var query: String { search.trimmingCharacters(in: .whitespacesAndNewlines) }
+  private var searchTerms: [String] { query.lowercased().split(whereSeparator: \.isWhitespace).map(String.init) }
   var body: some View {
     Section {
       HStack {
@@ -23,7 +28,7 @@ struct ModelCatalogSections: View {
         TextField("Search models", text: $search, prompt: Text("Search models").foregroundColor(Palette.muted)).autocorrectionDisabled()
           .textInputAutocapitalization(.never).accessibilityIdentifier("modelSearch")
         if ModelPickerRules.refreshVisible(error: error, providerCount: providers.count) {
-          Button { Task { await load() } } label: {
+          Button { Task { await load(refresh: true) } } label: {
             Image(systemName: "arrow.clockwise").frame(width: 44, height: 44).contentShape(Rectangle())
           }.buttonStyle(.borderless).accessibilityLabel("Refresh models").disabled(loading)
         }
@@ -31,11 +36,11 @@ struct ModelCatalogSections: View {
       if loading { ProgressView("Loading models…") }
       if let error {
         ErrorBanner(message: error)
-        Button("Retry loading models") { Task { await load() } }
+        Button("Retry loading models") { Task { await load(refresh: true) } }
       }
       if let favoriteError { ErrorBanner(message: favoriteError) }
     }
-    .task(id: "\(botId ?? "default"):\(store.scope ?? "")") { await load() }
+    .task(id: "\(botId ?? "default"):\(scopeAll):\(shared.map(String.init) ?? ""):\(store.scope ?? "")") { await load() }
     if !favoriteRows.isEmpty {
       Section {
         ForEach(favoriteRows, id: \.choice) { item in
@@ -43,19 +48,42 @@ struct ModelCatalogSections: View {
         }
       } header: { Text("Favorites").foregroundStyle(Palette.muted) }
     }
-    ForEach(providers.filter { query.isEmpty || !filtered($0).isEmpty }) { provider in
+    ForEach(providers.filter { query.isEmpty || !filtered($0).isEmpty }, id: \.sectionKey) { provider in
+      let state = provider.connection?.state ?? (provider.authenticated == true ? "connected" : "signed_out")
+      let connectable = (state == "needs_account" || state == "signed_out") && provider.harness != nil && onConnect != nil
       Section {
         DisclosureGroup(isExpanded: Binding(
-          get: { !query.isEmpty || expanded.contains(provider.id) },
-          set: { if $0 { expanded.insert(provider.id) } else { expanded.remove(provider.id) } }
+          get: { !query.isEmpty || expanded.contains(provider.sectionKey) },
+          set: { if $0 { expanded.insert(provider.sectionKey) } else { expanded.remove(provider.sectionKey) } }
         )) {
-          if let warning = provider.warning { Text(warning).font(.footnote).foregroundStyle(Palette.muted) }
-          if provider.models.isEmpty { Text(ModelPickerRules.noModelsForProvider).font(.footnote).foregroundStyle(Palette.muted) }
+          if connectable, let harness = provider.harness {
+            VStack(alignment: .leading, spacing: 8) {
+              Text(provider.connection?.reason ?? provider.warning ?? "Connect \(Harness.label(harness)) to use these models.")
+                .font(.footnote).foregroundStyle(Palette.muted)
+              Button("Connect \(Harness.label(harness))") { onConnect?(harness) }
+                .buttonStyle(.borderedProminent)
+            }.padding(.vertical, 4)
+          } else if let warning = provider.warning {
+            Text(warning).font(.footnote).foregroundStyle(Palette.muted)
+          }
+          if provider.models.isEmpty && !connectable {
+            Text(ModelPickerRules.noModelsForProvider).font(.footnote).foregroundStyle(Palette.muted)
+          }
           ForEach(filtered(provider)) { model in row(provider, model) }
         } label: {
-          HStack {
-            Text(provider.name).foregroundStyle(.primary)
+          HStack(spacing: 8) {
+            ProviderIcon(provider: provider.id, harness: provider.harness, size: 16).foregroundStyle(.primary)
+            VStack(alignment: .leading, spacing: 2) {
+              Text(providerTitle(provider)).foregroundStyle(.primary)
+              if let account = provider.connection?.accountLabel, !account.isEmpty {
+                Text(account).font(.caption).foregroundStyle(Palette.muted)
+              }
+            }
             Spacer()
+            if state != "connected" {
+              Text(state == "needs_account" ? "Not connected" : state == "signed_out" ? "Signed out" : "Unavailable")
+                .font(.caption2).foregroundStyle(Palette.muted)
+            }
             Text("\(filtered(provider).count)").font(.footnote).foregroundStyle(Palette.muted)
           }
         }
@@ -64,42 +92,75 @@ struct ModelCatalogSections: View {
     if !loading && error == nil && (providers.isEmpty || !query.isEmpty && providers.allSatisfy({ filtered($0).isEmpty })) {
       Section {
         Text(query.isEmpty ? ModelPickerRules.noModelsReported : "No models match your search.").foregroundStyle(Palette.muted)
-        if providers.isEmpty { Button("Retry loading models") { Task { await load() } } }
+        if providers.isEmpty { Button("Retry loading models") { Task { await load(refresh: true) } } }
       }
     }
     Section {
       LabeledContent("Selected model") {
-        Text(selection.model.isEmpty ? "None" : selection.model).foregroundStyle(Palette.muted)
+        Text(selectedDisplayName).foregroundStyle(Palette.muted)
       }
       if !selection.provider.isEmpty {
-        LabeledContent("Provider") { Text(selection.provider).foregroundStyle(Palette.muted) }
+        LabeledContent("Provider") { Text(selectedProviderName).foregroundStyle(Palette.muted) }
       }
-      if !loading && error == nil && !selection.model.isEmpty && !providers.contains(where: { $0.matches(selection.provider) && $0.models.contains(where: { $0.id == selection.model }) }) {
+      if !loading && error == nil && !selection.model.isEmpty && !providers.contains(where: { $0.matches(selection, fallbackHarness: currentHarness) && $0.models.contains(where: { $0.id == selection.model }) }) {
         Text(ModelPickerRules.savedModelKept).font(.footnote).foregroundStyle(Palette.muted)
       }
     }
-
+  }
+  private var selectedProvider: ModelProviderInfo? {
+    providers.first { $0.matches(selection, fallbackHarness: currentHarness) }
+  }
+  private var selectedDisplayName: String {
+    if let name = selectedProvider?.models.first(where: { $0.id == selection.model })?.name { return name }
+    return selection.model.isEmpty ? "None" : selection.model
+  }
+  private var selectedProviderName: String {
+    selectedProvider.map(providerTitle) ?? selection.provider
+  }
+  private func providerTitle(_ provider: ModelProviderInfo) -> String {
+    if let harness = provider.harness {
+      let label = Harness.label(harness)
+      if label.lowercased() != provider.name.lowercased() { return "\(label) · \(provider.name)" }
+    }
+    return provider.name
   }
   private func filtered(_ provider: ModelProviderInfo) -> [ModelInfo] {
-    provider.models.filter { query.isEmpty || "\(provider.name) \($0.name) \($0.id)".localizedCaseInsensitiveContains(query) }
+    guard !searchTerms.isEmpty else { return provider.models }
+    let harnessName = provider.harness.map { "\(Harness.label($0)) \($0)" } ?? ""
+    let aliases = (provider.aliases ?? []).joined(separator: " ")
+    return provider.models.filter { model in
+      let haystack = "\(harnessName) \(provider.name) \(provider.id) \(aliases) \(model.name) \(model.id)".lowercased()
+      return searchTerms.allSatisfy { haystack.contains($0) }
+    }
   }
   private var favoriteRows: [(choice: ModelChoice, provider: ModelProviderInfo, model: ModelInfo)] {
     favorites.compactMap { choice in
-      guard let provider = providers.first(where: { $0.matches(choice.provider) }),
+      guard let provider = providers.first(where: { $0.matches(choice, fallbackHarness: choice.harness == nil ? currentHarness : nil) }),
         let model = filtered(provider).first(where: { $0.id == choice.model }) else { return nil }
       return (choice, provider, model)
     }
   }
   @ViewBuilder private func row(_ provider: ModelProviderInfo, _ model: ModelInfo, showProvider: Bool = false) -> some View {
-    let choice = ModelChoice(provider: provider.id, model: model.id)
-    let selected = selection.model == model.id && provider.matches(selection.provider)
-    let favorite = favorites.first { $0.model == model.id && provider.matches($0.provider) }
+    let choice = ModelChoice(provider: provider.id, model: model.id, harness: provider.harness)
+    let selected = selection.model == model.id && provider.matches(selection, fallbackHarness: currentHarness)
+    let favorite = favorites.first { $0.model == model.id && provider.matches($0) }
+    let crossHarness = currentHarness != nil && provider.harness != nil && provider.harness != currentHarness
     let controls = HStack(spacing: 8) {
-      Button { choose(choice) } label: {
+      Button { choose(choice, provider) } label: {
         HStack {
           VStack(alignment: .leading, spacing: 4) {
-            Text(model.name).foregroundStyle(.primary)
-            if showProvider { Text(provider.name).font(.footnote).foregroundStyle(Palette.muted) }
+            HStack(spacing: 6) {
+              if showProvider {
+                ProviderIcon(provider: provider.id, harness: provider.harness, size: 13).foregroundStyle(Palette.muted)
+              }
+              Text(model.name).foregroundStyle(.primary)
+              if crossHarness && model.available {
+                Text("New session").font(.caption2).foregroundStyle(Palette.muted)
+                  .padding(.horizontal, 6).padding(.vertical, 2)
+                  .overlay(Capsule().stroke(Palette.line, lineWidth: 1))
+              }
+            }
+            if showProvider { Text(providerTitle(provider)).font(.footnote).foregroundStyle(Palette.muted) }
           }.frame(maxWidth: .infinity, alignment: .leading)
           if selected { Image(systemName: "checkmark").foregroundStyle(Palette.accent) }
         }.frame(minHeight: 44).contentShape(Rectangle())
@@ -114,20 +175,28 @@ struct ModelCatalogSections: View {
     else {
       VStack(alignment: .leading, spacing: 4) {
         controls
-        Text("Check provider credentials to use this model").font(.footnote).foregroundStyle(Palette.muted)
+        Text(model.unavailableReason ?? "Check provider credentials to use this model").font(.footnote).foregroundStyle(Palette.muted)
       }
     }
   }
-  private func load() async {
+  private func load(refresh: Bool = false) async {
     guard store.api != nil else { return }
     loading = true; error = nil
+    var params: [String] = []
+    if let botId { params.append("botId=\(APIClient.component(botId))") }
+    if scopeAll { params.append("scope=all") }
+    if let shared { params.append("shared=\(shared ? "1" : "0")") }
+    if refresh { params.append("refresh=1") }
+    let queryString = params.isEmpty ? "" : "?" + params.joined(separator: "&")
     // A stale answer leaves `loading` on for the load that replaced it.
     switch await store.attempt({ (context) -> ModelCatalog in
-      try await context.api.get("/models" + (botId.map { "?botId=\(APIClient.component($0))" } ?? ""))
+      try await context.api.get("/models" + queryString)
     }) {
     case .success(let catalog)?:
       providers = catalog.providers
-      if let selected = providers.first(where: { $0.matches(selection.provider) }) { expanded.insert(selected.id) }
+      if let selected = providers.first(where: { $0.matches(selection, fallbackHarness: currentHarness) }) {
+        expanded.insert(selected.sectionKey)
+      }
       loading = false
     case .failure(let failure)?: error = failure.localizedDescription; loading = false
     case nil: break
@@ -145,25 +214,38 @@ struct ModelCatalogSections: View {
 /// the model and provider with a chevron that opens the full catalog.
 struct ModelSelectionRow: View {
   var botId: String?
+  var shared: Bool? = nil
   var selection: ModelChoice
   var disabled = false
   var choose: (ModelChoice) -> Void
   @Environment(AppStore.self) private var store
   @State private var providerName: String?
+  @State private var modelDisplayName: String?
   var body: some View {
     NavigationLink {
-      ModelCatalogPage(botId: botId, selection: selection, disabled: disabled, choose: choose)
+      ModelCatalogPage(botId: botId, shared: shared, selection: selection, disabled: disabled, choose: choose)
     } label: {
-      VStack(alignment: .leading, spacing: 2) {
-        Text(selection.model.isEmpty ? "Choose a model" : selection.model).font(.headline)
-        Text(providerName ?? (selection.provider.isEmpty ? "Connected providers" : selection.provider))
-          .font(.caption).foregroundStyle(Palette.muted)
+      HStack(spacing: 10) {
+        ProviderIcon(provider: selection.provider, harness: selection.harness, size: 18).foregroundStyle(Palette.muted)
+        VStack(alignment: .leading, spacing: 2) {
+          Text(modelDisplayName ?? (selection.model.isEmpty ? "Choose a model" : selection.model)).font(.headline)
+          Text(providerName ?? (selection.provider.isEmpty ? "Connected providers" : selection.provider))
+            .font(.caption).foregroundStyle(Palette.muted)
+        }
       }.frame(minHeight: 44, alignment: .leading)
     }.accessibilityIdentifier("assistantModel")
-      .task(id: "\(botId ?? "default"):\(store.scope ?? ""):\(selection.provider)") {
-        guard let api = store.api, !selection.provider.isEmpty else { providerName = nil; return }
-        let catalog: ModelCatalog? = try? await api.get("/models" + (botId.map { "?botId=\(APIClient.component($0))" } ?? ""))
-        providerName = catalog?.providers.first { $0.matches(selection.provider) }?.name
+      .task(id: "\(botId ?? "default"):\(store.scope ?? ""):\(selection.provider):\(selection.model):\(selection.harness ?? "")") {
+        guard let api = store.api, !selection.provider.isEmpty else {
+          providerName = nil; modelDisplayName = nil; return
+        }
+        var params: [String] = []
+        if let botId { params.append("botId=\(APIClient.component(botId))") }
+        else if let harness = selection.harness { params.append("harness=\(APIClient.component(harness))") }
+        let path = "/models" + (params.isEmpty ? "" : "?" + params.joined(separator: "&"))
+        let catalog: ModelCatalog? = try? await api.get(path)
+        let provider = catalog?.providers.first { $0.matches(selection, fallbackHarness: selection.harness) }
+        providerName = provider?.name
+        modelDisplayName = provider?.models.first { $0.id == selection.model }?.name
       }
   }
 }
@@ -171,18 +253,38 @@ struct ModelSelectionRow: View {
 /// The full searchable catalog, pushed from the settings row. Choosing a model returns to the form.
 struct ModelCatalogPage: View {
   var botId: String?
+  var shared: Bool? = nil
   var selection: ModelChoice
   var disabled = false
   var choose: (ModelChoice) -> Void
   @Environment(\.dismiss) private var dismiss
+  @State private var connectHarness: String?
+  @State private var catalogGeneration = 0
   var body: some View {
     Form {
-      ModelCatalogSections(botId: botId, selection: selection, disabled: disabled) { choice in
+      ModelCatalogSections(
+        botId: botId,
+        scopeAll: true,
+        shared: shared,
+        currentHarness: selection.harness,
+        selection: selection,
+        disabled: disabled,
+        onConnect: { connectHarness = $0 }
+      ) { choice, _ in
         choose(choice)
         dismiss()
-      }
+      }.id(catalogGeneration)
     }.accessibilityIdentifier("modelCatalogForm")
       .householdListBackground().navigationTitle("Model").navigationBarTitleDisplayMode(.inline)
+      .sheet(item: Binding(
+        get: { connectHarness.map(ConnectHarnessTarget.init) },
+        set: { connectHarness = $0?.id }
+      )) { target in
+        ProviderConnectSheet(harness: target.id) {
+          connectHarness = nil
+          catalogGeneration += 1
+        }
+      }
   }
 }
 
@@ -197,6 +299,8 @@ struct ChatModelSheet: View {
   @State private var error: String?
   @State private var confirmation: ComposerModelConfirmation?
   @State private var acceptedConfirmation: ComposerModelConfirmation?
+  @State private var connectHarness: String?
+  @State private var catalogGeneration = 0
   private var bot: Bot? { store.bootstrap?.bots.first { $0.id == botId } }
   private var blocked: Bool { !store.connected || store.sessionExpired || !store.supports(.botConfiguration) }
   var body: some View {
@@ -206,24 +310,16 @@ struct ChatModelSheet: View {
         if let bot {
           if bot.shared { Section { Text("Shared assistant: the model changes for your household.").font(.footnote).foregroundStyle(Palette.muted) } }
           if let error { Section { ErrorBanner(message: error) } }
-          Section {
-            if let settings {
-              InferenceChoice(title: "Reasoning", options: InferenceSettings.reasoningLevels, identifier: "inferenceReasoning",
-                label: { $0 == "none" ? "Off" : $0 == "xhigh" ? "Extra high" : $0.capitalized },
-                selection: Binding(get: { settings.reasoning }, set: { changeSettings(["reasoning": $0]) }))
-              InferenceChoice(title: "Speed", options: InferenceSettings.speeds, identifier: "inferenceSpeed",
-                label: { $0.capitalized },
-                selection: Binding(get: { settings.speed }, set: { changeSettings(["speed": $0]) }))
-              Text("Auto uses Fast at the start of each reply, then Normal. Available levels and speeds depend on the model.").font(.footnote).foregroundStyle(Palette.muted)
-            } else if settingsError == nil { ProgressView("Loading reasoning and speed…") }
-            if let settingsError {
-              ErrorBanner(message: settingsError)
-              Button("Retry reasoning and speed") { Task { await loadSettings() } }
-            }
-          } header: { Text("This conversation").foregroundStyle(Palette.muted) }
-            .disabled(busy || blocked)
-          ModelCatalogSections(botId: bot.id, selection: ModelChoice(provider: bot.provider ?? "", model: bot.model),
-            disabled: busy || blocked, choose: { save($0) })
+          inferenceSection(for: bot)
+          ModelCatalogSections(
+            botId: bot.id,
+            scopeAll: true,
+            currentHarness: bot.harness,
+            selection: ModelChoice(provider: bot.provider ?? "", model: bot.model, harness: bot.harness),
+            disabled: busy || blocked,
+            onConnect: { connectHarness = $0 },
+            choose: { choice, provider in save(choice, accountId: provider?.connection?.accountId) }
+          ).id(catalogGeneration)
         }
         }.listRowBackground(Palette.raised(scheme))
       }.accessibilityIdentifier("chatModelForm")
@@ -231,20 +327,65 @@ struct ChatModelSheet: View {
         .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() }.disabled(busy) } }
         .task(id: store.scope) { await loadSettings() }
         .sheet(item: $confirmation, onDismiss: performConfirmation) { item in
-          AssistantConfirmationSheet(title: "Use this model?", message: item.message,
-            acceptLabel: "Use this model", keepLabel: "Keep current model", destructive: false,
+          AssistantConfirmationSheet(title: item.title, message: item.message,
+            acceptLabel: item.acceptLabel, keepLabel: "Keep current model", destructive: false,
             accept: { acceptedConfirmation = item; confirmation = nil },
             keep: { confirmation = nil })
         }
+        .sheet(item: Binding(
+          get: { connectHarness.map(ConnectHarnessTarget.init) },
+          set: { connectHarness = $0?.id }
+        )) { target in
+          ProviderConnectSheet(harness: target.id) {
+            connectHarness = nil
+            catalogGeneration += 1
+          }
+        }
         .interactiveDismissDisabled(busy)
         .onChange(of: store.scope) { _, _ in dismiss() }
+    }
+  }
+  @ViewBuilder private func inferenceSection(for bot: Bot) -> some View {
+    let availableReasoning = settings?.options?.reasoning ?? InferenceSettings.reasoningLevels
+    let availableSpeeds = settings?.options?.speed ?? InferenceSettings.speeds
+    let showReasoning = settings?.options == nil || availableReasoning.count >= 2
+    let showSpeed = settings?.options == nil || availableSpeeds.count >= 2
+    if settings == nil || showReasoning || showSpeed || settingsError != nil {
+      Section {
+        if let settings {
+          if showReasoning {
+            InferenceChoice(title: "Reasoning", options: availableReasoning, identifier: "inferenceReasoning",
+              label: { $0 == "none" ? "Off" : $0 == "xhigh" ? "Extra high" : $0.capitalized },
+              selection: Binding(get: { settings.reasoning }, set: { changeSettings(["reasoning": $0]) }))
+          }
+          if showSpeed {
+            InferenceChoice(title: "Speed", options: availableSpeeds, identifier: "inferenceSpeed",
+              label: { $0.capitalized },
+              selection: Binding(get: { settings.speed }, set: { changeSettings(["speed": $0]) }))
+          }
+          Text(settings.options != nil
+            ? "Effort for \(bot.modelName ?? bot.model). Higher levels think longer and use more of your plan."
+            : "Auto uses Fast at the start of each reply, then Normal. Available levels and speeds depend on the model.")
+            .font(.footnote).foregroundStyle(Palette.muted)
+        } else if settingsError == nil { ProgressView("Loading reasoning and speed…") }
+        if let settingsError {
+          ErrorBanner(message: settingsError)
+          Button("Retry reasoning and speed") { Task { await loadSettings() } }
+        }
+      } header: { Text("This conversation").foregroundStyle(Palette.muted) }
+        .disabled(busy || blocked)
     }
   }
   private func performConfirmation() {
     guard let accepted = acceptedConfirmation else { return }
     acceptedConfirmation = nil
     guard accepted.scope == store.scope, accepted.botId == botId else { return }
-    save(accepted.choice, confirmed: true)
+    save(
+      accepted.choice,
+      accountId: accepted.accountId,
+      confirmed: accepted.kind == "model",
+      harnessConfirmed: accepted.kind == "harness" || accepted.harnessConfirmed
+    )
   }
   private func loadSettings() async {
     settingsError = nil
@@ -261,8 +402,24 @@ struct ChatModelSheet: View {
       if let value { settings = value }
     }
   }
-  private func save(_ choice: ModelChoice, confirmed: Bool = false) {
+  private func save(_ choice: ModelChoice, accountId: String? = nil, confirmed: Bool = false, harnessConfirmed: Bool = false) {
     guard let bot, !busy, !blocked else { return }
+    let switchingHarness = choice.harness != nil && bot.harness != nil && choice.harness != bot.harness
+    if switchingHarness && !harnessConfirmed, let nextHarness = choice.harness {
+      let label = Harness.label(nextHarness)
+      confirmation = ComposerModelConfirmation(
+        kind: "harness",
+        harnessConfirmed: false,
+        title: "Switch to \(label)?",
+        acceptLabel: "Switch to \(label)",
+        choice: choice,
+        accountId: accountId,
+        message: "Starts a fresh session on \(label). Your chat history stays.",
+        scope: store.scope,
+        botId: botId
+      )
+      return
+    }
     busy = true; error = nil
     Task {
       switch await store.attempt(busy: $busy, { (context) -> Void in
@@ -270,14 +427,31 @@ struct ChatModelSheet: View {
         try context.checkCurrent()
         var input = BotInput(bot: detail)
         input.model = choice.model; input.provider = choice.provider; input.confirmModel = confirmed
+        if switchingHarness {
+          input.harness = choice.harness
+          input.credentialId = accountId
+        }
         let _: Bot = try await context.api.write("/bots/\(APIClient.component(bot.id))", input, method: "PATCH")
         try context.checkCurrent()
         await store.refreshBootstrap()
       }) {
       case .success?: dismiss()
       case .failure(let failure)?:
-        if (failure as? APIError)?.confirmRequired == true {
-          confirmation = ComposerModelConfirmation(choice: choice, message: failure.localizedDescription, scope: store.scope, botId: botId)
+        if (failure as? APIError)?.code == "credential_required", let target = choice.harness ?? bot.harness {
+          error = nil
+          connectHarness = target
+        } else if (failure as? APIError)?.confirmRequired == true {
+          confirmation = ComposerModelConfirmation(
+            kind: "model",
+            harnessConfirmed: harnessConfirmed,
+            title: "Use this model?",
+            acceptLabel: "Use this model",
+            choice: choice,
+            accountId: accountId,
+            message: failure.localizedDescription,
+            scope: store.scope,
+            botId: botId
+          )
         } else { error = failure.localizedDescription }
       case nil: break
       }
@@ -285,13 +459,179 @@ struct ChatModelSheet: View {
   }
 }
 
+private struct ConnectHarnessTarget: Identifiable { let id: String }
+
 private struct ComposerModelConfirmation: Identifiable {
+  let kind: String
+  let harnessConfirmed: Bool
+  let title: String
+  let acceptLabel: String
   let choice: ModelChoice
+  let accountId: String?
   let message: String
   let scope: String?
   let botId: String
   var id: ModelChoice { choice }
 }
+
+/// Inline connect sheet for hooking up Codex, Claude Code, or API-key providers from iOS.
+struct ProviderConnectSheet: View {
+  var harness: String
+  var onConnected: () -> Void
+  @Environment(AppStore.self) private var store
+  @Environment(\.dismiss) private var dismiss
+  @Environment(\.openURL) private var openURL
+  @State private var overview: ProviderAccountsOverview?
+  @State private var source = "cli_login"
+  @State private var useHostHome = false
+  @State private var scope = "personal"
+  @State private var label = ""
+  @State private var apiKey = ""
+  @State private var busy = false
+  @State private var error: String?
+  @State private var flow: ProviderLoginFlow?
+  private var method: ProviderMethodInfo? { overview?.methods.first { $0.harness == harness } }
+  private func safeExternalURL(_ raw: String?) -> URL? {
+    guard let raw, let url = URL(string: raw), let scheme = url.scheme?.lowercased() else { return nil }
+    if scheme == "https" { return url }
+    if scheme == "http", let host = url.host?.lowercased(), host == "localhost" || host == "127.0.0.1" { return url }
+    return nil
+  }
+  var body: some View {
+    NavigationStack {
+      Form {
+        if let error { Section { ErrorBanner(message: error) } }
+        if let flow {
+          Section("Sign in") {
+            Text(flow.message)
+            if let code = flow.userCode {
+              LabeledContent("Code") { Text(code).font(.title3.monospaced().bold()) }
+              Button("Copy code") { UIPasteboard.general.string = code }
+            }
+            if let command = flow.command {
+              Text(command).font(.caption.monospaced()).textSelection(.enabled)
+              Button("Copy command") { UIPasteboard.general.string = command }
+            }
+            if let url = safeExternalURL(flow.url) {
+              Button("Open sign-in page") { openURL(url) }
+            }
+            Button("Check again") { Task { await check(accountId: flow.accountId) } }.disabled(busy)
+          }
+        } else {
+          Section("Connection method") {
+            if overview?.canManageHousehold == true && method?.hostLoginDetected == true {
+              Button("Use existing host sign-in") {
+                source = "cli_login"; useHostHome = true
+                Task { await connect() }
+              }.disabled(busy)
+            }
+            if method?.sources.contains("cli_login") ?? (harness == "codex" || harness == "claude-code") {
+              Button(harness == "codex" ? "Sign in with ChatGPT (device code)" : "Sign in with Claude CLI") {
+                source = "cli_login"; useHostHome = false
+                Task { await connect() }
+              }.disabled(busy)
+            }
+          }
+          Section("API key") {
+            TextField("Optional label", text: $label)
+            SecureField(harness == "claude-code" ? "Anthropic API key" : "OpenAI API key", text: $apiKey)
+            if overview?.canManageHousehold == true {
+              Picker("Scope", selection: $scope) {
+                Text("Personal").tag("personal")
+                Text("Household").tag("household")
+              }
+            }
+            Button("Connect with API key") {
+              source = "stored_key"
+              Task { await connect() }
+            }.disabled(busy || apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+          }
+        }
+      }.navigationTitle("Connect \(Harness.label(harness))").navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+          ToolbarItem(placement: .cancellationAction) {
+            Button("Close") { Task { await closeAndCancel() } }.disabled(busy)
+          }
+        }
+        .task { await loadOverview() }
+        .task(id: flow?.flowId) { await pollPendingFlow() }
+    }
+  }
+  private func loadOverview() async {
+    overview = await store.run(error: $error) { try await $0.api.get("/provider-accounts") }
+  }
+  private func defaultLabel(for source: String) -> String {
+    let base = Harness.label(harness)
+    if source == "stored_key" { return "\(base) API key" }
+    if harness == "codex" { return "Codex (ChatGPT)" }
+    return base
+  }
+  private func connect() async {
+    busy = true; error = nil
+    struct Body: Encodable {
+      var harness: String; var source: String; var scope: String
+      var label: String?; var apiKey: String?; var useHostHome: Bool?
+    }
+    let effectiveScope = source == "cli_login"
+      ? "personal"
+      : (overview?.canManageHousehold == true ? scope : "personal")
+    let trimmedLabel = label.trimmingCharacters(in: .whitespacesAndNewlines)
+    let body = Body(
+      harness: harness,
+      source: source,
+      scope: effectiveScope,
+      label: trimmedLabel.isEmpty ? defaultLabel(for: source) : trimmedLabel,
+      apiKey: source == "stored_key" ? apiKey.trimmingCharacters(in: .whitespacesAndNewlines) : nil,
+      useHostHome: source == "cli_login" ? useHostHome : nil
+    )
+    let result: CreateProviderAccountResponse? = await store.run(busy: $busy, error: $error) {
+      try await $0.api.write("/provider-accounts", body, method: "POST")
+    }
+    apiKey = ""
+    if let result {
+      if let nextFlow = result.flow, nextFlow.status == "pending" {
+        flow = nextFlow
+      } else if result.account.state == "connected" {
+        onConnected(); dismiss()
+      } else {
+        error = result.account.detail ?? "Account was saved, but sign-in could not start. Try again."
+      }
+    }
+  }
+  private func pollPendingFlow() async {
+    guard let flowId = flow?.flowId, flow?.status == "pending" else { return }
+    while !Task.isCancelled {
+      try? await Task.sleep(for: .milliseconds(2500))
+      if Task.isCancelled { return }
+      guard let api = store.api, flow?.flowId == flowId, flow?.status == "pending" else { return }
+      guard let next: ProviderLoginFlow = try? await api.get("/provider-accounts/flows/\(APIClient.component(flowId))") else { continue }
+      flow = next
+      if next.status == "approved" {
+        onConnected(); dismiss(); return
+      }
+      if next.status != "pending" {
+        error = next.message
+        return
+      }
+    }
+  }
+  private func closeAndCancel() async {
+    if let flowId = flow?.flowId, flow?.status == "pending", let api = store.api {
+      let _: ProviderLoginFlow? = try? await api.write("/provider-accounts/flows/\(APIClient.component(flowId))", EmptyBody(), method: "DELETE")
+    }
+    dismiss()
+  }
+  private func check(accountId: String) async {
+    busy = true; error = nil
+    let checked: ProviderAccount? = await store.run(busy: $busy, error: $error) {
+      try await $0.api.write("/provider-accounts/\(APIClient.component(accountId))/check", EmptyBody(), method: "POST")
+    }
+    if checked?.state == "connected" { onConnected(); dismiss() }
+    else if let detail = checked?.detail { error = detail }
+  }
+}
+
+private struct EmptyBody: Encodable {}
 
 /// One inference setting. A few options read best as a segmented control, which shows every
 /// choice and takes one tap; a long list, or one too wide for the row, stays a menu.
@@ -328,7 +668,7 @@ struct InferenceChoice: View {
 enum ModelPickerRules {
   static let favoriteLimit = 100
   static let noModelsForProvider = "No models reported. Check this provider's connection."
-  static let noModelsReported = "No connected models were reported. Configure a provider credential, then retry."
+  static let noModelsReported = "No connected models were reported. Connect Codex, Claude, or another provider, then retry."
   static let savedModelKept = "Your saved model is kept. It was not included in the current model catalog."
   /// Refresh has nothing to refresh during a load error, where Retry is offered, or with an empty catalog.
   static func refreshVisible(error: String?, providerCount: Int) -> Bool { error == nil && providerCount > 0 }

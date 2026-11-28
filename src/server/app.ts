@@ -73,6 +73,8 @@ import {
 } from "./direct-routes.js";
 import { apiRoute } from "./api-route.js";
 import { installShutdown } from "./shutdown.js";
+import { installProviderAccountRoutes } from "./provider-account-routes.js";
+import type { ProviderAccountsService } from "./provider-accounts.js";
 
 /**
  * Builds the app: plugins and hooks, the collaborators routes share, each route group's install,
@@ -100,6 +102,8 @@ export async function createApp(
     probeHarnesses?: () => Promise<HarnessOption[]>;
     /** Closes what the runtime's turns use, such as the WildBots MCP server, once the runtime has closed. */
     closeServices?: () => Promise<void>;
+    /** Model provider sign-ins and keys for native harnesses. Without it the routes answer 409. */
+    providerAccounts?: ProviderAccountsService;
   } = {},
 ) {
   const store = options.store ?? new Store(config.database);
@@ -156,6 +160,10 @@ export async function createApp(
   await installIntegrationsRoutes(app, runtime, {
     origin: config.origin,
     canManage: canManageIntegrations,
+  });
+  installProviderAccountRoutes(app, {
+    service: options.providerAccounts,
+    canManageHousehold: canManageIntegrations,
   });
   await installComputerRoutes(app, config, store, runtime, () => false);
   await installTerminalRequestRoutes(app, config, store, runtime);
@@ -336,6 +344,7 @@ export async function createApp(
     await mains.stop();
     await worker.stop();
     try {
+      await options.providerAccounts?.close();
       await runtime.close();
     } finally {
       await options.closeServices?.();

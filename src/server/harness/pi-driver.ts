@@ -15,8 +15,10 @@ import os from "node:os";
 import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
 
-import type { ModelProvider } from "../../shared/types.js";
+import type { ModelProvider, ReasoningLevel } from "../../shared/types.js";
+import { launchEnvironment } from "./driver.js";
 import type {
+  HarnessAuthContext,
   HarnessDriver,
   HarnessDriverCapabilities,
   HarnessEvent,
@@ -135,6 +137,15 @@ function fallbackModelProviders(warning: string): ModelProvider[] {
 }
 
 /** Groups Pi `get_available_models` entries (already filtered to configured auth) by provider. */
+const PI_REASONING_LEVELS: readonly ReasoningLevel[] = [
+  "none",
+  "minimal",
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+];
+
 export function piModelProviders(models: unknown): ModelProvider[] {
   const byProvider = new Map<string, ModelProvider>();
   if (!Array.isArray(models)) return [];
@@ -148,7 +159,15 @@ export function piModelProviders(models: unknown): ModelProvider[] {
       byProvider.set(provider, entry);
     }
     if (entry.models.some((existing) => existing.id === id)) continue;
-    entry.models.push({ id, name: recordString(model, "name") || id, available: true });
+    entry.models.push({
+      id,
+      name: recordString(model, "name") || id,
+      available: true,
+      // Pi reports whether a model thinks; its levels map onto WildBots reasoning names.
+      ...(recordField(model, "reasoning") === true
+        ? { reasoning: { levels: [...PI_REASONING_LEVELS] } }
+        : {}),
+    });
   }
   return [...byProvider.values()];
 }
@@ -1186,13 +1205,13 @@ export function createPiDriver(options: PiDriverOptions = {}): HarnessDriver {
     return { available: true, version };
   }
 
-  async function listModels(): Promise<ModelProvider[]> {
+  async function listModels(ctx?: HarnessAuthContext): Promise<ModelProvider[]> {
     // A short-lived, side-effect-free process: no session file, no extensions, no network refresh.
     const rpc = new PiRpcProcess({
       command,
       args: [...prefixArgs, "--mode", "rpc", "--no-session", "--no-extensions", "--offline"],
       cwd: os.homedir(),
-      env: baseEnv(),
+      env: launchEnvironment(baseEnv(), ctx?.env, ctx?.unsetEnv),
       requestTimeoutMs,
       onRecord: () => undefined,
       onExit: () => undefined,
@@ -1226,7 +1245,7 @@ export function createPiDriver(options: PiDriverOptions = {}): HarnessDriver {
     if (spec.model.length > 0) args.push("--model", spec.model);
     const thinking = piThinkingLevel(spec.reasoning);
     if (thinking !== undefined) args.push("--thinking", thinking);
-    const env: NodeJS.ProcessEnv = { ...baseEnv(), ...spec.env };
+    const env = launchEnvironment(baseEnv(), spec.env, spec.unsetEnv);
     // Inherited bridge settings belong to some other session.
     delete env[PI_MCP_CONFIG_ENV];
     delete env[PI_APPROVAL_ENV];

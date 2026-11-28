@@ -22,15 +22,27 @@
 import { execFile } from "node:child_process";
 import { userInfo } from "node:os";
 import { promisify } from "node:util";
-import type { ModelProvider } from "../../shared/types.js";
-import type {
-  HarnessDriver,
-  HarnessEvent,
-  HarnessMcpServerSpec,
-  HarnessQuestion,
-  HarnessSession,
-  HarnessSessionSpec,
-  HarnessTurnInput,
+import {
+  reasoningLevels,
+  type ModelProvider,
+  type ReasoningLevel,
+  type ServiceTier,
+} from "../../shared/types.js";
+import {
+  checkVendorKey,
+  launchEnvironment,
+  reasoningInfo,
+  speedInfo,
+  type HarnessAuthContext,
+  type HarnessAuthStatus,
+  type HarnessDriver,
+  type HarnessEvent,
+  type HarnessLoginFlow,
+  type HarnessMcpServerSpec,
+  type HarnessQuestion,
+  type HarnessSession,
+  type HarnessSessionSpec,
+  type HarnessTurnInput,
 } from "./driver.js";
 import {
   JsonRpcError,
@@ -43,6 +55,28 @@ import {
 
 const execFileAsync = promisify(execFile);
 const DEFAULT_MODEL_CACHE_TTL_MS = 5 * 60_000;
+/** ChatGPT device codes stay valid for 15 minutes. */
+const DEVICE_LOGIN_TTL_MS = 15 * 60_000;
+const API_KEY_PROVIDER = "openai-api";
+/**
+ * With an OpenAI API key, Codex must bill the Platform API key instead of a ChatGPT login. This
+ * provider reads OPENAI_API_KEY and never asks for ChatGPT auth.
+ */
+const API_KEY_PROVIDER_ARGS = [
+  "-c",
+  `model_provider="${API_KEY_PROVIDER}"`,
+  "-c",
+  `model_providers.${API_KEY_PROVIDER}.name="OpenAI"`,
+  "-c",
+  `model_providers.${API_KEY_PROVIDER}.base_url="https://api.openai.com/v1"`,
+  "-c",
+  `model_providers.${API_KEY_PROVIDER}.env_key="OPENAI_API_KEY"`,
+  "-c",
+  `model_providers.${API_KEY_PROVIDER}.wire_api="responses"`,
+  "-c",
+  `model_providers.${API_KEY_PROVIDER}.requires_openai_auth=false`,
+] as const;
+const SIGNED_OUT_WARNING = "Sign in to Codex with ChatGPT or connect an OpenAI API key.";
 type Rpc = ReturnType<typeof openJsonRpcStdio>;
 type WireObject = Record<string, unknown>;
 
@@ -137,6 +171,26 @@ function turnInput(input: HarnessTurnInput) {
   return [...(prompt ? [{ type: "text", text: prompt, text_elements: [] }] : []), ...images];
 }
 
+/** Codex tier IDs WildBots offers: Standard is `normal`; Fast (or priority processing) is `fast`. */
+function codexSpeed(tierId: string): ServiceTier | undefined {
+  if (tierId === "default") return "normal";
+  if (tierId === "fast" || tierId === "priority") return "fast";
+  return undefined;
+}
+
+function codexReasoning(effort: string): ReasoningLevel | undefined {
+  return reasoningLevels.find((level) => level === effort);
+}
+
+/** Inserts config overrides before the `app-server` subcommand so they apply to the whole CLI. */
+function withConfigArgs(args: readonly string[], extra: readonly string[]): string[] {
+  if (!extra.length) return [...args];
+  const at = args.lastIndexOf("app-server");
+  return at < 0 ? [...args, ...extra] : [...args.slice(0, at), ...extra, ...args.slice(at)];
+}
+
+const usesApiKey = (env: Record<string, string> | undefined) => Boolean(env?.OPENAI_API_KEY);
+
 function mapModel(model: WireObject, authenticated: boolean): CodexModelProvider["models"] {
   const id = string(model.model) ?? string(model.id);
   if (!id || model.hidden === true) return [];
@@ -152,20 +206,76 @@ function mapModel(model: WireObject, authenticated: boolean): CodexModelProvider
   }
   if (!tiers.some((tier) => tier.id === "default"))
     tiers.unshift({ id: "default", name: "Standard", description: undefined });
+  const supportedReasoningEfforts = objects(model.supportedReasoningEfforts).flatMap(
+    ({ reasoningEffort }) => (typeof reasoningEffort === "string" ? [reasoningEffort] : []),
+  );
+  const defaultReasoningEffort = string(model.defaultReasoningEffort);
+  const defaultServiceTier =
+    tiers.find((tier) => tier.id === model.defaultServiceTier)?.id ?? "default";
+  const levels = supportedReasoningEfforts.flatMap((effort) => codexReasoning(effort) ?? []);
+  const speeds = [...new Set(tiers.flatMap((tier) => codexSpeed(tier.id) ?? []))];
+  const reasoning = reasoningInfo(
+    levels,
+    defaultReasoningEffort ? codexReasoning(defaultReasoningEffort) : undefined,
+  );
+  const speed = speedInfo(speeds, codexSpeed(defaultServiceTier));
   return [
     {
       id,
       name: string(model.displayName) ?? id,
       available: authenticated,
-      supportedReasoningEfforts: objects(model.supportedReasoningEfforts).flatMap(
-        ({ reasoningEffort }) => (typeof reasoningEffort === "string" ? [reasoningEffort] : []),
-      ),
-      defaultReasoningEffort: string(model.defaultReasoningEffort),
+      ...(reasoning ? { reasoning } : {}),
+      ...(speed ? { speeds: speed } : {}),
+      supportedReasoningEfforts,
+      defaultReasoningEffort,
       serviceTiers: tiers,
-      defaultServiceTier:
-        tiers.find((tier) => tier.id === model.defaultServiceTier)?.id ?? "default",
+      defaultServiceTier,
     },
   ];
+}
+
+type CodexModel = CodexModelProvider["models"][number];
+
+/** Effort Codex accepts for this model, dropping a stored level the catalog says it lacks. */
+export function codexEffort(
+  reasoning: string | undefined,
+  model: CodexModel | undefined,
+): string | undefined {
+  if (!reasoning) return undefined;
+  if (!model) return reasoning;
+  return model.supportedReasoningEfforts.includes(reasoning) ? reasoning : undefined;
+}
+
+/** The thread's service tier, translated to this model's tier IDs and dropped when unsupported. */
+export function codexServiceTier(
+  speed: string | undefined,
+  model: CodexModel | undefined,
+): string | undefined {
+  if (speed === undefined || speed === "auto" || speed === "ultrafast") return undefined;
+  if (speed === "normal") return "default";
+  if (!model) return speed;
+  if (speed === "fast")
+    return model.serviceTiers.find((tier) => codexSpeed(tier.id) === "fast")?.id;
+  return model.serviceTiers.some((tier) => tier.id === speed) ? speed : undefined;
+}
+
+function accountLabel(account: WireObject): string | undefined {
+  return (
+    string(account.email) ??
+    string(account.planType) ??
+    (string(account.type) === "apiKey" ? "API key" : string(account.type))
+  );
+}
+
+function accountStatus(response: WireObject, apiKey: boolean): HarnessAuthStatus {
+  const account = response.account == null ? undefined : object(response.account);
+  if (account) return { state: "connected", accountLabel: accountLabel(account) };
+  if (response.requiresOpenaiAuth === false)
+    return {
+      state: "connected",
+      ...(apiKey ? { accountLabel: "API key" } : {}),
+    };
+  return { state: "signed_out", detail: SIGNED_OUT_WARNING };
 }
 
 async function initialize(rpc: Rpc) {
@@ -177,16 +287,49 @@ async function initialize(rpc: Rpc) {
 }
 
 export function createCodexDriver(options: CodexDriverOptions = {}): HarnessDriver & {
-  listModels(): Promise<CodexModelProvider[]>;
+  listModels(ctx?: HarnessAuthContext): Promise<CodexModelProvider[]>;
 } {
   const command = options.command ?? "codex";
   const args = options.args ?? ["app-server"];
-  const environment = () => ({ ...process.env, ...options.env });
-  const transport = { command, args, requestTimeoutMs: options.requestTimeoutMs ?? 15_000 };
+  const environment = (ctx?: Pick<HarnessAuthContext, "env" | "unsetEnv">) =>
+    launchEnvironment({ ...process.env, ...options.env }, ctx?.env, ctx?.unsetEnv);
+  const requestTimeoutMs = options.requestTimeoutMs ?? 15_000;
+  const transportFor = (env: Record<string, string> | undefined) => ({
+    command,
+    args: withConfigArgs(args, usesApiKey(env) ? API_KEY_PROVIDER_ARGS : []),
+    requestTimeoutMs,
+  });
   const modelCacheTtlMs = options.modelCacheTtlMs ?? DEFAULT_MODEL_CACHE_TTL_MS;
   const clock = options.now ?? Date.now;
-  let cachedModels: { at: number; providers: CodexModelProvider[] } | undefined;
-  let pendingModels: Promise<CodexModelProvider[]> | undefined;
+  const cachedModels = new Map<string, { at: number; providers: CodexModelProvider[] }>();
+  const pendingModels = new Map<string, Promise<CodexModelProvider[]>>();
+  const keyOf = (ctx?: HarnessAuthContext) => ctx?.cacheKey ?? "";
+
+  /** A short-lived app-server for one account, for catalog and auth calls. */
+  async function withRpc<T>(
+    ctx: HarnessAuthContext | undefined,
+    work: (rpc: Rpc) => Promise<T>,
+  ): Promise<T> {
+    const rpc = openJsonRpcStdio({
+      ...transportFor(ctx?.env),
+      env: environment(ctx),
+    });
+    try {
+      await initialize(rpc);
+      return await work(rpc);
+    } finally {
+      await rpc.close();
+    }
+  }
+
+  function knownModel(modelId: string): CodexModel | undefined {
+    for (const entry of cachedModels.values())
+      for (const provider of entry.providers) {
+        const model = provider.models.find((candidate) => candidate.id === modelId);
+        if (model) return model;
+      }
+    return undefined;
+  }
 
   return {
     id: "codex",
@@ -223,55 +366,169 @@ export function createCodexDriver(options: CodexDriverOptions = {}): HarnessDriv
         return { available: false, reason };
       }
     },
-    listModels() {
-      if (modelCacheTtlMs > 0 && cachedModels && clock() - cachedModels.at < modelCacheTtlMs) {
-        return Promise.resolve(cachedModels.providers);
+    listModels(ctx) {
+      const key = keyOf(ctx);
+      const cached = cachedModels.get(key);
+      if (modelCacheTtlMs > 0 && cached && clock() - cached.at < modelCacheTtlMs) {
+        return Promise.resolve(cached.providers);
       }
-      pendingModels ??= (async (): Promise<CodexModelProvider[]> => {
-        const rpc = openJsonRpcStdio({ ...transport, env: environment() });
+      const pending = pendingModels.get(key);
+      if (pending) return pending;
+      const listing = withRpc(ctx, async (rpc): Promise<CodexModelProvider[]> => {
+        const account = object(await rpc.request("account/read", { refreshToken: false }));
+        const authenticated = account.requiresOpenaiAuth === false || account.account != null;
+        const models = new Map<string, CodexModel>();
+        const seenCursors = new Set<string>();
+        let cursor: string | undefined;
+        do {
+          const page = object(await rpc.request("model/list", { cursor, includeHidden: false }));
+          if (!Array.isArray(page.data)) throw new Error("Codex returned an invalid model list");
+          for (const model of objects(page.data).flatMap((model) =>
+            mapModel(model, authenticated),
+          )) {
+            models.set(model.id, model);
+          }
+          cursor = string(page.nextCursor);
+          if (cursor && seenCursors.has(cursor))
+            throw new Error("Codex repeated a model list cursor");
+          if (cursor) seenCursors.add(cursor);
+        } while (cursor);
+        const providers: CodexModelProvider[] = [
+          {
+            id: "codex",
+            name: "Codex",
+            authenticated,
+            ...(authenticated ? {} : { warning: SIGNED_OUT_WARNING }),
+            models: [...models.values()],
+          },
+        ];
+        if (authenticated && modelCacheTtlMs > 0) {
+          cachedModels.set(key, { at: clock(), providers });
+        }
+        return providers;
+      }).finally(() => {
+        pendingModels.delete(key);
+      });
+      pendingModels.set(key, listing);
+      return listing;
+    },
+    invalidateModels(cacheKey) {
+      if (cacheKey === undefined) cachedModels.clear();
+      else cachedModels.delete(cacheKey);
+    },
+    auth: {
+      status: (ctx) =>
+        withRpc(ctx, async (rpc) =>
+          accountStatus(
+            object(await rpc.request("account/read", { refreshToken: false })),
+            usesApiKey(ctx.env),
+          ),
+        ),
+      async startLogin(ctx): Promise<HarnessLoginFlow> {
+        let settle!: {
+          resolve(status: HarnessAuthStatus): void;
+          reject(error: Error): void;
+        };
+        const completion = new Promise<HarnessAuthStatus>((resolve, reject) => {
+          settle = { resolve, reject };
+        });
+        // The caller may never await a failed completion, as when the person cancels.
+        completion.catch(() => undefined);
+        let loginId: string | undefined;
+        let finished = false;
+        const rpc = openJsonRpcStdio({
+          ...transportFor(ctx.env),
+          env: environment(ctx),
+          onNotification: ({ method, params }) => {
+            if (method !== "account/login/completed") return;
+            const result = object(params);
+            if (loginId === undefined || string(result.loginId) !== loginId) return;
+            void finish(
+              result.success === true
+                ? undefined
+                : new Error(string(result.error) ?? "Codex sign-in did not finish."),
+            );
+          },
+          onClose: () => {
+            if (!finished) void finish(new Error("Codex sign-in stopped before it finished."));
+          },
+        });
+        const expiry = setTimeout(() => {
+          void cancel().then(() => finish(new Error("The Codex sign-in code expired.")));
+        }, DEVICE_LOGIN_TTL_MS);
+        expiry.unref?.();
+        async function finish(error?: Error) {
+          if (finished) return;
+          finished = true;
+          clearTimeout(expiry);
+          try {
+            if (error) throw error;
+            const status = accountStatus(
+              object(await rpc.request("account/read", { refreshToken: false })),
+              false,
+            );
+            settle.resolve(status);
+          } catch (failure) {
+            settle.reject(failure instanceof Error ? failure : new Error(String(failure)));
+          } finally {
+            await rpc.close().catch(() => undefined);
+          }
+        }
+        async function cancel() {
+          if (finished || loginId === undefined) return;
+          await rpc.request("account/login/cancel", { loginId }).catch(() => undefined);
+          await finish(new Error("Codex sign-in was cancelled."));
+        }
         try {
           await initialize(rpc);
-          const account = object(await rpc.request("account/read", { refreshToken: false }));
-          const authenticated = account.requiresOpenaiAuth === false || account.account != null;
-          const models = new Map<string, CodexModelProvider["models"][number]>();
-          const seenCursors = new Set<string>();
-          let cursor: string | undefined;
-          do {
-            const page = object(await rpc.request("model/list", { cursor, includeHidden: false }));
-            if (!Array.isArray(page.data)) throw new Error("Codex returned an invalid model list");
-            for (const model of objects(page.data).flatMap((model) =>
-              mapModel(model, authenticated),
-            )) {
-              models.set(model.id, model);
-            }
-            cursor = string(page.nextCursor);
-            if (cursor && seenCursors.has(cursor))
-              throw new Error("Codex repeated a model list cursor");
-            if (cursor) seenCursors.add(cursor);
-          } while (cursor);
-          const providers: CodexModelProvider[] = [
-            { id: "codex", name: "Codex", authenticated, models: [...models.values()] },
-          ];
-          if (authenticated && modelCacheTtlMs > 0) {
-            cachedModels = { at: clock(), providers };
-          }
-          return providers;
-        } finally {
-          await rpc.close();
+          const started = object(
+            await rpc.request("account/login/start", {
+              type: "chatgptDeviceCode",
+            }),
+          );
+          loginId = string(started.loginId);
+          const userCode = string(started.userCode);
+          const url = string(started.verificationUrl);
+          if (!loginId || !userCode || !url)
+            throw new Error("Codex did not return a device sign-in code.");
+          return {
+            kind: "device_code",
+            url,
+            userCode,
+            expiresAt: clock() + DEVICE_LOGIN_TTL_MS,
+            completion,
+            cancel,
+          };
+        } catch (error) {
+          finished = true;
+          clearTimeout(expiry);
+          await rpc.close().catch(() => undefined);
+          throw error;
         }
-      })().finally(() => {
-        pendingModels = undefined;
-      });
-      return pendingModels;
+      },
+      async logout(ctx) {
+        await withRpc(ctx, (rpc) => rpc.request("account/logout"));
+        cachedModels.delete(keyOf(ctx));
+      },
+      validateKey: (key, signal) =>
+        checkVendorKey(
+          "https://api.openai.com/v1/models",
+          { Authorization: `Bearer ${key}` },
+          signal,
+        ),
     },
     async openSession(spec) {
       // This process launcher has no privilege broker. Never fall back to the host login.
       if (spec.osUser !== undefined && spec.osUser !== userInfo().username)
         throw new Error("Codex must be launched by the session's Unix account");
-      const session = new CodexSession(spec, {
-        ...transport,
-        env: { ...environment(), ...spec.env },
-      });
+      const session = new CodexSession(
+        spec,
+        {
+          ...transportFor(spec.env),
+          env: environment({ env: spec.env, unsetEnv: spec.unsetEnv }),
+        },
+        { apiKey: usesApiKey(spec.env), model: knownModel(spec.model) },
+      );
       await session.open();
       return session;
     },
@@ -293,6 +550,9 @@ class CodexSession implements HarnessSession {
     private readonly spec: HarnessSessionSpec,
     transport: Pick<Parameters<typeof openJsonRpcStdio>[0], "command" | "args" | "env"> & {
       requestTimeoutMs: number;
+    },
+    private readonly launch: { apiKey: boolean; model?: CodexModel } = {
+      apiKey: false,
     },
   ) {
     this.id = spec.sessionKey;
@@ -319,8 +579,9 @@ class CodexSession implements HarnessSession {
   async open() {
     const { spec } = this;
     try {
+      const effort = codexEffort(spec.reasoning, this.launch.model);
       const config = {
-        model_reasoning_effort: spec.reasoning || undefined,
+        model_reasoning_effort: effort,
         mcp_servers: spec.mcpServers && mcpConfig(spec.mcpServers),
       };
       await initialize(this.#rpc);
@@ -330,10 +591,13 @@ class CodexSession implements HarnessSession {
           ...(resuming ? { threadId: spec.resumeSessionId, excludeTurns: true } : {}),
           cwd: spec.cwd,
           model: spec.model || undefined,
-          modelProvider: spec.provider === "codex" ? undefined : spec.provider,
+          modelProvider: this.launch.apiKey
+            ? API_KEY_PROVIDER
+            : spec.provider === "codex"
+              ? undefined
+              : spec.provider,
           developerInstructions: spec.systemPrompt,
-          serviceTier:
-            spec.speed === "normal" ? "default" : spec.speed === "auto" ? undefined : spec.speed,
+          serviceTier: codexServiceTier(spec.speed, this.launch.model),
           sandbox: spec.fullPermissions ? "danger-full-access" : "workspace-write",
           approvalPolicy: spec.fullPermissions ? "never" : "on-request",
           config,
@@ -379,7 +643,7 @@ class CodexSession implements HarnessSession {
         threadId: this.#providerSessionId,
         clientUserMessageId: input.turnId,
         input: turnInput(input),
-        effort: this.spec.reasoning || undefined,
+        effort: codexEffort(this.spec.reasoning, this.launch.model),
         summary: "auto",
       });
       const providerId = string(object(object(response).turn).id);

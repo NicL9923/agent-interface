@@ -11,7 +11,7 @@ enum ProviderIconKey: String, CaseIterable {
   var assetName: String { "provider-\(rawValue)" }
   /// A slug matches a name when it is that name, or starts with it and a `-`, `_` or `.`.
   private static let names: [(ProviderIconKey, [String])] = [
-    (.anthropic, ["anthropic", "claude"]), (.openai, ["openai", "chatgpt"]), (.google, ["google", "gemini", "vertex"]),
+    (.anthropic, ["anthropic", "claude"]), (.openai, ["openai", "chatgpt", "codex"]), (.google, ["google", "gemini", "vertex", "antigravity"]),
     (.xai, ["xai", "x-ai", "x.ai", "grok"]), (.openrouter, []), (.nous, ["nous"]), (.ollama, ["ollama"]),
     (.mistral, ["mistral"]), (.deepseek, ["deepseek"]),
   ]
@@ -22,15 +22,27 @@ enum ProviderIconKey: String, CaseIterable {
       names.contains { slug == $0 || (slug.hasPrefix($0) && "-_.".contains(slug.dropFirst($0.count).first ?? " ")) }
     }?.0 ?? .generic
   }
+  static func key(for provider: String?, harness: String?) -> ProviderIconKey {
+    let fromProvider = key(for: provider)
+    if fromProvider != .generic { return fromProvider }
+    switch (harness ?? "").trimmingCharacters(in: .whitespaces).lowercased() {
+    case "codex": return .openai
+    case "claude-code", "claude": return .anthropic
+    case "antigravity", "agy": return .google
+    case "grok": return .xai
+    default: return fromProvider
+    }
+  }
 }
 
 /// A small monochrome provider mark in the current foreground color. The model's name beside it is
 /// the label, so it is hidden from VoiceOver.
 struct ProviderIcon: View {
   var provider: String?
+  var harness: String? = nil
   var size: CGFloat = 14
   var body: some View {
-    Image(ProviderIconKey.key(for: provider).assetName).renderingMode(.template).resizable().scaledToFit()
+    Image(ProviderIconKey.key(for: provider, harness: harness).assetName).renderingMode(.template).resizable().scaledToFit()
       .frame(width: size, height: size).accessibilityHidden(true)
   }
 }
@@ -45,7 +57,7 @@ struct ModelChipButton: View {
   var body: some View {
     Button(action: action) {
       if iconOnly {
-        ProviderIcon(provider: bot.provider, size: 20).foregroundStyle(.primary)
+        ProviderIcon(provider: bot.provider, harness: bot.harness, size: 20).foregroundStyle(.primary)
           .frame(width: 44, height: 44).contentShape(Rectangle())
       } else {
         chip
@@ -56,7 +68,7 @@ struct ModelChipButton: View {
   }
   private var chip: some View {
     HStack(spacing: 6) {
-      ProviderIcon(provider: bot.provider)
+      ProviderIcon(provider: bot.provider, harness: bot.harness)
       Text(bot.modelName ?? bot.model).lineLimit(1)
       Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold)).accessibilityHidden(true)
     }.font(.caption).foregroundStyle(Palette.muted).padding(.horizontal, 10).frame(height: 26)

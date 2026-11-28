@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { writeFileSync } from "node:fs";
+import { appendFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
@@ -23,6 +23,9 @@ let handshake = "new";
 let turnNumber = 0;
 let turnId;
 let completeAnswers = false;
+// Login scenarios: the account appears once a device-code sign-in completes.
+let signedIn = scenario !== "login" && scenario !== "login-fail" && scenario !== "signed-out";
+const apiKeyProvider = process.argv.includes('model_provider="openai-api"');
 
 function send(message) {
   return process.stdout.write(`${JSON.stringify(message)}\n`);
@@ -253,10 +256,46 @@ for await (const line of input) {
   switch (method) {
     case "account/read":
       assert.deepEqual(params, { refreshToken: false });
+      if (apiKeyProvider) {
+        // The API-key provider never asks for ChatGPT auth.
+        assert.equal(process.env.OPENAI_API_KEY, "sk-synthetic-openai-key");
+        reply(id, { requiresOpenaiAuth: false, account: null });
+        break;
+      }
       reply(id, {
         requiresOpenaiAuth: true,
-        account: scenario === "signed-out" ? null : { type: "chatgpt" },
+        account: signedIn ? { type: "chatgpt", email: "sam@example.net" } : null,
       });
+      break;
+    case "account/login/start":
+      assert.deepEqual(params, { type: "chatgptDeviceCode" });
+      assert.equal(process.env.CODEX_HOME ?? "", process.env.CODEX_MOCK_EXPECT_HOME ?? "");
+      reply(id, {
+        type: "chatgptDeviceCode",
+        loginId: "login-1",
+        userCode: "WILD-1234",
+        verificationUrl: "https://auth.openai.com/codex/device",
+      });
+      if (scenario === "login" || scenario === "login-fail")
+        setTimeout(() => {
+          signedIn = scenario === "login";
+          send({
+            method: "account/login/completed",
+            params: {
+              loginId: "login-1",
+              success: scenario === "login",
+              ...(scenario === "login" ? {} : { error: "The code was denied." }),
+            },
+          });
+        }, 30);
+      break;
+    case "account/login/cancel":
+      assert.deepEqual(params, { loginId: "login-1" });
+      reply(id, { status: "canceled" });
+      break;
+    case "account/logout":
+      signedIn = false;
+      reply(id, {});
       break;
     case "model/list":
       assert.equal(params.includeHidden, false);
@@ -290,6 +329,23 @@ for await (const line of input) {
     case "thread/resume": {
       assert.equal(params.cwd, process.cwd());
       if (scenario === "contract") {
+        notify("thread/started", { thread: { id: threadId } });
+        reply(id, { thread: { id: threadId } });
+        break;
+      }
+      if (scenario === "api-key" || scenario === "clamped") {
+        // Launch details the driver must translate, recorded for the test to compare.
+        appendFileSync(
+          process.env.CODEX_MOCK_RECORD,
+          `${JSON.stringify({
+            apiKeyProvider,
+            modelProvider: params.modelProvider ?? null,
+            serviceTier: params.serviceTier ?? null,
+            effort: params.config?.model_reasoning_effort ?? null,
+            openaiKey: process.env.OPENAI_API_KEY ?? null,
+            codexApiKey: process.env.CODEX_API_KEY ?? null,
+          })}\n`,
+        );
         notify("thread/started", { thread: { id: threadId } });
         reply(id, { thread: { id: threadId } });
         break;

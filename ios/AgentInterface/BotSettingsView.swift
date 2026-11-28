@@ -82,6 +82,8 @@ func settingsSavedNotice(patched: Bool, shared: Bool) -> String {
   return shared ? "Changes saved for both household members." : "Assistant saved."
 }
 
+private struct HarnessSheetTarget: Identifiable { let id: String }
+
 struct BotSettingsView: View {
   private let initialBot: Bot?
   var close: (() -> Void)?
@@ -146,6 +148,7 @@ struct BotSettingsView: View {
   /// Hermes's installed skills, for the lock and read actions on Behavior's skill rows.
   @State private var skillControl: HermesAutomationControls?
   @State private var readingSkill: HermesInstalledSkill?
+  @State private var connectHarness: String?
   @State private var progress = SaveProgress()
   private var advanced: Bool { store.bootstrap?.preferences.presentation == "advanced" }
 
@@ -172,6 +175,15 @@ struct BotSettingsView: View {
         acceptLabel: item.acceptLabel, keepLabel: item.keepLabel, destructive: item.destructive,
         accept: { acceptedConfirmation = item; confirmation = nil },
         keep: { confirmation = nil })
+    }
+    .sheet(item: Binding(
+      get: { connectHarness.map { HarnessSheetTarget(id: $0) } },
+      set: { connectHarness = $0?.id }
+    )) { target in
+      ProviderConnectSheet(harness: target.id) {
+        connectHarness = nil
+        notice = "Connected \(Harness.label(target.id)). Save changes to finish."
+      }
     }
     .fileImporter(
       isPresented: $portraitImport, allowedContentTypes: [.png, .jpeg, .webP],
@@ -508,13 +520,25 @@ struct BotSettingsView: View {
   }
   private var modelSection: some View {
     Section {
-      ModelSelectionRow(botId: bot?.id, selection: ModelChoice(provider: form.provider ?? "", model: form.model), disabled: busy || !store.supports(.botConfiguration)) {
+      ModelSelectionRow(
+        botId: bot?.id,
+        shared: form.shared,
+        selection: ModelChoice(
+          provider: form.provider ?? "",
+          model: form.model,
+          harness: form.harness ?? bot.map(Harness.of)
+        ),
+        disabled: busy || !store.supports(.botConfiguration)
+      ) {
         form.model = $0.model
         form.provider = $0.provider
+        if let chosenHarness = $0.harness, !chosenHarness.isEmpty {
+          form.harness = chosenHarness
+        }
         error = nil
       }
     } header: { settingsHeader("Model") } footer: {
-      Text("Model choices come from your connected harness providers. Star models to keep them handy.").foregroundStyle(Palette.muted)
+      Text("Model choices come from your connected providers. Star models to keep them handy.").foregroundStyle(Palette.muted)
     }
   }
   private var sharingSection: some View {
@@ -1040,6 +1064,9 @@ struct BotSettingsView: View {
             confirmation = store.bootstrap?.preferences.mainBotId == bot?.id
               ? .shareMain(name: savedName, checkIns: store.bootstrap?.preferences.checkIns?.enabled == true)
               : .shareLeftover(name: savedName)
+          } else if e.code == "credential_required" {
+            self.error = nil
+            connectHarness = form.harness ?? bot?.harness ?? "codex"
           } else if e.confirmRequired {
             self.error = nil
             confirmation = .model(warning: e.localizedDescription)
