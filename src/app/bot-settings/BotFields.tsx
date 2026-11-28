@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { Suspense, useRef, useState } from "react";
 import { Button } from "../../components/ui/button";
 import { Input } from "../../components/ui/input";
 import { Textarea } from "../../components/ui/textarea";
@@ -6,8 +6,10 @@ import { Icon } from "../../components/Icon";
 import { ModelSelector } from "../../components/ModelSelector";
 import { SettingsConfirmation } from "../../components/SettingsConfirmation";
 import { interactiveReplyInstructions } from "../../shared/reply-cards";
+import type { NativeHarnessKind } from "../../shared/harness";
 import { NativeSelect } from "../../components/ui/native-select";
-import type { Bootstrap, Bot } from "../../shared/types";
+import type { Bootstrap, Bot, ModelCatalog } from "../../shared/types";
+import { ProviderConnectDialog } from "../panels";
 import { harnessChoices, type BotForm } from "../harness";
 
 export function DescriptionField({
@@ -119,6 +121,7 @@ export function BehaviorFields({
   profile,
   savedHarness,
   bootstrap,
+  refreshToken: externalRefreshToken = 0,
   onModelChange,
   onFavoritesSaved,
 }: {
@@ -129,9 +132,16 @@ export function BehaviorFields({
   /** The harness the assistant runs on now; undefined while creating one. */
   savedHarness: string | undefined;
   bootstrap: Bootstrap;
+  /** Increment from parent (e.g. after inline credential_required recovery) to refresh the catalog. */
+  refreshToken?: number;
   onModelChange: () => void;
   onFavoritesSaved: () => void;
 }) {
+  const [connectHarness, setConnectHarness] = useState<NativeHarnessKind | null>(null);
+  const [refreshToken, setRefreshToken] = useState(0);
+  const [catalog, setCatalog] = useState<ModelCatalog>();
+  const harnessChanged = Boolean(form.harness && savedHarness && form.harness !== savedHarness);
+
   return (
     <>
       <label htmlFor="assistant-instructions">
@@ -167,22 +177,92 @@ export function BehaviorFields({
       </div>
       <HarnessField
         form={form}
-        setForm={setForm}
+        setForm={(next) => {
+          if (next.harness !== form.harness) {
+            setForm({ ...next, credentialId: undefined });
+          } else {
+            setForm(next);
+          }
+        }}
         saved={savedHarness}
         bootstrap={bootstrap}
         disabled={busy || !bootstrap.capabilities.botConfiguration.supported}
       />
       <ModelSelector
-        value={{ provider: form.provider || "", model: form.model }}
+        value={{
+          provider: form.provider || "",
+          model: form.model,
+          ...(form.harness ? { harness: form.harness } : {}),
+        }}
         profile={profile}
+        scope={harnessChanged ? undefined : "all"}
+        harness={harnessChanged ? form.harness : undefined}
+        currentHarness={savedHarness}
+        credentialId={form.credentialId}
+        shared={form.shared}
+        refreshToken={refreshToken + externalRefreshToken}
         favorites={bootstrap.preferences.modelFavorites || []}
         disabled={busy || !bootstrap.capabilities.botConfiguration.supported}
-        onChange={({ provider, model }) => {
-          setForm({ ...form, provider, model });
+        onCatalog={(loaded) => {
+          setCatalog(loaded);
+          if (harnessChanged && loaded.providers.length > 0) {
+            const currentStillValid = loaded.providers.some((provider) =>
+              provider.models.some((model) => model.id === form.model && model.available),
+            );
+            if (!currentStillValid) {
+              const firstProvider = loaded.providers.find((provider) =>
+                provider.models.some((model) => model.available),
+              );
+              const firstModel = firstProvider?.models.find((model) => model.available);
+              if (firstProvider && firstModel) {
+                setForm({
+                  ...form,
+                  provider: firstProvider.id,
+                  model: firstModel.id,
+                  ...(firstProvider.connection?.accountId
+                    ? { credentialId: firstProvider.connection.accountId }
+                    : {}),
+                });
+              }
+            }
+          }
+        }}
+        onChange={({ provider, model, harness: chosenHarness }) => {
+          const matched = catalog?.providers.find(
+            (entry) =>
+              (entry.id === provider || entry.aliases?.includes(provider)) &&
+              (!chosenHarness || !entry.harness || entry.harness === chosenHarness),
+          );
+          setForm({
+            ...form,
+            provider,
+            model,
+            ...(chosenHarness ? { harness: chosenHarness } : {}),
+            ...(matched?.connection?.accountId
+              ? { credentialId: matched.connection.accountId }
+              : {}),
+          });
           onModelChange();
         }}
         onFavoritesSaved={onFavoritesSaved}
+        onConnectProvider={(targetHarness) => setConnectHarness(targetHarness)}
       />
+      {connectHarness && (
+        <Suspense fallback={null}>
+          <ProviderConnectDialog
+            harness={connectHarness}
+            onClose={() => setConnectHarness(null)}
+            onConnected={(account) => {
+              setConnectHarness(null);
+              setRefreshToken((n) => n + 1);
+              if (account.harnesses[0]) {
+                setForm({ ...form, harness: account.harnesses[0], credentialId: account.id });
+              }
+              onFavoritesSaved();
+            }}
+          />
+        </Suspense>
+      )}
     </>
   );
 }

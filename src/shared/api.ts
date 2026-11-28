@@ -99,6 +99,13 @@ import type {
   UpdateTaskInput,
 } from "./tasks.js";
 import type {
+  CreateProviderAccountInput,
+  ProviderAccount,
+  ProviderAccountsOverview,
+  ProviderLoginFlow,
+  UpdateProviderAccountInput,
+} from "./provider-accounts.js";
+import type {
   Avatar,
   Bootstrap,
   Bot,
@@ -106,6 +113,7 @@ import type {
   Conversation,
   FileRef,
   InferenceSettings,
+  InferenceSettingsUpdate,
   ModelCatalog,
   ModelChoice,
   MorningBriefSettings,
@@ -406,7 +414,32 @@ export interface ApiRoutes {
   "PUT /preferences/main": { body: { botId: string | null }; response: Preferences };
   "PUT /preferences/check-ins": { body: CheckInSettings; response: Preferences };
   // --- End main assistant ---
-  "GET /models": { query: { botId?: string }; response: ModelCatalog };
+  "GET /models": {
+    query: {
+      botId?: string;
+      scope?: "bot" | "all";
+      harness?: string;
+      credentialId?: string;
+      shared?: "1" | "0";
+      refresh?: "1";
+    };
+    response: ModelCatalog;
+  };
+  "GET /provider-accounts": { response: ProviderAccountsOverview };
+  "POST /provider-accounts": {
+    body: CreateProviderAccountInput;
+    response: { account: ProviderAccount; flow?: ProviderLoginFlow };
+  };
+  "PATCH /provider-accounts/:id": {
+    body: UpdateProviderAccountInput;
+    response: ProviderAccount;
+  };
+  "DELETE /provider-accounts/:id": { response: Ok };
+  "POST /provider-accounts/:id/check": { response: ProviderAccount };
+  "POST /provider-accounts/:id/sign-in": { response: ProviderLoginFlow };
+  "POST /provider-accounts/:id/sign-out": { response: ProviderAccount };
+  "GET /provider-accounts/flows/:flowId": { response: ProviderLoginFlow };
+  "DELETE /provider-accounts/flows/:flowId": { response: ProviderLoginFlow };
   "POST /client-errors": { body: ClientErrorReport; response: Ok };
 
   "GET /bots": { query: { roster?: "lean" }; response: Bot[] };
@@ -430,7 +463,7 @@ export interface ApiRoutes {
   };
   "POST /bots/:id/portrait": { body: { prompt: string }; response: FileRef };
   "GET /bots/:id/inference": { response: InferenceSettings };
-  "PATCH /bots/:id/inference": { body: Partial<InferenceSettings>; response: InferenceSettings };
+  "PATCH /bots/:id/inference": { body: InferenceSettingsUpdate; response: InferenceSettings };
   "GET /bots/:id/tools": { response: Tool[] };
   "PUT /bots/:id/tools": { body: { ids: string[] }; response: Ok };
   "GET /bots/:id/skills": { response: Skill[] };

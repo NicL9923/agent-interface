@@ -76,6 +76,16 @@ export const ChannelCreateDialog = lazy(() =>
     default: module.ChannelCreateDialog,
   })),
 );
+export const ProviderConnectDialog = lazy(() =>
+  import("../components/ProviderConnectDialog").then((module) => ({
+    default: module.ProviderConnectDialog,
+  })),
+);
+export const ProviderAccountsPanel = lazy(() =>
+  import("../components/ProviderAccountsPanel").then((module) => ({
+    default: module.ProviderAccountsPanel,
+  })),
+);
 
 /** True once `active` has been, for panels that keep their state while closed but need not load until first use. */
 export function useOnceActive(active: boolean) {

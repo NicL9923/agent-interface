@@ -1,0 +1,82 @@
+import type {
+  CredentialHealthState,
+  CredentialRecord,
+  CredentialSource,
+  NativeHarnessKind,
+} from "./harness.js";
+import type { IntegrationFlow } from "./integrations.js";
+
+export type ProviderAccountState = CredentialHealthState;
+export type ProviderAccountScope = "personal" | "household";
+
+export interface ProviderAccount {
+  id: string;
+  label: string;
+  vendor: CredentialRecord["vendor"];
+  harnesses: NativeHarnessKind[];
+  source: CredentialSource;
+  /** True when reusing the host CLI's default home (~/.codex or ~/.claude). */
+  useHostHome?: boolean;
+  scope: ProviderAccountScope;
+  mine: boolean;
+  state: ProviderAccountState;
+  detail?: string;
+  accountLabel?: string;
+  keyHint?: string;
+  envVar?: string;
+  checkedAt?: string;
+  usedBy: number;
+  canManage: boolean;
+}
+
+export interface ProviderMethodInfo {
+  harness: NativeHarnessKind;
+  displayName: string;
+  vendor: CredentialRecord["vendor"];
+  cliAvailable: boolean;
+  cliVersion?: string;
+  cliReason?: string;
+  /** Sources this harness can be connected with. */
+  sources: CredentialSource[];
+  /** Default host environment variable name for `host_env` (e.g. OPENAI_API_KEY). */
+  defaultEnvVar?: string;
+  /** True when the host's default CLI home (~/.codex, ~/.claude, etc.) is already signed in. */
+  hostLoginDetected?: boolean;
+  hostLoginLabel?: string;
+}
+
+export interface ProviderAccountsOverview {
+  accounts: ProviderAccount[];
+  methods: ProviderMethodInfo[];
+  canManageHousehold: boolean;
+}
+
+export type ProviderLoginFlow = Pick<
+  IntegrationFlow,
+  "status" | "url" | "userCode" | "message" | "expiresAt"
+> & {
+  flowId: string;
+  kind: "device_code" | "host_command" | "connected";
+  command?: string;
+  accountId: string;
+};
+
+export interface CreateProviderAccountInput {
+  harness: NativeHarnessKind;
+  source: CredentialSource;
+  scope: ProviderAccountScope;
+  label?: string;
+  vendor?: CredentialRecord["vendor"];
+  /** Write-only API key for `stored_key`. Never returned or logged. */
+  apiKey?: string;
+  /** Host environment variable name for `host_env` (admin only). */
+  envVar?: string;
+  /** Reuse the host user's default CLI login (~/.codex, ~/.claude) for `cli_login`. */
+  useHostHome?: boolean;
+}
+
+export interface UpdateProviderAccountInput {
+  label?: string;
+  /** Write-only replacement API key for `stored_key`. Never returned or logged. */
+  apiKey?: string;
+}

@@ -60,6 +60,7 @@ describe("antigravity ACP driver", () => {
       modelCacheTtlMs: 60_000,
     });
     const first = await driver.listModels();
+    const reasoning = { levels: ["low", "medium", "high"] };
     expect(first).toEqual([
       {
         id: "google",
@@ -67,8 +68,9 @@ describe("antigravity ACP driver", () => {
         aliases: ["antigravity"],
         authenticated: true,
         models: [
-          { id: "gemini-4-neon", name: "Gemini 4 Neon", available: true },
-          { id: "gemini-3.8-flash", name: "Gemini 3.8 Flash", available: true },
+          // The session's advertised thought levels apply to whichever model it runs.
+          { id: "gemini-4-neon", name: "Gemini 4 Neon", available: true, reasoning },
+          { id: "gemini-3.8-flash", name: "Gemini 3.8 Flash", available: true, reasoning },
         ],
       },
     ]);
@@ -85,6 +87,17 @@ describe("antigravity ACP driver", () => {
       .split("\n")
       .filter((line) => line.includes('"argv"')).length;
     expect(launchesAfterSecond).toBe(1);
+    // Another account has its own cache entry, and invalidating it leaves the host catalog cached.
+    await driver.listModels({ cacheKey: "acct-1" });
+    driver.invalidateModels?.("acct-1");
+    await driver.listModels({ cacheKey: "acct-1" });
+    await driver.listModels();
+    expect(
+      readFileSync(logPath, "utf8")
+        .trim()
+        .split("\n")
+        .filter((line) => line.includes('"argv"')),
+    ).toHaveLength(3);
   });
 
   it("passes systemPrompt via _meta, configures gemini-4-neon and thought_level, and streams replies", async () => {

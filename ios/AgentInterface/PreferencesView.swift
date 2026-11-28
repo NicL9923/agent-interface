@@ -94,6 +94,9 @@ struct PreferencesView: View {
               settingsRow("Macs", icon: "laptopcomputer", detail: macs.summary)
             }.accessibilityIdentifier("macs")
           }
+          NavigationLink { ProviderAccountsView() } label: {
+            settingsRow("Model accounts", icon: "cpu", detail: "Codex, Claude Code, and API keys")
+          }.accessibilityIdentifier("modelAccounts")
         }.task { await watchComputer() }
           .task(id: store.scope) { if let api = store.api { macs = try? await MacDeviceList.load(api) } }
         if let error = store.error {

@@ -18,10 +18,11 @@ import {
   submissionConflictMessage,
 } from "../../shared/errors.js";
 import { excerpt } from "../../shared/event-copy.js";
-import type {
-  CredentialRecord,
-  ManagedBotRecord,
-  NativeHarnessKind,
+import {
+  credentialSourceOf,
+  type CredentialRecord,
+  type ManagedBotRecord,
+  type NativeHarnessKind,
 } from "../../shared/harness.js";
 import { HISTORY_PAGE_TURNS, MAX_HISTORY_TURNS } from "../../shared/history.js";
 import type { QueueItem } from "../../shared/queue.js";
@@ -36,7 +37,15 @@ import {
   type FileRef,
   type Inflight,
   type HarnessOption,
+  type InferenceOptions,
   type InferenceSettings,
+  type InferenceSettingsUpdate,
+  type ModelInfo,
+  type ModelOptionsRequest,
+  type ModelProvider,
+  type ModelProviderConnection,
+  type ReasoningLevel,
+  type ServiceTier,
   type Message,
   type RealtimeSessionInput,
   type Routine,
@@ -56,6 +65,12 @@ import { MAX_ATTACHMENTS, MAX_UPLOAD_BYTES, UPLOAD_MIME_TYPES } from "../../shar
 import type { RoutineOutput, RoutineResult } from "../../shared/collaboration.js";
 import type { RoutineRunStatus } from "../../shared/routine-runs.js";
 import { assertCredentialPolicy } from "../credential-policy.js";
+import {
+  resolveCredentialEnv as resolveSharedCredentialEnv,
+  type CredentialEnv,
+} from "../credential-env.js";
+import { PROVIDER_METHODS, VENDOR_KEY_ENVIRONMENT } from "../provider-methods.js";
+import { formatModelSlugName } from "../model-names.js";
 import type { FileSigner, RegisteredFile } from "../file-signer.js";
 import { httpError } from "../http-error.js";
 import { firstRoutineTime } from "../native-routine-schedule.js";
@@ -66,6 +81,7 @@ import type { TranscriptMessage } from "../store-transcripts.js";
 import {
   HARNESS_DRIVER_IDS,
   materializeMcpServers,
+  type HarnessAuthContext,
   type HarnessDriver,
   type HarnessDriverId,
   type HarnessEvent,
@@ -85,7 +101,7 @@ import {
   type LoginInputOutcome,
 } from "./native-vault.js";
 import type { SecretInputOutcome } from "../mcp/wildbots-mcp.js";
-import { otherHarnessUser, reservedHarnessEnvironment } from "./process-spawn.js";
+import { otherHarnessUser } from "./process-spawn.js";
 import {
   DEFAULT_IDLE_SESSION_TTL_MS,
   DEFAULT_MAX_IDLE_SESSIONS,
@@ -114,13 +130,7 @@ const extensions: Record<(typeof UPLOAD_MIME_TYPES)[number], string> = {
   "application/pdf": "pdf",
   "text/plain": "txt",
 };
-const vendorEnvironment: Partial<Record<CredentialRecord["vendor"], string>> = {
-  anthropic: "ANTHROPIC_API_KEY",
-  openai: "OPENAI_API_KEY",
-  xai: "XAI_API_KEY",
-  openrouter: "OPENROUTER_API_KEY",
-  google: "GEMINI_API_KEY",
-};
+const vendorEnvironment = VENDOR_KEY_ENVIRONMENT;
 
 type Watch = NonNullable<Runtime["watch"]>;
 type WatchListener = Parameters<Watch>[1];
@@ -153,8 +163,18 @@ type ResolvedTarget = {
   model: string;
   provider: string;
   env: Record<string, string> | undefined;
+  /** Ambient names the credential strips from the harness process. */
+  unset?: string[];
   osUser: string | undefined;
   isFallback: boolean;
+};
+type LaunchTarget = {
+  driver: HarnessDriver;
+  model: string;
+  provider: string | undefined;
+  env: Record<string, string> | undefined;
+  unset?: string[];
+  osUser: string | undefined;
 };
 
 export interface HarnessVoiceDelegate {
@@ -261,6 +281,10 @@ const publicMessage = ({
 }: TranscriptMessage): Message => message;
 
 const DEFAULT_PROBE_TTL_MS = 30_000;
+/** How long one harness may take to list models in the all-harness picker before it shows as loading. */
+const MODEL_LIST_DEADLINE_MS = 4_000;
+/** A manual refresh drops one account's cached catalog at most this often. */
+const MODEL_REFRESH_THROTTLE_MS = 15_000;
 const DEFAULT_GROUP_SESSION_IDLE_TTL_MS = 2 * 60_000;
 const DEFAULT_FALLBACK_COOLDOWN_MS = 5 * 60_000;
 const QUOTA_OR_RATE_LIMIT_ERROR =
@@ -306,8 +330,11 @@ export function createHarnessRuntime({
   const workspace = realpathSync(root);
   const workspaces = join(workspace, "workspaces");
   const uploads = join(workspace, "uploads");
+  // Isolated CLI sign-ins, one private directory per provider account, never inside a workspace.
+  const authRoot = join(workspace, "auth");
   directory(workspaces);
   directory(uploads);
+  directory(authRoot);
 
   const coordinator = new HarnessSessionCoordinator<ActiveTurn>(
     store.transcripts,
@@ -437,22 +464,297 @@ export function createHarnessRuntime({
     const credential = bot.credentialId && store.managedBots.getCredential(bot.credentialId);
     if (!credential) throw new InvalidInput("Choose a credential for this native harness.");
     assertCredentialPolicy(bot, credential, { kind: "configure" });
+    // A legacy subscription names a Unix account's own CLI login. Provider accounts record their
+    // source and run as the server user, against an isolated auth home or the host login.
     const effectiveUser = effectiveOsUserFor(bot);
-    if (credential.kind === "subscription" && !effectiveUser)
+    if (credential.kind === "subscription" && credential.source === undefined && !effectiveUser)
       throw new InvalidInput("Set the Unix account that owns this subscription login.");
     if (effectiveUser) otherHarnessUser(effectiveUser);
     return credential;
   }
 
-  function credentialsEnv(credential: CredentialRecord): Record<string, string> | undefined {
-    if (credential.kind === "subscription") return undefined;
-    const source = credential.envVar;
-    const key = source && Object.hasOwn(process.env, source) ? process.env[source] : undefined;
-    if (!source || !key)
-      throw new Conflict("The configured harness API key is unavailable.", "not_configured");
-    if (reservedHarnessEnvironment(source))
-      throw new InvalidInput("Choose a vendor API-key environment variable.");
-    return { [vendorEnvironment[credential.vendor] ?? source]: key };
+  function resolveCredentialEnv(
+    credential: CredentialRecord,
+    harness: NativeHarnessKind = credential.allowedHarnesses[0],
+  ): CredentialEnv {
+    return resolveSharedCredentialEnv(credential, harness, {
+      authRoot,
+      secrets: store.secrets,
+    });
+  }
+
+  /**
+   * The credential a new or changed assistant uses: a usable preferred one, else the owner's own
+   * subscription, then a household subscription for shared assistants, then the owner's personal
+   * key for personal assistants, then a household key. A tier with several candidates picks the
+   * last one seen healthy, then the oldest.
+   */
+  function pickCredential(
+    target: { harness: NativeHarnessKind; ownerId: string; shared: boolean },
+    preferredId?: string | null,
+  ): CredentialRecord | undefined {
+    const all = store.managedBots
+      .listCredentials()
+      .filter((credential) => credential.allowedHarnesses.includes(target.harness));
+    const usable = (credential: CredentialRecord) => {
+      try {
+        assertCredentialPolicy(
+          {
+            harness: target.harness,
+            ownerId: target.ownerId,
+            ownerOsUser: credential.osUser ?? "",
+            shared: target.shared,
+          },
+          credential,
+          { kind: "configure" },
+        );
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    if (preferredId) {
+      const preferred = all.find((credential) => credential.id === preferredId);
+      if (preferred && usable(preferred)) return preferred;
+    }
+    const owned = (credential: CredentialRecord) =>
+      Boolean(target.ownerId) && credential.ownerId === target.ownerId;
+    const tiers: ((credential: CredentialRecord) => boolean)[] = [
+      (credential) => credential.kind === "subscription" && owned(credential),
+      // Legacy household/host subscriptions stay preferred for shared bots (#482) without
+      // silently binding a shared bot to another member's personal isolated CLI sign-in.
+      (credential) =>
+        target.shared &&
+        credential.kind === "subscription" &&
+        (credential.ownerId === undefined || credential.source === undefined),
+      (credential) => !target.shared && credential.kind === "api_key" && owned(credential),
+      (credential) => credential.kind === "api_key" && credential.ownerId === undefined,
+    ];
+    for (const tier of tiers) {
+      const candidates = all.filter((credential) => tier(credential) && usable(credential));
+      if (!candidates.length) continue;
+      return candidates.find((credential) => credential.lastState === "connected") ?? candidates[0];
+    }
+    return undefined;
+  }
+
+  /** What each listing taught about a model, so names and inference options answer without a spawn. */
+  const knownModels = new Map<string, ModelInfo>();
+  const modelKey = (harness: string, model: string) => `${harness}\0${model}`;
+  const lastRefresh = new Map<string, number>();
+
+  function authContext(
+    credential: CredentialRecord | undefined,
+    harness: NativeHarnessKind,
+  ): HarnessAuthContext | undefined {
+    if (!credential) return undefined;
+    const { env, unset } = resolveCredentialEnv(credential, harness);
+    return { cacheKey: credential.id, env, unsetEnv: unset };
+  }
+
+  function isOtherMemberPersonal(
+    credential: CredentialRecord | undefined,
+    viewerId: string | undefined,
+  ): boolean {
+    return Boolean(credential?.ownerId && viewerId && credential.ownerId !== viewerId);
+  }
+
+  function connectionFor(
+    harness: NativeHarnessKind,
+    credential: CredentialRecord | undefined,
+    authenticated: boolean,
+    viewerId?: string,
+  ): ModelProviderConnection {
+    if (!credential)
+      return {
+        state: "needs_account",
+        sources: [...PROVIDER_METHODS[harness].sources],
+      };
+    const redactOwner = isOtherMemberPersonal(credential, viewerId);
+    return {
+      state: authenticated ? "connected" : "signed_out",
+      ...(redactOwner
+        ? {}
+        : {
+            accountId: credential.id,
+            accountLabel: credential.accountLabel ?? credential.label,
+          }),
+    };
+  }
+
+  /** One harness's catalog for one account, tagged with the harness and connection state. */
+  async function catalogFor(
+    driver: HarnessDriver,
+    credential: CredentialRecord | undefined,
+    refresh = false,
+    viewerId?: string,
+  ): Promise<ModelProvider[]> {
+    const harness: NativeHarnessKind = driver.id;
+    let ctx: HarnessAuthContext | undefined;
+    try {
+      ctx = authContext(credential, harness);
+    } catch (error) {
+      const redactOwner = isOtherMemberPersonal(credential, viewerId);
+      return [
+        {
+          id: driver.id,
+          name: driver.displayName,
+          harness,
+          authenticated: false,
+          connection: {
+            state: "unavailable",
+            ...(redactOwner
+              ? {}
+              : {
+                  accountId: credential?.id,
+                  accountLabel: credential?.accountLabel ?? credential?.label,
+                }),
+            reason: errorText(error) ?? "This account is unavailable.",
+          },
+          models: [],
+        },
+      ];
+    }
+    const key = ctx?.cacheKey ?? "";
+    if (refresh && driver.invalidateModels) {
+      const at = lastRefresh.get(`${harness}\0${key}`);
+      if (at === undefined || clock() - at >= MODEL_REFRESH_THROTTLE_MS) {
+        lastRefresh.set(`${harness}\0${key}`, clock());
+        driver.invalidateModels(ctx?.cacheKey);
+      }
+    }
+    const providers = await driver.listModels(ctx);
+    return providers.map((provider) => {
+      for (const model of provider.models) knownModels.set(modelKey(harness, model.id), model);
+      // Without an account the host default login answered, so its models are a preview only.
+      const preview = !credential;
+      return {
+        ...provider,
+        harness,
+        authenticated: preview ? false : provider.authenticated,
+        connection: connectionFor(harness, credential, provider.authenticated, viewerId),
+        models: preview
+          ? provider.models.map((model) => ({ ...model, available: false }))
+          : provider.models,
+      };
+    });
+  }
+
+  function withDeadline<T>(work: Promise<T>, ms: number, timeout: () => T): Promise<T> {
+    let timer: NodeJS.Timeout | undefined;
+    return Promise.race([
+      work,
+      new Promise<T>((resolve) => {
+        timer = setTimeout(() => resolve(timeout()), ms);
+        timer.unref?.();
+      }),
+    ]).finally(() => clearTimeout(timer));
+  }
+
+  function unavailableSection(driver: HarnessDriver, reason: string): ModelProvider {
+    return {
+      id: driver.id,
+      name: driver.displayName,
+      harness: driver.id,
+      authenticated: false,
+      connection: { state: "unavailable", reason },
+      models: [],
+    };
+  }
+
+  /** Every registered harness for one person or assistant, each bounded so one slow CLI cannot stall the menu. */
+  async function allCatalogs(
+    target: { ownerId: string; shared: boolean },
+    refresh: boolean,
+    current?: Pick<ManagedBotRecord, "harness" | "credentialId">,
+    viewerId?: string,
+  ): Promise<ModelProvider[]> {
+    const probes = new Map((await probeAll()).map((option) => [option.id, option]));
+    const sections = await Promise.allSettled(
+      registered.map(async (driver) => {
+        const probed = probes.get(driver.id);
+        if (probed && !probed.available)
+          return [
+            unavailableSection(driver, probed.reason ?? `${driver.displayName} is unavailable.`),
+          ];
+        // The assistant's own harness shows the account it runs on, not whichever would be picked.
+        const credential = pickCredential(
+          { harness: driver.id, ...target },
+          current?.harness === driver.id ? current.credentialId : undefined,
+        );
+        return withDeadline(
+          catalogFor(driver, credential, refresh, viewerId).catch((error: unknown) => [
+            unavailableSection(
+              driver,
+              errorText(error) ?? `${driver.displayName} did not list its models.`,
+            ),
+          ]),
+          MODEL_LIST_DEADLINE_MS,
+          () => [
+            {
+              ...unavailableSection(
+                driver,
+                `${driver.displayName} is still loading its models. Try again in a moment.`,
+              ),
+              connection: {
+                ...connectionFor(driver.id, credential, false, viewerId),
+                state: "unavailable" as const,
+                reason: `${driver.displayName} is still loading its models. Try again in a moment.`,
+              },
+            },
+          ],
+        );
+      }),
+    );
+    return sections.flatMap((section) => (section.status === "fulfilled" ? section.value : []));
+  }
+
+  /** Options for one harness and model: the catalog's metadata, else the driver's capabilities. */
+  function inferenceOptionsFor(bot: Pick<ManagedBotRecord, "harness" | "model">): InferenceOptions {
+    const driver = drivers[bot.harness];
+    const info = knownModels.get(modelKey(bot.harness, bot.model));
+    const reasoning: ReasoningLevel[] =
+      info?.reasoning?.levels ??
+      (driver?.capabilities.supportsReasoning ? [...reasoningLevels] : []);
+    const speed: ServiceTier[] =
+      info?.speeds?.tiers ?? (driver?.capabilities.supportsSpeed ? ["normal", "fast"] : ["normal"]);
+    return {
+      reasoning,
+      speed,
+      ...(info?.reasoning?.default ? { defaultReasoning: info.reasoning.default } : {}),
+      ...(info?.speeds?.default ? { defaultSpeed: info.speeds.default } : {}),
+    };
+  }
+
+  /**
+   * Keeps stored reasoning and speed inside what a newly chosen model supports, when its catalog
+   * is known. An unknown model keeps the stored values; the driver drops what it cannot serve.
+   */
+  function clampInference(
+    target: Pick<ManagedBotRecord, "harness" | "model">,
+    current: { reasoning: string; speed: string },
+    changed: boolean,
+  ): { reasoning: string; speed: string } {
+    const info = knownModels.get(modelKey(target.harness, target.model));
+    if (!changed || !info) return current;
+    const levels = info.reasoning?.levels;
+    const reasoning =
+      !levels || levels.includes(current.reasoning as ReasoningLevel)
+        ? current.reasoning
+        : (info.reasoning?.default ??
+          (levels.includes("medium") ? "medium" : levels[0]) ??
+          current.reasoning);
+    const tiers = info.speeds?.tiers ?? ["normal"];
+    const speed = tiers.includes(current.speed as ServiceTier)
+      ? current.speed
+      : (info.speeds?.default ?? "normal");
+    return { reasoning, speed };
+  }
+
+  function modelNameFor(bot: Pick<ManagedBotRecord, "harness" | "model">) {
+    return (
+      knownModels.get(modelKey(bot.harness, bot.model))?.name ?? formatModelSlugName(bot.model)
+    );
   }
 
   const primaryCooldownKey = (bot: ManagedBotRecord) =>
@@ -505,18 +807,39 @@ export function createHarnessRuntime({
       return undefined;
     }
     const all = store.managedBots.listCredentials();
-    const credential = fallback.credentialId
+    const usableFallback = (entry: CredentialRecord) => {
+      if (!entry.allowedHarnesses.includes(fallback.harness)) return false;
+      // Fallback must never silently bill a member's personal API key.
+      if (entry.kind === "api_key" && entry.ownerId !== undefined) return false;
+      try {
+        assertCredentialPolicy(
+          {
+            harness: fallback.harness,
+            ownerId: bot.ownerId,
+            ownerOsUser: entry.osUser ?? bot.ownerOsUser,
+            shared: bot.shared,
+          },
+          entry,
+          { kind: "configure" },
+        );
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    const explicit = fallback.credentialId
       ? store.managedBots.getCredential(fallback.credentialId)
+      : undefined;
+    const credential = fallback.credentialId
+      ? explicit && usableFallback(explicit)
+        ? explicit
+        : undefined
       : (all.find(
           (entry) =>
-            entry.kind === "api_key" &&
-            entry.vendor === fallback.provider &&
-            entry.allowedHarnesses.includes(fallback.harness),
-        ) ??
-        all.find(
-          (entry) => entry.kind === "api_key" && entry.allowedHarnesses.includes(fallback.harness),
-        ));
+            entry.kind === "api_key" && entry.vendor === fallback.provider && usableFallback(entry),
+        ) ?? all.find((entry) => entry.kind === "api_key" && usableFallback(entry)));
     let env: Record<string, string> | undefined;
+    let unset: string[] = [];
     if (credential) {
       if (!credential.allowedHarnesses.includes(fallback.harness)) return undefined;
       if (
@@ -528,7 +851,7 @@ export function createHarnessRuntime({
         return undefined;
       }
       try {
-        env = credentialsEnv(credential);
+        ({ env, unset } = resolveCredentialEnv(credential, fallback.harness));
       } catch {
         return undefined;
       }
@@ -543,6 +866,7 @@ export function createHarnessRuntime({
       model: fallback.model,
       provider: fallback.provider,
       env,
+      unset,
       // Always preserve the bot's Unix isolation account across fallback launches!
       osUser:
         requiredOsUser ?? (credential?.kind === "subscription" ? credential.osUser : undefined),
@@ -729,6 +1053,7 @@ export function createHarnessRuntime({
       description: bot.description,
       instructions: bot.instructions,
       model: bot.model,
+      modelName: modelNameFor(bot),
       provider: bot.provider || undefined,
       shared: bot.shared,
       ownerId: bot.ownerId || undefined,
@@ -739,6 +1064,20 @@ export function createHarnessRuntime({
       enabledSkills: activeSkills,
       enabledTools: bot.enabledTools,
       ...(detail && { availableMcpServers: mcpServersFor(bot).map(({ name }) => name) }),
+      ...(detail && credentialSummary(bot)),
+    };
+  }
+
+  function credentialSummary(bot: ManagedBotRecord): Pick<Bot, "credential"> {
+    const credential = bot.credentialId && store.managedBots.getCredential(bot.credentialId);
+    if (!credential) return {};
+    return {
+      credential: {
+        id: credential.id,
+        label: credential.label,
+        source: credentialSourceOf(credential),
+        state: credential.lastState ?? "connected",
+      },
     };
   }
 
@@ -1149,13 +1488,7 @@ export function createHarnessRuntime({
     sessionKeyPrefix: string,
     promptText: string,
     signal: AbortSignal,
-    target: {
-      driver: HarnessDriver;
-      model: string;
-      provider: string | undefined;
-      env: Record<string, string> | undefined;
-      osUser: string | undefined;
-    },
+    target: LaunchTarget,
   ): Promise<string> {
     const cwd = await cwdFor(bot);
     const turnId = `${sessionKeyPrefix}-${randomUUID()}`;
@@ -1176,7 +1509,8 @@ export function createHarnessRuntime({
         reasoning: target.driver.capabilities.supportsReasoning ? bot.reasoning : undefined,
         speed: target.driver.capabilities.supportsSpeed ? bot.speed : undefined,
         systemPrompt: systemPromptFor(bot),
-        env: mergedEnvFor(bot, target.env),
+        env: mergedEnvFor(bot, target.env, target.unset),
+        unsetEnv: target.unset,
         mcpServers,
         fullPermissions: true,
       });
@@ -1243,13 +1577,13 @@ export function createHarnessRuntime({
     }
     try {
       const driver = requireDriver(bot);
-      const credential = credentialFor(bot);
-      const env = credentialsEnv(credential);
+      const { env, unset } = resolveCredentialEnv(credentialFor(bot), bot.harness);
       const result = await executeOneShotOn(bot, sessionKeyPrefix, promptText, signal, {
         driver,
         model: modelOverride ?? bot.model,
         provider: bot.provider || undefined,
         env,
+        unset,
         osUser: effectiveOsUserFor(bot),
       });
       if (!modelOverride) clearPrimaryCooldown(bot);
@@ -1269,13 +1603,7 @@ export function createHarnessRuntime({
     cwd: string,
     promptText: string,
     signal: AbortSignal,
-    target: {
-      driver: HarnessDriver;
-      model: string;
-      provider: string | undefined;
-      env: Record<string, string> | undefined;
-      osUser: string | undefined;
-    },
+    target: LaunchTarget,
   ): Promise<string> {
     signal.throwIfAborted();
     const turnId = `group-${bot.id}-${randomUUID()}`;
@@ -1299,7 +1627,8 @@ export function createHarnessRuntime({
           reasoning: target.driver.capabilities.supportsReasoning ? bot.reasoning : undefined,
           speed: target.driver.capabilities.supportsSpeed ? bot.speed : undefined,
           systemPrompt: systemPromptFor(bot),
-          env: mergedEnvFor(bot, target.env),
+          env: mergedEnvFor(bot, target.env, target.unset),
+          unsetEnv: target.unset,
           mcpServers: preparedMcpServers,
           fullPermissions: true,
         },
@@ -1389,13 +1718,13 @@ export function createHarnessRuntime({
     }
     try {
       const driver = requireDriver(bot);
-      const credential = credentialFor(bot);
-      const env = credentialsEnv(credential);
+      const { env, unset } = resolveCredentialEnv(credentialFor(bot), bot.harness);
       const result = await executePooledGroupOn(bot, slotKey, cwd, promptText, signal, {
         driver,
         model: bot.model,
         provider: bot.provider || undefined,
         env,
+        unset,
         osUser: effectiveOsUserFor(bot),
       });
       clearPrimaryCooldown(bot);
@@ -1511,13 +1840,21 @@ export function createHarnessRuntime({
     ]);
   }
 
+  /**
+   * Integration keys join the credential's env, but never replace a credential-owned variable or
+   * re-add one the credential strips, so an integration's OPENAI_API_KEY cannot flip a
+   * subscription session onto API billing.
+   */
   function mergedEnvFor(
     bot: ManagedBotRecord,
     baseEnv: Record<string, string> | undefined,
+    unset: readonly string[] = [],
   ): Record<string, string> | undefined {
     const extra = nativeIntegrations.envForBot(bot.id);
-    if (!Object.keys(extra).length) return baseEnv;
-    return { ...extra, ...baseEnv };
+    const blocked = new Set([...unset, ...Object.keys(baseEnv ?? {})]);
+    const allowed = Object.entries(extra).filter(([key]) => !blocked.has(key));
+    if (!allowed.length) return baseEnv;
+    return { ...Object.fromEntries(allowed), ...baseEnv };
   }
 
   function assertDelegationAllowed(sourceBotId: string, targetBotId: string) {
@@ -1567,12 +1904,13 @@ export function createHarnessRuntime({
           turn.fallbackAttempted = true;
           target = cooledFallback;
         } else {
-          const credential = credentialFor(bot);
+          const { env, unset } = resolveCredentialEnv(credentialFor(bot), bot.harness);
           target = {
             driver: turn.driver,
             model: bot.model,
             provider: bot.provider || "",
-            env: credentialsEnv(credential),
+            env,
+            unset,
             osUser: effectiveOsUserFor(bot),
             isFallback: false,
           };
@@ -1598,7 +1936,8 @@ export function createHarnessRuntime({
           reasoning: target.driver.capabilities.supportsReasoning ? bot.reasoning : undefined,
           speed: target.driver.capabilities.supportsSpeed ? bot.speed : undefined,
           systemPrompt: systemPromptFor(bot),
-          env: mergedEnvFor(bot, target.env),
+          env: mergedEnvFor(bot, target.env, target.unset),
+          unsetEnv: target.unset,
           mcpServers: preparedMcpServers,
           fullPermissions: true,
         },
@@ -1927,45 +2266,37 @@ export function createHarnessRuntime({
       const ownerId = input.ownerId ?? store.presentation(botId).ownerId ?? previous?.ownerId ?? "";
       if (!input.shared && !ownerId)
         throw new InvalidInput("Choose an owner for this personal assistant.");
-      const allCredentials = store.managedBots.listCredentials();
-      const ownerSubscriptions = ownerId
-        ? allCredentials.filter(
-            (credential) =>
-              credential.kind === "subscription" &&
-              credential.ownerId === ownerId &&
-              credential.allowedHarnesses.includes(harness),
-          )
-        : [];
-      const householdSubscriptions = input.shared
-        ? allCredentials.filter(
-            (credential) =>
-              credential.kind === "subscription" && credential.allowedHarnesses.includes(harness),
-          )
-        : [];
-      const sharedApiKeys = allCredentials.filter(
-        (credential) =>
-          credential.kind === "api_key" &&
-          credential.ownerId === undefined &&
-          credential.allowedHarnesses.includes(harness),
-      );
-      const autoCredentialId =
-        ownerSubscriptions.length === 1
-          ? ownerSubscriptions[0].id
-          : householdSubscriptions.length === 1
-            ? householdSubscriptions[0].id
-            : sharedApiKeys.length === 1
-              ? sharedApiKeys[0].id
-              : null;
-      const reusablePrevious =
-        previous?.credentialId &&
-        allCredentials
-          .find((credential) => credential.id === previous.credentialId)
-          ?.allowedHarnesses.includes(harness)
-          ? previous.credentialId
+      // An existing assistant keeps its account while that account still serves the harness, so a
+      // save never moves its billing silently. Otherwise the best usable account is picked.
+      const previousCredential =
+        previous?.credentialId && store.managedBots.getCredential(previous.credentialId);
+      const keptCredentialId =
+        previousCredential && previousCredential.allowedHarnesses.includes(harness)
+          ? previousCredential.id
           : undefined;
-      const credentialId = input.credentialId ?? reusablePrevious ?? autoCredentialId;
+      const credentialId =
+        input.credentialId ??
+        keptCredentialId ??
+        pickCredential({ harness, ownerId, shared: input.shared })?.id;
       const credential =
-        credentialId === null ? undefined : store.managedBots.getCredential(credentialId);
+        credentialId === undefined ? undefined : store.managedBots.getCredential(credentialId);
+      if (!credential)
+        throw input.credentialId === undefined
+          ? new Conflict(
+              `Connect a ${drivers[driverId]!.displayName} account to use this harness.`,
+              "credential_required",
+            )
+          : new InvalidInput("Choose a provider account that still exists.");
+      const modelChanged = previous?.harness !== harness || previous?.model !== input.model;
+      const inference = clampInference(
+        { harness, model: input.model },
+        {
+          reasoning: previous?.reasoning ?? "none",
+          speed: previous?.speed ?? "normal",
+        },
+        modelChanged,
+      );
+      const allCredentials = store.managedBots.listCredentials();
       const sharingOrOwnerChanged =
         previous !== undefined &&
         (input.shared !== previous.shared || ownerId !== previous.ownerId);
@@ -1982,14 +2313,19 @@ export function createHarnessRuntime({
         !input.shared && uniqueOwnerOsUsers.length === 1 ? uniqueOwnerOsUsers[0] : "";
       const carryPreviousOsUser =
         !sharingOrOwnerChanged &&
+        (credential.source === undefined || Boolean(sharedOsUser)) &&
         previous?.ownerOsUser &&
         (input.shared || !sharedOsUser || previous.ownerOsUser !== sharedOsUser)
           ? previous.ownerOsUser
           : "";
       const explicitOsUser = input.ownerOsUser?.trim() || "";
       const resolvedOwnerOsUser = input.shared
-        ? explicitOsUser || credential?.osUser || carryPreviousOsUser || sharedOsUser || ""
-        : explicitOsUser || credential?.osUser || carryPreviousOsUser || inferredOwnerOsUser || "";
+        ? explicitOsUser || credential.osUser || carryPreviousOsUser || sharedOsUser || ""
+        : explicitOsUser ||
+          credential.osUser ||
+          carryPreviousOsUser ||
+          (credential.source === undefined || Boolean(sharedOsUser) ? inferredOwnerOsUser : "") ||
+          "";
       if (!input.shared && sharedOsUser) {
         if (resolvedOwnerOsUser === sharedOsUser) {
           throw new InvalidInput(
@@ -2011,15 +2347,15 @@ export function createHarnessRuntime({
         model: input.model,
         provider:
           input.provider ??
-          (harness !== previous?.harness ? credential?.vendor : previous?.provider) ??
-          credential?.vendor ??
+          (harness !== previous?.harness ? credential.vendor : previous?.provider) ??
+          credential.vendor ??
           "",
-        reasoning: previous?.reasoning ?? "none",
-        speed: previous?.speed ?? "normal",
+        reasoning: inference.reasoning,
+        speed: inference.speed,
         ownerId,
         ownerOsUser: resolvedOwnerOsUser,
         shared: input.shared,
-        credentialId,
+        credentialId: credential.id,
         enabledTools: input.enabledTools ?? previous?.enabledTools ?? [],
         enabledSkills: store.memory.listSkills(botId, "active").map((skill) => skill.slug),
         enabledMcpServers: input.enabledMcpServers ?? previous?.enabledMcpServers ?? [],
@@ -2053,6 +2389,16 @@ export function createHarnessRuntime({
           next.shared !== previous.shared)
       ) {
         await coordinator.retireSession(botId).catch(() => undefined);
+      } else if (
+        previous &&
+        !active(botId) &&
+        (previous.credentialId !== saved.credentialId ||
+          previous.harness !== saved.harness ||
+          previous.model !== saved.model)
+      ) {
+        // A warm idle session still runs the old account or model. Retire it now rather than hold
+        // the old process until the next turn notices its fingerprint changed.
+        void coordinator.retireSession(botId).catch(() => undefined);
       }
       rosterChanged();
       return toBot(saved, true);
@@ -2139,7 +2485,7 @@ export function createHarnessRuntime({
       const hasFallback = resolveFallback(bot) !== undefined;
       try {
         requireDriver(bot);
-        credentialsEnv(credentialFor(bot));
+        resolveCredentialEnv(credentialFor(bot), bot.harness);
       } catch (error) {
         if (!hasFallback) throw error;
       }
@@ -2333,6 +2679,18 @@ export function createHarnessRuntime({
         if (!followers.size && turnFollowers.get(botId) === followers) turnFollowers.delete(botId);
       };
     },
+    /**
+     * After a provider account signs out, changes key, or is deleted: retires the idle warm sessions
+     * that still run on it, so the next turn opens with the account's current auth.
+     */
+    async retireCredentialSessions(credentialId: string) {
+      await Promise.allSettled(
+        store.managedBots
+          .botsUsingCredential(credentialId)
+          .filter((bot) => !active(bot.id))
+          .map((bot) => coordinator.retireSession(bot.id)),
+      );
+    },
     async warmSession(botId: string) {
       if (closed || deleting.has(botId) || active(botId)) return;
       const bot = getBot(botId);
@@ -2342,8 +2700,7 @@ export function createHarnessRuntime({
         (async () => {
           try {
             const driver = requireDriver(bot);
-            const credential = credentialFor(bot);
-            const env = credentialsEnv(credential);
+            const { env, unset } = resolveCredentialEnv(credentialFor(bot), bot.harness);
             const cwd = await cwdFor(bot);
             const preparedMcpServers = driver.capabilities.supportsMcp
               ? await prepareMcpServersFor(bot)
@@ -2361,7 +2718,8 @@ export function createHarnessRuntime({
                 reasoning: driver.capabilities.supportsReasoning ? bot.reasoning : undefined,
                 speed: driver.capabilities.supportsSpeed ? bot.speed : undefined,
                 systemPrompt: systemPromptFor(bot),
-                env: mergedEnvFor(bot, env),
+                env: mergedEnvFor(bot, env, unset),
+                unsetEnv: unset,
                 mcpServers: preparedMcpServers,
                 fullPermissions: true,
               },
@@ -2475,13 +2833,59 @@ export function createHarnessRuntime({
       ) as unknown as ReadableStream<Uint8Array>;
       return { name, mime, size: stat.size, body };
     },
-    async modelOptions(botId) {
-      if (botId !== undefined) {
-        const bot = requireBot(botId);
+    async modelOptions(botId, options: ModelOptionsRequest = {}) {
+      const bot = botId === undefined ? undefined : requireBot(botId);
+      const refresh = options.refresh === true;
+      const viewerId = options.userId;
+      const target = {
+        ownerId: bot
+          ? bot.shared
+            ? (options.userId ?? bot.ownerId)
+            : bot.ownerId
+          : (options.userId ?? ""),
+        shared: options.shared ?? (bot ? bot.shared : false),
+      };
+      if (options.scope === "all") {
         return {
-          providers: await requireDriver(bot).listModels(),
+          providers: await allCatalogs(target, refresh, bot, viewerId),
+          provider: bot?.provider ?? "",
+          model: bot?.model ?? "",
+          ...(bot ? { harness: bot.harness } : {}),
+          ...(bot?.credentialId ? { credentialId: bot.credentialId } : {}),
+        };
+      }
+      if (options.harness !== undefined || options.credentialId !== undefined) {
+        // A harness the assistant may switch to, as BotSettings or Create Assistant shows it.
+        const driverId = normalizeHarnessId(options.harness ?? bot?.harness);
+        const driver = driverId && drivers[driverId];
+        if (!driverId || !driver) throw new InvalidInput("Choose a registered native harness.");
+        let credential: CredentialRecord | undefined;
+        if (options.credentialId !== undefined) {
+          credential = pickCredential({ harness: driverId, ...target }, options.credentialId);
+          if (credential?.id !== options.credentialId)
+            throw new InvalidInput("Choose a provider account that supports this harness.");
+        } else credential = pickCredential({ harness: driverId, ...target }, bot?.credentialId);
+        const same = bot?.harness === driverId;
+        const redactOwner = isOtherMemberPersonal(credential, viewerId);
+        return {
+          providers: await catalogFor(driver, credential, refresh, viewerId),
+          provider: same ? bot.provider : "",
+          model: same ? bot.model : "",
+          harness: driverId,
+          ...(credential && !redactOwner ? { credentialId: credential.id } : {}),
+        };
+      }
+      if (bot) {
+        const credential = bot.credentialId
+          ? store.managedBots.getCredential(bot.credentialId)
+          : undefined;
+        const redactOwner = isOtherMemberPersonal(credential, viewerId);
+        return {
+          providers: await catalogFor(requireDriver(bot), credential, refresh, viewerId),
           provider: bot.provider,
           model: bot.model,
+          harness: bot.harness,
+          ...(credential && !redactOwner ? { credentialId: credential.id } : {}),
         };
       }
       const catalogues = await Promise.allSettled(registered.map((driver) => driver.listModels()));
@@ -2490,12 +2894,25 @@ export function createHarnessRuntime({
       );
       return { providers, provider: "", model: "" };
     },
-    async inferenceSettings(botId, update) {
+    async inferenceSettings(botId: string, update?: InferenceSettingsUpdate) {
       const bot = requireBot(botId);
       const { capabilities } = requireDriver(bot);
+      if (!knownModels.has(modelKey(bot.harness, bot.model))) {
+        // One bounded catalog read teaches this model's options; a slow CLI falls back to capabilities.
+        const credential = bot.credentialId
+          ? store.managedBots.getCredential(bot.credentialId)
+          : undefined;
+        await withDeadline(
+          catalogFor(requireDriver(bot), credential).catch(() => []),
+          MODEL_LIST_DEADLINE_MS,
+          () => [],
+        );
+      }
+      const options = inferenceOptionsFor(bot);
       const settings: InferenceSettings = {
         reasoning: reasoningLevels.find((level) => level === bot.reasoning) ?? "none",
         speed: serviceTiers.find((tier) => tier === bot.speed) ?? "normal",
+        options,
       };
       if (!update) return settings;
       assertOpen();
@@ -2504,10 +2921,18 @@ export function createHarnessRuntime({
         (update.speed !== undefined && !capabilities.supportsSpeed)
       )
         throw unsupported();
-      const next = { ...settings, ...update };
+      const name = modelNameFor(bot);
+      if (update.reasoning !== undefined && !options.reasoning.includes(update.reasoning))
+        throw new Conflict(`${name} does not support ${update.reasoning} reasoning.`);
+      if (update.speed !== undefined && !options.speed.includes(update.speed))
+        throw new Conflict(`${name} does not support ${update.speed} speed.`);
+      const next = {
+        reasoning: update.reasoning ?? settings.reasoning,
+        speed: update.speed ?? settings.speed,
+      };
       store.managedBots.upsertManagedBot({ ...bot, ...next, updatedAt: Date.now() });
       rosterChanged();
-      return next;
+      return { ...next, options };
     },
     async approve() {
       throw unsupported();
@@ -2787,6 +3212,7 @@ export function createHarnessRuntime({
   } satisfies Runtime & {
     harnessOptions(): Promise<HarnessOption[]>;
     warmSession(botId: string): Promise<void>;
+    retireCredentialSessions(credentialId: string): Promise<void>;
     deliverBotMessage(input: {
       sourceBotId: string;
       targetBotId: string;

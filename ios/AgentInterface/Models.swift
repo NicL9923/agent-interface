@@ -240,6 +240,7 @@ struct BotInput: Encodable, Equatable {
   /// The harness to run on. `init(bot:)` leaves it unset, so a save that does not choose one never
   /// sends it; on a new server, sending it starts a fresh session. An older server ignores it.
   var harness: String?
+  var credentialId: String?
   init(bot: Bot? = nil, fallback: Bot? = nil) {
     name = bot?.name ?? ""
     description = bot?.description ?? ""
@@ -1539,28 +1540,121 @@ extension Preferences {
   }
 }
 
-/// Hermes's model catalog for one profile, as `/api/models` reports it.
-struct ModelCatalog: Decodable { var providers: [ModelProviderInfo] }
+/// The model catalog for one profile or all harnesses, as `/api/models` reports it.
+struct ModelCatalog: Decodable {
+  var providers: [ModelProviderInfo]
+  var harness: String? = nil
+  var credentialId: String? = nil
+}
+struct ModelProviderConnection: Decodable, Equatable {
+  var state: String
+  var accountId: String? = nil
+  var accountLabel: String? = nil
+  var sources: [String]? = nil
+  var reason: String? = nil
+}
 struct ModelProviderInfo: Decodable, Identifiable {
   var id: String
   var name: String
   var aliases: [String]?
+  var harness: String? = nil
   var authenticated: Bool?
+  var connection: ModelProviderConnection? = nil
   var warning: String?
   var models: [ModelInfo]
-  /// Saved assistants may name a provider by an alias Hermes still accepts.
+  var sectionKey: String { "\(harness ?? ""):\(id)" }
+  /// Saved assistants may name a provider by an alias the server still accepts.
   func matches(_ provider: String?) -> Bool { provider == id || (provider.map { aliases?.contains($0) == true } ?? false) }
+  func matches(_ choice: ModelChoice, fallbackHarness: String? = nil) -> Bool {
+    guard matches(choice.provider) else { return false }
+    let target = choice.harness ?? fallbackHarness
+    if let harness, let target, !target.isEmpty { return harness == target }
+    return true
+  }
+}
+struct ModelReasoningSpec: Decodable, Equatable {
+  var levels: [String]
+  var `default`: String? = nil
+}
+struct ModelSpeedSpec: Decodable, Equatable {
+  var tiers: [String]
+  var `default`: String? = nil
 }
 struct ModelInfo: Decodable, Identifiable {
   var id: String
   var name: String
   var available: Bool
+  var reasoning: ModelReasoningSpec? = nil
+  var speeds: ModelSpeedSpec? = nil
+  var unavailableReason: String? = nil
 }
-struct ModelChoice: Codable, Equatable, Hashable { var provider: String; var model: String }
+struct ModelChoice: Codable, Equatable, Hashable {
+  var provider: String
+  var model: String
+  var harness: String? = nil
+}
 struct ModelFavorites: Codable { var modelFavorites: [ModelChoice] }
+struct InferenceOptions: Codable, Equatable {
+  var reasoning: [String]
+  var speed: [String]
+  var defaultReasoning: String? = nil
+  var defaultSpeed: String? = nil
+}
 struct InferenceSettings: Codable, Equatable {
   var reasoning: String
   var speed: String
+  var options: InferenceOptions? = nil
   static let reasoningLevels = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]
   static let speeds = ["normal", "auto", "fast", "ultrafast"]
+}
+struct ProviderAccount: Decodable, Identifiable, Equatable {
+  var id: String
+  var label: String
+  var vendor: String
+  var harnesses: [String]
+  var source: String
+  var useHostHome: Bool? = nil
+  var scope: String
+  var mine: Bool
+  var state: String
+  var detail: String? = nil
+  var accountLabel: String? = nil
+  var keyHint: String? = nil
+  var envVar: String? = nil
+  var checkedAt: String? = nil
+  var usedBy: Int
+  var canManage: Bool
+}
+struct ProviderMethodInfo: Decodable, Identifiable, Equatable {
+  var harness: String
+  var displayName: String
+  var vendor: String
+  var cliAvailable: Bool
+  var cliVersion: String? = nil
+  var cliReason: String? = nil
+  var sources: [String]
+  var defaultEnvVar: String? = nil
+  var hostLoginDetected: Bool? = nil
+  var hostLoginLabel: String? = nil
+  var id: String { harness }
+}
+struct ProviderAccountsOverview: Decodable, Equatable {
+  var accounts: [ProviderAccount]
+  var methods: [ProviderMethodInfo]
+  var canManageHousehold: Bool
+}
+struct ProviderLoginFlow: Decodable, Equatable {
+  var flowId: String
+  var kind: String
+  var status: String
+  var url: String? = nil
+  var userCode: String? = nil
+  var command: String? = nil
+  var message: String
+  var expiresAt: String? = nil
+  var accountId: String
+}
+struct CreateProviderAccountResponse: Decodable {
+  var account: ProviderAccount
+  var flow: ProviderLoginFlow? = nil
 }

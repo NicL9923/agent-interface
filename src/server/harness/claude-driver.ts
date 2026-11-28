@@ -18,18 +18,22 @@ import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 
-import type { ModelProvider } from "../../shared/types.js";
-import type {
-  HarnessAttachment,
-  HarnessDriver,
-  HarnessDriverCapabilities,
-  HarnessEvent,
-  HarnessMcpServerSpec,
-  HarnessProbeResult,
-  HarnessQuestion,
-  HarnessSession,
-  HarnessSessionSpec,
-  HarnessTurnInput,
+import type { ModelInfo, ModelProvider, ReasoningLevel } from "../../shared/types.js";
+import {
+  checkVendorKey,
+  launchEnvironment,
+  type HarnessAttachment,
+  type HarnessAuthContext,
+  type HarnessAuthStatus,
+  type HarnessDriver,
+  type HarnessDriverCapabilities,
+  type HarnessEvent,
+  type HarnessMcpServerSpec,
+  type HarnessProbeResult,
+  type HarnessQuestion,
+  type HarnessSession,
+  type HarnessSessionSpec,
+  type HarnessTurnInput,
 } from "./driver.js";
 import {
   createCrossUserStagingDir,
@@ -44,17 +48,32 @@ export interface ClaudeCatalogModel {
   id: string;
   name: string;
   minVersion?: string;
+  /** True when Claude Code's fast mode serves this model. */
+  fastMode?: boolean;
 }
+
+/** `claude --effort` levels, in WildBots reasoning names. */
+const CLAUDE_REASONING: readonly ReasoningLevel[] = ["low", "medium", "high", "xhigh", "max"];
 
 /**
  * Current models from t3code's bundled manifest (`currentModels.claudeAgent`), with the minimum
  * Claude Code version each one needs. Fable stays last so a picker never defaults to it.
  */
 export const CLAUDE_MODEL_CATALOG: readonly ClaudeCatalogModel[] = [
-  { id: "claude-opus-5-5", name: "Claude Opus 5.5", minVersion: "2.1.280" },
+  {
+    id: "claude-opus-5-5",
+    name: "Claude Opus 5.5",
+    minVersion: "2.1.280",
+    fastMode: true,
+  },
   { id: "claude-sonnet-5-5", name: "Claude Sonnet 5.5", minVersion: "2.1.284" },
   { id: "claude-haiku-5-5", name: "Claude Haiku 5.5", minVersion: "2.1.293" },
-  { id: "claude-fable-5-2", name: "Claude Fable 5.2", minVersion: "2.1.321" },
+  {
+    id: "claude-fable-5-2",
+    name: "Claude Fable 5.2",
+    minVersion: "2.1.321",
+    fastMode: true,
+  },
 ];
 
 export interface ClaudeDriverOptions {
@@ -155,25 +174,40 @@ const EFFORT_BY_REASONING: Record<string, string> = {
   ultra: "max",
 };
 
+/** Quotes one POSIX shell word for a command the person copies into a terminal. */
+function shellWord(value: string): string {
+  return /^[\w@%+=:,./-]+$/.test(value) ? value : `'${value.replaceAll("'", `'\\''`)}'`;
+}
+
+function accountLabelOf(parsed: Record<string, unknown>): string | undefined {
+  for (const field of ["email", "subscriptionType", "orgName", "authMethod"]) {
+    const value = parsed[field];
+    if (typeof value === "string" && value && value !== "none") return value;
+  }
+  return undefined;
+}
+
 export function createClaudeDriver(options: ClaudeDriverOptions = {}): HarnessDriver {
   const command = options.command ?? "claude";
   const prefixArgs = options.args ?? [];
   const catalog = options.models ?? CLAUDE_MODEL_CATALOG;
   const getuid = options.getuid ?? (() => process.getuid?.());
   const modelCacheTtlMs = options.modelCacheTtlMs ?? DEFAULT_MODEL_CACHE_TTL_MS;
+  const probeTimeoutMs = options.probeTimeoutMs ?? 10_000;
   const clock = options.now ?? Date.now;
   let probed: Promise<HarnessProbeResult> | undefined;
-  let cachedModels: { at: number; providers: ModelProvider[] } | undefined;
-  let pendingModels: Promise<ModelProvider[]> | undefined;
+  const cachedModels = new Map<string, { at: number; providers: ModelProvider[] }>();
+  const pendingModels = new Map<string, Promise<ModelProvider[]>>();
 
-  const baseEnv = (): NodeJS.ProcessEnv => ({ ...process.env, ...options.env });
+  const baseEnv = (ctx?: Pick<HarnessAuthContext, "env" | "unsetEnv">): NodeJS.ProcessEnv =>
+    launchEnvironment({ ...process.env, ...options.env }, ctx?.env, ctx?.unsetEnv);
 
   const probe = async (): Promise<HarnessProbeResult> => {
     const result = await runCommand(
       command,
       [...prefixArgs, "--version"],
       baseEnv(),
-      options.probeTimeoutMs ?? 10_000,
+      probeTimeoutMs,
     );
     if (result.error) return { available: false, reason: result.error };
     if (result.code !== 0) {
@@ -190,6 +224,46 @@ export function createClaudeDriver(options: ClaudeDriverOptions = {}): HarnessDr
     return { available: true, version };
   };
 
+  async function authStatus(ctx?: HarnessAuthContext): Promise<HarnessAuthStatus> {
+    // An API key authenticates every call without a CLI login.
+    if (ctx?.env?.ANTHROPIC_API_KEY) return { state: "connected", accountLabel: "API key" };
+    const result = await runCommand(
+      command,
+      [...prefixArgs, "auth", "status", "--json"],
+      baseEnv(ctx),
+      probeTimeoutMs,
+    );
+    if (result.error) return { state: "unavailable", detail: result.error };
+    try {
+      const parsed: unknown = JSON.parse(result.stdout);
+      if (isRecord(parsed) && parsed.loggedIn === true)
+        return { state: "connected", accountLabel: accountLabelOf(parsed) };
+    } catch {
+      // A signed-out CLI can print plain text.
+    }
+    return { state: "signed_out", detail: "Claude Code is not signed in." };
+  }
+
+  function catalogModel(model: ClaudeCatalogModel, status: HarnessProbeResult): ModelInfo {
+    const tooOld =
+      status.version !== undefined &&
+      model.minVersion !== undefined &&
+      compareVersions(status.version, model.minVersion) < 0;
+    const supported = status.version !== undefined && !tooOld;
+    return {
+      id: model.id,
+      name: model.name,
+      available: status.available && supported,
+      reasoning: { levels: [...CLAUDE_REASONING], default: "medium" },
+      ...(model.fastMode ? { speeds: { tiers: ["normal", "fast"], default: "normal" } } : {}),
+      ...(tooOld
+        ? {
+            unavailableReason: `Update Claude Code to ${model.minVersion} or newer to use ${model.name}.`,
+          }
+        : {}),
+    };
+  }
+
   return {
     id: "claude-code",
     displayName: "Claude Code",
@@ -198,31 +272,22 @@ export function createClaudeDriver(options: ClaudeDriverOptions = {}): HarnessDr
       probed = probe();
       return probed;
     },
-    listModels(): Promise<ModelProvider[]> {
-      if (modelCacheTtlMs > 0 && cachedModels && clock() - cachedModels.at < modelCacheTtlMs) {
-        return Promise.resolve(cachedModels.providers);
+    listModels(ctx): Promise<ModelProvider[]> {
+      const key = ctx?.cacheKey ?? "";
+      const cached = cachedModels.get(key);
+      if (modelCacheTtlMs > 0 && cached && clock() - cached.at < modelCacheTtlMs) {
+        return Promise.resolve(cached.providers);
       }
-      pendingModels ??= (async () => {
-        const [status, auth] = await Promise.all([
-          (probed ??= probe()),
-          runCommand(
-            command,
-            [...prefixArgs, "auth", "status", "--json"],
-            baseEnv(),
-            options.probeTimeoutMs ?? 10_000,
-          ),
-        ]);
-        const authenticated = parseLoggedIn(auth.stdout);
+      const pending = pendingModels.get(key);
+      if (pending) return pending;
+      const listing = (async () => {
+        const [status, auth] = await Promise.all([(probed ??= probe()), authStatus(ctx)]);
+        const authenticated = auth.state === "connected";
         const warnings: string[] = [];
         if (!status.available) warnings.push(status.reason ?? "Claude Code is unavailable.");
         else if (!authenticated)
-          warnings.push("Claude Code is not signed in. Run `claude auth login`.");
-        const models = catalog.map((model) => {
-          const supported =
-            status.version !== undefined &&
-            (!model.minVersion || compareVersions(status.version, model.minVersion) >= 0);
-          return { id: model.id, name: model.name, available: status.available && supported };
-        });
+          warnings.push("Claude Code is not signed in. Sign in or connect an Anthropic API key.");
+        const models = catalog.map((model) => catalogModel(model, status));
         const outdated = catalog.filter(
           (model) =>
             status.version !== undefined &&
@@ -245,19 +310,57 @@ export function createClaudeDriver(options: ClaudeDriverOptions = {}): HarnessDr
           },
         ];
         if (status.available && authenticated && modelCacheTtlMs > 0) {
-          cachedModels = { at: clock(), providers };
+          cachedModels.set(key, { at: clock(), providers });
         }
         return providers;
       })().finally(() => {
-        pendingModels = undefined;
+        pendingModels.delete(key);
       });
-      return pendingModels;
+      pendingModels.set(key, listing);
+      return listing;
+    },
+    invalidateModels(cacheKey) {
+      if (cacheKey === undefined) cachedModels.clear();
+      else cachedModels.delete(cacheKey);
+    },
+    auth: {
+      status: authStatus,
+      async startLogin(ctx) {
+        // `claude auth login` is interactive, so the person runs it on the server host.
+        const configDir = ctx.env?.CLAUDE_CONFIG_DIR;
+        const words = [command, ...prefixArgs, "auth", "login"].map(shellWord);
+        return {
+          kind: "host_command",
+          command: [
+            ...(configDir ? [`CLAUDE_CONFIG_DIR=${shellWord(configDir)}`] : []),
+            ...words,
+          ].join(" "),
+          message: "Run this on the WildBots server, finish signing in, then check the account.",
+        };
+      },
+      async logout(ctx) {
+        const result = await runCommand(
+          command,
+          [...prefixArgs, "auth", "logout"],
+          baseEnv(ctx),
+          probeTimeoutMs,
+        );
+        cachedModels.delete(ctx.cacheKey ?? "");
+        if (result.error) throw new Error(result.error);
+      },
+      validateKey: (key, signal) =>
+        checkVendorKey(
+          "https://api.anthropic.com/v1/models",
+          { "x-api-key": key, "anthropic-version": "2023-06-01" },
+          signal,
+        ),
     },
     openSession: (spec) =>
       openClaudeSession(spec, {
         command,
         prefixArgs,
         env: baseEnv(),
+        catalog,
         getuid,
         startupTimeoutMs: options.startupTimeoutMs ?? 30_000,
         interruptTimeoutMs: options.interruptTimeoutMs ?? 5_000,
@@ -272,6 +375,7 @@ interface LaunchContext {
   command: string;
   prefixArgs: string[];
   env: NodeJS.ProcessEnv;
+  catalog: readonly ClaudeCatalogModel[];
   getuid: () => number | undefined;
   startupTimeoutMs: number;
   interruptTimeoutMs: number;
@@ -352,7 +456,9 @@ async function openClaudeSession(
   if (spec.model.trim()) args.push("--model", spec.model.trim());
   const effort = spec.reasoning ? EFFORT_BY_REASONING[spec.reasoning] : undefined;
   if (effort) args.push("--effort", effort);
-  if (spec.speed === "fast" || spec.speed === "ultrafast") {
+  // Fast mode serves only some models; a model the catalog knows without it runs at normal speed.
+  const known = ctx.catalog.find((model) => model.id === spec.model.trim());
+  if ((spec.speed === "fast" || spec.speed === "ultrafast") && (!known || known.fastMode)) {
     args.push("--settings", JSON.stringify({ fastMode: true }));
   }
   if (spec.fullPermissions) {
@@ -375,7 +481,7 @@ async function openClaudeSession(
           LOGNAME: launchUser.name,
           PATH: `${launchUser.home}/.local/bin:/usr/local/bin:/usr/bin:/bin`,
         }
-      : { ...ctx.env, ...spec.env };
+      : launchEnvironment(ctx.env, spec.env, spec.unsetEnv);
 
   try {
     const privateFiles: string[] = [];
@@ -1018,15 +1124,6 @@ function compareVersions(left: string, right: string): number {
     if (difference !== 0) return difference;
   }
   return 0;
-}
-
-function parseLoggedIn(stdout: string): boolean {
-  try {
-    const parsed: unknown = JSON.parse(stdout);
-    return isRecord(parsed) && parsed.loggedIn === true;
-  } catch {
-    return false;
-  }
 }
 
 const OS_USER_PATTERN = /^[A-Za-z_][A-Za-z0-9._-]{0,31}\$?$/;

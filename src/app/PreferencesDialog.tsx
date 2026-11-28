@@ -31,9 +31,14 @@ import type { EditPreferences } from "./use-preference-edits";
 import "./home.css";
 import { SettingsConfirmation } from "../components/SettingsConfirmation";
 import { MacSettings } from "./MacSettings";
+import { Loading, ProviderAccountsPanel } from "./panels";
 import { formatCombo, shortcuts } from "./shortcuts";
 
-type Page = { kind: "main" } | { kind: "following" } | { kind: "section"; id: string };
+type Page =
+  | { kind: "main" }
+  | { kind: "accounts" }
+  | { kind: "following" }
+  | { kind: "section"; id: string };
 type Commit = (
   edit: (value: Preferences) => Preferences,
   chosen: readonly PreferenceField[],
@@ -58,7 +63,11 @@ export function PreferencesDialog({
   closer,
 }: {
   boot: Bootstrap;
-  destination?: { kind: "following" } | { kind: "section"; id: string } | { kind: "signout" };
+  destination?:
+    | { kind: "accounts" }
+    | { kind: "following" }
+    | { kind: "section"; id: string }
+    | { kind: "signout" };
   connectionLost?: boolean;
   offline?: boolean;
   editPreferences: EditPreferences;
@@ -149,11 +158,13 @@ export function PreferencesDialog({
     (row || document.getElementById("settings-title"))?.focus();
   }, [shown.kind, section?.id]);
   const title =
-    shown.kind === "following"
-      ? "Following"
-      : shown.kind === "section"
-        ? section!.name
-        : "Settings";
+    shown.kind === "accounts"
+      ? "Model accounts"
+      : shown.kind === "following"
+        ? "Following"
+        : shown.kind === "section"
+          ? section!.name
+          : "Settings";
   return (
     <Dialog
       initialFocus={destination?.kind === "signout" ? "#settings-signout" : "#settings-title"}
@@ -192,7 +203,11 @@ export function PreferencesDialog({
       </header>
       <div className="sheet-body" ref={body}>
         <SaveRefusal refusal={saveRefusal} />
-        {shown.kind === "following" ? (
+        {shown.kind === "accounts" ? (
+          <Loading>
+            <ProviderAccountsPanel />
+          </Loading>
+        ) : shown.kind === "following" ? (
           <FollowingPage preferences={prefs} bots={bots} commit={commit} />
         ) : shown.kind === "section" ? (
           <SectionPage
@@ -227,6 +242,13 @@ export function PreferencesDialog({
             </div>
 
             <div className="settings-group">
+              <NavRow
+                icon="model"
+                label="Model accounts"
+                detail="Codex, Claude Code, and provider API keys"
+                opens="accounts"
+                onClick={() => go({ kind: "accounts" })}
+              />
               <NavRow
                 icon="computer"
                 label="Computer"

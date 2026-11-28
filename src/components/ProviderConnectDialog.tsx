@@ -1,0 +1,595 @@
+import { useEffect, useId, useRef, useState, type FormEvent } from "react";
+import { request } from "../client-api";
+import { routeUrl } from "../shared/api";
+import type { CredentialSource, NativeHarnessKind } from "../shared/harness";
+import type {
+  ProviderAccount,
+  ProviderAccountScope,
+  ProviderAccountsOverview,
+  ProviderLoginFlow,
+  ProviderMethodInfo,
+} from "../shared/provider-accounts";
+import { harnessLabel } from "../app/harness";
+import { useResource } from "../app/use-resource";
+import { Dialog } from "./ui/dialog";
+import { Button } from "./ui/button";
+import { Input } from "./ui/input";
+import { NativeSelect } from "./ui/native-select";
+import { FormMessage } from "./ui/form-message";
+import { Icon } from "./Icon";
+import { ProviderIcon } from "./ProviderIcon";
+import "./provider-accounts.css";
+
+type MethodOption =
+  | { kind: "host_cli"; source: "cli_login"; useHostHome: true; title: string; detail: string }
+  | { kind: "fresh_cli"; source: "cli_login"; useHostHome: false; title: string; detail: string }
+  | { kind: "stored_key"; source: "stored_key"; title: string; detail: string }
+  | { kind: "host_env"; source: "host_env"; title: string; detail: string };
+
+function safeExternalUrl(raw?: string): string | undefined {
+  if (!raw) return undefined;
+  try {
+    const url = new URL(raw);
+    return url.protocol === "https:" ||
+      (url.protocol === "http:" && ["localhost", "127.0.0.1"].includes(url.hostname))
+      ? url.href
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function defaultLabelFor(harness: NativeHarnessKind, option: MethodOption): string {
+  const base = harnessLabel(harness);
+  if (option.kind === "stored_key") return `${base} API key`;
+  if (option.kind === "host_env") return `${base} (host env)`;
+  if (harness === "codex") return "Codex (ChatGPT)";
+  if (harness === "claude-code") return "Claude Code";
+  return base;
+}
+
+function buildMethodOptions(
+  method: ProviderMethodInfo | undefined,
+  harness: NativeHarnessKind,
+  canManageHousehold: boolean,
+): MethodOption[] {
+  const sources = method?.sources ?? defaultSourcesFor(harness);
+  const options: MethodOption[] = [];
+  if (sources.includes("cli_login")) {
+    if (canManageHousehold && method?.hostLoginDetected) {
+      options.push({
+        kind: "host_cli",
+        source: "cli_login",
+        useHostHome: true,
+        title: `Use existing ${harnessLabel(harness)} sign-in`,
+        detail: method.hostLoginLabel
+          ? `Already signed in on this host (${method.hostLoginLabel}). Connect in one click.`
+          : `Already signed in on this host. Connect in one click.`,
+      });
+    }
+    options.push({
+      kind: "fresh_cli",
+      source: "cli_login",
+      useHostHome: false,
+      title:
+        harness === "codex"
+          ? "Sign in with ChatGPT (device code)"
+          : harness === "claude-code"
+            ? "Sign in with Claude subscription"
+            : `Sign in with ${harnessLabel(harness)} CLI`,
+      detail:
+        harness === "codex"
+          ? "Generates a one-time device code to authorize your ChatGPT plan in an isolated auth folder."
+          : harness === "claude-code"
+            ? "Runs `claude auth login` on this host in an isolated config folder for your Claude plan."
+            : "Uses a dedicated CLI sign-in folder on this host.",
+    });
+  }
+  if (sources.includes("stored_key")) {
+    options.push({
+      kind: "stored_key",
+      source: "stored_key",
+      title:
+        harness === "codex"
+          ? "OpenAI API key"
+          : harness === "claude-code"
+            ? "Anthropic API key"
+            : "API key",
+      detail:
+        "Stored encrypted in WildBots and validated before saving. Never shown again after saving.",
+    });
+  }
+  if (sources.includes("host_env") && canManageHousehold) {
+    options.push({
+      kind: "host_env",
+      source: "host_env",
+      title: "Host environment variable",
+      detail: `Read ${method?.defaultEnvVar ?? "an API key"} from the server environment (administrators only).`,
+    });
+  }
+  return options;
+}
+
+function defaultSourcesFor(harness: NativeHarnessKind): CredentialSource[] {
+  if (harness === "codex" || harness === "claude-code")
+    return ["cli_login", "stored_key", "host_env"];
+  return ["stored_key", "host_env"];
+}
+
+export function ProviderConnectDialog({
+  harness: initialHarness,
+  existingAccount,
+  onClose,
+  onConnected,
+}: {
+  /** Pre-selected harness to connect (e.g. "codex" or "claude-code"). */
+  harness?: NativeHarnessKind;
+  /** When re-authenticating an existing signed-out `cli_login` account. */
+  existingAccount?: ProviderAccount;
+  onClose: () => void;
+  onConnected: (account: ProviderAccount) => void;
+}) {
+  const titleId = useId();
+  const [overview, setOverview] = useState<ProviderAccountsOverview>();
+  const [loading, setLoading] = useState(true);
+  const [harness, setHarness] = useState<NativeHarnessKind>(
+    initialHarness ?? existingAccount?.harnesses[0] ?? "codex",
+  );
+  const [methodKey, setMethodKey] = useState<MethodOption["kind"]>();
+  const [scope, setScope] = useState<ProviderAccountScope>("personal");
+  const [label, setLabel] = useState("");
+  const [apiKey, setApiKey] = useState("");
+  const [envVar, setEnvVar] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [copyStatus, setCopyStatus] = useState("");
+  const [flow, setFlow] = useState<ProviderLoginFlow>();
+  const [pendingAccount, setPendingAccount] = useState<ProviderAccount | undefined>(
+    existingAccount,
+  );
+  const onConnectedRef = useRef(onConnected);
+  onConnectedRef.current = onConnected;
+
+  useEffect(() => {
+    const controller = new AbortController();
+    setLoading(true);
+    setError("");
+    void request("GET /provider-accounts", { signal: controller.signal })
+      .then((result) => {
+        if (controller.signal.aborted) return;
+        setOverview(result);
+        const targetHarness =
+          initialHarness ??
+          existingAccount?.harnesses[0] ??
+          result.methods.find((item) => item.harness === "codex" || item.harness === "claude-code")
+            ?.harness ??
+          result.methods[0]?.harness ??
+          "codex";
+        setHarness(targetHarness);
+      })
+      .catch((cause: Error) => {
+        if (!controller.signal.aborted) setError(cause.message);
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false);
+      });
+    return () => controller.abort();
+  }, [initialHarness, existingAccount]);
+
+  const method = overview?.methods.find((item) => item.harness === harness);
+  const canManageHousehold = overview?.canManageHousehold ?? false;
+  const options = buildMethodOptions(method, harness, canManageHousehold);
+  const selectedOption = options.find((item) => item.kind === methodKey) ?? options[0];
+
+  useEffect(() => {
+    if (loading || !selectedOption) return;
+    if (!methodKey || !options.some((item) => item.kind === methodKey)) {
+      setMethodKey(selectedOption.kind);
+      setLabel(defaultLabelFor(harness, selectedOption));
+    }
+    if (selectedOption.kind === "host_env" && !envVar.trim() && method?.defaultEnvVar) {
+      setEnvVar(method.defaultEnvVar);
+    }
+    // Reset defaults when harness or loaded methods change.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loading, harness, method?.hostLoginDetected, method?.defaultEnvVar]);
+
+  // If re-signing into an existing cli_login account, start its sign-in flow immediately.
+  useEffect(() => {
+    if (!existingAccount || flow) return;
+    const controller = new AbortController();
+    setBusy(true);
+    setError("");
+    void request("POST /provider-accounts/:id/sign-in", {
+      params: { id: existingAccount.id },
+      signal: controller.signal,
+    })
+      .then((next) => {
+        if (controller.signal.aborted) return;
+        setPendingAccount(existingAccount);
+        if (next.status === "approved" || next.kind === "connected") {
+          onConnectedRef.current({ ...existingAccount, state: "connected" });
+        } else {
+          setFlow(next);
+        }
+      })
+      .catch((cause: Error) => {
+        if (!controller.signal.aborted) setError(cause.message);
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setBusy(false);
+      });
+    return () => controller.abort();
+  }, [existingAccount, flow]);
+
+  // Poll pending login flow until settled.
+  const pendingFlowId = flow?.status === "pending" ? flow.flowId : undefined;
+  useResource<ProviderLoginFlow>(
+    pendingFlowId
+      ? routeUrl("GET /provider-accounts/flows/:flowId", { flowId: pendingFlowId })
+      : null,
+    {
+      load: (_, signal) =>
+        request("GET /provider-accounts/flows/:flowId", {
+          params: { flowId: pendingFlowId! },
+          signal,
+        }),
+      pollMs: 2500,
+      onData: (next) => {
+        if (!next || typeof next.status !== "string") return;
+        setFlow((prev) => (prev && prev.flowId === next.flowId ? { ...prev, ...next } : next));
+        if (next.status === "approved") {
+          const resolved = pendingAccount
+            ? { ...pendingAccount, state: "connected" as const }
+            : ({
+                id: next.accountId,
+                label: label.trim() || harnessLabel(harness),
+                vendor: method?.vendor ?? (harness === "codex" ? "openai" : "anthropic"),
+                harnesses: [harness],
+                source: "cli_login",
+                scope: "personal",
+                mine: true,
+                state: "connected",
+                usedBy: 0,
+                canManage: true,
+              } satisfies ProviderAccount);
+          onConnectedRef.current(resolved);
+        }
+      },
+    },
+  );
+
+  const copyText = async (value: string, successLabel: string) => {
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopyStatus(successLabel);
+    } catch {
+      setCopyStatus("Select and copy the text manually.");
+    }
+  };
+
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!selectedOption || busy) return;
+    setBusy(true);
+    setError("");
+    setCopyStatus("");
+    try {
+      const effectiveScope: ProviderAccountScope =
+        selectedOption.source === "cli_login"
+          ? "personal"
+          : canManageHousehold
+            ? scope
+            : "personal";
+      const result = await request("POST /provider-accounts", {
+        body: {
+          harness,
+          source: selectedOption.source,
+          scope: effectiveScope,
+          label: label.trim() || defaultLabelFor(harness, selectedOption),
+          ...(selectedOption.source === "cli_login"
+            ? { useHostHome: selectedOption.useHostHome }
+            : {}),
+          ...(selectedOption.source === "stored_key" ? { apiKey: apiKey.trim() } : {}),
+          ...(selectedOption.source === "host_env" ? { envVar: envVar.trim() } : {}),
+        },
+      });
+      setApiKey("");
+      setPendingAccount(result.account);
+      if (result.flow && result.flow.status === "pending") {
+        setFlow(result.flow);
+      } else if (result.account.state === "connected") {
+        onConnectedRef.current(result.account);
+      } else {
+        setError(
+          result.account.detail ||
+            "Account was saved, but sign-in could not start. Check your CLI setup or try again.",
+        );
+      }
+    } catch (cause) {
+      setError((cause as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const checkPending = async () => {
+    const accountId = flow?.accountId ?? pendingAccount?.id;
+    if (!accountId || busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      const checked = await request("POST /provider-accounts/:id/check", {
+        params: { id: accountId },
+      });
+      setPendingAccount(checked);
+      if (checked.state === "connected") {
+        onConnected(checked);
+      } else {
+        setError(
+          checked.detail || "Not signed in yet. Finish signing in on the host, then check again.",
+        );
+      }
+    } catch (cause) {
+      setError((cause as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const cancelFlow = async () => {
+    if (!flow) return onClose();
+    setBusy(true);
+    try {
+      await request("DELETE /provider-accounts/flows/:flowId", {
+        params: { flowId: flow.flowId },
+      });
+    } catch {
+      /* Close even if already settled. */
+    } finally {
+      setBusy(false);
+      setFlow(undefined);
+      onClose();
+    }
+  };
+
+  const linkUrl = safeExternalUrl(flow?.url);
+  const selectableHarnesses = overview?.methods ?? [];
+
+  return (
+    <Dialog
+      className="provider-connect-dialog"
+      aria-labelledby={titleId}
+      onClose={onClose}
+      onCancel={(event) => {
+        if (busy) event.preventDefault();
+      }}
+    >
+      <header>
+        <div className="provider-connect-heading">
+          <ProviderIcon harness={harness} size={20} />
+          <h2 id={titleId}>
+            {existingAccount
+              ? `Sign in to ${existingAccount.label}`
+              : `Connect ${harnessLabel(harness)}`}
+          </h2>
+        </div>
+        <Button
+          type="button"
+          className="icon-button"
+          aria-label="Close provider connection"
+          disabled={busy}
+          onClick={() => (flow?.status === "pending" ? void cancelFlow() : onClose())}
+        >
+          <Icon name="close" size={20} />
+        </Button>
+      </header>
+      <div className="provider-connect-body">
+        {loading && !overview && (
+          <p className="muted" role="status">
+            Checking available sign-in methods…
+          </p>
+        )}
+        {error && <FormMessage tone="error">{error}</FormMessage>}
+        {method && !method.cliAvailable && (
+          <FormMessage tone="notice">
+            {method.cliReason || `${method.displayName} CLI is not available on this host yet.`}
+          </FormMessage>
+        )}
+        {flow ? (
+          <section className="provider-flow-box" aria-label="Provider sign-in" role="status">
+            <strong>
+              {flow.status === "pending"
+                ? flow.kind === "device_code"
+                  ? "Enter this code to sign in"
+                  : "Run this command on your WildBots host"
+                : flow.status === "approved"
+                  ? "Connected"
+                  : "Sign-in did not complete"}
+            </strong>
+            <p>{flow.message}</p>
+            {flow.userCode && (
+              <div className="provider-device-code">
+                <code>{flow.userCode}</code>
+                <Button type="button" onClick={() => void copyText(flow.userCode!, "Code copied.")}>
+                  <Icon name="copy" size={16} /> Copy code
+                </Button>
+              </div>
+            )}
+            {flow.command && (
+              <div className="provider-command-box">
+                <code>{flow.command}</code>
+                <Button
+                  type="button"
+                  onClick={() => void copyText(flow.command!, "Command copied.")}
+                >
+                  <Icon name="copy" size={16} /> Copy
+                </Button>
+              </div>
+            )}
+            {copyStatus && <p className="muted">{copyStatus}</p>}
+            {flow.status === "pending" && linkUrl && (
+              <a
+                className="provider-flow-link"
+                href={linkUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                Open sign-in page <Icon name="external" size={16} />
+              </a>
+            )}
+            {flow.kind === "device_code" && flow.status === "pending" && (
+              <p className="muted">
+                If OpenAI asks you to enable device code sign-in, turn it on under ChatGPT Settings
+                → Security. Waiting automatically…
+              </p>
+            )}
+            <div className="provider-connect-actions">
+              {flow.status === "pending" && (
+                <Button type="button" disabled={busy} onClick={() => void checkPending()}>
+                  {busy ? "Checking…" : "Check again"}
+                </Button>
+              )}
+              <Button type="button" disabled={busy} onClick={() => void cancelFlow()}>
+                {flow.status === "pending" ? "Cancel sign-in" : "Close"}
+              </Button>
+            </div>
+          </section>
+        ) : (
+          !existingAccount && (
+            <form className="provider-connect-form" onSubmit={(event) => void submit(event)}>
+              {!initialHarness && selectableHarnesses.length > 1 && (
+                <label>
+                  Provider
+                  <NativeSelect
+                    value={harness}
+                    disabled={busy}
+                    onChange={(event) => {
+                      const next = event.target.value as NativeHarnessKind;
+                      setHarness(next);
+                      setLabel("");
+                      setApiKey("");
+                      setEnvVar("");
+                      setMethodKey(undefined);
+                      setError("");
+                    }}
+                  >
+                    {selectableHarnesses.map((item) => (
+                      <option key={item.harness} value={item.harness}>
+                        {item.displayName}
+                        {item.cliAvailable ? "" : " (CLI unavailable)"}
+                      </option>
+                    ))}
+                  </NativeSelect>
+                </label>
+              )}
+              <div className="provider-method-list" role="group" aria-label="Connection method">
+                {options.map((option) => {
+                  const chosen = selectedOption?.kind === option.kind;
+                  return (
+                    <button
+                      key={option.kind}
+                      type="button"
+                      className="provider-method-card"
+                      aria-pressed={chosen}
+                      disabled={busy}
+                      onClick={() => {
+                        setMethodKey(option.kind);
+                        setLabel(defaultLabelFor(harness, option));
+                        if (option.kind === "host_env" && method?.defaultEnvVar) {
+                          setEnvVar(method.defaultEnvVar);
+                        }
+                        setError("");
+                      }}
+                    >
+                      <span className="provider-method-copy">
+                        <strong>{option.title}</strong>
+                        <small>{option.detail}</small>
+                      </span>
+                      {chosen && <Icon name="check" size={18} />}
+                    </button>
+                  );
+                })}
+              </div>
+              {selectedOption?.source === "stored_key" && (
+                <label>
+                  {harness === "codex"
+                    ? "OpenAI API key"
+                    : harness === "claude-code"
+                      ? "Anthropic API key"
+                      : "API key"}
+                  <Input
+                    type="password"
+                    required
+                    autoComplete="off"
+                    placeholder={
+                      harness === "claude-code"
+                        ? "sk-ant-…"
+                        : harness === "codex"
+                          ? "sk-…"
+                          : "Paste key"
+                    }
+                    value={apiKey}
+                    disabled={busy}
+                    onChange={(event) => setApiKey(event.target.value)}
+                  />
+                </label>
+              )}
+              {selectedOption?.source === "host_env" && (
+                <label>
+                  Environment variable name
+                  <Input
+                    type="text"
+                    required
+                    autoComplete="off"
+                    placeholder={method?.defaultEnvVar ?? "OPENAI_API_KEY"}
+                    value={envVar}
+                    disabled={busy}
+                    onChange={(event) => setEnvVar(event.target.value)}
+                  />
+                </label>
+              )}
+              <label>
+                Account label
+                <Input
+                  type="text"
+                  maxLength={80}
+                  value={label}
+                  disabled={busy}
+                  onChange={(event) => setLabel(event.target.value)}
+                />
+              </label>
+              {canManageHousehold && selectedOption?.source !== "cli_login" && (
+                <label>
+                  Who can use this account
+                  <NativeSelect
+                    value={scope}
+                    disabled={busy}
+                    onChange={(event) => setScope(event.target.value as ProviderAccountScope)}
+                  >
+                    <option value="personal">Personal (your assistants)</option>
+                    <option value="household">Shared household (all assistants)</option>
+                  </NativeSelect>
+                </label>
+              )}
+              <div className="provider-connect-actions">
+                <Button type="button" disabled={busy} onClick={onClose}>
+                  Cancel
+                </Button>
+                <Button type="submit" className="primary" disabled={busy || !selectedOption}>
+                  {busy
+                    ? "Connecting…"
+                    : selectedOption?.kind === "fresh_cli"
+                      ? "Start sign-in"
+                      : selectedOption?.kind === "host_cli"
+                        ? "Connect host sign-in"
+                        : "Connect"}
+                </Button>
+              </div>
+            </form>
+          )
+        )}
+      </div>
+    </Dialog>
+  );
+}

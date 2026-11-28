@@ -27,11 +27,13 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
-import type { ModelProvider } from "../../shared/types.js";
+import { reasoningLevels, type ModelProvider } from "../../shared/types.js";
 import { createCrossUserStagingDir, otherHarnessUser } from "./process-spawn.js";
 import { AcpRpcError, AcpStdio, acpRecord, deferred } from "./acp-stdio.js";
+import { checkVendorKey, reasoningInfo } from "./driver.js";
 import type {
   HarnessAttachment,
+  HarnessAuthContext,
   HarnessDriver,
   HarnessEvent,
   HarnessMcpServerSpec,
@@ -381,18 +383,31 @@ function modelsFromSetup(setup: AcpObject): ModelProvider["models"] {
   const models: ModelProvider["models"] = [];
   const options = records(setup.configOptions);
   const modelOption = findConfig(options, "model", ["model"]);
+  // The session advertises one thought level list for whichever model it runs.
+  const effortOption = findConfig(options, "thought_level", ["thought_level", "reasoning_effort"]);
+  const reasoning = reasoningInfo(
+    advertisedValues(effortOption?.options).flatMap(
+      (option) => reasoningLevels.find((level) => level === asString(option.value)) ?? [],
+    ),
+  );
+  const info = (id: string, name: string) => ({
+    id,
+    name,
+    available: true,
+    ...(reasoning ? { reasoning } : {}),
+  });
   for (const option of advertisedValues(modelOption?.options)) {
     const id = asString(option.value);
     if (!id || seen.has(id)) continue;
     seen.add(id);
-    models.push({ id, name: asString(option.name) ?? id, available: true });
+    models.push(info(id, asString(option.name) ?? id));
   }
   const modelState = acpRecord(setup.models);
   for (const entry of records(modelState?.availableModels)) {
     const id = asString(entry.modelId);
     if (!id || seen.has(id)) continue;
     seen.add(id);
-    models.push({ id, name: asString(entry.name) ?? id, available: true });
+    models.push(info(id, asString(entry.name) ?? id));
   }
   return models;
 }
@@ -853,16 +868,18 @@ export function createAntigravityDriver(options: AntigravityDriverOptions = {}):
   const geminiDir =
     options.geminiDir ?? process.env.WILDBOTS_ANTIGRAVITY_GEMINI_DIR ?? join(homedir(), ".gemini");
   const modelCacheTtlMs = options.modelCacheTtlMs ?? DEFAULT_MODEL_CACHE_TTL_MS;
-  let cachedModels: { at: number; providers: ModelProvider[] } | undefined;
+  const cachedModels = new Map<string, { at: number; providers: ModelProvider[] }>();
   let discoveredVersion: string | undefined;
 
   const buildEnv = (
     sessionEnv?: Record<string, string>,
+    unsetEnv?: readonly string[],
   ): { env: NodeJS.ProcessEnv; apiKey?: string } => {
     const merged: NodeJS.ProcessEnv = { ...process.env, ...options.env };
+    const unset = new Set(unsetEnv);
     const clean: NodeJS.ProcessEnv = {};
     for (const [key, value] of Object.entries(merged)) {
-      if (!REMOVED_ENV_KEYS.has(key.toUpperCase())) clean[key] = value;
+      if (!REMOVED_ENV_KEYS.has(key.toUpperCase()) && !unset.has(key)) clean[key] = value;
     }
     const apiKey = sessionEnv?.GEMINI_API_KEY?.trim() || undefined;
     return {
@@ -938,13 +955,15 @@ export function createAntigravityDriver(options: AntigravityDriverOptions = {}):
         return { available: false, reason };
       }
     },
-    async listModels(): Promise<ModelProvider[]> {
-      if (modelCacheTtlMs > 0 && cachedModels && Date.now() - cachedModels.at < modelCacheTtlMs) {
-        return cachedModels.providers;
+    async listModels(ctx?: HarnessAuthContext): Promise<ModelProvider[]> {
+      const key = ctx?.cacheKey ?? "";
+      const cached = cachedModels.get(key);
+      if (modelCacheTtlMs > 0 && cached && Date.now() - cached.at < modelCacheTtlMs) {
+        return cached.providers;
       }
       ensureProfileDir();
       const scratch = await mkdtemp(join(tmpdir(), "wildbots-agy-models-"));
-      const { env, apiKey } = buildEnv();
+      const { env, apiKey } = buildEnv(ctx?.env, ctx?.unsetEnv);
       const client = new AcpStdio({
         command,
         args: acpArgs(false),
@@ -992,9 +1011,21 @@ export function createAntigravityDriver(options: AntigravityDriverOptions = {}):
         },
       ];
       if (authenticated && modelCacheTtlMs > 0) {
-        cachedModels = { at: Date.now(), providers };
+        cachedModels.set(key, { at: Date.now(), providers });
       }
       return providers;
+    },
+    invalidateModels(cacheKey) {
+      if (cacheKey === undefined) cachedModels.clear();
+      else cachedModels.delete(cacheKey);
+    },
+    auth: {
+      validateKey: (key, signal) =>
+        checkVendorKey(
+          "https://generativelanguage.googleapis.com/v1beta/models",
+          { "x-goog-api-key": key },
+          signal,
+        ),
     },
     async openSession(spec) {
       const otherUser = otherHarnessUser(spec.osUser);
@@ -1016,7 +1047,7 @@ export function createAntigravityDriver(options: AntigravityDriverOptions = {}):
           PYTHONUNBUFFERED: "1",
         };
       } else {
-        ({ env, apiKey } = buildEnv(spec.env));
+        ({ env, apiKey } = buildEnv(spec.env, spec.unsetEnv));
       }
       // Service-owned 0o700 staging dir outside spec.cwd with a targeted ACL for otherUser.
       const sessionTempDir = otherUser

@@ -27,10 +27,21 @@ if (argv.includes("--version")) {
 }
 
 if (argv[0] === "auth" && argv[1] === "status") {
-  record({ authStatus: true });
+  record({
+    authStatus: true,
+    configDir: process.env.CLAUDE_CONFIG_DIR,
+    apiKey: process.env.ANTHROPIC_API_KEY !== undefined,
+  });
   const loggedIn = process.env.CLAUDE_MOCK_LOGGED_IN !== "0";
-  process.stdout.write(`${JSON.stringify({ loggedIn, authMethod: loggedIn ? "claude.ai" : "none" })}\n`);
+  process.stdout.write(
+    `${JSON.stringify({ loggedIn, authMethod: loggedIn ? "claude.ai" : "none", ...(loggedIn ? { email: "sam@example.net" } : {}) })}\n`,
+  );
   process.exit(loggedIn ? 0 : 1);
+}
+
+if (argv[0] === "auth" && argv[1] === "logout") {
+  record({ authLogout: true, configDir: process.env.CLAUDE_CONFIG_DIR });
+  process.exit(0);
 }
 
 const flag = (name) => {
@@ -63,6 +74,8 @@ record({
   env: {
     CLAUDE_CODE_DISABLE_AUTO_MEMORY: process.env.CLAUDE_CODE_DISABLE_AUTO_MEMORY,
     WILDBOTS_TEST_VAR: process.env.WILDBOTS_TEST_VAR,
+    ANTHROPIC_API_KEY: process.env.ANTHROPIC_API_KEY,
+    CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR,
   },
   mcpPath,
   mcpConfig: mcpPath ? JSON.parse(readFileSync(mcpPath, "utf8")) : undefined,

@@ -1,17 +1,31 @@
 import { reasoningLevels, serviceTiers } from "../shared/types";
-import { useEffect, useRef, useState } from "react";
+import { Suspense, useEffect, useRef, useState } from "react";
 import { ApiError, request } from "../client-api";
-import type { Bootstrap, Bot, BotInput, InferenceSettings, ModelChoice } from "../shared/types";
+import type { NativeHarnessKind } from "../shared/harness";
+import { formatModelSlugName } from "../shared/model-name";
+import type {
+  Bootstrap,
+  Bot,
+  BotInput,
+  InferenceSettings,
+  ModelCatalog,
+  ModelChoice,
+  ReasoningLevel,
+  ServiceTier,
+} from "../shared/types";
+import { harnessLabel } from "../app/harness";
+import { ProviderConnectDialog } from "../app/panels";
 import { Icon } from "./Icon";
 import { ModelChipFace, modelChipTitle } from "./ModelChip";
 import { ModelSelector } from "./ModelSelector";
 import { Popover, PopoverContent, PopoverTrigger } from "./ui/popover";
 import { Button } from "./ui/button";
+import { NativeSelect } from "./ui/native-select";
 import { Segmented, type SegmentOption } from "./ui/segmented";
 import { FormMessage } from "./ui/form-message";
 import { SettingsConfirmation } from "./SettingsConfirmation";
 
-const reasoningNames: Record<InferenceSettings["reasoning"], [string, string?]> = {
+const reasoningNames: Record<ReasoningLevel, [string, string?]> = {
   none: ["Off"],
   minimal: ["Min", "Minimal"],
   low: ["Low"],
@@ -21,13 +35,30 @@ const reasoningNames: Record<InferenceSettings["reasoning"], [string, string?]> 
   max: ["Max"],
   ultra: ["Ultra"],
 };
-const reasoningOptions: SegmentOption<InferenceSettings["reasoning"]>[] = reasoningLevels.map(
-  (value) => ({ value, label: reasoningNames[value][0], name: reasoningNames[value][1] }),
-);
-const speedOptions: SegmentOption<InferenceSettings["speed"]>[] = serviceTiers.map((value) => ({
+const reasoningOptions: SegmentOption<ReasoningLevel>[] = reasoningLevels.map((value) => ({
   value,
-  label: value.charAt(0).toUpperCase() + value.slice(1),
+  label: reasoningNames[value][0],
+  name: reasoningNames[value][1],
 }));
+const speedNames: Record<ServiceTier, string> = {
+  normal: "Normal",
+  auto: "Auto",
+  fast: "Fast",
+  ultrafast: "Ultrafast",
+};
+const speedOptions: SegmentOption<ServiceTier>[] = serviceTiers.map((value) => ({
+  value,
+  label: speedNames[value],
+}));
+
+type PendingConfirm = {
+  kind: "model" | "harness";
+  choice: ModelChoice;
+  harnessConfirmed?: boolean;
+  title: string;
+  message: string;
+  confirmLabel: string;
+};
 
 /** Advanced mode's model chip in the chat header. Saves through the same assistant update as settings. */
 export function ChatModelPicker({
@@ -48,7 +79,10 @@ export function ChatModelPicker({
   const [settingsError, setSettingsError] = useState("");
   const [settingsBusy, setSettingsBusy] = useState(false);
   const [settingsErrorScope, setSettingsErrorScope] = useState("Conversation settings");
-  const [confirm, setConfirm] = useState<{ choice: ModelChoice; message: string } | null>(null);
+  const [confirm, setConfirm] = useState<PendingConfirm | null>(null);
+  const [catalog, setCatalog] = useState<ModelCatalog>();
+  const [connectHarness, setConnectHarness] = useState<NativeHarnessKind | null>(null);
+  const [refreshToken, setRefreshToken] = useState(0);
   const trigger = useRef<HTMLButtonElement>(null);
   const popup = useRef<HTMLDivElement>(null);
   const confirmationTrigger = useRef<HTMLElement>(null);
@@ -58,6 +92,7 @@ export function ChatModelPicker({
   // Answers for a previous assistant must not land on the one now shown.
   const current = useRef(bot.id);
   current.current = bot.id;
+
   useEffect(() => {
     if (error) {
       modelError.current?.focus({ preventScroll: true });
@@ -71,14 +106,18 @@ export function ChatModelPicker({
       inferenceError.current?.scrollIntoView?.({ block: "nearest" });
     }
   }, [settingsError, settings]);
+
   // A model-only save resends the assistant's other fields, so it needs the real instructions.
   const unavailable = !bootstrap.capabilities.botConfiguration.supported;
   const blocked = disabled || unavailable;
+  const turnActive = ["thinking", "working", "waiting", "blocked"].includes(bot.activity);
+
   useEffect(() => {
     setOpen(false);
     setBusy(false);
     setError("");
     setConfirm(null);
+    setConnectHarness(null);
     setSettingsBusy(false);
   }, [bot.id]);
   useEffect(() => {
@@ -97,12 +136,13 @@ export function ChatModelPicker({
       .then((value) => {
         if (!controller.signal.aborted) setSettings(value);
       })
-      .catch((error) => {
-        if (!controller.signal.aborted) setSettingsError(error.message);
+      .catch((cause) => {
+        if (!controller.signal.aborted) setSettingsError((cause as Error).message);
       });
     return () => controller.abort();
   }, [open, bot.id]);
-  async function changeSettings(update: Partial<InferenceSettings>) {
+
+  async function changeSettings(update: Partial<Pick<InferenceSettings, "reasoning" | "speed">>) {
     if (blocked || settingsBusy || busy) return;
     const target = bot.id;
     setSettingsBusy(true);
@@ -114,15 +154,41 @@ export function ChatModelPicker({
         body: update,
       });
       if (current.current === target) setSettings(value);
-    } catch (error) {
-      if (current.current === target) setSettingsError((error as Error).message);
+    } catch (cause) {
+      if (current.current === target) setSettingsError((cause as Error).message);
     } finally {
       if (current.current === target) setSettingsBusy(false);
     }
   }
-  async function save(choice: ModelChoice, confirmed = false) {
+
+  function providerForChoice(choice: ModelChoice) {
+    return catalog?.providers.find(
+      (provider) =>
+        (provider.id === choice.provider || provider.aliases?.includes(choice.provider)) &&
+        (!choice.harness || !provider.harness || provider.harness === choice.harness),
+    );
+  }
+
+  async function save(choice: ModelChoice, confirmed = false, harnessConfirmed = false) {
     if (blocked || busy || settingsBusy) return;
-    if (!confirmed) {
+    const switchingHarness = Boolean(
+      choice.harness && bot.harness && choice.harness !== bot.harness,
+    );
+    if (switchingHarness && !harnessConfirmed) {
+      confirmationDone.current = false;
+      if (document.activeElement instanceof HTMLElement)
+        confirmationTrigger.current = document.activeElement;
+      const targetName = harnessLabel(choice.harness!);
+      setConfirm({
+        kind: "harness",
+        choice,
+        title: `Switch to ${targetName}?`,
+        message: `Starts a fresh session on ${targetName}. Your chat history stays.`,
+        confirmLabel: `Switch to ${targetName}`,
+      });
+      return;
+    }
+    if (!confirmed && !harnessConfirmed) {
       confirmationDone.current = false;
       if (document.activeElement instanceof HTMLElement)
         confirmationTrigger.current = document.activeElement;
@@ -137,12 +203,17 @@ export function ChatModelPicker({
         throw new Error(
           "Assistant settings could not be loaded. Try again before changing the model.",
         );
+      const matchedProvider = providerForChoice(choice);
       const input: BotInput = {
         name: detail.name,
         description: detail.description || "",
         instructions: detail.instructions || "",
         model: choice.model,
         provider: choice.provider || undefined,
+        ...(switchingHarness ? { harness: choice.harness } : {}),
+        ...(switchingHarness && matchedProvider?.connection?.accountId
+          ? { credentialId: matchedProvider.connection.accountId }
+          : {}),
         shared: detail.shared,
         enabledMcpServers: detail.enabledMcpServers || [],
         confirmModel: confirmed,
@@ -155,9 +226,20 @@ export function ChatModelPicker({
       setOpen(false);
     } catch (e) {
       if (current.current !== target) return;
-      if (e instanceof ApiError && e.confirmRequired) {
+      if (e instanceof ApiError && e.code === "credential_required" && choice.harness) {
         setError("");
-        setConfirm({ choice, message: e.message });
+        setConfirm(null);
+        setConnectHarness(choice.harness as NativeHarnessKind);
+      } else if (e instanceof ApiError && e.confirmRequired) {
+        setError("");
+        setConfirm({
+          kind: "model",
+          choice,
+          harnessConfirmed,
+          title: "Use this model?",
+          message: e.message,
+          confirmLabel: "Use this model",
+        });
       } else {
         setError((e as Error).message);
         setConfirm(null);
@@ -166,12 +248,25 @@ export function ChatModelPicker({
       if (current.current === target) setBusy(false);
     }
   }
+
   const title = modelChipTitle(bot);
+  const displayName = bot.modelName || formatModelSlugName(bot.model);
+  const hasServerOptions = Boolean(settings?.options);
+  const availableReasoning = hasServerOptions
+    ? reasoningOptions.filter((option) => settings!.options!.reasoning.includes(option.value))
+    : reasoningOptions;
+  const availableSpeed = hasServerOptions
+    ? speedOptions.filter((option) => settings!.options!.speed.includes(option.value))
+    : speedOptions;
+  const showReasoning = !hasServerOptions || availableReasoning.length >= 2;
+  const showSpeed = !hasServerOptions || availableSpeed.length >= 2;
+  const showInferenceBody = !settings || showReasoning || showSpeed;
+
   return (
     <Popover
       open={open}
       onOpenChange={(next) => {
-        if (!confirm) setOpen(next);
+        if (!confirm && !connectHarness) setOpen(next);
       }}
     >
       <div className="chat-model">
@@ -180,7 +275,7 @@ export function ChatModelPicker({
             <Button
               ref={trigger}
               className="model-chip"
-              aria-label={`Model: ${bot.modelName || bot.model}. Change the model, reasoning and speed.`}
+              aria-label={`Model: ${displayName}. Change the model, reasoning and speed.`}
               disabled={blocked}
               title={
                 unavailable
@@ -229,12 +324,22 @@ export function ChatModelPicker({
           </p>
           <ModelSelector
             inline
-            value={{ provider: bot.provider || "", model: bot.model }}
+            scope="all"
+            value={{
+              provider: bot.provider || "",
+              model: bot.model,
+              ...(bot.harness ? { harness: bot.harness } : {}),
+            }}
             profile={bot.id}
+            currentHarness={bot.harness}
+            crossHarnessDisabled={turnActive}
+            refreshToken={refreshToken}
             favorites={bootstrap.preferences.modelFavorites || []}
             disabled={busy || settingsBusy}
             onChange={(choice) => void save(choice)}
             onFavoritesSaved={onSaved}
+            onCatalog={setCatalog}
+            onConnectProvider={(targetHarness) => setConnectHarness(targetHarness)}
           />
           {error && (
             <FormMessage ref={modelError} tabIndex={-1} className="model-update-error" tone="error">
@@ -242,80 +347,108 @@ export function ChatModelPicker({
               <span>{error}</span>
             </FormMessage>
           )}
-          <div className="inference-controls" aria-busy={settingsBusy}>
-            <p className="inference-scope">This conversation</p>
-            {settings ? (
-              <>
-                <Segmented
-                  label="Reasoning"
-                  value={settings.reasoning}
-                  options={reasoningOptions}
-                  busy={busy || settingsBusy}
-                  onChange={(reasoning) => void changeSettings({ reasoning })}
-                />
-                {settingsError && settingsErrorScope === "Reasoning" && (
-                  <FormMessage
-                    ref={inferenceError}
-                    tabIndex={-1}
-                    className="model-update-error"
-                    tone="error"
-                  >
-                    <strong>Reasoning</strong>
-                    <span>{settingsError}</span>
-                  </FormMessage>
-                )}
-                <Segmented
-                  label="Speed"
-                  value={settings.speed}
-                  options={speedOptions}
-                  busy={busy || settingsBusy}
-                  onChange={(speed) => void changeSettings({ speed })}
-                />
-                {settingsError && settingsErrorScope === "Speed" && (
-                  <FormMessage
-                    ref={inferenceError}
-                    tabIndex={-1}
-                    className="model-update-error"
-                    tone="error"
-                  >
-                    <strong>Speed</strong>
-                    <span>{settingsError}</span>
-                  </FormMessage>
-                )}
-                <small className="muted">
-                  Auto uses Fast at the start of each reply, then Normal. Available levels and
-                  speeds depend on the model.
-                </small>
-              </>
-            ) : (
-              !settingsError && (
-                <span role="status" className="muted">
-                  Loading reasoning and speed…
+          {showInferenceBody && (
+            <div className="inference-controls" aria-busy={settingsBusy}>
+              <p className="inference-scope">This conversation</p>
+              {settings ? (
+                <>
+                  {showReasoning &&
+                    (hasServerOptions && availableReasoning.length > 5 ? (
+                      <label className="inference-select-field">
+                        <span>Reasoning</span>
+                        <NativeSelect
+                          aria-label="Reasoning"
+                          value={settings.reasoning}
+                          disabled={busy || settingsBusy}
+                          onChange={(event) =>
+                            void changeSettings({
+                              reasoning: event.target.value as ReasoningLevel,
+                            })
+                          }
+                        >
+                          {availableReasoning.map((option) => (
+                            <option key={option.value} value={option.value}>
+                              {option.name ?? option.label}
+                            </option>
+                          ))}
+                        </NativeSelect>
+                      </label>
+                    ) : (
+                      <Segmented
+                        label="Reasoning"
+                        value={settings.reasoning}
+                        options={availableReasoning}
+                        busy={busy || settingsBusy}
+                        onChange={(reasoning) => void changeSettings({ reasoning })}
+                      />
+                    ))}
+                  {settingsError && settingsErrorScope === "Reasoning" && (
+                    <FormMessage
+                      ref={inferenceError}
+                      tabIndex={-1}
+                      className="model-update-error"
+                      tone="error"
+                    >
+                      <strong>Reasoning</strong>
+                      <span>{settingsError}</span>
+                    </FormMessage>
+                  )}
+                  {showSpeed && (
+                    <Segmented
+                      label="Speed"
+                      value={settings.speed}
+                      options={availableSpeed}
+                      busy={busy || settingsBusy}
+                      onChange={(speed) => void changeSettings({ speed })}
+                    />
+                  )}
+                  {settingsError && settingsErrorScope === "Speed" && (
+                    <FormMessage
+                      ref={inferenceError}
+                      tabIndex={-1}
+                      className="model-update-error"
+                      tone="error"
+                    >
+                      <strong>Speed</strong>
+                      <span>{settingsError}</span>
+                    </FormMessage>
+                  )}
+                  <small className="muted">
+                    {hasServerOptions
+                      ? `Effort for ${displayName}. Higher levels think longer and use more of your plan.`
+                      : "Auto uses Fast at the start of each reply, then Normal. Available levels and speeds depend on the model."}
+                  </small>
+                </>
+              ) : (
+                !settingsError && (
+                  <span role="status" className="muted">
+                    Loading reasoning and speed…
+                  </span>
+                )
+              )}
+              {settingsBusy && (
+                <span role="status">
+                  <Icon name="spinner" className="spin" size={14} /> Saving…
                 </span>
-              )
-            )}
-            {settingsBusy && (
-              <span role="status">
-                <Icon name="spinner" className="spin" size={14} /> Saving…
-              </span>
-            )}
-            {settingsError && !settings && (
-              <FormMessage
-                ref={inferenceError}
-                tabIndex={-1}
-                className="model-update-error"
-                tone="error"
-              >
-                <span>{settingsError}</span>
-              </FormMessage>
-            )}
-          </div>
+              )}
+              {settingsError && !settings && (
+                <FormMessage
+                  ref={inferenceError}
+                  tabIndex={-1}
+                  className="model-update-error"
+                  tone="error"
+                >
+                  <span>{settingsError}</span>
+                </FormMessage>
+              )}
+            </div>
+          )}
         </PopoverContent>
         {confirm && (
           <SettingsConfirmation
-            title="Use this model?"
+            title={confirm.title}
             detail={confirm.message}
-            confirmLabel="Use this model"
+            confirmLabel={confirm.confirmLabel}
             cancelLabel="Cancel"
             busy={busy || settingsBusy}
             fallbackFocus={() =>
@@ -325,8 +458,27 @@ export function ChatModelPicker({
               setConfirm(null);
               setError("");
             }}
-            onConfirm={() => void save(confirm.choice, true)}
+            onConfirm={() =>
+              void save(
+                confirm.choice,
+                confirm.kind === "model",
+                confirm.kind === "harness" || Boolean(confirm.harnessConfirmed),
+              )
+            }
           />
+        )}
+        {connectHarness && (
+          <Suspense fallback={null}>
+            <ProviderConnectDialog
+              harness={connectHarness}
+              onClose={() => setConnectHarness(null)}
+              onConnected={() => {
+                setConnectHarness(null);
+                setRefreshToken((n) => n + 1);
+                onSaved();
+              }}
+            />
+          </Suspense>
         )}
       </div>
     </Popover>

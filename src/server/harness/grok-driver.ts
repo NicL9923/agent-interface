@@ -26,9 +26,12 @@ import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import type { ModelProvider } from "../../shared/types.js";
 import { AcpRpcError, AcpStdio, acpRecord, deferred } from "./acp-stdio.js";
+import { checkVendorKey, launchEnvironment } from "./driver.js";
 import { otherHarnessUser } from "./process-spawn.js";
 import type {
   HarnessAttachment,
+  HarnessAuthContext,
+  HarnessAuthStatus,
   HarnessDriver,
   HarnessEvent,
   HarnessMcpServerSpec,
@@ -615,15 +618,37 @@ export function createGrokDriver(options: GrokDriverOptions = {}): HarnessDriver
   const command = options.command ?? "grok";
   const modelCacheTtlMs = options.modelCacheTtlMs ?? DEFAULT_MODEL_CACHE_TTL_MS;
   const clock = options.now ?? Date.now;
-  let cachedModels: { at: number; providers: ModelProvider[] } | undefined;
-  let pendingModels: Promise<ModelProvider[]> | undefined;
+  const cachedModels = new Map<string, { at: number; providers: ModelProvider[] }>();
+  const pendingModels = new Map<string, Promise<ModelProvider[]>>();
   const args = (tail: string[]) => [...(options.args ?? []), "--no-auto-update", ...tail];
-  const environment = (sessionEnv?: Record<string, string>): NodeJS.ProcessEnv => ({
-    ...process.env,
-    ...options.env,
-    ...sessionEnv,
+  const environment = (
+    sessionEnv?: Record<string, string>,
+    unsetEnv?: readonly string[],
+  ): NodeJS.ProcessEnv => ({
+    ...launchEnvironment({ ...process.env, ...options.env }, sessionEnv, unsetEnv),
     GROK_DISABLE_AUTOUPDATER: "1",
   });
+  /** Grok reports its default sign-in method during the ACP handshake. */
+  async function authStatus(ctx?: HarnessAuthContext): Promise<HarnessAuthStatus> {
+    if (ctx?.env?.XAI_API_KEY) return { state: "connected", accountLabel: "API key" };
+    const client = new AcpStdio({
+      command,
+      args: sessionArgs(false),
+      env: environment(ctx?.env, ctx?.unsetEnv),
+      requestTimeoutMs: options.requestTimeoutMs,
+    });
+    try {
+      const response = await initialize(client);
+      const method = asString(acpRecord(response._meta)?.defaultAuthMethodId);
+      return method
+        ? { state: "connected", accountLabel: method }
+        : { state: "signed_out", detail: "Grok is not signed in." };
+    } catch (error) {
+      return { state: "unavailable", detail: errorMessage(error) };
+    } finally {
+      await client.close();
+    }
+  }
   const sessionArgs = (fullPermissions: boolean) =>
     args(fullPermissions ? ["agent", "stdio"] : ["--permission-mode", "default", "agent", "stdio"]);
 
@@ -662,15 +687,19 @@ export function createGrokDriver(options: GrokDriverOptions = {}): HarnessDriver
         return { available: false, reason };
       }
     },
-    listModels(): Promise<ModelProvider[]> {
-      if (modelCacheTtlMs > 0 && cachedModels && clock() - cachedModels.at < modelCacheTtlMs) {
-        return Promise.resolve(cachedModels.providers);
+    listModels(ctx?: HarnessAuthContext): Promise<ModelProvider[]> {
+      const key = ctx?.cacheKey ?? "";
+      const cached = cachedModels.get(key);
+      if (modelCacheTtlMs > 0 && cached && clock() - cached.at < modelCacheTtlMs) {
+        return Promise.resolve(cached.providers);
       }
-      pendingModels ??= (async (): Promise<ModelProvider[]> => {
+      const pending = pendingModels.get(key);
+      if (pending) return pending;
+      const listing = (async (): Promise<ModelProvider[]> => {
         const client = new AcpStdio({
           command,
           args: sessionArgs(false),
-          env: environment(),
+          env: environment(ctx?.env, ctx?.unsetEnv),
           requestTimeoutMs: options.requestTimeoutMs,
         });
         let authenticated = false;
@@ -679,7 +708,8 @@ export function createGrokDriver(options: GrokDriverOptions = {}): HarnessDriver
         try {
           const response = await initialize(client);
           const meta = acpRecord(response._meta);
-          authenticated = Boolean(asString(meta?.defaultAuthMethodId));
+          authenticated =
+            Boolean(ctx?.env?.XAI_API_KEY) || Boolean(asString(meta?.defaultAuthMethodId));
           const modelState = acpRecord(response.models ?? meta?.modelState);
           for (const model of records(modelState?.availableModels)) {
             const id = asString(model.modelId);
@@ -696,13 +726,23 @@ export function createGrokDriver(options: GrokDriverOptions = {}): HarnessDriver
           { id: "grok", name: "Grok", authenticated, models, warning },
         ];
         if (authenticated && !warning && modelCacheTtlMs > 0) {
-          cachedModels = { at: clock(), providers };
+          cachedModels.set(key, { at: clock(), providers });
         }
         return providers;
       })().finally(() => {
-        pendingModels = undefined;
+        pendingModels.delete(key);
       });
-      return pendingModels;
+      pendingModels.set(key, listing);
+      return listing;
+    },
+    invalidateModels(cacheKey) {
+      if (cacheKey === undefined) cachedModels.clear();
+      else cachedModels.delete(cacheKey);
+    },
+    auth: {
+      status: authStatus,
+      validateKey: (key, signal) =>
+        checkVendorKey("https://api.x.ai/v1/models", { Authorization: `Bearer ${key}` }, signal),
     },
     async openSession(spec) {
       const otherUser = otherHarnessUser(spec.osUser);
@@ -713,7 +753,7 @@ export function createGrokDriver(options: GrokDriverOptions = {}): HarnessDriver
       // Cross-user spawns must never inherit ambient server environment variables.
       const env: NodeJS.ProcessEnv = otherUser
         ? { ...spec.env, GROK_DISABLE_AUTOUPDATER: "1" }
-        : environment(spec.env);
+        : environment(spec.env, spec.unsetEnv);
       let session: GrokSession | undefined;
       const client = new AcpStdio({
         command,

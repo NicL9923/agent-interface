@@ -196,3 +196,96 @@ it("keeps a saved model after a catalog failure and retries without replacing th
   expect(container.textContent).toContain("Your saved model is kept");
   expect(onChange).not.toHaveBeenCalled();
 });
+
+it("matches search across model IDs, provider aliases, and multi-term queries, and resyncs favorites prop", async () => {
+  await act(async () =>
+    root.render(
+      createElement(ModelSelector, {
+        value: { provider: "custom:house", model: "saved-model" },
+        profile: "shared",
+        favorites: [],
+        disabled: false,
+        onChange,
+        onFavoritesSaved,
+      }),
+    ),
+  );
+  const input = container.querySelector<HTMLInputElement>('input[type="search"]')!;
+  await typeInto(input, "custom:house new-model");
+  expect(button("New model")).toBeDefined();
+  await typeInto(input, "");
+
+  // Prop favorites update re-syncs local favorites view.
+  await act(async () =>
+    root.render(
+      createElement(ModelSelector, {
+        value: { provider: "custom:house", model: "saved-model" },
+        profile: "shared",
+        favorites: [{ provider: "house", model: "new-model" }],
+        disabled: false,
+        onChange,
+        onFavoritesSaved,
+      }),
+    ),
+  );
+  expect(container.textContent).toContain("Favorites");
+});
+
+it("shows inline Connect buttons for disconnected Codex and Claude providers and filters by provider pills", async () => {
+  const onConnectProvider = vi.fn();
+  vi.mocked(api).mockResolvedValueOnce({
+    provider: "codex",
+    model: "gpt-6.2-sol",
+    providers: [
+      {
+        id: "codex",
+        name: "Codex",
+        harness: "codex",
+        authenticated: false,
+        connection: { state: "needs_account", sources: ["cli_login", "stored_key"] },
+        models: [
+          {
+            id: "gpt-6.2-sol",
+            name: "GPT-6.2 Sol",
+            available: false,
+            unavailableReason: "Connect Codex to use this model",
+          },
+        ],
+      },
+      {
+        id: "anthropic",
+        name: "Anthropic",
+        harness: "claude-code",
+        authenticated: true,
+        connection: { state: "connected", accountLabel: "nic@example.com" },
+        models: [{ id: "claude-opus-5-5", name: "Claude Opus 5.5", available: true }],
+      },
+    ],
+  });
+  await act(async () =>
+    root.render(
+      createElement(ModelSelector, {
+        value: { provider: "anthropic", model: "claude-opus-5-5", harness: "claude-code" },
+        scope: "all",
+        favorites: [],
+        disabled: false,
+        onChange,
+        onFavoritesSaved,
+        onConnectProvider,
+      }),
+    ),
+  );
+  expect(container.querySelectorAll(".model-provider-pill")).toHaveLength(3);
+  await act(async () => button("Connect Codex").click());
+  expect(onConnectProvider).toHaveBeenCalledWith(
+    "codex",
+    expect.objectContaining({ id: "codex", harness: "codex" }),
+  );
+  // Clicking Claude Code pill filters to Claude Code only.
+  await act(async () =>
+    Array.from(container.querySelectorAll<HTMLButtonElement>(".model-provider-pill"))
+      .find((pill) => pill.textContent?.includes("Claude Code"))!
+      .click(),
+  );
+  expect(container.querySelectorAll("details.model-provider")).toHaveLength(1);
+});

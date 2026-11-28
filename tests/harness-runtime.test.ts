@@ -1,5 +1,5 @@
 import { once } from "node:events";
-import { mkdtemp, rename, rm, symlink, unlink, writeFile } from "node:fs/promises";
+import { mkdtemp, rename, rm, stat, symlink, unlink, writeFile } from "node:fs/promises";
 import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -17,7 +17,8 @@ import { spawnHarnessProcess } from "../src/server/harness/process-spawn.js";
 import { createHarnessRuntime } from "../src/server/harness/runtime.js";
 import { fileSigner } from "../src/server/file-signer.js";
 import { Store } from "../src/server/store.js";
-import type { Submission } from "../src/shared/types.js";
+import { formatModelSlugName } from "../src/shared/model-name.js";
+import type { ModelProvider, Submission } from "../src/shared/types.js";
 import { MAX_UPLOAD_BYTES } from "../src/shared/uploads.js";
 
 class FakeSession implements HarnessSession {
@@ -102,7 +103,7 @@ class FakeDriver implements HarnessDriver {
     return { available: true };
   }
 
-  async listModels() {
+  async listModels(_ctx?: { cacheKey?: string }): Promise<ModelProvider[]> {
     return [
       {
         id: this.id,
@@ -718,9 +719,11 @@ describe("native harness runtime", () => {
       model: "model-1",
       providers: [{ id: "claude-code" }],
     });
-    expect(await runtime.inferenceSettings(writer.id, { reasoning: "high" })).toEqual({
+    expect(await runtime.inferenceSettings(writer.id, { reasoning: "high" })).toMatchObject({
       reasoning: "high",
       speed: "normal",
+      // Model One lists no reasoning metadata, so the driver's capabilities answer.
+      options: { speed: ["normal"] },
     });
     await expect(runtime.inferenceSettings(writer.id, { speed: "fast" })).rejects.toMatchObject({
       statusCode: 409,
@@ -1723,6 +1726,630 @@ describe("native harness runtime", () => {
     });
     await vi.waitFor(() => expect(pooled.closed).toBe(true));
     expect(pooled.interrupts).toHaveLength(1);
+  });
+});
+
+/** A driver whose catalog carries per-model reasoning and speed metadata, with a cache to invalidate. */
+class CatalogDriver extends FakeDriver {
+  readonly listed: (string | undefined)[] = [];
+  readonly invalidated: (string | undefined)[] = [];
+  authenticated = true;
+  slow = false;
+
+  override async listModels(ctx?: { cacheKey?: string }): Promise<ModelProvider[]> {
+    this.listed.push(ctx?.cacheKey);
+    if (this.slow) await new Promise(() => {});
+    return [
+      {
+        id: this.id,
+        name: this.displayName,
+        authenticated: this.authenticated,
+        models: [
+          {
+            id: "deep",
+            name: "Deep Model",
+            available: this.authenticated,
+            reasoning: { levels: ["low", "high"], default: "low" },
+            speeds: { tiers: ["normal", "fast"], default: "normal" },
+          },
+          {
+            id: "quick",
+            name: "Quick Model",
+            available: this.authenticated,
+            reasoning: { levels: ["medium"], default: "medium" },
+            speeds: { tiers: ["normal"] },
+          },
+        ],
+      },
+    ];
+  }
+
+  invalidateModels(cacheKey?: string) {
+    this.invalidated.push(cacheKey);
+  }
+}
+
+describe("native harness provider accounts", () => {
+  async function accounts(options: { now?: () => number } = {}) {
+    const directory = await mkdtemp(join(tmpdir(), "harness-accounts-"));
+    const store = new Store(":memory:");
+    const files = fileSigner(store.fileKeys(), undefined);
+    store.user({ id: "sam", name: "Sam", email: "sam@example.net" });
+    store.user({ id: "ada", name: "Ada", email: "ada@example.net" });
+    const codex = new CatalogDriver("codex", true);
+    const claude = new CatalogDriver("claude-code", false);
+    const runtime = createHarnessRuntime({
+      store,
+      files,
+      workspaceRoot: join(directory, "sandbox"),
+      drivers: { codex, "claude-code": claude },
+      ...options,
+    });
+    cleanups.push(async () => {
+      await runtime.close();
+      store.close();
+      await rm(directory, { recursive: true, force: true });
+    });
+    return { runtime, store, codex, claude, directory };
+  }
+
+  const signIn = (id: string, useHostHome: boolean, ownerId = "sam") => ({
+    id,
+    label: id,
+    kind: "subscription" as const,
+    source: "cli_login" as const,
+    vendor: "openai" as const,
+    ownerId,
+    useHostHome,
+    allowedHarnesses: ["codex" as const],
+  });
+
+  it("runs an isolated sign-in in its own private Codex home and strips host keys that would flip billing", async () => {
+    const { runtime, store, codex, directory } = await accounts();
+    vi.stubEnv("OPENAI_API_KEY", "host-key");
+    store.managedBots.upsertCredential(signIn("acct-isolated", false));
+    const bot = await runtime.saveBot({
+      ...botInput,
+      harness: "codex",
+      ownerId: "sam",
+    });
+    expect(store.managedBots.getManagedBot(bot.id)).toMatchObject({
+      credentialId: "acct-isolated",
+      ownerOsUser: "",
+    });
+    // An integration's OpenAI key must not re-add the variable the sign-in strips.
+    store.secrets.setSecret(
+      { kind: "bot", id: bot.id },
+      "integration_key:openai",
+      "integration-openai",
+      "sam",
+    );
+    store.secrets.setSecret(
+      { kind: "bot", id: bot.id },
+      "integration_key:xai",
+      "integration-xai",
+      "sam",
+    );
+    const sent = await runtime.submit(submission(bot.id, "isolated"));
+    await nextSession(codex, sent.runId);
+    const home = join(directory, "sandbox", "auth", "acct-isolated", "codex");
+    const { spec } = codex.opened.at(-1)!;
+    expect(spec.env).toEqual({
+      CODEX_HOME: expect.stringMatching(/auth\/acct-isolated\/codex$/),
+      XAI_API_KEY: "integration-xai",
+    });
+    expect(spec.unsetEnv).toEqual([
+      "OPENAI_API_KEY",
+      "CODEX_API_KEY",
+      "OPENAI_BASE_URL",
+      "CODEX_HOME",
+    ]);
+    expect(spec.cwd).not.toContain(join("sandbox", "auth"));
+    expect((await stat(home)).mode & 0o777).toBe(0o700);
+    expect((await stat(join(home, ".."))).mode & 0o777).toBe(0o700);
+  });
+
+  it("reuses the host CLI login without an auth home and still strips host API keys", async () => {
+    const { runtime, store, codex } = await accounts();
+    store.managedBots.upsertCredential(signIn("acct-host", true));
+    const bot = await runtime.saveBot({
+      ...botInput,
+      harness: "codex",
+      ownerId: "sam",
+    });
+    const sent = await runtime.submit(submission(bot.id, "host"));
+    await nextSession(codex, sent.runId);
+    const { spec } = codex.opened.at(-1)!;
+    expect(spec.env).toBeUndefined();
+    expect(spec.unsetEnv).toEqual(["OPENAI_API_KEY", "CODEX_API_KEY", "OPENAI_BASE_URL"]);
+  });
+
+  it("passes a stored key from the owner's vault scope only to that owner's personal assistant", async () => {
+    const { runtime, store, codex } = await accounts();
+    store.managedBots.upsertCredential({
+      id: "acct-key",
+      label: "Sam's OpenAI key",
+      kind: "api_key",
+      source: "stored_key",
+      vendor: "openai",
+      ownerId: "sam",
+      allowedHarnesses: ["codex"],
+    });
+    store.secrets.setSecret(
+      { kind: "owner", id: "sam" },
+      "provider_key:acct-key",
+      "sk-sam-stored",
+      "sam",
+    );
+    const bot = await runtime.saveBot({
+      ...botInput,
+      harness: "codex",
+      ownerId: "sam",
+    });
+    const sent = await runtime.submit(submission(bot.id, "stored"));
+    await nextSession(codex, sent.runId);
+    expect(codex.opened.at(-1)!.spec).toMatchObject({
+      env: { OPENAI_API_KEY: "sk-sam-stored" },
+      unsetEnv: [],
+    });
+    // Assistants never read a provider key through vault tools.
+    expect(
+      await store.secrets.getSecret(
+        { botId: bot.id, ownerId: "sam", shared: false },
+        "provider_key:acct-key",
+      ),
+    ).toBeUndefined();
+    await expect(
+      runtime.saveBot({
+        ...botInput,
+        name: "Ada bot",
+        harness: "codex",
+        ownerId: "ada",
+        credentialId: "acct-key",
+      }),
+    ).rejects.toMatchObject({
+      statusCode: 400,
+      message: "Choose a household API key, or a personal key owned by this assistant's owner.",
+    });
+    await expect(
+      runtime.saveBot({
+        ...botInput,
+        name: "Family",
+        harness: "codex",
+        shared: true,
+        credentialId: "acct-key",
+      }),
+    ).rejects.toMatchObject({ statusCode: 400 });
+  });
+
+  it("asks for an account when none can serve the harness, and honors an explicit choice", async () => {
+    const { runtime, store } = await accounts();
+    await expect(
+      runtime.saveBot({ ...botInput, harness: "claude-code", ownerId: "sam" }),
+    ).rejects.toMatchObject({
+      statusCode: 409,
+      code: "credential_required",
+      message: "Connect a claude-code account to use this harness.",
+    });
+    store.managedBots.upsertCredential(signIn("acct-a", false));
+    store.managedBots.upsertCredential({
+      ...signIn("acct-b", false),
+      lastState: "connected",
+    });
+    // Of two sign-ins, the one last seen healthy wins; an explicit choice wins over both.
+    const picked = await runtime.saveBot({
+      ...botInput,
+      harness: "codex",
+      ownerId: "sam",
+    });
+    expect(store.managedBots.getManagedBot(picked.id)?.credentialId).toBe("acct-b");
+    const chosen = await runtime.saveBot({
+      ...botInput,
+      name: "Chosen",
+      harness: "codex",
+      ownerId: "sam",
+      credentialId: "acct-a",
+    });
+    expect(store.managedBots.getManagedBot(chosen.id)?.credentialId).toBe("acct-a");
+    await expect(
+      runtime.saveBot({
+        ...botInput,
+        name: "Gone",
+        harness: "codex",
+        ownerId: "sam",
+        credentialId: "missing",
+      }),
+    ).rejects.toMatchObject({
+      statusCode: 400,
+      message: "Choose a provider account that still exists.",
+    });
+    // Another member's sign-in cannot run a personal assistant.
+    store.managedBots.upsertCredential(signIn("acct-ada", false, "ada"));
+    await expect(
+      runtime.saveBot({
+        ...botInput,
+        name: "Borrowed",
+        harness: "codex",
+        ownerId: "sam",
+        credentialId: "acct-ada",
+      }),
+    ).rejects.toMatchObject({
+      message: "Choose a subscription credential owned by this bot's owner.",
+    });
+    // A shared household assistant may run on any member's subscription.
+    const family = await runtime.saveBot({
+      ...botInput,
+      name: "Family",
+      harness: "codex",
+      shared: true,
+      credentialId: "acct-ada",
+    });
+    expect(store.managedBots.getManagedBot(family.id)?.credentialId).toBe("acct-ada");
+  });
+
+  it("lists every harness with its connection, offering setup where no account exists yet", async () => {
+    const { runtime, store, codex, claude } = await accounts();
+    store.managedBots.upsertCredential({
+      ...signIn("acct-codex", false),
+      accountLabel: "sam@example.net",
+    });
+    const catalog = await runtime.modelOptions(undefined, {
+      scope: "all",
+      userId: "sam",
+    });
+    expect(catalog.providers).toMatchObject([
+      {
+        id: "codex",
+        harness: "codex",
+        authenticated: true,
+        connection: {
+          state: "connected",
+          accountId: "acct-codex",
+          accountLabel: "sam@example.net",
+        },
+        models: [
+          { id: "deep", available: true },
+          { id: "quick", available: true },
+        ],
+      },
+      {
+        id: "claude-code",
+        harness: "claude-code",
+        authenticated: false,
+        connection: {
+          state: "needs_account",
+          sources: ["cli_login", "stored_key", "host_env"],
+        },
+        // The host default answers a preview, never as usable models.
+        models: [
+          { id: "deep", available: false },
+          { id: "quick", available: false },
+        ],
+      },
+    ]);
+    expect(codex.listed).toEqual(["acct-codex"]);
+    expect(claude.listed).toEqual([undefined]);
+    // Ada sees no account of Sam's.
+    const ada = await runtime.modelOptions(undefined, {
+      scope: "all",
+      userId: "ada",
+    });
+    expect(ada.providers[0]).toMatchObject({
+      connection: { state: "needs_account" },
+    });
+    codex.authenticated = false;
+    const signedOut = await runtime.modelOptions(undefined, {
+      scope: "all",
+      userId: "sam",
+    });
+    expect(signedOut.providers[0]).toMatchObject({
+      connection: { state: "signed_out", accountId: "acct-codex" },
+    });
+  });
+
+  it("shows an assistant's own account for its harness in the all-harness picker", async () => {
+    const { runtime, store } = await accounts();
+    store.managedBots.upsertCredential({
+      ...signIn("acct-healthy", false),
+      lastState: "connected",
+    });
+    store.managedBots.upsertCredential(signIn("acct-chosen", false));
+    const bot = await runtime.saveBot({
+      ...botInput,
+      model: "deep",
+      harness: "codex",
+      ownerId: "sam",
+      credentialId: "acct-chosen",
+    });
+    const catalog = await runtime.modelOptions(bot.id, { scope: "all" });
+    expect(catalog).toMatchObject({ harness: "codex", credentialId: "acct-chosen", model: "deep" });
+    expect(catalog.providers[0]).toMatchObject({
+      harness: "codex",
+      connection: { accountId: "acct-chosen" },
+    });
+    // Without an assistant, the healthiest account answers.
+    const person = await runtime.modelOptions(undefined, { scope: "all", userId: "sam" });
+    expect(person.providers[0]).toMatchObject({ connection: { accountId: "acct-healthy" } });
+  });
+
+  it("bounds a slow harness in the all-harness picker and marks an uninstalled one unavailable", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const { runtime, codex, claude } = await accounts();
+      claude.probeFailure = true;
+      codex.slow = true;
+      const listing = runtime.modelOptions(undefined, {
+        scope: "all",
+        userId: "sam",
+      });
+      await vi.advanceTimersByTimeAsync(4_000);
+      const catalog = await listing;
+      expect(catalog.providers).toMatchObject([
+        {
+          harness: "codex",
+          connection: {
+            state: "unavailable",
+            reason: expect.stringContaining("still loading"),
+          },
+          models: [],
+        },
+        {
+          harness: "claude-code",
+          connection: {
+            state: "unavailable",
+            reason: "The harness probe failed.",
+          },
+        },
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("answers one harness for a pending switch and throttles manual refreshes per account", async () => {
+    let clock = 100_000;
+    const { runtime, store, codex } = await accounts({ now: () => clock });
+    store.managedBots.upsertCredential(signIn("acct-codex", false));
+    store.managedBots.upsertCredential({
+      ...signIn("acct-claude", false),
+      vendor: "anthropic",
+      allowedHarnesses: ["claude-code"],
+    });
+    const writer = await runtime.saveBot({
+      ...botInput,
+      name: "Writer",
+      harness: "claude-code",
+      ownerId: "sam",
+    });
+    const preview = await runtime.modelOptions(writer.id, { harness: "codex" });
+    expect(preview).toMatchObject({
+      harness: "codex",
+      credentialId: "acct-codex",
+      model: "",
+      providers: [{ harness: "codex", connection: { state: "connected" } }],
+    });
+    await expect(
+      runtime.modelOptions(writer.id, {
+        harness: "codex",
+        credentialId: "acct-claude",
+      }),
+    ).rejects.toMatchObject({
+      message: "Choose a provider account that supports this harness.",
+    });
+    await runtime.modelOptions(undefined, {
+      harness: "codex",
+      userId: "sam",
+      refresh: true,
+    });
+    await runtime.modelOptions(undefined, {
+      harness: "codex",
+      userId: "sam",
+      refresh: true,
+    });
+    expect(codex.invalidated).toEqual(["acct-codex"]);
+    clock += 15_000;
+    await runtime.modelOptions(undefined, {
+      harness: "codex",
+      userId: "sam",
+      refresh: true,
+    });
+    expect(codex.invalidated).toEqual(["acct-codex", "acct-codex"]);
+    // An older client asking with botId alone keeps the one-harness answer, now tagged.
+    expect(await runtime.modelOptions(writer.id)).toMatchObject({
+      harness: "claude-code",
+      credentialId: "acct-claude",
+      providers: [{ id: "claude-code", harness: "claude-code" }],
+    });
+  });
+
+  it("offers each model's own inference options, refuses others by name, and clamps on a model change", async () => {
+    const { runtime, store } = await accounts();
+    store.managedBots.upsertCredential(signIn("acct-codex", false));
+    const bot = await runtime.saveBot({
+      ...botInput,
+      model: "deep",
+      harness: "codex",
+      ownerId: "sam",
+    });
+    expect(await runtime.inferenceSettings(bot.id)).toMatchObject({
+      options: {
+        reasoning: ["low", "high"],
+        speed: ["normal", "fast"],
+        defaultReasoning: "low",
+      },
+    });
+    await expect(runtime.inferenceSettings(bot.id, { reasoning: "max" })).rejects.toMatchObject({
+      statusCode: 409,
+      message: "Deep Model does not support max reasoning.",
+    });
+    expect(
+      await runtime.inferenceSettings(bot.id, {
+        reasoning: "high",
+        speed: "fast",
+      }),
+    ).toMatchObject({
+      reasoning: "high",
+      speed: "fast",
+    });
+    expect(await runtime.botDetail(bot.id)).toMatchObject({
+      modelName: "Deep Model",
+      credential: {
+        id: "acct-codex",
+        label: "acct-codex",
+        source: "cli_login",
+        state: "connected",
+      },
+    });
+    await runtime.saveBot(
+      { ...botInput, model: "quick", harness: "codex", ownerId: "sam" },
+      bot.id,
+    );
+    expect(store.managedBots.getManagedBot(bot.id)).toMatchObject({
+      reasoning: "medium",
+      speed: "normal",
+    });
+    // A model no catalog has listed keeps the stored values and reads its slug as a name.
+    await runtime.saveBot(
+      { ...botInput, model: "gpt-9-mystery", harness: "codex", ownerId: "sam" },
+      bot.id,
+    );
+    expect(store.managedBots.getManagedBot(bot.id)).toMatchObject({
+      reasoning: "medium",
+    });
+    expect((await runtime.listBots()).find(({ id }) => id === bot.id)?.modelName).toBe(
+      formatModelSlugName("gpt-9-mystery"),
+    );
+  });
+
+  it("never falls back to another member's personal API key, redacts other members' sign-ins in shared menus, honors shared preview, and clears stale ownerOsUser", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "harness-review-fixes-"));
+    const store = new Store(":memory:");
+    const files = fileSigner(store.fileKeys(), undefined);
+    store.user({ id: "sam", name: "Sam", email: "sam@example.net" });
+    store.user({ id: "ada", name: "Ada", email: "ada@example.net" });
+    // Ada has a personal OpenRouter API key; fallback must never bill it.
+    store.managedBots.upsertCredential({
+      id: "ada-personal-pi",
+      label: "Ada OpenRouter",
+      kind: "api_key",
+      source: "stored_key",
+      vendor: "openrouter",
+      ownerId: "ada",
+      allowedHarnesses: ["pi"],
+    });
+    store.secrets.setSecret(
+      { kind: "owner", id: "ada" },
+      "provider_key:ada-personal-pi",
+      "sk-ada-personal-pi",
+      "ada",
+    );
+    // Ada also has a personal isolated Codex CLI sign-in.
+    store.managedBots.upsertCredential({
+      ...signIn("ada-codex", false, "ada"),
+      accountLabel: "ada@example.net",
+      lastState: "connected",
+    });
+    // Sam has a personal stored Codex key and a legacy OS-user Claude subscription.
+    store.managedBots.upsertCredential({
+      id: "sam-codex-key",
+      label: "Sam OpenAI",
+      kind: "api_key",
+      source: "stored_key",
+      vendor: "openai",
+      ownerId: "sam",
+      allowedHarnesses: ["codex"],
+    });
+    store.secrets.setSecret(
+      { kind: "owner", id: "sam" },
+      "provider_key:sam-codex-key",
+      "sk-sam-openai",
+      "sam",
+    );
+    store.managedBots.upsertCredential({
+      id: "legacy-claude",
+      label: "Legacy Claude",
+      kind: "subscription",
+      vendor: "anthropic",
+      ownerId: "sam",
+      osUser: owner,
+      allowedHarnesses: ["claude-code"],
+    });
+    const codex = new FakeDriver("codex", false);
+    const claude = new FakeDriver("claude-code", false);
+    const pi = new FakeDriver("pi", false);
+    const runtime = createHarnessRuntime({
+      store,
+      files,
+      workspaceRoot: join(directory, "sandbox"),
+      drivers: { codex, "claude-code": claude, pi },
+      fallback: {
+        harness: "pi",
+        model: "deepseek/deepseek-v4.1-flash",
+        provider: "openrouter",
+      },
+    });
+    cleanups.push(async () => {
+      await runtime.close();
+      store.close();
+      await rm(directory, { recursive: true, force: true });
+    });
+
+    // M1: Creating a shared bot without a household key does NOT silently pick Ada's isolated personal sign-in.
+    await expect(
+      runtime.saveBot({ ...botInput, name: "Shared Codex", harness: "codex", shared: true }),
+    ).rejects.toMatchObject({ statusCode: 409, code: "credential_required" });
+
+    // M1: When a shared bot explicitly runs on Ada's subscription, Sam's model menu redacts Ada's email and accountId.
+    const family = await runtime.saveBot({
+      ...botInput,
+      name: "Family Codex",
+      harness: "codex",
+      shared: true,
+      credentialId: "ada-codex",
+    });
+    const samMenu = await runtime.modelOptions(family.id, { scope: "all", userId: "sam" });
+    expect(samMenu.providers[0].connection).toEqual({ state: "connected" });
+    expect(JSON.stringify(samMenu)).not.toContain("ada@example.net");
+
+    // M3: Previewing shared=true excludes Sam's personal Codex API key.
+    const sharedPreview = await runtime.modelOptions(undefined, {
+      scope: "all",
+      userId: "sam",
+      shared: true,
+    });
+    expect(sharedPreview.providers.find((p) => p.harness === "codex")?.connection).toMatchObject({
+      state: "needs_account",
+    });
+
+    // H2: When Sam's bot hits a pre-stream failure, fallback skips Ada's personal OpenRouter API key.
+    const samBot = await runtime.saveBot({
+      ...botInput,
+      name: "Sam Bot",
+      harness: "claude-code",
+      ownerId: "sam",
+      shared: false,
+    });
+    expect(store.managedBots.getManagedBot(samBot.id)?.ownerOsUser).toBe(owner);
+    codex.beforeOpen = async () => {
+      throw new Error("quota exceeded");
+    };
+    // M6: Switching Sam's bot from legacy OS-user subscription to Sam's new stored key clears ownerOsUser.
+    await runtime.saveBot(
+      { ...botInput, name: "Sam Bot", harness: "codex", ownerId: "sam", shared: false },
+      samBot.id,
+    );
+    expect(store.managedBots.getManagedBot(samBot.id)).toMatchObject({
+      credentialId: "sam-codex-key",
+      ownerOsUser: "",
+    });
+    const failed = await runtime.submit(submission(samBot.id, "trigger-fallback"));
+    expect(failed.status).toBe("accepted");
+    await vi.waitFor(async () => {
+      const convo = await runtime.conversation(samBot.id);
+      expect(convo.activity.state).toBe("failed");
+    });
+    // Pi fallback must NOT have been opened with Ada's personal key.
+    expect(pi.opened).toHaveLength(0);
   });
 });
 

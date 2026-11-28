@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { request } from "../client-api";
+import { formatModelSlugName } from "../shared/model-name";
 import type { ModelCatalog, Routine, Skill, Tool } from "../shared/types";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
@@ -151,7 +152,7 @@ export function AdvancedRoutineFields({
               >
                 <option value="">Use assistant model</option>
                 {value.model && !selectedProvider?.models.some((row) => row.id === value.model) && (
-                  <option value={value.model}>{value.model} (saved)</option>
+                  <option value={value.model}>{formatModelSlugName(value.model)} (saved)</option>
                 )}
                 {selectedProvider?.models.map((row) => (
                   <option key={row.id} value={row.id} disabled={!row.available}>
