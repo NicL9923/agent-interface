@@ -153,6 +153,25 @@
     display: grid;
     gap: 16px;
   }
+  .provider-quick-card button,
+  .provider-account-actions button,
+  .provider-device-code button,
+  .provider-command-box button,
+  .provider-accounts-panel > div > button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+  }
+  .provider-device-code button,
+  .provider-command-box button {
+    white-space: nowrap;
+  }
+  .provider-quick-card button {
+    width: 100%;
+    min-height: 40px;
+    padding: 8px 10px;
+  }
   .provider-quick-grid {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
@@ -160,6 +179,7 @@
   }
   .provider-quick-card {
     display: grid;
+    grid-template-rows: auto 1fr auto;
     gap: 10px;
     padding: 12px 14px;
     border: 1px solid var(--line);
