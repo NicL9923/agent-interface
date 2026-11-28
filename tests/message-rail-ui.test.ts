@@ -179,29 +179,31 @@ it("jumps to a sent message from its tick, leaves the reader there, and keeps th
 });
 
 describe("a chat with more sent messages than ticks fit", () => {
-  // 64 questions, each with its answer, 200 px apart; the rail has room for 20 ticks (608 - 2 × 64 = 480).
-  const count = 64;
+  // 24 questions, each with its answer, 200 px apart; the rail has room for 10 ticks (372 - 2 × 64 = 244).
+  const count = 24;
+  const visibleTicks = 10;
+  const earlierCount = 6;
   // An image above every message can load late and push them all down.
   let shift = 0;
   // A reflow can move messages in the middle of the chat and leave the last one where it was.
   let moved: (index: number) => number = () => 0;
   let column = 900;
-  // A routine run card, shown before Question 31's turn and as tall as `card`, pushes every message from there down.
+  // A routine run card, shown before Question 11's turn and as tall as `card`, pushes every message from there down.
   let card = 0;
   const cardShown = () => !!container.querySelector('[data-run-id="r1"]');
-  // An earlier page of ten turns, Question -10 to Question -1, goes in above the first one and pushes it down.
-  const paged = () => (container.querySelector('[data-message-id="q-1"]') ? 10 : 0);
+  // An earlier page of six turns, Question -6 to Question -1, goes in above the first one and pushes it down.
+  const paged = () => (container.querySelector('[data-message-id="q-1"]') ? earlierCount : 0);
   const top = (index: number) =>
-    100 + (index + paged()) * 200 + shift + moved(index) + (index >= 30 && cardShown() ? card : 0);
-  // One message a minute, so the card's run falls between the 30th and the 31st turn.
+    100 + (index + paged()) * 200 + shift + moved(index) + (index >= 10 && cardShown() ? card : 0);
+  // One message a minute, so the card's run falls between the 10th and the 11th turn.
   const at = (minute: number) => new Date(Date.UTC(2026, 9, 6, 0, minute)).toISOString();
   const runs: RoutineRun[] = [
     {
       id: "r1",
       routineId: "feed",
       routineName: "Feed check",
-      startedAt: at(29.5),
-      finishedAt: at(29.5),
+      startedAt: at(9.5),
+      finishedAt: at(9.5),
       status: "succeeded",
       previewOnly: false,
       preview: "The bins are full.",
@@ -229,14 +231,14 @@ describe("a chat with more sent messages than ticks fit", () => {
         (element as Element).classList.contains("transcript-content"),
       ).length;
     vi.spyOn(Element.prototype, "scrollHeight", "get").mockReturnValue(top(count) + 400);
-    vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(608);
+    vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(372);
     vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
       this: Element,
     ) {
       const id = (this as HTMLElement).dataset.messageId ?? "";
       const match = /^q(-?\d+)$|^a(-?\d+)$/.exec(id);
-      // Only the rail's own reads count; the transcript keeps the reader's place with a search of its own.
-      if (match && new Error().stack?.includes("MessageRail")) rowReads++;
+      // Only the rail's own reads of sent messages count; the transcript keeps the reader's place with a search of its own.
+      if (match?.[1] !== undefined && new Error().stack?.includes("MessageRail")) rowReads++;
       const offset = match ? top(Number(match[1] ?? match[2])) + (match[2] ? 100 : 0) : undefined;
       const y = offset === undefined ? 0 : offset - (this.closest(".transcript")?.scrollTop ?? 0);
       const right = this.classList.contains("transcript-content") ? column : 1200;
@@ -318,27 +320,31 @@ describe("a chat with more sent messages than ticks fit", () => {
   });
 
   it("marks the first message when the reader scrolls to it, and says more are later", async () => {
-    expect(names()).toHaveLength(20);
-    expect(current()).toBe("Jump to: Question 64");
+    expect(names()).toHaveLength(visibleTicks);
+    expect(current()).toBe(`Jump to: Question ${count}`);
     await scrollTo(0);
-    // The reported case: the newest 20 stayed, so the first message had no tick to mark.
+    // The reported case: the newest ticks stayed, so the first message had no tick to mark.
     expect(current()).toBe("Jump to: Question 1");
     expect(names()[0]).toBe("Jump to: Question 1");
     const said = () =>
       document.getElementById(rail().getAttribute("aria-describedby") ?? "")?.textContent;
     expect(rail().querySelector(".message-rail-more-earlier")).toBeNull();
     expect(rail().querySelector(".message-rail-more-later")).not.toBeNull();
-    expect(said()).toBe("44 later messages are not shown. Up and Down reach them.");
+    expect(said()).toBe(
+      `${count - visibleTicks} later messages are not shown. Up and Down reach them.`,
+    );
     await scrollTo(top(count));
-    expect(current()).toBe("Jump to: Question 64");
+    expect(current()).toBe(`Jump to: Question ${count}`);
     expect(rail().querySelector(".message-rail-more-earlier")).not.toBeNull();
     expect(rail().querySelector(".message-rail-more-later")).toBeNull();
-    expect(said()).toBe("44 earlier messages are not shown. Up and Down reach them.");
+    expect(said()).toBe(
+      `${count - visibleTicks} earlier messages are not shown. Up and Down reach them.`,
+    );
   });
 
   it("reaches every sent message with Home, End and the arrows, from one tab stop", async () => {
     const stop = rail().querySelector<HTMLButtonElement>('button[tabindex="0"]')!;
-    expect(stop.getAttribute("aria-label")).toBe("Jump to: Question 64");
+    expect(stop.getAttribute("aria-label")).toBe(`Jump to: Question ${count}`);
     await act(async () => stop.focus());
     await press("Home");
     expect(document.activeElement?.getAttribute("aria-label")).toBe("Jump to: Question 1");
@@ -346,22 +352,22 @@ describe("a chat with more sent messages than ticks fit", () => {
     await press("ArrowDown");
     expect(document.activeElement?.getAttribute("aria-label")).toBe("Jump to: Question 2");
     await press("End");
-    expect(document.activeElement?.getAttribute("aria-label")).toBe("Jump to: Question 64");
+    expect(document.activeElement?.getAttribute("aria-label")).toBe(`Jump to: Question ${count}`);
     // Up walks past the window's first tick, and the window moves with it.
-    for (let step = 0; step < 25; step++) await press("ArrowUp");
-    expect(document.activeElement?.getAttribute("aria-label")).toBe("Jump to: Question 39");
-    expect(names()).toContain("Jump to: Question 38");
+    for (let step = 0; step < 13; step++) await press("ArrowUp");
+    expect(document.activeElement?.getAttribute("aria-label")).toBe("Jump to: Question 11");
+    expect(names()).toContain("Jump to: Question 10");
     await act(async () => (document.activeElement as HTMLButtonElement).click());
-    expect(transcript().scrollTop).toBe(top(38) - ANCHOR_GAP);
+    expect(transcript().scrollTop).toBe(top(10) - ANCHOR_GAP);
   });
 
   it("keeps a tick that Tab reached in the window while the reader scrolls away from it", async () => {
     const stop = rail().querySelector<HTMLButtonElement>('button[tabindex="0"]')!;
-    expect(stop.getAttribute("aria-label")).toBe("Jump to: Question 64");
+    expect(stop.getAttribute("aria-label")).toBe(`Jump to: Question ${count}`);
     // Tab, not a key move or a click: the window has to follow focus from its first focus event.
     await act(async () => stop.focus());
     await scrollTo(0);
-    expect(document.activeElement?.getAttribute("aria-label")).toBe("Jump to: Question 64");
+    expect(document.activeElement?.getAttribute("aria-label")).toBe(`Jump to: Question ${count}`);
     expect(rail().contains(document.activeElement)).toBe(true);
     // Once focus leaves, the window goes back to the turn in view.
     await act(async () => transcript().focus());
@@ -370,21 +376,24 @@ describe("a chat with more sent messages than ticks fit", () => {
   });
 
   it("reads where each message sits once, not on every scroll", async () => {
-    await scrollTo(4000);
+    await scrollTo(800);
     rowReads = 0;
-    for (let y = 4000; y < 6000; y += 200) await scrollTo(y);
+    for (let y = 800; y < 2000; y += 200) await scrollTo(y);
     expect(rowReads).toBe(0);
-    // The active tick still follows the reader: 5800 puts the line at 5800 + 202, Question 30's top.
-    expect(current()).toBe("Jump to: Question 30");
+    // The active tick still follows the reader: 1800 puts the line at 1800 + 124, past Question 10's top (1900).
+    expect(current()).toBe("Jump to: Question 10");
   });
 
-  /** Loads the ten turns before the 64 the chat opened with. Resolves once they are on the page. */
+  /** Loads the six turns before the 24 the chat opened with. Resolves once they are on the page. */
   async function loadEarlierPage() {
-    // The page the app reads says ten more turns come before it.
-    conversation = { ...conversation, earlier: 10, version: "2" } as Conversation;
+    // The page the app reads says six more turns come before it.
+    conversation = { ...conversation, earlier: earlierCount, version: "2" } as Conversation;
     await act(async () => FakeEventSource.notifyAll());
     await advance(1500);
-    const earlier = Array.from({ length: 10 }, (_, at) => -10 + at).flatMap((index) => [
+    const earlier = Array.from(
+      { length: earlierCount },
+      (_, offset) => -earlierCount + offset,
+    ).flatMap((index) => [
       { ...prompt(`q${index}`, `Question ${index}`), createdAt: at(index) },
       { ...answer(`a${index}`, `Answer ${index}`), createdAt: at(index + 0.5) },
     ]);
@@ -400,7 +409,7 @@ describe("a chat with more sent messages than ticks fit", () => {
     )!;
     await act(async () => button.click());
     await advance(20);
-    expect(paged()).toBe(10);
+    expect(paged()).toBe(earlierCount);
     return [...transcript().firstElementChild!.children].filter((turn) =>
       turn.querySelector('[data-message-id^="q-"]'),
     );
@@ -417,47 +426,49 @@ describe("a chat with more sent messages than ticks fit", () => {
 
   it("measures each sent message once when an earlier page loads above them", async () => {
     const turns = await loadEarlierPage();
-    expect(turns).toHaveLength(10);
+    expect(turns).toHaveLength(earlierCount);
     // The new turns are watched like the rest, though their arrival was not what measured them.
     expect(turns.every((turn) => observed.has(turn))).toBe(true);
-    // 74 sent messages, each read once. The page going in measured them, and its arrival is no reason to again.
-    expect(rowReads).toBeLessThanOrEqual(74 + 1);
+    // 30 sent messages, each read once. The page going in measured them, and its arrival is no reason to again.
+    expect(rowReads).toBeLessThanOrEqual(count + earlierCount + 1);
     await firstReport(turns);
     // Nor is each new turn's first report, at the size the measurement found.
-    expect(rowReads).toBeLessThanOrEqual(74 + 1);
-    expect(names()).toHaveLength(20);
+    expect(rowReads).toBeLessThanOrEqual(count + earlierCount + 1);
+    expect(names()).toHaveLength(visibleTicks);
     await act(async () => rail().querySelector<HTMLButtonElement>('button[tabindex="0"]')!.focus());
     await press("Home");
-    expect(document.activeElement?.getAttribute("aria-label")).toBe("Jump to: Question -10");
+    expect(document.activeElement?.getAttribute("aria-label")).toBe(
+      `Jump to: Question -${earlierCount}`,
+    );
   });
 
   it("measures again when a turn from an earlier page has changed size by its first report", async () => {
     const turns = await loadEarlierPage();
-    await scrollTo(2000 + 5800);
-    expect(current()).toBe("Jump to: Question 30");
-    // An image in Question -5's turn loaded before the browser first reported it, moving every message after it.
-    const grown = turns[5]!;
-    moved = (index) => (index > -5 ? 150 : 0);
+    await scrollTo(earlierCount * 200 + 1800);
+    expect(current()).toBe("Jump to: Question 10");
+    // An image in Question -3's turn loaded before the browser first reported it, moving every message after it.
+    const grown = turns[3]!;
+    moved = (index) => (index > -3 ? 150 : 0);
     await firstReport(turns, (turn) => (turn === grown ? 210 : 60));
     // The transcript kept the reader's place. Scrolling back searches the positions the rail holds:
-    // Question 30 moved from 7900 to 8050, below the line at 8002.
-    await scrollTo(2000 + 5800);
-    expect(current()).toBe("Jump to: Question 29");
+    // Question 10 moved from 3100 to 3250, below the line at 3124.
+    await scrollTo(earlierCount * 200 + 1800);
+    expect(current()).toBe("Jump to: Question 9");
   });
 
   // The reviewer's case: five turns above the reading line each grow by a fraction of a pixel, which together move
   // the message there below it.
   it("measures again when turns above the reading line each grow by a fraction of a pixel", async () => {
-    // The line at 5698 + 202.67 is just below Question 30, at 5900.
-    await scrollTo(5698);
-    expect(current()).toBe("Jump to: Question 30");
-    // The turns of Questions 25 to 29 grow by 0.375 px each, so Question 30 moves down 1.875 px, to 5901.875.
-    const grown = [24, 25, 26, 27, 28].map((index) => turnOf(`q${index}`));
-    moved = (index) => 0.375 * Math.min(5, Math.max(0, index - 24));
+    // The line at 1777 + 124 is just below Question 10, at 1900.
+    await scrollTo(1777);
+    expect(current()).toBe("Jump to: Question 10");
+    // The turns of Questions 5 to 9 grow by 0.375 px each, so Question 10 moves down 1.875 px, to 1901.875.
+    const grown = [4, 5, 6, 7, 8].map((index) => turnOf(`q${index}`));
+    moved = (index) => 0.375 * Math.min(5, Math.max(0, index - 4));
     await firstReport(grown, () => 60.375);
     // The transcript kept the reader's place. Scrolling back searches the positions the rail holds.
-    await scrollTo(5698);
-    expect(current()).toBe("Jump to: Question 29");
+    await scrollTo(1777);
+    expect(current()).toBe("Jump to: Question 9");
   });
 
   it("measures no sent message again while a reply streams below the last one", async () => {
@@ -492,11 +503,11 @@ describe("a chat with more sent messages than ticks fit", () => {
     expect(reply()).toBe("Counting the herd");
     // The growing reply resizes the last turn and the column, as a browser reports it.
     await resize(turnOf("s1-inflight"), transcript().firstElementChild!);
-    // The reported case read all 64 sent messages. Checking the last one tells that none of them moved.
+    // The reported case read every sent message. Checking the last one tells that none of them moved.
     expect(rowReads).toBeLessThanOrEqual(1);
     // Nor does an update walk every turn to see which ones to watch: no turn came or went.
     expect(childScans()).toBe(scans);
-    expect(current()).toBe("Jump to: Question 64");
+    expect(current()).toBe(`Jump to: Question ${count}`);
   });
 
   // The row shown while a send is on its way and the saved row that replaces it have different IDs, and the chat keeps
@@ -514,37 +525,37 @@ describe("a chat with more sent messages than ticks fit", () => {
             }
           : {}) as T,
     );
-    await typeInto(container.querySelector("textarea")!, "Question 65");
+    await typeInto(container.querySelector("textarea")!, `Question ${count + 1}`);
     await act(async () =>
       container.querySelector<HTMLButtonElement>('[aria-label="Send message"]')!.click(),
     );
     await advance(50);
-    expect(current()).toBe("Jump to: Question 65");
+    expect(current()).toBe(`Jump to: Question ${count + 1}`);
     conversation = {
       ...conversation,
-      messages: [...conversation.messages, prompt("q64", "Question 65")],
+      messages: [...conversation.messages, prompt(`q${count}`, `Question ${count + 1}`)],
       activity: { state: "done" },
       version: "2",
     };
     rowReads = 0;
     await act(async () => FakeEventSource.notifyAll());
     await advance(1500);
-    expect(container.querySelector('[data-message-id="q64"]')).not.toBeNull();
+    expect(container.querySelector(`[data-message-id="q${count}"]`)).not.toBeNull();
     // New IDs measure every sent message once, and the turns that changed below the last one are no reason for more.
     expect(rowReads).toBeLessThanOrEqual(count + 1);
-    expect(names()).toHaveLength(20);
-    expect(current()).toBe("Jump to: Question 65");
+    expect(names()).toHaveLength(visibleTicks);
+    expect(current()).toBe(`Jump to: Question ${count + 1}`);
   });
 
   // The reviewer's case: a turn above the last sent message shrinks and a later one grows by as much, so the last
   // sent message stays where it was while those between them move up across the reading line.
   it("marks the turn the reading line meets after turns above the last sent message reflow", async () => {
-    await scrollTo(5800);
-    expect(current()).toBe("Jump to: Question 30");
-    // Question 31 moves from 6100 up to 5950, above the line at 6002; Question 41 on stays put.
-    moved = (index) => (index >= 30 && index < 40 ? -150 : 0);
-    await resize(turnOf("a29"), turnOf("a39"));
-    expect(current()).toBe("Jump to: Question 31");
+    await scrollTo(1850);
+    expect(current()).toBe("Jump to: Question 10");
+    // Question 11 moves from 2100 up to 1950, above the line at 1974; Question 17 on stays put.
+    moved = (index) => (index >= 10 && index < 16 ? -150 : 0);
+    await resize(turnOf("a9"), turnOf("a15"));
+    expect(current()).toBe("Jump to: Question 11");
   });
 
   // The reviewer's case: hiding a routine whose card sits above the last sent message moves that message up, and the
@@ -552,9 +563,9 @@ describe("a chat with more sent messages than ticks fit", () => {
   it("marks the turn the reading line meets after a routine card above the last sent message is hidden", async () => {
     card = 150;
     await act(async () => resized.forEach((callback) => callback()));
-    await scrollTo(5950);
-    // The line at 6152 is above Question 31, which the card pushed down to 6250.
-    expect(current()).toBe("Jump to: Question 30");
+    await scrollTo(2050);
+    // The line at 2174 is above Question 11, which the card pushed down to 2250.
+    expect(current()).toBe("Jump to: Question 10");
     const summary = container.querySelector<HTMLButtonElement>(
       '[data-run-id="r1"] .routine-run-summary',
     )!;
@@ -572,8 +583,8 @@ describe("a chat with more sent messages than ticks fit", () => {
     expect(saved.hiddenRoutineRuns).toEqual([{ botId: "shared", routineId: "feed" }]);
     expect(cardShown()).toBe(false);
     await resize(transcript().firstElementChild!);
-    // Question 31 is back at 6100, above the line.
-    expect(current()).toBe("Jump to: Question 31");
+    // Question 11 is back at 2100, above the line.
+    expect(current()).toBe("Jump to: Question 11");
     // Undo brings the card back above it.
     const undo = [...document.body.querySelectorAll<HTMLButtonElement>("button")].find(
       (button) => button.textContent?.trim() === "Undo",
@@ -582,7 +593,7 @@ describe("a chat with more sent messages than ticks fit", () => {
     await advance(20);
     expect(cardShown()).toBe(true);
     await resize(transcript().firstElementChild!);
-    expect(current()).toBe("Jump to: Question 30");
+    expect(current()).toBe("Jump to: Question 10");
   });
 
   it("watches no turn while the rail is hidden, and marks the turn in view once it shows again", async () => {
@@ -595,8 +606,8 @@ describe("a chat with more sent messages than ticks fit", () => {
     expect(turns()).toEqual([]);
     // Scrolling, and turns above the last sent message moving, cost nothing while it is hidden.
     rowReads = 0;
-    moved = (index) => (index >= 30 && index < 40 ? -150 : 0);
-    await scrollTo(5800);
+    moved = (index) => (index >= 10 && index < 16 ? -150 : 0);
+    await scrollTo(1850);
     expect(rowReads).toBe(0);
     // The mouse is back: every turn is watched again, and the positions are read fresh.
     stubMatchMedia(
@@ -605,27 +616,27 @@ describe("a chat with more sent messages than ticks fit", () => {
         query === "(hover: hover) and (pointer: fine)",
     );
     await resize(transcript());
-    expect(turns()).toContain(turnOf("a29"));
-    expect(current()).toBe("Jump to: Question 31");
+    expect(turns()).toContain(turnOf("a9"));
+    expect(current()).toBe("Jump to: Question 11");
   });
 
   it("measures again when the column's width changes", async () => {
-    await scrollTo(5800);
-    expect(current()).toBe("Jump to: Question 30");
-    // A narrower column wraps text above Question 31 and shrinks an image below it.
-    moved = (index) => (index >= 30 && index < 40 ? -150 : 0);
+    await scrollTo(1850);
+    expect(current()).toBe("Jump to: Question 10");
+    // A narrower column wraps text above Question 11 and shrinks an image below it.
+    moved = (index) => (index >= 10 && index < 16 ? -150 : 0);
     column = 700;
     await resize(transcript().firstElementChild!);
-    expect(current()).toBe("Jump to: Question 31");
+    expect(current()).toBe("Jump to: Question 11");
   });
 
   it("measures again once something above the messages changes size", async () => {
-    await scrollTo(5800);
-    expect(current()).toBe("Jump to: Question 30");
+    await scrollTo(1850);
+    expect(current()).toBe("Jump to: Question 10");
     shift = 1000;
     await act(async () => resized.forEach((callback) => callback()));
-    await scrollTo(5800);
-    // Every message moved down 1000 px, so the line at 6002 now meets Question 25.
-    expect(current()).toBe("Jump to: Question 25");
+    await scrollTo(1850);
+    // Every message moved down 1000 px, so the line at 1974 now meets Question 5.
+    expect(current()).toBe("Jump to: Question 5");
   });
 });

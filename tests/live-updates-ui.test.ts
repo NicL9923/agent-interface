@@ -13,7 +13,7 @@ import type { GroupCatalog, GroupRoom } from "../src/shared/collaboration";
 import { GROUP_FALLBACK_POLL_MS } from "../src/app/use-session";
 import { OUTAGE_GRACE_MS, OUTAGE_LASTING_MS } from "../src/app/outage";
 import { FakeEventSource } from "./fake-event-source";
-import { advance, mountRoot, stubMatchMedia, type Mount } from "./ui-harness";
+import { advance, mountRoot, reducedMotionOnly, stubMatchMedia, type Mount } from "./ui-harness";
 
 // While the streams are live they stand in for the polls. When one has been down for 20 seconds, the
 // connection notice says live updates stopped, and one live region announces each connection change.
@@ -157,15 +157,17 @@ const panels = () => [...container.querySelectorAll('section[aria-label="Hermes 
 const notice = () => panels().map((panel) => panel.querySelector("h2")?.textContent);
 const reads = (match: (path: string) => boolean) =>
   vi.mocked(api).mock.calls.filter(([path]) => match(String(path))).length;
+const phoneViewport = (query: string) => reducedMotionOnly(query) || query === "(max-width: 620px)";
 /** Keeps every stream but `except` alive, as a server that pings every 10 seconds does. */
 const pinging = async (ms: number, except?: FakeEventSource) => {
-  for (let waited = 0; waited < ms; waited += 1_000) {
-    if (waited % 10_000 === 0)
-      await act(async () => {
-        for (const item of FakeEventSource.streams)
-          if (item !== except && item.readyState === FakeEventSource.OPEN) item.emit("ping", "10");
-      });
-    await advance(1_000);
+  for (let waited = 0; waited < ms;) {
+    await act(async () => {
+      for (const item of FakeEventSource.streams)
+        if (item !== except && item.readyState === FakeEventSource.OPEN) item.emit("ping", "10");
+    });
+    const step = Math.min(10_000, ms - waited);
+    await advance(step);
+    waited += step;
   }
 };
 /** Opens the app with every stream live: connected, greeted, and pinged again 10 seconds later. */
@@ -539,7 +541,7 @@ describe("live updates and the connection notice", () => {
     // A phone's home list covers the chat behind it, which is still the open chat. Its failed reads
     // are no more on screen there than behind Today.
     it("says nothing on a phone's home list, and waits out a grace period when the chat is opened", async () => {
-      stubMatchMedia((query) => query === "(max-width: 620px)");
+      stubMatchMedia(phoneViewport);
       servePresence();
       await live();
       expect(container.querySelector("main[inert]")).not.toBeNull();
@@ -674,7 +676,7 @@ describe("the connection live region", () => {
   it.each(cases)(
     "on %s at %s width %s, one region announces the connection",
     async (view, width, state) => {
-      if (width === "phone") stubMatchMedia((query) => query === "(max-width: 620px)");
+      if (width === "phone") stubMatchMedia(phoneViewport);
       history.replaceState(null, "", views[view].url);
       await live();
       expect(views[view].shown(), `the ${view} view is open`).toBeTruthy();
@@ -684,7 +686,7 @@ describe("the connection live region", () => {
   );
 
   it("is in the page before the connection changes, so the change is announced, on the phone home list too", async () => {
-    stubMatchMedia((query) => query === "(max-width: 620px)");
+    stubMatchMedia(phoneViewport);
     await live();
     // A phone opens on the home list, which covers the view behind it.
     expect(container.querySelector("main[inert]")).not.toBeNull();

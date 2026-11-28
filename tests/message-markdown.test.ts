@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act, createElement } from "react";
 import type { Root } from "react-dom/client";
+import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   MAX_CHECKED_REPLY,
@@ -295,6 +296,8 @@ describe("streaming Markdown", () => {
     // Newlines between blocks are insignificant in the transcript's normal white-space.
     return container.innerHTML.replace(/>\n</g, "><");
   };
+  const renderStatic = (component: typeof MessageMarkdown, text: string) =>
+    renderToStaticMarkup(createElement(component, { text })).replace(/>\n</g, "><");
 
   it("splits only at blank lines that start a new block outside code fences", () => {
     expect(
@@ -367,12 +370,18 @@ describe("streaming Markdown", () => {
     const last = streamingBlocks(text)?.at(-1) ?? text;
     return text.slice(0, text.length - last.length + streamingHoldBack(last).length);
   };
-  // React Markdown took about 80 seconds to render this live and saved in jsdom, so only its prefix is checked.
-  const slowToRender = "*a ".repeat(16000) + "b_ ".repeat(16000);
+  // React Markdown takes seconds to tens of seconds to parse these huge single-block inputs twice, so
+  // only their prefix/hold-back contract is checked on the full size, alongside compact same-shape inputs below.
+  const slowToRender = new Set([
+    "![".repeat(20000) + "[a](b)".repeat(10000),
+    "[a ".repeat(8000),
+    "*a ".repeat(16000) + "b_ ".repeat(16000),
+  ]);
   // Inputs from both review rounds where the old repair invented content. The live view must now be
   // exactly what the reply's own prefix renders.
   it.each([
     "![".repeat(20000) + "[a](b)".repeat(10000),
+    "![".repeat(200) + "[a](b)".repeat(100),
     "- Code:\n\n    ```\n\n  **literal",
     "[---](https://x.test",
     "[# Heading](https://x.test",
@@ -382,6 +391,7 @@ describe("streaming Markdown", () => {
     "Pass **kwargs",
     "Exclude **test.ts",
     "[a ".repeat(8000),
+    "[a ".repeat(200),
     "See [docs][r].\n\n[r]: https://example.test/_private",
     "https://example.test/a_[b",
     "- ```\n  **literal",
@@ -389,15 +399,15 @@ describe("streaming Markdown", () => {
     "| this is a paragraph",
     "    | literal code",
     "Use *.ts files",
-    slowToRender,
+    "*a ".repeat(16000) + "b_ ".repeat(16000),
     // The same shape, short enough for the hold-back to read and for React Markdown to render.
     "*a ".repeat(200) + "b_ ".repeat(200),
-  ])("renders a reviewed input live as its own prefix: %#", async (text) => {
+  ])("renders a reviewed input live as its own prefix: %#", (text) => {
     const shown = shownPrefix(text);
     expect(text.startsWith(shown)).toBe(true);
     expect(text.length - shown.length).toBeLessThanOrEqual(HOLD_LIMIT);
-    if (text !== slowToRender)
-      expect(await renderAs(StreamingMarkdown, text)).toBe(await renderAs(MessageMarkdown, shown));
+    if (!slowToRender.has(text))
+      expect(renderStatic(StreamingMarkdown, text)).toBe(renderStatic(MessageMarkdown, shown));
   });
 
   it("clears copy feedback when a growing code block changes, even mid-copy", async () => {
@@ -511,15 +521,16 @@ describe("streaming Markdown", () => {
     let seed = 7;
     const pick = (count: number) =>
       ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) >>> 8) % count;
+    const runs = process.env.STRESS_FUZZ ? 1500 : 200;
     const diverged: string[] = [];
-    for (let run = 0; run < 1500 && diverged.length < 3; run++) {
+    for (let run = 0; run < runs && diverged.length < 3; run++) {
       const body = Array.from(
         { length: 3 + pick(12) },
         () => lines[pick(lines.length)] + (pick(3) ? "\n" : "\n\n"),
       ).join("");
       const text = `See [docs][a] and [x][a b], note[^a].\n\nIntro.\n\n${body}`;
-      const live = await renderAs(StreamingMarkdown, text);
-      if (live === (await renderAs(MessageMarkdown, text))) continue;
+      const live = renderStatic(StreamingMarkdown, text);
+      if (live === renderStatic(MessageMarkdown, text)) continue;
       // The one difference allowed: what the hold-back held of the last block is the reply's whole last line, it
       // starts with a pipe as every header the hold-back holds does, and the parser reads it as a table's header
       // row once a delimiter row of some width follows it.
@@ -530,7 +541,7 @@ describe("streaming Markdown", () => {
         before.endsWith("\n") &&
         /^ {0,3}\|[^\n]*\n$/.test(held) &&
         [1, 2, 3, 4, 5, 6].some((cells) => headedAt(`${text}|${"-|".repeat(cells)}`, text));
-      if (!header || live !== (await renderAs(MessageMarkdown, before))) diverged.push(text);
+      if (!header || live !== renderStatic(MessageMarkdown, before)) diverged.push(text);
     }
     expect(diverged).toEqual([]);
   }, 60_000);
@@ -812,13 +823,19 @@ describe("a streamed reply once saved", () => {
     let seed = 23;
     const pick = (count: number) =>
       ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) >>> 8) % count;
+    const runs = process.env.STRESS_FUZZ ? 400 : 80;
     const diverged: string[] = [];
-    for (let run = 0; run < 400 && diverged.length < 3; run++) {
+    for (let run = 0; run < runs && diverged.length < 3; run++) {
       const text = Array.from(
         { length: 3 + pick(12) },
         () => lines[pick(lines.length)] + endings[pick(endings.length)],
       ).join("");
-      if ((await streamedThenSaved(text)) !== (await openedFresh(text))) diverged.push(text);
+      await renderAs(createElement(ReplyMarkdown, { key: `s-${run}`, text, live: true }));
+      const saved = await renderAs(
+        createElement(ReplyMarkdown, { key: `s-${run}`, text, live: false }),
+      );
+      const fresh = await renderAs(createElement(MessageMarkdown, { key: `f-${run}`, text }));
+      if (saved !== fresh) diverged.push(text);
     }
     expect(diverged).toEqual([]);
   }, 60_000);

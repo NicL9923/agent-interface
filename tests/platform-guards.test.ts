@@ -290,43 +290,59 @@ describe("per-user SSE stream cap and bounded computer viewers", () => {
 
     const signInRes = await fetch(`${base}/api/auth/local`, {
       method: "POST",
-      headers: { origin, "content-type": "application/json" },
+      headers: { origin, "content-type": "application/json", connection: "close" },
       body: JSON.stringify({ member: "one" }),
     });
     const sessionCookie = signInRes.headers.getSetCookie()[0].split(";")[0];
+    await signInRes.text();
 
+    const controllers: AbortController[] = [];
     const responses: Response[] = [];
     cleanups.push(async () => {
+      for (const controller of controllers) controller.abort();
       await Promise.all(
         responses.map((res) => (res.body ? res.body.cancel().catch(() => {}) : Promise.resolve())),
       );
     });
-    for (let i = 0; i < MAX_STREAMS_PER_USER; i++) {
-      const res = await fetch(`${base}/api/events`, {
-        headers: { cookie: sessionCookie },
-      });
+    const opened = await Promise.all(
+      Array.from({ length: MAX_STREAMS_PER_USER }, () => {
+        const controller = new AbortController();
+        controllers.push(controller);
+        return fetch(`${base}/api/events`, {
+          headers: { cookie: sessionCookie, connection: "close" },
+          signal: controller.signal,
+        });
+      }),
+    );
+    for (const res of opened) {
       expect(res.status).toBe(200);
       responses.push(res);
     }
 
-    const overflow = await fetch(`${base}/api/events`, { headers: { cookie: sessionCookie } });
+    const overflow = await fetch(`${base}/api/events`, {
+      headers: { cookie: sessionCookie, connection: "close" },
+    });
     expect(overflow.status).toBe(429);
     expect(await overflow.json()).toMatchObject({ error: "Too many open live update streams." });
 
     // Closing one stream frees a slot once the server sees the socket close.
+    controllers[0].abort();
     await responses[0].body?.cancel().catch(() => {});
     let reopened = 429;
-    for (let attempt = 0; attempt < 25; attempt++) {
+    for (let attempt = 0; attempt < 50; attempt++) {
+      const controller = new AbortController();
       const res = await fetch(`${base}/api/events`, {
-        headers: { cookie: sessionCookie },
+        headers: { cookie: sessionCookie, connection: "close" },
+        signal: controller.signal,
       });
       reopened = res.status;
       if (reopened === 200) {
+        controllers.push(controller);
         responses.push(res);
         break;
       }
       await res.body?.cancel().catch(() => {});
-      await new Promise((r) => setTimeout(r, 20));
+      await new Promise((r) => setTimeout(r, 5));
     }
     expect(reopened).toBe(200);
   });

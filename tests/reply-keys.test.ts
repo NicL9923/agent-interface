@@ -129,7 +129,9 @@ describe("which key a turn's rows render under", () => {
       text: string | undefined = "The",
       next = 0;
     let previous = new Map<string, string>();
-    for (let step = 0; step < 3000; step++) {
+    const steps = process.env.STRESS_FUZZ ? 3000 : 600;
+    const failures: string[] = [];
+    for (let step = 0; step < steps && failures.length < 5; step++) {
       const choice = random(7);
       if (choice === 0 && text !== undefined) {
         saved = [...saved, reply(`m${next++}`, random(2) ? `${text} done.` : "Other.")];
@@ -147,17 +149,31 @@ describe("which key a turn's rows render under", () => {
       const rows = [question, ...saved, ...(text === undefined ? [] : [live(text)])];
       const result = replyKeys(record, rows);
       const keys = rows.map(result.key);
-      expect(new Set(keys).size, `step ${step}`).toBe(keys.length);
-      for (const message of rows) {
-        if (message.interim) expect(result.key(message)).toBe(message.id);
-        if (!message.id.endsWith("-inflight") && previous.has(message.id))
-          expect(result.key(message), `step ${step}`).toBe(previous.get(message.id));
+      if (new Set(keys).size !== keys.length)
+        failures.push(`step ${step}: duplicate key in ${JSON.stringify(keys)}`);
+      for (let index = 0; index < rows.length; index++) {
+        const message = rows[index];
+        const key = keys[index];
+        if (message.interim && key !== message.id)
+          failures.push(`step ${step}: interim ${message.id} got ${key}`);
+        if (!message.id.endsWith("-inflight")) {
+          const prior = previous.get(message.id);
+          if (prior !== undefined && key !== prior)
+            failures.push(`step ${step}: ${message.id} changed from ${prior} to ${key}`);
+        }
       }
       // The same rows again change nothing.
-      expect(rows.map(replyKeys(result.record, rows).key)).toEqual(keys);
+      const replay = replyKeys(result.record, rows);
+      for (let index = 0; index < rows.length; index++) {
+        if (replay.key(rows[index]) !== keys[index]) {
+          failures.push(`step ${step}: replay changed key for ${rows[index].id}`);
+          break;
+        }
+      }
       previous = new Map(rows.map((message, index) => [message.id, keys[index]]));
       record = result.record;
     }
+    expect(failures).toEqual([]);
   });
 
   it("forgets a handed-on key once its reply leaves the turn, so the record holds only what the turn shows", () => {

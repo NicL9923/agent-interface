@@ -27,7 +27,7 @@ beforeEach(() => {
       "clearTimeout",
     ],
   });
-  stubMatchMedia(false);
+  stubMatchMedia(false, { allowMotion: true });
   mount = mountRoot();
 });
 afterEach(() => {
