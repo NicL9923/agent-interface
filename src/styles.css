@@ -1,12 +1,7 @@
 @layer base {
   :root {
     font-family:
-      ui-rounded,
-      "Avenir Next",
-      -apple-system,
-      BlinkMacSystemFont,
-      "Segoe UI",
-      sans-serif;
+      ui-rounded, "Avenir Next", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
     color: #282c27;
     background: var(--surface);
     font-synthesis: none;
@@ -31,8 +26,7 @@
     --glass-fill: color-mix(in srgb, var(--raised) 80%, transparent);
     --glass-backdrop: blur(20px) saturate(1.8) contrast(0.5) brightness(1.5);
     --glass-edge: #ffffffb3;
-    --glass-shadow:
-      inset 0 1px 0 #ffffffa6, 0 1px 3px #1b251a14, 0 8px 28px #1b251a1f;
+    --glass-shadow: inset 0 1px 0 #ffffffa6, 0 1px 3px #1b251a14, 0 8px 28px #1b251a1f;
     color-scheme: light;
   }
   /* A page leaving for the back-forward cache shows nothing of its account if it is shown again before
@@ -58,8 +52,7 @@
     --glass-fill: color-mix(in srgb, var(--raised) 72%, transparent);
     --glass-backdrop: blur(20px) saturate(1.8) brightness(0.5);
     --glass-edge: #ffffff1a;
-    --glass-shadow:
-      inset 0 1px 0 #ffffff14, 0 1px 3px #0000004d, 0 8px 28px #00000059;
+    --glass-shadow: inset 0 1px 0 #ffffff14, 0 1px 3px #0000004d, 0 8px 28px #00000059;
     color-scheme: dark;
   }
   @media (prefers-color-scheme: dark) {
@@ -79,8 +72,7 @@
       --glass-fill: color-mix(in srgb, var(--raised) 72%, transparent);
       --glass-backdrop: blur(20px) saturate(1.8) brightness(0.5);
       --glass-edge: #ffffff1a;
-      --glass-shadow:
-        inset 0 1px 0 #ffffff14, 0 1px 3px #0000004d, 0 8px 28px #00000059;
+      --glass-shadow: inset 0 1px 0 #ffffff14, 0 1px 3px #0000004d, 0 8px 28px #00000059;
       color-scheme: dark;
     }
   }
@@ -571,12 +563,7 @@
     height: 12px;
     width: 72%;
     border-radius: 6px;
-    background: linear-gradient(
-      100deg,
-      var(--rail) 30%,
-      var(--raised) 50%,
-      var(--rail) 70%
-    );
+    background: linear-gradient(100deg, var(--rail) 30%, var(--raised) 50%, var(--rail) 70%);
     background-size: 300% 100%;
     animation: skeleton-sweep 1.6s ease-in-out infinite;
   }
@@ -886,8 +873,7 @@
       var(--composer-floor) + var(--dock-floor) + var(--talk-floor) + 6px +
         max(8px, var(--composer-bottom-inset))
     );
-    padding: 6px max(12px, calc((100% - 752px) / 2))
-      max(8px, var(--composer-bottom-inset));
+    padding: 6px max(12px, calc((100% - 752px) / 2)) max(8px, var(--composer-bottom-inset));
   }
   .composer-area:has(> .composer[data-layout="stacked"]) {
     --composer-floor: 98px;
@@ -1332,8 +1318,7 @@
     overflow: clip;
     width: 640px;
     max-width: calc(
-      100vw - max(15px, env(safe-area-inset-left)) -
-        max(15px, env(safe-area-inset-right))
+      100vw - max(15px, env(safe-area-inset-left)) - max(15px, env(safe-area-inset-right))
     );
     max-height: calc(100dvh - 30px);
     box-shadow: 0 25px 100px #0004;
@@ -1537,10 +1522,8 @@
     width: 100%;
     min-height: 100dvh;
     margin: 0;
-    padding: max(35px, env(safe-area-inset-top))
-      max(35px, env(safe-area-inset-right))
-      max(35px, env(safe-area-inset-bottom))
-      max(35px, env(safe-area-inset-left));
+    padding: max(35px, env(safe-area-inset-top)) max(35px, env(safe-area-inset-right))
+      max(35px, env(safe-area-inset-bottom)) max(35px, env(safe-area-inset-left));
   }
   .welcome:not(.sign-in) {
     display: flex;
@@ -1636,9 +1619,7 @@
       grid-row: 1;
     }
     .chat-header-identity .chat-identity-heading,
-    .chat-header-identity
-      .chat-identity-wrap:not(.with-model)
-      .chat-identity-heading {
+    .chat-header-identity .chat-identity-wrap:not(.with-model) .chat-identity-heading {
       grid-column: 1;
       grid-row: 2;
       display: flex;
@@ -1764,12 +1745,10 @@
     }
     .settings-dialog {
       max-width: calc(
-        100vw - max(10px, env(safe-area-inset-left)) -
-          max(10px, env(safe-area-inset-right))
+        100vw - max(10px, env(safe-area-inset-left)) - max(10px, env(safe-area-inset-right))
       );
       max-height: calc(
-        100dvh - max(10px, env(safe-area-inset-top)) -
-          max(10px, env(safe-area-inset-bottom))
+        100dvh - max(10px, env(safe-area-inset-top)) - max(10px, env(safe-area-inset-bottom))
       );
       border-radius: 16px;
     }
@@ -1795,10 +1774,8 @@
       font-size: 0.6875rem;
     }
     .welcome {
-      padding: max(28px, env(safe-area-inset-top))
-        max(28px, env(safe-area-inset-right))
-        max(28px, env(safe-area-inset-bottom))
-        max(28px, env(safe-area-inset-left));
+      padding: max(28px, env(safe-area-inset-top)) max(28px, env(safe-area-inset-right))
+        max(28px, env(safe-area-inset-bottom)) max(28px, env(safe-area-inset-left));
     }
     .welcome h1 {
       font-size: 2.25rem;
@@ -2097,12 +2074,7 @@
     width: 87.5%;
     overflow: hidden;
     pointer-events: none;
-    -webkit-mask-image: linear-gradient(
-      110deg,
-      transparent,
-      #000 51%,
-      transparent
-    );
+    -webkit-mask-image: linear-gradient(110deg, transparent, #000 51%, transparent);
     mask-image: linear-gradient(110deg, transparent, #000 51%, transparent);
     animation: glass-shimmer-window 2.8s linear infinite;
   }
@@ -2165,9 +2137,7 @@
     }
   }
   /* Glass needs a backdrop blur to stay readable over the transcript, and some people ask for none. */
-  @supports not (
-    (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))
-  ) {
+  @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
     .composer-area > .composer {
       background: var(--raised);
     }

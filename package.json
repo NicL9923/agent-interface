@@ -3,15 +3,12 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "packageManager": "pnpm@11.16.0",
-  "engines": {
-    "node": "^24.22.2 || ^26.13.0"
-  },
   "scripts": {
     "dev": "tsx watch src/server/index.ts",
     "dev:bun": "bun run --no-env-file --no-install --watch src/server/index.ts",
     "dev:client": "vite --host 127.0.0.1",
-    "build": "tsrs --noEmit && vite build && node scripts/build-worker.mjs",
+    "build": "pnpm run typecheck && pnpm run build:client",
+    "build:client": "vite build && node scripts/build-worker.mjs",
     "build:server:bun": "node scripts/build-server.mjs",
     "start": "tsx src/server/index.ts",
     "start:bun": "bun run --no-env-file --no-install src/server/index.ts",
@@ -25,8 +22,8 @@
     "doctor": "tsx scripts/setup.ts --check",
     "prepare": "node scripts/install-hooks.mjs",
     "verify:ci": "node scripts/check-parallel.mjs",
-    "format": "oxfmt --write --no-error-on-unmatched-pattern \"**/*.{ts,tsx,js,jsx,mjs}\" && prettier --write --log-level warn \"**/*.{css,json,md,yml,yaml}\"",
-    "format:check": "oxfmt --check --no-error-on-unmatched-pattern \"**/*.{ts,tsx,js,jsx,mjs}\" && prettier --check \"**/*.{css,json,md,yml,yaml}\""
+    "format": "oxfmt --write --no-error-on-unmatched-pattern \"**/*.{ts,tsx,js,jsx,mjs,css,json,md,yml,yaml}\"",
+    "format:check": "oxfmt --check --no-error-on-unmatched-pattern \"**/*.{ts,tsx,js,jsx,mjs,css,json,md,yml,yaml}\""
   },
   "dependencies": {
     "@base-ui/react": "1.9.0",
@@ -70,7 +67,6 @@
     "lint-staged": "17.6.0",
     "oxfmt": "0.77.0",
     "oxlint": "1.94.0",
-    "prettier": "3.9.10",
     "tailwindcss": "4.3.5",
     "tsrs": "0.25.0-ts7.1.0-beta",
     "tsx": "4.23.15",
@@ -85,7 +81,11 @@
       "oxfmt --write --no-error-on-unmatched-pattern"
     ],
     "*.{css,json,md,yml,yaml}": [
-      "prettier --write"
+      "oxfmt --write --no-error-on-unmatched-pattern"
     ]
-  }
+  },
+  "engines": {
+    "node": "^24.22.2 || ^26.13.0"
+  },
+  "packageManager": "pnpm@11.16.0"
 }
