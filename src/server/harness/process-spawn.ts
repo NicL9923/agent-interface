@@ -1,6 +1,12 @@
-import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { userInfo } from "node:os";
+import { execFile, spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { mkdtemp } from "node:fs/promises";
+import { tmpdir, userInfo } from "node:os";
+import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { promisify } from "node:util";
+
+const runFile = promisify(execFile);
+const TRUSTED_INTERNAL_ENV_KEYS = new Set(["WILDBOTS_PI_MCP_CONFIG", "WILDBOTS_PI_APPROVAL"]);
 
 const username = /^[a-z_][a-z0-9_-]{0,31}$/;
 const envName = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
@@ -25,11 +31,63 @@ export const reservedHarnessEnvironment = (key: string) =>
     key,
   );
 
-function explicitEnvironment(overrides: Record<string, string> = {}) {
+/** Returns only safe, non-reserved string entries from a process environment for cross-user spawns. */
+export function filterHarnessEnv(env?: NodeJS.ProcessEnv): Record<string, string> {
+  const clean: Record<string, string> = {};
+  if (!env) return clean;
+  for (const [key, value] of Object.entries(env)) {
+    if (
+      typeof value !== "string" ||
+      !envName.test(key) ||
+      reservedHarnessEnvironment(key) ||
+      value.includes("\0")
+    ) {
+      continue;
+    }
+    clean[key] = value;
+  }
+  return clean;
+}
+
+/**
+ * Creates a service-owned `0o700` staging directory outside `spec.cwd` and grants access
+ * strictly to `osUser` via POSIX ACL (`setfacl`), avoiding `0o777` or child-writable parent paths.
+ */
+export async function createCrossUserStagingDir(
+  prefix: string,
+  osUser: string,
+  options: { writableByUser?: boolean } = {},
+): Promise<string> {
+  validateHarnessOsUser(osUser);
+  const dir = await mkdtemp(join(tmpdir(), prefix));
+  const perms = options.writableByUser ? "rwx" : "r-x";
+  await runFile("/usr/bin/setfacl", ["-m", `u:${osUser}:${perms}`, "--", dir], {
+    env: { PATH: "/usr/bin:/bin" },
+  });
+  return dir;
+}
+
+/** Grants read-only POSIX ACL access on a `0o600` service-owned staging file to `osUser`. */
+export async function grantStagingFileReadAcl(filePath: string, osUser: string): Promise<void> {
+  validateHarnessOsUser(osUser);
+  await runFile("/usr/bin/setfacl", ["-m", `u:${osUser}:r--`, "--", filePath], {
+    env: { PATH: "/usr/bin:/bin" },
+  });
+}
+
+function explicitEnvironment(
+  overrides: Record<string, string> = {},
+  trustedInternal: Record<string, string> = {},
+) {
   const env: Record<string, string> = Object.create(null);
   for (const [key, value] of Object.entries(overrides)) {
     if (!envName.test(key) || reservedHarnessEnvironment(key) || value.includes("\0"))
       throw new Error(`Invalid harness environment override: ${key}`);
+    env[key] = value;
+  }
+  for (const [key, value] of Object.entries(trustedInternal)) {
+    if (!TRUSTED_INTERNAL_ENV_KEYS.has(key) || value.includes("\0"))
+      throw new Error(`Invalid trusted internal harness environment variable: ${key}`);
     env[key] = value;
   }
   return env;
@@ -50,12 +108,13 @@ function signalGroup(pid: number, signal: NodeJS.Signals | 0): boolean {
 const supervise = `
   const { spawn } = require("node:child_process");
   const { userInfo } = require("node:os");
-  const [keys, command, ...args] = process.argv.slice(1);
+  const [keys, headless, command, ...args] = process.argv.slice(1);
   const { homedir, username, shell } = userInfo();
   const env = {
     HOME: homedir, USER: username, LOGNAME: username, SHELL: shell ?? "/bin/sh",
     PATH: homedir + "/.local/bin:${systemPath}",
   };
+  if (headless === "1") env.SSH_CONNECTION = "127.0.0.1 0 127.0.0.1 0";
   for (const key of JSON.parse(keys)) {
     if (process.env[key] !== undefined) env[key] = process.env[key];
   }
@@ -94,6 +153,10 @@ export interface HarnessProcessOptions {
   osUser?: string;
   /** Session-scoped values supplied by trusted server configuration. */
   env?: Record<string, string>;
+  /** Strictly allowlisted internal driver control variables (e.g. Pi bridge config path). */
+  trustedInternalEnv?: Record<string, string>;
+  /** Sets a loopback SSH_CONNECTION inside the child so headless CLIs (e.g. Antigravity) use file storage. */
+  headlessFileStorage?: boolean;
 }
 
 export function spawnHarnessProcess(
@@ -102,7 +165,7 @@ export function spawnHarnessProcess(
   options: HarnessProcessOptions,
 ): { child: ChildProcessWithoutNullStreams; close: () => Promise<void> } {
   const otherUser = otherHarnessUser(options.osUser);
-  const explicit = explicitEnvironment(options.env);
+  const explicit = explicitEnvironment(options.env, options.trustedInternalEnv);
   const ambient = Object.fromEntries(locale.map((key) => [key, process.env[key]]));
   const { homedir, username, shell } = userInfo();
   const env = otherUser
@@ -130,6 +193,7 @@ export function spawnHarnessProcess(
         supervise,
         "--",
         JSON.stringify([...locale, ...Object.keys(explicit)]),
+        options.headlessFileStorage ? "1" : "0",
         command,
         ...args,
       ]

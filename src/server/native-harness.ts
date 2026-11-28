@@ -117,7 +117,7 @@ export async function composeServerRuntime({
   config,
   store,
   files,
-  drivers = createDefaultHarnessDrivers(),
+  drivers,
 }: {
   config: Pick<Config, "nativeHarness" | "computerDesktop">;
   store: Store;
@@ -126,6 +126,8 @@ export async function composeServerRuntime({
 }): Promise<ServerRuntime> {
   if (!config.nativeHarness)
     throw new Error("WILDBOTS_WORKSPACE_ROOT is required when running with an in-memory database.");
+  const activeDrivers =
+    drivers ?? createDefaultHarnessDrivers({ allowUserSwitch: config.nativeHarness.userIsolation });
   let macs: MacLinkRelay | undefined;
   const relay: MacLinkRelay = {
     invoke: async (request) => {
@@ -217,7 +219,7 @@ export async function composeServerRuntime({
     };
     const server = createServerHarnessRuntime({
       store,
-      drivers,
+      drivers: activeDrivers,
       workspaceRoot: config.nativeHarness.workspaceRoot,
       files,
       defaultMcpServers: (bot) => [wildbotsServer(mcp, bot)],
@@ -225,6 +227,7 @@ export async function composeServerRuntime({
       fallback: config.nativeHarness.fallback,
       voice,
       computer,
+      sharedOsUser: config.nativeHarness.sharedOsUser,
     });
     deliverMessage = server.harnessRuntime.deliverBotMessage;
     requestSecret = server.harnessRuntime.requestSecret;

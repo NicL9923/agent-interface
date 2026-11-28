@@ -20,7 +20,6 @@
  * SOFTWARE.
  */
 import { execFile } from "node:child_process";
-import { userInfo } from "node:os";
 import { promisify } from "node:util";
 import type { ModelProvider } from "../../shared/types.js";
 import type {
@@ -40,6 +39,7 @@ import {
   type JsonRpcRequest,
   type JsonRpcRespond,
 } from "./json-rpc-stdio.js";
+import { otherHarnessUser } from "./process-spawn.js";
 
 const execFileAsync = promisify(execFile);
 const DEFAULT_MODEL_CACHE_TTL_MS = 5 * 60_000;
@@ -57,6 +57,8 @@ export interface CodexDriverOptions {
   modelCacheTtlMs?: number;
   /** Clock for model cache expiry. Defaults to `Date.now`. */
   now?: () => number;
+  /** Opt in to spawning sessions under another Unix user via `sudo -n -u <osUser>`. Default false. */
+  allowUserSwitch?: boolean;
 }
 
 export interface CodexModelProvider extends ModelProvider {
@@ -265,12 +267,15 @@ export function createCodexDriver(options: CodexDriverOptions = {}): HarnessDriv
       return pendingModels;
     },
     async openSession(spec) {
-      // This process launcher has no privilege broker. Never fall back to the host login.
-      if (spec.osUser !== undefined && spec.osUser !== userInfo().username)
+      const otherUser = otherHarnessUser(spec.osUser);
+      // Never fall back to the host login unless cross-user process spawning is explicitly enabled.
+      if (otherUser && !options.allowUserSwitch)
         throw new Error("Codex must be launched by the session's Unix account");
       const session = new CodexSession(spec, {
         ...transport,
-        env: { ...environment(), ...spec.env },
+        ...(otherUser ? { osUser: otherUser } : {}),
+        // Cross-user spawns must never inherit ambient server environment variables.
+        env: otherUser ? { ...spec.env } : { ...environment(), ...spec.env },
       });
       await session.open();
       return session;
@@ -291,7 +296,10 @@ class CodexSession implements HarnessSession {
 
   constructor(
     private readonly spec: HarnessSessionSpec,
-    transport: Pick<Parameters<typeof openJsonRpcStdio>[0], "command" | "args" | "env"> & {
+    transport: Pick<
+      Parameters<typeof openJsonRpcStdio>[0],
+      "command" | "args" | "env" | "osUser"
+    > & {
       requestTimeoutMs: number;
     },
   ) {

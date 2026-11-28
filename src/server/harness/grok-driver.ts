@@ -22,11 +22,11 @@
 
 import { execFile } from "node:child_process";
 import { readFile } from "node:fs/promises";
-import { userInfo } from "node:os";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import type { ModelProvider } from "../../shared/types.js";
 import { AcpRpcError, AcpStdio, acpRecord, deferred } from "./acp-stdio.js";
+import { otherHarnessUser } from "./process-spawn.js";
 import type {
   HarnessAttachment,
   HarnessDriver,
@@ -62,6 +62,8 @@ export interface GrokDriverOptions {
   env?: NodeJS.ProcessEnv;
   probeTimeoutMs?: number;
   requestTimeoutMs?: number;
+  /** Opt in to spawning sessions under another Unix user via `sudo -n -u <osUser>`. Default false. */
+  allowUserSwitch?: boolean;
   promptTimeoutMs?: number;
   /** How long a discovered model catalog stays cached. Default 5 minutes. */
   modelCacheTtlMs?: number;
@@ -703,17 +705,22 @@ export function createGrokDriver(options: GrokDriverOptions = {}): HarnessDriver
       return pendingModels;
     },
     async openSession(spec) {
-      if (spec.osUser !== undefined && spec.osUser !== userInfo().username) {
+      const otherUser = otherHarnessUser(spec.osUser);
+      if (otherUser && !options.allowUserSwitch) {
         throw new Error(`Grok must be launched by the session's OS user: ${spec.osUser}`);
       }
       const mcpServers = (spec.mcpServers ?? []).map(mcpServer);
-      const env = environment(spec.env);
+      // Cross-user spawns must never inherit ambient server environment variables.
+      const env: NodeJS.ProcessEnv = otherUser
+        ? { ...spec.env, GROK_DISABLE_AUTOUPDATER: "1" }
+        : environment(spec.env);
       let session: GrokSession | undefined;
       const client = new AcpStdio({
         command,
         args: sessionArgs(spec.fullPermissions),
         cwd: spec.cwd,
         env,
+        ...(otherUser ? { osUser: otherUser } : {}),
         requestTimeoutMs: options.requestTimeoutMs,
         onNotification: (method, params) => session?.onNotification(method, params),
         onRequest: (method, params) =>

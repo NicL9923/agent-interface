@@ -31,6 +31,13 @@ import type {
   HarnessSessionSpec,
   HarnessTurnInput,
 } from "./driver.js";
+import {
+  createCrossUserStagingDir,
+  filterHarnessEnv,
+  grantStagingFileReadAcl,
+  otherHarnessUser,
+  spawnHarnessProcess,
+} from "./process-spawn.js";
 
 /** One entry of the bundled Claude catalog. `minVersion` is the oldest CLI that serves it. */
 export interface ClaudeCatalogModel {
@@ -59,6 +66,8 @@ export interface ClaudeDriverOptions {
   env?: Record<string, string>;
   /** Replaces the bundled catalog. */
   models?: readonly ClaudeCatalogModel[];
+  /** Opt in to spawning sessions under another Unix user via `sudo -n -u <osUser>` when non-root. Default false. */
+  allowUserSwitch?: boolean;
   /** Effective user id lookup. Defaults to `process.getuid`. */
   getuid?: () => number | undefined;
   probeTimeoutMs?: number;
@@ -254,6 +263,7 @@ export function createClaudeDriver(options: ClaudeDriverOptions = {}): HarnessDr
         interruptTimeoutMs: options.interruptTimeoutMs ?? 5_000,
         closeGraceMs: options.closeGraceMs ?? 3_000,
         killGraceMs: options.killGraceMs ?? 2_000,
+        allowUserSwitch: options.allowUserSwitch ?? false,
       }),
   };
 }
@@ -267,6 +277,7 @@ interface LaunchContext {
   interruptTimeoutMs: number;
   closeGraceMs: number;
   killGraceMs: number;
+  allowUserSwitch: boolean;
 }
 
 interface LaunchUser {
@@ -308,7 +319,8 @@ async function openClaudeSession(
       "Claude Code refuses full permissions (bypassPermissions) when running as root. Set a non-root osUser for this bot.",
     );
   }
-  const launchUser = await resolveLaunchUser(osUser, uid);
+  const sudoUser = uid !== 0 && ctx.allowUserSwitch ? otherHarnessUser(osUser) : undefined;
+  const launchUser = sudoUser ? undefined : await resolveLaunchUser(osUser, uid);
   if (spec.fullPermissions && uid === 0 && launchUser?.uid === 0) {
     throw new Error(
       `Claude Code refuses full permissions (bypassPermissions) when running as root, and osUser "${osUser}" is uid 0.`,
@@ -317,9 +329,16 @@ async function openClaudeSession(
 
   let tempDir: string | undefined;
   const ensureTempDir = async () => {
-    tempDir ??= await mkdtemp(join(tmpdir(), "wildbots-claude-"));
+    if (!tempDir) {
+      tempDir = sudoUser
+        ? await createCrossUserStagingDir("wildbots-claude-", sudoUser, {
+            writableByUser: false,
+          })
+        : await mkdtemp(join(tmpdir(), "wildbots-claude-"));
+    }
     return tempDir;
   };
+  const fileMode = 0o600;
   const cleanupTemp = async () => {
     const dir = tempDir;
     tempDir = undefined;
@@ -340,12 +359,23 @@ async function openClaudeSession(
     args.push("--permission-mode", "bypassPermissions", "--allow-dangerously-skip-permissions");
   }
 
-  const env: NodeJS.ProcessEnv = { ...ctx.env, ...spec.env };
-  if (launchUser) {
-    env.HOME = launchUser.home;
-    env.USER = launchUser.name;
-    env.LOGNAME = launchUser.name;
-  }
+  // Cross-user spawns (both sudo and direct UID drops) must never inherit ambient server environment variables.
+  const env: NodeJS.ProcessEnv = sudoUser
+    ? { ...spec.env }
+    : launchUser
+      ? {
+          ...Object.fromEntries(
+            ["LANG", "LANGUAGE", "LC_ALL", "LC_CTYPE", "LC_MESSAGES", "TZ", "TERM"]
+              .map((key) => [key, process.env[key]])
+              .filter(([, value]) => typeof value === "string"),
+          ),
+          ...filterHarnessEnv(spec.env),
+          HOME: launchUser.home,
+          USER: launchUser.name,
+          LOGNAME: launchUser.name,
+          PATH: `${launchUser.home}/.local/bin:/usr/local/bin:/usr/bin:/bin`,
+        }
+      : { ...ctx.env, ...spec.env };
 
   try {
     const privateFiles: string[] = [];
@@ -354,7 +384,7 @@ async function openClaudeSession(
         args.push("--append-system-prompt", spec.systemPrompt);
       } else {
         const file = join(await ensureTempDir(), "system-prompt.md");
-        await writeFile(file, spec.systemPrompt, { mode: 0o600 });
+        await writeFile(file, spec.systemPrompt, { mode: fileMode });
         privateFiles.push(file);
         args.push("--append-system-prompt-file", file);
       }
@@ -362,13 +392,15 @@ async function openClaudeSession(
     if (spec.mcpServers && spec.mcpServers.length > 0) {
       const file = join(await ensureTempDir(), "mcp.json");
       // Headers and env can carry tokens, so the file is private to the session user.
-      await writeFile(file, JSON.stringify(claudeMcpConfig(spec.mcpServers)), { mode: 0o600 });
+      await writeFile(file, JSON.stringify(claudeMcpConfig(spec.mcpServers)), { mode: fileMode });
       privateFiles.push(file);
       args.push("--mcp-config", file, "--strict-mcp-config");
       // WildBots supplies memory through its own MCP server.
       env.CLAUDE_CODE_DISABLE_AUTO_MEMORY = "1";
     }
-    if (launchUser && tempDir) {
+    if (sudoUser) {
+      for (const file of privateFiles) await grantStagingFileReadAcl(file, sudoUser);
+    } else if (launchUser && tempDir) {
       await chown(tempDir, launchUser.uid, launchUser.gid);
       for (const file of privateFiles) await chown(file, launchUser.uid, launchUser.gid);
     }
@@ -378,21 +410,35 @@ async function openClaudeSession(
   }
 
   let child: ChildProcess;
+  let closeSudoProcess: (() => Promise<void>) | undefined;
   try {
-    child = spawn(ctx.command, args, {
-      cwd: spec.cwd,
-      env,
-      stdio: ["pipe", "pipe", "pipe"],
-      // A process group lets close() reach tool subprocesses when it has to force-kill.
-      detached: process.platform !== "win32",
-      ...(launchUser ? { uid: launchUser.uid, gid: launchUser.gid } : {}),
-    });
+    if (sudoUser) {
+      const launched = spawnHarnessProcess(ctx.command, args, {
+        cwd: spec.cwd,
+        osUser: sudoUser,
+        env: filterHarnessEnv(env),
+      });
+      child = launched.child;
+      closeSudoProcess = launched.close;
+    } else {
+      child = spawn(ctx.command, args, {
+        cwd: spec.cwd,
+        env,
+        stdio: ["pipe", "pipe", "pipe"],
+        // A process group lets close() reach tool subprocesses when it has to force-kill.
+        detached: process.platform !== "win32",
+        ...(launchUser ? { uid: launchUser.uid, gid: launchUser.gid } : {}),
+      });
+    }
   } catch (error) {
     await cleanupTemp();
     throw error;
   }
 
-  return new ClaudeSession(spec, ctx, child, providerSessionIdAtLaunch, cleanupTemp).start();
+  return new ClaudeSession(spec, ctx, child, providerSessionIdAtLaunch, async () => {
+    if (closeSudoProcess) await closeSudoProcess().catch(() => undefined);
+    await cleanupTemp();
+  }).start();
 }
 
 class ClaudeSession implements HarnessSession {

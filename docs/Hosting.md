@@ -730,6 +730,102 @@ See the [Linux installer contract](HermesUpgradeLinux.md) for host configuration
 and recovery requirements. The [validation ledger](ledger/README.md) records
 isolated execution separately from production activation and update checks.
 
+## Native runtime isolation & optional integrations
+
+### Read-only Headnet Vault adapter (opt-in)
+
+`SecretRepository` writes locally to SQLite (`bot_secrets`, encrypted with AES-256-GCM under
+`WILDBOTS_VAULT_KEY`). To also resolve secrets stored in a Headnet Vault server without
+duplicating them into SQLite, opt in via `shared/app.env`:
+
+| Setting                          | Purpose                                                                                         |
+| -------------------------------- | ----------------------------------------------------------------------------------------------- |
+| `HEADNET_VAULT_ENABLED=true`     | Turns on the read-only `HeadnetVaultClient` adapter. Fails closed when unset or `false`.        |
+| `HEADNET_VAULT_URL`              | Headnet Vault base URL (`https://...`, or loopback `http://127.0.0.1:...`).                     |
+| `HEADNET_VAULT_PASSWORD_FILE`    | Absolute path to a `0600` file containing the Headnet Vault master password (HTTP mode).        |
+| `HEADNET_VAULT_PASSWORD_COMMAND` | Command printing the Headnet Vault master password to stdout (alternative to password file).    |
+| `HEADNET_VAULT_BIN`              | Optional `hv` / `headnet-vault` CLI executable path when using CLI mode instead of direct HTTP. |
+| `HEADNET_VAULT_PREFIX`           | Headnet Vault project prefix (default `wildbots`).                                              |
+
+WildBots maps visible scopes deterministically to Headnet Vault project labels:
+
+- `household` -> `<prefix>-household` (default `wildbots-household`)
+- `owner` -> `<prefix>-owner-<ownerId>`
+- `bot` -> `<prefix>-bot-<botId>`
+
+Values resolved from Headnet Vault through `secret_get` are automatically tracked per bot and
+redacted by `redactForBot()` before transcripts or tool output are persisted or streamed.
+
+### Native MCP OAuth 2.0 callback
+
+Custom HTTP MCP servers configured with **Sign in with browser** use standard MCP OAuth 2.0
+(`/.well-known/oauth-protected-resource`, `/.well-known/oauth-authorization-server`, RFC 7591
+dynamic client registration, and PKCE S256) with callback URL:
+
+```text
+${APP_ORIGIN}/integrations/mcp/callback
+```
+
+No additional Caddy rule is required beyond the existing reverse proxy to WildBots. Access and
+refresh tokens are stored encrypted in `bot_secrets` (at `bot`, `owner`, or `household` scope),
+redacted from transcripts, and refreshed automatically before launching harness sessions.
+
+### Per-owner & shared Unix user isolation (opt-in)
+
+Single-user hosts run all native harness sessions as the WildBots service user by default
+(`WILDBOTS_USER_ISOLATION=false`, `WILDBOTS_SHARED_OS_USER` unset). To isolate shared household
+assistants (or per-owner subscription logins) under dedicated Unix accounts such as
+`wildbots-shared`:
+
+1. **Create the unprivileged account** with its own home directory (for `~/.gemini`, `~/.codex`,
+   `~/.claude`, etc.) and no interactive password:
+
+   ```sh
+   sudo useradd --create-home --shell /bin/bash --comment "WildBots shared assistants" wildbots-shared
+   sudo chmod 700 /home/wildbots-shared
+   ```
+
+2. **Install or expose harness CLIs** (`agy`, `codex`, `claude`, `pi`, `grok`) in
+   `/usr/local/bin` or `/home/wildbots-shared/.local/bin` (the supervisor sets
+   `PATH=$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin`).
+
+3. **Grant narrow passwordless `sudo`** so ONLY the WildBots service user (`wildbots`) can invoke
+   the Node supervisor as `wildbots-shared` (and any per-owner Unix accounts), preserving only
+   non-reserved session variables:
+
+   ```sudoers
+   # /etc/sudoers.d/wildbots-harness
+   Defaults:wildbots !requiretty
+   wildbots ALL=(wildbots-shared) NOPASSWD: SETENV: /usr/bin/env, /path/to/runtime/node
+   ```
+
+   Ensure `setfacl` is installed (`acl` package) so `HarnessRuntime.cwdFor()` can grant
+   per-workspace `--x` traversal and `rwx` workspace ACLs exclusively to each bot's `ownerOsUser`.
+
+4. **Place credentials for the target account:**
+   - **API-key credentials** (`OPENAI_API_KEY`, `OPENROUTER_API_KEY`, `GEMINI_API_KEY`, etc.):
+     passed per session via `spawnHarnessProcess` (non-reserved env) with no files in the child's
+     home directory.
+   - **Antigravity / Codex / Claude subscription logins**: sign in once as that Unix user
+     (`sudo -iu wildbots-shared agy auth login` or `codex login`), then register the credential
+     with `os_user = 'wildbots-shared'`. The Antigravity driver automatically sets a loopback
+     `SSH_CONNECTION` inside the isolated child so `agy` uses file-based token storage under
+     `/home/wildbots-shared/.gemini` instead of gnome-keyring, and places per-session `acp.log`
+     files inside the bot's ACL-scoped workspace.
+   - **WildBots MCP loopback tokens**: WildBots MCP listens on `127.0.0.1` with per-session
+     bearer tokens, so isolated Unix users reach it without filesystem socket permissions.
+
+5. **Extend the cloud metadata egress floor** (`scripts/metadata-egress-floor.mjs`) to include
+   `wildbots-shared` (and every per-owner Unix account) alongside the service user so isolated
+   harness processes cannot reach `169.254.169.254` or `fd00:ec2::254`.
+
+6. **Opt in via `shared/app.env`** and restart WildBots:
+
+   ```sh
+   WILDBOTS_USER_ISOLATION=true
+   WILDBOTS_SHARED_OS_USER=wildbots-shared
+   ```
+
 ## Native distribution
 
 iOS users connect to this same HTTPS origin. Apple signing, APNs credentials and

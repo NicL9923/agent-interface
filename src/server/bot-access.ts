@@ -468,11 +468,14 @@ export const assistantRoutes: Readonly<Record<string, BotScope>> = {
 const scoped = /^\/api\/bots\/:(\w+)(?:\/|$)/;
 // Fastify derives a HEAD route from each GET.
 const key = (method: string, url: string) => `${method === "HEAD" ? "GET" : method} ${url}`;
-const named = (value: unknown) => {
+const namedIds = (value: unknown): string[] => {
   const fields =
     value && typeof value === "object" ? (value as { botId?: unknown; profile?: unknown }) : {};
-  const botId = fields.botId ?? fields.profile;
-  return typeof botId === "string" ? botId : undefined;
+  const ids: string[] = [];
+  if (typeof fields.botId === "string") ids.push(fields.botId);
+  if (typeof fields.profile === "string" && fields.profile !== fields.botId)
+    ids.push(fields.profile);
+  return ids;
 };
 
 /** Install after authentication and before any assistant route. */
@@ -500,15 +503,22 @@ export function installBotAccess(
     const scope = assistantRoutes[key(req.method, url)];
     if (!param && !scope) return;
     req.privacyVersion = store.privacyVersion;
+    const queryIds = !param && scope === "query" ? namedIds(req.query) : [];
     const botId = param
       ? (req.params as Record<string, string>)[param]
       : scope === "query"
-        ? named(req.query)
+        ? queryIds[0]
         : scope === "file"
           ? fileBotId(runtime, (req.params as { id: string }).id)
           : undefined;
     req.assistantId = botId;
-    if (hidden(req, botId) || (param && !(await roster.exists(botId!)))) return refuse(reply);
+    if (
+      queryIds.length > 1 ||
+      queryIds.some((id) => hidden(req, id)) ||
+      hidden(req, botId) ||
+      (param && !(await roster.exists(botId!)))
+    )
+      return refuse(reply);
   });
   // Body and routine checks need the parsed body or the scheduler, so they run just before the handler.
   app.addHook("preHandler", async (req, reply) => {
@@ -530,8 +540,9 @@ export function installBotAccess(
         return reply.code(404).send({ error: "Routine not found" });
     }
     if (scope === "body" || scope === "routine and body") {
-      req.assistantId ??= named(req.body);
-      if (hidden(req, named(req.body))) return refuse(reply);
+      const bodyIds = namedIds(req.body);
+      req.assistantId ??= bodyIds[0];
+      if (bodyIds.length > 1 || bodyIds.some((id) => hidden(req, id))) return refuse(reply);
     }
   });
   // Access is decided before awaited reads. If an assistant became private to someone else

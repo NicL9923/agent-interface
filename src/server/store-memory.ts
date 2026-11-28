@@ -876,6 +876,91 @@ export class MemorySkillsRepository {
       )
       .run(now, actor, row.id);
   }
+  private syncManagedBotSkills(botId: string) {
+    const active = (
+      this.db
+        .prepare("SELECT slug FROM bot_skills WHERE bot_id=? AND status='active' ORDER BY slug")
+        .all(botId) as { slug: string }[]
+    ).map((row) => row.slug);
+    this.db
+      .prepare("UPDATE managed_bots SET enabled_skills=? WHERE id=?")
+      .run(JSON.stringify(active), botId);
+  }
+  /**
+   * Sets which existing skills (`active` / `retired`) are enabled for `botId`, updating
+   * `bot_skills.status`, recording revisions, and keeping `managed_bots.enabled_skills` in sync.
+   */
+  setActiveSkills(botId: string, activeSlugs: readonly string[], actor = "human"): Skill[] {
+    const run = () => {
+      const wanted = new Set(activeSlugs);
+      const toggleable = this.listSkills(botId).filter(
+        (skill) => skill.status !== "pending_review",
+      );
+      const prevActive = toggleable.filter((skill) => skill.status === "active").length;
+      const nextActive = toggleable.filter((skill) => wanted.has(skill.slug)).length;
+      const settings = this.settings(botId);
+      if (nextActive > prevActive && nextActive > settings.skillCountBudget) {
+        throw new Conflict(
+          `This bot already has ${settings.skillCountBudget} skills, its budget; merge or retire one first.`,
+        );
+      }
+      for (const skill of toggleable) {
+        const shouldBeActive = wanted.has(skill.slug);
+        if (shouldBeActive && skill.status === "retired") {
+          const now = this.now();
+          const current = {
+            title: skill.title,
+            description: skill.description,
+            body: skill.bodyMarkdown,
+            status: skill.status,
+          };
+          this.insertSkillRevision({
+            id: `srev_${randomUUID()}`,
+            skill,
+            action: "update",
+            status: "applied",
+            previous: current,
+            next: { ...current, status: "active" },
+            reason: "Enabled in assistant settings.",
+            sourceTaskId: null,
+            actor,
+            now,
+            decidedBy: actor,
+          });
+          this.db
+            .prepare("UPDATE bot_skills SET status='active',version=?,updated_at=? WHERE id=?")
+            .run(skill.version + 1, now, skill.id);
+        } else if (!shouldBeActive && skill.status === "active") {
+          const now = this.now();
+          const current = {
+            title: skill.title,
+            description: skill.description,
+            body: skill.bodyMarkdown,
+            status: skill.status,
+          };
+          this.insertSkillRevision({
+            id: `srev_${randomUUID()}`,
+            skill,
+            action: "retire",
+            status: "applied",
+            previous: current,
+            next: { ...current, status: "retired" },
+            reason: "Disabled in assistant settings.",
+            sourceTaskId: null,
+            actor,
+            now,
+            decidedBy: actor,
+          });
+          this.db
+            .prepare("UPDATE bot_skills SET status='retired',version=?,updated_at=? WHERE id=?")
+            .run(skill.version + 1, now, skill.id);
+        }
+      }
+      this.syncManagedBotSkills(botId);
+      return this.listSkills(botId, "active");
+    };
+    return this.db.isTransaction ? run() : this.database.transaction(run);
+  }
   private applySkill(row: RevisionRow, actor: string) {
     const skill = this.skillById(row.item_id);
     if (!skill || skill.version !== row.version - 1)
@@ -900,6 +985,7 @@ export class MemorySkillsRepository {
         "UPDATE bot_skill_revisions SET status='applied',decided_at=?,decided_by=? WHERE id=?",
       )
       .run(now, actor, row.id);
+    this.syncManagedBotSkills(skill.botId);
   }
 
   /** Stable 64-hex optimistic-concurrency revision for all active entries of one kind. */
@@ -1189,6 +1275,7 @@ export class MemorySkillsRepository {
           now,
           skill.id,
         );
+      this.syncManagedBotSkills(botId);
       return revisionFromRow(next, "skill");
     });
   }
@@ -1298,6 +1385,7 @@ export class MemorySkillsRepository {
         });
         imported.push(`skills/${item.slug}`);
       }
+      if (skills.length) this.syncManagedBotSkills(botId);
       return { imported, skipped };
     });
   }

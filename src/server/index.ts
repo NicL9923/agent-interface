@@ -4,13 +4,17 @@ import { existsSync } from "node:fs";
 import { createApp } from "./app.js";
 import { loadConfig } from "./config.js";
 import { fileSigner } from "./file-signer.js";
+import { createHeadnetVaultClient } from "./headnet-vault.js";
 import { composeServerRuntime } from "./native-harness.js";
 import { Store, schemaVersion } from "./store.js";
 import { safeError } from "./logging.js";
 import { SHUTDOWN_EXIT_MS } from "./shutdown.js";
 if (existsSync(".env")) loadEnvFile(".env");
 const config = loadConfig();
-const store = new Store(config.database);
+const headnetVault = config.headnetVault
+  ? createHeadnetVaultClient(config.headnetVault)
+  : undefined;
+const store = new Store(config.database, { headnetVault });
 const files = fileSigner(store.fileKeys());
 const references = store.upgradeFileReferences(files);
 const server = await composeServerRuntime({ config, store, files });

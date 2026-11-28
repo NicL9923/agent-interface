@@ -21,13 +21,14 @@
  */
 
 import { execFile } from "node:child_process";
-import { mkdirSync } from "node:fs";
-import { mkdtemp, open, readFile, rm, stat } from "node:fs/promises";
-import { homedir, tmpdir, userInfo } from "node:os";
+import { constants as fsConstants, mkdirSync } from "node:fs";
+import { mkdtemp, open, readFile, rm } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import type { ModelProvider } from "../../shared/types.js";
+import { createCrossUserStagingDir, otherHarnessUser } from "./process-spawn.js";
 import { AcpRpcError, AcpStdio, acpRecord, deferred } from "./acp-stdio.js";
 import type {
   HarnessAttachment,
@@ -83,6 +84,8 @@ export interface AntigravityDriverOptions {
   env?: NodeJS.ProcessEnv;
   probeTimeoutMs?: number;
   requestTimeoutMs?: number;
+  /** Opt in to spawning sessions under another Unix user via `sudo -n -u <osUser>`. Default false. */
+  allowUserSwitch?: boolean;
   promptTimeoutMs?: number;
   /** How long a discovered model catalog stays cached. Default 5 minutes. */
   modelCacheTtlMs?: number;
@@ -460,10 +463,19 @@ class AntigravitySession implements HarnessSession {
       [attachments, initialLogOffset] = await Promise.all([
         Promise.all((input.attachments ?? []).map(attachmentBlock)),
         this.logFile
-          ? stat(this.logFile).then(
-              (info) => info.size,
-              () => 0,
+          ? open(
+              this.logFile,
+              fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK,
             )
+              .then(async (handle) => {
+                try {
+                  const info = await handle.stat();
+                  return info.isFile() ? info.size : 0;
+                } finally {
+                  await handle.close();
+                }
+              })
+              .catch(() => 0)
           : Promise.resolve(0),
       ]);
     } catch (error) {
@@ -636,12 +648,16 @@ class AntigravitySession implements HarnessSession {
       }
       polling = true;
       try {
-        const info = await stat(this.logFile!).catch(() => undefined);
-        if (!info || info.size <= turn.logOffset) return;
-        const toRead = Math.min(info.size - turn.logOffset, MAX_LOG_CHUNK_BYTES);
-        const handle = await open(this.logFile!, "r");
+        const handle = await open(
+          this.logFile!,
+          fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK,
+        ).catch(() => undefined);
+        if (!handle) return;
         let chunk: string;
         try {
+          const info = await handle.stat();
+          if (!info.isFile() || info.size <= turn.logOffset) return;
+          const toRead = Math.min(info.size - turn.logOffset, MAX_LOG_CHUNK_BYTES);
           const buffer = Buffer.allocUnsafe(toRead);
           const { bytesRead } = await handle.read(buffer, 0, toRead, turn.logOffset);
           turn.logOffset += bytesRead;
@@ -865,11 +881,10 @@ export function createAntigravityDriver(options: AntigravityDriverOptions = {}):
     };
   };
 
-  const acpArgs = (fullPermissions: boolean, logFile?: string) => [
+  const acpArgs = (fullPermissions: boolean, logFile?: string, includeGeminiDir = true) => [
     ...prefixArgs,
     "acp",
-    "--gemini-dir",
-    geminiDir,
+    ...(includeGeminiDir ? ["--gemini-dir", geminiDir] : []),
     "--app-data-dir",
     "antigravity-acp",
     ...(logFile ? ["--log-file", logFile] : []),
@@ -982,20 +997,41 @@ export function createAntigravityDriver(options: AntigravityDriverOptions = {}):
       return providers;
     },
     async openSession(spec) {
-      if (spec.osUser !== undefined && spec.osUser !== userInfo().username) {
+      const otherUser = otherHarnessUser(spec.osUser);
+      if (otherUser && !options.allowUserSwitch) {
         throw new Error(`Antigravity must be launched by the session's OS user: ${spec.osUser}`);
       }
-      ensureProfileDir();
+      if (!otherUser) ensureProfileDir();
       const mcpServers = (spec.mcpServers ?? []).map(mcpServer);
-      const { env, apiKey } = buildEnv(spec.env);
-      const sessionTempDir = await mkdtemp(join(tmpdir(), "wildbots-agy-session-"));
+      let env: NodeJS.ProcessEnv;
+      let apiKey: string | undefined;
+      if (otherUser) {
+        // Cross-user spawns must never inherit ambient server environment variables.
+        apiKey = spec.env?.GEMINI_API_KEY?.trim() || undefined;
+        env = {
+          ...spec.env,
+          ...(apiKey ? { GEMINI_API_KEY: apiKey } : {}),
+          AGY_ACP_FORCE_FILE_STORAGE: "1",
+          AGY_CLI_DISABLE_AUTO_UPDATE: "1",
+          PYTHONUNBUFFERED: "1",
+        };
+      } else {
+        ({ env, apiKey } = buildEnv(spec.env));
+      }
+      // Service-owned 0o700 staging dir outside spec.cwd with a targeted ACL for otherUser.
+      const sessionTempDir = otherUser
+        ? await createCrossUserStagingDir("wildbots-agy-session-", otherUser, {
+            writableByUser: true,
+          })
+        : await mkdtemp(join(tmpdir(), "wildbots-agy-session-"));
       const logFile = join(sessionTempDir, "acp.log");
       let session: AntigravitySession | undefined;
       const client = new AcpStdio({
         command,
-        args: acpArgs(spec.fullPermissions, logFile),
+        args: acpArgs(spec.fullPermissions, logFile, !otherUser),
         cwd: spec.cwd,
         env,
+        ...(otherUser ? { osUser: otherUser, headlessFileStorage: !apiKey } : {}),
         requestTimeoutMs: options.requestTimeoutMs ?? 30_000,
         onNotification: (method, params) => session?.onNotification(method, params),
         onRequest: (method, params) =>

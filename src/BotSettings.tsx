@@ -8,6 +8,7 @@ import { useEffect, useRef, useState, type FormEvent, type RefObject } from "rea
 import { stayAlso, useCloseRequest, type SheetClose } from "./app/close-request";
 import type { Avatar as AvatarConfig, Bootstrap, Bot } from "./shared/types";
 import { defaultHarness, harnessLabel, harnessOf, type BotForm } from "./app/harness";
+import { asksForNativeHarness } from "./shared/harness";
 import { api, ApiError, request } from "./client-api";
 import { routeUrl, type ApiResponse } from "./shared/api";
 import { useAction } from "./app/use-action";
@@ -405,6 +406,8 @@ function LoadedBotSettings({
     setConfirmPersonal(false);
     setPersonalConfirmed(personal);
     const chosenAvatar = avatar;
+    const atomicNativeSkills =
+      formDirty && skillsDraft.staged && asksForNativeHarness(submitted.harness);
     return run(
       async () => {
         if (formDirty) {
@@ -413,6 +416,7 @@ function LoadedBotSettings({
             body: {
               ...fields,
               ...harnessChange,
+              ...(atomicNativeSkills ? { enabledSkills: skillsDraft.selectedIds } : {}),
               confirmModel: confirmed,
               ...(personal ? { confirmPrivate: true } : {}),
               ...(mainCleared ? { confirmMainCleared: true } : {}),
@@ -420,6 +424,7 @@ function LoadedBotSettings({
           });
           setConfirmModel(null);
           setBaseline((current) => ({ ...current, form: submitted }));
+          if (atomicNativeSkills) skillsDraft.commitBaseline();
         }
         if (avatarDirty) {
           await request("PUT /bots/:id/avatar", {
@@ -430,7 +435,7 @@ function LoadedBotSettings({
           setAvatarFailure("");
         }
         if (toolsDraft.staged) await toolsDraft.save(existing.id);
-        if (skillsDraft.staged) await skillsDraft.save(existing.id);
+        if (skillsDraft.staged && !atomicNativeSkills) await skillsDraft.save(existing.id);
       },
       !formDirty
         ? "Saved"
@@ -1027,12 +1032,14 @@ function LoadedBotSettings({
                   }}
                   onFavoritesSaved={onSaved}
                 />
-                <CatalogEditor
-                  draft={toolsDraft}
-                  supported={bootstrap.capabilities.tools.supported}
-                  note={unavailable("tools")}
-                  busy={busy}
-                />
+                {bootstrap.capabilities.tools.supported && (
+                  <CatalogEditor
+                    draft={toolsDraft}
+                    supported={bootstrap.capabilities.tools.supported}
+                    note={unavailable("tools")}
+                    busy={busy}
+                  />
+                )}
                 <SkillLocks botId={existing.id}>
                   {(extras, messages) => (
                     <CatalogEditor
@@ -1054,7 +1061,11 @@ function LoadedBotSettings({
             {existing && section === "access" && (
               <>
                 <section className="settings-section">
-                  <VaultPanel key={existing.id} botId={existing.id} />
+                  <VaultPanel
+                    key={existing.id}
+                    botId={existing.id}
+                    isPersonal={existing.shared === false}
+                  />
                 </section>
                 <section className="settings-section" aria-labelledby="settings-approvals-heading">
                   <ApprovalSettingsPanel key={existing.id} botId={existing.id} name={savedName} />
@@ -1071,30 +1082,63 @@ function LoadedBotSettings({
                     </p>
                     {mcpServers.length ? (
                       <div className="capability-list">
-                        {mcpServers.map((name) => (
-                          <label className="capability-item" key={name}>
-                            <Input
-                              type="checkbox"
-                              checked={form.enabledMcpServers?.includes(name) ?? false}
-                              disabled={busy || !bootstrap.capabilities.botConfiguration.supported}
-                              onChange={(event) =>
-                                setForm({
-                                  ...form,
-                                  enabledMcpServers: event.target.checked
-                                    ? [...(form.enabledMcpServers ?? []), name]
-                                    : (form.enabledMcpServers ?? []).filter((id) => id !== name),
-                                })
-                              }
-                            />
-                            <span>
-                              <strong>{name}</strong>
-                              {!existing.availableMcpServers?.includes(name) &&
-                                existing.availableMcpServers && (
-                                  <small>Saved, but no longer reported by this server</small>
-                                )}
-                            </span>
-                          </label>
-                        ))}
+                        {mcpServers.map((name) => {
+                          const unconfigured =
+                            existing.availableMcpServers !== undefined &&
+                            !existing.availableMcpServers.includes(name);
+                          const checked = form.enabledMcpServers?.includes(name) ?? false;
+                          return (
+                            <div className="capability-row" key={name}>
+                              <label className="capability-item">
+                                <Input
+                                  type="checkbox"
+                                  checked={checked}
+                                  disabled={
+                                    busy || !bootstrap.capabilities.botConfiguration.supported
+                                  }
+                                  onChange={(event) =>
+                                    setForm({
+                                      ...form,
+                                      enabledMcpServers: event.target.checked
+                                        ? [...(form.enabledMcpServers ?? []), name]
+                                        : (form.enabledMcpServers ?? []).filter(
+                                            (id) => id !== name,
+                                          ),
+                                    })
+                                  }
+                                />
+                                <span>
+                                  <strong>{name}</strong>
+                                  {unconfigured && (
+                                    <>
+                                      <span className="mcp-unconfigured-badge">Not configured</span>
+                                      <small>Saved, but no longer reported by this server</small>
+                                    </>
+                                  )}
+                                </span>
+                              </label>
+                              {unconfigured && checked && (
+                                <Button
+                                  type="button"
+                                  className="ghost compact"
+                                  disabled={
+                                    busy || !bootstrap.capabilities.botConfiguration.supported
+                                  }
+                                  onClick={() =>
+                                    setForm({
+                                      ...form,
+                                      enabledMcpServers: (form.enabledMcpServers ?? []).filter(
+                                        (id) => id !== name,
+                                      ),
+                                    })
+                                  }
+                                >
+                                  Remove
+                                </Button>
+                              )}
+                            </div>
+                          );
+                        })}
                       </div>
                     ) : (
                       <p className="muted">No MCP servers are configured for this assistant.</p>

@@ -1,4 +1,5 @@
 export type VaultSourceName = "local" | "onepassword" | "bitwarden";
+export type VaultItemScope = "bot" | "owner" | "household";
 export interface VaultLogin {
   id: string;
   kind: "login";
@@ -9,6 +10,7 @@ export interface VaultLogin {
   identifierType: "email" | "phone" | "username";
   hasOtp: boolean;
   backend: VaultSourceName;
+  scope?: VaultItemScope;
   canRemove: boolean;
 }
 export interface VaultSource {
@@ -26,11 +28,13 @@ export interface VaultSecret {
   name: string;
   createdAt: string;
   updatedAt: string;
+  scope?: VaultItemScope;
   canRemove: boolean;
 }
 export interface AddVaultSecret {
   name: string;
   value: string;
+  scope?: VaultItemScope;
 }
 export interface ProfileVault {
   botId: string;
@@ -38,6 +42,7 @@ export interface ProfileVault {
   scope: "profile";
   owner: string;
   notice: string;
+  canManageHousehold?: boolean;
   items: VaultLogin[];
   secrets?: VaultSecret[];
   sources: VaultSource[];
@@ -49,6 +54,7 @@ export interface AddVaultLogin {
   identifier: string;
   password: string;
   otpSecret?: string;
+  scope?: VaultItemScope;
 }
 export type SecureRequestMethod =
   | "vault.save_login"
@@ -82,11 +88,35 @@ export type SecureRequestAnswer = SecureRequestOwner &
     | { method: "vault.code" | "vault.unlock_prompt" | "secret"; value: string }
   );
 export type VaultRequest =
-  | { operation: "overview"; profile: string }
-  | { operation: "add_login"; profile: string; login: AddVaultLogin; actor?: string }
-  | { operation: "remove_login"; profile: string; itemId: string }
-  | { operation: "add_secret"; profile: string; secret: AddVaultSecret; actor?: string }
-  | { operation: "remove_secret"; profile: string; name: string }
+  | { operation: "overview"; profile: string; canManageHousehold?: boolean }
+  | {
+      operation: "add_login";
+      profile: string;
+      login: AddVaultLogin;
+      actor?: string;
+      canManageHousehold?: boolean;
+    }
+  | {
+      operation: "remove_login";
+      profile: string;
+      itemId: string;
+      scope?: VaultItemScope;
+      canManageHousehold?: boolean;
+    }
+  | {
+      operation: "add_secret";
+      profile: string;
+      secret: AddVaultSecret;
+      actor?: string;
+      canManageHousehold?: boolean;
+    }
+  | {
+      operation: "remove_secret";
+      profile: string;
+      name: string;
+      scope?: VaultItemScope;
+      canManageHousehold?: boolean;
+    }
   | { operation: "source"; profile: string; source: "onepassword" | "bitwarden"; enabled: boolean }
   | { operation: "unlock"; profile: string; source: "onepassword" | "bitwarden"; password: string }
   | { operation: "lock"; profile: string; source: "onepassword" | "bitwarden" }

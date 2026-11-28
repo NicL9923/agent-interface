@@ -1,4 +1,4 @@
-import type { FastifyInstance } from "fastify";
+import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { apiRoute } from "./api-route.js";
 import { signedIn } from "./auth.js";
@@ -11,6 +11,7 @@ import type {
 } from "../shared/vault.js";
 import { httpError } from "./http-error.js";
 const source = z.enum(["onepassword", "bitwarden"]);
+const itemScope = z.enum(["bot", "owner", "household"]);
 const method = z.enum(["vault.save_login", "vault.code", "vault.unlock_prompt", "secret"]);
 const id = z.string().regex(/^[A-Za-z0-9_-]{1,200}$/);
 const secretName = z
@@ -61,15 +62,31 @@ const login = z
     identifier: z.string().trim().min(1).max(1000),
     password: text,
     otpSecret: z.string().trim().max(4000).optional(),
+    scope: itemScope.optional(),
   })
   .strict();
 const secretInput = z
   .object({
     name: secretName,
     value: text,
+    scope: itemScope.optional(),
   })
   .strict();
-export async function installVaultRoutes(app: FastifyInstance, runtime: Runtime) {
+export async function installVaultRoutes(
+  app: FastifyInstance,
+  runtime: Runtime,
+  options: { canManageHousehold?: (req: FastifyRequest) => boolean } = {},
+) {
+  const canManageHousehold = (req: FastifyRequest) =>
+    options.canManageHousehold ? options.canManageHousehold(req) : true;
+  const assertHouseholdWrite = (req: FastifyRequest, requested?: "bot" | "owner" | "household") => {
+    if (requested === "household" && !canManageHousehold(req)) {
+      throw httpError(
+        403,
+        "Only a household integration administrator can change household vault entries.",
+      );
+    }
+  };
   const busy = new Set<string>();
   async function request(userId: string, input: VaultRequest) {
     if (!(await runtime.listBots()).some((bot) => bot.id === input.profile))
@@ -87,6 +104,11 @@ export async function installVaultRoutes(app: FastifyInstance, runtime: Runtime)
       const { statusCode: status, code } = error as { statusCode?: number; code?: string };
       // This fixed explanation carries no secret; upstream 401 and 403 never reach clients.
       if (code === "hermes_unauthorized") throw error;
+      if (status === 403)
+        throw httpError(
+          403,
+          "Only a household integration administrator can change household vault entries.",
+        );
       throw httpError(
         status && [400, 404, 409, 429].includes(status) ? status : 502,
         status === 409
@@ -106,38 +128,57 @@ export async function installVaultRoutes(app: FastifyInstance, runtime: Runtime)
       request(signedIn(req).id, {
         operation: "overview",
         profile: botId(req),
+        ...(options.canManageHousehold ? { canManageHousehold: canManageHousehold(req) } : {}),
       }) as Promise<ProfileVault>,
   );
-  apiRoute(app, "POST /bots/:id/vault/logins", { body: login }, (req, body) =>
-    request(signedIn(req).id, {
+  apiRoute(app, "POST /bots/:id/vault/logins", { body: login }, (req, body) => {
+    assertHouseholdWrite(req, body.scope);
+    return request(signedIn(req).id, {
       operation: "add_login",
       profile: botId(req),
       login: body,
       actor: signedIn(req).id,
-    }),
-  );
+      ...(options.canManageHousehold ? { canManageHousehold: canManageHousehold(req) } : {}),
+    });
+  });
   apiRoute(app, "DELETE /bots/:id/vault/logins/:itemId", {}, (req) => {
     const params = z.object({ id, itemId: id }).strict().parse(req.params);
+    const query = z
+      .object({ scope: itemScope.optional() })
+      .strict()
+      .parse(req.query ?? {});
+    assertHouseholdWrite(req, query.scope);
     return request(signedIn(req).id, {
       operation: "remove_login",
       profile: params.id,
       itemId: params.itemId,
+      ...(query.scope ? { scope: query.scope } : {}),
+      ...(options.canManageHousehold ? { canManageHousehold: canManageHousehold(req) } : {}),
     });
   });
-  apiRoute(app, "POST /bots/:id/vault/secrets", { body: secretInput }, (req, body) =>
-    request(signedIn(req).id, {
+  apiRoute(app, "POST /bots/:id/vault/secrets", { body: secretInput }, (req, body) => {
+    assertHouseholdWrite(req, body.scope);
+    return request(signedIn(req).id, {
       operation: "add_secret",
       profile: botId(req),
       secret: body,
       actor: signedIn(req).id,
-    }),
-  );
+      ...(options.canManageHousehold ? { canManageHousehold: canManageHousehold(req) } : {}),
+    });
+  });
   apiRoute(app, "DELETE /bots/:id/vault/secrets/:name", {}, (req) => {
     const params = z.object({ id, name: secretName }).strict().parse(req.params);
+    const query = z
+      .object({ scope: itemScope.optional() })
+      .strict()
+      .parse(req.query ?? {});
+    assertHouseholdWrite(req, query.scope);
     return request(signedIn(req).id, {
       operation: "remove_secret",
       profile: params.id,
       name: params.name,
+      ...(query.scope ? { scope: query.scope } : {}),
+      ...(options.canManageHousehold ? { canManageHousehold: canManageHousehold(req) } : {}),
     });
   });
   apiRoute(

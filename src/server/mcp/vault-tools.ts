@@ -6,7 +6,7 @@ import {
   type CodeInputOutcome,
   type LoginInputOutcome,
 } from "../harness/native-vault.js";
-import type { SecretRepository } from "../store-secrets.js";
+import { visibleScopes, type SecretRepository } from "../store-secrets.js";
 import { toolDefinition, toolFailure, toolResult, type McpToolProvider } from "./mac-tools.js";
 import type { McpBotContext } from "./wildbots-mcp.js";
 
@@ -175,12 +175,20 @@ export function createVaultMcpTools({
     ...(browserBridge && onRequestCode ? [requestCodeDef] : []),
   ];
 
-  function loadLogins(botId: string): StoredLogin[] {
-    const rows = secrets.listScopeSecrets({ kind: "bot", id: botId }, LOGIN_PREFIX);
-    const items: StoredLogin[] = [];
-    for (const row of rows) {
-      const parsed = parseStoredLogin(row.name, row.value);
-      if (parsed) items.push(parsed);
+  function loadLogins(
+    ctx: McpBotContext,
+  ): (StoredLogin & { scope: "bot" | "owner" | "household" })[] {
+    const items: (StoredLogin & { scope: "bot" | "owner" | "household" })[] = [];
+    const seen = new Set<string>();
+    for (const scope of visibleScopes(ctx)) {
+      const rows = secrets.listScopeSecrets(scope, LOGIN_PREFIX);
+      for (const row of rows) {
+        const parsed = parseStoredLogin(row.name, row.value);
+        if (parsed && !seen.has(parsed.id)) {
+          seen.add(parsed.id);
+          items.push({ ...parsed, scope: scope.kind });
+        }
+      }
     }
     return items;
   }
@@ -194,13 +202,14 @@ export function createVaultMcpTools({
           const parsed = emptySchema.safeParse(args ?? {});
           if (!parsed.success)
             return toolFailure("invalid_arguments", parsed.error.issues[0].message);
-          const logins = loadLogins(ctx.botId).map((item) => ({
+          const logins = loadLogins(ctx).map((item) => ({
             id: item.id,
             label: item.label,
             origin: item.origin,
             identifier: item.identifier,
             identifierType: item.identifierType,
             hasOtp: Boolean(item.otpSecret?.trim()),
+            scope: item.scope,
           }));
           return toolResult({ ok: true, value: { logins } });
         }
@@ -211,7 +220,7 @@ export function createVaultMcpTools({
           const parsed = fillLoginSchema.safeParse(args ?? {});
           if (!parsed.success)
             return toolFailure("invalid_arguments", parsed.error.issues[0].message);
-          const login = loadLogins(ctx.botId).find((item) => item.id === parsed.data.login_id);
+          const login = loadLogins(ctx).find((item) => item.id === parsed.data.login_id);
           if (!login || !login.password)
             return toolFailure(
               "login_not_found",
@@ -246,7 +255,7 @@ export function createVaultMcpTools({
           const parsed = fillTotpSchema.safeParse(args ?? {});
           if (!parsed.success)
             return toolFailure("invalid_arguments", parsed.error.issues[0].message);
-          const login = loadLogins(ctx.botId).find((item) => item.id === parsed.data.login_id);
+          const login = loadLogins(ctx).find((item) => item.id === parsed.data.login_id);
           if (!login)
             return toolFailure(
               "login_not_found",

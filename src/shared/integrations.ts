@@ -1,3 +1,4 @@
+export type IntegrationScope = "bot" | "owner" | "household";
 export type IntegrationStatus =
   | "connected"
   | "configured"
@@ -29,6 +30,10 @@ export interface IntegrationConnection {
   category: IntegrationCategory;
   owner: string;
   profile: string;
+  /** Where the connection credentials are stored (`bot`, `owner`, or `household`). */
+  scope?: IntegrationScope;
+  /** Authentication mode for custom MCP servers. */
+  auth?: "none" | "bearer" | "oauth";
   account?: string;
   status: IntegrationStatus;
   detail: string;
@@ -64,6 +69,8 @@ export interface CustomMcpInput {
   url: string;
   auth: "none" | "bearer" | "oauth";
   token?: string;
+  scope?: IntegrationScope;
+  oauthScopes?: string;
 }
 export type IntegrationOperation =
   | "list"
@@ -81,6 +88,7 @@ export interface IntegrationRequest {
   flowId?: string;
   fields?: Record<string, string>;
   mcp?: CustomMcpInput;
+  scope?: IntegrationScope;
   callbackUrl?: string;
   redirectUri?: string;
 }
