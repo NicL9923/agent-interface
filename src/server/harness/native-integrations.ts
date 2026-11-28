@@ -2103,8 +2103,12 @@ export function createNativeIntegrationsHandler({
     const bot = store.managedBots.getManagedBot(botId);
     if (!bot) return [];
     const allowed = enabledNames ? new Set(enabledNames) : undefined;
+    const initiallyEnabled = new Set(bot.enabledMcpServers);
     const initialEntries = listStoredMcp(bot).filter(
       ({ server }) => !allowed || allowed.has(server.name),
+    );
+    const initialScopes = new Map(
+      initialEntries.map(({ server, scope }) => [server.name, `${scope.kind}:${scope.id}`]),
     );
     // Phase 1: perform any needed OAuth token refreshes while re-reading live storage before each refresh.
     for (const entry of initialEntries) {
@@ -2118,13 +2122,18 @@ export function createNativeIntegrationsHandler({
         await refreshOAuthServer({ server: current, scope: entry.scope });
       }
     }
-    // Phase 2 (purely synchronous): re-read live storage after all awaits settle so a server
-    // disconnected while another entry refreshed can never leak into the returned launch config.
+    // Phase 2 (purely synchronous): re-read live storage and the bot's enabled list after all awaits
+    // settle so neither a disconnected connection nor a shadowed broader-scope fallback can leak in.
     const freshBot = store.managedBots.getManagedBot(botId);
     if (!freshBot) return [];
-    const freshEntries = listStoredMcp(freshBot).filter(
-      ({ server }) => !allowed || allowed.has(server.name),
-    );
+    const freshEnabled = new Set(freshBot.enabledMcpServers);
+    const freshEntries = listStoredMcp(freshBot).filter(({ server, scope }) => {
+      if (allowed && !allowed.has(server.name)) return false;
+      if (initiallyEnabled.has(server.name) && !freshEnabled.has(server.name)) return false;
+      const expectedScope = initialScopes.get(server.name);
+      if (expectedScope && expectedScope !== `${scope.kind}:${scope.id}`) return false;
+      return true;
+    });
     const resolved: HarnessMcpServerSpec[] = [];
     for (const { server: current, scope } of freshEntries) {
       if (current.auth !== "none" && !isSafeCredentialUrl(current.url)) {

@@ -937,24 +937,15 @@ describe("native integrations and custom MCP manager", () => {
     expect(seqPrepared.map((s) => s.name)).toEqual(["first"]);
     expect(seqHandler.mcpServersForBot("alpha").map((s) => s.name)).toEqual(["first"]);
 
-    // Disconnecting an already-visited bearer server while a later OAuth server refreshes must NOT
-    // include the disconnected bearer server in the returned launch config.
-    await seqHandler.handle({
-      operation: "add_mcp",
-      profile: "alpha",
-      mcp: {
-        name: "aaa-bearer",
-        url: "https://bearer.example.test/mcp",
-        auth: "bearer",
-        token: "bearer-to-disconnect",
-      },
-    });
+    // Disconnecting an earlier bearer server (including one shadowing a household server of the same
+    // name) while a later OAuth server refreshes must NOT attach the disconnected or household server.
     let releaseLate!: () => void;
     const lateGate = new Promise<void>((resolve) => {
       releaseLate = resolve;
     });
-    seqFetchMock.mockImplementationOnce(async () => {
-      await lateGate;
+    const lateFetchMock = vi.fn(async (input: string | URL | Request) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url.includes("/oauth/token")) await lateGate;
       return new Response(
         JSON.stringify({
           access_token: "fresh-tok-2",
@@ -964,22 +955,66 @@ describe("native integrations and custom MCP manager", () => {
         { status: 200, headers: { "Content-Type": "application/json" } },
       );
     });
-    // Force `first` to need refresh again.
-    const firstRow = JSON.parse(
-      seqStore.secrets.listScopeSecrets({ kind: "bot", id: "alpha" }, "mcp:first")[0]!.value,
-    ) as Record<string, unknown>;
-    (firstRow.oauth as Record<string, unknown>).expiresAt = 1_790_000_000_000 - 1000;
-    seqStore.secrets.setSecret(
+    const { store: lateStore, handler: lateHandler } = setup({
+      fetchImpl: lateFetchMock as unknown as typeof fetch,
+      nowMs: () => 1_790_000_000_000,
+      useDefaultProbe: true,
+    });
+    // Create household + shadowing bot bearer BEFORE the OAuth row so bearer is visited first.
+    await lateHandler.handle({
+      operation: "add_mcp",
+      profile: "alpha",
+      mcp: {
+        name: "shadowed",
+        url: "https://hh.example.test/mcp",
+        auth: "bearer",
+        token: "household-shadow-token",
+        scope: "household",
+      },
+    });
+    await lateHandler.handle({
+      operation: "add_mcp",
+      profile: "alpha",
+      mcp: {
+        name: "shadowed",
+        url: "https://bot.example.test/mcp",
+        auth: "bearer",
+        token: "bot-shadow-token",
+        scope: "bot",
+      },
+    });
+    lateStore.secrets.setSecret(
       { kind: "bot", id: "alpha" },
-      "mcp:first",
-      JSON.stringify(firstRow),
+      "mcp:late-oauth",
+      JSON.stringify({
+        name: "late-oauth",
+        url: "https://late.example.test/mcp",
+        auth: "oauth",
+        oauth: {
+          authorizationEndpoint: "https://late.example.test/oauth/authorize",
+          tokenEndpoint: "https://late.example.test/oauth/token",
+          issuer: "https://late.example.test",
+          resource: "https://late.example.test/mcp",
+          clientId: "cid",
+          redirectUri: "https://wildbots.example.test/integrations/mcp/callback",
+          accessToken: "old-tok",
+          refreshToken: "old-ref",
+          expiresAt: 1_790_000_000_000 - 1000,
+        },
+        createdAt: "2026-11-25T20:00:00.000Z",
+      }),
       "integrations",
     );
-    const latePrep = seqHandler.prepareMcpServersForBot("alpha", ["aaa-bearer", "first"]);
+    const latePrep = lateHandler.prepareMcpServersForBot("alpha", ["shadowed", "late-oauth"]);
     await new Promise((r) => setTimeout(r, 10));
-    await seqHandler.handle({ operation: "disconnect", profile: "alpha", id: "mcp:aaa-bearer" });
+    await lateHandler.handle({
+      operation: "disconnect",
+      profile: "alpha",
+      id: "mcp:shadowed",
+      scope: "bot",
+    });
     releaseLate();
     const latePrepared = await latePrep;
-    expect(latePrepared.map((s) => s.name)).toEqual(["first"]);
+    expect(latePrepared.map((s) => s.name)).toEqual(["late-oauth"]);
   });
 });
