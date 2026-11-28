@@ -382,6 +382,237 @@ type ControlState =
  * bridges raw RFB directly into `/api/computer/desktop/ws`, enforces human vs. bot control,
  * and powers the `wildbots` MCP computer & vault browser tools.
  */
+const SHADOW_DOM_HELPERS = `
+  const deepQueryAll = (root, selector) => {
+    const results = [];
+    const seenRoots = new Set();
+    const seenEls = new Set();
+    const walk = (node) => {
+      if (!node || seenRoots.has(node)) return;
+      seenRoots.add(node);
+      if (typeof node.querySelectorAll === "function") {
+        for (const match of node.querySelectorAll(selector)) {
+          if (!seenEls.has(match)) { seenEls.add(match); results.push(match); }
+        }
+        for (const el of node.querySelectorAll("*")) {
+          if (el.shadowRoot) walk(el.shadowRoot);
+        }
+      }
+    };
+    walk(root);
+    return results;
+  };
+  const deepActiveElement = (root) => {
+    let active = root && root.activeElement ? root.activeElement : null;
+    const seen = new Set();
+    while (active && active.shadowRoot && active.shadowRoot.activeElement && !seen.has(active)) {
+      seen.add(active);
+      active = active.shadowRoot.activeElement;
+    }
+    return active;
+  };
+  const deepVisibleText = (root, maxLen) => {
+    const parts = [];
+    let total = 0;
+    const seen = new Set();
+    const walk = (node) => {
+      if (!node || seen.has(node) || total >= maxLen) return;
+      seen.add(node);
+      if (node.nodeType === 3) {
+        const text = (node.textContent || "").trim();
+        if (text) { parts.push(text); total += text.length + 1; }
+        return;
+      }
+      if (node.nodeType === 1) {
+        const tag = node.tagName;
+        if (tag === "SCRIPT" || tag === "STYLE" || tag === "NOSCRIPT") return;
+        if (node.shadowRoot) walk(node.shadowRoot);
+      }
+      const children = node.childNodes || [];
+      for (let i = 0; i < children.length; i++) walk(children[i]);
+    };
+    walk(root);
+    return parts.join(" ").slice(0, maxLen);
+  };
+  const isUsableInput = (el) => {
+    if (!el || el.disabled) return false;
+    const type = (el.getAttribute && el.getAttribute("type") || "").toLowerCase();
+    if (type === "hidden") return false;
+    const style = typeof getComputedStyle === "function" ? getComputedStyle(el) : null;
+    if (style && (style.display === "none" || style.visibility === "hidden")) return false;
+    return true;
+  };
+  const hasLayoutBox = (el) => {
+    if (!isUsableInput(el)) return false;
+    const r = el.getBoundingClientRect ? el.getBoundingClientRect() : { width: 0, height: 0 };
+    return r.width > 0 && r.height > 0;
+  };
+  const pickBest = (elements) => {
+    const usable = elements.filter(isUsableInput);
+    return usable.find(hasLayoutBox) || usable[0] || null;
+  };
+  const setInputValue = (el, value) => {
+    if (typeof el.focus === "function") el.focus();
+    const proto = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value");
+    if (proto && proto.set) proto.set.call(el, value);
+    else el.value = value;
+    el.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
+    el.dispatchEvent(new Event("change", { bubbles: true, composed: true }));
+  };
+  const clickSubmitControl = (target) => {
+    const form = target && target.form ? target.form : null;
+    if (form) {
+      const formBtn = deepQueryAll(form, 'button[type="submit"],input[type="submit"]')[0];
+      if (formBtn) { formBtn.click(); return true; }
+      if (typeof form.requestSubmit === "function") { form.requestSubmit(); return true; }
+      if (typeof form.submit === "function") { form.submit(); return true; }
+    }
+    const directSubmit = deepQueryAll(document, 'button[type="submit"],input[type="submit"]').find(isUsableInput);
+    if (directSubmit) { directSubmit.click(); return true; }
+    const submitLabel = /^(log\\s*in|sign\\s*in|submit|continue|next|verify|confirm)$/i;
+    const buttons = deepQueryAll(document, 'button,[role="button"],mwc-button,ha-button,input[type="button"]');
+    const matched = buttons.find((btn) => {
+      if (!isUsableInput(btn)) return false;
+      const label = (btn.textContent || btn.getAttribute("value") || btn.getAttribute("aria-label") || "").trim();
+      return submitLabel.test(label);
+    });
+    if (matched) {
+      const innerBtn = matched.shadowRoot ? deepQueryAll(matched.shadowRoot, "button")[0] : null;
+      (innerBtn || matched).click();
+      return true;
+    }
+    if (target) {
+      target.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true, composed: true }));
+      target.dispatchEvent(new KeyboardEvent("keyup", { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true, composed: true }));
+      return true;
+    }
+    return false;
+  };
+`;
+
+/** Builds the CDP page-evaluation script for `browser_snapshot` (traversing open shadow roots). */
+export function buildBrowserSnapshotExpression(maxText = MAX_SNAPSHOT_TEXT): string {
+  return `(() => {
+    ${SHADOW_DOM_HELPERS}
+    const bodyText = (document.body?.innerText || "").trim();
+    const shadowText = deepVisibleText(document.body || document.documentElement, ${maxText});
+    const text = (bodyText.length >= shadowText.length ? bodyText : shadowText).slice(0, ${maxText});
+    const links = deepQueryAll(document, "a[href]").slice(0, 40).map((a) => ({
+      text: (a.textContent || "").trim().slice(0, 120),
+      href: a.href,
+    }));
+    const inputs = deepQueryAll(document, "input,textarea,select").slice(0, 40).map((el) => {
+      const rect = el.getBoundingClientRect();
+      return {
+        tag: el.tagName.toLowerCase(),
+        type: el.getAttribute("type") || "",
+        name: el.getAttribute("name") || "",
+        placeholder: el.getAttribute("placeholder") || "",
+        ariaLabel: el.getAttribute("aria-label") || "",
+        x: Math.round(rect.x + rect.width / 2),
+        y: Math.round(rect.y + rect.height / 2),
+      };
+    });
+    const buttons = deepQueryAll(document, "button,[role=button],input[type=submit],mwc-button,ha-button").slice(0, 40).map((el) => {
+      const rect = el.getBoundingClientRect();
+      return {
+        text: (el.textContent || el.getAttribute("value") || el.getAttribute("aria-label") || "").trim().slice(0, 120),
+        x: Math.round(rect.x + rect.width / 2),
+        y: Math.round(rect.y + rect.height / 2),
+      };
+    });
+    return JSON.stringify({ url: location.href, title: document.title, text, links, inputs, buttons });
+  })()`;
+}
+
+/** Builds the CDP page-evaluation script for `vault_login_fill` (origin-verified, Shadow DOM aware). */
+export function buildFillLoginExpression(input: {
+  expectedOrigins: readonly string[];
+  identifier: string;
+  password: string;
+  submit: boolean;
+}): string {
+  return `((allowed, idVal, pwVal, doSubmit) => {
+    const origin = window.location.origin;
+    if (!allowed.includes(origin)) {
+      return JSON.stringify({ error: "origin_mismatch", origin });
+    }
+    ${SHADOW_DOM_HELPERS}
+    const pwInput = pickBest(deepQueryAll(document, 'input[type="password"]'));
+    const userSelectors = [
+      'input[autocomplete="username"]',
+      'input[autocomplete="email"]',
+      'input[type="email"]',
+      'input[type="tel"]',
+      'input[name*="user" i]',
+      'input[name*="email" i]',
+      'input[name*="login" i]',
+      'input[type="text"]',
+      'input:not([type])',
+    ];
+    let userInput = null;
+    const searchScopes = pwInput && pwInput.form ? [pwInput.form, document] : [document];
+    for (const scope of searchScopes) {
+      for (const sel of userSelectors) {
+        const candidates = deepQueryAll(scope, sel).filter((el) => el !== pwInput);
+        const picked = pickBest(candidates);
+        if (picked) { userInput = picked; break; }
+      }
+      if (userInput) break;
+    }
+    let filledUsername = false;
+    let filledPassword = false;
+    if (userInput) { setInputValue(userInput, idVal); filledUsername = true; }
+    if (pwInput) { setInputValue(pwInput, pwVal); filledPassword = true; }
+    let submitted = false;
+    if (doSubmit && (pwInput || userInput)) {
+      submitted = clickSubmitControl(pwInput || userInput);
+    }
+    return JSON.stringify({ origin, filledUsername, filledPassword, submitted });
+  })(${JSON.stringify(input.expectedOrigins)}, ${JSON.stringify(input.identifier)}, ${JSON.stringify(input.password)}, ${JSON.stringify(input.submit)})`;
+}
+
+/** Builds the CDP page-evaluation script for `vault_totp_fill` (origin-verified, Shadow DOM aware). */
+export function buildFillTotpExpression(input: {
+  expectedOrigins: readonly string[];
+  code: string;
+  submit: boolean;
+}): string {
+  return `((allowed, codeVal, doSubmit) => {
+    const origin = window.location.origin;
+    if (!allowed.includes(origin)) {
+      return JSON.stringify({ error: "origin_mismatch", origin });
+    }
+    ${SHADOW_DOM_HELPERS}
+    const selectors = [
+      'input[autocomplete="one-time-code"]',
+      'input[name*="otp" i]',
+      'input[name*="totp" i]',
+      'input[name*="code" i]',
+      'input[name*="token" i]',
+      'input[inputmode="numeric"]',
+    ];
+    let target = null;
+    for (const sel of selectors) {
+      const picked = pickBest(deepQueryAll(document, sel));
+      if (picked) { target = picked; break; }
+    }
+    if (!target) {
+      const active = deepActiveElement(document);
+      if (active && active.tagName === "INPUT" && isUsableInput(active)) {
+        target = active;
+      }
+    }
+    let filledCode = false;
+    if (target) { setInputValue(target, codeVal); filledCode = true; }
+    let submitted = false;
+    if (doSubmit && target) {
+      submitted = clickSubmitControl(target);
+    }
+    return JSON.stringify({ origin, filledCode, submitted });
+  })(${JSON.stringify(input.expectedOrigins)}, ${JSON.stringify(input.code)}, ${JSON.stringify(input.submit)})`;
+}
+
 export function createNativeComputerService(
   config: ComputerDesktopConfig | undefined,
   options: {
@@ -692,34 +923,7 @@ export function createNativeComputerService(
             }
             case "browser_snapshot": {
               const evalResult = await send("Runtime.evaluate", {
-                expression: `(() => {
-                  const text = (document.body?.innerText || "").slice(0, ${MAX_SNAPSHOT_TEXT});
-                  const links = Array.from(document.querySelectorAll("a[href]")).slice(0, 40).map((a) => ({
-                    text: (a.textContent || "").trim().slice(0, 120),
-                    href: a.href,
-                  }));
-                  const inputs = Array.from(document.querySelectorAll("input,textarea,select")).slice(0, 40).map((el) => {
-                    const rect = el.getBoundingClientRect();
-                    return {
-                      tag: el.tagName.toLowerCase(),
-                      type: el.getAttribute("type") || "",
-                      name: el.getAttribute("name") || "",
-                      placeholder: el.getAttribute("placeholder") || "",
-                      ariaLabel: el.getAttribute("aria-label") || "",
-                      x: Math.round(rect.x + rect.width / 2),
-                      y: Math.round(rect.y + rect.height / 2),
-                    };
-                  });
-                  const buttons = Array.from(document.querySelectorAll("button,[role=button],input[type=submit]")).slice(0, 40).map((el) => {
-                    const rect = el.getBoundingClientRect();
-                    return {
-                      text: (el.textContent || el.getAttribute("value") || el.getAttribute("aria-label") || "").trim().slice(0, 120),
-                      x: Math.round(rect.x + rect.width / 2),
-                      y: Math.round(rect.y + rect.height / 2),
-                    };
-                  });
-                  return JSON.stringify({ url: location.href, title: document.title, text, links, inputs, buttons });
-                })()`,
+                expression: buildBrowserSnapshotExpression(MAX_SNAPSHOT_TEXT),
                 returnByValue: true,
               });
               const value = (evalResult.result as { value?: string } | undefined)?.value;
@@ -761,56 +965,12 @@ export function createNativeComputerService(
         // Re-check origin atomically inside the page context before injecting the password so a
         // race/redirect between check and fill can NEVER leak a credential to another origin!
         const res = await send("Runtime.evaluate", {
-          expression: `((allowed, idVal, pwVal, doSubmit) => {
-            const origin = window.location.origin;
-            if (!allowed.includes(origin)) {
-              return JSON.stringify({ error: "origin_mismatch", origin });
-            }
-            const setInput = (el, value) => {
-              const proto = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value");
-              if (proto && proto.set) proto.set.call(el, value);
-              else el.value = value;
-              el.dispatchEvent(new Event("input", { bubbles: true }));
-              el.dispatchEvent(new Event("change", { bubbles: true }));
-            };
-            const visible = (el) => {
-              const r = el.getBoundingClientRect();
-              return r.width > 0 && r.height > 0 && getComputedStyle(el).visibility !== "hidden";
-            };
-            const pwInputs = Array.from(document.querySelectorAll('input[type="password"]')).filter(visible);
-            const pwInput = pwInputs[0] || document.querySelector('input[type="password"]');
-            const userSelectors = [
-              'input[autocomplete="username"]',
-              'input[autocomplete="email"]',
-              'input[type="email"]',
-              'input[type="tel"]',
-              'input[name*="user" i]',
-              'input[name*="email" i]',
-              'input[name*="login" i]',
-              'input[type="text"]',
-            ];
-            let userInput = null;
-            const scope = pwInput?.form || document;
-            for (const sel of userSelectors) {
-              const candidates = Array.from(scope.querySelectorAll(sel)).filter((el) => el !== pwInput && visible(el));
-              if (candidates[0]) { userInput = candidates[0]; break; }
-            }
-            let filledUsername = false;
-            let filledPassword = false;
-            if (userInput) { setInput(userInput, idVal); filledUsername = true; }
-            if (pwInput) { setInput(pwInput, pwVal); filledPassword = true; }
-            let submitted = false;
-            if (doSubmit && (pwInput || userInput)) {
-              const form = (pwInput || userInput).form;
-              if (form) {
-                const submitBtn = form.querySelector('button[type="submit"],input[type="submit"]');
-                if (submitBtn) submitBtn.click();
-                else form.requestSubmit ? form.requestSubmit() : form.submit();
-                submitted = true;
-              }
-            }
-            return JSON.stringify({ origin, filledUsername, filledPassword, submitted });
-          })(${JSON.stringify(expectedOrigins)}, ${JSON.stringify(identifier)}, ${JSON.stringify(password)}, ${JSON.stringify(submit)})`,
+          expression: buildFillLoginExpression({
+            expectedOrigins,
+            identifier,
+            password,
+            submit,
+          }),
           returnByValue: true,
         });
         const raw = (res.result as { value?: string } | undefined)?.value;
@@ -836,45 +996,11 @@ export function createNativeComputerService(
       await ensureRunning();
       return cdp.withPage(async (send) => {
         const res = await send("Runtime.evaluate", {
-          expression: `((allowed, codeVal, doSubmit) => {
-            const origin = window.location.origin;
-            if (!allowed.includes(origin)) {
-              return JSON.stringify({ error: "origin_mismatch", origin });
-            }
-            const setInput = (el, value) => {
-              const proto = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value");
-              if (proto && proto.set) proto.set.call(el, value);
-              else el.value = value;
-              el.dispatchEvent(new Event("input", { bubbles: true }));
-              el.dispatchEvent(new Event("change", { bubbles: true }));
-            };
-            const selectors = [
-              'input[autocomplete="one-time-code"]',
-              'input[name*="otp" i]',
-              'input[name*="totp" i]',
-              'input[name*="code" i]',
-              'input[name*="token" i]',
-              'input[inputmode="numeric"]',
-            ];
-            let target = null;
-            for (const sel of selectors) {
-              const candidate = document.querySelector(sel);
-              if (candidate) { target = candidate; break; }
-            }
-            if (!target && document.activeElement && document.activeElement.tagName === "INPUT") {
-              target = document.activeElement;
-            }
-            let filledCode = false;
-            if (target) { setInput(target, codeVal); filledCode = true; }
-            let submitted = false;
-            if (doSubmit && target?.form) {
-              const submitBtn = target.form.querySelector('button[type="submit"],input[type="submit"]');
-              if (submitBtn) submitBtn.click();
-              else target.form.requestSubmit ? target.form.requestSubmit() : target.form.submit();
-              submitted = true;
-            }
-            return JSON.stringify({ origin, filledCode, submitted });
-          })(${JSON.stringify(expectedOrigins)}, ${JSON.stringify(code)}, ${JSON.stringify(submit)})`,
+          expression: buildFillTotpExpression({
+            expectedOrigins,
+            code,
+            submit,
+          }),
           returnByValue: true,
         });
         const raw = (res.result as { value?: string } | undefined)?.value;

@@ -3,7 +3,7 @@ import { ApiError, request } from "../client-api";
 import { routeUrl } from "../shared/api";
 import { useAction } from "../app/use-action";
 import { useResource } from "../app/use-resource";
-import type { AddVaultLogin, ProfileVault, VaultSourceName } from "../shared/vault";
+import type { AddVaultLogin, ProfileVault, VaultItemScope, VaultSourceName } from "../shared/vault";
 import { FormMessage } from "./ui/form-message";
 import "./vault.css";
 
@@ -29,7 +29,13 @@ function validSecretName(value: string) {
   return SECRET_NAME.test(value.trim());
 }
 
-export function VaultPanel({ botId }: { botId: string }) {
+function scopeTag(scope?: VaultItemScope): string | null {
+  if (scope === "household") return "Household";
+  if (scope === "owner") return "Personal";
+  return null;
+}
+
+export function VaultPanel({ botId, isPersonal = false }: { botId: string; isPersonal?: boolean }) {
   const addButton = useRef<HTMLButtonElement>(null);
   const addSecretButton = useRef<HTMLButtonElement>(null);
   const reloadButton = useRef<HTMLButtonElement>(null);
@@ -56,6 +62,8 @@ export function VaultPanel({ botId }: { botId: string }) {
   const [otpSecret, setOtpSecret] = useState("");
   const [secretName, setSecretName] = useState("");
   const [secretValue, setSecretValue] = useState("");
+  const [loginScope, setLoginScope] = useState<VaultItemScope>("bot");
+  const [secretScope, setSecretScope] = useState<VaultItemScope>("bot");
   const [master, setMaster] = useState("");
   const [form, setForm] = useState<Omit<AddVaultLogin, "password" | "otpSecret">>({
     label: "",
@@ -109,6 +117,8 @@ export function VaultPanel({ botId }: { botId: string }) {
         setAdding(false);
         setAddingSecret(false);
         setSecretName("");
+        setLoginScope("bot");
+        setSecretScope("bot");
         void vaultResource.reload();
       },
       onError: (cause) => {
@@ -273,6 +283,7 @@ export function VaultPanel({ botId }: { botId: string }) {
               identifier: form.identifier.trim(),
               password,
               ...(trimmedOtp ? { otpSecret: trimmedOtp } : {}),
+              ...(loginScope !== "bot" ? { scope: loginScope } : {}),
             };
             void mutate(
               () => request("POST /bots/:id/vault/logins", { params: { id: botId }, body: input }),
@@ -383,6 +394,18 @@ export function VaultPanel({ botId }: { botId: string }) {
               placeholder="Base32 TOTP setup key"
             />
           </label>
+          <label>
+            Scope
+            <select
+              value={loginScope}
+              disabled={disabled}
+              onChange={(event) => setLoginScope(event.target.value as VaultItemScope)}
+            >
+              <option value="bot">This assistant only</option>
+              {isPersonal && <option value="owner">My personal assistants</option>}
+              <option value="household">Household (all assistants)</option>
+            </select>
+          </label>
           <div className="actions">
             <button
               className="primary"
@@ -427,7 +450,11 @@ export function VaultPanel({ botId }: { botId: string }) {
               () =>
                 request("POST /bots/:id/vault/secrets", {
                   params: { id: botId },
-                  body: { name: normalizedName, value },
+                  body: {
+                    name: normalizedName,
+                    value,
+                    ...(secretScope !== "bot" ? { scope: secretScope } : {}),
+                  },
                 }),
               "Secret saved in WildBots.",
             );
@@ -471,6 +498,18 @@ export function VaultPanel({ botId }: { botId: string }) {
               onChange={(event) => setSecretValue(event.target.value)}
             />
           </label>
+          <label>
+            Scope
+            <select
+              value={secretScope}
+              disabled={disabled}
+              onChange={(event) => setSecretScope(event.target.value as VaultItemScope)}
+            >
+              <option value="bot">This assistant only</option>
+              {isPersonal && <option value="owner">My personal assistants</option>}
+              <option value="household">Household (all assistants)</option>
+            </select>
+          </label>
           <p className="muted">
             Encrypted at rest and available to this assistant's tools by name. Saving an existing
             name replaces its value.
@@ -513,6 +552,7 @@ export function VaultPanel({ botId }: { botId: string }) {
                       : item.backend === "onepassword"
                         ? "1Password"
                         : "Bitwarden"}
+                    {scopeTag(item.scope) ? ` · ${scopeTag(item.scope)}` : ""}
                   </small>
                 </div>
                 <p className="vault-identifier">{item.identifier}</p>
@@ -533,6 +573,9 @@ export function VaultPanel({ botId }: { botId: string }) {
                               () =>
                                 request("DELETE /bots/:id/vault/logins/:itemId", {
                                   params: { id: botId, itemId: item.id },
+                                  ...(item.scope && item.scope !== "bot"
+                                    ? { query: { scope: item.scope } }
+                                    : {}),
                                 }),
                               "Login removed from WildBots.",
                             )
@@ -582,7 +625,9 @@ export function VaultPanel({ botId }: { botId: string }) {
                   <h4>
                     <code>{secret.name}</code>
                   </h4>
-                  <small className="vault-source-tag">WildBots vault</small>
+                  <small className="vault-source-tag">
+                    WildBots vault{scopeTag(secret.scope) ? ` · ${scopeTag(secret.scope)}` : ""}
+                  </small>
                 </div>
                 {secret.canRemove &&
                   (removeSecret === secret.name ? (
@@ -599,6 +644,9 @@ export function VaultPanel({ botId }: { botId: string }) {
                               () =>
                                 request("DELETE /bots/:id/vault/secrets/:name", {
                                   params: { id: botId, name: secret.name },
+                                  ...(secret.scope && secret.scope !== "bot"
+                                    ? { query: { scope: secret.scope } }
+                                    : {}),
                                 }),
                               "Secret removed from WildBots.",
                             )

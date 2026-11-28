@@ -7,6 +7,7 @@ import type {
   ProfileVault,
   SecureRequest,
   SecureRequestMethod,
+  VaultItemScope,
   VaultLogin,
   VaultRequest,
   VaultResponse,
@@ -14,7 +15,7 @@ import type {
   VaultSource,
 } from "../../shared/vault.js";
 import type { SecretInputOutcome } from "../mcp/wildbots-mcp.js";
-import { isReservedSecretName } from "../store-secrets.js";
+import { isReservedSecretName, visibleScopes, type SecretScope } from "../store-secrets.js";
 import type { Store } from "../store.js";
 
 const LOGIN_PREFIX = "login:";
@@ -109,6 +110,7 @@ function toVaultLogin(
   secretName: string,
   rawJson: string,
   createdAtMs: number,
+  scope: VaultItemScope = "bot",
 ): VaultLogin | undefined {
   let parsed: Partial<StoredLogin>;
   try {
@@ -142,6 +144,7 @@ function toVaultLogin(
     identifierType,
     hasOtp: typeof parsed.otpSecret === "string" && parsed.otpSecret.trim().length > 0,
     backend: "local",
+    scope,
     canRemove: true,
   };
 }
@@ -190,8 +193,25 @@ export function createNativeVaultService({
 }): NativeVaultService {
   const pending = new Map<string, PendingSecureEntry>();
 
+  function resolveWriteScope(bot: ManagedBotRecord, requested?: VaultItemScope): SecretScope {
+    if (!requested || requested === "bot") return { kind: "bot", id: bot.id };
+    if (requested === "household") return { kind: "household", id: "" };
+    if (bot.shared || !bot.ownerId) {
+      throw new InvalidInput("Personal (owner) scope is only available for personal assistants.");
+    }
+    return { kind: "owner", id: bot.ownerId };
+  }
+
+  function scopesForBot(bot: ManagedBotRecord): SecretScope[] {
+    return visibleScopes({
+      botId: bot.id,
+      ownerId: bot.ownerId || undefined,
+      shared: bot.shared,
+    });
+  }
+
   function saveLoginRecord(
-    botId: string,
+    bot: ManagedBotRecord,
     input: {
       label: string;
       origin: string;
@@ -199,6 +219,7 @@ export function createNativeVaultService({
       identifier: string;
       password: string;
       otpSecret?: string;
+      scope?: VaultItemScope;
       actor?: string;
     },
   ): { id: string; origin: string; identifier: string; label: string } {
@@ -224,7 +245,7 @@ export function createNativeVaultService({
       allowedOrigins: [origin],
     };
     store.secrets.setSecret(
-      { kind: "bot", id: botId },
+      resolveWriteScope(bot, input.scope),
       `${LOGIN_PREFIX}${id}`,
       JSON.stringify(payload),
       input.actor?.trim() || "vault",
@@ -280,23 +301,31 @@ export function createNativeVaultService({
 
   async function handle(input: VaultRequest): Promise<VaultResponse> {
     const bot = requireBot(input.profile);
-    const scope = { kind: "bot" as const, id: bot.id };
     switch (input.operation) {
       case "overview": {
-        const allRows = store.secrets.listScopeSecrets(scope);
         const items: VaultLogin[] = [];
         const secrets: VaultSecret[] = [];
-        for (const row of allRows) {
-          if (row.name.startsWith(LOGIN_PREFIX)) {
-            const item = toVaultLogin(row.name, row.value, row.createdAt);
-            if (item) items.push(item);
-          } else if (!isReservedSecretName(row.name)) {
-            secrets.push({
-              name: row.name,
-              createdAt: new Date(row.createdAt).toISOString(),
-              updatedAt: new Date(row.updatedAt).toISOString(),
-              canRemove: true,
-            });
+        const seenLogins = new Set<string>();
+        const seenSecrets = new Set<string>();
+        for (const scope of scopesForBot(bot)) {
+          const allRows = store.secrets.listScopeSecrets(scope);
+          for (const row of allRows) {
+            if (row.name.startsWith(LOGIN_PREFIX)) {
+              const item = toVaultLogin(row.name, row.value, row.createdAt, scope.kind);
+              if (item && !seenLogins.has(item.id)) {
+                seenLogins.add(item.id);
+                items.push(item);
+              }
+            } else if (!isReservedSecretName(row.name) && !seenSecrets.has(row.name)) {
+              seenSecrets.add(row.name);
+              secrets.push({
+                name: row.name,
+                createdAt: new Date(row.createdAt).toISOString(),
+                updatedAt: new Date(row.updatedAt).toISOString(),
+                scope: scope.kind,
+                canRemove: true,
+              });
+            }
           }
         }
         return {
@@ -312,26 +341,44 @@ export function createNativeVaultService({
         } satisfies ProfileVault;
       }
       case "add_login": {
-        const saved = saveLoginRecord(bot.id, { ...input.login, actor: input.actor });
+        const saved = saveLoginRecord(bot, { ...input.login, actor: input.actor });
         return { id: saved.id };
       }
       case "remove_login": {
         if (!/^[A-Za-z0-9_-]{1,200}$/.test(input.itemId))
           throw new InvalidInput("Invalid login identifier.");
-        const removed = store.secrets.deleteSecret(scope, `${LOGIN_PREFIX}${input.itemId}`);
-        return { removed };
+        const key = `${LOGIN_PREFIX}${input.itemId}`;
+        if (input.scope) {
+          const removed = store.secrets.deleteSecret(resolveWriteScope(bot, input.scope), key);
+          return { removed };
+        }
+        for (const scope of scopesForBot(bot)) {
+          if (store.secrets.deleteSecret(scope, key)) return { removed: true };
+        }
+        return { removed: false };
       }
       case "add_secret": {
         const name = validateSecretName(input.secret.name);
         if (!input.secret.value || input.secret.value.length > 20_000)
           throw new InvalidInput("Enter a secret value.");
-        store.secrets.setSecret(scope, name, input.secret.value, input.actor?.trim() || "vault");
+        store.secrets.setSecret(
+          resolveWriteScope(bot, input.secret.scope),
+          name,
+          input.secret.value,
+          input.actor?.trim() || "vault",
+        );
         return { name };
       }
       case "remove_secret": {
         const name = validateSecretName(input.name);
-        const removed = store.secrets.deleteSecret(scope, name);
-        return { removed };
+        if (input.scope) {
+          const removed = store.secrets.deleteSecret(resolveWriteScope(bot, input.scope), name);
+          return { removed };
+        }
+        for (const scope of scopesForBot(bot)) {
+          if (store.secrets.deleteSecret(scope, name)) return { removed: true };
+        }
+        return { removed: false };
       }
       case "answer": {
         const entry = pending.get(input.requestId);
@@ -362,7 +409,7 @@ export function createNativeVaultService({
           const origin = entry.expectedOrigin ?? input.answer.origin;
           if (!origin) throw new InvalidInput("A website address is required.");
           const identifier = input.answer.identifier.trim();
-          const saved = saveLoginRecord(bot.id, {
+          const saved = saveLoginRecord(bot, {
             label: entry.loginLabel || new URL(origin).host,
             origin,
             identifierType: inferIdentifierType(identifier),

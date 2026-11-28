@@ -203,6 +203,8 @@ export interface HarnessRuntimeOptions {
   voice?: HarnessVoiceDelegate;
   /** Native shared desktop and browser service. */
   computer?: NativeComputerService;
+  /** Optional dedicated Unix user (e.g. `wildbots-shared`) defaulted for shared bots when opted in. */
+  sharedOsUser?: string;
 }
 
 function directory(path: string, mode = 0o700) {
@@ -295,6 +297,7 @@ export function createHarnessRuntime({
   fallbackCooldownMs = DEFAULT_FALLBACK_COOLDOWN_MS,
   voice,
   computer,
+  sharedOsUser,
 }: HarnessRuntimeOptions) {
   const root = resolve(workspaceRoot);
   mkdirSync(root, { recursive: true, mode: 0o700 });
@@ -684,6 +687,7 @@ export function createHarnessRuntime({
 
   function toBot(bot: ManagedBotRecord, detail = false): Bot {
     const preview = store.transcripts.latestPreview(bot.id);
+    const activeSkills = store.memory.listSkills(bot.id, "active").map((skill) => skill.slug);
     return {
       id: bot.id,
       name: bot.name,
@@ -698,7 +702,7 @@ export function createHarnessRuntime({
       sessionId: coordinator.session(bot.id)?.id,
       lastMessage: preview && { text: preview.text, at: preview.at },
       enabledMcpServers: bot.enabledMcpServers,
-      enabledSkills: bot.enabledSkills,
+      enabledSkills: activeSkills,
       enabledTools: bot.enabledTools,
       ...(detail && { availableMcpServers: mcpServersFor(bot).map(({ name }) => name) }),
     };
@@ -1077,7 +1081,7 @@ export function createHarnessRuntime({
     const turnId = `${sessionKeyPrefix}-${randomUUID()}`;
     const sessionKey = `${sessionKeyPrefix}-${randomUUID()}`;
     const rawMcpServers = target.driver.capabilities.supportsMcp
-      ? mcpServersFor(bot).filter(({ name }) => bot.enabledMcpServers.includes(name))
+      ? (await prepareMcpServersFor(bot)).filter(({ name }) => bot.enabledMcpServers.includes(name))
       : undefined;
     const { mcpServers, revoke: revokeMcp } = materializeMcpServers(rawMcpServers, sessionKey);
     let session;
@@ -1199,6 +1203,11 @@ export function createHarnessRuntime({
     groupCoordinator.reserve(slotKey, turn);
     let retireOnExit = false;
     try {
+      const preparedMcpServers = target.driver.capabilities.supportsMcp
+        ? (await prepareMcpServersFor(bot)).filter(({ name }) =>
+            bot.enabledMcpServers.includes(name),
+          )
+        : undefined;
       const session = await groupCoordinator.open(
         slotKey,
         turn,
@@ -1213,9 +1222,7 @@ export function createHarnessRuntime({
           speed: target.driver.capabilities.supportsSpeed ? bot.speed : undefined,
           systemPrompt: systemPromptFor(bot),
           env: mergedEnvFor(bot, target.env),
-          mcpServers: target.driver.capabilities.supportsMcp
-            ? mcpServersFor(bot).filter(({ name }) => bot.enabledMcpServers.includes(name))
-            : undefined,
+          mcpServers: preparedMcpServers,
           fullPermissions: true,
         },
         (current, event) => {
@@ -1398,14 +1405,25 @@ export function createHarnessRuntime({
     return nativeVault.requestCode({ ...input, epoch, sessionId }, signal);
   }
 
-  function mcpServersFor(bot: ManagedBotRecord): HarnessMcpServerSpec[] {
-    const combined = [...defaultMcpServers(bot), ...nativeIntegrations.mcpServersForBot(bot.id)];
+  function dedupeMcpServers(combined: HarnessMcpServerSpec[]): HarnessMcpServerSpec[] {
     const seen = new Set<string>();
     return combined.filter((spec) => {
       if (seen.has(spec.name)) return false;
       seen.add(spec.name);
       return true;
     });
+  }
+
+  function mcpServersFor(bot: ManagedBotRecord): HarnessMcpServerSpec[] {
+    return dedupeMcpServers([
+      ...defaultMcpServers(bot),
+      ...nativeIntegrations.mcpServersForBot(bot.id),
+    ]);
+  }
+
+  async function prepareMcpServersFor(bot: ManagedBotRecord): Promise<HarnessMcpServerSpec[]> {
+    const custom = await nativeIntegrations.prepareMcpServersForBot(bot.id);
+    return dedupeMcpServers([...defaultMcpServers(bot), ...custom]);
   }
 
   function mergedEnvFor(
@@ -1478,6 +1496,11 @@ export function createHarnessRuntime({
       turn.driver = target.driver;
       const cwd = await cwdFor(bot);
       const input = await driverInput(bot, turn.item, runId);
+      const preparedMcpServers = target.driver.capabilities.supportsMcp
+        ? (await prepareMcpServersFor(bot)).filter(({ name }) =>
+            bot.enabledMcpServers.includes(name),
+          )
+        : undefined;
       if (closed || active(bot.id) !== turn || turn.stopping) return;
       const session = await coordinator.open(
         bot.id,
@@ -1493,9 +1516,7 @@ export function createHarnessRuntime({
           speed: target.driver.capabilities.supportsSpeed ? bot.speed : undefined,
           systemPrompt: systemPromptFor(bot),
           env: mergedEnvFor(bot, target.env),
-          mcpServers: target.driver.capabilities.supportsMcp
-            ? mcpServersFor(bot).filter(({ name }) => bot.enabledMcpServers.includes(name))
-            : undefined,
+          mcpServers: preparedMcpServers,
           fullPermissions: true,
         },
         (current, event) => onEvent(bot.id, current, event),
@@ -1786,7 +1807,7 @@ export function createHarnessRuntime({
         generatedFiles: supported(!closed),
         botConfiguration: supported(registered.length > 0 && !closed),
         tools: supported(false),
-        skills: supported(false),
+        skills: supported(!closed),
         routines: supported(!closed),
         durableEvents: supported(true),
         idempotency: supported(true),
@@ -1875,11 +1896,15 @@ export function createHarnessRuntime({
         reasoning: previous?.reasoning ?? "none",
         speed: previous?.speed ?? "normal",
         ownerId,
-        ownerOsUser: input.ownerOsUser ?? credential?.osUser ?? previous?.ownerOsUser ?? "",
+        ownerOsUser:
+          input.ownerOsUser ??
+          credential?.osUser ??
+          previous?.ownerOsUser ??
+          (input.shared && sharedOsUser ? sharedOsUser : ""),
         shared: input.shared,
         credentialId,
         enabledTools: input.enabledTools ?? previous?.enabledTools ?? [],
-        enabledSkills: input.enabledSkills ?? previous?.enabledSkills ?? [],
+        enabledSkills: store.memory.listSkills(botId, "active").map((skill) => skill.slug),
         enabledMcpServers: input.enabledMcpServers ?? previous?.enabledMcpServers ?? [],
         createdAt: previous?.createdAt ?? Date.now(),
         updatedAt: Date.now(),
@@ -1898,8 +1923,11 @@ export function createHarnessRuntime({
           "Wait for the current reply to finish before changing its owner or sharing.",
         );
       const saved = store.managedBots.upsertManagedBot(next);
+      if (input.enabledSkills !== undefined) {
+        store.memory.setActiveSkills(saved.id, input.enabledSkills, "human");
+      }
       rosterChanged();
-      return toBot(saved, true);
+      return toBot(store.managedBots.getManagedBot(saved.id) ?? saved, true);
     },
     async deleteBot(id) {
       assertOpen();
@@ -2189,6 +2217,11 @@ export function createHarnessRuntime({
             const credential = credentialFor(bot);
             const env = credentialsEnv(credential);
             const cwd = await cwdFor(bot);
+            const preparedMcpServers = driver.capabilities.supportsMcp
+              ? (await prepareMcpServersFor(bot)).filter(({ name }) =>
+                  bot.enabledMcpServers.includes(name),
+                )
+              : undefined;
             if (closed || deleting.has(botId) || active(botId)) return;
             await coordinator.warm(
               botId,
@@ -2203,9 +2236,7 @@ export function createHarnessRuntime({
                 speed: driver.capabilities.supportsSpeed ? bot.speed : undefined,
                 systemPrompt: systemPromptFor(bot),
                 env: mergedEnvFor(bot, env),
-                mcpServers: driver.capabilities.supportsMcp
-                  ? mcpServersFor(bot).filter(({ name }) => bot.enabledMcpServers.includes(name))
-                  : undefined,
+                mcpServers: preparedMcpServers,
                 fullPermissions: true,
               },
               (current, event) => onEvent(bot.id, current, event),
@@ -2364,11 +2395,23 @@ export function createHarnessRuntime({
     async setTools() {
       throw unsupported();
     },
-    async skills() {
-      throw unsupported();
+    async skills(botId) {
+      const bot = requireBot(botId);
+      return store.memory
+        .listSkills(bot.id)
+        .filter((skill) => skill.status !== "pending_review")
+        .map((skill) => ({
+          id: skill.slug,
+          name: skill.title || skill.slug,
+          description: skill.description,
+          enabled: skill.status === "active",
+        }));
     },
-    async setSkills() {
-      throw unsupported();
+    async setSkills(botId, ids) {
+      assertOpen();
+      const bot = requireBot(botId);
+      store.memory.setActiveSkills(bot.id, ids, "human");
+      rosterChanged();
     },
     async routines(botId) {
       if (botId !== undefined) {

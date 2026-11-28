@@ -11,6 +11,7 @@ import type {
 } from "../shared/vault.js";
 import { httpError } from "./http-error.js";
 const source = z.enum(["onepassword", "bitwarden"]);
+const itemScope = z.enum(["bot", "owner", "household"]);
 const method = z.enum(["vault.save_login", "vault.code", "vault.unlock_prompt", "secret"]);
 const id = z.string().regex(/^[A-Za-z0-9_-]{1,200}$/);
 const secretName = z
@@ -61,12 +62,14 @@ const login = z
     identifier: z.string().trim().min(1).max(1000),
     password: text,
     otpSecret: z.string().trim().max(4000).optional(),
+    scope: itemScope.optional(),
   })
   .strict();
 const secretInput = z
   .object({
     name: secretName,
     value: text,
+    scope: itemScope.optional(),
   })
   .strict();
 export async function installVaultRoutes(app: FastifyInstance, runtime: Runtime) {
@@ -118,10 +121,12 @@ export async function installVaultRoutes(app: FastifyInstance, runtime: Runtime)
   );
   apiRoute(app, "DELETE /bots/:id/vault/logins/:itemId", {}, (req) => {
     const params = z.object({ id, itemId: id }).strict().parse(req.params);
+    const query = z.object({ scope: itemScope.optional() }).parse(req.query ?? {});
     return request(signedIn(req).id, {
       operation: "remove_login",
       profile: params.id,
       itemId: params.itemId,
+      ...(query.scope ? { scope: query.scope } : {}),
     });
   });
   apiRoute(app, "POST /bots/:id/vault/secrets", { body: secretInput }, (req, body) =>
@@ -134,10 +139,12 @@ export async function installVaultRoutes(app: FastifyInstance, runtime: Runtime)
   );
   apiRoute(app, "DELETE /bots/:id/vault/secrets/:name", {}, (req) => {
     const params = z.object({ id, name: secretName }).strict().parse(req.params);
+    const query = z.object({ scope: itemScope.optional() }).parse(req.query ?? {});
     return request(signedIn(req).id, {
       operation: "remove_secret",
       profile: params.id,
       name: params.name,
+      ...(query.scope ? { scope: query.scope } : {}),
     });
   });
   apiRoute(

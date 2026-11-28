@@ -13,8 +13,9 @@ import {
 import { apiRoute } from "./api-route.js";
 import { httpError } from "./http-error.js";
 const profile = z.string().regex(/^[A-Za-z0-9_-]{1,200}$/);
+const scope = z.enum(["bot", "owner", "household"]);
 const fields = z.record(z.string().max(100), z.string().max(20000));
-const body = z.object({ profile, fields: fields.optional() }).strict();
+const body = z.object({ profile, fields: fields.optional(), scope: scope.optional() }).strict();
 export async function installIntegrationsRoutes(
   app: FastifyInstance,
   runtime: Runtime,
@@ -47,11 +48,14 @@ export async function installIntegrationsRoutes(
   ) => {
     if (operation !== "check") manage(req);
     const id = idParam.parse(req.params).id;
+    const redirectUri = id.startsWith("mcp:")
+      ? `${options.origin}/integrations/mcp/callback`
+      : `${options.origin}/integrations/google/callback`;
     return request({
       operation,
       id,
       ...input,
-      redirectUri: `${options.origin}/integrations/google/callback`,
+      redirectUri,
     });
   };
   apiRoute(
@@ -91,13 +95,19 @@ export async function installIntegrationsRoutes(
           url: z.string().url().max(2048),
           auth: z.enum(["none", "bearer", "oauth"]),
           token: z.string().min(1).max(20000).optional(),
+          scope: scope.optional(),
+          oauthScopes: z.string().max(1000).optional(),
         })
         .strict(),
     },
     async (_req, { profile: selected, ...mcp }) =>
-      request({ operation: "add_mcp", profile: selected, mcp }) as Promise<
-        IntegrationConnection | IntegrationFlow | IntegrationCatalog | { ok: true }
-      >,
+      request({
+        operation: "add_mcp",
+        profile: selected,
+        mcp,
+        ...(mcp.scope ? { scope: mcp.scope } : {}),
+        redirectUri: `${options.origin}/integrations/mcp/callback`,
+      }) as Promise<IntegrationConnection | IntegrationFlow | IntegrationCatalog | { ok: true }>,
   );
   apiRoute(app, "GET /integrations/flows/:flowId", {}, async (req) => {
     manage(req);
@@ -200,6 +210,37 @@ export async function installIntegrationsRoutes(
       .type("text/html")
       .send(
         "<!doctype html><title>Google connection</title><h1>Authorization received</h1><p>Return to WildBots to check your Google Workspace connection.</p>",
+      );
+  });
+  // Custom MCP OAuth providers return here without app authentication. State is single-use,
+  // bound to the pending PKCE flow, and no user-supplied redirect or token is echoed.
+  app.get("/integrations/mcp/callback", async (req, reply) => {
+    const query = z
+      .object({
+        state: z.string().min(20).max(200),
+        code: z.string().max(10000).optional(),
+        error: z.string().max(200).optional(),
+        error_description: z.string().max(1000).optional(),
+      })
+      .parse(req.query);
+    const params = new URLSearchParams();
+    for (const [key, value] of Object.entries(query)) {
+      if (value !== undefined) params.set(key, value);
+    }
+    const result = (await request({
+      operation: "callback",
+      profile: "default",
+      callbackUrl: `${options.origin}/integrations/mcp/callback?${params}`,
+    })) as IntegrationFlow;
+    const approved = result?.status === "approved";
+    return reply
+      .header("Cache-Control", "no-store")
+      .header("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
+      .type("text/html")
+      .send(
+        approved
+          ? "<!doctype html><title>MCP connection</title><h1>Authorization received</h1><p>You can close this tab and return to WildBots.</p>"
+          : "<!doctype html><title>MCP connection</title><h1>Authorization could not be completed</h1><p>Return to WildBots to review the connection status and try again.</p>",
       );
   });
 }

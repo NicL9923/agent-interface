@@ -1,4 +1,5 @@
 import { Button } from "./ui/button";
+import { Dialog } from "./ui/dialog";
 import { Input } from "./ui/input";
 import { NativeSelect } from "./ui/native-select";
 import { useEffect, useId, useRef, useState } from "react";
@@ -13,6 +14,7 @@ import type {
   IntegrationCatalog,
   IntegrationConnection,
   IntegrationFlow,
+  IntegrationScope,
 } from "../shared/integrations";
 import "./integrations.css";
 import { Icon } from "./Icon";
@@ -77,6 +79,7 @@ export function IntegrationList({
   const disconnectPromptId = useId();
   const [flowService, setFlowService] = useState("");
   const [editing, setEditing] = useState<IntegrationConnection>();
+  const [editingScope, setEditingScope] = useState<IntegrationScope>("bot");
   const [fields, setFields] = useState<Record<string, string>>({});
   const [disconnect, setDisconnect] = useState("");
   const [flow, setFlow] = useState<IntegrationFlow>();
@@ -87,7 +90,11 @@ export function IntegrationList({
     url: string;
     auth: "none" | "bearer" | "oauth";
     token: string;
-  }>({ name: "", url: "", auth: "none", token: "" });
+    scope: IntegrationScope;
+    oauthScopes: string;
+  }>({ name: "", url: "", auth: "none", token: "", scope: "bot", oauthScopes: "" });
+  const selectedBot = bots.find((bot) => bot.id === profile);
+  const allowOwnerScope = selectedBot?.shared === false;
   const flowKey = integrationFlowKey(accountScope, profile);
   // A chat card has no Refresh button: it rereads on return to the tab and every 15 seconds, so a
   // connection someone finishes on another device still continues the assistant.
@@ -197,7 +204,9 @@ export function IntegrationList({
   const act = (
     id: string,
     operation: "check" | "connect" | "disconnect",
-    payload: { profile: string; fields?: Record<string, string> } = { profile },
+    payload: { profile: string; fields?: Record<string, string>; scope?: IntegrationScope } = {
+      profile,
+    },
   ) =>
     action.run(
       async ({ current }) => {
@@ -346,7 +355,13 @@ export function IntegrationList({
           className="integration-setup"
           onSubmit={(e) => {
             e.preventDefault();
-            void act(editing.id, "connect", { profile, fields });
+            void act(editing.id, "connect", {
+              profile,
+              fields,
+              ...(editing.id.startsWith("key:") && editingScope !== "bot"
+                ? { scope: editingScope }
+                : {}),
+            });
           }}
         >
           <h3>Connect {editing.name}</h3>
@@ -354,6 +369,19 @@ export function IntegrationList({
             Connection credentials stay encrypted in WildBots. Secret fields are cleared after
             saving.
           </p>
+          {editing.id.startsWith("key:") && (
+            <label>
+              Scope
+              <NativeSelect
+                value={editingScope}
+                onChange={(e) => setEditingScope(e.target.value as IntegrationScope)}
+              >
+                <option value="bot">This assistant only</option>
+                {allowOwnerScope && <option value="owner">My personal assistants</option>}
+                <option value="household">Household (all assistants)</option>
+              </NativeSelect>
+            </label>
+          )}
           {editing.setup.map((field) => (
             <label key={field.key}>
               {field.label}
@@ -484,7 +512,12 @@ export function IntegrationList({
                               aria-describedby={disconnectPromptId}
                               className="danger"
                               disabled={busy}
-                              onClick={() => void act(item.id, "disconnect")}
+                              onClick={() =>
+                                void act(item.id, "disconnect", {
+                                  profile,
+                                  ...(item.scope ? { scope: item.scope } : {}),
+                                })
+                              }
                             >
                               Disconnect
                             </Button>
@@ -513,6 +546,7 @@ export function IntegrationList({
                                       onClick={() => {
                                         if (item.setup.length) {
                                           setEditing(item);
+                                          setEditingScope(item.scope ?? "bot");
                                           setFields(
                                             Object.fromEntries(
                                               item.setup
@@ -579,16 +613,28 @@ export function IntegrationList({
                 e.preventDefault();
                 void action.run(
                   async ({ current }) => {
+                    const oauthScopes = mcp.oauthScopes.trim();
                     const next = await request("POST /integrations/mcp", {
                       body: {
                         profile,
-                        ...mcp,
+                        name: mcp.name,
+                        url: mcp.url,
+                        auth: mcp.auth,
                         token: mcp.auth === "bearer" ? mcp.token : undefined,
+                        ...(mcp.scope !== "bot" ? { scope: mcp.scope } : {}),
+                        ...(mcp.auth === "oauth" && oauthScopes ? { oauthScopes } : {}),
                       },
                     });
                     if (!current()) return;
                     if ("kind" in next) acceptFlow(next, mcp.name);
-                    setMcp({ name: "", url: "", auth: "none", token: "" });
+                    setMcp({
+                      name: "",
+                      url: "",
+                      auth: "none",
+                      token: "",
+                      scope: "bot",
+                      oauthScopes: "",
+                    });
                     setCustom(false);
                     await refresh();
                   },
@@ -615,6 +661,17 @@ export function IntegrationList({
                   value={mcp.url}
                   onChange={(e) => setMcp({ ...mcp, url: e.target.value })}
                 />
+              </label>
+              <label>
+                Scope
+                <NativeSelect
+                  value={mcp.scope}
+                  onChange={(e) => setMcp({ ...mcp, scope: e.target.value as IntegrationScope })}
+                >
+                  <option value="bot">This assistant only</option>
+                  {allowOwnerScope && <option value="owner">My personal assistants</option>}
+                  <option value="household">Household (all assistants)</option>
+                </NativeSelect>
               </label>
               <label>
                 Sign-in method
@@ -645,6 +702,18 @@ export function IntegrationList({
                   />
                 </label>
               )}
+              {mcp.auth === "oauth" && (
+                <label>
+                  OAuth scopes (optional)
+                  <Input
+                    type="text"
+                    autoComplete="off"
+                    placeholder="Auto-discovered if left blank"
+                    value={mcp.oauthScopes}
+                    onChange={(e) => setMcp({ ...mcp, oauthScopes: e.target.value })}
+                  />
+                </label>
+              )}
               <Button type="submit" className="primary" disabled={busy}>
                 Add connection
               </Button>
@@ -653,5 +722,79 @@ export function IntegrationList({
         </section>
       )}
     </div>
+  );
+}
+
+/** Modal dialog for managing custom HTTP MCP servers, OAuth connections, and scoped API keys. */
+export function IntegrationsDialog({
+  bots,
+  initialBotId,
+  accountScope = "",
+  onClose,
+}: {
+  bots: Bot[];
+  initialBotId?: string;
+  accountScope?: string;
+  onClose: () => void;
+}) {
+  const defaultBotId =
+    (initialBotId && bots.some((bot) => bot.id === initialBotId) ? initialBotId : bots[0]?.id) ??
+    "";
+  const [selectedBotId, setSelectedBotId] = useState(defaultBotId);
+  const profile = bots.some((bot) => bot.id === selectedBotId) ? selectedBotId : defaultBotId;
+  return (
+    <Dialog
+      initialFocus="#integrations-dialog-title"
+      className="settings-sheet integrations-sheet"
+      aria-labelledby="integrations-dialog-title"
+      onClose={onClose}
+      onCancel={(event) => {
+        event.preventDefault();
+        onClose();
+      }}
+    >
+      <header className="sheet-header">
+        <Button
+          type="button"
+          className="sheet-close"
+          aria-label="Close integrations"
+          onClick={onClose}
+        >
+          <Icon name="close" />
+        </Button>
+        <h2 id="integrations-dialog-title" tabIndex={-1}>
+          Integrations &amp; MCP
+        </h2>
+      </header>
+      <div className="sheet-body">
+        <p className="muted">
+          Configure custom HTTP MCP servers (with OAuth or bearer tokens) and encrypted API keys.
+          Household connections can be configured once and enabled per assistant in assistant
+          settings.
+        </p>
+        {bots.length > 1 && (
+          <label className="settings-row">
+            <span className="row-label">Assistant</span>
+            <NativeSelect value={profile} onChange={(e) => setSelectedBotId(e.target.value)}>
+              {bots.map((bot) => (
+                <option key={bot.id} value={bot.id}>
+                  {bot.name}
+                </option>
+              ))}
+            </NativeSelect>
+          </label>
+        )}
+        {profile ? (
+          <IntegrationList
+            key={profile}
+            profile={profile}
+            bots={bots}
+            accountScope={accountScope}
+          />
+        ) : (
+          <p className="muted">Create an assistant before configuring integrations.</p>
+        )}
+      </div>
+    </Dialog>
   );
 }

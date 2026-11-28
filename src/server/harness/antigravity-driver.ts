@@ -22,12 +22,13 @@
 
 import { execFile } from "node:child_process";
 import { mkdirSync } from "node:fs";
-import { mkdtemp, open, readFile, rm, stat } from "node:fs/promises";
-import { homedir, tmpdir, userInfo } from "node:os";
+import { chmod, mkdtemp, open, readFile, rm, stat } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import type { ModelProvider } from "../../shared/types.js";
+import { otherHarnessUser } from "./process-spawn.js";
 import { AcpRpcError, AcpStdio, acpRecord, deferred } from "./acp-stdio.js";
 import type {
   HarnessAttachment,
@@ -83,6 +84,8 @@ export interface AntigravityDriverOptions {
   env?: NodeJS.ProcessEnv;
   probeTimeoutMs?: number;
   requestTimeoutMs?: number;
+  /** Opt in to spawning sessions under another Unix user via `sudo -n -u <osUser>`. Default false. */
+  allowUserSwitch?: boolean;
   promptTimeoutMs?: number;
   /** How long a discovered model catalog stays cached. Default 5 minutes. */
   modelCacheTtlMs?: number;
@@ -865,11 +868,10 @@ export function createAntigravityDriver(options: AntigravityDriverOptions = {}):
     };
   };
 
-  const acpArgs = (fullPermissions: boolean, logFile?: string) => [
+  const acpArgs = (fullPermissions: boolean, logFile?: string, includeGeminiDir = true) => [
     ...prefixArgs,
     "acp",
-    "--gemini-dir",
-    geminiDir,
+    ...(includeGeminiDir ? ["--gemini-dir", geminiDir] : []),
     "--app-data-dir",
     "antigravity-acp",
     ...(logFile ? ["--log-file", logFile] : []),
@@ -982,20 +984,31 @@ export function createAntigravityDriver(options: AntigravityDriverOptions = {}):
       return providers;
     },
     async openSession(spec) {
-      if (spec.osUser !== undefined && spec.osUser !== userInfo().username) {
+      const otherUser = otherHarnessUser(spec.osUser);
+      if (otherUser && !options.allowUserSwitch) {
         throw new Error(`Antigravity must be launched by the session's OS user: ${spec.osUser}`);
       }
-      ensureProfileDir();
+      if (!otherUser) ensureProfileDir();
       const mcpServers = (spec.mcpServers ?? []).map(mcpServer);
       const { env, apiKey } = buildEnv(spec.env);
-      const sessionTempDir = await mkdtemp(join(tmpdir(), "wildbots-agy-session-"));
+      if (otherUser) {
+        // Under another Unix user, let agy resolve its own $HOME/.gemini instead of the server's home.
+        delete env.GEMINI_HOME;
+      }
+      // When switching users, place the per-session log dir inside spec.cwd (which already carries a
+      // per-user ACL under a 0o700 workspace) so the target Unix user can write acp.log cleanly.
+      const sessionTempDir = otherUser
+        ? await mkdtemp(join(spec.cwd, ".wildbots-agy-"))
+        : await mkdtemp(join(tmpdir(), "wildbots-agy-session-"));
+      if (otherUser) await chmod(sessionTempDir, 0o777);
       const logFile = join(sessionTempDir, "acp.log");
       let session: AntigravitySession | undefined;
       const client = new AcpStdio({
         command,
-        args: acpArgs(spec.fullPermissions, logFile),
+        args: acpArgs(spec.fullPermissions, logFile, !otherUser),
         cwd: spec.cwd,
         env,
+        ...(otherUser ? { osUser: otherUser, headlessFileStorage: !apiKey } : {}),
         requestTimeoutMs: options.requestTimeoutMs ?? 30_000,
         onNotification: (method, params) => session?.onNotification(method, params),
         onRequest: (method, params) =>

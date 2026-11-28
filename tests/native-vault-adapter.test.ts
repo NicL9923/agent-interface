@@ -116,6 +116,7 @@ describe("native vault adapter", () => {
         identifierType: "email",
         hasOtp: true,
         backend: "local",
+        scope: "bot",
         canRemove: true,
       },
     ]);
@@ -250,6 +251,7 @@ describe("native vault adapter", () => {
         name: "GITHUB_TOKEN",
         createdAt: expect.any(String),
         updatedAt: expect.any(String),
+        scope: "bot",
         canRemove: true,
       },
     ]);
@@ -440,5 +442,82 @@ describe("native vault adapter", () => {
     await expect(codePromise).resolves.toEqual({ status: "cancelled" });
     expect(service.hasPending("alpha")).toBe(false);
     expect(changes.length).toBeGreaterThanOrEqual(4);
+  });
+
+  it("supports household and owner scopes for logins and secrets while refusing owner scope on shared bots", async () => {
+    const { store, vault } = setup();
+    store.managedBots.upsertManagedBot({
+      ...store.managedBots.getManagedBot("alpha")!,
+      id: "personal-one",
+      name: "Personal One",
+      shared: false,
+      ownerId: "one",
+    });
+    store.managedBots.upsertManagedBot({
+      ...store.managedBots.getManagedBot("alpha")!,
+      id: "personal-two",
+      name: "Personal Two",
+      shared: false,
+      ownerId: "two",
+    });
+
+    // Shared bot refuses owner scope.
+    await expect(
+      vault({
+        operation: "add_login",
+        profile: "alpha",
+        login: {
+          label: "Private",
+          origin: "https://priv.example.test",
+          identifierType: "username",
+          identifier: "u",
+          password: "p",
+          scope: "owner",
+        },
+      }),
+    ).rejects.toThrow(InvalidInput);
+
+    // Household login is visible across both shared and personal bots.
+    const { id: hhId } = (await vault({
+      operation: "add_login",
+      profile: "alpha",
+      login: {
+        label: "Household Portal",
+        origin: "https://hh.example.test",
+        identifierType: "email",
+        identifier: "family@example.test",
+        password: "hh-password",
+        scope: "household",
+      },
+    })) as { id: string };
+
+    // Owner login is visible only to owner "one"'s personal bots.
+    const { id: ownerId } = (await vault({
+      operation: "add_login",
+      profile: "personal-one",
+      login: {
+        label: "Personal Portal",
+        origin: "https://me.example.test",
+        identifierType: "email",
+        identifier: "me@example.test",
+        password: "me-password",
+        scope: "owner",
+      },
+    })) as { id: string };
+
+    const p1 = (await vault({ operation: "overview", profile: "personal-one" })) as ProfileVault;
+    expect(p1.items.map((i) => [i.id, i.scope])).toEqual([
+      [ownerId, "owner"],
+      [hhId, "household"],
+    ]);
+    const p2 = (await vault({ operation: "overview", profile: "personal-two" })) as ProfileVault;
+    expect(p2.items.map((i) => [i.id, i.scope])).toEqual([[hhId, "household"]]);
+
+    expect(
+      await vault({ operation: "remove_login", profile: "beta", itemId: hhId, scope: "household" }),
+    ).toEqual({ removed: true });
+    expect(
+      ((await vault({ operation: "overview", profile: "alpha" })) as ProfileVault).items,
+    ).toEqual([]);
   });
 });

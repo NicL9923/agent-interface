@@ -85,6 +85,9 @@ struct PreferencesView: View {
                 }
               }
             }
+          NavigationLink { IntegrationsView() } label: {
+            settingsRow("Integrations & MCP", icon: "puzzlepiece.extension", detail: "Custom MCP servers, OAuth, and API keys")
+          }.accessibilityIdentifier("integrations")
           // Hidden while the server has no Mac link key, and on servers from before Mac links.
           if let macs, macs.available {
             NavigationLink { MacsView(list: $macs) } label: {

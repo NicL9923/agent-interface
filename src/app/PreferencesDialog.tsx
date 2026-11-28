@@ -53,6 +53,7 @@ export function PreferencesDialog({
   onSignOut,
   signOutOnDeviceOnly = false,
   onComputer,
+  onIntegrations,
   onShortcuts,
   closer,
 }: {
@@ -70,6 +71,7 @@ export function PreferencesDialog({
   onSignOut: () => Promise<void>;
   signOutOnDeviceOnly?: boolean;
   onComputer: () => void;
+  onIntegrations?: () => void;
   onShortcuts: () => void;
   /** Where this sheet offers its own close to the app. See close-request.ts. */
   closer?: RefObject<SheetClose | null>;
@@ -231,6 +233,14 @@ export function PreferencesDialog({
                 detail="Shared desktop and terminal"
                 onClick={onComputer}
               />
+              {onIntegrations && (
+                <NavRow
+                  icon="plug"
+                  label="Integrations & MCP"
+                  detail="Custom MCP servers, OAuth, and API keys"
+                  onClick={onIntegrations}
+                />
+              )}
             </div>
 
             <MacSettings />

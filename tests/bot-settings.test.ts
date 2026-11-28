@@ -1002,6 +1002,7 @@ describe("MCP servers in Access", () => {
       ["notes", false],
       ["retired", true],
     ]);
+    expect(group.textContent).toContain("Not configured");
     expect(group.textContent).toContain("Saved, but no longer reported by this server");
     await act(async () => checkbox("notes").click());
     await click("Save changes");
@@ -1010,6 +1011,43 @@ describe("MCP servers in Access", () => {
       expect.objectContaining({ enabledMcpServers: ["calendar", "retired", "notes"] }),
       "PATCH",
     );
+  });
+
+  it("lets a person explicitly remove an unconfigured saved MCP server", async () => {
+    await remount({
+      bootstrap: advanced,
+      bot: {
+        ...bot,
+        availableMcpServers: ["calendar"],
+        enabledMcpServers: ["calendar", "retired"],
+      },
+    });
+    const group = container.querySelector('[aria-labelledby="settings-mcp-heading"]')!;
+    expect(group.textContent).toContain("Not configured");
+    await click("Remove", group);
+    await click("Save changes");
+    expect(write).toHaveBeenCalledExactlyOnceWith(
+      "/bots/shared",
+      expect.objectContaining({ enabledMcpServers: ["calendar"] }),
+      "PATCH",
+    );
+  });
+
+  it("hides the legacy Hermes Tools section in Behavior when tools capability is unsupported", async () => {
+    await act(async () => root.unmount());
+    ({ container, root } = mountRoot());
+    await render({
+      bootstrap: {
+        ...bootstrap,
+        capabilities: {
+          ...bootstrap.capabilities,
+          tools: { supported: false, reason: "Tools are managed natively." },
+        },
+      },
+    });
+    await click("Behavior");
+    expect(container.querySelector('.catalog-editor[aria-label="Tools"]')).toBeNull();
+    expect(container.querySelector('.catalog-editor[aria-label="Skills"]')).not.toBeNull();
   });
 
   it("is hidden in Simple presentation, which still sends saved servers unchanged", async () => {

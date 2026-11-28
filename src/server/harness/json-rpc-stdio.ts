@@ -3,6 +3,7 @@
  * See the MIT license notice in codex-driver.ts.
  */
 import { spawn, type SpawnOptionsWithoutStdio } from "node:child_process";
+import { filterHarnessEnv, otherHarnessUser, spawnHarnessProcess } from "./process-spawn.js";
 
 export type JsonRpcId = string | number;
 
@@ -32,6 +33,7 @@ interface StdioOptions {
   args: readonly string[];
   cwd?: SpawnOptionsWithoutStdio["cwd"];
   env?: NodeJS.ProcessEnv;
+  osUser?: string;
   requestTimeoutMs?: number;
   onNotification?(notification: JsonRpcNotification): void;
   onRequest?(
@@ -61,14 +63,27 @@ function isId(value: unknown): value is JsonRpcId {
 }
 
 export function openJsonRpcStdio(options: StdioOptions) {
-  const ownProcessGroup = process.platform !== "win32";
-  const child = spawn(options.command, options.args, {
-    cwd: options.cwd,
-    env: options.env,
-    detached: ownProcessGroup,
-    stdio: "pipe",
-    windowsHide: true,
-  });
+  const otherUser = otherHarnessUser(options.osUser);
+  const ownProcessGroup = !otherUser && process.platform !== "win32";
+  let closeProcess: (() => Promise<void>) | undefined;
+  const child = (() => {
+    if (otherUser) {
+      const launched = spawnHarnessProcess(options.command, options.args, {
+        cwd: typeof options.cwd === "string" ? options.cwd : process.cwd(),
+        osUser: otherUser,
+        env: filterHarnessEnv(options.env),
+      });
+      closeProcess = launched.close;
+      return launched.child;
+    }
+    return spawn(options.command, options.args, {
+      cwd: options.cwd,
+      env: options.env,
+      detached: ownProcessGroup,
+      stdio: "pipe",
+      windowsHide: true,
+    });
+  })();
   const pending = new Map<number, PendingRequest>();
   const incoming = new Map<JsonRpcId, AbortController>();
   const lineParts: Buffer[] = [];
@@ -114,6 +129,11 @@ export function openJsonRpcStdio(options: StdioOptions) {
 
     // EOF lets the peer flush its state. Escalate if it or a descendant keeps the pipes open.
     child.stdin.end();
+    if (closeProcess) {
+      terminateTimer = setTimeout(() => void closeProcess?.(), EXIT_GRACE_MS);
+      finishTimer = setTimeout(finish, 3 * EXIT_GRACE_MS);
+      return;
+    }
     terminateTimer = setTimeout(() => signalProcess("SIGTERM"), EXIT_GRACE_MS);
     killTimer = setTimeout(() => signalProcess("SIGKILL"), 2 * EXIT_GRACE_MS);
     finishTimer = setTimeout(finish, 3 * EXIT_GRACE_MS);

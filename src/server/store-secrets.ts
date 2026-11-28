@@ -39,9 +39,23 @@ function extractNestedSecretValues(name: string, rawValue: string): string[] {
   try {
     const parsed = JSON.parse(rawValue) as Record<string, unknown>;
     const values: string[] = [];
-    for (const field of ["password", "otpSecret", "token"]) {
-      const value = parsed[field];
-      if (typeof value === "string" && value.length >= 6) values.push(value);
+    const secretFields = [
+      "password",
+      "otpSecret",
+      "token",
+      "accessToken",
+      "refreshToken",
+      "clientSecret",
+    ];
+    const collect = (obj: Record<string, unknown>) => {
+      for (const field of secretFields) {
+        const value = obj[field];
+        if (typeof value === "string" && value.length >= 6) values.push(value);
+      }
+    };
+    collect(parsed);
+    if (parsed.oauth && typeof parsed.oauth === "object" && !Array.isArray(parsed.oauth)) {
+      collect(parsed.oauth as Record<string, unknown>);
     }
     return values.length ? values : [rawValue];
   } catch {
@@ -49,7 +63,7 @@ function extractNestedSecretValues(name: string, rawValue: string): string[] {
   }
 }
 
-function visibleScopes(bot: SecretBotContext): SecretScope[] {
+export function visibleScopes(bot: SecretBotContext): SecretScope[] {
   return [
     { kind: "bot", id: bot.botId },
     ...(bot.shared === false && bot.ownerId ? [{ kind: "owner" as const, id: bot.ownerId }] : []),

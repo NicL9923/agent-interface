@@ -2,7 +2,7 @@
 import { act, createElement } from "react";
 import type { Root } from "react-dom/client";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { IntegrationList } from "../src/components/IntegrationsPanel";
+import { IntegrationsDialog, IntegrationList } from "../src/components/IntegrationsPanel";
 import { ApiError, api, write } from "../src/client-api";
 import type { IntegrationCatalog, IntegrationConnection } from "../src/shared/integrations";
 import { advance, button, click, mountRoot, typeInto } from "./ui-harness";
@@ -315,4 +315,75 @@ it("presents Apple as a local iPhone handoff rather than an unchecked server acc
   expect(card.textContent).not.toContain("Last checked");
   expect(card.textContent).not.toContain("Setup needed");
   expect(card.querySelector(".actions")).toBeNull();
+});
+
+it("renders IntegrationsDialog and submits scoped OAuth custom MCP connections", async () => {
+  Object.defineProperty(HTMLDialogElement.prototype, "showModal", {
+    configurable: true,
+    value: function (this: HTMLDialogElement) {
+      this.open = true;
+    },
+  });
+  Object.defineProperty(HTMLDialogElement.prototype, "close", {
+    configurable: true,
+    value: function (this: HTMLDialogElement) {
+      this.open = false;
+    },
+  });
+  vi.mocked(write).mockResolvedValueOnce({
+    kind: "redirect",
+    status: "pending",
+    flowId: "flow_12345678901234567890",
+    url: "http://127.0.0.1:13773/oauth/authorize?state=abc",
+    message: "Finish signing in to t3code in your browser.",
+    callbackInput: true,
+  });
+  const onClose = vi.fn();
+  await act(async () =>
+    root.render(
+      createElement(IntegrationsDialog, {
+        bots: [
+          { id: "bot", name: "Helper", activity: "idle", shared: true, model: "m" },
+          { id: "mine", name: "Personal", activity: "idle", shared: false, model: "m" },
+        ],
+        initialBotId: "bot",
+        onClose,
+      }),
+    ),
+  );
+  expect(container.querySelector("#integrations-dialog-title")?.textContent).toBe(
+    "Integrations & MCP",
+  );
+  await click("Add custom MCP connection");
+  const form = container.querySelector<HTMLFormElement>(".integration-custom form")!;
+  await typeInto(form.querySelector<HTMLInputElement>("input[pattern]")!, "t3code");
+  await typeInto(
+    form.querySelector<HTMLInputElement>('input[type="url"]')!,
+    "http://127.0.0.1:13773/mcp",
+  );
+  const selects = form.querySelectorAll<HTMLSelectElement>("select");
+  await act(async () => {
+    selects[0]!.value = "household";
+    selects[0]!.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  await act(async () => {
+    selects[1]!.value = "oauth";
+    selects[1]!.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  const scopesInput = form.querySelector<HTMLInputElement>(
+    'input[placeholder*="Auto-discovered"]',
+  )!;
+  await typeInto(scopesInput, "orchestration:read orchestration:operate");
+  await act(async () => {
+    form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+  });
+  expect(write).toHaveBeenCalledWith("/integrations/mcp", {
+    profile: "bot",
+    name: "t3code",
+    url: "http://127.0.0.1:13773/mcp",
+    auth: "oauth",
+    token: undefined,
+    scope: "household",
+    oauthScopes: "orchestration:read orchestration:operate",
+  });
 });

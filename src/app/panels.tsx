@@ -6,6 +6,7 @@ import { useDelayedStatus } from "./use-delayed-status";
 export const loadBotSettings = () => import("../BotSettings");
 export const loadRoutineResults = () => import("../components/RoutineResults");
 export const loadUsagePanel = () => import("../components/UsagePanel");
+export const loadIntegrationsDialog = () => import("../components/IntegrationsPanel");
 export const loadComputerPanel = () => import("../components/ComputerPanel");
 export const loadBotDetails = () => import("./BotDetails");
 export const loadPreferencesDialog = () => import("./PreferencesDialog");
@@ -27,6 +28,9 @@ export const RoutineResults = lazy(() =>
 );
 export const UsagePanel = lazy(() =>
   loadUsagePanel().then((module) => ({ default: module.UsagePanel })),
+);
+export const IntegrationsDialog = lazy(() =>
+  loadIntegrationsDialog().then((module) => ({ default: module.IntegrationsDialog })),
 );
 export const ComputerPanel = lazy(() =>
   loadComputerPanel().then((module) => ({ default: module.ComputerPanel })),

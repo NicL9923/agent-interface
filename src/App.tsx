@@ -79,6 +79,7 @@ import {
   CommandPalette,
   ComputerPanel,
   DiscoveryPanel,
+  IntegrationsDialog,
   UsagePanel,
   GroupCreate,
   GroupRoomView,
@@ -1401,7 +1402,18 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
             onSignOut={signOut}
             signOutOnDeviceOnly={!canChangeAccounts()}
             onComputer={() => open({ kind: "computer" })}
+            onIntegrations={() => open({ kind: "integrations", botId: botId || boot.bots[0]?.id })}
             onShortcuts={showShortcuts}
+          />
+        </Loading>
+      )}
+      {panel?.kind === "integrations" && (
+        <Loading>
+          <IntegrationsDialog
+            bots={boot.bots}
+            initialBotId={panel.botId ?? (botId || boot.bots[0]?.id)}
+            accountScope={boot.user.id}
+            onClose={() => closePanels("integrations")}
           />
         </Loading>
       )}

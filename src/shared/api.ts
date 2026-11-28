@@ -46,6 +46,7 @@ import type {
   IntegrationCatalog,
   IntegrationConnection,
   IntegrationFlow,
+  IntegrationScope,
 } from "./integrations.js";
 import type { LegacyMascotAvatar } from "./avatar-legacy.js";
 import type {
@@ -53,6 +54,7 @@ import type {
   AddVaultSecret,
   ProfileVault,
   SecureRequestAnswer,
+  VaultItemScope,
   VaultResponse,
 } from "./vault.js";
 import type { RoutineRunPage } from "./routine-runs.js";
@@ -558,15 +560,15 @@ export interface ApiRoutes {
   // --- Integrations ---
   "GET /integrations": { query: { profile: string }; response: IntegrationCatalog };
   "POST /integrations/:id/check": {
-    body: { profile: string; fields?: Record<string, string> };
+    body: { profile: string; fields?: Record<string, string>; scope?: IntegrationScope };
     response: IntegrationConnection | IntegrationFlow | IntegrationCatalog | Ok;
   };
   "POST /integrations/:id/connect": {
-    body: { profile: string; fields?: Record<string, string> };
+    body: { profile: string; fields?: Record<string, string>; scope?: IntegrationScope };
     response: IntegrationFlow | IntegrationConnection;
   };
   "POST /integrations/:id/disconnect": {
-    body: { profile: string; fields?: Record<string, string> };
+    body: { profile: string; fields?: Record<string, string>; scope?: IntegrationScope };
     response: IntegrationConnection | IntegrationFlow | Ok;
   };
   "POST /integrations/mcp": {
@@ -626,9 +628,15 @@ export interface ApiRoutes {
   // --- Vault & secure requests ---
   "GET /bots/:id/vault": { response: ProfileVault };
   "POST /bots/:id/vault/logins": { body: AddVaultLogin; response: VaultResponse };
-  "DELETE /bots/:id/vault/logins/:itemId": { response: VaultResponse };
+  "DELETE /bots/:id/vault/logins/:itemId": {
+    query: { scope?: VaultItemScope };
+    response: VaultResponse;
+  };
   "POST /bots/:id/vault/secrets": { body: AddVaultSecret; response: VaultResponse };
-  "DELETE /bots/:id/vault/secrets/:name": { response: VaultResponse };
+  "DELETE /bots/:id/vault/secrets/:name": {
+    query: { scope?: VaultItemScope };
+    response: VaultResponse;
+  };
   "PUT /bots/:id/vault/sources/:source": { body: { enabled: boolean }; response: VaultResponse };
   "POST /bots/:id/vault/sources/:source/unlock": {
     body: { password: string };

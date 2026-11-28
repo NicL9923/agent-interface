@@ -16,7 +16,7 @@ import { MacRepository } from "./store-macs.js";
 import { FileKeyRepository } from "./store-files.js";
 import { ManagedBotRepository } from "./store-bots.js";
 import { TranscriptRepository } from "./store-transcripts.js";
-import { SecretRepository } from "./store-secrets.js";
+import { SecretRepository, type HeadnetVaultClient } from "./store-secrets.js";
 import { MemorySkillsRepository } from "./store-memory.js";
 import { NativeRoutineRepository } from "./store-native-routines.js";
 import { NativeGroupRepository } from "./group-coordinator.js";
@@ -73,7 +73,9 @@ export class Store {
   readonly confirmations: ConfirmationRepository;
   readonly channels: ChannelRepository;
   private secretRepository?: SecretRepository;
-  constructor(path: string) {
+  private readonly headnetVault?: HeadnetVaultClient;
+  constructor(path: string, options: { headnetVault?: HeadnetVaultClient } = {}) {
+    this.headnetVault = options.headnetVault;
     this.database = new StoreDatabase(path);
     this.db = this.database.db;
     this.accounts = new AccountRepository(this.database);
@@ -126,7 +128,9 @@ export class Store {
    * saves a new one, and a database nothing asks for a secret should never gain a key.
    */
   get secrets(): SecretRepository {
-    return (this.secretRepository ??= new SecretRepository(this.database));
+    return (this.secretRepository ??= new SecretRepository(this.database, {
+      ...(this.headnetVault ? { headnetVault: this.headnetVault } : {}),
+    }));
   }
   close() {
     this.database.close();

@@ -25,6 +25,24 @@ export const reservedHarnessEnvironment = (key: string) =>
     key,
   );
 
+/** Returns only safe, non-reserved string entries from a process environment for cross-user spawns. */
+export function filterHarnessEnv(env?: NodeJS.ProcessEnv): Record<string, string> {
+  const clean: Record<string, string> = {};
+  if (!env) return clean;
+  for (const [key, value] of Object.entries(env)) {
+    if (
+      typeof value !== "string" ||
+      !envName.test(key) ||
+      reservedHarnessEnvironment(key) ||
+      value.includes("\0")
+    ) {
+      continue;
+    }
+    clean[key] = value;
+  }
+  return clean;
+}
+
 function explicitEnvironment(overrides: Record<string, string> = {}) {
   const env: Record<string, string> = Object.create(null);
   for (const [key, value] of Object.entries(overrides)) {
@@ -50,12 +68,13 @@ function signalGroup(pid: number, signal: NodeJS.Signals | 0): boolean {
 const supervise = `
   const { spawn } = require("node:child_process");
   const { userInfo } = require("node:os");
-  const [keys, command, ...args] = process.argv.slice(1);
+  const [keys, headless, command, ...args] = process.argv.slice(1);
   const { homedir, username, shell } = userInfo();
   const env = {
     HOME: homedir, USER: username, LOGNAME: username, SHELL: shell ?? "/bin/sh",
     PATH: homedir + "/.local/bin:${systemPath}",
   };
+  if (headless === "1") env.SSH_CONNECTION = "127.0.0.1 0 127.0.0.1 0";
   for (const key of JSON.parse(keys)) {
     if (process.env[key] !== undefined) env[key] = process.env[key];
   }
@@ -94,6 +113,8 @@ export interface HarnessProcessOptions {
   osUser?: string;
   /** Session-scoped values supplied by trusted server configuration. */
   env?: Record<string, string>;
+  /** Sets a loopback SSH_CONNECTION inside the child so headless CLIs (e.g. Antigravity) use file storage. */
+  headlessFileStorage?: boolean;
 }
 
 export function spawnHarnessProcess(
@@ -130,6 +151,7 @@ export function spawnHarnessProcess(
         supervise,
         "--",
         JSON.stringify([...locale, ...Object.keys(explicit)]),
+        options.headlessFileStorage ? "1" : "0",
         command,
         ...args,
       ]

@@ -10,7 +10,7 @@
  * `id`, events never do; extension dialogs block until an `extension_ui_response`).
  */
 import { spawn, type ChildProcess } from "node:child_process";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
@@ -26,6 +26,7 @@ import type {
   HarnessSessionSpec,
   HarnessTurnInput,
 } from "./driver.js";
+import { filterHarnessEnv, otherHarnessUser, spawnHarnessProcess } from "./process-spawn.js";
 
 export interface PiDriverOptions {
   /** Executable to run. Defaults to `pi` on PATH. */
@@ -36,6 +37,8 @@ export interface PiDriverOptions {
   env?: Record<string, string>;
   probeTimeoutMs?: number;
   requestTimeoutMs?: number;
+  /** Opt in to spawning sessions under another Unix user via `sudo -n -u <osUser>`. Default false. */
+  allowUserSwitch?: boolean;
   /** Time between SIGTERM and SIGKILL when closing a session. */
   terminationGraceMs?: number;
   /** Directory for per-session temp files. Defaults to `os.tmpdir()`. */
@@ -261,6 +264,7 @@ interface PiRpcProcessOptions {
   args: string[];
   cwd: string;
   env: NodeJS.ProcessEnv;
+  osUser?: string;
   requestTimeoutMs: number;
   onRecord: (record: PiRecord) => void;
   onExit: (detail: string) => void;
@@ -269,6 +273,7 @@ interface PiRpcProcessOptions {
 /** One `pi --mode rpc` child with request/response correlation and process-group teardown. */
 class PiRpcProcess {
   private readonly child: ChildProcess;
+  private readonly closeProcess?: () => Promise<void>;
   private readonly pending = new Map<string, PendingRequest>();
   private nextId = 0;
   private exited = false;
@@ -276,13 +281,24 @@ class PiRpcProcess {
   private readonly exitPromise: Promise<void>;
 
   constructor(private readonly options: PiRpcProcessOptions) {
-    // Detached so close() can signal the whole group, including extension-spawned MCP servers.
-    this.child = spawn(options.command, options.args, {
-      cwd: options.cwd,
-      env: options.env,
-      stdio: ["pipe", "pipe", "pipe"],
-      detached: process.platform !== "win32",
-    });
+    const otherUser = otherHarnessUser(options.osUser);
+    if (otherUser) {
+      const launched = spawnHarnessProcess(options.command, options.args, {
+        cwd: options.cwd,
+        osUser: otherUser,
+        env: filterHarnessEnv(options.env),
+      });
+      this.child = launched.child;
+      this.closeProcess = launched.close;
+    } else {
+      // Detached so close() can signal the whole group, including extension-spawned MCP servers.
+      this.child = spawn(options.command, options.args, {
+        cwd: options.cwd,
+        env: options.env,
+        stdio: ["pipe", "pipe", "pipe"],
+        detached: process.platform !== "win32",
+      });
+    }
     const stdoutDone = new Promise<void>((resolve) => {
       this.child.stdout!.once("end", resolve);
       this.child.stdout!.once("error", () => resolve());
@@ -414,6 +430,10 @@ class PiRpcProcess {
   async terminate(graceMs: number): Promise<void> {
     this.failAll(new PiRpcError("terminate", "pi process was stopped"));
     if (this.exited || this.child.pid === undefined) return this.exitPromise;
+    if (this.closeProcess) {
+      await this.closeProcess();
+      return this.exitPromise;
+    }
     if (this.signal("SIGTERM")) {
       let timer: NodeJS.Timeout | undefined;
       const timedOut = await Promise.race([
@@ -739,6 +759,7 @@ class PiHarnessSession implements HarnessSession {
       args: init.args,
       cwd: init.spec.cwd,
       env: init.env,
+      osUser: init.spec.osUser,
       requestTimeoutMs: init.requestTimeoutMs,
       onRecord: (record) => this.handleRecord(record),
       onExit: (detail) => void this.handleExit(detail),
@@ -1209,7 +1230,8 @@ export function createPiDriver(options: PiDriverOptions = {}): HarnessDriver {
   }
 
   async function openSession(spec: HarnessSessionSpec): Promise<HarnessSession> {
-    if (spec.osUser !== undefined && spec.osUser !== os.userInfo().username) {
+    const otherUser = otherHarnessUser(spec.osUser);
+    if (otherUser && !options.allowUserSwitch) {
       throw new Error(
         `The Pi driver cannot run as OS user ${spec.osUser}; it runs as ${os.userInfo().username}.`,
       );
@@ -1218,8 +1240,12 @@ export function createPiDriver(options: PiDriverOptions = {}): HarnessDriver {
     const needsBridge = mcpServers.length > 0 || !spec.fullPermissions;
     const needsTemp = needsBridge || (spec.systemPrompt?.length ?? 0) > 0;
     const tempDir = needsTemp
-      ? await mkdtemp(path.join(options.tempDir ?? os.tmpdir(), "wildbots-pi-"))
+      ? await mkdtemp(
+          path.join(otherUser ? spec.cwd : (options.tempDir ?? os.tmpdir()), ".wildbots-pi-"),
+        )
       : undefined;
+    if (tempDir !== undefined && otherUser) await chmod(tempDir, 0o755);
+    const fileMode = otherUser ? 0o644 : 0o600;
     const args = [...prefixArgs, "--mode", "rpc"];
     if (spec.resumeSessionId !== undefined) args.push("--session", spec.resumeSessionId);
     if (spec.provider !== undefined) args.push("--provider", spec.provider);
@@ -1235,17 +1261,17 @@ export function createPiDriver(options: PiDriverOptions = {}): HarnessDriver {
         // Pi reads --append-system-prompt from a file when the value is an existing path, which
         // keeps a large or private prompt out of argv and `ps`.
         const promptPath = path.join(tempDir, "system-prompt.md");
-        await writeFile(promptPath, spec.systemPrompt, { mode: 0o600 });
+        await writeFile(promptPath, spec.systemPrompt, { mode: fileMode });
         args.push("--append-system-prompt", promptPath);
       }
       if (tempDir !== undefined && needsBridge) {
         const extensionPath = path.join(tempDir, PI_BRIDGE_EXTENSION_FILENAME);
-        await writeFile(extensionPath, PI_BRIDGE_EXTENSION_SOURCE, { mode: 0o600 });
+        await writeFile(extensionPath, PI_BRIDGE_EXTENSION_SOURCE, { mode: fileMode });
         args.push("--extension", extensionPath);
         if (!spec.fullPermissions) env[PI_APPROVAL_ENV] = "required";
         if (mcpServers.length > 0) {
           const configPath = path.join(tempDir, "mcp-servers.json");
-          await writeFile(configPath, JSON.stringify({ servers: mcpServers }), { mode: 0o600 });
+          await writeFile(configPath, JSON.stringify({ servers: mcpServers }), { mode: fileMode });
           env[PI_MCP_CONFIG_ENV] = configPath;
         }
       }

@@ -1,5 +1,6 @@
+import { createHash } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { Conflict, InvalidInput, NotFound } from "../src/shared/errors.js";
+import { InvalidInput, NotFound } from "../src/shared/errors.js";
 import type { ManagedBotRecord } from "../src/shared/harness.js";
 import type {
   IntegrationCatalog,
@@ -17,7 +18,14 @@ afterEach(() => {
   for (const cleanup of cleanups.splice(0).reverse()) cleanup();
 });
 
-function setup(options: { env?: NodeJS.ProcessEnv } = {}) {
+function setup(
+  options: {
+    env?: NodeJS.ProcessEnv;
+    fetchImpl?: typeof fetch;
+    nowMs?: () => number;
+    useDefaultProbe?: boolean;
+  } = {},
+) {
   const store = new Store(":memory:");
   store.managedBots.upsertCredential({
     id: "cred-1",
@@ -27,7 +35,11 @@ function setup(options: { env?: NodeJS.ProcessEnv } = {}) {
     envVar: "OPENAI_API_KEY",
     allowedHarnesses: ["codex"],
   });
-  const mkBot = (id: string, name: string): ManagedBotRecord => ({
+  const mkBot = (
+    id: string,
+    name: string,
+    overrides: Partial<ManagedBotRecord> = {},
+  ): ManagedBotRecord => ({
     id,
     name,
     description: "",
@@ -46,9 +58,19 @@ function setup(options: { env?: NodeJS.ProcessEnv } = {}) {
     enabledMcpServers: ["wildbots"],
     createdAt: 1_790_000_000_000,
     updatedAt: 1_790_000_000_000,
+    ...overrides,
   });
   store.managedBots.upsertManagedBot(mkBot("alpha", "Alpha"));
   store.managedBots.upsertManagedBot(mkBot("beta", "Beta"));
+  store.managedBots.upsertManagedBot(
+    mkBot("personal-one", "Personal One", { shared: false, ownerId: "one" }),
+  );
+  store.managedBots.upsertManagedBot(
+    mkBot("personal-one-b", "Personal One B", { shared: false, ownerId: "one" }),
+  );
+  store.managedBots.upsertManagedBot(
+    mkBot("personal-two", "Personal Two", { shared: false, ownerId: "two" }),
+  );
   const requireBot = (id: string) => {
     const bot = store.managedBots.getManagedBot(id);
     if (!bot || bot.archivedAt != null) throw new NotFound("Assistant not found.");
@@ -64,8 +86,10 @@ function setup(options: { env?: NodeJS.ProcessEnv } = {}) {
     store,
     requireBot,
     env: options.env ?? { OPENAI_API_KEY: "host-openai-key" },
-    probeMcp,
+    ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
+    ...(options.useDefaultProbe ? {} : { probeMcp }),
     now: () => "2026-11-25T20:00:00.000Z",
+    ...(options.nowMs ? { nowMs: options.nowMs } : {}),
   });
   cleanups.push(() => store.close());
   return { store, handler, probeMcp };
@@ -206,7 +230,7 @@ describe("native integrations and custom MCP manager", () => {
     expect(store.managedBots.getManagedBot("alpha")?.enabledMcpServers).not.toContain("linear");
   });
 
-  it("refuses reserved MCP names, cloud metadata URLs, embedded URL credentials, oauth, and missing bearer tokens", async () => {
+  it("refuses reserved MCP names, cloud metadata URLs, embedded URL credentials, missing oauth callback URI, and missing bearer tokens", async () => {
     const { handler } = setup();
     await expect(
       handler.handle({
@@ -237,7 +261,7 @@ describe("native integrations and custom MCP manager", () => {
         profile: "alpha",
         mcp: { name: "oauthsrv", url: "https://mcp.example.test", auth: "oauth" },
       }),
-    ).rejects.toThrow(Conflict);
+    ).rejects.toThrow(InvalidInput);
 
     await expect(
       handler.handle({
@@ -261,5 +285,305 @@ describe("native integrations and custom MCP manager", () => {
         connection: "key:brave",
       }),
     ).toEqual({ status: "expired" });
+  });
+
+  it("supports household, owner, and bot scopes for MCP servers and API keys with per-bot enablement and precedence", async () => {
+    const { store, handler } = setup();
+
+    // Configure Home Assistant MCP once at household scope.
+    await handler.handle({
+      operation: "add_mcp",
+      profile: "alpha",
+      mcp: {
+        name: "home-assistant",
+        url: "https://ha.example.test/mcp",
+        auth: "bearer",
+        token: "ha-household-token-123",
+        scope: "household",
+      },
+    });
+    // Both alpha and beta see it in mcpServersForBot without duplicating secrets, while only alpha enabled it so far.
+    expect(handler.mcpServersForBot("alpha").map((s) => s.name)).toContain("home-assistant");
+    expect(handler.mcpServersForBot("beta").map((s) => s.name)).toContain("home-assistant");
+    expect(store.managedBots.getManagedBot("alpha")?.enabledMcpServers).toContain("home-assistant");
+    expect(store.managedBots.getManagedBot("beta")?.enabledMcpServers).not.toContain(
+      "home-assistant",
+    );
+
+    // Owner scope is refused on shared bots, allowed on personal bots, and isolated to that owner's personal bots.
+    await expect(
+      handler.handle({
+        operation: "add_mcp",
+        profile: "alpha",
+        mcp: {
+          name: "priv",
+          url: "https://priv.example.test/mcp",
+          auth: "none",
+          scope: "owner",
+        },
+      }),
+    ).rejects.toThrow(InvalidInput);
+
+    await handler.handle({
+      operation: "add_mcp",
+      profile: "personal-one",
+      mcp: {
+        name: "personal-github",
+        url: "https://gh.example.test/mcp",
+        auth: "bearer",
+        token: "owner-one-token-secret",
+        scope: "owner",
+      },
+    });
+    expect(handler.mcpServersForBot("personal-one").map((s) => s.name)).toContain(
+      "personal-github",
+    );
+    expect(handler.mcpServersForBot("personal-one-b").map((s) => s.name)).toContain(
+      "personal-github",
+    );
+    expect(handler.mcpServersForBot("personal-two").map((s) => s.name)).not.toContain(
+      "personal-github",
+    );
+    expect(handler.mcpServersForBot("alpha").map((s) => s.name)).not.toContain("personal-github");
+
+    // Scoped API key precedence: household applies to everyone, bot overrides household.
+    await handler.handle({
+      operation: "connect",
+      profile: "alpha",
+      id: "key:brave",
+      scope: "household",
+      fields: { api_key: "brave-household-key" },
+    });
+    expect(handler.envForBot("alpha").BRAVE_API_KEY).toBe("brave-household-key");
+    expect(handler.envForBot("beta").BRAVE_API_KEY).toBe("brave-household-key");
+
+    await handler.handle({
+      operation: "connect",
+      profile: "alpha",
+      id: "key:brave",
+      scope: "bot",
+      fields: { api_key: "brave-alpha-override" },
+    });
+    expect(handler.envForBot("alpha").BRAVE_API_KEY).toBe("brave-alpha-override");
+    expect(handler.envForBot("beta").BRAVE_API_KEY).toBe("brave-household-key");
+
+    // Disconnecting household MCP cleans up across affected bots.
+    await handler.handle({
+      operation: "disconnect",
+      profile: "beta",
+      id: "mcp:home-assistant",
+      scope: "household",
+    });
+    expect(handler.mcpServersForBot("alpha").map((s) => s.name)).not.toContain("home-assistant");
+    expect(store.managedBots.getManagedBot("alpha")?.enabledMcpServers).not.toContain(
+      "home-assistant",
+    );
+  });
+
+  it("completes full MCP OAuth 2.0 discovery, RFC 7591 DCR, PKCE S256 callback, single-flight refresh, and invalid_grant expiry (including T3 Code loopback /mcp)", async () => {
+    let clockMs = 1_790_000_000_000;
+    let refreshCount = 0;
+    let refreshMode: "ok" | "invalid_grant" = "ok";
+    let capturedChallenge = "";
+    let capturedTokenParams: URLSearchParams | undefined;
+
+    const fakeFetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url === "http://127.0.0.1:13773/mcp") {
+        const auth = new Headers(init?.headers).get("Authorization");
+        if (!auth) {
+          return new Response(JSON.stringify({ error: "unauthorized" }), {
+            status: 401,
+            headers: {
+              "WWW-Authenticate":
+                'Bearer resource_metadata="http://127.0.0.1:13773/.well-known/oauth-protected-resource/mcp", scope="orchestration:read orchestration:operate"',
+            },
+          });
+        }
+        if (auth === "Bearer t3-access-v1" || auth === "Bearer t3-access-v2") {
+          return new Response(JSON.stringify({ jsonrpc: "2.0", id: 1, result: {} }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        return new Response("unauthorized", { status: 401 });
+      }
+      if (url === "http://127.0.0.1:13773/.well-known/oauth-protected-resource/mcp") {
+        return new Response(
+          JSON.stringify({
+            resource: "http://127.0.0.1:13773/mcp",
+            authorization_servers: ["http://127.0.0.1:13773"],
+            scopes_supported: ["orchestration:read", "orchestration:operate"],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url === "http://127.0.0.1:13773/.well-known/oauth-authorization-server") {
+        return new Response(
+          JSON.stringify({
+            issuer: "http://127.0.0.1:13773",
+            authorization_endpoint: "http://127.0.0.1:13773/oauth/authorize",
+            token_endpoint: "http://127.0.0.1:13773/oauth/token",
+            registration_endpoint: "http://127.0.0.1:13773/oauth/register",
+            code_challenge_methods_supported: ["S256"],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url === "http://127.0.0.1:13773/oauth/register") {
+        const rawBody = typeof init?.body === "string" ? init.body : "{}";
+        const body = JSON.parse(rawBody) as { redirect_uris: string[] };
+        expect(body.redirect_uris).toEqual([
+          "https://wildbots.example.test/integrations/mcp/callback",
+        ]);
+        return new Response(
+          JSON.stringify({ client_id: "dcr-client-123", client_secret: "dcr-secret-canary-456" }),
+          { status: 201, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url === "http://127.0.0.1:13773/oauth/token") {
+        const rawBody = typeof init?.body === "string" ? init.body : "";
+        const params = new URLSearchParams(rawBody);
+        capturedTokenParams = params;
+        if (params.get("grant_type") === "authorization_code") {
+          const verifier = params.get("code_verifier") ?? "";
+          const computed = createHash("sha256").update(verifier).digest("base64url");
+          expect(computed).toBe(capturedChallenge);
+          return new Response(
+            JSON.stringify({
+              access_token: "t3-access-v1",
+              refresh_token: "t3-refresh-v1",
+              expires_in: 300,
+              scope: "orchestration:read orchestration:operate",
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        if (params.get("grant_type") === "refresh_token") {
+          refreshCount += 1;
+          if (refreshMode === "invalid_grant") {
+            return new Response(JSON.stringify({ error: "invalid_grant" }), {
+              status: 400,
+              headers: { "Content-Type": "application/json" },
+            });
+          }
+          return new Response(
+            JSON.stringify({
+              access_token: "t3-access-v2",
+              refresh_token: "t3-refresh-v2",
+              expires_in: 3600,
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+      }
+      return new Response("not found", { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const { store, handler } = setup({
+      fetchImpl: fakeFetch,
+      nowMs: () => clockMs,
+      useDefaultProbe: true,
+    });
+
+    // 1. Start OAuth flow for T3 Code /mcp at household scope.
+    const started = (await handler.handle({
+      operation: "add_mcp",
+      profile: "alpha",
+      redirectUri: "https://wildbots.example.test/integrations/mcp/callback",
+      mcp: {
+        name: "t3code",
+        url: "http://127.0.0.1:13773/mcp",
+        auth: "oauth",
+        scope: "household",
+      },
+    })) as IntegrationFlow;
+    expect(started).toMatchObject({
+      kind: "redirect",
+      status: "pending",
+      connectionId: "mcp:t3code",
+      callbackInput: true,
+    });
+    const authUrl = new URL(started.url!);
+    expect(authUrl.origin + authUrl.pathname).toBe("http://127.0.0.1:13773/oauth/authorize");
+    expect(authUrl.searchParams.get("client_id")).toBe("dcr-client-123");
+    expect(authUrl.searchParams.get("code_challenge_method")).toBe("S256");
+    expect(authUrl.searchParams.get("scope")).toBe("orchestration:read orchestration:operate");
+    expect(authUrl.searchParams.get("resource")).toBe("http://127.0.0.1:13773/mcp");
+    capturedChallenge = authUrl.searchParams.get("code_challenge")!;
+    const state = authUrl.searchParams.get("state")!;
+
+    // 2. Complete browser callback (simulating public callback with profile: "default").
+    const finished = (await handler.handle({
+      operation: "callback",
+      profile: "default",
+      callbackUrl: `https://wildbots.example.test/integrations/mcp/callback?state=${state}&code=auth-code-xyz`,
+    })) as IntegrationFlow;
+    expect(finished).toMatchObject({
+      kind: "connected",
+      status: "approved",
+      connectionId: "mcp:t3code",
+    });
+    expect(capturedTokenParams?.get("client_secret")).toBe("dcr-secret-canary-456");
+
+    // 3. Replaying the same single-use state fails as expired!
+    const replay = (await handler.handle({
+      operation: "callback",
+      profile: "default",
+      callbackUrl: `https://wildbots.example.test/integrations/mcp/callback?state=${state}&code=auth-code-xyz`,
+    })) as IntegrationFlow;
+    expect(replay.status).toBe("expired");
+
+    // 4. Transcript redaction redacts OAuth accessToken, refreshToken, and clientSecret.
+    expect(
+      store.secrets.redactForBot(
+        "alpha",
+        "tokens: t3-access-v1 t3-refresh-v1 dcr-secret-canary-456",
+      ),
+    ).toBe("tokens: [REDACTED] [REDACTED] [REDACTED]");
+
+    // 5. Advance clock near expiry -> concurrent prepareMcpServersForBot calls coalesce to ONE refresh!
+    clockMs += 260_000;
+    const [prepA, prepB] = await Promise.all([
+      handler.prepareMcpServersForBot("alpha"),
+      handler.prepareMcpServersForBot("beta"),
+    ]);
+    expect(refreshCount).toBe(1);
+    expect(prepA.find((s) => s.name === "t3code")?.headers?.Authorization).toBe(
+      "Bearer t3-access-v2",
+    );
+    expect(prepB.find((s) => s.name === "t3code")?.headers?.Authorization).toBe(
+      "Bearer t3-access-v2",
+    );
+
+    // 6. When refresh fails with invalid_grant, status flips to expired and Reconnect starts a fresh OAuth flow.
+    clockMs += 3_600_000;
+    refreshMode = "invalid_grant";
+    const afterInvalid = await handler.prepareMcpServersForBot("alpha");
+    expect(afterInvalid.find((s) => s.name === "t3code")).toBeUndefined();
+    const listAfter = (await handler.handle({
+      operation: "list",
+      profile: "alpha",
+    })) as IntegrationCatalog;
+    expect(listAfter.connections.find((c) => c.id === "mcp:t3code")).toMatchObject({
+      status: "expired",
+      scope: "household",
+      auth: "oauth",
+    });
+
+    const reconnect = (await handler.handle({
+      operation: "connect",
+      profile: "alpha",
+      id: "mcp:t3code",
+      redirectUri: "https://wildbots.example.test/integrations/mcp/callback",
+    })) as IntegrationFlow;
+    expect(reconnect).toMatchObject({ kind: "redirect", status: "pending" });
+    // Cancel works cleanly.
+    const cancelled = (await handler.handle({
+      operation: "cancel",
+      profile: "alpha",
+      flowId: reconnect.flowId,
+    })) as IntegrationFlow;
+    expect(cancelled.status).toBe("cancelled");
   });
 });
