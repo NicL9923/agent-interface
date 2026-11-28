@@ -482,6 +482,14 @@ export function createHarnessRuntime({
   function effectiveOsUserFor(
     bot: Pick<ManagedBotRecord, "ownerOsUser" | "shared">,
   ): string | undefined {
+    if (!bot.shared && sharedOsUser) {
+      if (!bot.ownerOsUser || bot.ownerOsUser === sharedOsUser) {
+        throw new Conflict(
+          "Personal assistants require a dedicated owner Unix account while Unix user isolation is enabled.",
+        );
+      }
+      return bot.ownerOsUser;
+    }
     return bot.ownerOsUser || (bot.shared && sharedOsUser ? sharedOsUser : undefined);
   }
 
@@ -490,7 +498,12 @@ export function createHarnessRuntime({
     if (bot.harness === fallback.harness && bot.model === fallback.model) return undefined;
     const driver = drivers[fallback.harness];
     if (!driver) return undefined;
-    const requiredOsUser = effectiveOsUserFor(bot);
+    let requiredOsUser: string | undefined;
+    try {
+      requiredOsUser = effectiveOsUserFor(bot);
+    } catch {
+      return undefined;
+    }
     const all = store.managedBots.listCredentials();
     const credential = fallback.credentialId
       ? store.managedBots.getCredential(fallback.credentialId)
@@ -788,9 +801,18 @@ export function createHarnessRuntime({
   function finish(turn: ActiveTurn, kind: Outcome, reason?: string, crashed = false) {
     const botId = turn.bot.id;
     if (active(botId) !== turn) return;
-    // Flush any held-back non-secret trailing characters now that the turn has ended.
-    turn.reply.text = redactText(botId, turn.rawText);
-    if (turn.rawReasoning) turn.reply.reasoning = redactText(botId, turn.rawReasoning);
+    // Flush held-back trailing non-secret text only on normal completion; interrupted or failed turns
+    // keep withheld trailing prefixes out of the transcript so a cut-off secret prefix is never saved.
+    turn.reply.text =
+      kind === "completed"
+        ? redactText(botId, turn.rawText)
+        : store.secrets.redactStreamForBot(botId, turn.rawText);
+    if (turn.rawReasoning) {
+      turn.reply.reasoning =
+        kind === "completed"
+          ? redactText(botId, turn.rawReasoning)
+          : store.secrets.redactStreamForBot(botId, turn.rawReasoning);
+    }
     const reply: Message = { ...turn.reply, id: `harness-reply-${turn.runId}` };
     const unfinishedTools = [...turn.tools.values()]
       .filter(({ status }) => status === "running")

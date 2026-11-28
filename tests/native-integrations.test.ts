@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { createServer } from "node:http";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { InvalidInput, NotFound } from "../src/shared/errors.js";
 import type { ManagedBotRecord } from "../src/shared/harness.js";
@@ -809,5 +810,81 @@ describe("native integrations and custom MCP manager", () => {
         mcp: { name: "ssrf", url: "https://mcp.example.test/mcp", auth: "oauth" },
       }),
     ).rejects.toThrow(InvalidInput);
+
+    // Hex IPv4-mapped IPv6 metadata address is blocked.
+    await expect(
+      handler.handle({
+        operation: "add_mcp",
+        profile: "alpha",
+        mcp: { name: "hex-mapped", url: "https://[::ffff:a9fe:a9fe]/mcp", auth: "none" },
+      }),
+    ).rejects.toThrow(InvalidInput);
+
+    // Bodyless HTTP 204 upstream response over real loopback HTTP does not crash Response construction.
+    const server204 = createServer((_req, res) => {
+      res.writeHead(204);
+      res.end();
+    });
+    await new Promise<void>((resolve) => server204.listen(0, "127.0.0.1", resolve));
+    cleanups.push(() => void server204.close());
+    const addr = server204.address();
+    if (!addr || typeof addr === "string") throw new Error("Expected TCP port");
+    const { handler: realHttpHandler } = setup({ useDefaultProbe: true });
+    const added204 = (await realHttpHandler.handle({
+      operation: "add_mcp",
+      profile: "alpha",
+      mcp: { name: "srv204", url: `http://127.0.0.1:${addr.port}/mcp`, auth: "none" },
+    })) as IntegrationFlow;
+    expect(added204.status).toBe("approved");
+
+    // Legacy OAuth record without recordRevision refreshes cleanly and cannot be resurrected if disconnected mid-refresh.
+    let releaseRefresh!: () => void;
+    const refreshGate = new Promise<void>((resolve) => {
+      releaseRefresh = resolve;
+    });
+    const gatedFetch = vi.fn(async () => {
+      await refreshGate;
+      return new Response(
+        JSON.stringify({
+          access_token: "rotated-tok",
+          refresh_token: "rotated-ref",
+          expires_in: 600,
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }) as unknown as typeof fetch;
+    const { store: legacyStore, handler: legacyHandler } = setup({
+      fetchImpl: gatedFetch,
+      nowMs: () => 1_790_000_000_000,
+      useDefaultProbe: true,
+    });
+    legacyStore.secrets.setSecret(
+      { kind: "bot", id: "alpha" },
+      "mcp:legacy",
+      JSON.stringify({
+        name: "legacy",
+        url: "https://mcp.example.test/mcp",
+        auth: "oauth",
+        oauth: {
+          authorizationEndpoint: "https://mcp.example.test/oauth/authorize",
+          tokenEndpoint: "https://mcp.example.test/oauth/token",
+          issuer: "https://mcp.example.test",
+          resource: "https://mcp.example.test/mcp",
+          clientId: "cid",
+          redirectUri: "https://wildbots.example.test/integrations/mcp/callback",
+          accessToken: "old-tok",
+          refreshToken: "old-ref",
+          expiresAt: 1_790_000_000_000 - 1000,
+        },
+        createdAt: "2026-11-25T20:00:00.000Z",
+      }),
+      "integrations",
+    );
+    const inFlightPrep = legacyHandler.prepareMcpServersForBot("alpha", ["legacy"]);
+    await new Promise((r) => setTimeout(r, 10));
+    await legacyHandler.handle({ operation: "disconnect", profile: "alpha", id: "mcp:legacy" });
+    releaseRefresh();
+    expect(await inFlightPrep).toEqual([]);
+    expect(legacyHandler.mcpServersForBot("alpha")).toEqual([]);
   });
 });

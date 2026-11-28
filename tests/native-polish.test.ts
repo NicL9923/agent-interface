@@ -349,6 +349,26 @@ describe("native runtime polish: skills single source of truth, MCP OAuth callba
       "household-two",
     );
     expect(store.managedBots.getManagedBot("household-two")?.ownerOsUser).toBe(userInfo().username);
+
+    // Launch-time guard: an existing personal bot in SQLite with empty or sharedOsUser cannot launch.
+    store.user({ id: "one", email: "alice@example.test", name: "Alice" });
+    store.managedBots.upsertManagedBot({
+      ...store.managedBots.getManagedBot("household-two")!,
+      id: "stale-personal",
+      name: "Stale Personal",
+      shared: false,
+      ownerId: "one",
+      ownerOsUser: "wildbots-shared",
+    });
+    await expect(
+      runtime.submit({
+        requestId: "req-stale-personal",
+        botId: "stale-personal",
+        senderId: "one",
+        text: "hello",
+        attachments: [],
+      }),
+    ).rejects.toThrow(/dedicated owner Unix account/i);
   });
 
   it("redacts secrets split across streamed chunks, tool events, persisted transcripts, and outcome events", async () => {
@@ -478,5 +498,18 @@ describe("native runtime polish: skills single source of truth, MCP OAuth callba
     expect(conv.messages.some((m) => m.text.includes("Token is [REDACTED] done."))).toBe(true);
     const events = await runtime.discoverEvents("");
     expect(JSON.stringify(events)).not.toContain(secretCanary);
+
+    // Shorter secret inside a longer partial prefix must not leak the longer prefix tail during streaming.
+    store.secrets.setSecret({ kind: "bot", id: bot.id }, "SHORT_SEC", "PREFIX_KEY", "one");
+    store.secrets.setSecret(
+      { kind: "bot", id: bot.id },
+      "LONG_SEC",
+      "PREFIX_KEY_WITH_MORE_SECRET",
+      "one",
+    );
+    expect(store.secrets.redactStreamForBot(bot.id, "val=PREFIX_KEY_WITH")).toBe("val=");
+    expect(store.secrets.redactStreamForBot(bot.id, "val=PREFIX_KEY_WITH_MORE_SECRET ok")).toBe(
+      "val=[REDACTED] ok",
+    );
   });
 });

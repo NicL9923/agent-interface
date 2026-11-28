@@ -191,44 +191,137 @@ function isLoopbackHost(hostname: string): boolean {
   return host === "localhost" || host === "::1" || (isIP(host) === 4 && host.startsWith("127."));
 }
 
+function isAlwaysBlockedIpv4(octets: readonly [number, number, number, number]): boolean {
+  const [a, b, c, d] = octets;
+  // Block 0.0.0.0/8, 169.254.0.0/16 (cloud metadata & link-local), 100.100.100.200 (Alibaba metadata),
+  // and multicast/reserved (224.0.0.0/4, 240.0.0.0/4).
+  if (a === 0) return true;
+  if (a === 169 && b === 254) return true;
+  if (a === 100 && b === 100 && c === 100 && d === 200) return true;
+  if (a >= 224) return true;
+  return false;
+}
+
+function isPrivateOrLoopbackIpv4(octets: readonly [number, number, number, number]): boolean {
+  const [a, b] = octets;
+  if (a === 127) return true;
+  if (a === 10) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 168) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true;
+  return false;
+}
+
+function parseIpv4Octets(address: string): [number, number, number, number] | undefined {
+  if (isIP(address) !== 4) return undefined;
+  const parts = address.split(".").map(Number);
+  if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255))
+    return undefined;
+  return [parts[0]!, parts[1]!, parts[2]!, parts[3]!];
+}
+
+function parseIpv6Words(address: string): number[] | undefined {
+  const zoneIndex = address.indexOf("%");
+  const clean = (zoneIndex >= 0 ? address.slice(0, zoneIndex) : address).toLowerCase();
+  if (isIP(clean) !== 6) return undefined;
+  const halves = clean.split("::");
+  if (halves.length > 2) return undefined;
+  const parseSide = (side: string): number[] | undefined => {
+    if (!side) return [];
+    const groups = side.split(":");
+    const words: number[] = [];
+    for (let i = 0; i < groups.length; i++) {
+      const group = groups[i]!;
+      if (group.includes(".")) {
+        if (i !== groups.length - 1) return undefined;
+        const octets = parseIpv4Octets(group);
+        if (!octets) return undefined;
+        words.push((octets[0] << 8) | octets[1], (octets[2] << 8) | octets[3]);
+      } else {
+        const val = Number.parseInt(group, 16);
+        if (!Number.isInteger(val) || val < 0 || val > 0xffff) return undefined;
+        words.push(val);
+      }
+    }
+    return words;
+  };
+  const left = parseSide(halves[0]!);
+  if (!left) return undefined;
+  if (halves.length === 1) return left.length === 8 ? left : undefined;
+  const right = parseSide(halves[1]!);
+  if (!right) return undefined;
+  const fill = 8 - left.length - right.length;
+  if (fill < 1) return undefined;
+  return [...left, ...Array.from({ length: fill }, () => 0), ...right];
+}
+
+function mappedIpv4FromIpv6(
+  words: readonly number[],
+): [number, number, number, number] | undefined {
+  // IPv4-mapped (::ffff:0:0/96) — handles both dotted (::ffff:169.254.169.254) and hex (::ffff:a9fe:a9fe).
+  if (
+    words[0] === 0 &&
+    words[1] === 0 &&
+    words[2] === 0 &&
+    words[3] === 0 &&
+    words[4] === 0 &&
+    words[5] === 0xffff
+  ) {
+    return [words[6]! >> 8, words[6]! & 0xff, words[7]! >> 8, words[7]! & 0xff];
+  }
+  return undefined;
+}
+
 function isAlwaysBlockedIp(address: string): boolean {
   const normalized = normalizeHost(address);
   if (BLOCKED_HOSTS.has(normalized)) return true;
-  if (isIP(normalized) === 4) {
-    const parts = normalized.split(".").map(Number);
-    // Block 0.0.0.0/8, 169.254.0.0/16 (cloud metadata & link-local), 100.100.100.200 (Alibaba metadata),
-    // and multicast/reserved (224.0.0.0/4, 240.0.0.0/4).
-    if (parts[0] === 0) return true;
-    if (parts[0] === 169 && parts[1] === 254) return true;
-    if (normalized === "100.100.100.200") return true;
-    if (parts[0]! >= 224) return true;
-  } else if (isIP(normalized) === 6) {
-    // Block unspecified ::, link-local fe80::/10, multicast ff00::/8, AWS IPv6 metadata fd00:ec2::254, and IPv4-mapped metadata.
-    if (normalized === "::") return true;
-    if (/^fe[89ab]/i.test(normalized)) return true;
-    if (/^ff/i.test(normalized)) return true;
-    if (normalized === "fd00:ec2::254") return true;
-    if (normalized.startsWith("::ffff:"))
-      return isAlwaysBlockedIp(normalized.slice("::ffff:".length));
+  const ipv4 = parseIpv4Octets(normalized);
+  if (ipv4) return isAlwaysBlockedIpv4(ipv4);
+  const words = parseIpv6Words(normalized);
+  if (!words) return false;
+  const mapped = mappedIpv4FromIpv6(words);
+  if (mapped) return isAlwaysBlockedIpv4(mapped);
+  // Block unspecified ::, link-local fe80::/10, multicast ff00::/8, AWS IPv6 metadata fd00:ec2::254.
+  if (words.every((w) => w === 0)) return true;
+  if ((words[0]! & 0xffc0) === 0xfe80) return true;
+  if ((words[0]! & 0xff00) === 0xff00) return true;
+  if (
+    words[0] === 0xfd00 &&
+    words[1] === 0x0ec2 &&
+    words[2] === 0 &&
+    words[3] === 0 &&
+    words[4] === 0 &&
+    words[5] === 0 &&
+    words[6] === 0 &&
+    words[7] === 0x0254
+  ) {
+    return true;
   }
   return false;
 }
 
 function isPrivateOrLoopbackIp(address: string): boolean {
   const normalized = normalizeHost(address);
-  if (isIP(normalized) === 4) {
-    const parts = normalized.split(".").map(Number);
-    if (parts[0] === 127) return true;
-    if (parts[0] === 10) return true;
-    if (parts[0] === 172 && parts[1]! >= 16 && parts[1]! <= 31) return true;
-    if (parts[0] === 192 && parts[1] === 168) return true;
-    if (parts[0] === 100 && parts[1]! >= 64 && parts[1]! <= 127) return true;
-  } else if (isIP(normalized) === 6) {
-    if (normalized === "::1") return true;
-    if (/^f[cd]/i.test(normalized)) return true;
-    if (normalized.startsWith("::ffff:"))
-      return isPrivateOrLoopbackIp(normalized.slice("::ffff:".length));
+  const ipv4 = parseIpv4Octets(normalized);
+  if (ipv4) return isPrivateOrLoopbackIpv4(ipv4);
+  const words = parseIpv6Words(normalized);
+  if (!words) return false;
+  const mapped = mappedIpv4FromIpv6(words);
+  if (mapped) return isPrivateOrLoopbackIpv4(mapped);
+  // Loopback ::1 and Unique Local Addresses fc00::/7.
+  if (
+    words[0] === 0 &&
+    words[1] === 0 &&
+    words[2] === 0 &&
+    words[3] === 0 &&
+    words[4] === 0 &&
+    words[5] === 0 &&
+    words[6] === 0 &&
+    words[7] === 1
+  ) {
+    return true;
   }
+  if ((words[0]! & 0xfe00) === 0xfc00) return true;
   return false;
 }
 
@@ -382,16 +475,15 @@ function createSafeOutboundFetch(injectedFetch?: typeof fetch): OutboundFetch {
         );
       };
 
+      // Pass URL directly so Node strips IPv6 brackets and selects SNI / IP SAN verification properly,
+      // and disable keep-alive pooling (`agent: false`) so every request runs `safeLookup` under its policy.
       const req = transport.request(
+        parsed,
         {
-          protocol: parsed.protocol,
-          hostname: parsed.hostname,
-          port: parsed.port || undefined,
-          path: `${parsed.pathname}${parsed.search}`,
           method: init.method,
           headers: init.headers,
           lookup: safeLookup,
-          ...(parsed.protocol === "https:" ? { servername: parsed.hostname } : {}),
+          agent: false,
         },
         (res) => {
           const status = res.statusCode ?? 500;
@@ -416,16 +508,21 @@ function createSafeOutboundFetch(injectedFetch?: typeof fetch): OutboundFetch {
           });
           res.on("error", (err) => done(() => reject(err)));
           res.on("end", () => {
-            const headers = new Headers();
-            for (const [key, value] of Object.entries(res.headers)) {
-              if (Array.isArray(value)) {
-                for (const item of value) headers.append(key, item);
-              } else if (typeof value === "string") {
-                headers.set(key, value);
+            try {
+              const headers = new Headers();
+              for (const [key, value] of Object.entries(res.headers)) {
+                if (Array.isArray(value)) {
+                  for (const item of value) headers.append(key, item);
+                } else if (typeof value === "string") {
+                  headers.set(key, value);
+                }
               }
+              const bodyless = status === 101 || status === 204 || status === 205 || status === 304;
+              const body = bodyless ? null : Buffer.concat(chunks);
+              done(() => resolve(new Response(body, { status, headers })));
+            } catch (error) {
+              done(() => reject(error));
             }
-            const body = Buffer.concat(chunks);
-            done(() => resolve(new Response(body, { status, headers })));
           });
         },
       );
@@ -746,12 +843,22 @@ export function createNativeIntegrationsHandler({
     return undefined;
   }
 
-  function saveStoredMcp(scope: SecretScope, server: StoredMcpServer): StoredMcpServer {
-    // Generate an unrepeatable random revision on every write so deleted-and-recreated records
-    // can never collide with an earlier in-flight refresh, probe, or OAuth callback.
+  function saveStoredMcp(
+    scope: SecretScope,
+    server: StoredMcpServer,
+    options: { preserveRevision?: boolean } = {},
+  ): StoredMcpServer {
+    // Generate an unrepeatable random revision on every credential/config write so deleted-and-recreated
+    // records can never collide with an earlier in-flight refresh, probe, or OAuth callback.
+    // Status-only updates preserve the existing credential revision so they do not invalidate an
+    // in-flight refresh token rotation.
+    const revision =
+      options.preserveRevision && server.recordRevision
+        ? server.recordRevision
+        : randomBytes(16).toString("hex");
     const saved: StoredMcpServer = {
       ...server,
-      recordRevision: randomBytes(16).toString("hex"),
+      recordRevision: revision,
     };
     store.secrets.setSecret(
       scope,
@@ -762,6 +869,11 @@ export function createNativeIntegrationsHandler({
     return saved;
   }
 
+  function ensureRecordRevision(scope: SecretScope, server: StoredMcpServer): StoredMcpServer {
+    if (server.recordRevision) return server;
+    return saveStoredMcp(scope, server);
+  }
+
   function recordMatchesRevision(
     scope: SecretScope,
     name: string,
@@ -769,7 +881,7 @@ export function createNativeIntegrationsHandler({
   ): boolean {
     const current = readExactScopeMcp(scope, name);
     if (expectedRevision === undefined) return current === undefined;
-    return current !== undefined && current.recordRevision === expectedRevision;
+    return Boolean(current && current.recordRevision === expectedRevision);
   }
 
   function cancelPendingFlowsFor(scope: SecretScope, name: string) {
@@ -1095,7 +1207,20 @@ export function createNativeIntegrationsHandler({
     const validRedirect = validateHttpEndpointUrl(redirectUri, "OAuth redirect URI", {
       requireHttpsUnlessLoopback: true,
     });
-    const oauth = await discoverMcpOAuth(url, validRedirect, existing?.oauth, requestedScopes);
+    const baselineExisting = existing ? ensureRecordRevision(scope, existing) : undefined;
+    const initialRevision = baselineExisting?.recordRevision;
+    const oauth = await discoverMcpOAuth(
+      url,
+      validRedirect,
+      baselineExisting?.oauth,
+      requestedScopes,
+    );
+    // Re-verify the record state after async discovery so a concurrent bearer/OAuth save cannot be overwritten.
+    if (!recordMatchesRevision(scope, name, initialRevision)) {
+      throw new Conflict(
+        "This MCP connection changed while OAuth discovery was in progress. Try again.",
+      );
+    }
     const flowId = randomBytes(18).toString("base64url");
     const state = randomBytes(24).toString("base64url");
     const codeVerifier = randomBytes(32).toString("base64url");
@@ -1113,8 +1238,8 @@ export function createNativeIntegrationsHandler({
 
     // Only create a preliminary record when no record exists yet. Never mutate or carry old tokens
     // onto a replacement endpoint before the new OAuth flow succeeds!
-    let expectedRecordRevision = existing?.recordRevision;
-    if (!existing) {
+    let expectedRecordRevision = initialRevision;
+    if (!baselineExisting) {
       const checkedAt = now();
       const created = saveStoredMcp(scope, {
         name,
@@ -1161,12 +1286,13 @@ export function createNativeIntegrationsHandler({
   }
 
   async function refreshOAuthServer(entry: ScopedMcpServer): Promise<StoredMcpServer | undefined> {
-    const { server, scope } = entry;
+    const { scope } = entry;
+    const server = ensureRecordRevision(scope, entry.server);
     const oauth = server.oauth;
     if (server.auth !== "oauth" || !oauth?.refreshToken) return server;
     if (!isSafeCredentialUrl(server.url)) return undefined;
-    const startRevision = server.recordRevision;
-    const inflightKey = `${scope.kind}:${scope.id}:${server.name}:${startRevision ?? "legacy"}`;
+    const startRevision = server.recordRevision!;
+    const inflightKey = `${scope.kind}:${scope.id}:${server.name}:${startRevision}`;
     const existingRefresh = refreshInFlight.get(inflightKey);
     if (existingRefresh) return existingRefresh;
 
@@ -1753,12 +1879,15 @@ export function createNativeIntegrationsHandler({
           const name = id.slice(MCP_PREFIX.length);
           const entry = readStoredMcp(bot, name, parseIntegrationScope(input.scope));
           if (!entry) throw new NotFound("Custom MCP connection not found.");
-          let current: StoredMcpServer | undefined = entry.server;
+          let current: StoredMcpServer | undefined = ensureRecordRevision(
+            entry.scope,
+            entry.server,
+          );
           if (current.auth === "oauth" && needsOAuthRefresh(current)) {
             current = await refreshOAuthServer({ server: current, scope: entry.scope });
             if (!current) throw new NotFound("Custom MCP connection not found.");
           }
-          const revisionBeforeProbe = current.recordRevision;
+          const revisionBeforeProbe = current.recordRevision!;
           const tokenToProbe = activeTokenFor(current);
           if (tokenToProbe && !isSafeCredentialUrl(current.url)) {
             throw new InvalidInput(
@@ -1778,8 +1907,8 @@ export function createNativeIntegrationsHandler({
             }
             probe = await runProbe(current.url, activeTokenFor(current));
           }
-          const latest = readExactScopeMcp(entry.scope, name);
           const expectedRevision = current.recordRevision ?? revisionBeforeProbe;
+          const latest = readExactScopeMcp(entry.scope, name);
           if (!latest || latest.recordRevision !== expectedRevision) {
             if (!latest) throw new NotFound("Custom MCP connection not found.");
             return toMcpConnection(bot, { server: latest, scope: entry.scope });
@@ -1792,12 +1921,17 @@ export function createNativeIntegrationsHandler({
             nextStatus === "expired"
               ? "OAuth session expired. Reconnect to sign in again."
               : probe.detail;
-          const updated = saveStoredMcp(entry.scope, {
-            ...current,
-            checkedAt,
-            lastStatus: nextStatus,
-            lastDetail: nextDetail,
-          });
+          // Preserve credential revision on status-only check writes so an overlapping refresh is not discarded.
+          const updated = saveStoredMcp(
+            entry.scope,
+            {
+              ...latest,
+              checkedAt,
+              lastStatus: nextStatus,
+              lastDetail: nextDetail,
+            },
+            { preserveRevision: true },
+          );
           return toMcpConnection(bot, { server: updated, scope: entry.scope });
         }
         if (id === "apple") return appleConnection(bot);
@@ -1960,13 +2094,22 @@ export function createNativeIntegrationsHandler({
       // Omit expired or unauthenticated OAuth entries so harnesses never launch with unusable tokens.
       if (current.auth === "oauth") {
         if (!current.oauth?.accessToken || isOAuthTokenExpired(current)) {
-          if (current.lastStatus !== "expired" && current.oauth?.accessToken) {
-            saveStoredMcp(entry.scope, {
-              ...current,
-              checkedAt: now(),
-              lastStatus: "expired",
-              lastDetail: "OAuth session expired. Reconnect to sign in again.",
-            });
+          if (
+            current.lastStatus !== "expired" &&
+            current.oauth?.accessToken &&
+            current.recordRevision &&
+            recordMatchesRevision(entry.scope, current.name, current.recordRevision)
+          ) {
+            saveStoredMcp(
+              entry.scope,
+              {
+                ...current,
+                checkedAt: now(),
+                lastStatus: "expired",
+                lastDetail: "OAuth session expired. Reconnect to sign in again.",
+              },
+              { preserveRevision: true },
+            );
           }
           continue;
         }

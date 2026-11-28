@@ -310,24 +310,55 @@ export class SecretRepository {
   }
 
   /**
-   * Redacts a live streaming buffer and holds back any trailing suffix that is a strict prefix
-   * of a known secret for `botId`, so partial secret prefixes are never published over SSE.
+   * Redacts a live streaming buffer against the raw text and holds back any trailing suffix
+   * that is a strict prefix of a known secret for `botId`. Computing both complete matches and
+   * trailing partial-prefix boundaries directly against `rawText` ensures shorter secrets inside
+   * a longer partial match can never reveal the tail of the longer secret.
    */
   redactStreamForBot(botId: string, rawText: string): string {
     if (!rawText) return rawText;
     const literals = this.secretLiteralsForBot(botId);
     if (!literals.length) return rawText;
-    const redacted = redactSecrets(rawText, literals);
-    let holdBack = 0;
+    let holdBackStart = rawText.length;
     for (const secret of literals) {
-      const maxPrefix = Math.min(secret.length - 1, redacted.length);
-      for (let len = maxPrefix; len > holdBack; len--) {
-        if (redacted.endsWith(secret.slice(0, len))) {
-          holdBack = len;
+      const maxPrefix = Math.min(secret.length - 1, rawText.length);
+      for (let len = maxPrefix; len >= 1; len--) {
+        if (rawText.endsWith(secret.slice(0, len))) {
+          holdBackStart = Math.min(holdBackStart, rawText.length - len);
           break;
         }
       }
     }
-    return holdBack > 0 ? redacted.slice(0, redacted.length - holdBack) : redacted;
+    if (holdBackStart === 0) return "";
+    const ranges: [number, number][] = [];
+    for (const secret of literals) {
+      let from = 0;
+      while (from < holdBackStart) {
+        const idx = rawText.indexOf(secret, from);
+        if (idx === -1 || idx >= holdBackStart) break;
+        ranges.push([idx, Math.min(idx + secret.length, holdBackStart)]);
+        from = idx + 1;
+      }
+    }
+    if (!ranges.length) return rawText.slice(0, holdBackStart);
+    ranges.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+    const merged: [number, number][] = [];
+    for (const range of ranges) {
+      const prev = merged.at(-1);
+      if (prev && range[0] <= prev[1]) {
+        prev[1] = Math.max(prev[1], range[1]);
+      } else {
+        merged.push([range[0], range[1]]);
+      }
+    }
+    let out = "";
+    let cursor = 0;
+    for (const [start, end] of merged) {
+      out += rawText.slice(cursor, start);
+      out += "[REDACTED]";
+      cursor = end;
+    }
+    out += rawText.slice(cursor, holdBackStart);
+    return out;
   }
 }
