@@ -729,4 +729,85 @@ describe("native integrations and custom MCP manager", () => {
       NotFound,
     );
   });
+
+  it("refuses plaintext non-loopback HTTP for authenticated MCP servers, missing issuer/S256 metadata, and cross-origin private OAuth metadata", async () => {
+    const { handler } = setup();
+    // Plaintext non-loopback HTTP rejected for bearer and oauth.
+    await expect(
+      handler.handle({
+        operation: "add_mcp",
+        profile: "alpha",
+        mcp: {
+          name: "plain-bearer",
+          url: "http://mcp.example.test/mcp",
+          auth: "bearer",
+          token: "secret-tok",
+        },
+      }),
+    ).rejects.toThrow(InvalidInput);
+    await expect(
+      handler.handle({
+        operation: "add_mcp",
+        profile: "alpha",
+        redirectUri: "https://wildbots.example.test/integrations/mcp/callback",
+        mcp: {
+          name: "plain-oauth",
+          url: "http://mcp.example.test/mcp",
+          auth: "oauth",
+        },
+      }),
+    ).rejects.toThrow(InvalidInput);
+
+    // Missing issuer in authorization server metadata is refused.
+    const missingIssuerFetch = vi.fn(async (input: string | URL | Request) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url.endsWith("/.well-known/oauth-authorization-server")) {
+        return new Response(
+          JSON.stringify({
+            authorization_endpoint: "https://mcp.example.test/oauth/authorize",
+            token_endpoint: "https://mcp.example.test/oauth/token",
+            code_challenge_methods_supported: ["S256"],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response("not found", { status: 404 });
+    }) as unknown as typeof fetch;
+    const { handler: hMissingIssuer } = setup({
+      fetchImpl: missingIssuerFetch,
+      useDefaultProbe: true,
+    });
+    await expect(
+      hMissingIssuer.handle({
+        operation: "add_mcp",
+        profile: "alpha",
+        redirectUri: "https://wildbots.example.test/integrations/mcp/callback",
+        mcp: { name: "no-issuer", url: "https://mcp.example.test/mcp", auth: "oauth" },
+      }),
+    ).rejects.toThrow(/issuer/i);
+
+    // Cross-origin discovered OAuth authorization server on private IP is refused.
+    const ssrfMetaFetch = vi.fn(async (input: string | URL | Request) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url.endsWith("/.well-known/oauth-protected-resource/mcp")) {
+        return new Response(
+          JSON.stringify({
+            resource: "https://mcp.example.test/mcp",
+            authorization_servers: ["https://10.0.0.5"],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response("not found", { status: 404 });
+    }) as unknown as typeof fetch;
+    const { handler: hSsrf } = setup({ fetchImpl: ssrfMetaFetch, useDefaultProbe: true });
+    await expect(
+      hSsrf.handle({
+        operation: "add_mcp",
+        profile: "alpha",
+        redirectUri: "https://wildbots.example.test/integrations/mcp/callback",
+        mcp: { name: "ssrf", url: "https://mcp.example.test/mcp", auth: "oauth" },
+      }),
+    ).rejects.toThrow(InvalidInput);
+  });
 });

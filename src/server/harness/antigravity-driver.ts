@@ -463,7 +463,10 @@ class AntigravitySession implements HarnessSession {
       [attachments, initialLogOffset] = await Promise.all([
         Promise.all((input.attachments ?? []).map(attachmentBlock)),
         this.logFile
-          ? open(this.logFile, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW)
+          ? open(
+              this.logFile,
+              fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK,
+            )
               .then(async (handle) => {
                 try {
                   const info = await handle.stat();
@@ -647,7 +650,7 @@ class AntigravitySession implements HarnessSession {
       try {
         const handle = await open(
           this.logFile!,
-          fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW,
+          fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK,
         ).catch(() => undefined);
         if (!handle) return;
         let chunk: string;

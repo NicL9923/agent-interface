@@ -8,6 +8,7 @@ import { useEffect, useRef, useState, type FormEvent, type RefObject } from "rea
 import { stayAlso, useCloseRequest, type SheetClose } from "./app/close-request";
 import type { Avatar as AvatarConfig, Bootstrap, Bot } from "./shared/types";
 import { defaultHarness, harnessLabel, harnessOf, type BotForm } from "./app/harness";
+import { asksForNativeHarness } from "./shared/harness";
 import { api, ApiError, request } from "./client-api";
 import { routeUrl, type ApiResponse } from "./shared/api";
 import { useAction } from "./app/use-action";
@@ -405,6 +406,8 @@ function LoadedBotSettings({
     setConfirmPersonal(false);
     setPersonalConfirmed(personal);
     const chosenAvatar = avatar;
+    const atomicNativeSkills =
+      formDirty && skillsDraft.staged && asksForNativeHarness(submitted.harness);
     return run(
       async () => {
         if (formDirty) {
@@ -413,6 +416,7 @@ function LoadedBotSettings({
             body: {
               ...fields,
               ...harnessChange,
+              ...(atomicNativeSkills ? { enabledSkills: skillsDraft.selectedIds } : {}),
               confirmModel: confirmed,
               ...(personal ? { confirmPrivate: true } : {}),
               ...(mainCleared ? { confirmMainCleared: true } : {}),
@@ -420,6 +424,7 @@ function LoadedBotSettings({
           });
           setConfirmModel(null);
           setBaseline((current) => ({ ...current, form: submitted }));
+          if (atomicNativeSkills) skillsDraft.commitBaseline();
         }
         if (avatarDirty) {
           await request("PUT /bots/:id/avatar", {
@@ -430,7 +435,7 @@ function LoadedBotSettings({
           setAvatarFailure("");
         }
         if (toolsDraft.staged) await toolsDraft.save(existing.id);
-        if (skillsDraft.staged) await skillsDraft.save(existing.id);
+        if (skillsDraft.staged && !atomicNativeSkills) await skillsDraft.save(existing.id);
       },
       !formDirty
         ? "Saved"

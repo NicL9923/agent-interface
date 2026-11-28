@@ -1,5 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { lookup } from "node:dns/promises";
+import http from "node:http";
+import https from "node:https";
 import { isIP } from "node:net";
 import { Conflict, InvalidInput, NotFound } from "../../shared/errors.js";
 import type { ManagedBotRecord } from "../../shared/harness.js";
@@ -25,6 +27,7 @@ const RESERVED_MCP_NAMES = new Set(["wildbots"]);
 const OAUTH_FLOW_TTL_MS = 10 * 60 * 1000;
 const OAUTH_REFRESH_SKEW_MS = 60 * 1000;
 const OAUTH_HTTP_TIMEOUT_MS = 10_000;
+const MAX_HTTP_RESPONSE_BYTES = 2 * 1024 * 1024;
 const BLOCKED_HOSTS = new Set([
   "169.254.169.254",
   "metadata.google.internal",
@@ -131,7 +134,7 @@ interface StoredMcpServer {
   auth: "none" | "bearer" | "oauth";
   token?: string;
   oauth?: StoredMcpOAuth;
-  recordVersion?: number;
+  recordRevision?: string;
   createdAt: string;
   checkedAt?: string;
   lastStatus?: IntegrationStatus;
@@ -150,7 +153,7 @@ interface PendingOAuthFlow {
   name: string;
   url: string;
   scope: SecretScope;
-  expectedRecordVersion?: number;
+  expectedRecordRevision?: string;
   oauth: StoredMcpOAuth;
   codeVerifier: string;
   authUrl: string;
@@ -188,23 +191,54 @@ function isLoopbackHost(hostname: string): boolean {
   return host === "localhost" || host === "::1" || (isIP(host) === 4 && host.startsWith("127."));
 }
 
-function isBlockedIp(address: string): boolean {
+function isAlwaysBlockedIp(address: string): boolean {
   const normalized = normalizeHost(address);
   if (BLOCKED_HOSTS.has(normalized)) return true;
   if (isIP(normalized) === 4) {
     const parts = normalized.split(".").map(Number);
-    // Block 0.0.0.0/8, 169.254.0.0/16 (cloud metadata & link-local), and 100.100.100.200 (Alibaba metadata).
+    // Block 0.0.0.0/8, 169.254.0.0/16 (cloud metadata & link-local), 100.100.100.200 (Alibaba metadata),
+    // and multicast/reserved (224.0.0.0/4, 240.0.0.0/4).
     if (parts[0] === 0) return true;
     if (parts[0] === 169 && parts[1] === 254) return true;
     if (normalized === "100.100.100.200") return true;
+    if (parts[0]! >= 224) return true;
   } else if (isIP(normalized) === 6) {
-    // Block unspecified ::, link-local fe80::/10, AWS IPv6 metadata fd00:ec2::254, and IPv4-mapped metadata.
+    // Block unspecified ::, link-local fe80::/10, multicast ff00::/8, AWS IPv6 metadata fd00:ec2::254, and IPv4-mapped metadata.
     if (normalized === "::") return true;
     if (/^fe[89ab]/i.test(normalized)) return true;
+    if (/^ff/i.test(normalized)) return true;
     if (normalized === "fd00:ec2::254") return true;
-    if (normalized.startsWith("::ffff:")) return isBlockedIp(normalized.slice("::ffff:".length));
+    if (normalized.startsWith("::ffff:"))
+      return isAlwaysBlockedIp(normalized.slice("::ffff:".length));
   }
   return false;
+}
+
+function isPrivateOrLoopbackIp(address: string): boolean {
+  const normalized = normalizeHost(address);
+  if (isIP(normalized) === 4) {
+    const parts = normalized.split(".").map(Number);
+    if (parts[0] === 127) return true;
+    if (parts[0] === 10) return true;
+    if (parts[0] === 172 && parts[1]! >= 16 && parts[1]! <= 31) return true;
+    if (parts[0] === 192 && parts[1] === 168) return true;
+    if (parts[0] === 100 && parts[1]! >= 64 && parts[1]! <= 127) return true;
+  } else if (isIP(normalized) === 6) {
+    if (normalized === "::1") return true;
+    if (/^f[cd]/i.test(normalized)) return true;
+    if (normalized.startsWith("::ffff:"))
+      return isPrivateOrLoopbackIp(normalized.slice("::ffff:".length));
+  }
+  return false;
+}
+
+function assertAllowedAddress(address: string, allowPrivate: boolean, label: string): void {
+  if (isAlwaysBlockedIp(address)) {
+    throw new InvalidInput(`Resolved address for ${label} is blocked.`);
+  }
+  if (!allowPrivate && isPrivateOrLoopbackIp(address)) {
+    throw new InvalidInput(`Private or loopback address is not allowed for ${label}.`);
+  }
 }
 
 function canonicalResourceUrl(raw: string): string {
@@ -216,8 +250,9 @@ function canonicalResourceUrl(raw: string): string {
 function validateHttpEndpointUrl(
   raw: string,
   label = "MCP server URL",
-  options: { requireHttpsUnlessLoopback?: boolean } = {},
+  options: { requireHttpsUnlessLoopback?: boolean; allowPrivate?: boolean } = {},
 ): string {
+  const allowPrivate = options.allowPrivate ?? true;
   let url: URL;
   try {
     url = new URL(raw.trim());
@@ -231,8 +266,10 @@ function validateHttpEndpointUrl(
       `Do not include credentials in the ${label}; use Access token or OAuth authentication.`,
     );
   const host = normalizeHost(url.hostname);
-  if (BLOCKED_HOSTS.has(host) || (isIP(host) !== 0 && isBlockedIp(host)))
+  if (BLOCKED_HOSTS.has(host) || (isIP(host) !== 0 && isAlwaysBlockedIp(host)))
     throw new InvalidInput(`That host cannot be used as a ${label}.`);
+  if (!allowPrivate && (host === "localhost" || (isIP(host) !== 0 && isPrivateOrLoopbackIp(host))))
+    throw new InvalidInput(`Private or loopback host cannot be used as a ${label}.`);
   if (options.requireHttpsUnlessLoopback && url.protocol === "http:" && !isLoopbackHost(host)) {
     throw new InvalidInput(
       `${label} must use https:// (plaintext http:// is allowed on loopback only).`,
@@ -241,31 +278,165 @@ function validateHttpEndpointUrl(
   return url.href;
 }
 
-async function assertSafeOutboundDestination(
-  rawUrl: string,
-  label: string,
-  options: { requireHttpsUnlessLoopback?: boolean; checkDns: boolean },
-): Promise<string> {
-  const validated = validateHttpEndpointUrl(rawUrl, label, {
-    requireHttpsUnlessLoopback: options.requireHttpsUnlessLoopback,
-  });
-  if (!options.checkDns) return validated;
-  const host = normalizeHost(new URL(validated).hostname);
-  if (isIP(host) !== 0) {
-    if (isBlockedIp(host)) throw new InvalidInput(`That IP address cannot be used as a ${label}.`);
-    return validated;
-  }
-  if (host === "localhost") return validated;
-  let addresses: { address: string }[];
+function isSafeCredentialUrl(raw: string): boolean {
   try {
-    addresses = await lookup(host, { all: true });
+    validateHttpEndpointUrl(raw, "MCP server URL", {
+      requireHttpsUnlessLoopback: true,
+      allowPrivate: true,
+    });
+    return true;
   } catch {
-    throw new Conflict(`Could not resolve host for ${label}.`);
+    return false;
   }
-  if (!addresses.length || addresses.some((entry) => isBlockedIp(entry.address))) {
-    throw new InvalidInput(`Resolved address for ${label} is blocked.`);
-  }
-  return validated;
+}
+
+interface OutboundPolicy {
+  label: string;
+  requireHttpsUnlessLoopback: boolean;
+  allowPrivate: boolean;
+}
+
+type OutboundFetch = (
+  rawUrl: string,
+  init: {
+    method: string;
+    headers?: Record<string, string>;
+    body?: string;
+    timeoutMs?: number;
+  },
+  policy: OutboundPolicy,
+) => Promise<Response>;
+
+function createSafeOutboundFetch(injectedFetch?: typeof fetch): OutboundFetch {
+  return async (rawUrl, init, policy) => {
+    const validated = validateHttpEndpointUrl(rawUrl, policy.label, {
+      requireHttpsUnlessLoopback: policy.requireHttpsUnlessLoopback,
+      allowPrivate: policy.allowPrivate,
+    });
+    const timeoutMs = init.timeoutMs ?? OAUTH_HTTP_TIMEOUT_MS;
+    if (injectedFetch) {
+      const response = await injectedFetch(validated, {
+        method: init.method,
+        headers: init.headers,
+        body: init.body,
+        redirect: "error",
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      if (response.status >= 300 && response.status < 400) {
+        throw new Conflict(`Redirects are not allowed for ${policy.label}.`);
+      }
+      return response;
+    }
+
+    // Real network path: validate DNS answers at socket connection time via custom lookup so DNS
+    // rebinding cannot redirect the connection after validation, while preserving TLS SNI/cert verification.
+    const parsed = new URL(validated);
+    const transport = parsed.protocol === "https:" ? https : http;
+    return await new Promise<Response>((resolve, reject) => {
+      let settled = false;
+      const done = (fn: () => void) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        fn();
+      };
+      const safeLookup: http.RequestOptions["lookup"] = (hostname, opts, callback) => {
+        const cb = callback as unknown as (
+          err: NodeJS.ErrnoException | null,
+          address: string | { address: string; family: number }[],
+          family?: number,
+        ) => void;
+        const all = typeof opts === "object" && opts !== null && opts.all === true;
+        const normalized = normalizeHost(hostname);
+        const literalFamily = isIP(normalized);
+        if (literalFamily !== 0) {
+          try {
+            assertAllowedAddress(normalized, policy.allowPrivate, policy.label);
+            if (all) cb(null, [{ address: normalized, family: literalFamily }]);
+            else cb(null, normalized, literalFamily);
+          } catch (error) {
+            cb(error as NodeJS.ErrnoException, "");
+          }
+          return;
+        }
+        void lookup(normalized, { all: true }).then(
+          (entries) => {
+            if (!entries.length) {
+              cb(new Conflict(`Could not resolve host for ${policy.label}.`), "");
+              return;
+            }
+            try {
+              for (const entry of entries) {
+                assertAllowedAddress(entry.address, policy.allowPrivate, policy.label);
+              }
+            } catch (error) {
+              cb(error as NodeJS.ErrnoException, "");
+              return;
+            }
+            if (all) cb(null, entries);
+            else cb(null, entries[0]!.address, entries[0]!.family);
+          },
+          () => {
+            cb(new Conflict(`Could not resolve host for ${policy.label}.`), "");
+          },
+        );
+      };
+
+      const req = transport.request(
+        {
+          protocol: parsed.protocol,
+          hostname: parsed.hostname,
+          port: parsed.port || undefined,
+          path: `${parsed.pathname}${parsed.search}`,
+          method: init.method,
+          headers: init.headers,
+          lookup: safeLookup,
+          ...(parsed.protocol === "https:" ? { servername: parsed.hostname } : {}),
+        },
+        (res) => {
+          const status = res.statusCode ?? 500;
+          if (status >= 300 && status < 400) {
+            res.destroy();
+            done(() => reject(new Conflict(`Redirects are not allowed for ${policy.label}.`)));
+            return;
+          }
+          const chunks: Buffer[] = [];
+          let totalBytes = 0;
+          res.on("data", (chunk: Buffer | string) => {
+            const buf = typeof chunk === "string" ? Buffer.from(chunk) : chunk;
+            totalBytes += buf.length;
+            if (totalBytes > MAX_HTTP_RESPONSE_BYTES) {
+              res.destroy();
+              done(() =>
+                reject(new Conflict(`Response from ${policy.label} exceeded size limit.`)),
+              );
+              return;
+            }
+            chunks.push(buf);
+          });
+          res.on("error", (err) => done(() => reject(err)));
+          res.on("end", () => {
+            const headers = new Headers();
+            for (const [key, value] of Object.entries(res.headers)) {
+              if (Array.isArray(value)) {
+                for (const item of value) headers.append(key, item);
+              } else if (typeof value === "string") {
+                headers.set(key, value);
+              }
+            }
+            const body = Buffer.concat(chunks);
+            done(() => resolve(new Response(body, { status, headers })));
+          });
+        },
+      );
+      const timer = setTimeout(() => {
+        req.destroy(new Error(`Request to ${policy.label} timed out.`));
+      }, timeoutMs);
+      req.on("error", (err) => done(() => reject(err)));
+      if (init.body !== undefined) req.write(init.body);
+      req.end();
+    });
+  };
 }
 
 function parseWwwAuthenticate(header: string | null): {
@@ -286,21 +457,24 @@ function parseWwwAuthenticate(header: string | null): {
 }
 
 async function fetchJsonOptional(
-  fetchImpl: typeof fetch,
+  outboundFetch: OutboundFetch,
   url: string,
-  checkDns: boolean,
+  allowPrivate: boolean,
 ): Promise<Record<string, unknown> | undefined> {
   try {
-    const safeUrl = await assertSafeOutboundDestination(url, "OAuth metadata URL", {
-      requireHttpsUnlessLoopback: true,
-      checkDns,
-    });
-    const response = await fetchImpl(safeUrl, {
-      method: "GET",
-      headers: { Accept: "application/json" },
-      redirect: "error",
-      signal: AbortSignal.timeout(OAUTH_HTTP_TIMEOUT_MS),
-    });
+    const response = await outboundFetch(
+      url,
+      {
+        method: "GET",
+        headers: { Accept: "application/json" },
+        timeoutMs: OAUTH_HTTP_TIMEOUT_MS,
+      },
+      {
+        label: "OAuth metadata URL",
+        requireHttpsUnlessLoopback: true,
+        allowPrivate,
+      },
+    );
     if (!response.ok) return undefined;
     const json = (await response.json()) as unknown;
     if (!json || typeof json !== "object" || Array.isArray(json)) return undefined;
@@ -313,31 +487,36 @@ async function fetchJsonOptional(
 async function defaultProbeMcp(
   url: string,
   token: string | undefined,
-  fetchImpl: typeof fetch = fetch,
-  checkDns = false,
+  outboundFetch: OutboundFetch,
 ): Promise<McpProbeResult> {
   try {
-    const safeUrl = await assertSafeOutboundDestination(url, "MCP server URL", { checkDns });
-    const response = await fetchImpl(safeUrl, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Accept: "application/json, text/event-stream",
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      },
-      body: JSON.stringify({
-        jsonrpc: "2.0",
-        id: 1,
-        method: "initialize",
-        params: {
-          protocolVersion: "2025-06-18",
-          capabilities: {},
-          clientInfo: { name: "wildbots", version: "1.0.0" },
+    const response = await outboundFetch(
+      url,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json, text/event-stream",
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
         },
-      }),
-      redirect: "error",
-      signal: AbortSignal.timeout(5_000),
-    });
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "initialize",
+          params: {
+            protocolVersion: "2025-06-18",
+            capabilities: {},
+            clientInfo: { name: "wildbots", version: "1.0.0" },
+          },
+        }),
+        timeoutMs: 5_000,
+      },
+      {
+        label: "MCP server URL",
+        requireHttpsUnlessLoopback: Boolean(token),
+        allowPrivate: true,
+      },
+    );
     if (response.status === 401 || response.status === 403)
       return {
         status: "unavailable",
@@ -419,8 +598,8 @@ function parseStoredMcp(raw: string): StoredMcpServer | undefined {
       auth: parsed.auth,
       ...(typeof parsed.token === "string" && parsed.token ? { token: parsed.token } : {}),
       ...(oauth ? { oauth } : {}),
-      ...(typeof parsed.recordVersion === "number" && Number.isFinite(parsed.recordVersion)
-        ? { recordVersion: parsed.recordVersion }
+      ...(typeof parsed.recordRevision === "string" && parsed.recordRevision
+        ? { recordRevision: parsed.recordRevision }
         : {}),
       createdAt: typeof parsed.createdAt === "string" ? parsed.createdAt : new Date().toISOString(),
       ...(typeof parsed.checkedAt === "string" ? { checkedAt: parsed.checkedAt } : {}),
@@ -479,13 +658,10 @@ export function createNativeIntegrationsHandler({
   now?: () => string;
   nowMs?: () => number;
 }): NativeIntegrationsHandler {
-  const effectiveFetch = fetchImpl ?? fetch;
-  // Enforce live DNS IP validation when using the real network fetch; skip for injected unit-test fetch mocks.
-  const checkDns = fetchImpl === undefined;
+  const outboundFetch = createSafeOutboundFetch(fetchImpl);
   const keyMap = new Map(KEY_CONNECTORS.map((spec) => [spec.id, spec]));
   const runProbe =
-    probeMcp ??
-    ((url: string, token?: string) => defaultProbeMcp(url, token, effectiveFetch, checkDns));
+    probeMcp ?? ((url: string, token?: string) => defaultProbeMcp(url, token, outboundFetch));
   const flowsById = new Map<string, PendingOAuthFlow>();
   const flowsByState = new Map<string, PendingOAuthFlow>();
   const refreshInFlight = new Map<string, Promise<StoredMcpServer | undefined>>();
@@ -571,9 +747,12 @@ export function createNativeIntegrationsHandler({
   }
 
   function saveStoredMcp(scope: SecretScope, server: StoredMcpServer): StoredMcpServer {
-    const current = readExactScopeMcp(scope, server.name);
-    const nextVersion = Math.max(current?.recordVersion ?? 0, server.recordVersion ?? 0) + 1;
-    const saved: StoredMcpServer = { ...server, recordVersion: nextVersion };
+    // Generate an unrepeatable random revision on every write so deleted-and-recreated records
+    // can never collide with an earlier in-flight refresh, probe, or OAuth callback.
+    const saved: StoredMcpServer = {
+      ...server,
+      recordRevision: randomBytes(16).toString("hex"),
+    };
     store.secrets.setSecret(
       scope,
       `${MCP_PREFIX}${server.name}`,
@@ -583,14 +762,14 @@ export function createNativeIntegrationsHandler({
     return saved;
   }
 
-  function recordMatchesGeneration(
+  function recordMatchesRevision(
     scope: SecretScope,
     name: string,
-    expectedVersion: number | undefined,
+    expectedRevision: string | undefined,
   ): boolean {
     const current = readExactScopeMcp(scope, name);
-    if (expectedVersion === undefined) return current === undefined;
-    return current !== undefined && (current.recordVersion ?? 0) === expectedVersion;
+    if (expectedRevision === undefined) return current === undefined;
+    return current !== undefined && current.recordRevision === expectedRevision;
   }
 
   function cancelPendingFlowsFor(scope: SecretScope, name: string) {
@@ -648,30 +827,43 @@ export function createNativeIntegrationsHandler({
     existingOAuth?: StoredMcpOAuth,
     requestedScopes?: string,
   ): Promise<StoredMcpOAuth> {
-    const safeMcpUrl = await assertSafeOutboundDestination(mcpUrl, "MCP server URL", { checkDns });
+    const safeMcpUrl = validateHttpEndpointUrl(mcpUrl, "MCP server URL", {
+      requireHttpsUnlessLoopback: true,
+      allowPrivate: true,
+    });
     const parsedMcp = new URL(safeMcpUrl);
     const canonicalMcp = canonicalResourceUrl(safeMcpUrl);
+    const allowPrivateFor = (candidateUrl: string): boolean => {
+      try {
+        return new URL(candidateUrl).origin === parsedMcp.origin;
+      } catch {
+        return false;
+      }
+    };
     let wwwAuthHeader: string | null = null;
     try {
-      const probeResp = await effectiveFetch(safeMcpUrl, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Accept: "application/json, text/event-stream",
-        },
-        body: JSON.stringify({
-          jsonrpc: "2.0",
-          id: 1,
-          method: "initialize",
-          params: {
-            protocolVersion: "2025-06-18",
-            capabilities: {},
-            clientInfo: { name: "wildbots", version: "1.0.0" },
+      const probeResp = await outboundFetch(
+        safeMcpUrl,
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Accept: "application/json, text/event-stream",
           },
-        }),
-        redirect: "error",
-        signal: AbortSignal.timeout(OAUTH_HTTP_TIMEOUT_MS),
-      });
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            method: "initialize",
+            params: {
+              protocolVersion: "2025-06-18",
+              capabilities: {},
+              clientInfo: { name: "wildbots", version: "1.0.0" },
+            },
+          }),
+          timeoutMs: OAUTH_HTTP_TIMEOUT_MS,
+        },
+        { label: "MCP server URL", requireHttpsUnlessLoopback: true, allowPrivate: true },
+      );
       wwwAuthHeader = probeResp.headers.get("www-authenticate");
     } catch {
       /* Continue with well-known discovery even if initial probe failed. */
@@ -691,7 +883,7 @@ export function createNativeIntegrationsHandler({
 
     let resourceMeta: Record<string, unknown> | undefined;
     for (const candidate of resourceCandidates) {
-      resourceMeta = await fetchJsonOptional(effectiveFetch, candidate, checkDns);
+      resourceMeta = await fetchJsonOptional(outboundFetch, candidate, allowPrivateFor(candidate));
       if (resourceMeta) break;
     }
 
@@ -699,9 +891,9 @@ export function createNativeIntegrationsHandler({
       ? resourceMeta.authorization_servers.filter((v): v is string => typeof v === "string" && !!v)
       : [];
     const authServerBase = authServers[0]
-      ? await assertSafeOutboundDestination(authServers[0], "OAuth authorization server URL", {
+      ? validateHttpEndpointUrl(authServers[0], "OAuth authorization server URL", {
           requireHttpsUnlessLoopback: true,
-          checkDns,
+          allowPrivate: allowPrivateFor(authServers[0]),
         })
       : parsedMcp.origin;
     const parsedAuth = new URL(authServerBase);
@@ -720,46 +912,54 @@ export function createNativeIntegrationsHandler({
 
     let authMeta: Record<string, unknown> | undefined;
     for (const candidate of authCandidates) {
-      authMeta = await fetchJsonOptional(effectiveFetch, candidate, checkDns);
+      authMeta = await fetchJsonOptional(outboundFetch, candidate, allowPrivateFor(candidate));
       if (authMeta) break;
     }
 
-    if (authMeta) {
-      const codeChallengeMethods = Array.isArray(authMeta.code_challenge_methods_supported)
-        ? authMeta.code_challenge_methods_supported
-        : [];
-      if (!codeChallengeMethods.includes("S256")) {
-        throw new Conflict("This MCP OAuth server must advertise PKCE S256 support.");
-      }
-      if (typeof authMeta.issuer === "string" && authMeta.issuer.trim()) {
-        const normalizedIssuer = authMeta.issuer.trim().replace(/\/+$/, "");
-        if (normalizedIssuer !== expectedIssuerBase) {
-          throw new Conflict("OAuth authorization server metadata issuer did not match.");
-        }
-      }
+    if (!authMeta) {
+      throw new Conflict(
+        "Could not discover OAuth authorization server metadata for this MCP server.",
+      );
+    }
+    const codeChallengeMethods = Array.isArray(authMeta.code_challenge_methods_supported)
+      ? authMeta.code_challenge_methods_supported
+      : [];
+    if (!codeChallengeMethods.includes("S256")) {
+      throw new Conflict("This MCP OAuth server must advertise PKCE S256 support.");
+    }
+    const advertisedIssuer = typeof authMeta.issuer === "string" ? authMeta.issuer.trim() : "";
+    if (!advertisedIssuer || advertisedIssuer.replace(/\/+$/, "") !== expectedIssuerBase) {
+      throw new Conflict("OAuth authorization server metadata issuer is missing or did not match.");
+    }
+    if (
+      typeof authMeta.authorization_endpoint !== "string" ||
+      !authMeta.authorization_endpoint.trim() ||
+      typeof authMeta.token_endpoint !== "string" ||
+      !authMeta.token_endpoint.trim()
+    ) {
+      throw new Conflict(
+        "OAuth authorization server metadata is missing authorization_endpoint or token_endpoint.",
+      );
     }
 
-    const authorizationEndpoint = await assertSafeOutboundDestination(
-      typeof authMeta?.authorization_endpoint === "string"
-        ? authMeta.authorization_endpoint
-        : `${parsedAuth.origin}/authorize`,
+    const authorizationEndpoint = validateHttpEndpointUrl(
+      authMeta.authorization_endpoint,
       "OAuth authorization endpoint",
-      { requireHttpsUnlessLoopback: true, checkDns },
+      {
+        requireHttpsUnlessLoopback: true,
+        allowPrivate: allowPrivateFor(authMeta.authorization_endpoint),
+      },
     );
-    const tokenEndpoint = await assertSafeOutboundDestination(
-      typeof authMeta?.token_endpoint === "string"
-        ? authMeta.token_endpoint
-        : `${parsedAuth.origin}/token`,
-      "OAuth token endpoint",
-      { requireHttpsUnlessLoopback: true, checkDns },
-    );
+    const tokenEndpoint = validateHttpEndpointUrl(authMeta.token_endpoint, "OAuth token endpoint", {
+      requireHttpsUnlessLoopback: true,
+      allowPrivate: allowPrivateFor(authMeta.token_endpoint),
+    });
     const registrationEndpoint =
-      typeof authMeta?.registration_endpoint === "string"
-        ? await assertSafeOutboundDestination(
-            authMeta.registration_endpoint,
-            "OAuth registration endpoint",
-            { requireHttpsUnlessLoopback: true, checkDns },
-          )
+      typeof authMeta.registration_endpoint === "string" && authMeta.registration_endpoint.trim()
+        ? validateHttpEndpointUrl(authMeta.registration_endpoint, "OAuth registration endpoint", {
+            requireHttpsUnlessLoopback: true,
+            allowPrivate: allowPrivateFor(authMeta.registration_endpoint),
+          })
         : undefined;
 
     const resourceScopes = Array.isArray(resourceMeta?.scopes_supported)
@@ -767,7 +967,7 @@ export function createNativeIntegrationsHandler({
           .filter((v): v is string => typeof v === "string" && !!v.trim())
           .join(" ")
       : undefined;
-    const authScopes = Array.isArray(authMeta?.scopes_supported)
+    const authScopes = Array.isArray(authMeta.scopes_supported)
       ? authMeta.scopes_supported
           .filter((v): v is string => typeof v === "string" && !!v.trim())
           .join(" ")
@@ -783,7 +983,10 @@ export function createNativeIntegrationsHandler({
     let resource = canonicalMcp;
     if (typeof resourceMeta?.resource === "string" && resourceMeta.resource.trim()) {
       const advertisedResource = canonicalResourceUrl(
-        validateHttpEndpointUrl(resourceMeta.resource.trim(), "OAuth resource"),
+        validateHttpEndpointUrl(resourceMeta.resource.trim(), "OAuth resource", {
+          requireHttpsUnlessLoopback: true,
+          allowPrivate: true,
+        }),
       );
       if (new URL(advertisedResource).origin !== parsedMcp.origin) {
         throw new Conflict("Protected resource metadata did not match the MCP server origin.");
@@ -791,10 +994,7 @@ export function createNativeIntegrationsHandler({
       resource = advertisedResource;
     }
 
-    const issuer =
-      typeof authMeta?.issuer === "string" && authMeta.issuer.trim()
-        ? authMeta.issuer.trim().replace(/\/+$/, "")
-        : expectedIssuerBase;
+    const issuer = advertisedIssuer.replace(/\/+$/, "");
 
     // 3. RFC 7591 Dynamic Client Registration
     // Reuse a previously registered client ONLY when redirectUri, issuer, tokenEndpoint, and resource all match.
@@ -815,22 +1015,29 @@ export function createNativeIntegrationsHandler({
       }
       let regResponse: Response;
       try {
-        regResponse = await effectiveFetch(registrationEndpoint, {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Accept: "application/json",
+        regResponse = await outboundFetch(
+          registrationEndpoint,
+          {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Accept: "application/json",
+            },
+            body: JSON.stringify({
+              client_name: "WildBots",
+              redirect_uris: [redirectUri],
+              grant_types: ["authorization_code", "refresh_token"],
+              response_types: ["code"],
+              token_endpoint_auth_method: "none",
+            }),
+            timeoutMs: OAUTH_HTTP_TIMEOUT_MS,
           },
-          body: JSON.stringify({
-            client_name: "WildBots",
-            redirect_uris: [redirectUri],
-            grant_types: ["authorization_code", "refresh_token"],
-            response_types: ["code"],
-            token_endpoint_auth_method: "none",
-          }),
-          redirect: "error",
-          signal: AbortSignal.timeout(OAUTH_HTTP_TIMEOUT_MS),
-        });
+          {
+            label: "OAuth registration endpoint",
+            requireHttpsUnlessLoopback: true,
+            allowPrivate: allowPrivateFor(registrationEndpoint),
+          },
+        );
       } catch (error) {
         const msg = error instanceof Error ? error.message : "Could not reach OAuth registration.";
         throw new Conflict(`MCP OAuth client registration failed: ${msg}`);
@@ -906,7 +1113,7 @@ export function createNativeIntegrationsHandler({
 
     // Only create a preliminary record when no record exists yet. Never mutate or carry old tokens
     // onto a replacement endpoint before the new OAuth flow succeeds!
-    let expectedRecordVersion = existing?.recordVersion;
+    let expectedRecordRevision = existing?.recordRevision;
     if (!existing) {
       const checkedAt = now();
       const created = saveStoredMcp(scope, {
@@ -919,7 +1126,7 @@ export function createNativeIntegrationsHandler({
         lastStatus: "not_connected",
         lastDetail: "Waiting for browser OAuth sign-in.",
       });
-      expectedRecordVersion = created.recordVersion;
+      expectedRecordRevision = created.recordRevision;
     }
 
     const expiresAtMs = nowMs() + OAUTH_FLOW_TTL_MS;
@@ -930,7 +1137,7 @@ export function createNativeIntegrationsHandler({
       name,
       url,
       scope,
-      expectedRecordVersion,
+      expectedRecordRevision,
       oauth,
       codeVerifier,
       authUrl: authUrl.toString(),
@@ -957,17 +1164,20 @@ export function createNativeIntegrationsHandler({
     const { server, scope } = entry;
     const oauth = server.oauth;
     if (server.auth !== "oauth" || !oauth?.refreshToken) return server;
-    const startVersion = server.recordVersion ?? 0;
-    const inflightKey = `${scope.kind}:${scope.id}:${server.name}`;
+    if (!isSafeCredentialUrl(server.url)) return undefined;
+    const startRevision = server.recordRevision;
+    const inflightKey = `${scope.kind}:${scope.id}:${server.name}:${startRevision ?? "legacy"}`;
     const existingRefresh = refreshInFlight.get(inflightKey);
     if (existingRefresh) return existingRefresh;
 
     const run = (async (): Promise<StoredMcpServer | undefined> => {
-      const safeTokenUrl = await assertSafeOutboundDestination(
-        oauth.tokenEndpoint,
-        "OAuth token endpoint",
-        { requireHttpsUnlessLoopback: true, checkDns },
-      );
+      const allowPrivate = (() => {
+        try {
+          return new URL(oauth.tokenEndpoint).origin === new URL(server.url).origin;
+        } catch {
+          return false;
+        }
+      })();
       const form = new URLSearchParams({
         grant_type: "refresh_token",
         refresh_token: oauth.refreshToken!,
@@ -977,21 +1187,24 @@ export function createNativeIntegrationsHandler({
       if (oauth.clientSecret) form.set("client_secret", oauth.clientSecret);
       let response: Response;
       try {
-        response = await effectiveFetch(safeTokenUrl, {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/x-www-form-urlencoded",
-            Accept: "application/json",
+        response = await outboundFetch(
+          oauth.tokenEndpoint,
+          {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/x-www-form-urlencoded",
+              Accept: "application/json",
+            },
+            body: form.toString(),
+            timeoutMs: OAUTH_HTTP_TIMEOUT_MS,
           },
-          body: form.toString(),
-          redirect: "error",
-          signal: AbortSignal.timeout(OAUTH_HTTP_TIMEOUT_MS),
-        });
+          {
+            label: "OAuth token endpoint",
+            requireHttpsUnlessLoopback: true,
+            allowPrivate,
+          },
+        );
       } catch {
-        return readExactScopeMcp(scope, server.name);
-      }
-      // Do not resurrect a deleted connection or overwrite a reconfigured record.
-      if (!recordMatchesGeneration(scope, server.name, startVersion)) {
         return readExactScopeMcp(scope, server.name);
       }
       const checkedAt = now();
@@ -1000,6 +1213,10 @@ export function createNativeIntegrationsHandler({
         payload = (await response.json()) as Record<string, unknown>;
       } catch {
         /* Handled via status below. */
+      }
+      // Compare unrepeatable revision immediately before writing, after all awaits have settled.
+      if (!recordMatchesRevision(scope, server.name, startRevision)) {
+        return readExactScopeMcp(scope, server.name);
       }
       if (!response.ok || typeof payload.access_token !== "string" || !payload.access_token) {
         const oauthError = typeof payload.error === "string" ? payload.error : undefined;
@@ -1305,11 +1522,13 @@ export function createNativeIntegrationsHandler({
         return toFlowResponse(flow);
       }
 
-      const safeTokenUrl = await assertSafeOutboundDestination(
-        flow.oauth.tokenEndpoint,
-        "OAuth token endpoint",
-        { requireHttpsUnlessLoopback: true, checkDns },
-      );
+      const allowPrivateToken = (() => {
+        try {
+          return new URL(flow.oauth.tokenEndpoint).origin === new URL(flow.url).origin;
+        } catch {
+          return false;
+        }
+      })();
       const form = new URLSearchParams({
         grant_type: "authorization_code",
         code,
@@ -1322,16 +1541,23 @@ export function createNativeIntegrationsHandler({
 
       let tokenResp: Response;
       try {
-        tokenResp = await effectiveFetch(safeTokenUrl, {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/x-www-form-urlencoded",
-            Accept: "application/json",
+        tokenResp = await outboundFetch(
+          flow.oauth.tokenEndpoint,
+          {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/x-www-form-urlencoded",
+              Accept: "application/json",
+            },
+            body: form.toString(),
+            timeoutMs: OAUTH_HTTP_TIMEOUT_MS,
           },
-          body: form.toString(),
-          redirect: "error",
-          signal: AbortSignal.timeout(OAUTH_HTTP_TIMEOUT_MS),
-        });
+          {
+            label: "OAuth token endpoint",
+            requireHttpsUnlessLoopback: true,
+            allowPrivate: allowPrivateToken,
+          },
+        );
       } catch (error) {
         flow.status = "error";
         flow.settledKind = "instructions";
@@ -1359,7 +1585,7 @@ export function createNativeIntegrationsHandler({
       // Check that the flow was not cancelled and the connection was not disconnected or replaced mid-flight.
       if (
         flow.status !== "pending" ||
-        !recordMatchesGeneration(flow.scope, flow.name, flow.expectedRecordVersion)
+        !recordMatchesRevision(flow.scope, flow.name, flow.expectedRecordRevision)
       ) {
         flow.status = "cancelled";
         flow.settledKind = "instructions";
@@ -1386,7 +1612,7 @@ export function createNativeIntegrationsHandler({
       const probe = await runProbe(flow.url, completedOAuth.accessToken);
       if (
         flow.status !== "pending" ||
-        !recordMatchesGeneration(flow.scope, flow.name, flow.expectedRecordVersion)
+        !recordMatchesRevision(flow.scope, flow.name, flow.expectedRecordRevision)
       ) {
         flow.status = "cancelled";
         flow.settledKind = "instructions";
@@ -1469,7 +1695,10 @@ export function createNativeIntegrationsHandler({
           throw new InvalidInput(
             "Choose a custom MCP name with letters, numbers, underscores, or hyphens (not 'wildbots').",
           );
-        const url = validateHttpEndpointUrl(mcp.url, "MCP server URL");
+        const url = validateHttpEndpointUrl(mcp.url, "MCP server URL", {
+          requireHttpsUnlessLoopback: mcp.auth !== "none",
+          allowPrivate: true,
+        });
         const requestedScope = parseIntegrationScope(mcp.scope ?? input.scope);
         const targetScope = resolveWriteScope(bot, requestedScope);
         if (mcp.auth === "oauth") {
@@ -1529,8 +1758,14 @@ export function createNativeIntegrationsHandler({
             current = await refreshOAuthServer({ server: current, scope: entry.scope });
             if (!current) throw new NotFound("Custom MCP connection not found.");
           }
-          const versionBeforeProbe = current.recordVersion ?? 0;
-          let probe = await runProbe(current.url, activeTokenFor(current));
+          const revisionBeforeProbe = current.recordRevision;
+          const tokenToProbe = activeTokenFor(current);
+          if (tokenToProbe && !isSafeCredentialUrl(current.url)) {
+            throw new InvalidInput(
+              "Authenticated MCP server URL must use https:// (plaintext http:// is allowed on loopback only).",
+            );
+          }
+          let probe = await runProbe(current.url, tokenToProbe);
           if (
             current.auth === "oauth" &&
             (probe.httpStatus === 401 || probe.status === "expired") &&
@@ -1544,10 +1779,8 @@ export function createNativeIntegrationsHandler({
             probe = await runProbe(current.url, activeTokenFor(current));
           }
           const latest = readExactScopeMcp(entry.scope, name);
-          if (
-            !latest ||
-            (latest.recordVersion ?? 0) !== (current.recordVersion ?? versionBeforeProbe)
-          ) {
+          const expectedRevision = current.recordRevision ?? revisionBeforeProbe;
+          if (!latest || latest.recordRevision !== expectedRevision) {
             if (!latest) throw new NotFound("Custom MCP connection not found.");
             return toMcpConnection(bot, { server: latest, scope: entry.scope });
           }
@@ -1601,9 +1834,11 @@ export function createNativeIntegrationsHandler({
             if (!redirectUri) {
               throw new InvalidInput("OAuth reconnect requires an application callback URL.");
             }
-            const url = input.fields?.url?.trim()
-              ? validateHttpEndpointUrl(input.fields.url, "MCP server URL")
-              : existing.url;
+            const url = validateHttpEndpointUrl(
+              input.fields?.url?.trim() || existing.url,
+              "MCP server URL",
+              { requireHttpsUnlessLoopback: true, allowPrivate: true },
+            );
             return startOAuthFlow({
               bot,
               name,
@@ -1614,10 +1849,12 @@ export function createNativeIntegrationsHandler({
               requestedScopes: input.fields?.oauthScopes,
             });
           }
-          const url = input.fields?.url?.trim()
-            ? validateHttpEndpointUrl(input.fields.url, "MCP server URL")
-            : existing.url;
           const token = input.fields?.token?.trim() ? input.fields.token.trim() : existing.token;
+          const url = validateHttpEndpointUrl(
+            input.fields?.url?.trim() || existing.url,
+            "MCP server URL",
+            { requireHttpsUnlessLoopback: Boolean(token), allowPrivate: true },
+          );
           const probe = await runProbe(url, token);
           const checkedAt = now();
           cancelPendingFlowsFor(entry.scope, name);
@@ -1681,8 +1918,10 @@ export function createNativeIntegrationsHandler({
     return { status: "expired" };
   }
 
-  function toHarnessSpec(server: StoredMcpServer): HarnessMcpServerSpec {
+  function toHarnessSpec(server: StoredMcpServer): HarnessMcpServerSpec | undefined {
     const token = activeTokenFor(server);
+    // Never send stored bearer or OAuth credentials over plaintext non-loopback HTTP.
+    if (token && !isSafeCredentialUrl(server.url)) return undefined;
     return {
       name: server.name,
       transport: "http",
@@ -1694,7 +1933,10 @@ export function createNativeIntegrationsHandler({
   function mcpServersForBot(botId: string): HarnessMcpServerSpec[] {
     const bot = store.managedBots.getManagedBot(botId);
     if (!bot) return [];
-    return listStoredMcp(bot).map(({ server }) => toHarnessSpec(server));
+    return listStoredMcp(bot).flatMap(({ server }) => {
+      const spec = toHarnessSpec(server);
+      return spec ? [spec] : [];
+    });
   }
 
   async function prepareMcpServersForBot(
@@ -1708,6 +1950,9 @@ export function createNativeIntegrationsHandler({
     const resolved: HarnessMcpServerSpec[] = [];
     for (const entry of entries) {
       let current: StoredMcpServer | undefined = entry.server;
+      if (current.auth !== "none" && !isSafeCredentialUrl(current.url)) {
+        continue;
+      }
       if (current.auth === "oauth" && needsOAuthRefresh(current)) {
         current = await refreshOAuthServer(entry);
       }
@@ -1726,7 +1971,8 @@ export function createNativeIntegrationsHandler({
           continue;
         }
       }
-      resolved.push(toHarnessSpec(current));
+      const spec = toHarnessSpec(current);
+      if (spec) resolved.push(spec);
     }
     return resolved;
   }

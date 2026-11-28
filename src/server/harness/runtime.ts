@@ -135,6 +135,8 @@ type ActiveTurn = {
   after: string | null;
   messages: Message[];
   reply: Message;
+  rawText: string;
+  rawReasoning: string;
   tools: Map<string, ToolCall>;
   questions: Map<string, PendingQuestion>;
   activity: Activity;
@@ -786,6 +788,9 @@ export function createHarnessRuntime({
   function finish(turn: ActiveTurn, kind: Outcome, reason?: string, crashed = false) {
     const botId = turn.bot.id;
     if (active(botId) !== turn) return;
+    // Flush any held-back non-secret trailing characters now that the turn has ended.
+    turn.reply.text = redactText(botId, turn.rawText);
+    if (turn.rawReasoning) turn.reply.reasoning = redactText(botId, turn.rawReasoning);
     const reply: Message = { ...turn.reply, id: `harness-reply-${turn.runId}` };
     const unfinishedTools = [...turn.tools.values()]
       .filter(({ status }) => status === "running")
@@ -848,6 +853,8 @@ export function createHarnessRuntime({
         const target = resolveFallback(turn.bot);
         if (target) {
           turn.fallbackAttempted = true;
+          turn.rawText = "";
+          turn.rawReasoning = "";
           turn.reply.reasoning = undefined;
           turn.activity.state = "thinking";
           void trackPreparation(
@@ -868,7 +875,8 @@ export function createHarnessRuntime({
       finish(turn, "interrupted", "The harness interrupted the reply.");
     } else {
       if (!turn.fallbackAttempted) clearPrimaryCooldown(turn.bot);
-      if (event.text !== undefined) turn.reply.text = redactText(turn.bot.id, event.text);
+      if (event.text !== undefined) turn.rawText = event.text;
+      turn.reply.text = redactText(turn.bot.id, turn.rawText);
       finish(turn, "completed");
     }
   }
@@ -891,11 +899,13 @@ export function createHarnessRuntime({
         return;
       case "text.delta":
       case "reasoning.delta": {
-        // Redact over the accumulated reply buffer so secrets split across chunk boundaries are caught.
+        // Keep raw accumulation private and hold back trailing prefixes of known secrets before publishing over SSE.
         if (event.type === "text.delta") {
-          turn.reply.text = redactText(botId, turn.reply.text + event.delta);
+          turn.rawText += event.delta;
+          turn.reply.text = store.secrets.redactStreamForBot(botId, turn.rawText);
         } else {
-          turn.reply.reasoning = redactText(botId, (turn.reply.reasoning ?? "") + event.delta);
+          turn.rawReasoning += event.delta;
+          turn.reply.reasoning = store.secrets.redactStreamForBot(botId, turn.rawReasoning);
         }
         if (!turn.questions.size && !nativeVault.hasPending(botId)) turn.activity.state = "working";
         frame(turn, "text");
@@ -940,12 +950,12 @@ export function createHarnessRuntime({
           request: {
             id,
             kind: "clarify",
-            title: event.title ?? "Question",
-            detail: event.prompt,
+            title: redactText(botId, event.title ?? "Question"),
+            detail: redactText(botId, event.prompt),
             questions: event.questions.map(({ id, question, options, multiple }) => ({
               id,
-              prompt: question,
-              options,
+              prompt: redactText(botId, question),
+              options: options?.map((option) => redactText(botId, option)),
               multiple,
             })),
           },
@@ -1636,6 +1646,8 @@ export function createHarnessRuntime({
       promptSeq: store.transcripts.messageSeq(botId, prompt.id)!,
       messages: [prompt],
       reply: { id: `${runId}-inflight`, runId, role: "assistant", text: "", createdAt: startedAt },
+      rawText: "",
+      rawReasoning: "",
       activity: { state: "thinking", runId, updatedAt: startedAt },
       tools: new Map(),
       questions: new Map(),
@@ -1932,6 +1944,42 @@ export function createHarnessRuntime({
       const credentialId = input.credentialId ?? reusablePrevious ?? autoCredentialId;
       const credential =
         credentialId === null ? undefined : store.managedBots.getCredential(credentialId);
+      const sharingOrOwnerChanged =
+        previous !== undefined &&
+        (input.shared !== previous.shared || ownerId !== previous.ownerId);
+      const uniqueOwnerOsUsers = ownerId
+        ? [
+            ...new Set(
+              allCredentials
+                .filter((entry) => entry.ownerId === ownerId && entry.osUser)
+                .map((entry) => entry.osUser!),
+            ),
+          ]
+        : [];
+      const inferredOwnerOsUser =
+        !input.shared && uniqueOwnerOsUsers.length === 1 ? uniqueOwnerOsUsers[0] : "";
+      const carryPreviousOsUser =
+        !sharingOrOwnerChanged &&
+        previous?.ownerOsUser &&
+        (input.shared || !sharedOsUser || previous.ownerOsUser !== sharedOsUser)
+          ? previous.ownerOsUser
+          : "";
+      const explicitOsUser = input.ownerOsUser?.trim() || "";
+      const resolvedOwnerOsUser = input.shared
+        ? explicitOsUser || credential?.osUser || carryPreviousOsUser || sharedOsUser || ""
+        : explicitOsUser || credential?.osUser || carryPreviousOsUser || inferredOwnerOsUser || "";
+      if (!input.shared && sharedOsUser) {
+        if (resolvedOwnerOsUser === sharedOsUser) {
+          throw new InvalidInput(
+            "Personal assistants cannot run under the shared household Unix account.",
+          );
+        }
+        if (!resolvedOwnerOsUser) {
+          throw new InvalidInput(
+            "Set the owner's Unix account before saving a personal assistant while Unix user isolation is enabled.",
+          );
+        }
+      }
       const next: ManagedBotRecord = {
         id: botId,
         name: input.name,
@@ -1947,11 +1995,7 @@ export function createHarnessRuntime({
         reasoning: previous?.reasoning ?? "none",
         speed: previous?.speed ?? "normal",
         ownerId,
-        ownerOsUser:
-          input.ownerOsUser ||
-          credential?.osUser ||
-          previous?.ownerOsUser ||
-          (input.shared && sharedOsUser ? sharedOsUser : ""),
+        ownerOsUser: resolvedOwnerOsUser,
         shared: input.shared,
         credentialId,
         enabledTools: input.enabledTools ?? previous?.enabledTools ?? [],
@@ -1980,6 +2024,14 @@ export function createHarnessRuntime({
         }
         return store.managedBots.getManagedBot(persisted.id) ?? persisted;
       });
+      if (
+        previous &&
+        (next.ownerId !== previous.ownerId ||
+          next.ownerOsUser !== previous.ownerOsUser ||
+          next.shared !== previous.shared)
+      ) {
+        await coordinator.retireSession(botId).catch(() => undefined);
+      }
       rosterChanged();
       return toBot(saved, true);
     },

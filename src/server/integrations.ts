@@ -38,22 +38,39 @@ export async function installIntegrationsRoutes(
         "Only a household integration administrator can change shared connections.",
       );
   };
-  apiRoute(app, "GET /integrations", {}, async (req) => {
-    const catalog = (await request({
-      operation: "list",
-      profile: z.object({ profile }).strict().parse(req.query).profile,
-    })) as IntegrationCatalog;
+  const filterVisibility = <T>(result: T, req: FastifyRequest): T => {
     const userId = req.user ? signedIn(req).id : undefined;
-    const connections =
-      options.visible && userId
-        ? catalog.connections.map((item) => ({
-            ...item,
-            botIds: item.botIds.filter((id) => options.visible!(id, userId)),
-          }))
-        : catalog.connections;
+    if (!options.visible || !userId || !result || typeof result !== "object") return result;
+    const filterIds = (ids: string[]) => ids.filter((id) => options.visible!(id, userId));
+    if (
+      "connections" in result &&
+      Array.isArray((result as { connections?: unknown }).connections)
+    ) {
+      const catalog = result as unknown as IntegrationCatalog;
+      return {
+        ...catalog,
+        connections: catalog.connections.map((item) => ({
+          ...item,
+          botIds: filterIds(item.botIds),
+        })),
+      } as unknown as T;
+    }
+    if ("botIds" in result && Array.isArray((result as { botIds?: unknown }).botIds)) {
+      const conn = result as unknown as IntegrationConnection;
+      return { ...conn, botIds: filterIds(conn.botIds) } as unknown as T;
+    }
+    return result;
+  };
+  apiRoute(app, "GET /integrations", {}, async (req) => {
+    const catalog = filterVisibility(
+      (await request({
+        operation: "list",
+        profile: z.object({ profile }).strict().parse(req.query).profile,
+      })) as IntegrationCatalog,
+      req,
+    );
     return {
       ...catalog,
-      connections,
       canManage: options.canManage(req),
     };
   });
@@ -68,12 +85,15 @@ export async function installIntegrationsRoutes(
     const redirectUri = id.startsWith("mcp:")
       ? `${options.origin}/integrations/mcp/callback`
       : `${options.origin}/integrations/google/callback`;
-    return request({
-      operation,
-      id,
-      ...input,
-      redirectUri,
-    });
+    return filterVisibility(
+      await request({
+        operation,
+        id,
+        ...input,
+        redirectUri,
+      }),
+      req,
+    );
   };
   apiRoute(
     app,
@@ -117,14 +137,17 @@ export async function installIntegrationsRoutes(
         })
         .strict(),
     },
-    async (_req, { profile: selected, ...mcp }) =>
-      request({
-        operation: "add_mcp",
-        profile: selected,
-        mcp,
-        ...(mcp.scope ? { scope: mcp.scope } : {}),
-        redirectUri: `${options.origin}/integrations/mcp/callback`,
-      }) as Promise<IntegrationConnection | IntegrationFlow | IntegrationCatalog | { ok: true }>,
+    async (req, { profile: selected, ...mcp }) =>
+      filterVisibility(
+        await request({
+          operation: "add_mcp",
+          profile: selected,
+          mcp,
+          ...(mcp.scope ? { scope: mcp.scope } : {}),
+          redirectUri: `${options.origin}/integrations/mcp/callback`,
+        }),
+        req,
+      ) as IntegrationConnection | IntegrationFlow | IntegrationCatalog | { ok: true },
   );
   apiRoute(app, "GET /integrations/flows/:flowId", {}, async (req) => {
     manage(req);

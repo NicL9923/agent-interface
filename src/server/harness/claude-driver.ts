@@ -359,13 +359,23 @@ async function openClaudeSession(
     args.push("--permission-mode", "bypassPermissions", "--allow-dangerously-skip-permissions");
   }
 
-  // Cross-user spawns must never inherit ambient server environment variables.
-  const env: NodeJS.ProcessEnv = sudoUser ? { ...spec.env } : { ...ctx.env, ...spec.env };
-  if (launchUser) {
-    env.HOME = launchUser.home;
-    env.USER = launchUser.name;
-    env.LOGNAME = launchUser.name;
-  }
+  // Cross-user spawns (both sudo and direct UID drops) must never inherit ambient server environment variables.
+  const env: NodeJS.ProcessEnv = sudoUser
+    ? { ...spec.env }
+    : launchUser
+      ? {
+          ...Object.fromEntries(
+            ["LANG", "LANGUAGE", "LC_ALL", "LC_CTYPE", "LC_MESSAGES", "TZ", "TERM"]
+              .map((key) => [key, process.env[key]])
+              .filter(([, value]) => typeof value === "string"),
+          ),
+          ...filterHarnessEnv(spec.env),
+          HOME: launchUser.home,
+          USER: launchUser.name,
+          LOGNAME: launchUser.name,
+          PATH: `${launchUser.home}/.local/bin:/usr/local/bin:/usr/bin:/bin`,
+        }
+      : { ...ctx.env, ...spec.env };
 
   try {
     const privateFiles: string[] = [];

@@ -237,4 +237,24 @@ describe("HeadnetVaultClient adapter and config wiring", () => {
       projectPrefix: "ranch",
     });
   });
+
+  it("preserves exact secret bytes including trailing newlines in CLI mode", async () => {
+    const cliClient = createHeadnetVaultClient(
+      {
+        bin: "/fake/agent-vault",
+        projectPrefix: "wildbots",
+      },
+      {
+        execFileImpl: (async () => ({
+          stdout: "multiline-secret\n",
+          stderr: "",
+        })) as unknown as NonNullable<
+          Parameters<typeof createHeadnetVaultClient>[1]
+        >["execFileImpl"],
+      },
+    );
+    expect(await cliClient.getSecret("PEM_KEY", { kind: "household", id: "" })).toBe(
+      "multiline-secret\n",
+    );
+  });
 });

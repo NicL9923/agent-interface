@@ -321,6 +321,34 @@ describe("native runtime polish: skills single source of truth, MCP OAuth callba
       credentialId: "cred-api",
     });
     expect(store.managedBots.getManagedBot("household-two")?.ownerOsUser).toBe("wildbots-shared");
+
+    // Converting a shared bot to personal must NEVER retain sharedOsUser and requires a personal account.
+    await expect(
+      runtime.saveBot(
+        {
+          name: "Household Two",
+          instructions: "Now personal",
+          model: "gpt-5",
+          shared: false,
+          ownerId: "one",
+          credentialId: "cred-api",
+        },
+        "household-two",
+      ),
+    ).rejects.toThrow(/Unix account/i);
+    await runtime.saveBot(
+      {
+        name: "Household Two",
+        instructions: "Now personal",
+        model: "gpt-5",
+        shared: false,
+        ownerId: "one",
+        ownerOsUser: userInfo().username,
+        credentialId: "cred-api",
+      },
+      "household-two",
+    );
+    expect(store.managedBots.getManagedBot("household-two")?.ownerOsUser).toBe(userInfo().username);
   });
 
   it("redacts secrets split across streamed chunks, tool events, persisted transcripts, and outcome events", async () => {
@@ -442,11 +470,12 @@ describe("native runtime polish: skills single source of truth, MCP OAuth callba
       await new Promise((r) => setTimeout(r, 15));
     }
 
-    // No streamed frame, transcript message, or runtime event may contain the plaintext secret.
+    // No streamed frame (not even a partial prefix!), transcript message, or runtime event may leak the secret.
     expect(streamedFrames.join("\n")).not.toContain(secretCanary);
+    expect(streamedFrames.join("\n")).not.toContain("SUPER_SECRET_");
     const conv = await runtime.conversation(bot.id);
     expect(JSON.stringify(conv.messages)).not.toContain(secretCanary);
-    expect(conv.messages.some((m) => m.text.includes("[REDACTED]"))).toBe(true);
+    expect(conv.messages.some((m) => m.text.includes("Token is [REDACTED] done."))).toBe(true);
     const events = await runtime.discoverEvents("");
     expect(JSON.stringify(events)).not.toContain(secretCanary);
   });

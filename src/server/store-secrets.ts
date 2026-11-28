@@ -275,9 +275,7 @@ export class SecretRepository {
     return [...names].sort();
   }
 
-  /** Redact before publishing tool activity or persisting a bot's transcript. */
-  redactForBot(botId: string, text: string): string {
-    if (!text) return text;
+  private secretLiteralsForBot(botId: string): string[] {
     const bot = this.db
       .prepare(
         "SELECT owner_id AS ownerId, shared FROM managed_bots WHERE id=? AND archived_at IS NULL",
@@ -299,9 +297,37 @@ export class SecretRepository {
     }
     // A harness may put a tool result in JSON before emitting it as log text.
     const values = [...known].filter((value) => value.length >= 6);
-    return redactSecrets(
-      text,
-      values.flatMap((value) => [value, JSON.stringify(value).slice(1, -1)]),
-    );
+    return values.flatMap((value) => {
+      const escaped = JSON.stringify(value).slice(1, -1);
+      return escaped === value ? [value] : [value, escaped];
+    });
+  }
+
+  /** Redact before publishing tool activity or persisting a bot's transcript. */
+  redactForBot(botId: string, text: string): string {
+    if (!text) return text;
+    return redactSecrets(text, this.secretLiteralsForBot(botId));
+  }
+
+  /**
+   * Redacts a live streaming buffer and holds back any trailing suffix that is a strict prefix
+   * of a known secret for `botId`, so partial secret prefixes are never published over SSE.
+   */
+  redactStreamForBot(botId: string, rawText: string): string {
+    if (!rawText) return rawText;
+    const literals = this.secretLiteralsForBot(botId);
+    if (!literals.length) return rawText;
+    const redacted = redactSecrets(rawText, literals);
+    let holdBack = 0;
+    for (const secret of literals) {
+      const maxPrefix = Math.min(secret.length - 1, redacted.length);
+      for (let len = maxPrefix; len > holdBack; len--) {
+        if (redacted.endsWith(secret.slice(0, len))) {
+          holdBack = len;
+          break;
+        }
+      }
+    }
+    return holdBack > 0 ? redacted.slice(0, redacted.length - holdBack) : redacted;
   }
 }

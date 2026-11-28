@@ -297,8 +297,7 @@ export function createHeadnetVaultClient(
       if (bin) {
         const result = await runCli(["get", `${project}/${name}`, "--stdout"]);
         if (result.notFound) return undefined;
-        const value = result.stdout.replace(/\r?\n$/, "");
-        return value || undefined;
+        return result.stdout;
       }
       const response = await postJson<HeadnetRevealResponse>("/api/secrets/reveal", {
         refs: [{ project, name }],
