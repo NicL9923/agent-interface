@@ -2,7 +2,7 @@
 /**
  * Run this repository's full check battery the same way in every worktree.
  *
- * The command is `.agents/tools/check-all`. It runs typecheck, lint, test, build and e2e in that order,
+ * The command is `.agents/tools/check-all`. It runs typecheck, lint, format, test, build and e2e in that order,
  * stops at the first failure unless told to keep going, and prints one summary table.
  *
  * Around the checks it handles:
@@ -36,7 +36,7 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
 export const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
-export const CHECKS = ["typecheck", "lint", "test", "build", "e2e"];
+export const CHECKS = ["typecheck", "lint", "format", "test", "build", "e2e"];
 export const HEAVY = new Set(["test", "e2e"]);
 export const NEEDS = { e2e: "build" };
 export const COUNTED = new Set(["test", "build", "e2e"]);
@@ -782,11 +782,13 @@ export async function runBattery(
 
   const e2eSteps = names.includes("e2e") ? planE2e(root, env, options.checkTimeout, log) : [];
 
+  const skipBuildTypecheck = names.includes("typecheck") && names.includes("build");
   const commands = {
     typecheck: ["pnpm", "run", "typecheck"],
     lint: ["pnpm", "run", "lint"],
+    format: ["pnpm", "run", "format:check"],
     test: ["pnpm", "test"],
-    build: ["pnpm", "run", "build"],
+    build: ["pnpm", "run", skipBuildTypecheck ? "build:client" : "build"],
   };
   const stepMap = Object.fromEntries(
     Object.entries(commands).map(([name, argv]) => [

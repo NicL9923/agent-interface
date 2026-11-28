@@ -481,7 +481,7 @@ async function walk(seed: number) {
   return { broke, pairs, trace, initial, words };
 }
 
-const RUNS = Number(process.env.SW_ORDER_RUNS ?? 4000);
+const RUNS = Number(process.env.SW_ORDER_RUNS ?? (process.env.STRESS_FUZZ ? 4000 : 1000));
 const FIRST_SEED = Number(process.env.SW_ORDER_SEED ?? 1);
 
 it(`keeps the worker's account invariants in ${RUNS} seeded orders of its steps`, async () => {

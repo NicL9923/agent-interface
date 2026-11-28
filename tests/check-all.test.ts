@@ -261,4 +261,97 @@ if [[ "$1" == "run" ]]; then echo "  2 passed (2s)"; fi
     expect(logged).toContain("./node_modules/.bin/playwright test --project=webkit");
     expect(logged).toContain("podman rm --force --ignore --time 5 check-all-webkit-");
   });
+
+  it("includes format in CHECKS and uses build:client only when typecheck is also selected", async () => {
+    expect(checkAll.CHECKS).toEqual(["typecheck", "lint", "format", "test", "build", "e2e"]);
+    expect(checkAll.selectChecks({ only: "format,build" })).toEqual(["format", "build"]);
+    expect(checkAll.selectChecks({ skip: "e2e,test" })).toEqual([
+      "typecheck",
+      "lint",
+      "format",
+      "build",
+    ]);
+
+    const root = join(tmp, "repo-build");
+    const cache = join(tmp, "cache-build");
+    const bin = join(tmp, "bin-build");
+    const callsLog = join(tmp, "calls-build.log");
+    mkdirSync(join(root, "node_modules", ".pnpm"), { recursive: true });
+    mkdirSync(bin, { recursive: true });
+
+    const lock = lockYaml({ "a@1.0.0": {} });
+    writeFileSync(join(root, "pnpm-lock.yaml"), lock, "utf8");
+    writeFileSync(join(root, "node_modules", ".pnpm", "lock.yaml"), lock, "utf8");
+
+    writeScript(
+      join(bin, "node"),
+      `#!/usr/bin/env bash
+if [[ "$*" == *"satisfiesEngine"* ]]; then
+  echo '{"ok":true,"version":"v24.22.2","range":"^24.22.2"}'
+  exit 0
+fi
+exit 97
+`,
+    );
+    writeScript(
+      join(bin, "pnpm"),
+      `#!/usr/bin/env bash
+echo "pnpm $*" >> ${JSON.stringify(callsLog)}
+if [[ "$*" == *"build"* ]]; then echo "✓ 921 modules transformed."; fi
+`,
+    );
+
+    const env = { ...process.env, PATH: `${bin}${delimiter}/usr/bin:/bin` };
+    const combined = await checkAll.runBattery(
+      root,
+      {
+        only: "typecheck,format,build",
+        keepGoing: false,
+        verbose: false,
+        lockTimeout: 10,
+        checkTimeout: 30,
+      },
+      cache,
+      () => {},
+      env,
+    );
+    expect(
+      combined.results.map(
+        (r: { name: string; status: string; counts: Record<string, number> }) => [
+          r.name,
+          r.status,
+          r.counts,
+        ],
+      ),
+    ).toEqual([
+      ["typecheck", "pass", {}],
+      ["format", "pass", {}],
+      ["build", "pass", { modules: 921 }],
+    ]);
+
+    const standalone = await checkAll.runBattery(
+      root,
+      {
+        only: "build",
+        keepGoing: false,
+        verbose: false,
+        lockTimeout: 10,
+        checkTimeout: 30,
+      },
+      cache,
+      () => {},
+      env,
+    );
+    expect(
+      standalone.results.map((r: { name: string; status: string }) => [r.name, r.status]),
+    ).toEqual([["build", "pass"]]);
+
+    const logged = readFileSync(callsLog, "utf8").trim().split("\n");
+    expect(logged).toEqual([
+      "pnpm run typecheck",
+      "pnpm run format:check",
+      "pnpm run build:client",
+      "pnpm run build",
+    ]);
+  });
 });

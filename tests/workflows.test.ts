@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { parseDocument } from "yaml";
@@ -23,6 +23,16 @@ const FREE_RUNNERS = new Set([
 
 const root = join(import.meta.dirname, "..");
 const directory = join(root, ".github", "workflows");
+const actionsDirectory = join(root, ".github", "actions");
+const PINNED_GITHUB_ACTION = /^(actions|github)\/[\w.-]+(\/[\w./-]+)?@[0-9a-f]{40}$/;
+const LOCAL_COMPOSITE_ACTION = /^\.\/\.github\/actions\/[\w.-]+$/;
+const isLocalCompositeAction = (value: string) =>
+  LOCAL_COMPOSITE_ACTION.test(value) &&
+  value !== "./.github/actions/." &&
+  value !== "./.github/actions/..";
+const isAllowedActionReference = (value: unknown): value is string =>
+  typeof value === "string" && (PINNED_GITHUB_ACTION.test(value) || isLocalCompositeAction(value));
+
 // Playwright starts only the browser builds of its own version, so the one container image a job may run in is
 // Playwright's for the installed @playwright/test. check_all.py reads the version from the same file.
 const playwrightVersion = (
@@ -61,6 +71,17 @@ function* keys(value: unknown, path = ""): Generator<[string, unknown, string]> 
 
 const shown = (value: unknown) => (typeof value === "string" ? value : JSON.stringify(value));
 
+function parseYaml(text: string): { value: unknown } | { error: string } {
+  try {
+    const document = parseDocument(text, { prettyErrors: false });
+    if (document.errors.length)
+      return { error: `is not YAML this guard can read: ${document.errors[0]!.message}` };
+    return { value: document.toJS({ maxAliasCount: 100 }) };
+  } catch (error) {
+    return { error: `is not YAML this guard can read: ${(error as Error).message}` };
+  }
+}
+
 /**
  * Why a workflow breaks the free-runner rule, or undefined when it does not. The workflow is read with a YAML parser,
  * so quoting, escapes, flow style, values on the next line and anchors all reach the checks as GitHub reads them,
@@ -71,15 +92,9 @@ function workflowProblem(
   playwright = playwrightVersion,
   digests = recordedDigests,
 ): string | undefined {
-  let workflow: unknown;
-  try {
-    const document = parseDocument(text, { prettyErrors: false });
-    if (document.errors.length)
-      return `is not YAML this guard can read: ${document.errors[0]!.message}`;
-    workflow = document.toJS({ maxAliasCount: 100 });
-  } catch (error) {
-    return `is not YAML this guard can read: ${(error as Error).message}`;
-  }
+  const parsed = parseYaml(text);
+  if ("error" in parsed) return parsed.error;
+  const workflow = parsed.value;
   const jobs = isMapping(workflow) ? workflow.jobs : undefined;
   if (!isMapping(jobs) || !Object.keys(jobs).length) return "names no jobs";
   for (const [id, job] of Object.entries(jobs))
@@ -87,15 +102,9 @@ function workflowProblem(
   for (const [key, value, where] of keys(workflow)) {
     if (key === "runs-on" && !(typeof value === "string" && FREE_RUNNERS.has(value)))
       return `runs on ${shown(value) || "an empty label"} (${where}), which is not a free GitHub-hosted runner`;
-    // The repository allows only GitHub-owned actions, pinned to a full commit SHA.
-    if (
-      key === "uses" &&
-      !(
-        typeof value === "string" &&
-        /^(actions|github)\/[\w.-]+(\/[\w./-]+)?@[0-9a-f]{40}$/.test(value)
-      )
-    )
-      return `uses ${shown(value)} (${where}), which is not a GitHub-owned action pinned to a commit SHA`;
+    // The repository allows only GitHub-owned actions pinned to a full commit SHA, or local composite actions.
+    if (key === "uses" && !isAllowedActionReference(value))
+      return `uses ${shown(value)} (${where}), which is not a pinned GitHub-owned action or local composite action`;
     if (key === "services")
       return `starts service containers (${where}), which no workflow here may`;
     if (key !== "container") continue;
@@ -115,14 +124,73 @@ function workflowProblem(
   return undefined;
 }
 
+/**
+ * Why a local composite action breaks the pinned-action rule, or undefined when it does not.
+ * Local actions under `.github/actions/` must be composite actions whose steps only reference
+ * GitHub-owned actions pinned to a full commit SHA (or another local composite action).
+ */
+function actionProblem(text: string): string | undefined {
+  const parsed = parseYaml(text);
+  if ("error" in parsed) return parsed.error;
+  const action = parsed.value;
+  const runs = isMapping(action) ? action.runs : undefined;
+  if (!isMapping(runs) || runs.using !== "composite" || !Array.isArray(runs.steps))
+    return "is not a composite action with steps";
+  for (const [key, value, where] of keys(action)) {
+    if (key === "uses" && !isAllowedActionReference(value))
+      return `uses ${shown(value)} (${where}), which is not a pinned GitHub-owned action or local composite action`;
+    if (key === "services") return `starts service containers (${where}), which no action here may`;
+    if (key === "container")
+      return `declares a container (${where}), which no local action here may`;
+  }
+  return undefined;
+}
+
 describe("GitHub workflows", () => {
-  it("run only on free GitHub-hosted runners with pinned GitHub-owned actions", () => {
+  it("run only on free GitHub-hosted runners with pinned GitHub-owned or local composite actions", () => {
     const files = readdirSync(directory).filter((name) => /\.ya?ml$/.test(name));
     expect(files.length).toBeGreaterThan(0);
     const problems = files.flatMap((name) => {
-      const problem = workflowProblem(readFileSync(join(directory, name), "utf8"));
-      return problem ? [`${name}: ${problem}`] : [];
+      const text = readFileSync(join(directory, name), "utf8");
+      const problem = workflowProblem(text);
+      if (problem) return [`${name}: ${problem}`];
+      const parsed = parseYaml(text);
+      if ("error" in parsed) return [`${name}: ${parsed.error}`];
+      const missing: string[] = [];
+      for (const [key, value, where] of keys(parsed.value)) {
+        if (key !== "uses" || typeof value !== "string" || !isLocalCompositeAction(value)) continue;
+        const actionDir = join(root, value);
+        if (
+          !existsSync(join(actionDir, "action.yml")) &&
+          !existsSync(join(actionDir, "action.yaml"))
+        ) {
+          missing.push(`${name}: references missing local action ${value} (${where})`);
+        }
+      }
+      return missing;
     });
+    expect(problems).toEqual([]);
+  });
+
+  it("keeps local composite actions under .github/actions pinned to GitHub-owned actions", () => {
+    expect(existsSync(actionsDirectory)).toBe(true);
+    const dirs = readdirSync(actionsDirectory, { withFileTypes: true }).filter((entry) =>
+      entry.isDirectory(),
+    );
+    expect(dirs.length).toBeGreaterThan(0);
+    const problems: string[] = [];
+    for (const dir of dirs) {
+      const actionDir = join(actionsDirectory, dir.name);
+      const files = readdirSync(actionDir).filter((name) => /^action\.ya?ml$/.test(name));
+      if (files.length === 0) {
+        problems.push(`${dir.name}: missing action.yml`);
+        continue;
+      }
+      for (const file of files) {
+        const problem = actionProblem(readFileSync(join(actionDir, file), "utf8"));
+        if (problem) problems.push(`${dir.name}/${file}: ${problem}`);
+      }
+    }
     expect(problems).toEqual([]);
   });
 
@@ -170,6 +238,31 @@ describe("GitHub workflows", () => {
       "an action pinned to a tag",
       job("    steps:\n      - uses: actions/checkout@v7\n"),
       "uses actions/checkout@v7",
+    ],
+    [
+      "path traversal in a local action reference",
+      job("    steps:\n      - uses: ./.github/actions/../evil\n"),
+      "uses ./.github/actions/../evil (jobs.a.steps[0].uses)",
+    ],
+    [
+      "parent directory as a local action reference",
+      job("    steps:\n      - uses: ./.github/actions/..\n"),
+      "uses ./.github/actions/.. (jobs.a.steps[0].uses)",
+    ],
+    [
+      "current directory as a local action reference",
+      job("    steps:\n      - uses: ./.github/actions/.\n"),
+      "uses ./.github/actions/. (jobs.a.steps[0].uses)",
+    ],
+    [
+      "a nested local action path outside .github/actions/<name>",
+      job("    steps:\n      - uses: ./.github/actions/setup-node-pnpm/extra\n"),
+      "uses ./.github/actions/setup-node-pnpm/extra (jobs.a.steps[0].uses)",
+    ],
+    [
+      "a local action outside .github/actions",
+      job("    steps:\n      - uses: ./scripts/evil-action\n"),
+      "uses ./scripts/evil-action (jobs.a.steps[0].uses)",
     ],
     [
       "an action under a double-quoted key with an escape",
@@ -244,6 +337,51 @@ describe("GitHub workflows", () => {
     expect(
       workflowProblem(
         "jobs:\n  a:\n    runs-on: macos-26\n    steps:\n      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n",
+      ),
+    ).toBeUndefined();
+  });
+
+  it("accepts a local composite action under ./.github/actions/", () => {
+    expect(
+      workflowProblem(job("    steps:\n      - uses: ./.github/actions/setup-node-pnpm\n")),
+    ).toBeUndefined();
+  });
+
+  it.each([
+    [
+      "a third-party action inside a composite action",
+      "runs:\n  using: composite\n  steps:\n    - uses: someone/action@0123456789abcdef0123456789abcdef01234567\n",
+      "uses someone/action@0123456789abcdef0123456789abcdef01234567 (runs.steps[0].uses)",
+    ],
+    [
+      "a tag-pinned action inside a composite action",
+      "runs:\n  using: composite\n  steps:\n    - uses: actions/setup-node@v7\n",
+      "uses actions/setup-node@v7 (runs.steps[0].uses)",
+    ],
+    [
+      "path traversal inside a composite action",
+      "runs:\n  using: composite\n  steps:\n    - uses: ./.github/actions/../evil\n",
+      "uses ./.github/actions/../evil (runs.steps[0].uses)",
+    ],
+    [
+      "a Docker local action",
+      "runs:\n  using: docker\n  image: docker://alpine:3.20\n",
+      "is not a composite action with steps",
+    ],
+    [
+      "a JavaScript local action",
+      "runs:\n  using: node20\n  main: dist/index.js\n",
+      "is not a composite action with steps",
+    ],
+    ["invalid YAML in a local action", "runs: [\n", "is not YAML this guard can read"],
+  ])("refuses %s", (_, text, reason) => {
+    expect(actionProblem(text)).toContain(reason);
+  });
+
+  it("accepts a composite action with pinned GitHub-owned actions", () => {
+    expect(
+      actionProblem(
+        "name: Setup\nruns:\n  using: composite\n  steps:\n    - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0\n    - shell: bash\n      run: echo ok\n",
       ),
     ).toBeUndefined();
   });

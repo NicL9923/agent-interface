@@ -115,14 +115,8 @@ The platform configuration can live at
   "verificationSeconds": 120,
   "regressionPython": "/usr/bin/python3",
   "regressionCommands": {
-    "sharedOAuth": [
-      "/usr/bin/python3",
-      "/home/installer/private-tests/shared-oauth.py"
-    ],
-    "googleAuth": [
-      "/usr/bin/python3",
-      "/home/installer/private-tests/google-auth.py"
-    ]
+    "sharedOAuth": ["/usr/bin/python3", "/home/installer/private-tests/shared-oauth.py"],
+    "googleAuth": ["/usr/bin/python3", "/home/installer/private-tests/google-auth.py"]
   },
   "googleVerificationCommand": [
     "/usr/bin/python3",

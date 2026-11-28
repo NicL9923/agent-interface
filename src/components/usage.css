@@ -3,10 +3,7 @@
   .usage-panel {
     width: min(
       640px,
-      calc(
-        100vw - max(16px, env(safe-area-inset-left)) -
-          max(16px, env(safe-area-inset-right))
-      )
+      calc(100vw - max(16px, env(safe-area-inset-left)) - max(16px, env(safe-area-inset-right)))
     );
     max-height: calc(100dvh - 40px);
     overflow: auto;

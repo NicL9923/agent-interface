@@ -18,12 +18,8 @@ jobs:
         with:
           persist-credentials: false
           filter: blob:none
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: ./.github/actions/setup-node-pnpm
         with:
-          node-version-file: .node-version
-      - name: Install pnpm
-        run: |
-          npm install --global --prefix "$RUNNER_TEMP/pnpm" "$(node -p "require('./package.json').packageManager")"
-          echo "$RUNNER_TEMP/pnpm/bin" >> "$GITHUB_PATH"
+          install: "false"
       - name: Audit production pnpm dependencies
         run: pnpm audit --prod

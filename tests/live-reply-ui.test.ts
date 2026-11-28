@@ -74,7 +74,7 @@ beforeEach(() => {
   clearResponseCache();
   FakeEventSource.reset();
   vi.stubGlobal("EventSource", FakeEventSource);
-  stubMatchMedia(false);
+  stubMatchMedia();
   // Browser APIs jsdom lacks, which the real Avatar uses.
   Object.assign(SVGElement.prototype, {
     getTotalLength: () => 100,
@@ -207,6 +207,7 @@ const replyText = (id: string) => row(id)?.querySelector(".message-markdown")?.t
 
 describe("a live reply in the transcript", () => {
   it("is revealed at a steady pace with a caret, and shows whole with no caret the moment it is saved", async () => {
+    stubMatchMedia(false, { allowMotion: true });
     await open();
     await send("inflight", live("The north gate"));
     expect(replyText("s1-inflight")).toBe("The north gate");

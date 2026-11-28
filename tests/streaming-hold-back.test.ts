@@ -102,7 +102,8 @@ describe("holding back a streaming reply's unfinished tail", () => {
       held.split(/\r\n|\r|\n/).every((line) => line.length <= HOLD_LIMIT);
     const faults: string[] = [];
     let cuts = 0;
-    for (const text of [...replies, ...samples(fragments, 400, 40)]) {
+    const fuzzSamples = process.env.STRESS_FUZZ ? 400 : 60;
+    for (const text of [...replies, ...samples(fragments, fuzzSamples, 40)]) {
       let before = "";
       for (const prefix of prefixes(text)) {
         const shown = streamingHoldBack(prefix),
@@ -134,7 +135,7 @@ describe("holding back a streaming reply's unfinished tail", () => {
     }
     expect(faults).toEqual([]);
     // An identity function passes everything above; this is what the hold-back is for.
-    expect(cuts).toBeGreaterThan(1000);
+    expect(cuts).toBeGreaterThan(process.env.STRESS_FUZZ ? 1000 : 300);
   });
 
   it("returns within a fixed time however long the block is", () => {

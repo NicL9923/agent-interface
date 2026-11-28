@@ -408,7 +408,8 @@ describe("a failed conversation read", () => {
       await opened();
       failure = blip();
       await read();
-      await advance(OUTAGE_LASTING_MS);
+      await advance(OUTAGE_GRACE_MS);
+      await advance(OUTAGE_LASTING_MS - OUTAGE_GRACE_MS);
       expect(says()).toBe("Can't refresh this chat");
       expect(dimmedInChat()).toEqual(new Set(["Shared"]));
       expect(dimmedInList()).toEqual(new Set());
@@ -434,7 +435,8 @@ describe("a failed conversation read", () => {
       expect(container.querySelector('[aria-label="Assistants"]')!.textContent).toContain(
         "Working",
       );
-      await advance(OUTAGE_LASTING_MS);
+      await advance(OUTAGE_GRACE_MS);
+      await advance(OUTAGE_LASTING_MS - OUTAGE_GRACE_MS);
       expect(says()).toBe("Hermes isn't answering");
       expect(dimmedInList()).toEqual(new Set(["Shared", "Other"]));
       expect(container.querySelector(".home-sync")?.textContent).toBe("Reconnecting");
@@ -542,7 +544,8 @@ describe("a failed conversation read", () => {
       failure = new ApiError("The Hermes operation could not be completed", 502, "unreachable");
       boot = { ...boot, connection: { connected: false, code: "unreachable" } };
       await read();
-      await advance(OUTAGE_LASTING_MS);
+      await advance(OUTAGE_GRACE_MS);
+      await advance(OUTAGE_LASTING_MS - OUTAGE_GRACE_MS);
       expect(says()).toBe("Hermes isn't answering");
       // Hermes is back; this chat's reads still fail.
       boot = healthy;
@@ -743,7 +746,8 @@ describe("a failed conversation read", () => {
     const field = container.querySelector("textarea")!;
     failure = blip();
     await read();
-    await advance(OUTAGE_LASTING_MS);
+    await advance(OUTAGE_GRACE_MS);
+    await advance(OUTAGE_LASTING_MS - OUTAGE_GRACE_MS);
     const said = announced();
     expect(said).toBe("Can't refresh this chat. New messages may not show yet. We'll keep trying.");
     await typeInto(field, "Check the gate");
@@ -758,7 +762,8 @@ describe("a failed conversation read", () => {
     await typeInto(container.querySelector("textarea")!, "Check the gate");
     failure = blip();
     await read();
-    await advance(OUTAGE_LASTING_MS);
+    await advance(OUTAGE_GRACE_MS);
+    await advance(OUTAGE_LASTING_MS - OUTAGE_GRACE_MS);
     expect(announced()).toBe(
       "Can't refresh this chat. New messages may not show yet. Your draft is kept. We'll keep trying.",
     );
@@ -855,7 +860,8 @@ describe("a failed conversation read", () => {
     const field = container.querySelector("textarea")!;
     failure = blip();
     await read();
-    await advance(OUTAGE_LASTING_MS);
+    await advance(OUTAGE_GRACE_MS);
+    await advance(OUTAGE_LASTING_MS - OUTAGE_GRACE_MS);
     expect(notice()!.textContent).not.toContain("draft");
     await typeInto(field, "Check the gate");
     expect(notice()!.querySelector("p")!.textContent).toBe(

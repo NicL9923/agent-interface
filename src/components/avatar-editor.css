@@ -23,8 +23,7 @@
     margin-bottom: 22px;
     border-radius: 18px;
     background:
-      radial-gradient(circle at 50% 38%, var(--raised) 0 28%, transparent 62%),
-      var(--rail);
+      radial-gradient(circle at 50% 38%, var(--raised) 0 28%, transparent 62%), var(--rail);
   }
   .avatar-stage > p {
     margin: 0;
