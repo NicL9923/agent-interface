@@ -892,16 +892,16 @@ describe("native integrations and custom MCP manager", () => {
     const firstGate = new Promise<void>((resolve) => {
       releaseFirst = resolve;
     });
-    const seqFetch = vi.fn(async (input: string | URL | Request) => {
+    const seqFetchMock = vi.fn(async (input: string | URL | Request) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
       if (url.includes("first")) await firstGate;
       return new Response(
         JSON.stringify({ access_token: "fresh-tok", refresh_token: "fresh-ref", expires_in: 600 }),
         { status: 200, headers: { "Content-Type": "application/json" } },
       );
-    }) as unknown as typeof fetch;
+    });
     const { store: seqStore, handler: seqHandler } = setup({
-      fetchImpl: seqFetch,
+      fetchImpl: seqFetchMock as unknown as typeof fetch,
       nowMs: () => 1_790_000_000_000,
       useDefaultProbe: true,
     });
@@ -936,5 +936,50 @@ describe("native integrations and custom MCP manager", () => {
     const seqPrepared = await seqPrep;
     expect(seqPrepared.map((s) => s.name)).toEqual(["first"]);
     expect(seqHandler.mcpServersForBot("alpha").map((s) => s.name)).toEqual(["first"]);
+
+    // Disconnecting an already-visited bearer server while a later OAuth server refreshes must NOT
+    // include the disconnected bearer server in the returned launch config.
+    await seqHandler.handle({
+      operation: "add_mcp",
+      profile: "alpha",
+      mcp: {
+        name: "aaa-bearer",
+        url: "https://bearer.example.test/mcp",
+        auth: "bearer",
+        token: "bearer-to-disconnect",
+      },
+    });
+    let releaseLate!: () => void;
+    const lateGate = new Promise<void>((resolve) => {
+      releaseLate = resolve;
+    });
+    seqFetchMock.mockImplementationOnce(async () => {
+      await lateGate;
+      return new Response(
+        JSON.stringify({
+          access_token: "fresh-tok-2",
+          refresh_token: "fresh-ref-2",
+          expires_in: 600,
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    });
+    // Force `first` to need refresh again.
+    const firstRow = JSON.parse(
+      seqStore.secrets.listScopeSecrets({ kind: "bot", id: "alpha" }, "mcp:first")[0]!.value,
+    ) as Record<string, unknown>;
+    (firstRow.oauth as Record<string, unknown>).expiresAt = 1_790_000_000_000 - 1000;
+    seqStore.secrets.setSecret(
+      { kind: "bot", id: "alpha" },
+      "mcp:first",
+      JSON.stringify(firstRow),
+      "integrations",
+    );
+    const latePrep = seqHandler.prepareMcpServersForBot("alpha", ["aaa-bearer", "first"]);
+    await new Promise((r) => setTimeout(r, 10));
+    await seqHandler.handle({ operation: "disconnect", profile: "alpha", id: "mcp:aaa-bearer" });
+    releaseLate();
+    const latePrepared = await latePrep;
+    expect(latePrepared.map((s) => s.name)).toEqual(["first"]);
   });
 });

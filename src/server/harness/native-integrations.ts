@@ -1905,6 +1905,13 @@ export function createNativeIntegrationsHandler({
             );
           }
           let probe = await runProbe(current.url, tokenToProbe);
+          // Re-check live revision before reacting to a 401 so a delayed probe cannot refresh
+          // (or expire) a token that was already rotated or replaced by another check.
+          const postProbe = readExactScopeMcp(entry.scope, name);
+          if (!postProbe) throw new NotFound("Custom MCP connection not found.");
+          if (postProbe.recordRevision !== revisionBeforeProbe) {
+            return toMcpConnection(bot, { server: postProbe, scope: entry.scope });
+          }
           if (
             current.auth === "oauth" &&
             (probe.httpStatus === 401 || probe.status === "expired") &&
@@ -1915,7 +1922,13 @@ export function createNativeIntegrationsHandler({
             if (current.lastStatus === "expired") {
               return toMcpConnection(bot, { server: current, scope: entry.scope });
             }
+            const refreshedRevision = current.recordRevision;
             probe = await runProbe(current.url, activeTokenFor(current));
+            const postRefreshProbe = readExactScopeMcp(entry.scope, name);
+            if (!postRefreshProbe) throw new NotFound("Custom MCP connection not found.");
+            if (postRefreshProbe.recordRevision !== refreshedRevision) {
+              return toMcpConnection(bot, { server: postRefreshProbe, scope: entry.scope });
+            }
           }
           const expectedRevision = current.recordRevision ?? revisionBeforeProbe;
           const latest = readExactScopeMcp(entry.scope, name);
@@ -2090,20 +2103,33 @@ export function createNativeIntegrationsHandler({
     const bot = store.managedBots.getManagedBot(botId);
     if (!bot) return [];
     const allowed = enabledNames ? new Set(enabledNames) : undefined;
-    const entries = listStoredMcp(bot).filter(({ server }) => !allowed || allowed.has(server.name));
-    const resolved: HarnessMcpServerSpec[] = [];
-    for (const entry of entries) {
-      // Re-read live storage before acting on each entry in case it was disconnected or replaced
-      // while an earlier entry's refresh was in flight.
-      let current: StoredMcpServer | undefined = readExactScopeMcp(entry.scope, entry.server.name);
+    const initialEntries = listStoredMcp(bot).filter(
+      ({ server }) => !allowed || allowed.has(server.name),
+    );
+    // Phase 1: perform any needed OAuth token refreshes while re-reading live storage before each refresh.
+    for (const entry of initialEntries) {
+      const current = readExactScopeMcp(entry.scope, entry.server.name);
       if (!current) continue;
+      if (
+        current.auth === "oauth" &&
+        isSafeCredentialUrl(current.url) &&
+        needsOAuthRefresh(current)
+      ) {
+        await refreshOAuthServer({ server: current, scope: entry.scope });
+      }
+    }
+    // Phase 2 (purely synchronous): re-read live storage after all awaits settle so a server
+    // disconnected while another entry refreshed can never leak into the returned launch config.
+    const freshBot = store.managedBots.getManagedBot(botId);
+    if (!freshBot) return [];
+    const freshEntries = listStoredMcp(freshBot).filter(
+      ({ server }) => !allowed || allowed.has(server.name),
+    );
+    const resolved: HarnessMcpServerSpec[] = [];
+    for (const { server: current, scope } of freshEntries) {
       if (current.auth !== "none" && !isSafeCredentialUrl(current.url)) {
         continue;
       }
-      if (current.auth === "oauth" && needsOAuthRefresh(current)) {
-        current = await refreshOAuthServer({ server: current, scope: entry.scope });
-      }
-      if (!current) continue;
       // Omit expired or unauthenticated OAuth entries so harnesses never launch with unusable tokens.
       if (current.auth === "oauth") {
         if (!current.oauth?.accessToken || isOAuthTokenExpired(current)) {
@@ -2111,10 +2137,10 @@ export function createNativeIntegrationsHandler({
             current.lastStatus !== "expired" &&
             current.oauth?.accessToken &&
             current.recordRevision &&
-            recordMatchesRevision(entry.scope, current.name, current.recordRevision)
+            recordMatchesRevision(scope, current.name, current.recordRevision)
           ) {
             saveStoredMcp(
-              entry.scope,
+              scope,
               {
                 ...current,
                 checkedAt: now(),
