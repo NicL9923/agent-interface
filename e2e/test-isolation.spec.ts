@@ -1,9 +1,9 @@
 import type { Page } from "@playwright/test";
-import { enableFullHermes, expect, signIn, test } from "./fixtures.js";
-import { controlPort } from "./ports.js";
+import { enableFullHermes, expect, resetServer, signIn, test } from "./fixtures.js";
 
 // Every test starts from the server and fixtures as the first test found them, whatever ran before it. The tests in
-// this file run in order, each after one that changed the state it checks.
+// this file run in order on the same worker, each after one that changed the state it checks.
+test.describe.configure({ mode: "serial" });
 
 const bootstrap = (page: Page) =>
   page.evaluate(
@@ -14,7 +14,6 @@ const bootstrap = (page: Page) =>
         capabilities: { liveVoice: { supported: boolean } };
       },
   );
-const reset = () => fetch(`http://127.0.0.1:${controlPort}/csp-violations`, { method: "DELETE" });
 
 test("an allowance one test adds is its own", ({ allowConsoleError }) => {
   allowConsoleError.push(/an error only this test excuses/);
@@ -56,7 +55,7 @@ test("a fixture switch reaches the next bootstrap in both directions", async ({ 
     expect((await bootstrap(page)).capabilities.liveVoice.supported).toBe(false);
     await enableFullHermes();
     expect((await bootstrap(page)).capabilities.liveVoice.supported).toBe(true);
-    await reset();
+    await resetServer();
   }
 });
 

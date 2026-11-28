@@ -1,5 +1,13 @@
 import type { CDPSession, Page, Route } from "@playwright/test";
-import { assistants, expect, signIn, test } from "./fixtures.js";
+import {
+  assistants,
+  cspViolations,
+  expect,
+  resetServer,
+  signIn,
+  test,
+  type AllowedConsoleError,
+} from "./fixtures.js";
 import { SCREENS, type Screen } from "./screens.js";
 import { STATEFUL, type StatefulScreen } from "./cascade-screens.js";
 import { groupFixture, openGroup } from "./group-fixture.js";
@@ -396,38 +404,106 @@ const VIEWS = [
   },
 ] as const;
 
-for (const view of VIEWS) {
-  test.describe(view.name, () => {
-    test.use({
-      viewport: { width: view.width, height: view.height },
-      hasTouch: "touch" in view,
-      isMobile: "touch" in view,
-    });
-    const screens: StatefulScreen[] = [
-      ...([...SCREENS, ...EXTRA] as GuardScreen[]).map(([name, reach, before]) => ({
-        name,
-        before,
-        steps: [{ name: "", reach }],
-      })),
-      ...STATEFUL,
-    ];
-    for (const { name, before, steps, allowConsoleError: allowed = [] } of screens) {
-      test(`${name} reads the same without cascade layers`, async ({
-        page,
-        browserName,
-        allowConsoleError,
-      }) => {
-        allowConsoleError.push(...allowed);
-        await page.emulateMedia({
-          colorScheme: view.colorScheme,
-          reducedMotion: view.reducedMotion,
-        });
-        await fixtures(page);
-        await before?.(page);
-        await signIn(page);
-        const cdp =
-          browserName === "chromium" ? await page.context().newCDPSession(page) : undefined;
-        if (cdp) await Promise.all([cdp.send("DOM.enable"), cdp.send("CSS.enable")]);
+const toStateful = ([name, reach, before]: GuardScreen): StatefulScreen => ({
+  name,
+  before,
+  steps: [{ name: "", reach }],
+});
+
+/** Splits stateful screens into balanced groups of at most `maxFullSteps` full-state steps so every group stays fast. */
+function chunkStateful(screens: StatefulScreen[], maxFullSteps = 5): StatefulScreen[][] {
+  const chunks: StatefulScreen[][] = [];
+  let current: StatefulScreen[] = [];
+  let fullSteps = 0;
+  for (const screen of screens) {
+    const cost = Math.max(1, screen.steps.filter((step) => step.states !== false).length);
+    if (current.length > 0 && fullSteps + cost > maxFullSteps) {
+      chunks.push(current);
+      current = [];
+      fullSteps = 0;
+    }
+    current.push(screen);
+    fullSteps += cost;
+  }
+  if (current.length > 0) chunks.push(current);
+  return chunks;
+}
+
+const EXTRA_MID = Math.ceil(EXTRA.length / 2);
+
+const SCREEN_GROUPS: {
+  label: string;
+  screens: StatefulScreen[];
+  resetBetweenScreens: boolean;
+}[] = [
+  {
+    label: "core screens",
+    screens: SCREENS.map((screen) => toStateful(screen)),
+    resetBetweenScreens: false,
+  },
+  {
+    label: "extra screens (part 1)",
+    screens: EXTRA.slice(0, EXTRA_MID).map(toStateful),
+    resetBetweenScreens: true,
+  },
+  {
+    label: "extra screens (part 2)",
+    screens: EXTRA.slice(EXTRA_MID).map(toStateful),
+    resetBetweenScreens: true,
+  },
+  ...chunkStateful(STATEFUL).map((screens, index) => ({
+    label: `stateful screens (part ${index + 1})`,
+    screens,
+    resetBetweenScreens: true,
+  })),
+];
+
+async function runScreenGroup(
+  page: Page,
+  browserName: string,
+  allowConsoleError: AllowedConsoleError[],
+  view: (typeof VIEWS)[number],
+  screens: StatefulScreen[],
+  resetBetweenScreens: boolean,
+) {
+  await page.emulateMedia({
+    colorScheme: view.colorScheme,
+    reducedMotion: view.reducedMotion,
+  });
+  const cdp = browserName === "chromium" ? await page.context().newCDPSession(page) : undefined;
+  if (cdp) await Promise.all([cdp.send("DOM.enable"), cdp.send("CSS.enable")]);
+
+  for (const [
+    index,
+    { name, before, steps, allowConsoleError: allowed = [] },
+  ] of screens.entries()) {
+    await test.step(name, async () => {
+      const savedAllowed = allowConsoleError.length;
+      allowConsoleError.push(...allowed);
+      try {
+        if (index === 0) {
+          await fixtures(page);
+          await before?.(page);
+          await signIn(page);
+        } else {
+          if (cdp) await force(cdp, null);
+          if (resetBetweenScreens) {
+            // Leave the previous screen first so unmounting cancels any pending requests (e.g. desktop peek)
+            // before routes are removed and server state is reset.
+            await page.goto("about:blank");
+            await expect
+              .poll(cspViolations, { timeout: 1000 })
+              .toEqual([])
+              .catch(() => {});
+            expect(await cspViolations(), `CSP violations before ${name}`).toEqual([]);
+            await resetServer();
+            await page.unrouteAll({ behavior: "ignoreErrors" });
+            await fixtures(page);
+            await before?.(page);
+          }
+          await page.goto("/");
+          await expect(assistants(page)).toBeVisible();
+        }
         const moved: string[] = [];
         let prepared = false;
         // Each step builds on the one before it in the same page, which is read again after each.
@@ -471,6 +547,35 @@ for (const view of VIEWS) {
           }
         }
         expect(moved).toEqual([]);
+      } finally {
+        allowConsoleError.length = savedAllowed;
+      }
+    });
+  }
+}
+
+for (const view of VIEWS) {
+  test.describe(view.name, () => {
+    test.use({
+      viewport: { width: view.width, height: view.height },
+      hasTouch: "touch" in view,
+      isMobile: "touch" in view,
+    });
+    for (const group of SCREEN_GROUPS) {
+      test(`${group.label} read the same without cascade layers`, async ({
+        page,
+        browserName,
+        allowConsoleError,
+      }) => {
+        test.slow();
+        await runScreenGroup(
+          page,
+          browserName,
+          allowConsoleError,
+          view,
+          group.screens,
+          group.resetBetweenScreens,
+        );
       });
     }
   });

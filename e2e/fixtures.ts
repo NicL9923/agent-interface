@@ -7,46 +7,51 @@ import {
   type ConsoleMessage,
   type Page,
 } from "@playwright/test";
-import { controlPort } from "./ports.js";
+import { startE2eServer, type E2eServer } from "./server.js";
 
-const controlUrl = `http://127.0.0.1:${controlPort}/csp-violations`;
+// Each Playwright worker runs in its own OS process and starts its own isolated E2E server, setting its control URL here.
+let activeControlUrl: string | undefined;
+const controlOrigin = () => {
+  if (!activeControlUrl)
+    throw new Error("The worker's e2e server is not running. Use test from e2e/fixtures.js.");
+  return activeControlUrl;
+};
+
 /** Clears recorded violations and puts the scripted conversations back as they started. */
-const resetServer = () => fetch(controlUrl, { method: "DELETE" });
-const violations = async () => (await (await fetch(controlUrl)).json()) as unknown[];
+export const resetServer = () => fetch(`${controlOrigin()}/csp-violations`, { method: "DELETE" });
+export const cspViolations = async () =>
+  (await (await fetch(`${controlOrigin()}/csp-violations`)).json()) as unknown[];
 /**
  * Makes the server answer sw.js and the app shell as a new release would, until the next test starts.
  * With `installs: false` the new worker refuses to install. The new shell carries `meta[name=release]`.
  */
 export const deployNextRelease = ({ installs = true } = {}) =>
-  fetch(`http://127.0.0.1:${controlPort}/next-release${installs ? "" : "?install=fail"}`, {
+  fetch(`${controlOrigin()}/next-release${installs ? "" : "?install=fail"}`, {
     method: "POST",
   });
 /** Gives an assistant this roster activity from the next bootstrap on, such as "waiting", which counts on the app badge, until the next test starts. */
 export const setActivity = (botId: string, state: string) =>
   fetch(
-    `http://127.0.0.1:${controlPort}/activity?bot=${encodeURIComponent(botId)}&state=${encodeURIComponent(state)}`,
+    `${controlOrigin()}/activity?bot=${encodeURIComponent(botId)}&state=${encodeURIComponent(state)}`,
     { method: "POST" },
   );
 /** The files the browser uploaded since the test started, with their bytes as base64. */
 export const uploadedFiles = async () =>
-  (await (await fetch(`http://127.0.0.1:${controlPort}/uploads`)).json()) as {
+  (await (await fetch(`${controlOrigin()}/uploads`)).json()) as {
     name: string;
     mime: string;
     base64: string;
   }[];
 export const enableGroupCatalog = () =>
-  fetch(`http://127.0.0.1:${controlPort}/group-catalog`, { method: "POST" });
+  fetch(`${controlOrigin()}/group-catalog`, { method: "POST" });
 /** Makes the runtime a Hermes with settings, routines, automation and live voice, until the next test starts. See e2e/server.ts. */
-export const enableFullHermes = () =>
-  fetch(`http://127.0.0.1:${controlPort}/full-hermes`, { method: "POST" });
+export const enableFullHermes = () => fetch(`${controlOrigin()}/full-hermes`, { method: "POST" });
 /** Makes Hermes refuse every upload with a 507, until the next test starts. */
-export const failUploads = () =>
-  fetch(`http://127.0.0.1:${controlPort}/upload-failure`, { method: "POST" });
-export const releaseChat = () =>
-  fetch(`http://127.0.0.1:${controlPort}/release-chat`, { method: "POST" });
+export const failUploads = () => fetch(`${controlOrigin()}/upload-failure`, { method: "POST" });
+export const releaseChat = () => fetch(`${controlOrigin()}/release-chat`, { method: "POST" });
 /** Holds each send's admission this long before the server answers, as a slow Hermes would, until the next test starts. */
 export const slowAdmission = (ms: number) =>
-  fetch(`http://127.0.0.1:${controlPort}/admission-delay?ms=${ms}`, { method: "POST" });
+  fetch(`${controlOrigin()}/admission-delay?ms=${ms}`, { method: "POST" });
 
 /**
  * A signed-out page probes /api/bootstrap and Chromium logs the 401 as a console error. Nothing else is
@@ -119,8 +124,25 @@ const allows = (allowed: AllowedConsoleError, message: ConsoleMessage) =>
 
 export const test = base.extend<
   { allowConsoleError: AllowedConsoleError[]; pageHealth: void },
-  { routesNeedBlockedWorker: void }
+  { e2eServer: E2eServer; routesNeedBlockedWorker: void }
 >({
+  e2eServer: [
+    // oxlint-disable-next-line no-empty-pattern -- Playwright requires a fixture's first parameter to destructure.
+    async ({}, use) => {
+      const server = await startE2eServer({ port: 0, controlPort: 0 });
+      activeControlUrl = server.controlURL;
+      try {
+        await use(server);
+      } finally {
+        activeControlUrl = undefined;
+        await server.close();
+      }
+    },
+    { scope: "worker", auto: true },
+  ],
+  baseURL: async ({ e2eServer }, use) => {
+    await use(e2eServer.baseURL);
+  },
   // A new list for each test: a default value is one array every test shares, so one test's push excused the
   // same error in every test after it.
   // oxlint-disable-next-line no-empty-pattern -- Playwright requires a fixture's first parameter to destructure.
@@ -178,10 +200,10 @@ export const test = base.extend<
       await use();
       // The browser posts a report after it blocks something, so give a late one a moment to land.
       await expect
-        .poll(violations, { timeout: 1000 })
+        .poll(cspViolations, { timeout: 1000 })
         .toEqual([])
         .catch(() => {});
-      expect({ problems, cspViolations: await violations() }).toEqual({
+      expect({ problems, cspViolations: await cspViolations() }).toEqual({
         problems: [],
         cspViolations: [],
       });

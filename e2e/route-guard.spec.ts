@@ -28,9 +28,10 @@ test.describe("with the service worker blocked", () => {
 
 test("a context the test makes itself refuses routes unless it blocks the worker", async ({
   browser,
+  baseURL,
 }) => {
-  const open = await browser.newContext();
-  const blocked = await browser.newContext({ serviceWorkers: "block" });
+  const open = await browser.newContext({ baseURL });
+  const blocked = await browser.newContext({ serviceWorkers: "block", baseURL });
   try {
     expect(() => open.route("**/api/auth/config", () => {})).toThrow(
       'pass serviceWorkers: "block" to browser.newContext',
