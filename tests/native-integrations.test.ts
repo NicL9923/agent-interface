@@ -886,5 +886,55 @@ describe("native integrations and custom MCP manager", () => {
     releaseRefresh();
     expect(await inFlightPrep).toEqual([]);
     expect(legacyHandler.mcpServersForBot("alpha")).toEqual([]);
+
+    // Disconnecting a second queued legacy server while an earlier refresh is pending must not resurrect it.
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    const seqFetch = vi.fn(async (input: string | URL | Request) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url.includes("first")) await firstGate;
+      return new Response(
+        JSON.stringify({ access_token: "fresh-tok", refresh_token: "fresh-ref", expires_in: 600 }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }) as unknown as typeof fetch;
+    const { store: seqStore, handler: seqHandler } = setup({
+      fetchImpl: seqFetch,
+      nowMs: () => 1_790_000_000_000,
+      useDefaultProbe: true,
+    });
+    for (const srvName of ["first", "second"]) {
+      seqStore.secrets.setSecret(
+        { kind: "bot", id: "alpha" },
+        `mcp:${srvName}`,
+        JSON.stringify({
+          name: srvName,
+          url: `https://${srvName}.example.test/mcp`,
+          auth: "oauth",
+          oauth: {
+            authorizationEndpoint: `https://${srvName}.example.test/oauth/authorize`,
+            tokenEndpoint: `https://${srvName}.example.test/oauth/token`,
+            issuer: `https://${srvName}.example.test`,
+            resource: `https://${srvName}.example.test/mcp`,
+            clientId: "cid",
+            redirectUri: "https://wildbots.example.test/integrations/mcp/callback",
+            accessToken: "old-tok",
+            refreshToken: "old-ref",
+            expiresAt: 1_790_000_000_000 - 1000,
+          },
+          createdAt: "2026-11-25T20:00:00.000Z",
+        }),
+        "integrations",
+      );
+    }
+    const seqPrep = seqHandler.prepareMcpServersForBot("alpha", ["first", "second"]);
+    await new Promise((r) => setTimeout(r, 10));
+    await seqHandler.handle({ operation: "disconnect", profile: "alpha", id: "mcp:second" });
+    releaseFirst();
+    const seqPrepared = await seqPrep;
+    expect(seqPrepared.map((s) => s.name)).toEqual(["first"]);
+    expect(seqHandler.mcpServersForBot("alpha").map((s) => s.name)).toEqual(["first"]);
   });
 });

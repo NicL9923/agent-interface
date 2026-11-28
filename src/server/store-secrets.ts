@@ -303,33 +303,25 @@ export class SecretRepository {
     });
   }
 
-  /** Redact before publishing tool activity or persisting a bot's transcript. */
-  redactForBot(botId: string, text: string): string {
-    if (!text) return text;
-    return redactSecrets(text, this.secretLiteralsForBot(botId));
-  }
-
-  /**
-   * Redacts a live streaming buffer against the raw text and holds back any trailing suffix
-   * that is a strict prefix of a known secret for `botId`. Computing both complete matches and
-   * trailing partial-prefix boundaries directly against `rawText` ensures shorter secrets inside
-   * a longer partial match can never reveal the tail of the longer secret.
-   */
-  redactStreamForBot(botId: string, rawText: string): string {
-    if (!rawText) return rawText;
-    const literals = this.secretLiteralsForBot(botId);
-    if (!literals.length) return rawText;
+  private redactWithRanges(
+    rawText: string,
+    literals: readonly string[],
+    withholdPartialPrefix: boolean,
+  ): string {
+    if (!rawText || !literals.length) return rawText;
     let holdBackStart = rawText.length;
-    for (const secret of literals) {
-      const maxPrefix = Math.min(secret.length - 1, rawText.length);
-      for (let len = maxPrefix; len >= 1; len--) {
-        if (rawText.endsWith(secret.slice(0, len))) {
-          holdBackStart = Math.min(holdBackStart, rawText.length - len);
-          break;
+    if (withholdPartialPrefix) {
+      for (const secret of literals) {
+        const maxPrefix = Math.min(secret.length - 1, rawText.length);
+        for (let len = maxPrefix; len >= 1; len--) {
+          if (rawText.endsWith(secret.slice(0, len))) {
+            holdBackStart = Math.min(holdBackStart, rawText.length - len);
+            break;
+          }
         }
       }
+      if (holdBackStart === 0) return "";
     }
-    if (holdBackStart === 0) return "";
     const ranges: [number, number][] = [];
     for (const secret of literals) {
       let from = 0;
@@ -360,5 +352,22 @@ export class SecretRepository {
     }
     out += rawText.slice(cursor, holdBackStart);
     return out;
+  }
+
+  /** Redact before publishing tool activity or persisting a bot's transcript. */
+  redactForBot(botId: string, text: string): string {
+    if (!text) return text;
+    return this.redactWithRanges(text, this.secretLiteralsForBot(botId), false);
+  }
+
+  /**
+   * Redacts a live streaming buffer against the raw text and holds back any trailing suffix
+   * that is a strict prefix of a known secret for `botId`. Computing both complete matches and
+   * trailing partial-prefix boundaries directly against `rawText` ensures shorter secrets inside
+   * a longer partial match can never reveal the tail of the longer secret.
+   */
+  redactStreamForBot(botId: string, rawText: string): string {
+    if (!rawText) return rawText;
+    return this.redactWithRanges(rawText, this.secretLiteralsForBot(botId), true);
   }
 }

@@ -519,7 +519,8 @@ function createSafeOutboundFetch(injectedFetch?: typeof fetch): OutboundFetch {
               }
               const bodyless = status === 101 || status === 204 || status === 205 || status === 304;
               const body = bodyless ? null : Buffer.concat(chunks);
-              done(() => resolve(new Response(body, { status, headers })));
+              const response = new Response(body, { status, headers });
+              done(() => resolve(response));
             } catch (error) {
               done(() => reject(error));
             }
@@ -869,9 +870,16 @@ export function createNativeIntegrationsHandler({
     return saved;
   }
 
-  function ensureRecordRevision(scope: SecretScope, server: StoredMcpServer): StoredMcpServer {
-    if (server.recordRevision) return server;
-    return saveStoredMcp(scope, server);
+  function ensureRecordRevision(
+    scope: SecretScope,
+    server: StoredMcpServer,
+  ): StoredMcpServer | undefined {
+    // Always re-read live storage before backfilling a legacy revision so a disconnected record
+    // can never be resurrected from a stale snapshot.
+    const latest = readExactScopeMcp(scope, server.name);
+    if (!latest) return undefined;
+    if (latest.recordRevision) return latest;
+    return saveStoredMcp(scope, latest);
   }
 
   function recordMatchesRevision(
@@ -1288,6 +1296,7 @@ export function createNativeIntegrationsHandler({
   async function refreshOAuthServer(entry: ScopedMcpServer): Promise<StoredMcpServer | undefined> {
     const { scope } = entry;
     const server = ensureRecordRevision(scope, entry.server);
+    if (!server) return undefined;
     const oauth = server.oauth;
     if (server.auth !== "oauth" || !oauth?.refreshToken) return server;
     if (!isSafeCredentialUrl(server.url)) return undefined;
@@ -1883,6 +1892,7 @@ export function createNativeIntegrationsHandler({
             entry.scope,
             entry.server,
           );
+          if (!current) throw new NotFound("Custom MCP connection not found.");
           if (current.auth === "oauth" && needsOAuthRefresh(current)) {
             current = await refreshOAuthServer({ server: current, scope: entry.scope });
             if (!current) throw new NotFound("Custom MCP connection not found.");
@@ -2083,12 +2093,15 @@ export function createNativeIntegrationsHandler({
     const entries = listStoredMcp(bot).filter(({ server }) => !allowed || allowed.has(server.name));
     const resolved: HarnessMcpServerSpec[] = [];
     for (const entry of entries) {
-      let current: StoredMcpServer | undefined = entry.server;
+      // Re-read live storage before acting on each entry in case it was disconnected or replaced
+      // while an earlier entry's refresh was in flight.
+      let current: StoredMcpServer | undefined = readExactScopeMcp(entry.scope, entry.server.name);
+      if (!current) continue;
       if (current.auth !== "none" && !isSafeCredentialUrl(current.url)) {
         continue;
       }
       if (current.auth === "oauth" && needsOAuthRefresh(current)) {
-        current = await refreshOAuthServer(entry);
+        current = await refreshOAuthServer({ server: current, scope: entry.scope });
       }
       if (!current) continue;
       // Omit expired or unauthenticated OAuth entries so harnesses never launch with unusable tokens.

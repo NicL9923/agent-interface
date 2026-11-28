@@ -511,5 +511,11 @@ describe("native runtime polish: skills single source of truth, MCP OAuth callba
     expect(store.secrets.redactStreamForBot(bot.id, "val=PREFIX_KEY_WITH_MORE_SECRET ok")).toBe(
       "val=[REDACTED] ok",
     );
+    // Overlapping secrets are also merged cleanly on completed-turn redaction (redactForBot).
+    store.secrets.setSecret({ kind: "bot", id: bot.id }, "OV_A", "OVERLAP_1234", "one");
+    store.secrets.setSecret({ kind: "bot", id: bot.id }, "OV_B", "1234_SUFFIX_5678", "one");
+    expect(store.secrets.redactForBot(bot.id, "x=OVERLAP_1234_SUFFIX_5678 y")).toBe(
+      "x=[REDACTED] y",
+    );
   });
 });
