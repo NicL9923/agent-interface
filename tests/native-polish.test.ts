@@ -310,5 +310,144 @@ describe("native runtime polish: skills single source of truth, MCP OAuth callba
       credentialId: "cred-api",
     });
     expect(store.managedBots.getManagedBot("my-bot")?.ownerOsUser).toBe(userInfo().username);
+
+    // Explicitly passing empty ownerOsUser on a shared bot still adopts sharedOsUser.
+    await runtime.saveBot({
+      name: "Household Two",
+      instructions: "Shared helper",
+      model: "gpt-5",
+      shared: true,
+      ownerOsUser: "",
+      credentialId: "cred-api",
+    });
+    expect(store.managedBots.getManagedBot("household-two")?.ownerOsUser).toBe("wildbots-shared");
+  });
+
+  it("redacts secrets split across streamed chunks, tool events, persisted transcripts, and outcome events", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "wildbots-redact-stream-"));
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+    const store = new Store(":memory:");
+    cleanups.push(() => store.close());
+    store.user({ id: "one", email: "alice@example.test", name: "Alice" });
+    store.managedBots.upsertCredential({
+      id: "cred-api",
+      label: "API",
+      kind: "api_key",
+      vendor: "openai",
+      envVar: "OPENAI_API_KEY",
+      allowedHarnesses: ["codex"],
+    });
+    const secretCanary = "SUPER_SECRET_CANARY_TOKEN_987654";
+    const listeners = new Set<
+      (event: import("../src/server/harness/driver.js").HarnessEvent) => void
+    >();
+    const streamingDriver: HarnessDriver = {
+      id: "codex",
+      displayName: "Codex",
+      capabilities: {
+        nativeSteering: false,
+        resumable: true,
+        supportsMcp: false,
+        supportsImages: false,
+        supportsReasoning: false,
+        supportsSpeed: false,
+      },
+      async probe() {
+        return { available: true, version: "1.0.0" };
+      },
+      async listModels() {
+        return [{ id: "codex", name: "Codex", authenticated: true, models: [] }];
+      },
+      async openSession(spec) {
+        return {
+          id: spec.sessionKey,
+          providerSessionId: "prov-1",
+          events(listener) {
+            listeners.add(listener);
+            return () => listeners.delete(listener);
+          },
+          async startTurn({ turnId }) {
+            for (const l of listeners) {
+              l({ type: "turn.started", turnId });
+              // Split the secret right across two text.delta chunks!
+              l({ type: "text.delta", turnId, delta: "Token is SUPER_SECRET_" });
+              l({ type: "text.delta", turnId, delta: "CANARY_TOKEN_987654 done." });
+              l({
+                type: "tool.started",
+                turnId,
+                callId: "c1",
+                name: "shell",
+                arguments: `echo ${secretCanary}`,
+              });
+              l({
+                type: "tool.completed",
+                turnId,
+                callId: "c1",
+                name: "shell",
+                output: `out: ${secretCanary}`,
+              });
+              l({
+                type: "turn.completed",
+                turnId,
+                text: `Token is ${secretCanary} done.`,
+                stopReason: "end_turn",
+              });
+            }
+          },
+          async answerQuestion() {},
+          async interrupt() {},
+          async close() {},
+        };
+      },
+    };
+    const prevKey = process.env.OPENAI_API_KEY;
+    process.env.OPENAI_API_KEY = "test-openai-key";
+    cleanups.push(() => {
+      if (prevKey === undefined) delete process.env.OPENAI_API_KEY;
+      else process.env.OPENAI_API_KEY = prevKey;
+    });
+
+    const runtime = createHarnessRuntime({
+      store,
+      drivers: { codex: streamingDriver },
+      workspaceRoot: dir,
+      files: fileSigner(store.fileKeys()),
+    });
+    cleanups.push(() => runtime.close());
+    const bot = await runtime.saveBot({
+      name: "Redactor",
+      instructions: "Test",
+      model: "gpt-5",
+      shared: true,
+      credentialId: "cred-api",
+    });
+    store.secrets.setSecret({ kind: "bot", id: bot.id }, "MY_SECRET", secretCanary, "one");
+
+    const streamedFrames: string[] = [];
+    const unsub = runtime.watch(bot.id, () => {
+      const live = runtime.inflight(bot.id);
+      if (live?.message.text) streamedFrames.push(live.message.text);
+    });
+    cleanups.push(unsub);
+
+    await runtime.submit({
+      requestId: "req-redact-1",
+      botId: bot.id,
+      senderId: "one",
+      text: "hello",
+      attachments: [],
+    });
+    // Wait briefly for the turn to settle.
+    for (let i = 0; i < 40 && runtime.inflight(bot.id); i++) {
+      await new Promise((r) => setTimeout(r, 15));
+    }
+
+    // No streamed frame, transcript message, or runtime event may contain the plaintext secret.
+    expect(streamedFrames.join("\n")).not.toContain(secretCanary);
+    const conv = await runtime.conversation(bot.id);
+    expect(JSON.stringify(conv.messages)).not.toContain(secretCanary);
+    expect(conv.messages.some((m) => m.text.includes("[REDACTED]"))).toBe(true);
+    const events = await runtime.discoverEvents("");
+    expect(JSON.stringify(events)).not.toContain(secretCanary);
   });
 });

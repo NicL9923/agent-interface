@@ -435,9 +435,10 @@ export function createHarnessRuntime({
     const credential = bot.credentialId && store.managedBots.getCredential(bot.credentialId);
     if (!credential) throw new InvalidInput("Choose a credential for this native harness.");
     assertCredentialPolicy(bot, credential, { kind: "configure" });
-    if (credential.kind === "subscription" && !bot.ownerOsUser)
+    const effectiveUser = effectiveOsUserFor(bot);
+    if (credential.kind === "subscription" && !effectiveUser)
       throw new InvalidInput("Set the Unix account that owns this subscription login.");
-    if (bot.ownerOsUser) otherHarnessUser(bot.ownerOsUser);
+    if (effectiveUser) otherHarnessUser(effectiveUser);
     return credential;
   }
 
@@ -476,11 +477,18 @@ export function createHarnessRuntime({
     primaryCooldownUntil.delete(primaryCooldownKey(bot));
   }
 
+  function effectiveOsUserFor(
+    bot: Pick<ManagedBotRecord, "ownerOsUser" | "shared">,
+  ): string | undefined {
+    return bot.ownerOsUser || (bot.shared && sharedOsUser ? sharedOsUser : undefined);
+  }
+
   function resolveFallback(bot: ManagedBotRecord): ResolvedTarget | undefined {
     if (!fallback) return undefined;
     if (bot.harness === fallback.harness && bot.model === fallback.model) return undefined;
     const driver = drivers[fallback.harness];
     if (!driver) return undefined;
+    const requiredOsUser = effectiveOsUserFor(bot);
     const all = store.managedBots.listCredentials();
     const credential = fallback.credentialId
       ? store.managedBots.getCredential(fallback.credentialId)
@@ -496,6 +504,14 @@ export function createHarnessRuntime({
     let env: Record<string, string> | undefined;
     if (credential) {
       if (!credential.allowedHarnesses.includes(fallback.harness)) return undefined;
+      if (
+        credential.kind === "subscription" &&
+        requiredOsUser &&
+        credential.osUser &&
+        credential.osUser !== requiredOsUser
+      ) {
+        return undefined;
+      }
       try {
         env = credentialsEnv(credential);
       } catch {
@@ -512,7 +528,9 @@ export function createHarnessRuntime({
       model: fallback.model,
       provider: fallback.provider,
       env,
-      osUser: credential?.kind === "subscription" ? credential.osUser : undefined,
+      // Always preserve the bot's Unix isolation account across fallback launches!
+      osUser:
+        requiredOsUser ?? (credential?.kind === "subscription" ? credential.osUser : undefined),
       isFallback: true,
     };
   }
@@ -554,9 +572,10 @@ export function createHarnessRuntime({
     // A changed Unix account gets its own workspace. It cannot inherit the previous owner's files.
     const parent = join(workspaces, bot.id);
     const parentStat = directory(parent);
-    const cwd = join(parent, bot.ownerOsUser ? `owner-${bot.ownerOsUser}` : "server");
+    const effectiveUser = effectiveOsUserFor(bot);
+    const cwd = join(parent, effectiveUser ? `owner-${effectiveUser}` : "server");
     const cwdStat = directory(cwd);
-    const user = otherHarnessUser(bot.ownerOsUser || undefined);
+    const user = otherHarnessUser(effectiveUser);
     if (user) {
       const slot = `${cwd}\0${user}`;
       const fingerprint = `${parentStat.dev}:${parentStat.ino}\0${cwdStat.dev}:${cwdStat.ino}`;
@@ -583,7 +602,7 @@ export function createHarnessRuntime({
     },
     runId: string,
   ): Promise<HarnessTurnInput> {
-    const user = otherHarnessUser(bot.ownerOsUser || undefined);
+    const user = otherHarnessUser(effectiveOsUserFor(bot));
     const attachments = await Promise.all(
       input.files.map(async ({ id }) => {
         const { path, name, mime } = verifiedFile(id, bot);
@@ -728,15 +747,40 @@ export function createHarnessRuntime({
       sessionId,
       kind,
       title,
-      body,
+      body: body !== undefined ? redactText(bot.id, body) : undefined,
       occurredAt: now(),
     };
     store.events.recordEvents([event], store.events.cursor(runtimeId), runtimeId);
   }
 
+  function redactText(botId: string, text: string): string {
+    return text ? store.secrets.redactForBot(botId, text) : text;
+  }
+
   function append(botId: string, rows: Message[]) {
     if (!rows.length) return;
-    store.transcripts.appendMessages(botId, rows, runtimeId);
+    const redacted = rows.map((row) => ({
+      ...row,
+      text: redactText(botId, row.text),
+      ...(row.reasoning !== undefined ? { reasoning: redactText(botId, row.reasoning) } : {}),
+      ...(row.toolCall
+        ? {
+            toolCall: {
+              ...row.toolCall,
+              ...(row.toolCall.arguments !== undefined
+                ? { arguments: redactText(botId, row.toolCall.arguments) }
+                : {}),
+              ...(row.toolCall.result !== undefined
+                ? { result: redactText(botId, row.toolCall.result) }
+                : {}),
+              ...(row.toolCall.error !== undefined
+                ? { error: redactText(botId, row.toolCall.error) }
+                : {}),
+            },
+          }
+        : {}),
+    }));
+    store.transcripts.appendMessages(botId, redacted, runtimeId);
   }
 
   function finish(turn: ActiveTurn, kind: Outcome, reason?: string, crashed = false) {
@@ -824,7 +868,7 @@ export function createHarnessRuntime({
       finish(turn, "interrupted", "The harness interrupted the reply.");
     } else {
       if (!turn.fallbackAttempted) clearPrimaryCooldown(turn.bot);
-      if (event.text !== undefined) turn.reply.text = event.text;
+      if (event.text !== undefined) turn.reply.text = redactText(turn.bot.id, event.text);
       finish(turn, "completed");
     }
   }
@@ -847,8 +891,12 @@ export function createHarnessRuntime({
         return;
       case "text.delta":
       case "reasoning.delta": {
-        if (event.type === "text.delta") turn.reply.text += event.delta;
-        else turn.reply.reasoning = (turn.reply.reasoning ?? "") + event.delta;
+        // Redact over the accumulated reply buffer so secrets split across chunk boundaries are caught.
+        if (event.type === "text.delta") {
+          turn.reply.text = redactText(botId, turn.reply.text + event.delta);
+        } else {
+          turn.reply.reasoning = redactText(botId, (turn.reply.reasoning ?? "") + event.delta);
+        }
         if (!turn.questions.size && !nativeVault.hasPending(botId)) turn.activity.state = "working";
         frame(turn, "text");
         changed(botId, "inflight");
@@ -858,7 +906,7 @@ export function createHarnessRuntime({
         turn.tools.set(event.callId, {
           id: event.callId,
           name: event.name,
-          arguments: event.arguments,
+          arguments: event.arguments !== undefined ? redactText(botId, event.arguments) : undefined,
           status: "running",
           startedAt: now(),
         });
@@ -871,8 +919,8 @@ export function createHarnessRuntime({
           id: event.callId,
           name: event.name,
           status: event.error ? "failed" : "completed",
-          result: event.output,
-          error: event.error,
+          result: event.output !== undefined ? redactText(botId, event.output) : undefined,
+          error: event.error !== undefined ? redactText(botId, event.error) : undefined,
           completedAt: now(),
         };
         turn.tools.set(event.callId, tool);
@@ -1081,7 +1129,7 @@ export function createHarnessRuntime({
     const turnId = `${sessionKeyPrefix}-${randomUUID()}`;
     const sessionKey = `${sessionKeyPrefix}-${randomUUID()}`;
     const rawMcpServers = target.driver.capabilities.supportsMcp
-      ? (await prepareMcpServersFor(bot)).filter(({ name }) => bot.enabledMcpServers.includes(name))
+      ? await prepareMcpServersFor(bot)
       : undefined;
     const { mcpServers, revoke: revokeMcp } = materializeMcpServers(rawMcpServers, sessionKey);
     let session;
@@ -1143,7 +1191,7 @@ export function createHarnessRuntime({
       }
       signal.throwIfAborted();
       if (failure) throw new Error(failure);
-      return text.trim();
+      return redactText(bot.id, text.trim());
     } finally {
       revokeMcp();
       await session.close().catch(() => undefined);
@@ -1170,7 +1218,7 @@ export function createHarnessRuntime({
         model: modelOverride ?? bot.model,
         provider: bot.provider || undefined,
         env,
-        osUser: bot.ownerOsUser || undefined,
+        osUser: effectiveOsUserFor(bot),
       });
       if (!modelOverride) clearPrimaryCooldown(bot);
       return result;
@@ -1204,9 +1252,7 @@ export function createHarnessRuntime({
     let retireOnExit = false;
     try {
       const preparedMcpServers = target.driver.capabilities.supportsMcp
-        ? (await prepareMcpServersFor(bot)).filter(({ name }) =>
-            bot.enabledMcpServers.includes(name),
-          )
+        ? await prepareMcpServersFor(bot)
         : undefined;
       const session = await groupCoordinator.open(
         slotKey,
@@ -1279,7 +1325,7 @@ export function createHarnessRuntime({
       }
       signal.throwIfAborted();
       if (failure) throw new Error(failure);
-      return text.trim();
+      return redactText(bot.id, text.trim());
     } catch (error) {
       retireOnExit = true;
       throw error;
@@ -1318,7 +1364,7 @@ export function createHarnessRuntime({
         model: bot.model,
         provider: bot.provider || undefined,
         env,
-        osUser: bot.ownerOsUser || undefined,
+        osUser: effectiveOsUserFor(bot),
       });
       clearPrimaryCooldown(bot);
       return result;
@@ -1421,9 +1467,16 @@ export function createHarnessRuntime({
     ]);
   }
 
-  async function prepareMcpServersFor(bot: ManagedBotRecord): Promise<HarnessMcpServerSpec[]> {
-    const custom = await nativeIntegrations.prepareMcpServersForBot(bot.id);
-    return dedupeMcpServers([...defaultMcpServers(bot), ...custom]);
+  async function prepareMcpServersFor(
+    bot: ManagedBotRecord,
+    enabledNames: readonly string[] = bot.enabledMcpServers,
+  ): Promise<HarnessMcpServerSpec[]> {
+    const allowed = new Set(enabledNames);
+    const custom = await nativeIntegrations.prepareMcpServersForBot(bot.id, enabledNames);
+    return dedupeMcpServers([
+      ...defaultMcpServers(bot).filter(({ name }) => allowed.has(name)),
+      ...custom,
+    ]);
   }
 
   function mergedEnvFor(
@@ -1488,7 +1541,7 @@ export function createHarnessRuntime({
             model: bot.model,
             provider: bot.provider || "",
             env: credentialsEnv(credential),
-            osUser: bot.ownerOsUser || undefined,
+            osUser: effectiveOsUserFor(bot),
             isFallback: false,
           };
         }
@@ -1497,9 +1550,7 @@ export function createHarnessRuntime({
       const cwd = await cwdFor(bot);
       const input = await driverInput(bot, turn.item, runId);
       const preparedMcpServers = target.driver.capabilities.supportsMcp
-        ? (await prepareMcpServersFor(bot)).filter(({ name }) =>
-            bot.enabledMcpServers.includes(name),
-          )
+        ? await prepareMcpServersFor(bot)
         : undefined;
       if (closed || active(bot.id) !== turn || turn.stopping) return;
       const session = await coordinator.open(
@@ -1897,9 +1948,9 @@ export function createHarnessRuntime({
         speed: previous?.speed ?? "normal",
         ownerId,
         ownerOsUser:
-          input.ownerOsUser ??
-          credential?.osUser ??
-          previous?.ownerOsUser ??
+          input.ownerOsUser ||
+          credential?.osUser ||
+          previous?.ownerOsUser ||
           (input.shared && sharedOsUser ? sharedOsUser : ""),
         shared: input.shared,
         credentialId,
@@ -1922,12 +1973,15 @@ export function createHarnessRuntime({
         throw new Conflict(
           "Wait for the current reply to finish before changing its owner or sharing.",
         );
-      const saved = store.managedBots.upsertManagedBot(next);
-      if (input.enabledSkills !== undefined) {
-        store.memory.setActiveSkills(saved.id, input.enabledSkills, "human");
-      }
+      const saved = store.transaction(() => {
+        const persisted = store.managedBots.upsertManagedBot(next);
+        if (input.enabledSkills !== undefined) {
+          store.memory.setActiveSkills(persisted.id, input.enabledSkills, "human");
+        }
+        return store.managedBots.getManagedBot(persisted.id) ?? persisted;
+      });
       rosterChanged();
-      return toBot(store.managedBots.getManagedBot(saved.id) ?? saved, true);
+      return toBot(saved, true);
     },
     async deleteBot(id) {
       assertOpen();
@@ -2218,9 +2272,7 @@ export function createHarnessRuntime({
             const env = credentialsEnv(credential);
             const cwd = await cwdFor(bot);
             const preparedMcpServers = driver.capabilities.supportsMcp
-              ? (await prepareMcpServersFor(bot)).filter(({ name }) =>
-                  bot.enabledMcpServers.includes(name),
-                )
+              ? await prepareMcpServersFor(bot)
               : undefined;
             if (closed || deleting.has(botId) || active(botId)) return;
             await coordinator.warm(
@@ -2229,7 +2281,7 @@ export function createHarnessRuntime({
               {
                 botId: bot.id,
                 cwd,
-                osUser: bot.ownerOsUser || undefined,
+                osUser: effectiveOsUserFor(bot),
                 model: bot.model,
                 provider: bot.provider || undefined,
                 reasoning: driver.capabilities.supportsReasoning ? bot.reasoning : undefined,

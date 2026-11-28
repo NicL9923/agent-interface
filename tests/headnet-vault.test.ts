@@ -101,12 +101,18 @@ describe("HeadnetVaultClient adapter and config wiring", () => {
     expect(headnetProjectForScope({ kind: "bot", id: "ranch" })).toBe("wildbots-bot-ranch");
     expect(headnetProjectForScope({ kind: "household", id: "" }, "home")).toBe("home-household");
 
-    // Special characters and long IDs sanitize without losing uniqueness.
+    // Special characters and long IDs sanitize without losing uniqueness, and hashed IDs use a disjoint prefix
+    // so direct IDs can never collide with hashed IDs.
     const a = headnetProjectForScope({ kind: "owner", id: "user:alpha@example.com" });
     const b = headnetProjectForScope({ kind: "owner", id: "user:alpha+1@example.com" });
     expect(a).toMatch(/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/);
     expect(b).toMatch(/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/);
     expect(a).not.toBe(b);
+    expect(a).toContain("-h-");
+    // Even if a literal ID tries to spoof the hashed form of `a`, it gets hashed again under `-h-`.
+    const spoofedSuffix = a.slice("wildbots-owner-".length);
+    const spoofed = headnetProjectForScope({ kind: "owner", id: spoofedSuffix });
+    expect(spoofed).not.toBe(a);
   });
 
   it("enforces HTTPS for remote hosts and allows loopback HTTP only", () => {
@@ -122,6 +128,12 @@ describe("HeadnetVaultClient adapter and config wiring", () => {
       /credentials/i,
     );
     expect(() => validateHeadnetVaultUrl("ftp://vault.mesh.example.test")).toThrow(/https/i);
+    expect(() => validateHeadnetVaultUrl("https://vault.mesh.example.test?foo=bar")).toThrow(
+      /query|fragment/i,
+    );
+    expect(() => validateHeadnetVaultUrl("https://vault.mesh.example.test#frag")).toThrow(
+      /query|fragment/i,
+    );
   });
 
   it("resolves scoped secrets from Headnet Vault via Store, keeps writes in SQLite, and redacts returned values", async () => {

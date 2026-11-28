@@ -586,4 +586,147 @@ describe("native integrations and custom MCP manager", () => {
     })) as IntegrationFlow;
     expect(cancelled.status).toBe("cancelled");
   });
+
+  it("enforces OAuth flow profile binding, disconnect cancellation, URL replacement isolation, disabled-server skipping, and shared-only default profile", async () => {
+    let clockMs = 1_790_000_000_000;
+    let refreshCount = 0;
+    let registerCalls = 0;
+
+    const fakeFetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url === "http://127.0.0.1:14001/mcp" || url === "http://127.0.0.1:14002/mcp") {
+        const origin = new URL(url).origin;
+        const auth = new Headers(init?.headers).get("Authorization");
+        if (!auth) {
+          return new Response("unauthorized", {
+            status: 401,
+            headers: {
+              "WWW-Authenticate": `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource/mcp"`,
+            },
+          });
+        }
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }
+      if (url.endsWith("/.well-known/oauth-protected-resource/mcp")) {
+        const origin = new URL(url).origin;
+        return new Response(
+          JSON.stringify({
+            resource: `${origin}/mcp`,
+            authorization_servers: [origin],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.endsWith("/.well-known/oauth-authorization-server")) {
+        const origin = new URL(url).origin;
+        return new Response(
+          JSON.stringify({
+            issuer: origin,
+            authorization_endpoint: `${origin}/oauth/authorize`,
+            token_endpoint: `${origin}/oauth/token`,
+            registration_endpoint: `${origin}/oauth/register`,
+            code_challenge_methods_supported: ["S256"],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.endsWith("/oauth/register")) {
+        registerCalls += 1;
+        return new Response(
+          JSON.stringify({
+            client_id: `client-${registerCalls}`,
+            client_secret: `sec-${registerCalls}`,
+          }),
+          { status: 201, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.endsWith("/oauth/token")) {
+        const params = new URLSearchParams(typeof init?.body === "string" ? init.body : "");
+        if (params.get("grant_type") === "refresh_token") {
+          refreshCount += 1;
+        }
+        return new Response(
+          JSON.stringify({
+            access_token: `tok-${params.get("client_id")}-${refreshCount}`,
+            refresh_token: `ref-${params.get("client_id")}`,
+            expires_in: 120,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response("not found", { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const { store, handler } = setup({
+      fetchImpl: fakeFetch,
+      nowMs: () => clockMs,
+      useDefaultProbe: true,
+    });
+
+    // Connect OAuth server on alpha.
+    const started = (await handler.handle({
+      operation: "add_mcp",
+      profile: "alpha",
+      redirectUri: "https://wildbots.example.test/integrations/mcp/callback",
+      mcp: { name: "srv", url: "http://127.0.0.1:14001/mcp", auth: "oauth", scope: "bot" },
+    })) as IntegrationFlow;
+    const state1 = new URL(started.url!).searchParams.get("state")!;
+
+    // Another bot cannot inspect or cancel alpha's pending flow.
+    await expect(
+      handler.handle({ operation: "flow", profile: "beta", flowId: started.flowId }),
+    ).resolves.toMatchObject({ status: "expired" });
+    await expect(
+      handler.handle({ operation: "cancel", profile: "beta", flowId: started.flowId }),
+    ).resolves.toMatchObject({ status: "expired" });
+
+    // Complete callback for server 1.
+    await handler.handle({
+      operation: "callback",
+      profile: "alpha",
+      callbackUrl: `https://wildbots.example.test/integrations/mcp/callback?state=${state1}&code=c1`,
+    });
+    expect(handler.mcpServersForBot("alpha")[0]?.url).toBe("http://127.0.0.1:14001/mcp");
+
+    // Disabled server is NOT refreshed by prepareMcpServersForBot when excluded from enabledNames!
+    clockMs += 100_000;
+    const withoutSrv = await handler.prepareMcpServersForBot("alpha", ["wildbots"]);
+    expect(withoutSrv).toEqual([]);
+    expect(refreshCount).toBe(0);
+
+    // Re-adding with a DIFFERENT URL must NOT overwrite the live record or reuse client-1 before callback succeeds!
+    const replacement = (await handler.handle({
+      operation: "add_mcp",
+      profile: "alpha",
+      redirectUri: "https://wildbots.example.test/integrations/mcp/callback",
+      mcp: { name: "srv", url: "http://127.0.0.1:14002/mcp", auth: "oauth", scope: "bot" },
+    })) as IntegrationFlow;
+    expect(registerCalls).toBe(2);
+    expect(new URL(replacement.url!).searchParams.get("client_id")).toBe("client-2");
+    // Original live record is still intact until callback finishes!
+    expect(handler.mcpServersForBot("alpha")[0]?.url).toBe("http://127.0.0.1:14001/mcp");
+
+    // Disconnecting cancels the pending replacement flow so a stale callback cannot resurrect the server!
+    await handler.handle({
+      operation: "disconnect",
+      profile: "alpha",
+      id: "mcp:srv",
+      scope: "bot",
+    });
+    const state2 = new URL(replacement.url!).searchParams.get("state")!;
+    const stale = (await handler.handle({
+      operation: "callback",
+      profile: "alpha",
+      callbackUrl: `https://wildbots.example.test/integrations/mcp/callback?state=${state2}&code=c2`,
+    })) as IntegrationFlow;
+    expect(stale.status).toBe("expired");
+    expect(handler.mcpServersForBot("alpha")).toEqual([]);
+
+    // "default" profile never resolves to a private bot when no shared bots exist.
+    store.managedBots.deleteManagedBot("alpha");
+    store.managedBots.deleteManagedBot("beta");
+    await expect(handler.handle({ operation: "list", profile: "default" })).rejects.toThrow(
+      NotFound,
+    );
+  });
 });

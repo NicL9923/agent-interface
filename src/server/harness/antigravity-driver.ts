@@ -21,14 +21,14 @@
  */
 
 import { execFile } from "node:child_process";
-import { mkdirSync } from "node:fs";
-import { chmod, mkdtemp, open, readFile, rm, stat } from "node:fs/promises";
+import { constants as fsConstants, mkdirSync } from "node:fs";
+import { mkdtemp, open, readFile, rm } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import type { ModelProvider } from "../../shared/types.js";
-import { otherHarnessUser } from "./process-spawn.js";
+import { createCrossUserStagingDir, otherHarnessUser } from "./process-spawn.js";
 import { AcpRpcError, AcpStdio, acpRecord, deferred } from "./acp-stdio.js";
 import type {
   HarnessAttachment,
@@ -463,10 +463,16 @@ class AntigravitySession implements HarnessSession {
       [attachments, initialLogOffset] = await Promise.all([
         Promise.all((input.attachments ?? []).map(attachmentBlock)),
         this.logFile
-          ? stat(this.logFile).then(
-              (info) => info.size,
-              () => 0,
-            )
+          ? open(this.logFile, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW)
+              .then(async (handle) => {
+                try {
+                  const info = await handle.stat();
+                  return info.isFile() ? info.size : 0;
+                } finally {
+                  await handle.close();
+                }
+              })
+              .catch(() => 0)
           : Promise.resolve(0),
       ]);
     } catch (error) {
@@ -639,12 +645,16 @@ class AntigravitySession implements HarnessSession {
       }
       polling = true;
       try {
-        const info = await stat(this.logFile!).catch(() => undefined);
-        if (!info || info.size <= turn.logOffset) return;
-        const toRead = Math.min(info.size - turn.logOffset, MAX_LOG_CHUNK_BYTES);
-        const handle = await open(this.logFile!, "r");
+        const handle = await open(
+          this.logFile!,
+          fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW,
+        ).catch(() => undefined);
+        if (!handle) return;
         let chunk: string;
         try {
+          const info = await handle.stat();
+          if (!info.isFile() || info.size <= turn.logOffset) return;
+          const toRead = Math.min(info.size - turn.logOffset, MAX_LOG_CHUNK_BYTES);
           const buffer = Buffer.allocUnsafe(toRead);
           const { bytesRead } = await handle.read(buffer, 0, toRead, turn.logOffset);
           turn.logOffset += bytesRead;
@@ -990,17 +1000,27 @@ export function createAntigravityDriver(options: AntigravityDriverOptions = {}):
       }
       if (!otherUser) ensureProfileDir();
       const mcpServers = (spec.mcpServers ?? []).map(mcpServer);
-      const { env, apiKey } = buildEnv(spec.env);
+      let env: NodeJS.ProcessEnv;
+      let apiKey: string | undefined;
       if (otherUser) {
-        // Under another Unix user, let agy resolve its own $HOME/.gemini instead of the server's home.
-        delete env.GEMINI_HOME;
+        // Cross-user spawns must never inherit ambient server environment variables.
+        apiKey = spec.env?.GEMINI_API_KEY?.trim() || undefined;
+        env = {
+          ...spec.env,
+          ...(apiKey ? { GEMINI_API_KEY: apiKey } : {}),
+          AGY_ACP_FORCE_FILE_STORAGE: "1",
+          AGY_CLI_DISABLE_AUTO_UPDATE: "1",
+          PYTHONUNBUFFERED: "1",
+        };
+      } else {
+        ({ env, apiKey } = buildEnv(spec.env));
       }
-      // When switching users, place the per-session log dir inside spec.cwd (which already carries a
-      // per-user ACL under a 0o700 workspace) so the target Unix user can write acp.log cleanly.
+      // Service-owned 0o700 staging dir outside spec.cwd with a targeted ACL for otherUser.
       const sessionTempDir = otherUser
-        ? await mkdtemp(join(spec.cwd, ".wildbots-agy-"))
+        ? await createCrossUserStagingDir("wildbots-agy-session-", otherUser, {
+            writableByUser: true,
+          })
         : await mkdtemp(join(tmpdir(), "wildbots-agy-session-"));
-      if (otherUser) await chmod(sessionTempDir, 0o777);
       const logFile = join(sessionTempDir, "acp.log");
       let session: AntigravitySession | undefined;
       const client = new AcpStdio({

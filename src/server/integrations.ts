@@ -11,6 +11,7 @@ import {
   type IntegrationRequest,
 } from "../shared/integrations.js";
 import { apiRoute } from "./api-route.js";
+import { signedIn } from "./auth.js";
 import { httpError } from "./http-error.js";
 const profile = z.string().regex(/^[A-Za-z0-9_-]{1,200}$/);
 const scope = z.enum(["bot", "owner", "household"]);
@@ -19,7 +20,11 @@ const body = z.object({ profile, fields: fields.optional(), scope: scope.optiona
 export async function installIntegrationsRoutes(
   app: FastifyInstance,
   runtime: Runtime,
-  options: { origin: string; canManage: (req: FastifyRequest) => boolean },
+  options: {
+    origin: string;
+    canManage: (req: FastifyRequest) => boolean;
+    visible?: (botId: string, userId: string) => boolean;
+  },
 ) {
   const request = async (input: IntegrationRequest) => {
     if (!runtime.integrationRequest)
@@ -33,13 +38,25 @@ export async function installIntegrationsRoutes(
         "Only a household integration administrator can change shared connections.",
       );
   };
-  apiRoute(app, "GET /integrations", {}, async (req) => ({
-    ...((await request({
+  apiRoute(app, "GET /integrations", {}, async (req) => {
+    const catalog = (await request({
       operation: "list",
-      profile: z.object({ profile }).parse(req.query).profile,
-    })) as IntegrationCatalog),
-    canManage: options.canManage(req),
-  }));
+      profile: z.object({ profile }).strict().parse(req.query).profile,
+    })) as IntegrationCatalog;
+    const userId = req.user ? signedIn(req).id : undefined;
+    const connections =
+      options.visible && userId
+        ? catalog.connections.map((item) => ({
+            ...item,
+            botIds: item.botIds.filter((id) => options.visible!(id, userId)),
+          }))
+        : catalog.connections;
+    return {
+      ...catalog,
+      connections,
+      canManage: options.canManage(req),
+    };
+  });
   const idParam = z.object({ id: z.string().regex(/^[A-Za-z0-9_:.-]{1,200}$/) });
   const integrationAction = async (
     operation: "check" | "connect" | "disconnect",
@@ -113,7 +130,7 @@ export async function installIntegrationsRoutes(
     manage(req);
     return request({
       operation: "flow",
-      profile: z.object({ profile }).parse(req.query).profile,
+      profile: z.object({ profile }).strict().parse(req.query).profile,
       flowId: z.object({ flowId: z.string().regex(/^[A-Za-z0-9_-]{20,128}$/) }).parse(req.params)
         .flowId,
     }) as Promise<IntegrationFlow>;
@@ -122,7 +139,7 @@ export async function installIntegrationsRoutes(
     manage(req);
     return request({
       operation: "cancel",
-      profile: z.object({ profile }).parse(req.query).profile,
+      profile: z.object({ profile }).strict().parse(req.query).profile,
       flowId: z.object({ flowId: z.string().regex(/^[A-Za-z0-9_-]{20,128}$/) }).parse(req.params)
         .flowId,
     }) as Promise<IntegrationFlow>;

@@ -59,6 +59,9 @@ export function validateHeadnetVaultUrl(raw: string): string {
   if (parsed.username || parsed.password || trimmed.includes("@")) {
     throw new Error("HEADNET_VAULT_URL must not contain embedded credentials");
   }
+  if (parsed.search || parsed.hash) {
+    throw new Error("HEADNET_VAULT_URL must not contain query parameters or fragments");
+  }
   if (parsed.protocol === "http:") {
     const hostname = parsed.hostname.replace(/^\[|\]$/g, "").toLowerCase();
     const isLoopback =
@@ -91,17 +94,16 @@ export function headnetProjectForScope(scope: SecretScope, prefix = "wildbots"):
   const rawId = scope.id.trim();
   if (!rawId) throw new Error(`Headnet Vault scope '${scope.kind}' requires an identifier.`);
   const base = `${cleanPrefix}-${scope.kind}`;
-  if (HEADNET_LABEL_PATTERN.test(rawId) && base.length + 1 + rawId.length <= MAX_PROJECT_LEN) {
+  // Reserve the `h-` prefix exclusively for hashed encodings so no direct ID can alias a hashed ID.
+  if (
+    HEADNET_LABEL_PATTERN.test(rawId) &&
+    !rawId.startsWith("h-") &&
+    base.length + 1 + rawId.length <= MAX_PROJECT_LEN
+  ) {
     return `${base}-${rawId}`;
   }
-  const digest = createHash("sha256").update(rawId).digest("hex").slice(0, 8);
-  const sanitized = rawId
-    .replace(/[^A-Za-z0-9._-]+/g, "-")
-    .replace(/^[^A-Za-z0-9]+/, "")
-    .replace(/-+$/, "");
-  const maxSanitized = Math.max(1, MAX_PROJECT_LEN - base.length - 1 - digest.length - 1);
-  const head = sanitized ? sanitized.slice(0, maxSanitized) : "id";
-  return `${base}-${head}-${digest}`;
+  const digest = createHash("sha256").update(rawId).digest("hex").slice(0, 16);
+  return `${base}-h-${digest}`;
 }
 
 function isValidHeadnetSecretName(name: string): boolean {
@@ -169,7 +171,8 @@ export function createHeadnetVaultClient(
   ): Promise<T | "not_found"> {
     if (!baseUrl) throw new Error("Headnet Vault URL is not configured.");
     const password = await obtainPassword();
-    const response = await fetchImpl(`${baseUrl}${path}`, {
+    const endpoint = new URL(path.replace(/^\/+/, ""), `${baseUrl}/`).href;
+    const response = await fetchImpl(endpoint, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -199,18 +202,26 @@ export function createHeadnetVaultClient(
     if (!passwordCommand && passwordFile && !deps.execFileImpl) {
       const password = await obtainPassword();
       return new Promise((resolve, reject) => {
+        const MAX_CLI_BYTES = 1024 * 1024;
         const child = spawn(bin, cliArgs, { stdio: ["pipe", "pipe", "pipe"] });
         let stdout = "";
         let stderr = "";
+        let overflowed = false;
         const timer = setTimeout(() => {
           child.kill("SIGKILL");
           reject(new Error("Headnet Vault CLI request timed out."));
         }, timeoutMs);
+        child.stdin.on("error", () => undefined);
         child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
+          if (stdout.length + chunk.length > MAX_CLI_BYTES) {
+            overflowed = true;
+            child.kill("SIGKILL");
+            return;
+          }
           stdout += chunk;
         });
         child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
-          stderr += chunk;
+          if (stderr.length < 64 * 1024) stderr += chunk.slice(0, 64 * 1024 - stderr.length);
         });
         child.on("error", () => {
           clearTimeout(timer);
@@ -218,6 +229,7 @@ export function createHeadnetVaultClient(
         });
         child.once("close", (code) => {
           clearTimeout(timer);
+          if (overflowed) return reject(new Error("Headnet Vault CLI output exceeded limit."));
           if (code === 0) return resolve({ stdout });
           if (/\bnot_found\b|no active secret|secret not found/i.test(stderr)) {
             return resolve({ stdout: "", notFound: true });

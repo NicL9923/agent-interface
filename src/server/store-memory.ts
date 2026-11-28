@@ -891,7 +891,7 @@ export class MemorySkillsRepository {
    * `bot_skills.status`, recording revisions, and keeping `managed_bots.enabled_skills` in sync.
    */
   setActiveSkills(botId: string, activeSlugs: readonly string[], actor = "human"): Skill[] {
-    return this.database.transaction(() => {
+    const run = () => {
       const wanted = new Set(activeSlugs);
       const toggleable = this.listSkills(botId).filter(
         (skill) => skill.status !== "pending_review",
@@ -958,7 +958,8 @@ export class MemorySkillsRepository {
       }
       this.syncManagedBotSkills(botId);
       return this.listSkills(botId, "active");
-    });
+    };
+    return this.db.isTransaction ? run() : this.database.transaction(run);
   }
   private applySkill(row: RevisionRow, actor: string) {
     const skill = this.skillById(row.item_id);

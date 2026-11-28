@@ -418,7 +418,7 @@ struct IntegrationsView: View {
     busy = true; error = nil
     do {
       if action == "connect" {
-        let scope = connection.id.hasPrefix("key:") && editingScope != "bot" ? editingScope : connection.scope
+        let scope = connection.id.hasPrefix("key:") ? editingScope : connection.scope
         let value: IntegrationFlow = try await api.write("/integrations/\(APIClient.component(connection.id))/connect", IntegrationConnectInput(profile: profile, fields: fields, scope: scope))
         guard store.api === api, connection.profile == profile else { busy = false; return }
         fields = [:]; flow = value

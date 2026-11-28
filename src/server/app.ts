@@ -156,6 +156,7 @@ export async function createApp(
   await installIntegrationsRoutes(app, runtime, {
     origin: config.origin,
     canManage: canManageIntegrations,
+    visible: (botId, userId) => visibleTo(store, botId, userId),
   });
   await installComputerRoutes(app, config, store, runtime, () => false);
   await installTerminalRequestRoutes(app, config, store, runtime);
@@ -172,7 +173,7 @@ export async function createApp(
     if (roomId && routePattern(req).startsWith("/api/groups/:roomId/")) groups.notify(roomId);
   });
   const catalogs = collaboration.catalogRead && new GroupCatalogWatch(collaboration.catalogRead);
-  await installVaultRoutes(app, runtime);
+  await installVaultRoutes(app, runtime, { canManageHousehold: canManageIntegrations });
   await registerVoiceRoutes(app, runtime, {
     visible: (botId, userId) => visibleTo(store, botId, userId),
     redact: async (message, userId) => (await redactAgents(store, roster, userId)).message(message),

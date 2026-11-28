@@ -274,7 +274,8 @@ export function createCodexDriver(options: CodexDriverOptions = {}): HarnessDriv
       const session = new CodexSession(spec, {
         ...transport,
         ...(otherUser ? { osUser: otherUser } : {}),
-        env: { ...environment(), ...spec.env },
+        // Cross-user spawns must never inherit ambient server environment variables.
+        env: otherUser ? { ...spec.env } : { ...environment(), ...spec.env },
       });
       await session.open();
       return session;

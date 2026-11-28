@@ -42,6 +42,7 @@ export interface ProfileVault {
   scope: "profile";
   owner: string;
   notice: string;
+  canManageHousehold?: boolean;
   items: VaultLogin[];
   secrets?: VaultSecret[];
   sources: VaultSource[];
@@ -87,11 +88,35 @@ export type SecureRequestAnswer = SecureRequestOwner &
     | { method: "vault.code" | "vault.unlock_prompt" | "secret"; value: string }
   );
 export type VaultRequest =
-  | { operation: "overview"; profile: string }
-  | { operation: "add_login"; profile: string; login: AddVaultLogin; actor?: string }
-  | { operation: "remove_login"; profile: string; itemId: string; scope?: VaultItemScope }
-  | { operation: "add_secret"; profile: string; secret: AddVaultSecret; actor?: string }
-  | { operation: "remove_secret"; profile: string; name: string; scope?: VaultItemScope }
+  | { operation: "overview"; profile: string; canManageHousehold?: boolean }
+  | {
+      operation: "add_login";
+      profile: string;
+      login: AddVaultLogin;
+      actor?: string;
+      canManageHousehold?: boolean;
+    }
+  | {
+      operation: "remove_login";
+      profile: string;
+      itemId: string;
+      scope?: VaultItemScope;
+      canManageHousehold?: boolean;
+    }
+  | {
+      operation: "add_secret";
+      profile: string;
+      secret: AddVaultSecret;
+      actor?: string;
+      canManageHousehold?: boolean;
+    }
+  | {
+      operation: "remove_secret";
+      profile: string;
+      name: string;
+      scope?: VaultItemScope;
+      canManageHousehold?: boolean;
+    }
   | { operation: "source"; profile: string; source: "onepassword" | "bitwarden"; enabled: boolean }
   | { operation: "unlock"; profile: string; source: "onepassword" | "bitwarden"; password: string }
   | { operation: "lock"; profile: string; source: "onepassword" | "bitwarden" }

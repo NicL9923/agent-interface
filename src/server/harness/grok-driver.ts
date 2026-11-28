@@ -710,7 +710,10 @@ export function createGrokDriver(options: GrokDriverOptions = {}): HarnessDriver
         throw new Error(`Grok must be launched by the session's OS user: ${spec.osUser}`);
       }
       const mcpServers = (spec.mcpServers ?? []).map(mcpServer);
-      const env = environment(spec.env);
+      // Cross-user spawns must never inherit ambient server environment variables.
+      const env: NodeJS.ProcessEnv = otherUser
+        ? { ...spec.env, GROK_DISABLE_AUTOUPDATER: "1" }
+        : environment(spec.env);
       let session: GrokSession | undefined;
       const client = new AcpStdio({
         command,

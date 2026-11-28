@@ -13,7 +13,7 @@
  */
 import { type ChildProcess, execFile, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { chown, chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chown, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
@@ -31,7 +31,13 @@ import type {
   HarnessSessionSpec,
   HarnessTurnInput,
 } from "./driver.js";
-import { filterHarnessEnv, otherHarnessUser, spawnHarnessProcess } from "./process-spawn.js";
+import {
+  createCrossUserStagingDir,
+  filterHarnessEnv,
+  grantStagingFileReadAcl,
+  otherHarnessUser,
+  spawnHarnessProcess,
+} from "./process-spawn.js";
 
 /** One entry of the bundled Claude catalog. `minVersion` is the oldest CLI that serves it. */
 export interface ClaudeCatalogModel {
@@ -325,13 +331,14 @@ async function openClaudeSession(
   const ensureTempDir = async () => {
     if (!tempDir) {
       tempDir = sudoUser
-        ? await mkdtemp(join(spec.cwd, ".wildbots-claude-"))
+        ? await createCrossUserStagingDir("wildbots-claude-", sudoUser, {
+            writableByUser: false,
+          })
         : await mkdtemp(join(tmpdir(), "wildbots-claude-"));
-      if (sudoUser) await chmod(tempDir, 0o755);
     }
     return tempDir;
   };
-  const fileMode = sudoUser ? 0o644 : 0o600;
+  const fileMode = 0o600;
   const cleanupTemp = async () => {
     const dir = tempDir;
     tempDir = undefined;
@@ -352,7 +359,8 @@ async function openClaudeSession(
     args.push("--permission-mode", "bypassPermissions", "--allow-dangerously-skip-permissions");
   }
 
-  const env: NodeJS.ProcessEnv = { ...ctx.env, ...spec.env };
+  // Cross-user spawns must never inherit ambient server environment variables.
+  const env: NodeJS.ProcessEnv = sudoUser ? { ...spec.env } : { ...ctx.env, ...spec.env };
   if (launchUser) {
     env.HOME = launchUser.home;
     env.USER = launchUser.name;
@@ -380,7 +388,9 @@ async function openClaudeSession(
       // WildBots supplies memory through its own MCP server.
       env.CLAUDE_CODE_DISABLE_AUTO_MEMORY = "1";
     }
-    if (launchUser && tempDir) {
+    if (sudoUser) {
+      for (const file of privateFiles) await grantStagingFileReadAcl(file, sudoUser);
+    } else if (launchUser && tempDir) {
       await chown(tempDir, launchUser.uid, launchUser.gid);
       for (const file of privateFiles) await chown(file, launchUser.uid, launchUser.gid);
     }

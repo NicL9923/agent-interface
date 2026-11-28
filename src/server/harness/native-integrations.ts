@@ -1,4 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
+import { lookup } from "node:dns/promises";
+import { isIP } from "node:net";
 import { Conflict, InvalidInput, NotFound } from "../../shared/errors.js";
 import type { ManagedBotRecord } from "../../shared/harness.js";
 import type {
@@ -28,6 +30,8 @@ const BLOCKED_HOSTS = new Set([
   "metadata.google.internal",
   "metadata.goog",
   "100.100.100.200",
+  "0.0.0.0",
+  "::",
 ]);
 
 interface KeyConnectorSpec {
@@ -111,7 +115,7 @@ interface StoredMcpOAuth {
   tokenEndpoint: string;
   registrationEndpoint?: string;
   issuer?: string;
-  resource?: string;
+  resource: string;
   clientId: string;
   clientSecret?: string;
   redirectUri: string;
@@ -127,6 +131,7 @@ interface StoredMcpServer {
   auth: "none" | "bearer" | "oauth";
   token?: string;
   oauth?: StoredMcpOAuth;
+  recordVersion?: number;
   createdAt: string;
   checkedAt?: string;
   lastStatus?: IntegrationStatus;
@@ -145,6 +150,7 @@ interface PendingOAuthFlow {
   name: string;
   url: string;
   scope: SecretScope;
+  expectedRecordVersion?: number;
   oauth: StoredMcpOAuth;
   codeVerifier: string;
   authUrl: string;
@@ -166,11 +172,52 @@ export interface NativeIntegrationsHandler {
   ): Promise<IntegrationCatalog | IntegrationConnection | IntegrationFlow | { ok: true }>;
   settleConnectionRequest(input: ConnectionRequestSettle): Promise<ConnectionRequestResult>;
   mcpServersForBot(botId: string): HarnessMcpServerSpec[];
-  prepareMcpServersForBot(botId: string): Promise<HarnessMcpServerSpec[]>;
+  prepareMcpServersForBot(
+    botId: string,
+    enabledNames?: readonly string[],
+  ): Promise<HarnessMcpServerSpec[]>;
   envForBot(botId: string): Record<string, string>;
 }
 
-function validateHttpEndpointUrl(raw: string, label = "MCP server URL"): string {
+function normalizeHost(hostname: string): string {
+  return hostname.replace(/^\[|\]$/g, "").toLowerCase();
+}
+
+function isLoopbackHost(hostname: string): boolean {
+  const host = normalizeHost(hostname);
+  return host === "localhost" || host === "::1" || (isIP(host) === 4 && host.startsWith("127."));
+}
+
+function isBlockedIp(address: string): boolean {
+  const normalized = normalizeHost(address);
+  if (BLOCKED_HOSTS.has(normalized)) return true;
+  if (isIP(normalized) === 4) {
+    const parts = normalized.split(".").map(Number);
+    // Block 0.0.0.0/8, 169.254.0.0/16 (cloud metadata & link-local), and 100.100.100.200 (Alibaba metadata).
+    if (parts[0] === 0) return true;
+    if (parts[0] === 169 && parts[1] === 254) return true;
+    if (normalized === "100.100.100.200") return true;
+  } else if (isIP(normalized) === 6) {
+    // Block unspecified ::, link-local fe80::/10, AWS IPv6 metadata fd00:ec2::254, and IPv4-mapped metadata.
+    if (normalized === "::") return true;
+    if (/^fe[89ab]/i.test(normalized)) return true;
+    if (normalized === "fd00:ec2::254") return true;
+    if (normalized.startsWith("::ffff:")) return isBlockedIp(normalized.slice("::ffff:".length));
+  }
+  return false;
+}
+
+function canonicalResourceUrl(raw: string): string {
+  const url = new URL(raw);
+  url.hash = "";
+  return url.href;
+}
+
+function validateHttpEndpointUrl(
+  raw: string,
+  label = "MCP server URL",
+  options: { requireHttpsUnlessLoopback?: boolean } = {},
+): string {
   let url: URL;
   try {
     url = new URL(raw.trim());
@@ -183,9 +230,42 @@ function validateHttpEndpointUrl(raw: string, label = "MCP server URL"): string 
     throw new InvalidInput(
       `Do not include credentials in the ${label}; use Access token or OAuth authentication.`,
     );
-  const host = url.hostname.toLowerCase();
-  if (BLOCKED_HOSTS.has(host)) throw new InvalidInput(`That host cannot be used as a ${label}.`);
+  const host = normalizeHost(url.hostname);
+  if (BLOCKED_HOSTS.has(host) || (isIP(host) !== 0 && isBlockedIp(host)))
+    throw new InvalidInput(`That host cannot be used as a ${label}.`);
+  if (options.requireHttpsUnlessLoopback && url.protocol === "http:" && !isLoopbackHost(host)) {
+    throw new InvalidInput(
+      `${label} must use https:// (plaintext http:// is allowed on loopback only).`,
+    );
+  }
   return url.href;
+}
+
+async function assertSafeOutboundDestination(
+  rawUrl: string,
+  label: string,
+  options: { requireHttpsUnlessLoopback?: boolean; checkDns: boolean },
+): Promise<string> {
+  const validated = validateHttpEndpointUrl(rawUrl, label, {
+    requireHttpsUnlessLoopback: options.requireHttpsUnlessLoopback,
+  });
+  if (!options.checkDns) return validated;
+  const host = normalizeHost(new URL(validated).hostname);
+  if (isIP(host) !== 0) {
+    if (isBlockedIp(host)) throw new InvalidInput(`That IP address cannot be used as a ${label}.`);
+    return validated;
+  }
+  if (host === "localhost") return validated;
+  let addresses: { address: string }[];
+  try {
+    addresses = await lookup(host, { all: true });
+  } catch {
+    throw new Conflict(`Could not resolve host for ${label}.`);
+  }
+  if (!addresses.length || addresses.some((entry) => isBlockedIp(entry.address))) {
+    throw new InvalidInput(`Resolved address for ${label} is blocked.`);
+  }
+  return validated;
 }
 
 function parseWwwAuthenticate(header: string | null): {
@@ -208,12 +288,17 @@ function parseWwwAuthenticate(header: string | null): {
 async function fetchJsonOptional(
   fetchImpl: typeof fetch,
   url: string,
+  checkDns: boolean,
 ): Promise<Record<string, unknown> | undefined> {
   try {
-    validateHttpEndpointUrl(url, "OAuth metadata URL");
-    const response = await fetchImpl(url, {
+    const safeUrl = await assertSafeOutboundDestination(url, "OAuth metadata URL", {
+      requireHttpsUnlessLoopback: true,
+      checkDns,
+    });
+    const response = await fetchImpl(safeUrl, {
       method: "GET",
       headers: { Accept: "application/json" },
+      redirect: "error",
       signal: AbortSignal.timeout(OAUTH_HTTP_TIMEOUT_MS),
     });
     if (!response.ok) return undefined;
@@ -229,9 +314,11 @@ async function defaultProbeMcp(
   url: string,
   token: string | undefined,
   fetchImpl: typeof fetch = fetch,
+  checkDns = false,
 ): Promise<McpProbeResult> {
   try {
-    const response = await fetchImpl(url, {
+    const safeUrl = await assertSafeOutboundDestination(url, "MCP server URL", { checkDns });
+    const response = await fetchImpl(safeUrl, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -248,6 +335,7 @@ async function defaultProbeMcp(
           clientInfo: { name: "wildbots", version: "1.0.0" },
         },
       }),
+      redirect: "error",
       signal: AbortSignal.timeout(5_000),
     });
     if (response.status === 401 || response.status === 403)
@@ -273,7 +361,7 @@ async function defaultProbeMcp(
   }
 }
 
-function parseStoredOAuth(raw: unknown): StoredMcpOAuth | undefined {
+function parseStoredOAuth(raw: unknown, fallbackUrl: string): StoredMcpOAuth | undefined {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
   const obj = raw as Partial<StoredMcpOAuth>;
   if (
@@ -284,6 +372,10 @@ function parseStoredOAuth(raw: unknown): StoredMcpOAuth | undefined {
   ) {
     return undefined;
   }
+  const resource =
+    typeof obj.resource === "string" && obj.resource.trim()
+      ? obj.resource.trim()
+      : canonicalResourceUrl(fallbackUrl);
   return {
     authorizationEndpoint: obj.authorizationEndpoint,
     tokenEndpoint: obj.tokenEndpoint,
@@ -291,7 +383,7 @@ function parseStoredOAuth(raw: unknown): StoredMcpOAuth | undefined {
       ? { registrationEndpoint: obj.registrationEndpoint }
       : {}),
     ...(typeof obj.issuer === "string" && obj.issuer ? { issuer: obj.issuer } : {}),
-    ...(typeof obj.resource === "string" && obj.resource ? { resource: obj.resource } : {}),
+    resource,
     clientId: obj.clientId,
     ...(typeof obj.clientSecret === "string" && obj.clientSecret
       ? { clientSecret: obj.clientSecret }
@@ -320,13 +412,16 @@ function parseStoredMcp(raw: string): StoredMcpServer | undefined {
       (parsed.auth !== "none" && parsed.auth !== "bearer" && parsed.auth !== "oauth")
     )
       return undefined;
-    const oauth = parsed.auth === "oauth" ? parseStoredOAuth(parsed.oauth) : undefined;
+    const oauth = parsed.auth === "oauth" ? parseStoredOAuth(parsed.oauth, parsed.url) : undefined;
     return {
       name: parsed.name,
       url: parsed.url,
       auth: parsed.auth,
       ...(typeof parsed.token === "string" && parsed.token ? { token: parsed.token } : {}),
       ...(oauth ? { oauth } : {}),
+      ...(typeof parsed.recordVersion === "number" && Number.isFinite(parsed.recordVersion)
+        ? { recordVersion: parsed.recordVersion }
+        : {}),
       createdAt: typeof parsed.createdAt === "string" ? parsed.createdAt : new Date().toISOString(),
       ...(typeof parsed.checkedAt === "string" ? { checkedAt: parsed.checkedAt } : {}),
       ...(parsed.lastStatus ? { lastStatus: parsed.lastStatus } : {}),
@@ -371,7 +466,7 @@ export function createNativeIntegrationsHandler({
   store,
   requireBot,
   env = process.env,
-  fetchImpl = fetch,
+  fetchImpl,
   probeMcp,
   now = () => new Date().toISOString(),
   nowMs = () => Date.now(),
@@ -384,12 +479,16 @@ export function createNativeIntegrationsHandler({
   now?: () => string;
   nowMs?: () => number;
 }): NativeIntegrationsHandler {
+  const effectiveFetch = fetchImpl ?? fetch;
+  // Enforce live DNS IP validation when using the real network fetch; skip for injected unit-test fetch mocks.
+  const checkDns = fetchImpl === undefined;
   const keyMap = new Map(KEY_CONNECTORS.map((spec) => [spec.id, spec]));
   const runProbe =
-    probeMcp ?? ((url: string, token?: string) => defaultProbeMcp(url, token, fetchImpl));
+    probeMcp ??
+    ((url: string, token?: string) => defaultProbeMcp(url, token, effectiveFetch, checkDns));
   const flowsById = new Map<string, PendingOAuthFlow>();
   const flowsByState = new Map<string, PendingOAuthFlow>();
-  const refreshInFlight = new Map<string, Promise<StoredMcpServer>>();
+  const refreshInFlight = new Map<string, Promise<StoredMcpServer | undefined>>();
 
   function botContext(bot: ManagedBotRecord): SecretBotContext {
     return {
@@ -448,32 +547,66 @@ export function createNativeIntegrationsHandler({
     return servers;
   }
 
+  function readExactScopeMcp(scope: SecretScope, name: string): StoredMcpServer | undefined {
+    const secretName = `${MCP_PREFIX}${name}`;
+    const row = store.secrets
+      .listScopeSecrets(scope, secretName)
+      .find((entry) => entry.name === secretName);
+    return row ? parseStoredMcp(row.value) : undefined;
+  }
+
   function readStoredMcp(
     bot: ManagedBotRecord,
     name: string,
     explicitScope?: IntegrationScope,
   ): ScopedMcpServer | undefined {
-    const secretName = `${MCP_PREFIX}${name}`;
     const candidateScopes = explicitScope
       ? [resolveWriteScope(bot, explicitScope)]
       : scopesForBot(bot);
     for (const scope of candidateScopes) {
-      const row = store.secrets
-        .listScopeSecrets(scope, secretName)
-        .find((entry) => entry.name === secretName);
-      const parsed = row ? parseStoredMcp(row.value) : undefined;
+      const parsed = readExactScopeMcp(scope, name);
       if (parsed) return { server: parsed, scope };
     }
     return undefined;
   }
 
-  function saveStoredMcp(scope: SecretScope, server: StoredMcpServer) {
+  function saveStoredMcp(scope: SecretScope, server: StoredMcpServer): StoredMcpServer {
+    const current = readExactScopeMcp(scope, server.name);
+    const nextVersion = Math.max(current?.recordVersion ?? 0, server.recordVersion ?? 0) + 1;
+    const saved: StoredMcpServer = { ...server, recordVersion: nextVersion };
     store.secrets.setSecret(
       scope,
       `${MCP_PREFIX}${server.name}`,
-      JSON.stringify(server),
+      JSON.stringify(saved),
       "integrations",
     );
+    return saved;
+  }
+
+  function recordMatchesGeneration(
+    scope: SecretScope,
+    name: string,
+    expectedVersion: number | undefined,
+  ): boolean {
+    const current = readExactScopeMcp(scope, name);
+    if (expectedVersion === undefined) return current === undefined;
+    return current !== undefined && (current.recordVersion ?? 0) === expectedVersion;
+  }
+
+  function cancelPendingFlowsFor(scope: SecretScope, name: string) {
+    for (const flow of flowsById.values()) {
+      if (
+        flow.status === "pending" &&
+        flow.name === name &&
+        flow.scope.kind === scope.kind &&
+        flow.scope.id === scope.id
+      ) {
+        flowsByState.delete(flow.state);
+        flow.status = "cancelled";
+        flow.settledKind = "instructions";
+        flow.message = "The connection was disconnected or replaced.";
+      }
+    }
   }
 
   function pruneExpiredFlows() {
@@ -497,11 +630,16 @@ export function createNativeIntegrationsHandler({
     return undefined;
   }
 
+  function isOAuthTokenExpired(server: StoredMcpServer, skewMs = 0): boolean {
+    if (server.auth !== "oauth") return false;
+    if (!server.oauth?.accessToken) return true;
+    if (typeof server.oauth.expiresAt !== "number") return false;
+    return server.oauth.expiresAt <= nowMs() + skewMs;
+  }
+
   function needsOAuthRefresh(server: StoredMcpServer): boolean {
     if (server.auth !== "oauth" || !server.oauth?.refreshToken) return false;
-    if (!server.oauth.accessToken) return true;
-    if (typeof server.oauth.expiresAt !== "number") return false;
-    return server.oauth.expiresAt <= nowMs() + OAUTH_REFRESH_SKEW_MS;
+    return isOAuthTokenExpired(server, OAUTH_REFRESH_SKEW_MS);
   }
 
   async function discoverMcpOAuth(
@@ -510,10 +648,12 @@ export function createNativeIntegrationsHandler({
     existingOAuth?: StoredMcpOAuth,
     requestedScopes?: string,
   ): Promise<StoredMcpOAuth> {
-    const parsedMcp = new URL(mcpUrl);
+    const safeMcpUrl = await assertSafeOutboundDestination(mcpUrl, "MCP server URL", { checkDns });
+    const parsedMcp = new URL(safeMcpUrl);
+    const canonicalMcp = canonicalResourceUrl(safeMcpUrl);
     let wwwAuthHeader: string | null = null;
     try {
-      const probeResp = await fetchImpl(mcpUrl, {
+      const probeResp = await effectiveFetch(safeMcpUrl, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -529,6 +669,7 @@ export function createNativeIntegrationsHandler({
             clientInfo: { name: "wildbots", version: "1.0.0" },
           },
         }),
+        redirect: "error",
         signal: AbortSignal.timeout(OAUTH_HTTP_TIMEOUT_MS),
       });
       wwwAuthHeader = probeResp.headers.get("www-authenticate");
@@ -550,7 +691,7 @@ export function createNativeIntegrationsHandler({
 
     let resourceMeta: Record<string, unknown> | undefined;
     for (const candidate of resourceCandidates) {
-      resourceMeta = await fetchJsonOptional(fetchImpl, candidate);
+      resourceMeta = await fetchJsonOptional(effectiveFetch, candidate, checkDns);
       if (resourceMeta) break;
     }
 
@@ -558,10 +699,14 @@ export function createNativeIntegrationsHandler({
       ? resourceMeta.authorization_servers.filter((v): v is string => typeof v === "string" && !!v)
       : [];
     const authServerBase = authServers[0]
-      ? validateHttpEndpointUrl(authServers[0], "OAuth authorization server URL")
+      ? await assertSafeOutboundDestination(authServers[0], "OAuth authorization server URL", {
+          requireHttpsUnlessLoopback: true,
+          checkDns,
+        })
       : parsedMcp.origin;
     const parsedAuth = new URL(authServerBase);
     const authPath = parsedAuth.pathname.replace(/\/+$/, "");
+    const expectedIssuerBase = `${parsedAuth.origin}${authPath}`;
 
     // 2. RFC 8414 Authorization Server Metadata (with OIDC fallback)
     const authCandidates: string[] = [];
@@ -575,33 +720,47 @@ export function createNativeIntegrationsHandler({
 
     let authMeta: Record<string, unknown> | undefined;
     for (const candidate of authCandidates) {
-      authMeta = await fetchJsonOptional(fetchImpl, candidate);
+      authMeta = await fetchJsonOptional(effectiveFetch, candidate, checkDns);
       if (authMeta) break;
     }
 
-    const codeChallengeMethods = Array.isArray(authMeta?.code_challenge_methods_supported)
-      ? authMeta.code_challenge_methods_supported
-      : undefined;
-    if (codeChallengeMethods && !codeChallengeMethods.includes("S256")) {
-      throw new Conflict("This MCP OAuth server does not support PKCE S256.");
+    if (authMeta) {
+      const codeChallengeMethods = Array.isArray(authMeta.code_challenge_methods_supported)
+        ? authMeta.code_challenge_methods_supported
+        : [];
+      if (!codeChallengeMethods.includes("S256")) {
+        throw new Conflict("This MCP OAuth server must advertise PKCE S256 support.");
+      }
+      if (typeof authMeta.issuer === "string" && authMeta.issuer.trim()) {
+        const normalizedIssuer = authMeta.issuer.trim().replace(/\/+$/, "");
+        if (normalizedIssuer !== expectedIssuerBase) {
+          throw new Conflict("OAuth authorization server metadata issuer did not match.");
+        }
+      }
     }
 
-    const authorizationEndpoint = validateHttpEndpointUrl(
+    const authorizationEndpoint = await assertSafeOutboundDestination(
       typeof authMeta?.authorization_endpoint === "string"
         ? authMeta.authorization_endpoint
         : `${parsedAuth.origin}/authorize`,
       "OAuth authorization endpoint",
+      { requireHttpsUnlessLoopback: true, checkDns },
     );
-    const tokenEndpoint = validateHttpEndpointUrl(
+    const tokenEndpoint = await assertSafeOutboundDestination(
       typeof authMeta?.token_endpoint === "string"
         ? authMeta.token_endpoint
         : `${parsedAuth.origin}/token`,
       "OAuth token endpoint",
+      { requireHttpsUnlessLoopback: true, checkDns },
     );
     const registrationEndpoint =
       typeof authMeta?.registration_endpoint === "string"
-        ? validateHttpEndpointUrl(authMeta.registration_endpoint, "OAuth registration endpoint")
-        : existingOAuth?.registrationEndpoint;
+        ? await assertSafeOutboundDestination(
+            authMeta.registration_endpoint,
+            "OAuth registration endpoint",
+            { requireHttpsUnlessLoopback: true, checkDns },
+          )
+        : undefined;
 
     const resourceScopes = Array.isArray(resourceMeta?.scopes_supported)
       ? resourceMeta.scopes_supported
@@ -620,24 +779,33 @@ export function createNativeIntegrationsHandler({
       resourceScopes ||
       authScopes ||
       undefined;
-    const resource =
-      typeof resourceMeta?.resource === "string" && resourceMeta.resource.trim()
-        ? resourceMeta.resource.trim()
-        : undefined;
+
+    let resource = canonicalMcp;
+    if (typeof resourceMeta?.resource === "string" && resourceMeta.resource.trim()) {
+      const advertisedResource = canonicalResourceUrl(
+        validateHttpEndpointUrl(resourceMeta.resource.trim(), "OAuth resource"),
+      );
+      if (new URL(advertisedResource).origin !== parsedMcp.origin) {
+        throw new Conflict("Protected resource metadata did not match the MCP server origin.");
+      }
+      resource = advertisedResource;
+    }
+
     const issuer =
       typeof authMeta?.issuer === "string" && authMeta.issuer.trim()
-        ? authMeta.issuer.trim()
-        : undefined;
+        ? authMeta.issuer.trim().replace(/\/+$/, "")
+        : expectedIssuerBase;
 
-    // 3. RFC 7591 Dynamic Client Registration (reuse stored client when redirectUri matches)
-    let clientId =
-      existingOAuth?.clientId && existingOAuth.redirectUri === redirectUri
-        ? existingOAuth.clientId
-        : undefined;
-    let clientSecret =
-      existingOAuth?.clientId && existingOAuth.redirectUri === redirectUri
-        ? existingOAuth.clientSecret
-        : undefined;
+    // 3. RFC 7591 Dynamic Client Registration
+    // Reuse a previously registered client ONLY when redirectUri, issuer, tokenEndpoint, and resource all match.
+    const canReuseClient =
+      Boolean(existingOAuth?.clientId) &&
+      existingOAuth?.redirectUri === redirectUri &&
+      (existingOAuth?.issuer ?? "").replace(/\/+$/, "") === issuer &&
+      existingOAuth?.tokenEndpoint === tokenEndpoint &&
+      existingOAuth?.resource === resource;
+    let clientId = canReuseClient ? existingOAuth!.clientId : undefined;
+    let clientSecret = canReuseClient ? existingOAuth!.clientSecret : undefined;
 
     if (!clientId) {
       if (!registrationEndpoint) {
@@ -647,7 +815,7 @@ export function createNativeIntegrationsHandler({
       }
       let regResponse: Response;
       try {
-        regResponse = await fetchImpl(registrationEndpoint, {
+        regResponse = await effectiveFetch(registrationEndpoint, {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
@@ -660,6 +828,7 @@ export function createNativeIntegrationsHandler({
             response_types: ["code"],
             token_endpoint_auth_method: "none",
           }),
+          redirect: "error",
           signal: AbortSignal.timeout(OAUTH_HTTP_TIMEOUT_MS),
         });
       } catch (error) {
@@ -689,8 +858,8 @@ export function createNativeIntegrationsHandler({
       authorizationEndpoint,
       tokenEndpoint,
       ...(registrationEndpoint ? { registrationEndpoint } : {}),
-      ...(issuer ? { issuer } : {}),
-      ...(resource ? { resource } : {}),
+      issuer,
+      resource,
       clientId,
       ...(clientSecret ? { clientSecret } : {}),
       redirectUri,
@@ -716,7 +885,9 @@ export function createNativeIntegrationsHandler({
     requestedScopes?: string;
   }): Promise<IntegrationFlow> {
     pruneExpiredFlows();
-    const validRedirect = validateHttpEndpointUrl(redirectUri, "OAuth redirect URI");
+    const validRedirect = validateHttpEndpointUrl(redirectUri, "OAuth redirect URI", {
+      requireHttpsUnlessLoopback: true,
+    });
     const oauth = await discoverMcpOAuth(url, validRedirect, existing?.oauth, requestedScopes);
     const flowId = randomBytes(18).toString("base64url");
     const state = randomBytes(24).toString("base64url");
@@ -730,8 +901,26 @@ export function createNativeIntegrationsHandler({
     authUrl.searchParams.set("code_challenge", codeChallenge);
     authUrl.searchParams.set("code_challenge_method", "S256");
     authUrl.searchParams.set("state", state);
+    authUrl.searchParams.set("resource", oauth.resource);
     if (oauth.scope) authUrl.searchParams.set("scope", oauth.scope);
-    if (oauth.resource) authUrl.searchParams.set("resource", oauth.resource);
+
+    // Only create a preliminary record when no record exists yet. Never mutate or carry old tokens
+    // onto a replacement endpoint before the new OAuth flow succeeds!
+    let expectedRecordVersion = existing?.recordVersion;
+    if (!existing) {
+      const checkedAt = now();
+      const created = saveStoredMcp(scope, {
+        name,
+        url,
+        auth: "oauth",
+        oauth,
+        createdAt: checkedAt,
+        checkedAt,
+        lastStatus: "not_connected",
+        lastDetail: "Waiting for browser OAuth sign-in.",
+      });
+      expectedRecordVersion = created.recordVersion;
+    }
 
     const expiresAtMs = nowMs() + OAUTH_FLOW_TTL_MS;
     const pendingFlow: PendingOAuthFlow = {
@@ -741,6 +930,7 @@ export function createNativeIntegrationsHandler({
       name,
       url,
       scope,
+      expectedRecordVersion,
       oauth,
       codeVerifier,
       authUrl: authUrl.toString(),
@@ -750,27 +940,6 @@ export function createNativeIntegrationsHandler({
     };
     flowsById.set(flowId, pendingFlow);
     flowsByState.set(state, pendingFlow);
-
-    // Persist preliminary OAuth server config so the connection is tracked even before callback finishes.
-    const checkedAt = now();
-    const preliminary: StoredMcpServer = {
-      name,
-      url,
-      auth: "oauth",
-      oauth: {
-        ...oauth,
-        ...(existing?.oauth?.accessToken ? { accessToken: existing.oauth.accessToken } : {}),
-        ...(existing?.oauth?.refreshToken ? { refreshToken: existing.oauth.refreshToken } : {}),
-        ...(existing?.oauth?.expiresAt ? { expiresAt: existing.oauth.expiresAt } : {}),
-      },
-      createdAt: existing?.createdAt ?? checkedAt,
-      checkedAt,
-      lastStatus: existing?.oauth?.accessToken
-        ? (existing.lastStatus ?? "expired")
-        : "not_connected",
-      lastDetail: "Waiting for browser OAuth sign-in.",
-    };
-    saveStoredMcp(scope, preliminary);
 
     return {
       kind: "redirect",
@@ -784,35 +953,46 @@ export function createNativeIntegrationsHandler({
     };
   }
 
-  async function refreshOAuthServer(entry: ScopedMcpServer): Promise<StoredMcpServer> {
+  async function refreshOAuthServer(entry: ScopedMcpServer): Promise<StoredMcpServer | undefined> {
     const { server, scope } = entry;
     const oauth = server.oauth;
     if (server.auth !== "oauth" || !oauth?.refreshToken) return server;
+    const startVersion = server.recordVersion ?? 0;
     const inflightKey = `${scope.kind}:${scope.id}:${server.name}`;
     const existingRefresh = refreshInFlight.get(inflightKey);
     if (existingRefresh) return existingRefresh;
 
-    const run = (async (): Promise<StoredMcpServer> => {
+    const run = (async (): Promise<StoredMcpServer | undefined> => {
+      const safeTokenUrl = await assertSafeOutboundDestination(
+        oauth.tokenEndpoint,
+        "OAuth token endpoint",
+        { requireHttpsUnlessLoopback: true, checkDns },
+      );
       const form = new URLSearchParams({
         grant_type: "refresh_token",
         refresh_token: oauth.refreshToken!,
         client_id: oauth.clientId,
+        resource: oauth.resource,
       });
       if (oauth.clientSecret) form.set("client_secret", oauth.clientSecret);
-      if (oauth.resource) form.set("resource", oauth.resource);
       let response: Response;
       try {
-        response = await fetchImpl(oauth.tokenEndpoint, {
+        response = await effectiveFetch(safeTokenUrl, {
           method: "POST",
           headers: {
             "Content-Type": "application/x-www-form-urlencoded",
             Accept: "application/json",
           },
           body: form.toString(),
+          redirect: "error",
           signal: AbortSignal.timeout(OAUTH_HTTP_TIMEOUT_MS),
         });
       } catch {
-        return server;
+        return readExactScopeMcp(scope, server.name);
+      }
+      // Do not resurrect a deleted connection or overwrite a reconfigured record.
+      if (!recordMatchesGeneration(scope, server.name, startVersion)) {
+        return readExactScopeMcp(scope, server.name);
       }
       const checkedAt = now();
       let payload: Record<string, unknown> = {};
@@ -828,15 +1008,13 @@ export function createNativeIntegrationsHandler({
           delete expiredOAuth.accessToken;
           delete expiredOAuth.expiresAt;
           if (oauthError?.toLowerCase() === "invalid_grant") delete expiredOAuth.refreshToken;
-          const expired: StoredMcpServer = {
+          return saveStoredMcp(scope, {
             ...server,
             oauth: expiredOAuth,
             checkedAt,
             lastStatus: "expired",
             lastDetail: "OAuth session expired or was revoked. Reconnect to sign in again.",
-          };
-          saveStoredMcp(scope, expired);
-          return expired;
+          });
         }
         return server;
       }
@@ -850,18 +1028,17 @@ export function createNativeIntegrationsHandler({
         ...(typeof payload.refresh_token === "string" && payload.refresh_token
           ? { refreshToken: payload.refresh_token }
           : {}),
-        ...(expiresIn !== undefined ? { expiresAt: nowMs() + expiresIn * 1000 } : {}),
         ...(typeof payload.scope === "string" && payload.scope ? { scope: payload.scope } : {}),
       };
-      const updated: StoredMcpServer = {
+      if (expiresIn !== undefined) updatedOAuth.expiresAt = nowMs() + expiresIn * 1000;
+      else delete updatedOAuth.expiresAt;
+      return saveStoredMcp(scope, {
         ...server,
         oauth: updatedOAuth,
         checkedAt,
         lastStatus: "connected",
         lastDetail: `Connected to ${new URL(server.url).origin} via OAuth.`,
-      };
-      saveStoredMcp(scope, updated);
-      return updated;
+      });
     })();
 
     refreshInFlight.set(inflightKey, run);
@@ -946,9 +1123,11 @@ export function createNativeIntegrationsHandler({
     const status: IntegrationStatus =
       server.lastStatus ??
       (server.auth === "oauth"
-        ? server.oauth?.accessToken
+        ? server.oauth?.accessToken && !isOAuthTokenExpired(server)
           ? "connected"
-          : "not_connected"
+          : server.oauth?.accessToken
+            ? "expired"
+            : "not_connected"
         : enabled
           ? "configured"
           : "not_connected");
@@ -1060,9 +1239,12 @@ export function createNativeIntegrationsHandler({
     try {
       return requireBot(profile);
     } catch (error) {
+      // Only resolve the legacy "default" alias to a shared household assistant — never a private bot.
       if (profile === "default") {
-        const first = store.managedBots.listManagedBots().find((bot) => bot.archivedAt == null);
-        if (first) return first;
+        const shared = store.managedBots
+          .listManagedBots()
+          .find((bot) => bot.archivedAt == null && bot.shared);
+        if (shared) return shared;
       }
       throw error;
     }
@@ -1096,6 +1278,13 @@ export function createNativeIntegrationsHandler({
           message: "This browser sign-in link expired or was already used. Start Connect again.",
         } satisfies IntegrationFlow;
       }
+      if (input.profile !== "default" && flow.botId !== input.profile) {
+        return {
+          kind: "instructions",
+          status: "expired",
+          message: "No active browser sign-in flow was found for this assistant.",
+        } satisfies IntegrationFlow;
+      }
       // Single-use state: consume immediately before exchanging the authorization code.
       flowsByState.delete(flow.state);
       if (nowMs() > flow.expiresAtMs || flow.status !== "pending") {
@@ -1116,25 +1305,31 @@ export function createNativeIntegrationsHandler({
         return toFlowResponse(flow);
       }
 
+      const safeTokenUrl = await assertSafeOutboundDestination(
+        flow.oauth.tokenEndpoint,
+        "OAuth token endpoint",
+        { requireHttpsUnlessLoopback: true, checkDns },
+      );
       const form = new URLSearchParams({
         grant_type: "authorization_code",
         code,
         redirect_uri: flow.oauth.redirectUri,
         client_id: flow.oauth.clientId,
         code_verifier: flow.codeVerifier,
+        resource: flow.oauth.resource,
       });
       if (flow.oauth.clientSecret) form.set("client_secret", flow.oauth.clientSecret);
-      if (flow.oauth.resource) form.set("resource", flow.oauth.resource);
 
       let tokenResp: Response;
       try {
-        tokenResp = await fetchImpl(flow.oauth.tokenEndpoint, {
+        tokenResp = await effectiveFetch(safeTokenUrl, {
           method: "POST",
           headers: {
             "Content-Type": "application/x-www-form-urlencoded",
             Accept: "application/json",
           },
           body: form.toString(),
+          redirect: "error",
           signal: AbortSignal.timeout(OAUTH_HTTP_TIMEOUT_MS),
         });
       } catch (error) {
@@ -1161,6 +1356,17 @@ export function createNativeIntegrationsHandler({
         return toFlowResponse(flow);
       }
 
+      // Check that the flow was not cancelled and the connection was not disconnected or replaced mid-flight.
+      if (
+        flow.status !== "pending" ||
+        !recordMatchesGeneration(flow.scope, flow.name, flow.expectedRecordVersion)
+      ) {
+        flow.status = "cancelled";
+        flow.settledKind = "instructions";
+        flow.message = "This connection changed or was disconnected while sign-in was in flight.";
+        return toFlowResponse(flow);
+      }
+
       const expiresIn =
         typeof tokenJson.expires_in === "number" && Number.isFinite(tokenJson.expires_in)
           ? tokenJson.expires_in
@@ -1178,9 +1384,19 @@ export function createNativeIntegrationsHandler({
       };
 
       const probe = await runProbe(flow.url, completedOAuth.accessToken);
+      if (
+        flow.status !== "pending" ||
+        !recordMatchesGeneration(flow.scope, flow.name, flow.expectedRecordVersion)
+      ) {
+        flow.status = "cancelled";
+        flow.settledKind = "instructions";
+        flow.message = "This connection changed or was disconnected while sign-in was in flight.";
+        return toFlowResponse(flow);
+      }
+
       const checkedAt = now();
       const status: IntegrationStatus = probe.httpStatus === 401 ? "expired" : probe.status;
-      const record: StoredMcpServer = {
+      saveStoredMcp(flow.scope, {
         name: flow.name,
         url: flow.url,
         auth: "oauth",
@@ -1189,8 +1405,7 @@ export function createNativeIntegrationsHandler({
         checkedAt,
         lastStatus: status,
         lastDetail: probe.detail,
-      };
-      saveStoredMcp(flow.scope, record);
+      });
       const bot = store.managedBots.getManagedBot(flow.botId);
       if (bot) enableMcpOnBot(bot, flow.name);
 
@@ -1203,9 +1418,11 @@ export function createNativeIntegrationsHandler({
       return toFlowResponse(flow);
     }
 
+    const bot = resolveBot(input.profile);
+
     if (input.operation === "flow") {
       const flow = input.flowId ? flowsById.get(input.flowId) : undefined;
-      if (!flow) {
+      if (!flow || flow.botId !== bot.id) {
         return {
           kind: "instructions",
           status: "expired",
@@ -1217,7 +1434,7 @@ export function createNativeIntegrationsHandler({
 
     if (input.operation === "cancel") {
       const flow = input.flowId ? flowsById.get(input.flowId) : undefined;
-      if (!flow) {
+      if (!flow || flow.botId !== bot.id) {
         return {
           kind: "instructions",
           status: "expired",
@@ -1231,7 +1448,6 @@ export function createNativeIntegrationsHandler({
       return toFlowResponse(flow);
     }
 
-    const bot = resolveBot(input.profile);
     switch (input.operation) {
       case "list": {
         const connections: IntegrationConnection[] = [
@@ -1277,7 +1493,8 @@ export function createNativeIntegrationsHandler({
           throw new InvalidInput("Enter an access token for bearer authentication.");
         const probe = await runProbe(url, token);
         const checkedAt = now();
-        const record: StoredMcpServer = {
+        cancelPendingFlowsFor(targetScope, name);
+        saveStoredMcp(targetScope, {
           name,
           url,
           auth: mcp.auth,
@@ -1286,8 +1503,7 @@ export function createNativeIntegrationsHandler({
           checkedAt,
           lastStatus: probe.status,
           lastDetail: probe.detail,
-        };
-        saveStoredMcp(targetScope, record);
+        });
         enableMcpOnBot(bot, name);
         return {
           kind: "connected",
@@ -1308,10 +1524,12 @@ export function createNativeIntegrationsHandler({
           const name = id.slice(MCP_PREFIX.length);
           const entry = readStoredMcp(bot, name, parseIntegrationScope(input.scope));
           if (!entry) throw new NotFound("Custom MCP connection not found.");
-          let current = entry.server;
+          let current: StoredMcpServer | undefined = entry.server;
           if (current.auth === "oauth" && needsOAuthRefresh(current)) {
             current = await refreshOAuthServer({ server: current, scope: entry.scope });
+            if (!current) throw new NotFound("Custom MCP connection not found.");
           }
+          const versionBeforeProbe = current.recordVersion ?? 0;
           let probe = await runProbe(current.url, activeTokenFor(current));
           if (
             current.auth === "oauth" &&
@@ -1319,24 +1537,34 @@ export function createNativeIntegrationsHandler({
             current.oauth?.refreshToken
           ) {
             current = await refreshOAuthServer({ server: current, scope: entry.scope });
+            if (!current) throw new NotFound("Custom MCP connection not found.");
             if (current.lastStatus === "expired") {
               return toMcpConnection(bot, { server: current, scope: entry.scope });
             }
             probe = await runProbe(current.url, activeTokenFor(current));
           }
+          const latest = readExactScopeMcp(entry.scope, name);
+          if (
+            !latest ||
+            (latest.recordVersion ?? 0) !== (current.recordVersion ?? versionBeforeProbe)
+          ) {
+            if (!latest) throw new NotFound("Custom MCP connection not found.");
+            return toMcpConnection(bot, { server: latest, scope: entry.scope });
+          }
           const nextStatus: IntegrationStatus =
-            current.auth === "oauth" && probe.httpStatus === 401 ? "expired" : probe.status;
+            current.auth === "oauth" && (probe.httpStatus === 401 || isOAuthTokenExpired(current))
+              ? "expired"
+              : probe.status;
           const nextDetail =
             nextStatus === "expired"
               ? "OAuth session expired. Reconnect to sign in again."
               : probe.detail;
-          const updated: StoredMcpServer = {
+          const updated = saveStoredMcp(entry.scope, {
             ...current,
             checkedAt,
             lastStatus: nextStatus,
             lastDetail: nextDetail,
-          };
-          saveStoredMcp(entry.scope, updated);
+          });
           return toMcpConnection(bot, { server: updated, scope: entry.scope });
         }
         if (id === "apple") return appleConnection(bot);
@@ -1392,15 +1620,15 @@ export function createNativeIntegrationsHandler({
           const token = input.fields?.token?.trim() ? input.fields.token.trim() : existing.token;
           const probe = await runProbe(url, token);
           const checkedAt = now();
-          const updated: StoredMcpServer = {
+          cancelPendingFlowsFor(entry.scope, name);
+          saveStoredMcp(entry.scope, {
             ...existing,
             url,
             ...(token ? { token, auth: "bearer" as const } : {}),
             checkedAt,
             lastStatus: probe.status,
             lastDetail: probe.detail,
-          };
-          saveStoredMcp(entry.scope, updated);
+          });
           enableMcpOnBot(bot, name);
           return {
             kind: "connected",
@@ -1430,6 +1658,7 @@ export function createNativeIntegrationsHandler({
           const requestedScope = parseIntegrationScope(input.scope);
           const entry = readStoredMcp(bot, name, requestedScope);
           const targetScope = entry?.scope ?? resolveWriteScope(bot, requestedScope);
+          cancelPendingFlowsFor(targetScope, name);
           store.secrets.deleteSecret(targetScope, `${MCP_PREFIX}${name}`);
           if (targetScope.kind === "bot") {
             disableMcpOnBot(bot, name);
@@ -1468,22 +1697,34 @@ export function createNativeIntegrationsHandler({
     return listStoredMcp(bot).map(({ server }) => toHarnessSpec(server));
   }
 
-  async function prepareMcpServersForBot(botId: string): Promise<HarnessMcpServerSpec[]> {
+  async function prepareMcpServersForBot(
+    botId: string,
+    enabledNames?: readonly string[],
+  ): Promise<HarnessMcpServerSpec[]> {
     const bot = store.managedBots.getManagedBot(botId);
     if (!bot) return [];
-    const entries = listStoredMcp(bot);
+    const allowed = enabledNames ? new Set(enabledNames) : undefined;
+    const entries = listStoredMcp(bot).filter(({ server }) => !allowed || allowed.has(server.name));
     const resolved: HarnessMcpServerSpec[] = [];
     for (const entry of entries) {
-      let current = entry.server;
+      let current: StoredMcpServer | undefined = entry.server;
       if (current.auth === "oauth" && needsOAuthRefresh(current)) {
         current = await refreshOAuthServer(entry);
       }
-      if (
-        current.auth === "oauth" &&
-        current.lastStatus === "expired" &&
-        !current.oauth?.accessToken
-      ) {
-        continue;
+      if (!current) continue;
+      // Omit expired or unauthenticated OAuth entries so harnesses never launch with unusable tokens.
+      if (current.auth === "oauth") {
+        if (!current.oauth?.accessToken || isOAuthTokenExpired(current)) {
+          if (current.lastStatus !== "expired" && current.oauth?.accessToken) {
+            saveStoredMcp(entry.scope, {
+              ...current,
+              checkedAt: now(),
+              lastStatus: "expired",
+              lastDetail: "OAuth session expired. Reconnect to sign in again.",
+            });
+          }
+          continue;
+        }
       }
       resolved.push(toHarnessSpec(current));
     }

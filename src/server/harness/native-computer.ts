@@ -383,55 +383,84 @@ type ControlState =
  * and powers the `wildbots` MCP computer & vault browser tools.
  */
 const SHADOW_DOM_HELPERS = `
+  const MAX_SHADOW_DEPTH = 16;
+  const MAX_SHADOW_NODES = 2000;
   const deepQueryAll = (root, selector) => {
     const results = [];
     const seenRoots = new Set();
     const seenEls = new Set();
-    const walk = (node) => {
-      if (!node || seenRoots.has(node)) return;
+    const stack = [{ node: root, depth: 0 }];
+    let visitedNodes = 0;
+    while (stack.length > 0 && visitedNodes < MAX_SHADOW_NODES) {
+      const item = stack.pop();
+      const node = item.node;
+      if (!node || seenRoots.has(node) || item.depth > MAX_SHADOW_DEPTH) continue;
       seenRoots.add(node);
-      if (typeof node.querySelectorAll === "function") {
-        for (const match of node.querySelectorAll(selector)) {
-          if (!seenEls.has(match)) { seenEls.add(match); results.push(match); }
-        }
-        for (const el of node.querySelectorAll("*")) {
-          if (el.shadowRoot) walk(el.shadowRoot);
+      if (typeof node.querySelectorAll !== "function") continue;
+      for (const match of node.querySelectorAll(selector)) {
+        if (!seenEls.has(match)) { seenEls.add(match); results.push(match); }
+      }
+      const descendants = node.querySelectorAll("*");
+      const childRoots = [];
+      for (let i = 0; i < descendants.length && visitedNodes < MAX_SHADOW_NODES; i++) {
+        visitedNodes++;
+        const el = descendants[i];
+        if (el.shadowRoot && !seenRoots.has(el.shadowRoot)) {
+          childRoots.push(el.shadowRoot);
         }
       }
-    };
-    walk(root);
+      for (let i = childRoots.length - 1; i >= 0; i--) {
+        stack.push({ node: childRoots[i], depth: item.depth + 1 });
+      }
+    }
     return results;
   };
   const deepActiveElement = (root) => {
     let active = root && root.activeElement ? root.activeElement : null;
     const seen = new Set();
-    while (active && active.shadowRoot && active.shadowRoot.activeElement && !seen.has(active)) {
+    let depth = 0;
+    while (
+      active &&
+      active.shadowRoot &&
+      active.shadowRoot.activeElement &&
+      !seen.has(active) &&
+      depth < MAX_SHADOW_DEPTH
+    ) {
       seen.add(active);
       active = active.shadowRoot.activeElement;
+      depth++;
     }
     return active;
   };
   const deepVisibleText = (root, maxLen) => {
     const parts = [];
     let total = 0;
+    let visited = 0;
     const seen = new Set();
-    const walk = (node) => {
-      if (!node || seen.has(node) || total >= maxLen) return;
+    const stack = [{ node: root, depth: 0 }];
+    while (stack.length > 0 && total < maxLen && visited < MAX_SHADOW_NODES) {
+      const item = stack.pop();
+      const node = item.node;
+      if (!node || seen.has(node) || item.depth > MAX_SHADOW_DEPTH) continue;
       seen.add(node);
+      visited++;
       if (node.nodeType === 3) {
         const text = (node.textContent || "").trim();
         if (text) { parts.push(text); total += text.length + 1; }
-        return;
+        continue;
       }
       if (node.nodeType === 1) {
         const tag = node.tagName;
-        if (tag === "SCRIPT" || tag === "STYLE" || tag === "NOSCRIPT") return;
-        if (node.shadowRoot) walk(node.shadowRoot);
+        if (tag === "SCRIPT" || tag === "STYLE" || tag === "NOSCRIPT") continue;
       }
       const children = node.childNodes || [];
-      for (let i = 0; i < children.length; i++) walk(children[i]);
-    };
-    walk(root);
+      for (let i = children.length - 1; i >= 0; i--) {
+        stack.push({ node: children[i], depth: item.depth });
+      }
+      if (node.nodeType === 1 && node.shadowRoot) {
+        stack.push({ node: node.shadowRoot, depth: item.depth + 1 });
+      }
+    }
     return parts.join(" ").slice(0, maxLen);
   };
   const isUsableInput = (el) => {
@@ -459,32 +488,42 @@ const SHADOW_DOM_HELPERS = `
     el.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
     el.dispatchEvent(new Event("change", { bubbles: true, composed: true }));
   };
+  const enclosingSubmitScopes = (target) => {
+    const scopes = [];
+    if (!target) return scopes;
+    if (target.form) scopes.push(target.form);
+    let root = typeof target.getRootNode === "function" ? target.getRootNode() : null;
+    for (let level = 0; level < 4 && root && root !== document; level++) {
+      scopes.push(root);
+      const host = root.host;
+      if (!host) break;
+      root = typeof host.getRootNode === "function" ? host.getRootNode() : null;
+    }
+    return scopes;
+  };
   const clickSubmitControl = (target) => {
     const form = target && target.form ? target.form : null;
     if (form) {
-      const formBtn = deepQueryAll(form, 'button[type="submit"],input[type="submit"]')[0];
+      const formBtn = deepQueryAll(form, 'button[type="submit"],input[type="submit"]').find(isUsableInput);
       if (formBtn) { formBtn.click(); return true; }
       if (typeof form.requestSubmit === "function") { form.requestSubmit(); return true; }
       if (typeof form.submit === "function") { form.submit(); return true; }
     }
-    const directSubmit = deepQueryAll(document, 'button[type="submit"],input[type="submit"]').find(isUsableInput);
-    if (directSubmit) { directSubmit.click(); return true; }
     const submitLabel = /^(log\\s*in|sign\\s*in|submit|continue|next|verify|confirm)$/i;
-    const buttons = deepQueryAll(document, 'button,[role="button"],mwc-button,ha-button,input[type="button"]');
-    const matched = buttons.find((btn) => {
-      if (!isUsableInput(btn)) return false;
-      const label = (btn.textContent || btn.getAttribute("value") || btn.getAttribute("aria-label") || "").trim();
-      return submitLabel.test(label);
-    });
-    if (matched) {
-      const innerBtn = matched.shadowRoot ? deepQueryAll(matched.shadowRoot, "button")[0] : null;
-      (innerBtn || matched).click();
-      return true;
-    }
-    if (target) {
-      target.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true, composed: true }));
-      target.dispatchEvent(new KeyboardEvent("keyup", { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true, composed: true }));
-      return true;
+    for (const scope of enclosingSubmitScopes(target)) {
+      const directSubmit = deepQueryAll(scope, 'button[type="submit"],input[type="submit"]').find(isUsableInput);
+      if (directSubmit) { directSubmit.click(); return true; }
+      const buttons = deepQueryAll(scope, 'button,[role="button"],mwc-button,ha-button,input[type="button"]');
+      const matched = buttons.find((btn) => {
+        if (!isUsableInput(btn)) return false;
+        const label = (btn.textContent || btn.getAttribute("value") || btn.getAttribute("aria-label") || "").trim();
+        return submitLabel.test(label);
+      });
+      if (matched) {
+        const innerBtn = matched.shadowRoot ? deepQueryAll(matched.shadowRoot, "button")[0] : null;
+        (innerBtn || matched).click();
+        return true;
+      }
     }
     return false;
   };
@@ -940,6 +979,34 @@ export function createNativeComputerService(
     },
   };
 
+  async function evaluateInIsolatedWorld(
+    send: (method: string, params?: Record<string, unknown>) => Promise<Record<string, unknown>>,
+    expression: string,
+  ): Promise<Record<string, unknown>> {
+    // Evaluate credential origin checks and fills in an isolated CDP execution world so page JS
+    // cannot monkey-patch window.location.origin, Array.prototype, or HTMLInputElement.prototype.
+    const tree = await send("Page.getFrameTree");
+    const frameId = (tree.frameTree as { frame?: { id?: string } } | undefined)?.frame?.id;
+    if (!frameId) {
+      throw new Conflict("Could not locate the active browser frame for isolated credential fill.");
+    }
+    const world = await send("Page.createIsolatedWorld", {
+      frameId,
+      worldName: "wildbots_vault",
+      grantUniveralAccess: false,
+    });
+    const contextId =
+      typeof world.executionContextId === "number" ? world.executionContextId : undefined;
+    if (contextId === undefined) {
+      throw new Conflict("Could not create an isolated execution world for credential fill.");
+    }
+    return send("Runtime.evaluate", {
+      expression,
+      contextId,
+      returnByValue: true,
+    });
+  }
+
   const browserBridge: BrowserPageBridge = {
     async currentOrigin(signal) {
       if (!config || !configured || !cdp)
@@ -947,10 +1014,10 @@ export function createNativeComputerService(
       assertBotControlAllowed();
       await ensureRunning();
       return cdp.withPage(async (send) => {
-        const res = await send("Runtime.evaluate", {
-          expression: "JSON.stringify({ url: location.href, origin: location.origin })",
-          returnByValue: true,
-        });
+        const res = await evaluateInIsolatedWorld(
+          send,
+          "JSON.stringify({ url: location.href, origin: location.origin })",
+        );
         const value = (res.result as { value?: string } | undefined)?.value;
         const parsed = value ? (JSON.parse(value) as { url?: string; origin?: string }) : {};
         return { url: parsed.url ?? "", origin: parsed.origin ?? "" };
@@ -962,17 +1029,17 @@ export function createNativeComputerService(
       assertBotControlAllowed();
       await ensureRunning();
       return cdp.withPage(async (send) => {
-        // Re-check origin atomically inside the page context before injecting the password so a
-        // race/redirect between check and fill can NEVER leak a credential to another origin!
-        const res = await send("Runtime.evaluate", {
-          expression: buildFillLoginExpression({
+        // Re-check origin atomically inside an isolated world before injecting the password so a
+        // race/redirect or tampered page prototype can NEVER leak a credential to another origin!
+        const res = await evaluateInIsolatedWorld(
+          send,
+          buildFillLoginExpression({
             expectedOrigins,
             identifier,
             password,
             submit,
           }),
-          returnByValue: true,
-        });
+        );
         const raw = (res.result as { value?: string } | undefined)?.value;
         const parsed = raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
         const origin = typeof parsed.origin === "string" ? parsed.origin : "";
@@ -995,14 +1062,14 @@ export function createNativeComputerService(
       assertBotControlAllowed();
       await ensureRunning();
       return cdp.withPage(async (send) => {
-        const res = await send("Runtime.evaluate", {
-          expression: buildFillTotpExpression({
+        const res = await evaluateInIsolatedWorld(
+          send,
+          buildFillTotpExpression({
             expectedOrigins,
             code,
             submit,
           }),
-          returnByValue: true,
-        });
+        );
         const raw = (res.result as { value?: string } | undefined)?.value;
         const parsed = raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
         const origin = typeof parsed.origin === "string" ? parsed.origin : "";

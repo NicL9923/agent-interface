@@ -175,4 +175,40 @@ describe("Shadow DOM support in browser_snapshot, vault_login_fill, and vault_to
     expect(otpInput.value).toBe("287082");
     expect(clicked).toHaveBeenCalledTimes(1);
   });
+
+  it("does not click unrelated document buttons outside the login form or enclosing shadow component", () => {
+    // An unrelated global button on the page with a matching label.
+    const unrelatedBtn = document.createElement("button");
+    unrelatedBtn.type = "button";
+    unrelatedBtn.textContent = "Continue";
+    const unrelatedClicked = vi.fn();
+    unrelatedBtn.addEventListener("click", unrelatedClicked);
+    document.body.appendChild(unrelatedBtn);
+
+    // Login inputs inside a shadow component that has NO submit button of its own.
+    const host = document.createElement("custom-login");
+    const root = host.attachShadow({ mode: "open" });
+    const pw = document.createElement("input");
+    pw.type = "password";
+    pw.name = "password";
+    root.appendChild(pw);
+    document.body.appendChild(host);
+
+    const raw = evaluatePageExpression(
+      buildFillLoginExpression({
+        expectedOrigins: [window.location.origin],
+        identifier: "alice",
+        password: "secret",
+        submit: true,
+      }),
+    );
+    expect(JSON.parse(raw)).toEqual({
+      origin: window.location.origin,
+      filledUsername: false,
+      filledPassword: true,
+      submitted: false,
+    });
+    expect(pw.value).toBe("secret");
+    expect(unrelatedClicked).not.toHaveBeenCalled();
+  });
 });

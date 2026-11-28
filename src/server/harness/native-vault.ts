@@ -14,6 +14,7 @@ import type {
   VaultSecret,
   VaultSource,
 } from "../../shared/vault.js";
+import { httpError } from "../http-error.js";
 import type { SecretInputOutcome } from "../mcp/wildbots-mcp.js";
 import { isReservedSecretName, visibleScopes, type SecretScope } from "../store-secrets.js";
 import type { Store } from "../store.js";
@@ -193,9 +194,21 @@ export function createNativeVaultService({
 }): NativeVaultService {
   const pending = new Map<string, PendingSecureEntry>();
 
-  function resolveWriteScope(bot: ManagedBotRecord, requested?: VaultItemScope): SecretScope {
+  function resolveWriteScope(
+    bot: ManagedBotRecord,
+    requested?: VaultItemScope,
+    canManageHousehold = true,
+  ): SecretScope {
     if (!requested || requested === "bot") return { kind: "bot", id: bot.id };
-    if (requested === "household") return { kind: "household", id: "" };
+    if (requested === "household") {
+      if (!canManageHousehold) {
+        throw httpError(
+          403,
+          "Only a household integration administrator can change household vault entries.",
+        );
+      }
+      return { kind: "household", id: "" };
+    }
     if (bot.shared || !bot.ownerId) {
       throw new InvalidInput("Personal (owner) scope is only available for personal assistants.");
     }
@@ -221,6 +234,7 @@ export function createNativeVaultService({
       otpSecret?: string;
       scope?: VaultItemScope;
       actor?: string;
+      canManageHousehold?: boolean;
     },
   ): { id: string; origin: string; identifier: string; label: string } {
     const label = input.label.trim();
@@ -245,7 +259,7 @@ export function createNativeVaultService({
       allowedOrigins: [origin],
     };
     store.secrets.setSecret(
-      resolveWriteScope(bot, input.scope),
+      resolveWriteScope(bot, input.scope, input.canManageHousehold),
       `${LOGIN_PREFIX}${id}`,
       JSON.stringify(payload),
       input.actor?.trim() || "vault",
@@ -303,18 +317,20 @@ export function createNativeVaultService({
     const bot = requireBot(input.profile);
     switch (input.operation) {
       case "overview": {
+        const allowHouseholdWrite = input.canManageHousehold !== false;
         const items: VaultLogin[] = [];
         const secrets: VaultSecret[] = [];
         const seenLogins = new Set<string>();
         const seenSecrets = new Set<string>();
         for (const scope of scopesForBot(bot)) {
+          const canRemove = scope.kind === "household" ? allowHouseholdWrite : true;
           const allRows = store.secrets.listScopeSecrets(scope);
           for (const row of allRows) {
             if (row.name.startsWith(LOGIN_PREFIX)) {
               const item = toVaultLogin(row.name, row.value, row.createdAt, scope.kind);
               if (item && !seenLogins.has(item.id)) {
                 seenLogins.add(item.id);
-                items.push(item);
+                items.push({ ...item, canRemove });
               }
             } else if (!isReservedSecretName(row.name) && !seenSecrets.has(row.name)) {
               seenSecrets.add(row.name);
@@ -323,7 +339,7 @@ export function createNativeVaultService({
                 createdAt: new Date(row.createdAt).toISOString(),
                 updatedAt: new Date(row.updatedAt).toISOString(),
                 scope: scope.kind,
-                canRemove: true,
+                canRemove,
               });
             }
           }
@@ -335,24 +351,36 @@ export function createNativeVaultService({
           owner: "WildBots",
           notice:
             "Logins and secrets are encrypted in this assistant's WildBots vault and never printed in chat.",
+          ...(input.canManageHousehold !== undefined
+            ? { canManageHousehold: allowHouseholdWrite }
+            : {}),
           items,
           secrets,
           sources: [{ ...LOCAL_SOURCE }],
         } satisfies ProfileVault;
       }
       case "add_login": {
-        const saved = saveLoginRecord(bot, { ...input.login, actor: input.actor });
+        const saved = saveLoginRecord(bot, {
+          ...input.login,
+          actor: input.actor,
+          canManageHousehold: input.canManageHousehold,
+        });
         return { id: saved.id };
       }
       case "remove_login": {
         if (!/^[A-Za-z0-9_-]{1,200}$/.test(input.itemId))
           throw new InvalidInput("Invalid login identifier.");
         const key = `${LOGIN_PREFIX}${input.itemId}`;
+        const allowHouseholdWrite = input.canManageHousehold !== false;
         if (input.scope) {
-          const removed = store.secrets.deleteSecret(resolveWriteScope(bot, input.scope), key);
+          const removed = store.secrets.deleteSecret(
+            resolveWriteScope(bot, input.scope, allowHouseholdWrite),
+            key,
+          );
           return { removed };
         }
         for (const scope of scopesForBot(bot)) {
+          if (scope.kind === "household" && !allowHouseholdWrite) continue;
           if (store.secrets.deleteSecret(scope, key)) return { removed: true };
         }
         return { removed: false };
@@ -362,7 +390,7 @@ export function createNativeVaultService({
         if (!input.secret.value || input.secret.value.length > 20_000)
           throw new InvalidInput("Enter a secret value.");
         store.secrets.setSecret(
-          resolveWriteScope(bot, input.secret.scope),
+          resolveWriteScope(bot, input.secret.scope, input.canManageHousehold),
           name,
           input.secret.value,
           input.actor?.trim() || "vault",
@@ -371,11 +399,16 @@ export function createNativeVaultService({
       }
       case "remove_secret": {
         const name = validateSecretName(input.name);
+        const allowHouseholdWrite = input.canManageHousehold !== false;
         if (input.scope) {
-          const removed = store.secrets.deleteSecret(resolveWriteScope(bot, input.scope), name);
+          const removed = store.secrets.deleteSecret(
+            resolveWriteScope(bot, input.scope, allowHouseholdWrite),
+            name,
+          );
           return { removed };
         }
         for (const scope of scopesForBot(bot)) {
+          if (scope.kind === "household" && !allowHouseholdWrite) continue;
           if (store.secrets.deleteSecret(scope, name)) return { removed: true };
         }
         return { removed: false };

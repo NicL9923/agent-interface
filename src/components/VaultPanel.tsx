@@ -403,7 +403,9 @@ export function VaultPanel({ botId, isPersonal = false }: { botId: string; isPer
             >
               <option value="bot">This assistant only</option>
               {isPersonal && <option value="owner">My personal assistants</option>}
-              <option value="household">Household (all assistants)</option>
+              {vault?.canManageHousehold !== false && (
+                <option value="household">Household (all assistants)</option>
+              )}
             </select>
           </label>
           <div className="actions">
@@ -507,7 +509,9 @@ export function VaultPanel({ botId, isPersonal = false }: { botId: string; isPer
             >
               <option value="bot">This assistant only</option>
               {isPersonal && <option value="owner">My personal assistants</option>}
-              <option value="household">Household (all assistants)</option>
+              {vault?.canManageHousehold !== false && (
+                <option value="household">Household (all assistants)</option>
+              )}
             </select>
           </label>
           <p className="muted">
