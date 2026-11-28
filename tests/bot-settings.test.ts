@@ -109,8 +109,12 @@ const render = (props: Partial<Parameters<typeof BotSettings>[0]> = {}) =>
   act(async () =>
     root.render(createElement(BotSettings, { bot, bootstrap, onClose, onSaved, ...props })),
   );
+const open = async (props: Partial<Parameters<typeof BotSettings>[0]> = {}) => {
+  await render(props);
+  vi.mocked(api).mockClear();
+};
 
-beforeEach(async () => {
+beforeEach(() => {
   vi.clearAllMocks();
   routes = new Map<string, unknown>();
   vi.mocked(api)
@@ -132,13 +136,11 @@ beforeEach(async () => {
     }),
   });
   ({ container, root } = mountRoot());
-  await act(async () =>
-    root.render(createElement(BotSettings, { bot, bootstrap, onClose, onSaved })),
-  );
-  vi.mocked(api).mockClear();
 });
 
 describe("sections", () => {
+  beforeEach(() => open());
+
   it("offers five sections and opens on Profile", () => {
     const nav = container.querySelector('[aria-label="Settings sections"]')!;
     expect(Array.from(nav.querySelectorAll("button")).map((item) => item.textContent)).toEqual([
@@ -165,6 +167,8 @@ describe("sections", () => {
 });
 
 describe.each(["tools", "skills"])("%s in Behavior", (kind) => {
+  beforeEach(() => open());
+
   const row = (name: string) =>
     Array.from(
       container.querySelectorAll<HTMLElement>(
@@ -204,6 +208,7 @@ describe.each(["tools", "skills"])("%s in Behavior", (kind) => {
 });
 
 it("keeps required skills enabled when Hermes reports them disabled", async () => {
+  await open();
   serve("/bots/shared/skills", [
     {
       id: "required",
@@ -229,6 +234,8 @@ it("keeps required skills enabled when Hermes reports them disabled", async () =
 });
 
 describe("one Save changes", () => {
+  beforeEach(() => open());
+
   it("saves each changed part in order and, after a failure, sends only what is still unsaved", async () => {
     serve("/bots/shared/tools", [
       { id: "web", name: "Web search", description: "", enabled: true },
@@ -289,6 +296,7 @@ describe("one Save changes", () => {
 });
 
 it("refuses to save an empty name from any section and takes you to it", async () => {
+  await open();
   await typeInto(container.querySelector<HTMLInputElement>("#assistant-name")!, "  ");
   await editInstructions();
   await click("Save changes");
@@ -322,6 +330,7 @@ describe("harness", () => {
   };
 
   it("stays out of Simple view while no native harness is available, and Advanced shows all native harnesses", async () => {
+    await open();
     await click("Behavior");
     expect(field()).toBeNull();
     await render({
@@ -378,6 +387,8 @@ describe("harness", () => {
 });
 
 describe("assistant deletion", () => {
+  beforeEach(() => open());
+
   it("opens and cancels confirmation without submitting the settings form", async () => {
     await click("Delete assistant");
     expect(container.textContent).toContain("Delete Shared?");
@@ -402,6 +413,7 @@ describe("making an assistant personal", () => {
   const uncheckShared = () => act(async () => checkbox("Shared with your household").click());
 
   it("asks before hiding a shared assistant from the household, and sends nothing until confirmed", async () => {
+    await open();
     await uncheckShared();
     expect(container.textContent).toContain("Only you see a personal assistant in WildBots.");
     await submit();
@@ -422,9 +434,7 @@ describe("making an assistant personal", () => {
 
   it("asks when the server reports the assistant is still visible to others", async () => {
     // The roster said it was already this person's, but another member shared it meanwhile.
-    await act(async () => root.unmount());
-    ({ container, root } = mountRoot());
-    await render({ bot: { ...bot, id: "mine", shared: false, ownerId: "one" } });
+    await open({ bot: { ...bot, id: "mine", shared: false, ownerId: "one" } });
     vi.mocked(write).mockRejectedValueOnce(
       new ApiError("Confirm making this assistant personal.", 409, "private_confirmation_required"),
     );
@@ -444,9 +454,7 @@ describe("making an assistant personal", () => {
   });
 
   it("reloads what the server saved when sharing ended main but Hermes kept the check-in, and says why", async () => {
-    await act(async () => root.unmount());
-    ({ container, root } = mountRoot());
-    await render({
+    await open({
       bot: { ...bot, id: "mine", shared: false, ownerId: "one" },
       bootstrap: { ...bootstrap, preferences: { ...bootstrap.preferences, mainBotId: "mine" } },
     });
@@ -475,6 +483,7 @@ describe("making an assistant personal", () => {
   });
 
   it("asks again after the assistant is re-shared instead of reusing old consent", async () => {
+    await open();
     await uncheckShared();
     await submit();
     await click("Make it personal");
@@ -497,6 +506,8 @@ describe("making an assistant personal", () => {
 });
 
 describe("settings confirmations", () => {
+  beforeEach(() => open());
+
   const prompt = () => container.querySelector<HTMLDialogElement>('[role="alertdialog"]')!;
   const askPersonal = async () => {
     await act(async () => checkbox("Shared with your household").click());
@@ -587,6 +598,7 @@ describe("settings confirmations", () => {
 });
 
 it("clears expensive-model confirmation when a different model is selected", async () => {
+  await open();
   serve("/models", {
     provider: "provider",
     model: "test",
@@ -633,6 +645,7 @@ describe("closing with unsaved edits", () => {
   };
 
   it("closes on Escape without asking when nothing changed", async () => {
+    await open();
     const event = await escape();
     expect(event.defaultPrevented).toBe(false);
     expect(container.textContent).not.toContain("Discard your unsaved changes?");
@@ -640,6 +653,7 @@ describe("closing with unsaved edits", () => {
   });
 
   it("asks on Escape after an edit and keeps the edit when told to keep editing", async () => {
+    await open();
     await editInstructions();
     const event = await escape();
     expect(event.defaultPrevented).toBe(true);
@@ -653,6 +667,7 @@ describe("closing with unsaved edits", () => {
   });
 
   it("discards only after confirmation, from either way of closing", async () => {
+    await open();
     await editInstructions();
     await act(async () =>
       container
@@ -665,6 +680,7 @@ describe("closing with unsaved edits", () => {
   });
 
   it("stops asking once an edit is reverted", async () => {
+    await open();
     await editInstructions();
     await editInstructions("");
     await escape();
@@ -672,6 +688,7 @@ describe("closing with unsaved edits", () => {
   });
 
   it("treats saved changes as the new baseline", async () => {
+    await open();
     await editInstructions();
     await click("Save changes");
     expect(write).toHaveBeenCalledWith(
@@ -685,6 +702,7 @@ describe("closing with unsaved edits", () => {
   });
 
   it("uses the saved name in the heading and confirmations after a rename", async () => {
+    await open();
     const heading = () => container.querySelector("#assistant-settings-title")!.textContent;
     await typeInto(
       container.querySelector<HTMLInputElement>('form input[maxlength="100"]')!,
@@ -703,6 +721,7 @@ describe("closing with unsaved edits", () => {
   });
 
   it("keeps the baseline when a save fails", async () => {
+    await open();
     await editInstructions();
     vi.mocked(write).mockRejectedValueOnce(new Error("Gateway unavailable"));
     await submit();
@@ -712,6 +731,7 @@ describe("closing with unsaved edits", () => {
   });
 
   it("treats an unsaved avatar change as an edit until it is saved", async () => {
+    await open();
     await act(async () =>
       container.querySelector<HTMLInputElement>('input[name$="-shape"]:not(:checked)')!.click(),
     );
@@ -725,6 +745,7 @@ describe("closing with unsaved edits", () => {
   });
 
   it("reopens the dialog when the browser closes it without a cancelable Escape", async () => {
+    await open();
     await editInstructions();
     mockOf(HTMLDialogElement.prototype, "showModal").mockClear();
     dialog().open = false;
@@ -735,8 +756,6 @@ describe("closing with unsaved edits", () => {
   });
 
   it("preserves the original opener after recovering from a noncancelable close", async () => {
-    await act(async () => root.unmount());
-    ({ container, root } = mountRoot());
     const opener = document.createElement("button");
     document.body.append(opener);
     opener.focus();
@@ -755,6 +774,7 @@ describe("closing with unsaved edits", () => {
   });
 
   it("returns focus to the control that was focused before the prompt", async () => {
+    await open();
     await editInstructions();
     instructions().focus();
     await escape();
@@ -771,6 +791,7 @@ describe("closing with unsaved edits", () => {
   });
 
   it("falls back to the heading when nothing in the dialog held focus", async () => {
+    await open();
     await editInstructions();
     (document.activeElement as HTMLElement).blur();
     await escape();
@@ -779,6 +800,7 @@ describe("closing with unsaved edits", () => {
   });
 
   it.each(["tools", "skills"])("asks about %s toggled but not yet saved", async (kind) => {
+    await open();
     serve(`/bots/shared/${kind}`, [{ id: "one", name: "One", description: "", enabled: true }]);
     await click("Behavior");
     await escape();
@@ -796,8 +818,6 @@ describe("closing with unsaved edits", () => {
   });
 
   it("survives Strict Mode closing and reopening the dialog while it mounts", async () => {
-    await act(async () => root.unmount());
-    ({ container, root } = mountRoot());
     await act(async () =>
       root.render(
         createElement(
@@ -819,9 +839,7 @@ describe("closing with unsaved edits", () => {
     rail.className = "bot-rail";
     rail.innerHTML = '<button aria-label="Settings"></button>';
     document.body.append(rail);
-    await act(async () => root.unmount());
-    ({ container, root } = mountRoot());
-    (document.activeElement as HTMLElement).blur();
+    (document.activeElement as HTMLElement | null)?.blur();
     await render();
     await act(async () => root.unmount());
     expect(document.activeElement).toBe(rail.querySelector("button"));
@@ -835,9 +853,7 @@ describe("closing with unsaved edits", () => {
     const header = document.createElement("header");
     header.innerHTML = '<button class="chat-identity"></button>';
     document.body.append(rail, header);
-    await act(async () => root.unmount());
-    ({ container, root } = mountRoot());
-    (document.activeElement as HTMLElement).blur();
+    (document.activeElement as HTMLElement | null)?.blur();
     await render();
     await act(async () => root.unmount());
     expect(document.activeElement).toBe(header.querySelector("button"));
@@ -853,9 +869,7 @@ describe("closing with unsaved edits", () => {
     main.setAttribute("inert", "");
     main.innerHTML = '<button class="chat-identity"></button>';
     document.body.append(rail, main);
-    await act(async () => root.unmount());
-    ({ container, root } = mountRoot());
-    (document.activeElement as HTMLElement).blur();
+    (document.activeElement as HTMLElement | null)?.blur();
     await render();
     await act(async () => root.unmount());
     expect(document.activeElement).toBe(rail.querySelector("button"));
@@ -864,6 +878,7 @@ describe("closing with unsaved edits", () => {
   });
 
   it("keeps staged tool choices, and the prompt that protects them, across a visit to another section", async () => {
+    await open();
     serve("/bots/shared/tools", [{ id: "one", name: "One", description: "", enabled: true }]);
     await click("Behavior");
     await act(async () => checkbox("One").click());
@@ -880,8 +895,6 @@ describe("closing with unsaved edits", () => {
   it("returns focus to the control that opened it", async () => {
     const opener = document.createElement("button");
     document.body.append(opener);
-    await act(async () => root.unmount());
-    ({ container, root } = mountRoot());
     opener.focus();
     await render();
     expect(mockOf(HTMLDialogElement.prototype, "showModal")).toHaveBeenCalled();
@@ -900,9 +913,7 @@ describe("phone navigation", () => {
       vi.fn(() => media),
     );
     stubImmediateFrames();
-    await act(async () => root.unmount());
-    ({ container, root } = mountRoot());
-    await render();
+    await open();
     return media;
   };
   const rows = () =>
@@ -976,9 +987,7 @@ describe("MCP servers in Access", () => {
     preferences: { ...bootstrap.preferences, presentation: "advanced" as const },
   };
   const remount = async (props: Partial<Parameters<typeof BotSettings>[0]>) => {
-    await act(async () => root.unmount());
-    ({ container, root } = mountRoot());
-    await render(props);
+    await open(props);
     await click("Access");
   };
 
@@ -1028,6 +1037,8 @@ describe("MCP servers in Access", () => {
 });
 
 describe("skill locks in Behavior", () => {
+  beforeEach(() => open());
+
   const overview = (locked: boolean, canManageLearningPolicy = true) => ({
     botId: "shared",
     owner: "Hermes",
@@ -1128,8 +1139,6 @@ it("loads roster detail before showing a writable settings form", async () => {
 
 describe("lean roster settings", () => {
   it("keeps one dialog, retries detail, and PATCHes only loaded configuration without reloading on roster refresh", async () => {
-    await act(async () => root.unmount());
-    ({ container, root } = mountRoot());
     const { instructions, ...lean } = bot;
     let finish!: (value: Bot) => void;
     vi.mocked(api).mockRejectedValueOnce(new Error("Detail unavailable"));
@@ -1204,7 +1213,7 @@ describe("creating an assistant", () => {
         .click(),
     );
   beforeEach(async () => {
-    await render({ bot: "new", onCreated });
+    await open({ bot: "new", onCreated });
   });
   const toRole = async (name = "Ranch hand") => {
     await type(name);
@@ -1442,6 +1451,7 @@ describe("existing assistant portraits", () => {
 });
 
 async function openMemoryForEditing() {
+  await open();
   Object.defineProperty(HTMLElement.prototype, "scrollIntoView", {
     configurable: true,
     value: vi.fn(),
@@ -1579,6 +1589,7 @@ describe("routines in Automation", () => {
   });
 
   it("hides per-routine overrides in Simple presentation and offers them in Advanced", async () => {
+    await open();
     await click("Automation");
     expect(container.querySelector(".routine-manager summary")).toBeNull();
     await render({
@@ -1591,6 +1602,7 @@ describe("routines in Automation", () => {
   });
 
   it("keeps one schedule preview and focuses the editor when editing or choosing a recipe", async () => {
+    await open();
     const scroll = mockOf(HTMLElement.prototype, "scrollIntoView");
     serve("/routines", [morning]);
     await click("Automation");
@@ -1614,6 +1626,7 @@ describe("routines in Automation", () => {
   });
 
   it("returns focus to the edited routine after saving the previewed schedule", async () => {
+    await open();
     serve("/routines", [morning]);
     await click("Automation");
     const card = container.querySelector(".routine-card")!;
@@ -1716,6 +1729,7 @@ describe("routines in Automation", () => {
   });
 
   it("posts a routine's results in chosen group chats, and never sends rooms it could not read", async () => {
+    await open();
     const member = { member_id: "shared", profile: "shared", handle: "shared" };
     serve("/groups", {
       supported: true,

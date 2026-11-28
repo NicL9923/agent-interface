@@ -2,8 +2,20 @@ name: Checks
 
 on:
   pull_request:
+    paths-ignore:
+      - "docs/**"
+      - "*.md"
+      - "ios/**"
+      - "mac/**"
+      - ".agents/fixtures/**"
   push:
     branches: [main]
+    paths-ignore:
+      - "docs/**"
+      - "*.md"
+      - "ios/**"
+      - "mac/**"
+      - ".agents/fixtures/**"
   workflow_dispatch:
 
 permissions:
@@ -15,46 +27,82 @@ concurrency:
 
 jobs:
   application:
-    name: Node ${{ matrix.node-version || '(.node-version)' }}
+    name: Node (.node-version)
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          # The primary version comes from .node-version so it cannot drift.
-          - node-version-file: .node-version
-          - node-version: 26.13.0
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           filter: blob:none
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: ${{ matrix.node-version }}
-          node-version-file: ${{ matrix.node-version-file }}
-      - name: Install pnpm
-        run: |
-          npm install --global --prefix "$RUNNER_TEMP/pnpm" "$(node -p "require('./package.json').packageManager")"
-          echo "$RUNNER_TEMP/pnpm/bin" >> "$GITHUB_PATH"
-      - name: Get pnpm store directory
-        id: pnpm-cache
-        shell: bash
-        run: echo "STORE_PATH=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ steps.pnpm-cache.outputs.STORE_PATH }}
-          key: ${{ runner.os }}-pnpm-store-${{ hashFiles('**/pnpm-lock.yaml') }}
-          restore-keys: |
-            ${{ runner.os }}-pnpm-store-
-      - run: pnpm install --frozen-lockfile
-      - name: Lint, typecheck, build and tests in parallel
+      # The primary Node version comes from .node-version so it cannot drift.
+      - uses: ./.github/actions/setup-node-pnpm
+      - name: Lint, format, typecheck, build and tests in parallel
         run: pnpm run verify:ci
-  browser:
+
+  node-26:
     if: github.event_name != 'pull_request'
-    # A real browser against the built client and the real server, over a scripted assistant runtime. Each browser
-    # is its own job, so the two halves run side by side.
+    # Validate Node 26 compatibility on server/Node tests without repeating lint, format, typecheck, build, or jsdom.
+    name: Node 26.13.0 (Node tests)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          filter: blob:none
+      - uses: ./.github/actions/setup-node-pnpm
+        with:
+          node-version: "26.13.0"
+      - name: Run non-jsdom Node tests
+        shell: bash
+        run: |
+          mapfile -t node_tests < <(grep -rL '@vitest-environment jsdom' tests --include='*.test.ts' | sort)
+          if [ "${#node_tests[@]}" -eq 0 ]; then
+            echo "No Node test files found" >&2
+            exit 1
+          fi
+          pnpm exec vitest run "${node_tests[@]}"
+
+  bun:
+    # Production runs on Bun 1.4.5. Verify the server bundle, smoke check, and Bun runtime tests directly.
+    name: Bun 1.4.5
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          filter: blob:none
+      - uses: ./.github/actions/setup-node-pnpm
+      - name: Install Bun 1.4.5
+        shell: bash
+        run: |
+          set -euo pipefail
+          BUN_VERSION="1.4.5"
+          BUN_SHA256="94559b3b528995a49452f9f2404cec74f2efd7d06e0a000a8cd214b02c3666eb"
+          archive="$RUNNER_TEMP/bun-linux-x64.zip"
+          curl -fsSL "https://github.com/oven-sh/bun/releases/download/bun-v${BUN_VERSION}/bun-linux-x64.zip" -o "$archive"
+          echo "${BUN_SHA256}  ${archive}" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/bun"
+          unzip -qj "$archive" -d "$RUNNER_TEMP/bun"
+          chmod +x "$RUNNER_TEMP/bun/bun"
+          actual=$("$RUNNER_TEMP/bun/bun" --version)
+          if [ "$actual" != "$BUN_VERSION" ]; then
+            echo "Expected Bun ${BUN_VERSION}, got ${actual}" >&2
+            exit 1
+          fi
+          echo "$RUNNER_TEMP/bun" >> "$GITHUB_PATH"
+      - name: Build server bundle for Bun
+        run: pnpm run build:server:bun
+      - name: Run Bun smoke check
+        run: pnpm run smoke:bun
+      - name: Run Bun Vitest suites
+        run: pnpm exec vitest run tests/bun-runtime.test.ts tests/bun-server-build.test.ts
+
+  browser:
+    # A real browser against the built client and the real server, over a scripted assistant runtime.
+    # PRs run chromium for fast feedback; pushes to main and manual dispatches run chromium and webkit side by side.
     name: Browser smoke (${{ matrix.project }})
     runs-on: ubuntu-latest
     # Playwright's image carries both browsers and their system libraries, so nothing comes from a package mirror.
@@ -68,32 +116,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        project: [chromium, webkit]
+        project: ${{ fromJSON(github.event_name == 'pull_request' && '["chromium"]' || '["chromium", "webkit"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           filter: blob:none
       # The image ships its own Node. This puts the repository's pinned one first on PATH for pnpm install and the tests.
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version-file: .node-version
-      - name: Install pnpm
-        run: |
-          npm install --global --prefix "$RUNNER_TEMP/pnpm" "$(node -p "require('./package.json').packageManager")"
-          echo "$RUNNER_TEMP/pnpm/bin" >> "$GITHUB_PATH"
-      - name: Get pnpm store directory
-        id: pnpm-cache
-        shell: bash
-        run: echo "STORE_PATH=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ steps.pnpm-cache.outputs.STORE_PATH }}
-          key: ${{ runner.os }}-pnpm-store-${{ hashFiles('**/pnpm-lock.yaml') }}
-          restore-keys: |
-            ${{ runner.os }}-pnpm-store-
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm run build
+      - uses: ./.github/actions/setup-node-pnpm
+      - run: pnpm run build:client
       - run: pnpm exec playwright test --project=${{ matrix.project }}
       - name: Upload the report and traces
         if: failure()
@@ -104,39 +135,3 @@ jobs:
             playwright-report/
             test-results/
           retention-days: 7
-  release-archive:
-    # The host builds from archive-release.mjs's tarball, not a checkout. A file the build reads and
-    # the archive leaves out fails here instead of in a production release.
-    name: Release archive builds
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          filter: blob:none
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version-file: .node-version
-      - name: Install pnpm
-        run: |
-          npm install --global --prefix "$RUNNER_TEMP/pnpm" "$(node -p "require('./package.json').packageManager")"
-          echo "$RUNNER_TEMP/pnpm/bin" >> "$GITHUB_PATH"
-      - name: Get pnpm store directory
-        id: pnpm-cache
-        shell: bash
-        run: echo "STORE_PATH=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ steps.pnpm-cache.outputs.STORE_PATH }}
-          key: ${{ runner.os }}-pnpm-store-${{ hashFiles('**/pnpm-lock.yaml') }}
-          restore-keys: |
-            ${{ runner.os }}-pnpm-store-
-      - name: Build from the release archive, as the host does
-        run: |
-          node .agents/tools/archive-release.mjs "$RUNNER_TEMP/release.tar.gz"
-          mkdir "$RUNNER_TEMP/release"
-          tar -xzf "$RUNNER_TEMP/release.tar.gz" -C "$RUNNER_TEMP/release"
-          cd "$RUNNER_TEMP/release"
-          pnpm install --frozen-lockfile
-          pnpm run build

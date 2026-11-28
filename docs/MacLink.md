@@ -139,8 +139,8 @@ Mac to server:
   results it has not had acknowledged.
 - `{"type":"state","state":{…}}` whenever the state changes. State is
   `{"paused":false,"screenLocked":false,"screenPermission":"granted"|"denied"|"unknown",
-"folders":[{"name":"dev","path":"/Users/nic/dev"}],
-"grants":[{"assistantId":"patch","abilities":["files_read","files_write","run","screenshot"],"unattended":true}]}`.
+  "folders":[{"name":"dev","path":"/Users/nic/dev"}],
+  "grants":[{"assistantId":"patch","abilities":["files_read","files_write","run","screenshot"],"unattended":true}]}`.
 - `{"type":"result","id":"…","ok":true,"value":{…}}` or
   `{"type":"result","id":"…","ok":false,"error":{"code":"…","message":"…"}}`.
 

@@ -2,10 +2,7 @@
   .integrations-panel {
     width: min(
       820px,
-      calc(
-        100vw - max(16px, env(safe-area-inset-left)) -
-          max(16px, env(safe-area-inset-right))
-      )
+      calc(100vw - max(16px, env(safe-area-inset-left)) - max(16px, env(safe-area-inset-right)))
     );
     max-height: calc(100dvh - 40px);
     overflow: auto;
@@ -185,8 +182,7 @@
     .integrations-panel {
       padding: 20px;
       max-height: calc(
-        100dvh - max(20px, env(safe-area-inset-top)) -
-          max(20px, env(safe-area-inset-bottom))
+        100dvh - max(20px, env(safe-area-inset-top)) - max(20px, env(safe-area-inset-bottom))
       );
     }
     .integrations-panel > header > div {

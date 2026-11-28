@@ -1,4 +1,4 @@
-import { expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { activityAction } from "../src/shared/activity-sentence";
 import {
   assignmentText,
@@ -10,8 +10,10 @@ import {
   routineRoomChoices,
   type GroupDriverStatus,
   type GroupEvent,
+  type GroupPage,
+  type GroupRoom,
 } from "../src/shared/collaboration";
-import { previewOf } from "../src/server/group-latest";
+import { GroupLatestCache, previewOf } from "../src/server/group-latest";
 import { redactRooms, roomLeaks } from "../src/server/routine-delivery";
 
 it("names a routine's post in a room by its routine, never as a household member", () => {
@@ -274,4 +276,50 @@ it("cuts a long preview at the limit without splitting a character", () => {
     );
   }
   expect(previewOf(said("Short words"), room, "one", () => undefined).text).toBe("Short words");
+});
+
+describe("GroupLatestCache", () => {
+  const room = (id: string, seq: number): GroupRoom => ({
+    room_id: id,
+    name: id,
+    latest_seq: seq,
+    members: [],
+  });
+  const page = (id: string, seq: number): GroupPage =>
+    ({
+      events: [
+        {
+          event_id: `${id}-${seq}`,
+          seq,
+          kind: "message.member",
+          created_at: 1,
+          actor: { kind: "member", id: "m" },
+          payload: { text: id },
+        },
+      ],
+    }) as unknown as GroupPage;
+
+  it("keeps a room another viewer can't see, so their polls don't reread it", async () => {
+    const reads: string[] = [];
+    const cache = new GroupLatestCache(async (roomId, since) => {
+      reads.push(roomId);
+      return page(roomId, since + 1);
+    });
+    const mine = room("mine", 3),
+      shared = room("shared", 2),
+      catalog = [mine, shared];
+    await cache.refresh([mine, shared], catalog);
+    // Someone who can't see "mine" polls, then the owner polls again with nothing new.
+    await cache.refresh([shared], catalog);
+    await cache.refresh([mine, shared], catalog);
+    expect(reads.sort()).toEqual(["mine", "shared"]);
+    expect(cache.latest("mine")).toBeDefined();
+  });
+
+  it("forgets a room once the runtime no longer lists it", async () => {
+    const cache = new GroupLatestCache(async (roomId, since) => page(roomId, since + 1));
+    await cache.refresh([room("gone", 1)]);
+    await cache.refresh([], []);
+    expect(cache.latest("gone")).toBeUndefined();
+  });
 });

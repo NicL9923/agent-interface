@@ -7,10 +7,8 @@
     max-width: none;
     min-height: 100dvh;
     margin: 0;
-    padding: max(24px, env(safe-area-inset-top))
-      max(24px, env(safe-area-inset-right))
-      max(32px, env(safe-area-inset-bottom))
-      max(24px, env(safe-area-inset-left));
+    padding: max(24px, env(safe-area-inset-top)) max(24px, env(safe-area-inset-right))
+      max(32px, env(safe-area-inset-bottom)) max(24px, env(safe-area-inset-left));
     display: flex;
     flex-direction: column;
     isolation: isolate;
