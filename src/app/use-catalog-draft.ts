@@ -68,6 +68,7 @@ export function useCatalogDraft(
     kind,
     items,
     staged,
+    selectedIds: items.filter(enabled).map((item) => item.id),
     ready: active && status === "ready",
     failed: active && status === "error",
     toggle: (id: string, enabled: boolean) =>
@@ -76,6 +77,7 @@ export function useCatalogDraft(
       reportNow.current("");
       setAttempt((value) => value + 1);
     },
+    commitBaseline: () => setBaseline(enabledKey(items)),
     /** Saves the enabled choices and makes them the new baseline. */
     async save(id: string) {
       const submitted = items;

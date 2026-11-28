@@ -35,6 +35,8 @@ export interface ServerHarnessRuntimeOptions {
   voice?: HarnessVoiceDelegate;
   /** Native shared desktop and browser service. */
   computer?: NativeComputerService;
+  /** Optional dedicated Unix account defaulted for shared assistants. */
+  sharedOsUser?: string;
 }
 
 export interface ServerHarnessRuntime {
@@ -65,6 +67,7 @@ export function createServerHarnessRuntime({
   fallback,
   voice,
   computer,
+  sharedOsUser,
 }: ServerHarnessRuntimeOptions): ServerHarnessRuntime {
   // Construction recovers each assistant's claimed row from its recorded outcome, synchronously.
   const harnessRuntime = createHarnessRuntime({
@@ -79,6 +82,7 @@ export function createServerHarnessRuntime({
     fallback,
     voice,
     computer,
+    sharedOsUser,
   });
   // Whatever is still running belongs to no live dispatcher: an archived assistant or a row from before
   // a crash. Each would hold its assistant's queue shut forever, because a claim waits for no running row.

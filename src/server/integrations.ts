@@ -11,14 +11,20 @@ import {
   type IntegrationRequest,
 } from "../shared/integrations.js";
 import { apiRoute } from "./api-route.js";
+import { signedIn } from "./auth.js";
 import { httpError } from "./http-error.js";
 const profile = z.string().regex(/^[A-Za-z0-9_-]{1,200}$/);
+const scope = z.enum(["bot", "owner", "household"]);
 const fields = z.record(z.string().max(100), z.string().max(20000));
-const body = z.object({ profile, fields: fields.optional() }).strict();
+const body = z.object({ profile, fields: fields.optional(), scope: scope.optional() }).strict();
 export async function installIntegrationsRoutes(
   app: FastifyInstance,
   runtime: Runtime,
-  options: { origin: string; canManage: (req: FastifyRequest) => boolean },
+  options: {
+    origin: string;
+    canManage: (req: FastifyRequest) => boolean;
+    visible?: (botId: string, userId: string) => boolean;
+  },
 ) {
   const request = async (input: IntegrationRequest) => {
     if (!runtime.integrationRequest)
@@ -32,13 +38,42 @@ export async function installIntegrationsRoutes(
         "Only a household integration administrator can change shared connections.",
       );
   };
-  apiRoute(app, "GET /integrations", {}, async (req) => ({
-    ...((await request({
-      operation: "list",
-      profile: z.object({ profile }).parse(req.query).profile,
-    })) as IntegrationCatalog),
-    canManage: options.canManage(req),
-  }));
+  const filterVisibility = <T>(result: T, req: FastifyRequest): T => {
+    const userId = req.user ? signedIn(req).id : undefined;
+    if (!options.visible || !userId || !result || typeof result !== "object") return result;
+    const filterIds = (ids: string[]) => ids.filter((id) => options.visible!(id, userId));
+    if (
+      "connections" in result &&
+      Array.isArray((result as { connections?: unknown }).connections)
+    ) {
+      const catalog = result as unknown as IntegrationCatalog;
+      return {
+        ...catalog,
+        connections: catalog.connections.map((item) => ({
+          ...item,
+          botIds: filterIds(item.botIds),
+        })),
+      } as unknown as T;
+    }
+    if ("botIds" in result && Array.isArray((result as { botIds?: unknown }).botIds)) {
+      const conn = result as unknown as IntegrationConnection;
+      return { ...conn, botIds: filterIds(conn.botIds) } as unknown as T;
+    }
+    return result;
+  };
+  apiRoute(app, "GET /integrations", {}, async (req) => {
+    const catalog = filterVisibility(
+      (await request({
+        operation: "list",
+        profile: z.object({ profile }).strict().parse(req.query).profile,
+      })) as IntegrationCatalog,
+      req,
+    );
+    return {
+      ...catalog,
+      canManage: options.canManage(req),
+    };
+  });
   const idParam = z.object({ id: z.string().regex(/^[A-Za-z0-9_:.-]{1,200}$/) });
   const integrationAction = async (
     operation: "check" | "connect" | "disconnect",
@@ -47,12 +82,18 @@ export async function installIntegrationsRoutes(
   ) => {
     if (operation !== "check") manage(req);
     const id = idParam.parse(req.params).id;
-    return request({
-      operation,
-      id,
-      ...input,
-      redirectUri: `${options.origin}/integrations/google/callback`,
-    });
+    const redirectUri = id.startsWith("mcp:")
+      ? `${options.origin}/integrations/mcp/callback`
+      : `${options.origin}/integrations/google/callback`;
+    return filterVisibility(
+      await request({
+        operation,
+        id,
+        ...input,
+        redirectUri,
+      }),
+      req,
+    );
   };
   apiRoute(
     app,
@@ -91,19 +132,28 @@ export async function installIntegrationsRoutes(
           url: z.string().url().max(2048),
           auth: z.enum(["none", "bearer", "oauth"]),
           token: z.string().min(1).max(20000).optional(),
+          scope: scope.optional(),
+          oauthScopes: z.string().max(1000).optional(),
         })
         .strict(),
     },
-    async (_req, { profile: selected, ...mcp }) =>
-      request({ operation: "add_mcp", profile: selected, mcp }) as Promise<
-        IntegrationConnection | IntegrationFlow | IntegrationCatalog | { ok: true }
-      >,
+    async (req, { profile: selected, ...mcp }) =>
+      filterVisibility(
+        await request({
+          operation: "add_mcp",
+          profile: selected,
+          mcp,
+          ...(mcp.scope ? { scope: mcp.scope } : {}),
+          redirectUri: `${options.origin}/integrations/mcp/callback`,
+        }),
+        req,
+      ) as IntegrationConnection | IntegrationFlow | IntegrationCatalog | { ok: true },
   );
   apiRoute(app, "GET /integrations/flows/:flowId", {}, async (req) => {
     manage(req);
     return request({
       operation: "flow",
-      profile: z.object({ profile }).parse(req.query).profile,
+      profile: z.object({ profile }).strict().parse(req.query).profile,
       flowId: z.object({ flowId: z.string().regex(/^[A-Za-z0-9_-]{20,128}$/) }).parse(req.params)
         .flowId,
     }) as Promise<IntegrationFlow>;
@@ -112,7 +162,7 @@ export async function installIntegrationsRoutes(
     manage(req);
     return request({
       operation: "cancel",
-      profile: z.object({ profile }).parse(req.query).profile,
+      profile: z.object({ profile }).strict().parse(req.query).profile,
       flowId: z.object({ flowId: z.string().regex(/^[A-Za-z0-9_-]{20,128}$/) }).parse(req.params)
         .flowId,
     }) as Promise<IntegrationFlow>;
@@ -200,6 +250,37 @@ export async function installIntegrationsRoutes(
       .type("text/html")
       .send(
         "<!doctype html><title>Google connection</title><h1>Authorization received</h1><p>Return to WildBots to check your Google Workspace connection.</p>",
+      );
+  });
+  // Custom MCP OAuth providers return here without app authentication. State is single-use,
+  // bound to the pending PKCE flow, and no user-supplied redirect or token is echoed.
+  app.get("/integrations/mcp/callback", async (req, reply) => {
+    const query = z
+      .object({
+        state: z.string().min(20).max(200),
+        code: z.string().max(10000).optional(),
+        error: z.string().max(200).optional(),
+        error_description: z.string().max(1000).optional(),
+      })
+      .parse(req.query);
+    const params = new URLSearchParams();
+    for (const [key, value] of Object.entries(query)) {
+      if (value !== undefined) params.set(key, value);
+    }
+    const result = (await request({
+      operation: "callback",
+      profile: "default",
+      callbackUrl: `${options.origin}/integrations/mcp/callback?${params}`,
+    })) as IntegrationFlow;
+    const approved = result?.status === "approved";
+    return reply
+      .header("Cache-Control", "no-store")
+      .header("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
+      .type("text/html")
+      .send(
+        approved
+          ? "<!doctype html><title>MCP connection</title><h1>Authorization received</h1><p>You can close this tab and return to WildBots.</p>"
+          : "<!doctype html><title>MCP connection</title><h1>Authorization could not be completed</h1><p>Return to WildBots to review the connection status and try again.</p>",
       );
   });
 }

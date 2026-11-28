@@ -358,6 +358,7 @@ describe("native shared computer service and vault browser tools", () => {
             identifier: "alice@example.test",
             identifierType: "email",
             hasOtp: true,
+            scope: "bot",
           },
         ],
       },
@@ -405,5 +406,48 @@ describe("native shared computer service and vault browser tools", () => {
     expect(JSON.stringify(okTotp)).not.toContain(rfc6238Seed);
     expect(JSON.stringify(okTotp)).not.toContain("287082");
     expect(filledCalls[1]).toEqual({ code: "287082" });
+
+    // Household-scoped login is visible and fillable across bots without duplicating secrets.
+    const { id: householdLoginId } = (await vaultHandler({
+      operation: "add_login",
+      profile: "alpha",
+      actor: "one",
+      login: {
+        label: "Home Assistant",
+        origin: "https://ha.example.test",
+        identifierType: "username",
+        identifier: "household-ha",
+        password: "household-ha-secret-pw",
+        scope: "household",
+      },
+    })) as { id: string };
+    const betaLogins = await tools.callTool(
+      { botId: "beta", ownerId: "one", shared: true },
+      "vault_list_logins",
+      {},
+    );
+    expect(betaLogins.structuredContent).toEqual({
+      ok: true,
+      value: {
+        logins: [
+          expect.objectContaining({
+            id: householdLoginId,
+            label: "Home Assistant",
+            scope: "household",
+          }),
+        ],
+      },
+    });
+    activeOrigin = "https://ha.example.test";
+    const betaFill = await tools.callTool(
+      { botId: "beta", ownerId: "one", shared: true },
+      "vault_login_fill",
+      { login_id: householdLoginId },
+    );
+    expect(betaFill.isError).toBeUndefined();
+    expect(filledCalls[2]).toEqual({
+      identifier: "household-ha",
+      password: "household-ha-secret-pw",
+    });
   });
 });

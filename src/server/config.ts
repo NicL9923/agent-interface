@@ -1,6 +1,11 @@
 import { dirname, join } from "node:path";
 import type { DirectRouteKind } from "../shared/api.js";
 import { NATIVE_HARNESS_KINDS, type NativeHarnessKind } from "../shared/harness.js";
+import {
+  headnetProjectForScope,
+  validateHeadnetVaultUrl,
+  type HeadnetVaultConfig,
+} from "./headnet-vault.js";
 export interface HarnessFallbackConfig {
   harness: NativeHarnessKind;
   model: string;
@@ -49,7 +54,16 @@ export interface Config {
    * Native agent harnesses (Antigravity, Codex, Claude Code, Grok, Pi) with their workspaces and uploads under
    * `workspaceRoot`. Present whenever the database is on disk or `WILDBOTS_WORKSPACE_ROOT` is set.
    */
-  nativeHarness?: { workspaceRoot: string; fallback?: HarnessFallbackConfig };
+  nativeHarness?: {
+    workspaceRoot: string;
+    fallback?: HarnessFallbackConfig;
+    /** Optional dedicated Unix account (e.g. `wildbots-shared`) for shared assistants. */
+    sharedOsUser?: string;
+    /** Opt-in flag enabling cross-user `sudo -n -u <osUser>` spawning in native harness drivers. */
+    userIsolation?: boolean;
+  };
+  /** Optional read-only Headnet Vault backend for `SecretRepository`. Opt-in via `HEADNET_VAULT_ENABLED=true`. */
+  headnetVault?: HeadnetVaultConfig;
   /** The newest distributed iOS build and where to get it, for the app's update banner. */
   nativeApp?: { latestBuild: number; updateUrl: string };
   apns?: {
@@ -268,9 +282,53 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
           : {}),
       };
     }
+    if (env.WILDBOTS_USER_ISOLATION && !["true", "false"].includes(env.WILDBOTS_USER_ISOLATION)) {
+      throw new Error("WILDBOTS_USER_ISOLATION must be true or false");
+    }
+    const sharedOsUser = env.WILDBOTS_SHARED_OS_USER?.trim() || undefined;
+    if (sharedOsUser && !/^[a-z_][a-z0-9_-]{0,31}$/.test(sharedOsUser)) {
+      throw new Error(
+        "WILDBOTS_SHARED_OS_USER must be a valid lowercase Unix username (e.g. wildbots-shared)",
+      );
+    }
+    const userIsolation = env.WILDBOTS_USER_ISOLATION === "true" || Boolean(sharedOsUser);
     config.nativeHarness = {
       workspaceRoot,
       ...(fallback ? { fallback } : {}),
+      ...(sharedOsUser ? { sharedOsUser } : {}),
+      ...(userIsolation ? { userIsolation } : {}),
+    };
+  }
+  if (env.HEADNET_VAULT_ENABLED && !["true", "false"].includes(env.HEADNET_VAULT_ENABLED)) {
+    throw new Error("HEADNET_VAULT_ENABLED must be true or false");
+  }
+  if (env.HEADNET_VAULT_ENABLED === "true") {
+    const url = env.HEADNET_VAULT_URL?.trim()
+      ? validateHeadnetVaultUrl(env.HEADNET_VAULT_URL)
+      : undefined;
+    const bin = env.HEADNET_VAULT_BIN?.trim() || undefined;
+    if (bin && bin.includes("\0")) throw new Error("HEADNET_VAULT_BIN must not contain NUL bytes");
+    const passwordFile = env.HEADNET_VAULT_PASSWORD_FILE?.trim() || undefined;
+    if (passwordFile && (!passwordFile.startsWith("/") || passwordFile.includes("\0"))) {
+      throw new Error("HEADNET_VAULT_PASSWORD_FILE must be an absolute path");
+    }
+    const passwordCommand = env.HEADNET_VAULT_PASSWORD_COMMAND?.trim() || undefined;
+    if (!url && !bin) {
+      throw new Error("HEADNET_VAULT_ENABLED=true requires HEADNET_VAULT_URL or HEADNET_VAULT_BIN");
+    }
+    if (!bin && !passwordFile && !passwordCommand) {
+      throw new Error(
+        "HEADNET_VAULT_ENABLED=true with HTTP requires HEADNET_VAULT_PASSWORD_FILE or HEADNET_VAULT_PASSWORD_COMMAND",
+      );
+    }
+    const projectPrefix = env.HEADNET_VAULT_PREFIX?.trim() || "wildbots";
+    headnetProjectForScope({ kind: "household", id: "" }, projectPrefix);
+    config.headnetVault = {
+      ...(url ? { url } : {}),
+      ...(bin ? { bin } : {}),
+      ...(passwordFile ? { passwordFile } : {}),
+      ...(passwordCommand ? { passwordCommand } : {}),
+      projectPrefix,
     };
   }
   if (env.IOS_APP_LATEST_BUILD || env.IOS_APP_UPDATE_URL) {

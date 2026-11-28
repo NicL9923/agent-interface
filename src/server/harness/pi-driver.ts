@@ -28,6 +28,13 @@ import type {
   HarnessSessionSpec,
   HarnessTurnInput,
 } from "./driver.js";
+import {
+  createCrossUserStagingDir,
+  filterHarnessEnv,
+  grantStagingFileReadAcl,
+  otherHarnessUser,
+  spawnHarnessProcess,
+} from "./process-spawn.js";
 
 export interface PiDriverOptions {
   /** Executable to run. Defaults to `pi` on PATH. */
@@ -38,6 +45,8 @@ export interface PiDriverOptions {
   env?: Record<string, string>;
   probeTimeoutMs?: number;
   requestTimeoutMs?: number;
+  /** Opt in to spawning sessions under another Unix user via `sudo -n -u <osUser>`. Default false. */
+  allowUserSwitch?: boolean;
   /** Time between SIGTERM and SIGKILL when closing a session. */
   terminationGraceMs?: number;
   /** Directory for per-session temp files. Defaults to `os.tmpdir()`. */
@@ -280,6 +289,8 @@ interface PiRpcProcessOptions {
   args: string[];
   cwd: string;
   env: NodeJS.ProcessEnv;
+  trustedInternalEnv?: Record<string, string>;
+  osUser?: string;
   requestTimeoutMs: number;
   onRecord: (record: PiRecord) => void;
   onExit: (detail: string) => void;
@@ -288,6 +299,7 @@ interface PiRpcProcessOptions {
 /** One `pi --mode rpc` child with request/response correlation and process-group teardown. */
 class PiRpcProcess {
   private readonly child: ChildProcess;
+  private readonly closeProcess?: () => Promise<void>;
   private readonly pending = new Map<string, PendingRequest>();
   private nextId = 0;
   private exited = false;
@@ -295,13 +307,25 @@ class PiRpcProcess {
   private readonly exitPromise: Promise<void>;
 
   constructor(private readonly options: PiRpcProcessOptions) {
-    // Detached so close() can signal the whole group, including extension-spawned MCP servers.
-    this.child = spawn(options.command, options.args, {
-      cwd: options.cwd,
-      env: options.env,
-      stdio: ["pipe", "pipe", "pipe"],
-      detached: process.platform !== "win32",
-    });
+    const otherUser = otherHarnessUser(options.osUser);
+    if (otherUser) {
+      const launched = spawnHarnessProcess(options.command, options.args, {
+        cwd: options.cwd,
+        osUser: otherUser,
+        env: filterHarnessEnv(options.env),
+        trustedInternalEnv: options.trustedInternalEnv,
+      });
+      this.child = launched.child;
+      this.closeProcess = launched.close;
+    } else {
+      // Detached so close() can signal the whole group, including extension-spawned MCP servers.
+      this.child = spawn(options.command, options.args, {
+        cwd: options.cwd,
+        env: options.env,
+        stdio: ["pipe", "pipe", "pipe"],
+        detached: process.platform !== "win32",
+      });
+    }
     const stdoutDone = new Promise<void>((resolve) => {
       this.child.stdout!.once("end", resolve);
       this.child.stdout!.once("error", () => resolve());
@@ -433,6 +457,10 @@ class PiRpcProcess {
   async terminate(graceMs: number): Promise<void> {
     this.failAll(new PiRpcError("terminate", "pi process was stopped"));
     if (this.exited || this.child.pid === undefined) return this.exitPromise;
+    if (this.closeProcess) {
+      await this.closeProcess();
+      return this.exitPromise;
+    }
     if (this.signal("SIGTERM")) {
       let timer: NodeJS.Timeout | undefined;
       const timedOut = await Promise.race([
@@ -731,6 +759,7 @@ interface PiSessionInit {
   command: string;
   args: string[];
   env: NodeJS.ProcessEnv;
+  trustedInternalEnv?: Record<string, string>;
   tempDir: string | undefined;
   requestTimeoutMs: number;
   terminationGraceMs: number;
@@ -758,6 +787,8 @@ class PiHarnessSession implements HarnessSession {
       args: init.args,
       cwd: init.spec.cwd,
       env: init.env,
+      trustedInternalEnv: init.trustedInternalEnv,
+      osUser: init.spec.osUser,
       requestTimeoutMs: init.requestTimeoutMs,
       onRecord: (record) => this.handleRecord(record),
       onExit: (detail) => void this.handleExit(detail),
@@ -1228,7 +1259,8 @@ export function createPiDriver(options: PiDriverOptions = {}): HarnessDriver {
   }
 
   async function openSession(spec: HarnessSessionSpec): Promise<HarnessSession> {
-    if (spec.osUser !== undefined && spec.osUser !== os.userInfo().username) {
+    const otherUser = otherHarnessUser(spec.osUser);
+    if (otherUser && !options.allowUserSwitch) {
       throw new Error(
         `The Pi driver cannot run as OS user ${spec.osUser}; it runs as ${os.userInfo().username}.`,
       );
@@ -1237,36 +1269,54 @@ export function createPiDriver(options: PiDriverOptions = {}): HarnessDriver {
     const needsBridge = mcpServers.length > 0 || !spec.fullPermissions;
     const needsTemp = needsBridge || (spec.systemPrompt?.length ?? 0) > 0;
     const tempDir = needsTemp
-      ? await mkdtemp(path.join(options.tempDir ?? os.tmpdir(), "wildbots-pi-"))
+      ? otherUser
+        ? await createCrossUserStagingDir("wildbots-pi-", otherUser, { writableByUser: false })
+        : await mkdtemp(path.join(options.tempDir ?? os.tmpdir(), "wildbots-pi-"))
       : undefined;
+    const fileMode = 0o600;
     const args = [...prefixArgs, "--mode", "rpc"];
     if (spec.resumeSessionId !== undefined) args.push("--session", spec.resumeSessionId);
     if (spec.provider !== undefined) args.push("--provider", spec.provider);
     if (spec.model.length > 0) args.push("--model", spec.model);
     const thinking = piThinkingLevel(spec.reasoning);
     if (thinking !== undefined) args.push("--thinking", thinking);
-    const env = launchEnvironment(baseEnv(), spec.env, spec.unsetEnv);
+    // Cross-user spawns must never inherit ambient server environment variables.
+    const env: NodeJS.ProcessEnv = otherUser
+      ? { ...spec.env }
+      : launchEnvironment(baseEnv(), spec.env, spec.unsetEnv);
+    const trustedInternalEnv: Record<string, string> = {};
     // Inherited bridge settings belong to some other session.
     delete env[PI_MCP_CONFIG_ENV];
     delete env[PI_APPROVAL_ENV];
     try {
+      const stagedFiles: string[] = [];
       if (tempDir !== undefined && spec.systemPrompt) {
         // Pi reads --append-system-prompt from a file when the value is an existing path, which
         // keeps a large or private prompt out of argv and `ps`.
         const promptPath = path.join(tempDir, "system-prompt.md");
-        await writeFile(promptPath, spec.systemPrompt, { mode: 0o600 });
+        await writeFile(promptPath, spec.systemPrompt, { mode: fileMode });
+        stagedFiles.push(promptPath);
         args.push("--append-system-prompt", promptPath);
       }
       if (tempDir !== undefined && needsBridge) {
         const extensionPath = path.join(tempDir, PI_BRIDGE_EXTENSION_FILENAME);
-        await writeFile(extensionPath, PI_BRIDGE_EXTENSION_SOURCE, { mode: 0o600 });
+        await writeFile(extensionPath, PI_BRIDGE_EXTENSION_SOURCE, { mode: fileMode });
+        stagedFiles.push(extensionPath);
         args.push("--extension", extensionPath);
-        if (!spec.fullPermissions) env[PI_APPROVAL_ENV] = "required";
+        if (!spec.fullPermissions) {
+          if (otherUser) trustedInternalEnv[PI_APPROVAL_ENV] = "required";
+          else env[PI_APPROVAL_ENV] = "required";
+        }
         if (mcpServers.length > 0) {
           const configPath = path.join(tempDir, "mcp-servers.json");
-          await writeFile(configPath, JSON.stringify({ servers: mcpServers }), { mode: 0o600 });
-          env[PI_MCP_CONFIG_ENV] = configPath;
+          await writeFile(configPath, JSON.stringify({ servers: mcpServers }), { mode: fileMode });
+          stagedFiles.push(configPath);
+          if (otherUser) trustedInternalEnv[PI_MCP_CONFIG_ENV] = configPath;
+          else env[PI_MCP_CONFIG_ENV] = configPath;
         }
+      }
+      if (otherUser) {
+        for (const file of stagedFiles) await grantStagingFileReadAcl(file, otherUser);
       }
     } catch (error) {
       if (tempDir !== undefined) await rm(tempDir, { recursive: true, force: true });
@@ -1277,6 +1327,7 @@ export function createPiDriver(options: PiDriverOptions = {}): HarnessDriver {
       command,
       args,
       env,
+      trustedInternalEnv: Object.keys(trustedInternalEnv).length ? trustedInternalEnv : undefined,
       tempDir,
       requestTimeoutMs,
       terminationGraceMs,

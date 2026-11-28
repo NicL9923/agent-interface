@@ -459,10 +459,29 @@ struct BotSettingsView: View {
         Text("No MCP servers are configured for this assistant.").foregroundStyle(Palette.muted)
       }
       ForEach(names, id: \.self) { name in
-        Toggle(name, isOn: Binding(
-          get: { form.enabledMcpServers.contains(name) },
-          set: { form.enabledMcpServers = McpServerChoices.toggled(form.enabledMcpServers, name, on: $0) }))
+        let unconfigured = detailLoaded && !availableMcpServers.contains(name)
+        HStack {
+          Toggle(isOn: Binding(
+            get: { form.enabledMcpServers.contains(name) },
+            set: { form.enabledMcpServers = McpServerChoices.toggled(form.enabledMcpServers, name, on: $0) })) {
+            VStack(alignment: .leading, spacing: 2) {
+              Text(name)
+              if unconfigured {
+                Text("Not configured — saved, but no longer reported by this server")
+                  .font(.caption)
+                  .foregroundStyle(Palette.attention)
+              }
+            }
+          }
           .accessibilityIdentifier("mcpServer.\(name)")
+          if unconfigured && form.enabledMcpServers.contains(name) {
+            Button("Remove", role: .destructive) {
+              form.enabledMcpServers = McpServerChoices.toggled(form.enabledMcpServers, name, on: false)
+            }
+            .font(.caption)
+            .buttonStyle(.borderless)
+          }
+        }
       }
     } header: { settingsHeader("MCP servers") } footer: {
       Text("Choose which of this profile's MCP servers the assistant can use. Save changes to apply them.").foregroundStyle(Palette.muted)

@@ -11,6 +11,7 @@ export type Panel =
       destination?: { kind: "following" } | { kind: "section"; id: string } | { kind: "signout" };
     }
   | { kind: "usage" }
+  | { kind: "integrations"; botId?: string }
   /** take asks the desktop to take control once it connects; each request is a new number. */
   | { kind: "computer"; tab?: "desktop" | "terminal"; take?: number; terminal?: TerminalOpening }
   | { kind: "settings"; bot: Bot | "new" }

@@ -44,9 +44,23 @@ function extractNestedSecretValues(name: string, rawValue: string): string[] {
   try {
     const parsed = JSON.parse(rawValue) as Record<string, unknown>;
     const values: string[] = [];
-    for (const field of ["password", "otpSecret", "token"]) {
-      const value = parsed[field];
-      if (typeof value === "string" && value.length >= 6) values.push(value);
+    const secretFields = [
+      "password",
+      "otpSecret",
+      "token",
+      "accessToken",
+      "refreshToken",
+      "clientSecret",
+    ];
+    const collect = (obj: Record<string, unknown>) => {
+      for (const field of secretFields) {
+        const value = obj[field];
+        if (typeof value === "string" && value.length >= 6) values.push(value);
+      }
+    };
+    collect(parsed);
+    if (parsed.oauth && typeof parsed.oauth === "object" && !Array.isArray(parsed.oauth)) {
+      collect(parsed.oauth as Record<string, unknown>);
     }
     return values.length ? values : [rawValue];
   } catch {
@@ -54,7 +68,7 @@ function extractNestedSecretValues(name: string, rawValue: string): string[] {
   }
 }
 
-function visibleScopes(bot: SecretBotContext): SecretScope[] {
+export function visibleScopes(bot: SecretBotContext): SecretScope[] {
   return [
     { kind: "bot", id: bot.botId },
     ...(bot.shared === false && bot.ownerId ? [{ kind: "owner" as const, id: bot.ownerId }] : []),
@@ -266,9 +280,7 @@ export class SecretRepository {
     return [...names].sort();
   }
 
-  /** Redact before publishing tool activity or persisting a bot's transcript. */
-  redactForBot(botId: string, text: string): string {
-    if (!text) return text;
+  private secretLiteralsForBot(botId: string): string[] {
     const bot = this.db
       .prepare(
         "SELECT owner_id AS ownerId, shared FROM managed_bots WHERE id=? AND archived_at IS NULL",
@@ -290,9 +302,77 @@ export class SecretRepository {
     }
     // A harness may put a tool result in JSON before emitting it as log text.
     const values = [...known].filter((value) => value.length >= 6);
-    return redactSecrets(
-      text,
-      values.flatMap((value) => [value, JSON.stringify(value).slice(1, -1)]),
-    );
+    return values.flatMap((value) => {
+      const escaped = JSON.stringify(value).slice(1, -1);
+      return escaped === value ? [value] : [value, escaped];
+    });
+  }
+
+  private redactWithRanges(
+    rawText: string,
+    literals: readonly string[],
+    withholdPartialPrefix: boolean,
+  ): string {
+    if (!rawText || !literals.length) return rawText;
+    let holdBackStart = rawText.length;
+    if (withholdPartialPrefix) {
+      for (const secret of literals) {
+        const maxPrefix = Math.min(secret.length - 1, rawText.length);
+        for (let len = maxPrefix; len >= 1; len--) {
+          if (rawText.endsWith(secret.slice(0, len))) {
+            holdBackStart = Math.min(holdBackStart, rawText.length - len);
+            break;
+          }
+        }
+      }
+      if (holdBackStart === 0) return "";
+    }
+    const ranges: [number, number][] = [];
+    for (const secret of literals) {
+      let from = 0;
+      while (from < holdBackStart) {
+        const idx = rawText.indexOf(secret, from);
+        if (idx === -1 || idx >= holdBackStart) break;
+        ranges.push([idx, Math.min(idx + secret.length, holdBackStart)]);
+        from = idx + 1;
+      }
+    }
+    if (!ranges.length) return rawText.slice(0, holdBackStart);
+    ranges.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+    const merged: [number, number][] = [];
+    for (const range of ranges) {
+      const prev = merged.at(-1);
+      if (prev && range[0] <= prev[1]) {
+        prev[1] = Math.max(prev[1], range[1]);
+      } else {
+        merged.push([range[0], range[1]]);
+      }
+    }
+    let out = "";
+    let cursor = 0;
+    for (const [start, end] of merged) {
+      out += rawText.slice(cursor, start);
+      out += "[REDACTED]";
+      cursor = end;
+    }
+    out += rawText.slice(cursor, holdBackStart);
+    return out;
+  }
+
+  /** Redact before publishing tool activity or persisting a bot's transcript. */
+  redactForBot(botId: string, text: string): string {
+    if (!text) return text;
+    return this.redactWithRanges(text, this.secretLiteralsForBot(botId), false);
+  }
+
+  /**
+   * Redacts a live streaming buffer against the raw text and holds back any trailing suffix
+   * that is a strict prefix of a known secret for `botId`. Computing both complete matches and
+   * trailing partial-prefix boundaries directly against `rawText` ensures shorter secrets inside
+   * a longer partial match can never reveal the tail of the longer secret.
+   */
+  redactStreamForBot(botId: string, rawText: string): string {
+    if (!rawText) return rawText;
+    return this.redactWithRanges(rawText, this.secretLiteralsForBot(botId), true);
   }
 }

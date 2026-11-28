@@ -27,6 +27,8 @@ struct IntegrationConnection: Codable, Equatable, Identifiable {
   var category: String
   var owner: String
   var profile: String
+  var scope: String? = nil
+  var auth: String? = nil
   var account: String?
   /// How the assistant reaches this service, from add-ons that report it.
   var uses: String?
@@ -96,6 +98,19 @@ enum IntegrationInput {
 struct IntegrationConnectInput: Encodable {
   var profile: String
   var fields: [String: String]
+  var scope: String? = nil
+}
+struct IntegrationActionInput: Encodable {
+  var profile: String
+  var scope: String? = nil
+}
+struct IntegrationDisconnectResponse: Decodable {
+  init(from decoder: Decoder) throws {
+    let container = try decoder.singleValueContainer()
+    if (try? container.decode(IntegrationFlow.self)) != nil { return }
+    if (try? container.decode(IntegrationConnection.self)) != nil { return }
+    _ = try container.decode([String: Bool].self)
+  }
 }
 struct CustomMcpResponse: Decodable {
   var flow: IntegrationFlow?
@@ -111,6 +126,8 @@ struct CustomMcpRequest: Encodable {
   var url: String
   var auth: String
   var token: String?
+  var scope: String? = nil
+  var oauthScopes: String? = nil
 }
 private struct IntegrationBrowser: Identifiable { let id = UUID(); var url: URL }
 private struct IntegrationSafariView: UIViewControllerRepresentable {
@@ -152,7 +169,11 @@ struct IntegrationsView: View {
   @State private var mcpURL = ""
   @State private var mcpAuth = "none"
   @State private var mcpToken = ""
+  @State private var mcpScope = "bot"
+  @State private var mcpOAuthScopes = ""
+  @State private var editingScope = "bot"
   private var profile: String { botId ?? selectedProfile }
+  private var allowOwnerScope: Bool { store.bootstrap?.bots.first { $0.id == profile }?.shared == false }
   private var flowKey: String { "integration.flow.\(store.scope ?? "").\(profile)" }
   var body: some View {
     Group {
@@ -180,6 +201,13 @@ struct IntegrationsView: View {
         NavigationStack {
           Form {
             Section {
+              if connection.id.hasPrefix("key:") {
+                Picker("Scope", selection: $editingScope) {
+                  Text("This assistant only").tag("bot")
+                  if allowOwnerScope { Text("My personal assistants").tag("owner") }
+                  Text("Household (all assistants)").tag("household")
+                }
+              }
               ForEach(connection.setup) { field in
                 if let options = field.options {
                   Picker(field.label, selection: fieldBinding(field.key)) {
@@ -308,6 +336,7 @@ struct IntegrationsView: View {
         if operation == "connect" && connection.actions.connect {
           let connectButton = Button(["not_connected", "unsupported"].contains(connection.status) ? "Connect" : "Reconnect") {
             fields = Dictionary(uniqueKeysWithValues: connection.setup.compactMap { field in field.defaultValue.map { (field.key, $0) } })
+            editingScope = connection.scope ?? "bot"
             if connection.setup.isEmpty { Task { await operate(connection, "connect") } } else { editing = connection }
           }.disabled(busy || !canManage || flow?.status == "pending")
           if connection.recommendsConnect { connectButton.buttonStyle(.accentProminent) }
@@ -351,10 +380,19 @@ struct IntegrationsView: View {
         if !mcpURL.isEmpty && !IntegrationInput.validServerURL(mcpURL) {
           Text("Enter the full server address, starting with https://.").font(.caption).foregroundStyle(.red).accessibilityIdentifier("mcpURLError")
         }
+        Picker("Scope", selection: $mcpScope) {
+          Text("This assistant only").tag("bot")
+          if allowOwnerScope { Text("My personal assistants").tag("owner") }
+          Text("Household (all assistants)").tag("household")
+        }
         Picker("Sign-in method", selection: $mcpAuth) {
           Text("No sign-in").tag("none"); Text("Sign in with browser").tag("oauth"); Text("Access token").tag("bearer")
         }.onChange(of: mcpAuth) { _, _ in mcpToken = "" }
         if mcpAuth == "bearer" { SecureField("Access token", text: $mcpToken) }
+        if mcpAuth == "oauth" {
+          TextField("OAuth scopes (optional)", text: $mcpOAuthScopes)
+            .textInputAutocapitalization(.never).autocorrectionDisabled()
+        }
         if let error { Text(error).foregroundStyle(.red) }
         Button("Add connection") { Task { await addCustom() } }.disabled(busy || mcpName.range(of: "^[A-Za-z0-9_-]{1,80}$", options: .regularExpression) == nil || !IntegrationInput.validServerURL(mcpURL) || mcpAuth == "bearer" && mcpToken.isEmpty)
       }.navigationTitle("Custom connection").toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { custom = false }.disabled(busy) } }
@@ -380,16 +418,17 @@ struct IntegrationsView: View {
     busy = true; error = nil
     do {
       if action == "connect" {
-        let value: IntegrationFlow = try await api.write("/integrations/\(APIClient.component(connection.id))/connect", IntegrationConnectInput(profile: profile, fields: fields))
+        let scope = connection.id.hasPrefix("key:") ? editingScope : connection.scope
+        let value: IntegrationFlow = try await api.write("/integrations/\(APIClient.component(connection.id))/connect", IntegrationConnectInput(profile: profile, fields: fields, scope: scope))
         guard store.api === api, connection.profile == profile else { busy = false; return }
         fields = [:]; flow = value
         if value.succeeded { focus?.approved(value.connectionId ?? connection.id) }
         if let id = value.flowId, value.status == "pending" { UserDefaults.standard.set(id, forKey: flowKey) }
         if editing == nil, let url = safeURL(value.url) { browser = IntegrationBrowser(url: url) }
       } else if action == "disconnect" {
-        let _: IntegrationFlow = try await api.write("/integrations/\(APIClient.component(connection.id))/disconnect", ["profile": profile])
+        let _: IntegrationDisconnectResponse = try await api.write("/integrations/\(APIClient.component(connection.id))/disconnect", IntegrationActionInput(profile: profile, scope: connection.scope))
       } else {
-        let _: IntegrationConnection = try await api.write("/integrations/\(APIClient.component(connection.id))/\(action)", ["profile": profile])
+        let _: IntegrationConnection = try await api.write("/integrations/\(APIClient.component(connection.id))/\(action)", IntegrationActionInput(profile: profile, scope: connection.scope))
       }
     } catch { self.error = actionError(error); if (error as? APIError)?.status == 401 { store.report(error) } }
     busy = false
@@ -422,9 +461,10 @@ struct IntegrationsView: View {
     guard let api = store.api, !busy else { return }
     busy = true; error = nil
     do {
-      let response: CustomMcpResponse = try await api.write("/integrations/mcp", CustomMcpRequest(profile: profile, name: mcpName, url: mcpURL.trimmingCharacters(in: .whitespacesAndNewlines), auth: mcpAuth, token: mcpAuth == "bearer" ? mcpToken : nil))
+      let trimmedScopes = mcpOAuthScopes.trimmingCharacters(in: .whitespacesAndNewlines)
+      let response: CustomMcpResponse = try await api.write("/integrations/mcp", CustomMcpRequest(profile: profile, name: mcpName, url: mcpURL.trimmingCharacters(in: .whitespacesAndNewlines), auth: mcpAuth, token: mcpAuth == "bearer" ? mcpToken : nil, scope: mcpScope == "bot" ? nil : mcpScope, oauthScopes: mcpAuth == "oauth" && !trimmedScopes.isEmpty ? trimmedScopes : nil))
       if let value = response.flow { flow = value; if let id = value.flowId, value.status == "pending" { UserDefaults.standard.set(id, forKey: flowKey) } }
-      mcpToken = ""; custom = false; mcpName = ""; mcpURL = ""
+      mcpToken = ""; mcpOAuthScopes = ""; mcpScope = "bot"; custom = false; mcpName = ""; mcpURL = ""
     } catch { self.error = actionError(error) }
     busy = false
     if error == nil { await refresh() }

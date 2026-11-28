@@ -85,12 +85,18 @@ struct PreferencesView: View {
                 }
               }
             }
+          NavigationLink { IntegrationsView() } label: {
+            settingsRow("Integrations & MCP", icon: "puzzlepiece.extension", detail: "Custom MCP servers, OAuth, and API keys")
+          }.accessibilityIdentifier("integrations")
           // Hidden while the server has no Mac link key, and on servers from before Mac links.
           if let macs, macs.available {
             NavigationLink { MacsView(list: $macs) } label: {
               settingsRow("Macs", icon: "laptopcomputer", detail: macs.summary)
             }.accessibilityIdentifier("macs")
           }
+          NavigationLink { ProviderAccountsView() } label: {
+            settingsRow("Model accounts", icon: "cpu", detail: "Codex, Claude Code, and API keys")
+          }.accessibilityIdentifier("modelAccounts")
         }.task { await watchComputer() }
           .task(id: store.scope) { if let api = store.api { macs = try? await MacDeviceList.load(api) } }
         if let error = store.error {

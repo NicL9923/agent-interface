@@ -474,9 +474,233 @@ private struct ComposerModelConfirmation: Identifiable {
   var id: ModelChoice { choice }
 }
 
+/// Settings page for viewing, checking, connecting, rotating, and removing model provider accounts.
+struct ProviderAccountsView: View {
+  @Environment(AppStore.self) private var store
+  @Environment(\.colorScheme) private var scheme
+  @State private var overview: ProviderAccountsOverview?
+  @State private var loading = true
+  @State private var busyId: String?
+  @State private var error: String?
+  @State private var notice: String?
+  @State private var connectTarget: ProviderConnectTarget?
+  @State private var rotatingAccount: ProviderAccount?
+  @State private var rotatedKey = ""
+  @State private var removingAccount: ProviderAccount?
+  private var accounts: [ProviderAccount] { overview?.accounts ?? [] }
+  private var personal: [ProviderAccount] { accounts.filter { $0.scope == "personal" } }
+  private var household: [ProviderAccount] { accounts.filter { $0.scope == "household" } }
+  var body: some View {
+    Form {
+      Group {
+        if let error { Section { ErrorBanner(message: error, dismiss: { self.error = nil }) } }
+        if let notice { Section { NoticeBanner(message: notice) { self.notice = nil } } }
+        if loading && overview == nil {
+          Section { ProgressView("Loading model accounts…") }
+        }
+        Section {
+          quickConnectButton(harness: "codex")
+          quickConnectButton(harness: "claude-code")
+          if let extra = overview?.methods.filter({ $0.harness != "codex" && $0.harness != "claude-code" }), !extra.isEmpty {
+            ForEach(extra, id: \.harness) { method in
+              quickConnectButton(harness: method.harness)
+            }
+          }
+        } header: {
+          Text("Connect a provider")
+        } footer: {
+          Text("Connect Codex, Claude Code, and other model providers using CLI sign-ins or encrypted API keys.")
+        }
+        if !personal.isEmpty {
+          Section("Yours") {
+            ForEach(personal) { account in accountRow(account) }
+          }
+        }
+        if !household.isEmpty {
+          Section("Household") {
+            ForEach(household) { account in accountRow(account) }
+          }
+        }
+        if !loading && error == nil && accounts.isEmpty {
+          Section {
+            Text("No model accounts connected yet. Connect Codex or Claude above.")
+              .font(.footnote).foregroundStyle(Palette.muted)
+          }
+        }
+      }.listRowBackground(Palette.raised(scheme))
+    }
+    .householdListBackground()
+    .navigationTitle("Model accounts")
+    .navigationBarTitleDisplayMode(.inline)
+    .accessibilityIdentifier("modelAccountsForm")
+    .task(id: store.scope) { await load() }
+    .refreshable { await load() }
+    .sheet(item: $connectTarget) { target in
+      ProviderConnectSheet(harness: target.harness, existingAccount: target.existingAccount) {
+        connectTarget = nil
+        notice = "Connected \(Harness.label(target.harness))."
+        Task { await load() }
+      }
+    }
+    .alert("Rotate API key", isPresented: Binding(
+      get: { rotatingAccount != nil },
+      set: { if !$0 { rotatingAccount = nil; rotatedKey = "" } }
+    )) {
+      SecureField("New API key", text: $rotatedKey)
+      Button("Save key") {
+        if let account = rotatingAccount { Task { await rotateKey(account) } }
+      }
+      Button("Cancel", role: .cancel) { rotatingAccount = nil; rotatedKey = "" }
+    } message: {
+      if let account = rotatingAccount { Text("Enter a new API key for \(account.label).") }
+    }
+    .confirmationDialog(
+      removingAccount.map { "Remove \($0.label)?" } ?? "Remove account?",
+      isPresented: Binding(get: { removingAccount != nil }, set: { if !$0 { removingAccount = nil } }),
+      titleVisibility: .visible
+    ) {
+      Button("Remove", role: .destructive) {
+        if let account = removingAccount { Task { await remove(account) } }
+      }
+      Button("Keep account", role: .cancel) { removingAccount = nil }
+    }
+  }
+  @ViewBuilder private func quickConnectButton(harness: String) -> some View {
+    let connected = accounts.filter { $0.harnesses.contains(harness) && $0.state == "connected" }.count
+    Button { connectTarget = ProviderConnectTarget(harness: harness, existingAccount: nil) } label: {
+      HStack(spacing: 12) {
+        ProviderIcon(harness: harness, size: 18).foregroundStyle(.primary)
+        VStack(alignment: .leading, spacing: 2) {
+          Text(connected == 0 ? "Connect \(Harness.label(harness))" : "Add \(Harness.label(harness)) account")
+            .foregroundStyle(.primary)
+          Text(connected > 0
+            ? "\(connected) connected \(connected == 1 ? "account" : "accounts")"
+            : harness == "codex"
+              ? "Sign in with ChatGPT or add an OpenAI API key"
+              : harness == "claude-code"
+                ? "Sign in with Claude Code or add an Anthropic API key"
+                : "Add a provider account")
+            .font(.caption).foregroundStyle(Palette.muted)
+        }
+        Spacer()
+        Image(systemName: "plus.circle").foregroundStyle(Palette.accent)
+      }.frame(minHeight: 44)
+    }.buttonStyle(.plain)
+  }
+  @ViewBuilder private func accountRow(_ account: ProviderAccount) -> some View {
+    let busy = busyId == account.id
+    VStack(alignment: .leading, spacing: 8) {
+      HStack(spacing: 8) {
+        ProviderIcon(provider: account.vendor, harness: account.harnesses.first, size: 16).foregroundStyle(.primary)
+        Text(account.label).font(.headline)
+        Spacer()
+        Text(stateLabel(account.state))
+          .font(.caption2.weight(.semibold))
+          .padding(.horizontal, 8).padding(.vertical, 3)
+          .foregroundStyle(account.state == "connected" ? Palette.accent : Palette.muted)
+          .overlay(Capsule().stroke(account.state == "connected" ? Palette.accent : Palette.line, lineWidth: 1))
+      }
+      HStack(spacing: 10) {
+        Text(account.harnesses.map(Harness.label).joined(separator: ", "))
+        Text(sourceSummary(account))
+        if let email = account.accountLabel, !email.isEmpty { Text(email) }
+      }.font(.caption).foregroundStyle(Palette.muted)
+      Text(account.usedBy == 1 ? "Used by 1 assistant" : "Used by \(account.usedBy) assistants")
+        .font(.caption).foregroundStyle(Palette.muted)
+      if let detail = account.detail, !detail.isEmpty {
+        Text(detail).font(.caption).foregroundStyle(Palette.muted)
+      }
+      HStack(spacing: 12) {
+        Button(busy ? "Working…" : "Check") { Task { await check(account) } }
+          .buttonStyle(.bordered).disabled(busy)
+        if account.canManage && account.source == "cli_login" && account.state != "connected",
+          let harness = account.harnesses.first
+        {
+          Button("Sign in") {
+            connectTarget = ProviderConnectTarget(harness: harness, existingAccount: account)
+          }.buttonStyle(.borderedProminent).disabled(busy)
+        }
+        if account.canManage && account.source == "cli_login" && account.useHostHome != true && account.state == "connected" {
+          Button("Sign out") { Task { await signOut(account) } }
+            .buttonStyle(.bordered).disabled(busy)
+        }
+        if account.canManage && account.source == "stored_key" {
+          Button("Rotate key") { rotatedKey = ""; rotatingAccount = account }
+            .buttonStyle(.bordered).disabled(busy)
+        }
+        if account.canManage {
+          Button("Remove", role: .destructive) { removingAccount = account }
+            .buttonStyle(.bordered).disabled(busy)
+        }
+      }.font(.footnote)
+    }.padding(.vertical, 4)
+  }
+  private func stateLabel(_ state: String) -> String {
+    switch state {
+    case "connected": "Connected"
+    case "signed_out": "Signed out"
+    case "invalid": "Needs attention"
+    default: "Unavailable"
+    }
+  }
+  private func sourceSummary(_ account: ProviderAccount) -> String {
+    if account.source == "cli_login" { return account.useHostHome == true ? "Host CLI login" : "CLI subscription" }
+    if account.source == "stored_key" { return account.keyHint.map { "API key · ••••\($0)" } ?? "Stored API key" }
+    return account.envVar.map { "Host env · \($0)" } ?? "Host environment"
+  }
+  private func load() async {
+    loading = true; error = nil
+    overview = await store.run(error: $error) { try await $0.api.get("/provider-accounts") }
+    loading = false
+  }
+  private func check(_ account: ProviderAccount) async {
+    busyId = account.id; error = nil; notice = nil
+    let _: ProviderAccount? = await store.run(error: $error) {
+      try await $0.api.write("/provider-accounts/\(APIClient.component(account.id))/check", EmptyBody(), method: "POST")
+    }
+    busyId = nil
+    await load()
+  }
+  private func signOut(_ account: ProviderAccount) async {
+    busyId = account.id; error = nil; notice = nil
+    let result: ProviderAccount? = await store.run(error: $error) {
+      try await $0.api.write("/provider-accounts/\(APIClient.component(account.id))/sign-out", EmptyBody(), method: "POST")
+    }
+    busyId = nil
+    if result != nil { notice = "Signed out of \(account.label)."; await load() }
+  }
+  private func rotateKey(_ account: ProviderAccount) async {
+    let key = rotatedKey.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !key.isEmpty else { return }
+    busyId = account.id; error = nil; notice = nil
+    struct PatchBody: Encodable { var apiKey: String }
+    let result: ProviderAccount? = await store.run(error: $error) {
+      try await $0.api.write("/provider-accounts/\(APIClient.component(account.id))", PatchBody(apiKey: key), method: "PATCH")
+    }
+    rotatedKey = ""; rotatingAccount = nil; busyId = nil
+    if result != nil { notice = "Updated API key for \(account.label)."; await load() }
+  }
+  private func remove(_ account: ProviderAccount) async {
+    busyId = account.id; error = nil; notice = nil
+    struct OkBody: Decodable { var ok: Bool? }
+    let result: OkBody? = await store.run(error: $error) {
+      try await $0.api.write("/provider-accounts/\(APIClient.component(account.id))", EmptyBody(), method: "DELETE")
+    }
+    removingAccount = nil; busyId = nil
+    if result != nil { notice = "Removed \(account.label)."; await load() }
+  }
+}
+
+private struct ProviderConnectTarget: Identifiable {
+  let harness: String
+  let existingAccount: ProviderAccount?
+  var id: String { "\(harness):\(existingAccount?.id ?? "new")" }
+}
+
 /// Inline connect sheet for hooking up Codex, Claude Code, or API-key providers from iOS.
 struct ProviderConnectSheet: View {
   var harness: String
+  var existingAccount: ProviderAccount? = nil
   var onConnected: () -> Void
   @Environment(AppStore.self) private var store
   @Environment(\.dismiss) private var dismiss
@@ -547,7 +771,7 @@ struct ProviderConnectSheet: View {
             }.disabled(busy || apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
           }
         }
-      }.navigationTitle("Connect \(Harness.label(harness))").navigationBarTitleDisplayMode(.inline)
+      }.navigationTitle(existingAccount.map { "Sign in to \($0.label)" } ?? "Connect \(Harness.label(harness))").navigationBarTitleDisplayMode(.inline)
         .toolbar {
           ToolbarItem(placement: .cancellationAction) {
             Button("Close") { Task { await closeAndCancel() } }.disabled(busy)
@@ -559,6 +783,19 @@ struct ProviderConnectSheet: View {
   }
   private func loadOverview() async {
     overview = await store.run(error: $error) { try await $0.api.get("/provider-accounts") }
+    if let existing = existingAccount, flow == nil {
+      busy = true; error = nil
+      let started: ProviderLoginFlow? = await store.run(busy: $busy, error: $error) {
+        try await $0.api.write("/provider-accounts/\(APIClient.component(existing.id))/sign-in", EmptyBody(), method: "POST")
+      }
+      if let started {
+        if started.status == "approved" || started.kind == "connected" {
+          onConnected(); dismiss()
+        } else {
+          flow = started
+        }
+      }
+    }
   }
   private func defaultLabel(for source: String) -> String {
     let base = Harness.label(harness)

@@ -2,6 +2,7 @@
 // The upstream license notice is in grok-driver.ts.
 
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { filterHarnessEnv, otherHarnessUser, spawnHarnessProcess } from "./process-spawn.js";
 
 type RpcId = number | string;
 type RpcObject = Record<string, unknown>;
@@ -39,6 +40,8 @@ interface AcpStdioOptions {
   args: readonly string[];
   cwd?: string;
   env?: NodeJS.ProcessEnv;
+  osUser?: string;
+  headlessFileStorage?: boolean;
   requestTimeoutMs?: number;
   onNotification?: RpcHandler;
   onRequest?: RpcHandler;
@@ -57,6 +60,7 @@ interface AcpExit {
 /** One ACP peer. The driver supplies protocol method names and handles agent requests. */
 export class AcpStdio {
   private readonly child: ChildProcessWithoutNullStreams;
+  private readonly closeProcess?: () => Promise<void>;
   private readonly pending = new Map<number, PendingRequest>();
   private readonly exit = deferred<AcpExit>();
   readonly closed = this.exit.promise;
@@ -70,13 +74,25 @@ export class AcpStdio {
   private killTimer?: ReturnType<typeof setTimeout>;
 
   constructor(private readonly options: AcpStdioOptions) {
-    this.child = spawn(options.command, options.args, {
-      cwd: options.cwd,
-      env: options.env,
-      stdio: "pipe",
-      detached: process.platform !== "win32",
-      windowsHide: true,
-    });
+    const otherUser = otherHarnessUser(options.osUser);
+    if (otherUser) {
+      const launched = spawnHarnessProcess(options.command, options.args, {
+        cwd: options.cwd ?? process.cwd(),
+        osUser: otherUser,
+        env: filterHarnessEnv(options.env),
+        headlessFileStorage: options.headlessFileStorage,
+      });
+      this.child = launched.child;
+      this.closeProcess = launched.close;
+    } else {
+      this.child = spawn(options.command, options.args, {
+        cwd: options.cwd,
+        env: options.env,
+        stdio: "pipe",
+        detached: process.platform !== "win32",
+        windowsHide: true,
+      });
+    }
     this.child.stdout.setEncoding("utf8").on("data", (chunk: string) => this.read(chunk));
     this.child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
       this.stderr = (this.stderr + chunk).slice(-STDERR_TAIL_LENGTH);
@@ -89,7 +105,7 @@ export class AcpStdio {
     this.child.stderr.on("error", (error) => this.stop(error));
     this.child.once("exit", () => {
       // MCP subprocesses may still have the agent's pipes open.
-      if (process.platform !== "win32") this.signal("SIGKILL");
+      if (!this.closeProcess && process.platform !== "win32") this.signal("SIGKILL");
     });
     this.child.once("close", (code, signal) => {
       this.ended = true;
@@ -163,6 +179,10 @@ export class AcpStdio {
     this.stopping = error;
     for (const request of this.pending.values()) request.reject(error);
     this.child.stdin.end();
+    if (this.closeProcess) {
+      this.terminateTimer = setTimeout(() => void this.closeProcess?.(), TERMINATION_GRACE_MS);
+      return;
+    }
     this.terminateTimer = setTimeout(() => this.signal("SIGTERM"), TERMINATION_GRACE_MS);
     this.killTimer = setTimeout(() => {
       this.signal("SIGKILL");
