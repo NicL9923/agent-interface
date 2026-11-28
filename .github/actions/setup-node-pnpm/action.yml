@@ -1,0 +1,45 @@
+name: Setup Node and pnpm
+description: Install the configured Node version and pinned pnpm, and optionally restore the pnpm store cache and install dependencies.
+
+inputs:
+  node-version:
+    description: Explicit Node.js version to install (takes precedence over node-version-file when set).
+    required: false
+    default: ""
+  node-version-file:
+    description: File containing the Node.js version to install when node-version is unset.
+    required: false
+    default: ".node-version"
+  install:
+    description: Whether to restore the pnpm store cache and run pnpm install --frozen-lockfile.
+    required: false
+    default: "true"
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      with:
+        node-version: ${{ inputs.node-version }}
+        node-version-file: ${{ inputs.node-version == '' && inputs.node-version-file || '' }}
+    - name: Install pnpm
+      shell: bash
+      run: |
+        npm install --global --prefix "$RUNNER_TEMP/pnpm" "$(node -p "require('./package.json').packageManager")"
+        echo "$RUNNER_TEMP/pnpm/bin" >> "$GITHUB_PATH"
+    - name: Get pnpm store directory
+      if: inputs.install == 'true'
+      id: pnpm-cache
+      shell: bash
+      run: echo "STORE_PATH=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
+    - if: inputs.install == 'true'
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.pnpm-cache.outputs.STORE_PATH }}
+        key: ${{ runner.os }}-pnpm-store-${{ hashFiles('**/pnpm-lock.yaml') }}
+        restore-keys: |
+          ${{ runner.os }}-pnpm-store-
+    - name: Install dependencies
+      if: inputs.install == 'true'
+      shell: bash
+      run: pnpm install --frozen-lockfile
