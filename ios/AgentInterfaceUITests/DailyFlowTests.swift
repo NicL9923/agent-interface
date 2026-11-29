@@ -76,6 +76,28 @@ import XCTest
     XCTAssertTrue(composer.waitForKeyboardFocus(false))
     XCTAssertEqual(composer.value as? String, "Short chat")
   }
+  func testComposerFocusesOnFirstTapAcrossItsFullTouchArea() {
+    let app = launch()
+    let composer = app.textViews["messageComposer"]
+    XCTAssertTrue(composer.waitForExistence(timeout: 15), app.debugDescription)
+    composer.waitForStableFrame()
+    XCTAssertGreaterThanOrEqual(composer.frame.height, 44, "The message box touch target fills the 44pt composer row")
+    let taps: [(String, CGVector)] = [
+      ("top", CGVector(dx: 0.5, dy: 0.15)),
+      ("center", CGVector(dx: 0.5, dy: 0.5)),
+      ("bottom", CGVector(dx: 0.5, dy: 0.85)),
+      ("leading", CGVector(dx: 0.08, dy: 0.5)),
+    ]
+    for (name, offset) in taps {
+      composer.coordinate(withNormalizedOffset: offset).tap()
+      XCTAssertTrue(composer.waitForKeyboardFocus(true, timeout: 5), "First tap on \(name) of composer focuses it")
+      XCTAssertTrue(app.buttons["hideKeyboard"].waitForExistence(timeout: 5), "Keyboard controls appear on first tap (\(name))")
+      app.buttons["hideKeyboard"].tapWhenReady()
+      XCTAssertTrue(composer.waitForKeyboardFocus(false, timeout: 5), "Hide keyboard dismisses focus after \(name) tap")
+      XCTAssertTrue(app.buttons["hideKeyboard"].waitForDisappearance(timeout: 5))
+      composer.waitForStableFrame()
+    }
+  }
   func testHomePushesKeepDraftAndFindOpensMessageActions() throws {
     let app = launch()
     let composer = app.textViews["messageComposer"]
