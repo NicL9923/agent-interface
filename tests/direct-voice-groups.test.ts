@@ -396,9 +396,10 @@ const bot = (
 describe("native group chats", () => {
   let database: StoreDatabase;
   let groups: NativeGroupRepository;
+  let bots: ManagedBotRepository;
   beforeEach(() => {
     database = new StoreDatabase(":memory:");
-    const bots = new ManagedBotRepository(database);
+    bots = new ManagedBotRepository(database);
     bots.upsertCredential(householdKey);
     bots.upsertCredential(aliceSubscription);
     bots.upsertManagedBot(bot("scout", "Scout"));
@@ -691,6 +692,62 @@ describe("native group chats", () => {
       expect(() =>
         coordinator.sendHumanMessage("porch", { ...person, text: "x", threadId }),
       ).toThrow(new InvalidInput("Reply to a message that starts a thread in this group chat."));
+  });
+
+  describe("a room that changes while its discussion runs", () => {
+    // Scout answers by handing on to Sage; `change` runs during Scout's turn, before Sage's.
+    const handOnAfter = async (change: () => void, text = "Over to you @sage") => {
+      household();
+      const fake = scripted({ scout: () => text, sage: () => "Sage here." });
+      const coordinator = new GroupCoordinator({
+        repository: groups,
+        executeTurn: async (turn) => {
+          const reply = await fake.executeTurn(turn);
+          if (turn.bot.id === "scout") change();
+          return reply;
+        },
+      });
+      const round = await coordinator.sendHumanMessage("porch", { ...person, text: "Go" }).round;
+      return { round, fake };
+    };
+
+    it("does not run a bot that was made private to someone else mid-discussion", async () => {
+      const { round, fake } = await handOnAfter(() =>
+        bots.upsertManagedBot(bot("sage", "Research Sage", { shared: false, ownerId: "alice" })),
+      );
+      expect(fake.turns.map((t) => t.bot.id)).toEqual(["scout"]);
+      expect(round).toMatchObject({ reason: "failed", turns: 1 });
+      expect(groups.listMessages("porch").at(-1)).toMatchObject({
+        senderKind: "system",
+        text: "The assistants stopped because this group chat changed.",
+      });
+    });
+
+    it("stops when the room is archived mid-discussion", async () => {
+      const { round, fake } = await handOnAfter(() => groups.archiveRoom("porch"));
+      expect(fake.turns.map((t) => t.bot.id)).toEqual(["scout"]);
+      expect(round).toMatchObject({ reason: "stopped", turns: 1 });
+    });
+
+    it("skips a bot removed from the room mid-discussion", async () => {
+      const { round, fake } = await handOnAfter(() => groups.removeMember("porch", "sage"));
+      expect(fake.turns.map((t) => t.bot.id)).toEqual(["scout"]);
+      expect(round).toMatchObject({ reason: "settled", turns: 1 });
+    });
+  });
+
+  it("checks member visibility for the acting person, not only the room's creator", () => {
+    const room = groups.createRoom({
+      id: "desk",
+      name: "Desk",
+      leadBotId: "alice-key",
+      memberBotIds: ["alice-key", "alice-claude"],
+      createdBy: "alice",
+    });
+    expect(groups.memberBots(room).map((b) => b.id)).toEqual(["alice-key", "alice-claude"]);
+    expect(() => groups.memberBots(room, "bob")).toThrow(
+      new InvalidInput("Choose assistants that still exist for this group chat."),
+    );
   });
 
   it("refuses a message from someone who cannot see every assistant in the room", () => {

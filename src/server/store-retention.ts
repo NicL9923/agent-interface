@@ -153,6 +153,14 @@ export class RetentionRepository {
       this.db.prepare("DELETE FROM approval_attribution WHERE created_at<?").run(historyCutoff);
       this.db.prepare("DELETE FROM retry_claims WHERE created_at<?").run(historyCutoff);
       this.db.prepare("DELETE FROM group_senders WHERE created_at<?").run(historyCutoff);
+      // A send's idempotency record keeps its message ID; once that message has aged out or was
+      // deleted, a retry of the same request could not be matched to it anyway.
+      this.db
+        .prepare(
+          `DELETE FROM metadata WHERE key LIKE 'group\\_send:%' ESCAPE '\\'
+           AND NOT EXISTS(SELECT 1 FROM native_group_messages m WHERE m.id=metadata.value AND m.created_at>=?)`,
+        )
+        .run(historyCutoff);
       this.db
         .prepare(
           `DELETE FROM participants WHERE NOT EXISTS(SELECT 1 FROM submissions s WHERE json_extract(s.receipt,'$.runId')=participants.run_id)

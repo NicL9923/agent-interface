@@ -172,13 +172,17 @@ export class NativeGroupRepository {
     return this.db.isTransaction ? operation() : this.database.transaction(operation);
   }
 
-  /** The live bot records for a room's members. Refuses one that is gone, archived, unseen or disallowed. */
+  /**
+   * The live bot records for a room's members. Refuses one that is gone, archived, unseen by `userId`
+   * (the person acting, by default the room's creator) or disallowed.
+   */
   memberBots(
     room: Pick<NativeGroupRoom, "createdBy" | "memberBotIds" | "leadBotId">,
+    userId: string = room.createdBy,
   ): ManagedBotRecord[] {
     const bots = room.memberBotIds.map((id) => {
       const bot = this.bots.getManagedBot(id);
-      if (!bot || bot.archivedAt != null || !visibleTo(bot, room.createdBy))
+      if (!bot || bot.archivedAt != null || !visibleTo(bot, userId))
         throw new InvalidInput("Choose assistants that still exist for this group chat.");
       return bot;
     });
@@ -561,7 +565,7 @@ export class GroupCoordinator {
     if (this.running.has(roomId))
       throw new Conflict("The assistants are still answering here. Stop them or wait to send.");
     // Credentials can change after a room was made, so every discussion checks its members again.
-    const members = repository.memberBots(room);
+    const members = repository.memberBots(room, input.userId);
     const mentions = parseMentions(text, members);
     const message = this.post({
       roomId,
@@ -578,7 +582,14 @@ export class GroupCoordinator {
     const clearRunning = () => {
       if (this.running.get(roomId) === controller) this.running.delete(roomId);
     };
-    const round = this.discuss(room, members, message, controller.signal, clearRunning)
+    const round = this.discuss(
+      room,
+      members,
+      message,
+      input.userId,
+      controller.signal,
+      clearRunning,
+    )
       .catch((): GroupRoundResult => {
         clearRunning();
         // A failed save ends the discussion; its listeners still learn that it ended.
@@ -619,7 +630,14 @@ export class GroupCoordinator {
     const clearRunning = () => {
       if (this.running.get(roomId) === controller) this.running.delete(roomId);
     };
-    const round = this.discuss(room, members, message, controller.signal, clearRunning)
+    const round = this.discuss(
+      room,
+      members,
+      message,
+      room.createdBy,
+      controller.signal,
+      clearRunning,
+    )
       .catch((): GroupRoundResult => {
         clearRunning();
         this.emit({ type: "round_finished", roomId, reason: "failed", turns: 0 });
@@ -638,13 +656,15 @@ export class GroupCoordinator {
   }
 
   private async discuss(
-    room: NativeGroupRoom,
-    members: ManagedBotRecord[],
+    initialRoom: NativeGroupRoom,
+    initialMembers: ManagedBotRecord[],
     message: NativeGroupMessage,
+    userId: string,
     signal: AbortSignal,
     onFinish: () => void,
   ): Promise<GroupRoundResult> {
-    const byId = new Map(members.map((bot) => [bot.id, bot]));
+    let room = initialRoom;
+    let members = initialMembers;
     const threadId = this.options.replyThreadId?.(message) ?? message.threadId;
     const queue: { botId: string; trigger: NativeGroupMessage }[] = (
       message.mentions.length
@@ -660,6 +680,28 @@ export class GroupCoordinator {
     };
     while (queue.length) {
       if (signal.aborted) return finish("stopped");
+      // A turn can take minutes: the room may have been archived or changed, or a member privatized,
+      // archived or removed, since the last one. Nothing runs on a stale snapshot.
+      if (turns > 0) {
+        const current = this.options.repository.getRoom(room.id);
+        if (!current || current.archivedAt !== undefined) return finish("stopped");
+        try {
+          members = this.options.repository.memberBots(current, userId);
+        } catch {
+          this.post({
+            roomId: room.id,
+            threadId,
+            senderKind: "system",
+            senderId: room.id,
+            senderName: room.name,
+            text: "The assistants stopped because this group chat changed.",
+            mentions: [],
+            round: turns,
+          });
+          return finish("failed");
+        }
+        room = current;
+      }
       if (turns >= room.maxRounds) {
         this.post({
           roomId: room.id,
@@ -674,7 +716,8 @@ export class GroupCoordinator {
         return finish("max_rounds");
       }
       const { botId, trigger } = queue.shift()!;
-      const bot = byId.get(botId)!;
+      const bot = members.find((member) => member.id === botId);
+      if (!bot) continue;
       turns += 1;
       this.emit({ type: "turn_started", roomId: room.id, botId, round: turns, threadId });
       const transcript = this.options.repository.recentMessages(
