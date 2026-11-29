@@ -16,6 +16,11 @@ import type {
 } from "../mcp/computer-tools.js";
 import type { McpToolContext } from "../mcp/mac-tools.js";
 import { rawDataText } from "../raw-data-text.js";
+import {
+  assertHostResolvesSafely,
+  isBlockedOrPrivateHost,
+  type DnsLookup,
+} from "../net/safe-http.js";
 
 const DEFAULT_CHROME_BINS = [
   "/usr/bin/google-chrome",
@@ -25,29 +30,8 @@ const DEFAULT_CHROME_BINS = [
 ];
 const DEFAULT_VNC_BIN = "/usr/bin/Xtigervnc";
 const MAX_SNAPSHOT_TEXT = 12_000;
-const BLOCKED_EXACT_HOSTS = new Set([
-  "localhost",
-  "127.0.0.1",
-  "0.0.0.0",
-  "::1",
-  "[::1]",
-  "169.254.169.254",
-  "metadata.google.internal",
-  "metadata.goog",
-  "100.100.100.200",
-]);
-
-function isPrivateOrLoopbackHost(hostname: string): boolean {
-  const lower = hostname.toLowerCase().replace(/^\[|\]$/g, "");
-  if (BLOCKED_EXACT_HOSTS.has(lower) || lower.endsWith(".localhost")) return true;
-  if (lower.startsWith("127.") || lower.startsWith("10.") || lower.startsWith("169.254."))
-    return true;
-  if (lower.startsWith("192.168.")) return true;
-  const rfc1918 = /^172\.(\d+)\./.exec(lower);
-  if (rfc1918 && Number(rfc1918[1]) >= 16 && Number(rfc1918[1]) <= 31) return true;
-  if (/^(fc|fd|fe80)/i.test(lower)) return true;
-  return false;
-}
+const BLOCKED_BROWSER_HOST_MESSAGE =
+  "The shared browser cannot navigate to local or private network addresses.";
 
 export function assertSafeBrowserUrl(raw: string, allowPrivateHosts = false): string {
   let url: URL;
@@ -58,11 +42,25 @@ export function assertSafeBrowserUrl(raw: string, allowPrivateHosts = false): st
   }
   if (url.protocol !== "http:" && url.protocol !== "https:")
     throw new InvalidInput("The shared browser only opens http:// and https:// pages.");
-  if (!allowPrivateHosts && isPrivateOrLoopbackHost(url.hostname))
-    throw new InvalidInput(
-      "The shared browser cannot navigate to local or private network addresses.",
-    );
+  if (isBlockedOrPrivateHost(url.hostname, allowPrivateHosts))
+    throw new InvalidInput(BLOCKED_BROWSER_HOST_MESSAGE);
   return url.href;
+}
+
+export async function assertSafeBrowserUrlAsync(
+  raw: string,
+  allowPrivateHosts = false,
+  lookupFn?: DnsLookup,
+): Promise<string> {
+  const href = assertSafeBrowserUrl(raw, allowPrivateHosts);
+  const url = new URL(href);
+  await assertHostResolvesSafely(url.hostname, {
+    allowPrivate: allowPrivateHosts,
+    label: "shared browser navigation",
+    blockedMessage: BLOCKED_BROWSER_HOST_MESSAGE,
+    lookupFn,
+  });
+  return href;
 }
 
 interface CdpTarget {
@@ -73,11 +71,23 @@ interface CdpTarget {
   webSocketDebuggerUrl?: string;
 }
 
-interface CdpResponse {
-  id: number;
+interface CdpMessage {
+  id?: number;
+  method?: string;
+  params?: Record<string, unknown>;
   result?: Record<string, unknown>;
   error?: { code?: number; message?: string };
 }
+
+export type CdpSend = (
+  method: string,
+  params?: Record<string, unknown>,
+) => Promise<Record<string, unknown>>;
+
+export type CdpEventSubscribe = (
+  method: string,
+  handler: (params: Record<string, unknown>) => void,
+) => () => void;
 
 /**
  * Lightweight single-command Chrome DevTools Protocol client over a loopback WebSocket.
@@ -124,51 +134,104 @@ export class CdpClient {
   }
 
   async withPage<T>(
-    fn: (
-      send: (method: string, params?: Record<string, unknown>) => Promise<Record<string, unknown>>,
-    ) => Promise<T>,
+    fn: (send: CdpSend, onEvent: CdpEventSubscribe) => Promise<T>,
     signal?: AbortSignal,
   ): Promise<T> {
+    if (signal?.aborted) throw new Error("The browser action was cancelled.");
     const wsUrl = await this.pageTargetUrl(signal);
-    const socket = new WebSocket(wsUrl);
+    if (signal?.aborted) throw new Error("The browser action was cancelled.");
+    // A bounded handshake keeps a wedged DevTools endpoint from holding the computer lease forever.
+    const socket = new WebSocket(wsUrl, { handshakeTimeout: 10_000 });
+    // Keep a no-op error listener attached for the socket's entire lifetime so ws.terminate()
+    // during CONNECTING can never raise an uncaught 'error' event on the Node event loop.
+    socket.on("error", () => {});
     let nextId = 1;
     const pending = new Map<
       number,
       { resolve: (value: Record<string, unknown>) => void; reject: (error: Error) => void }
     >();
+    const eventListeners = new Map<string, Set<(params: Record<string, unknown>) => void>>();
+    let cleanedUp = false;
 
     const cleanup = () => {
+      if (cleanedUp) return;
+      cleanedUp = true;
       for (const entry of pending.values()) entry.reject(new Error("Browser connection closed."));
       pending.clear();
+      eventListeners.clear();
       if (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING)
         socket.terminate();
     };
 
     const onAbort = () => cleanup();
-    signal?.addEventListener("abort", onAbort, { once: true });
 
     try {
       await new Promise<void>((resolve, reject) => {
-        socket.once("open", () => resolve());
-        socket.once("error", (err) => reject(err));
+        let settled = false;
+        const done = (finish: () => void) => {
+          if (settled) return;
+          settled = true;
+          socket.off("open", onOpen);
+          socket.off("error", onError);
+          socket.off("close", onClose);
+          signal?.removeEventListener("abort", onHandshakeAbort);
+          finish();
+        };
+        const onOpen = () => done(resolve);
+        const onError = (err: Error) => done(() => reject(err));
+        const onClose = () => done(() => reject(new Error("Browser connection closed.")));
+        const onHandshakeAbort = () => {
+          done(() => reject(new Error("The browser action was cancelled.")));
+          cleanup();
+        };
+        if (signal?.aborted) {
+          onHandshakeAbort();
+          return;
+        }
+        socket.once("open", onOpen);
+        socket.once("error", onError);
+        socket.once("close", onClose);
+        signal?.addEventListener("abort", onHandshakeAbort, { once: true });
       });
+      if (signal?.aborted) throw new Error("The browser action was cancelled.");
+      signal?.addEventListener("abort", onAbort, { once: true });
+      socket.on("error", cleanup);
       socket.on("message", (raw) => {
         try {
-          const message = JSON.parse(rawDataText(raw)) as CdpResponse;
-          if (typeof message.id !== "number") return;
-          const entry = pending.get(message.id);
-          if (!entry) return;
-          pending.delete(message.id);
-          if (message.error)
-            entry.reject(new Error(message.error.message || "CDP command failed."));
-          else entry.resolve(message.result ?? {});
+          const message = JSON.parse(rawDataText(raw)) as CdpMessage;
+          if (typeof message.id === "number") {
+            const entry = pending.get(message.id);
+            if (!entry) return;
+            pending.delete(message.id);
+            if (message.error)
+              entry.reject(new Error(message.error.message || "CDP command failed."));
+            else entry.resolve(message.result ?? {});
+          } else if (typeof message.method === "string") {
+            const handlers = eventListeners.get(message.method);
+            if (!handlers) return;
+            const params = message.params ?? {};
+            for (const handler of [...handlers]) handler(params);
+          }
         } catch {
           /* Ignore malformed CDP frames. */
         }
       });
       socket.on("close", cleanup);
 
-      const send = (method: string, params: Record<string, unknown> = {}) =>
+      const onEvent: CdpEventSubscribe = (method, handler) => {
+        let handlers = eventListeners.get(method);
+        if (!handlers) {
+          handlers = new Set();
+          eventListeners.set(method, handlers);
+        }
+        handlers.add(handler);
+        return () => {
+          handlers?.delete(handler);
+          if (handlers?.size === 0) eventListeners.delete(method);
+        };
+      };
+
+      const send: CdpSend = (method, params = {}) =>
         new Promise<Record<string, unknown>>((resolve, reject) => {
           if (signal?.aborted) {
             reject(new Error("The browser action was cancelled."));
@@ -188,7 +251,7 @@ export class CdpClient {
           });
         });
 
-      return await fn(send);
+      return await fn(send, onEvent);
     } finally {
       signal?.removeEventListener("abort", onAbort);
       cleanup();
@@ -203,6 +266,8 @@ export class CdpClient {
 export class TcpRfbBridge extends EventEmitter {
   readyState: number = WebSocket.CONNECTING;
   private socket: Socket;
+  private closeCode = 1000;
+  private destroyTimer?: ReturnType<typeof setTimeout>;
 
   constructor(host: string, port: number) {
     super();
@@ -221,9 +286,13 @@ export class TcpRfbBridge extends EventEmitter {
       this.emit("error", error);
     });
     this.socket.on("close", () => {
+      if (this.destroyTimer) {
+        clearTimeout(this.destroyTimer);
+        this.destroyTimer = undefined;
+      }
       const wasClosed = this.readyState === WebSocket.CLOSED;
       this.readyState = WebSocket.CLOSED;
-      if (!wasClosed) this.emit("close", 1000, Buffer.alloc(0));
+      if (!wasClosed) this.emit("close", this.closeCode, Buffer.alloc(0));
     });
   }
 
@@ -240,16 +309,22 @@ export class TcpRfbBridge extends EventEmitter {
   }
 
   close(code = 1000) {
-    if (this.readyState === WebSocket.CLOSED) return;
+    if (this.readyState === WebSocket.CLOSED || this.readyState === WebSocket.CLOSING) return;
+    this.closeCode = code;
     this.readyState = WebSocket.CLOSING;
     this.socket.end();
-    this.socket.once("close", () => {
-      this.readyState = WebSocket.CLOSED;
-      this.emit("close", code, Buffer.alloc(0));
-    });
+    this.destroyTimer = setTimeout(() => {
+      this.destroyTimer = undefined;
+      if (!this.socket.destroyed) this.socket.destroy();
+    }, 500);
+    this.destroyTimer.unref?.();
   }
 
   terminate() {
+    if (this.destroyTimer) {
+      clearTimeout(this.destroyTimer);
+      this.destroyTimer = undefined;
+    }
     if (this.readyState === WebSocket.CLOSED) return;
     this.readyState = WebSocket.CLOSED;
     this.socket.destroy();
@@ -270,13 +345,56 @@ function isTcpPortOpen(port: number, host = "127.0.0.1"): Promise<boolean> {
   });
 }
 
-async function waitFor(check: () => Promise<boolean>, timeoutMs: number): Promise<boolean> {
+async function waitFor(
+  check: () => Promise<boolean>,
+  timeoutMs: number,
+  shouldStop?: () => boolean,
+): Promise<boolean> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
+    if (shouldStop?.()) return false;
     if (await check()) return true;
+    if (shouldStop?.()) return false;
     await new Promise((resolve) => setTimeout(resolve, 150));
   }
   return false;
+}
+
+async function terminateChildProcess(
+  proc: ChildProcess | undefined,
+  graceMs = 2_000,
+): Promise<void> {
+  if (!proc || proc.exitCode !== null || proc.signalCode !== null) return;
+  const exited = new Promise<void>((resolve) => {
+    proc.once("exit", () => resolve());
+    proc.once("error", () => resolve());
+  });
+  try {
+    proc.kill("SIGTERM");
+  } catch {
+    return;
+  }
+  const finished = await Promise.race([
+    exited.then(() => true),
+    new Promise<false>((resolve) => {
+      const timer = setTimeout(() => resolve(false), graceMs);
+      timer.unref?.();
+    }),
+  ]);
+  if (!finished && proc.exitCode === null && proc.signalCode === null) {
+    try {
+      proc.kill("SIGKILL");
+    } catch {
+      return;
+    }
+    await Promise.race([
+      exited,
+      new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, 1_000);
+        timer.unref?.();
+      }),
+    ]);
+  }
 }
 
 function findChromeBinary(configured?: string): string | undefined {
@@ -675,15 +793,26 @@ export function createNativeComputerService(
     onHandoffChanged?: (botId: string) => void;
     /** Handoff timeout in ms (defaults to 15 minutes). */
     handoffTimeoutMs?: number;
+    /** Optional DNS resolver override for tests. */
+    lookup?: DnsLookup;
+    /** Startup wait timeout for Xtigervnc in ms (defaults to 8s). */
+    vncReadyTimeoutMs?: number;
+    /** Startup wait timeout for Chrome CDP in ms (defaults to 10s). */
+    chromeReadyTimeoutMs?: number;
+    /** SIGTERM -> SIGKILL grace timeout during close() in ms (defaults to 2s). */
+    shutdownGraceMs?: number;
   } = {},
 ): NativeComputerService {
   const cdp = config ? new CdpClient(config.cdpPort) : undefined;
   let vncProc: ChildProcess | undefined;
   let chromeProc: ChildProcess | undefined;
   let starting: Promise<void> | undefined;
+  let closed = false;
   let control: ControlState = { kind: "idle" };
-  const viewers = new Map<string, { actorId: string; actorName: string }>();
   const allowPrivateHosts = options.allowPrivateHosts ?? false;
+  const vncReadyTimeoutMs = options.vncReadyTimeoutMs ?? 8_000;
+  const chromeReadyTimeoutMs = options.chromeReadyTimeoutMs ?? 10_000;
+  const shutdownGraceMs = options.shutdownGraceMs ?? 2_000;
   type PendingHandoff = {
     id: string;
     botId: string;
@@ -702,81 +831,187 @@ export function createNativeComputerService(
     config && (options.externalProcesses || (existsSync(vncBin) && chromeBin)),
   );
 
+  /**
+   * Navigates with every document request (the first hop and each redirect) paused through CDP
+   * Fetch so its host is checked, DNS answers included, before Chrome connects. A blocked
+   * document fails the navigation; the page is left on about:blank if it still lands somewhere
+   * private (for example through a script redirect after load).
+   */
+  async function navigateGuarded(
+    send: CdpSend,
+    onEvent: CdpEventSubscribe,
+    url: string,
+  ): Promise<{ url: string; title: string }> {
+    let blocked: Error | undefined;
+    const intercepts = new Set<Promise<void>>();
+    const settleIntercepts = async () => {
+      while (intercepts.size > 0) await Promise.allSettled([...intercepts]);
+      if (blocked) throw blocked;
+    };
+    const unsubscribe = onEvent("Fetch.requestPaused", (params) => {
+      const requestId = typeof params.requestId === "string" ? params.requestId : undefined;
+      if (!requestId) return;
+      const request = params.request as { url?: unknown } | undefined;
+      const requestUrl = typeof request?.url === "string" ? request.url : "";
+      const task = (async () => {
+        try {
+          await assertSafeBrowserUrlAsync(requestUrl, allowPrivateHosts, options.lookup);
+        } catch (error) {
+          blocked ??=
+            error instanceof Error ? error : new InvalidInput(BLOCKED_BROWSER_HOST_MESSAGE);
+          await send("Fetch.failRequest", { requestId, errorReason: "BlockedByClient" }).catch(
+            () => undefined,
+          );
+          return;
+        }
+        await send("Fetch.continueRequest", { requestId }).catch(() => undefined);
+      })().finally(() => intercepts.delete(task));
+      intercepts.add(task);
+    });
+    let fetchEnabled = false;
+    try {
+      await send("Fetch.enable", {
+        patterns: [{ urlPattern: "*", resourceType: "Document", requestStage: "Request" }],
+      });
+      fetchEnabled = true;
+      const nav = await send("Page.navigate", { url });
+      await settleIntercepts();
+      if (typeof nav.errorText === "string" && nav.errorText)
+        throw new Error(`Navigation failed: ${nav.errorText}`);
+      await new Promise((resolve) => setTimeout(resolve, 600));
+      await settleIntercepts();
+      const info = await send("Runtime.evaluate", {
+        expression: "JSON.stringify({ url: location.href, title: document.title })",
+        returnByValue: true,
+      });
+      const parsed = JSON.parse(
+        String((info.result as { value?: string } | undefined)?.value || "{}"),
+      ) as { url?: string; title?: string };
+      if (parsed.url && /^https?:/i.test(parsed.url)) {
+        try {
+          await assertSafeBrowserUrlAsync(parsed.url, allowPrivateHosts, options.lookup);
+        } catch (error) {
+          await send("Page.navigate", { url: "about:blank" }).catch(() => undefined);
+          throw error;
+        }
+      }
+      return { url: parsed.url ?? url, title: parsed.title ?? "" };
+    } finally {
+      unsubscribe();
+      if (fetchEnabled) await send("Fetch.disable").catch(() => undefined);
+    }
+  }
+
   async function ensureRunning(): Promise<void> {
     if (!config || !configured)
       throw new Conflict("The shared desktop is not configured on this host.");
+    if (closed) throw new Conflict("The shared desktop service is closed.");
     if (options.externalProcesses) return;
     if (starting) return starting;
     starting = (async () => {
-      mkdirSync(config.stateDirectory, { recursive: true, mode: 0o700 });
-      const profileDir = join(config.stateDirectory, "browser-profile");
-      mkdirSync(profileDir, { recursive: true, mode: 0o700 });
+      let startedVnc: ChildProcess | undefined;
+      let startedChrome: ChildProcess | undefined;
+      try {
+        mkdirSync(config.stateDirectory, { recursive: true, mode: 0o700 });
+        const profileDir = join(config.stateDirectory, "browser-profile");
+        mkdirSync(profileDir, { recursive: true, mode: 0o700 });
 
-      if (!(await isTcpPortOpen(config.vncPort))) {
-        vncProc = spawn(
-          vncBin,
-          [
-            config.display,
-            "-rfbport",
-            String(config.vncPort),
-            "-localhost",
-            "yes",
-            "-SecurityTypes",
-            "None",
-            "-geometry",
-            config.geometry,
-            "-depth",
-            "24",
-            "-AlwaysShared",
-          ],
-          {
-            stdio: "ignore",
-            env: { ...process.env, HOME: config.stateDirectory },
-          },
-        );
-        vncProc.once("exit", () => {
-          vncProc = undefined;
-        });
-        const ready = await waitFor(() => isTcpPortOpen(config.vncPort), 8_000);
-        if (!ready) throw new Conflict("Could not start the shared desktop display server.");
-      }
-
-      if (cdp && !(await cdp.isReady()) && chromeBin) {
-        const [width, height] = config.geometry.split("x");
-        const xdgConfig = join(config.stateDirectory, "xdg", "config");
-        const xdgCache = join(config.stateDirectory, "xdg", "cache");
-        mkdirSync(xdgConfig, { recursive: true, mode: 0o700 });
-        mkdirSync(xdgCache, { recursive: true, mode: 0o700 });
-        chromeProc = spawn(
-          chromeBin,
-          [
-            `--remote-debugging-port=${config.cdpPort}`,
-            `--user-data-dir=${profileDir}`,
-            "--no-first-run",
-            "--no-default-browser-check",
-            "--no-sandbox",
-            "--disable-gpu",
-            "--disable-dev-shm-usage",
-            "--window-position=0,0",
-            `--window-size=${width},${height}`,
-            "about:blank",
-          ],
-          {
-            stdio: "ignore",
-            env: {
-              ...process.env,
-              DISPLAY: config.display,
-              HOME: config.stateDirectory,
-              XDG_CONFIG_HOME: xdgConfig,
-              XDG_CACHE_HOME: xdgCache,
+        if (!(await isTcpPortOpen(config.vncPort))) {
+          if (closed) throw new Conflict("The shared desktop service is closed.");
+          const proc = spawn(
+            vncBin,
+            [
+              config.display,
+              "-rfbport",
+              String(config.vncPort),
+              "-localhost",
+              "yes",
+              "-SecurityTypes",
+              "None",
+              "-geometry",
+              config.geometry,
+              "-depth",
+              "24",
+              "-AlwaysShared",
+            ],
+            {
+              stdio: "ignore",
+              env: { ...process.env, HOME: config.stateDirectory },
             },
-          },
-        );
-        chromeProc.once("exit", () => {
-          chromeProc = undefined;
-        });
-        const ready = await waitFor(() => cdp.isReady(), 10_000);
-        if (!ready) throw new Conflict("Could not start the shared browser.");
+          );
+          startedVnc = proc;
+          vncProc = proc;
+          proc.once("error", () => {
+            if (vncProc === proc) vncProc = undefined;
+          });
+          proc.once("exit", () => {
+            if (vncProc === proc) vncProc = undefined;
+          });
+          const ready = await waitFor(
+            () => isTcpPortOpen(config.vncPort),
+            vncReadyTimeoutMs,
+            () => closed || proc.exitCode !== null || proc.signalCode !== null,
+          );
+          if (closed) throw new Conflict("The shared desktop service is closed.");
+          if (!ready) throw new Conflict("Could not start the shared desktop display server.");
+        }
+
+        if (cdp && !(await cdp.isReady()) && chromeBin) {
+          if (closed) throw new Conflict("The shared desktop service is closed.");
+          const [width, height] = config.geometry.split("x");
+          const xdgConfig = join(config.stateDirectory, "xdg", "config");
+          const xdgCache = join(config.stateDirectory, "xdg", "cache");
+          mkdirSync(xdgConfig, { recursive: true, mode: 0o700 });
+          mkdirSync(xdgCache, { recursive: true, mode: 0o700 });
+          const proc = spawn(
+            chromeBin,
+            [
+              `--remote-debugging-port=${config.cdpPort}`,
+              `--user-data-dir=${profileDir}`,
+              "--no-first-run",
+              "--no-default-browser-check",
+              "--no-sandbox",
+              "--disable-gpu",
+              "--disable-dev-shm-usage",
+              "--window-position=0,0",
+              `--window-size=${width},${height}`,
+              "about:blank",
+            ],
+            {
+              stdio: "ignore",
+              env: {
+                ...process.env,
+                DISPLAY: config.display,
+                HOME: config.stateDirectory,
+                XDG_CONFIG_HOME: xdgConfig,
+                XDG_CACHE_HOME: xdgCache,
+              },
+            },
+          );
+          startedChrome = proc;
+          chromeProc = proc;
+          proc.once("error", () => {
+            if (chromeProc === proc) chromeProc = undefined;
+          });
+          proc.once("exit", () => {
+            if (chromeProc === proc) chromeProc = undefined;
+          });
+          const ready = await waitFor(
+            () => cdp.isReady(),
+            chromeReadyTimeoutMs,
+            () => closed || proc.exitCode !== null || proc.signalCode !== null,
+          );
+          if (closed) throw new Conflict("The shared desktop service is closed.");
+          if (!ready) throw new Conflict("Could not start the shared browser.");
+        }
+      } catch (error) {
+        await Promise.all([
+          terminateChildProcess(startedChrome, shutdownGraceMs),
+          terminateChildProcess(startedVnc, shutdownGraceMs),
+        ]);
+        if (startedChrome && chromeProc === startedChrome) chromeProc = undefined;
+        if (startedVnc && vncProc === startedVnc) vncProc = undefined;
+        throw error;
       }
     })().finally(() => {
       starting = undefined;
@@ -805,7 +1040,11 @@ export function createNativeComputerService(
         control.kind === "human"
           ? { kind: "human", name: control.actorName, mine: control.actorId === actorId }
           : control.kind === "bot"
-            ? { kind: "bot", name: options.botName?.(control.botId) || control.botId }
+            ? {
+                kind: "bot",
+                botId: control.botId,
+                name: options.botName?.(control.botId) || control.botId,
+              }
             : { kind: "idle" };
       return {
         available: true,
@@ -830,7 +1069,6 @@ export function createNativeComputerService(
           input.viewerId && /^[A-Za-z0-9_-]{16,200}$/.test(input.viewerId)
             ? input.viewerId
             : `viewer_${randomBytes(16).toString("base64url")}`;
-        viewers.set(viewerId, { actorId: input.actorId, actorName: input.actorName });
         return {
           ticket: randomBytes(24).toString("base64url"),
           path: "/api/display/ws",
@@ -923,7 +1161,7 @@ export function createNativeComputerService(
       const previousControl = control;
       control = { kind: "bot", botId: ctx.botId };
       try {
-        return await cdp.withPage(async (send) => {
+        return await cdp.withPage(async (send, onEvent) => {
           switch (action.name) {
             case "computer_screenshot": {
               const shot = await send("Page.captureScreenshot", { format: "png" });
@@ -990,20 +1228,13 @@ export function createNativeComputerService(
               return { scrolled: { deltaX: action.args.deltaX ?? 0, deltaY: action.args.deltaY } };
             }
             case "browser_navigate": {
-              const url = assertSafeBrowserUrl(action.args.url, allowPrivateHosts);
+              const url = await assertSafeBrowserUrlAsync(
+                action.args.url,
+                allowPrivateHosts,
+                options.lookup,
+              );
               await send("Page.enable");
-              const nav = await send("Page.navigate", { url });
-              if (typeof nav.errorText === "string" && nav.errorText)
-                throw new Error(`Navigation failed: ${nav.errorText}`);
-              await new Promise((resolve) => setTimeout(resolve, 600));
-              const info = await send("Runtime.evaluate", {
-                expression: "JSON.stringify({ url: location.href, title: document.title })",
-                returnByValue: true,
-              });
-              const parsed = JSON.parse(
-                String((info.result as { value?: string } | undefined)?.value || "{}"),
-              ) as { url?: string; title?: string };
-              return { url: parsed.url ?? url, title: parsed.title ?? "" };
+              return await navigateGuarded(send, onEvent, url);
             }
             case "browser_snapshot": {
               const evalResult = await send("Runtime.evaluate", {
@@ -1196,16 +1427,19 @@ export function createNativeComputerService(
   }
 
   async function close(): Promise<void> {
+    closed = true;
     for (const entry of [...handoffs.values()]) entry.settle("cancelled");
-    if (chromeProc) {
-      chromeProc.kill("SIGTERM");
-      chromeProc = undefined;
+    if (starting) {
+      await starting.catch(() => undefined);
     }
-    if (vncProc) {
-      vncProc.kill("SIGTERM");
-      vncProc = undefined;
-    }
-    viewers.clear();
+    const chrome = chromeProc;
+    const vnc = vncProc;
+    chromeProc = undefined;
+    vncProc = undefined;
+    await Promise.all([
+      terminateChildProcess(chrome, shutdownGraceMs),
+      terminateChildProcess(vnc, shutdownGraceMs),
+    ]);
     control = { kind: "idle" };
   }
 
