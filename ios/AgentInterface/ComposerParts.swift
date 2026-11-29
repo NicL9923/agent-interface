@@ -5,6 +5,64 @@ import UniformTypeIdentifiers
 /// The message text view. A UIKit text view, because SwiftUI's text field can neither take a
 /// pasted image nor tell a hardware Return from the on-screen keyboard's.
 struct ComposerTextView: UIViewRepresentable {
+  /// Padding inside the text view itself so the full 44pt composer row is a direct touch target.
+  static let contentInsets = UIEdgeInsets(top: 11, left: 6, bottom: 11, right: 6)
+  static let minimumHeight: CGFloat = 44
+
+  /// Tracks SwiftUI's last applied `focused` binding separately from UIKit delegate callbacks so
+  /// an intermediate `updateUIView` carrying a stale `focused` value right after a tap or dismiss
+  /// never undoes UIKit's responder change.
+  struct FocusSync: Equatable {
+    private(set) var lastBinding = false
+    private(set) var pendingFocus = false
+    private(set) var generation: UInt64 = 0
+
+    enum Action: Equatable {
+      case none
+      case focus(UInt64)
+      case blur(UInt64)
+    }
+
+    mutating func update(binding: Bool, editable: Bool, isFirstResponder: Bool) -> Action {
+      let bindingChanged = binding != lastBinding
+      if bindingChanged { lastBinding = binding }
+
+      if binding {
+        guard bindingChanged || pendingFocus else { return .none }
+        guard editable else {
+          pendingFocus = true
+          return .none
+        }
+        pendingFocus = false
+        guard !isFirstResponder else { return .none }
+        generation &+= 1
+        return .focus(generation)
+      } else {
+        pendingFocus = false
+        guard bindingChanged, isFirstResponder else { return .none }
+        generation &+= 1
+        return .blur(generation)
+      }
+    }
+
+    mutating func didBeginEditing() {
+      pendingFocus = false
+      generation &+= 1
+    }
+
+    mutating func didEndEditing() {
+      generation &+= 1
+    }
+  }
+
+  /// Computes the composer's height for one or more lines, including its internal touch insets.
+  static func fittedHeight(fitted: CGFloat, line: CGFloat, maximumLines: Int) -> CGFloat {
+    let verticalInset = contentInsets.top + contentInsets.bottom
+    let minimum = max(minimumHeight, line + verticalInset)
+    let maximum = max(minimum, line * CGFloat(maximumLines) + verticalInset)
+    return min(max(fitted, minimum), maximum).rounded(.up)
+  }
+
   @Binding var text: String
   var label: String
   var editable: Bool
@@ -27,17 +85,21 @@ struct ComposerTextView: UIViewRepresentable {
     view.font = .preferredFont(forTextStyle: .body)
     view.adjustsFontForContentSizeCategory = true
     view.backgroundColor = .clear
-    view.textContainerInset = .zero
+    view.textContainerInset = Self.contentInsets
     view.textContainer.lineFragmentPadding = 0
     view.accessibilityIdentifier = "messageComposer"
     view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+    view.onMoveToWindow = { [weak view, weak coordinator = context.coordinator] in
+      guard let view, let coordinator else { return }
+      coordinator.applyPendingWindowFocus(to: view)
+    }
     return view
   }
   func updateUIView(_ view: ComposerUITextView, context: Context) {
     context.coordinator.parent = self
     // Replacing the text mid-composition would drop the characters being composed.
     if view.text != text && view.markedTextRange == nil { view.text = text }
-    view.isEditable = editable
+    if view.isEditable != editable { view.isEditable = editable }
     view.readOnly = readOnly
     view.accessibilityLabel = label
     view.accessibilityHint = readOnly ? "Sending your message…" : nil
@@ -45,14 +107,27 @@ struct ComposerTextView: UIViewRepresentable {
     view.onPasteImages = onPasteImages
     view.onArrow = onArrow
     view.onPasteLongText = onPasteLongText
-    // Only a change asked for here moves focus. An update still carrying the value from before
-    // a tap must not take the keyboard away again.
-    guard focused != context.coordinator.focused else { return }
-    context.coordinator.focused = focused
-    if focused && editable && !view.isFirstResponder {
-      DispatchQueue.main.async { view.becomeFirstResponder() }
-    } else if !focused && view.isFirstResponder {
-      DispatchQueue.main.async { view.resignFirstResponder() }
+    switch context.coordinator.focusSync.update(binding: focused, editable: editable, isFirstResponder: view.isFirstResponder) {
+    case .none:
+      break
+    case .focus(let generation):
+      Task { @MainActor [weak view, weak coordinator = context.coordinator] in
+        guard let view, let coordinator, coordinator.focusSync.generation == generation else { return }
+        guard coordinator.parent.focused, coordinator.parent.editable, !view.isFirstResponder else { return }
+        guard view.window != nil else {
+          coordinator.awaitingWindowFocusGeneration = generation
+          return
+        }
+        coordinator.awaitingWindowFocusGeneration = nil
+        if !view.becomeFirstResponder() { coordinator.parent.focused = false }
+      }
+    case .blur(let generation):
+      context.coordinator.awaitingWindowFocusGeneration = nil
+      Task { @MainActor [weak view, weak coordinator = context.coordinator] in
+        guard let view, let coordinator, coordinator.focusSync.generation == generation else { return }
+        guard !coordinator.parent.focused, view.isFirstResponder else { return }
+        view.resignFirstResponder()
+      }
     }
   }
   /// A single line at rest; multiline drafts grow until they need to scroll.
@@ -60,14 +135,20 @@ struct ComposerTextView: UIViewRepresentable {
     guard let width = proposal.width, width > 0 else { return nil }
     let line = uiView.font?.lineHeight ?? 22
     let fitted = uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
-    return CGSize(width: width, height: min(max(fitted, line), line * CGFloat(maximumLines)).rounded(.up))
+    return CGSize(width: width, height: Self.fittedHeight(fitted: fitted, line: line, maximumLines: maximumLines))
   }
   func makeCoordinator() -> Coordinator { Coordinator(self) }
   final class Coordinator: NSObject, UITextViewDelegate {
     var parent: ComposerTextView
-    /// The focus last applied or reported.
-    var focused = false
+    var focusSync = FocusSync()
+    var awaitingWindowFocusGeneration: UInt64?
     init(_ parent: ComposerTextView) { self.parent = parent }
+    func applyPendingWindowFocus(to view: ComposerUITextView) {
+      guard let generation = awaitingWindowFocusGeneration, focusSync.generation == generation else { return }
+      awaitingWindowFocusGeneration = nil
+      guard view.window != nil, parent.focused, parent.editable, !view.isFirstResponder else { return }
+      if !view.becomeFirstResponder() { parent.focused = false }
+    }
     func textView(_ view: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
       !parent.readOnly
     }
@@ -80,11 +161,13 @@ struct ComposerTextView: UIViewRepresentable {
       parent.text = view.text
     }
     func textViewDidBeginEditing(_ view: UITextView) {
-      focused = true
+      awaitingWindowFocusGeneration = nil
+      focusSync.didBeginEditing()
       if !parent.focused { parent.focused = true }
     }
     func textViewDidEndEditing(_ view: UITextView) {
-      focused = false
+      awaitingWindowFocusGeneration = nil
+      focusSync.didEndEditing()
       if parent.focused { parent.focused = false }
     }
   }
@@ -95,9 +178,14 @@ final class ComposerUITextView: UITextView {
   var onPasteImages: (([Data]) -> Void)?
   var onArrow: ((Bool) -> Bool)?
   var onPasteLongText: ((String) -> Void)?
+  var onMoveToWindow: (() -> Void)?
   var readOnly = false
   /// Arrows this view took, so their release never reaches the text view either.
   private var takenArrows: Set<UIKeyboardHIDUsage> = []
+  override func didMoveToWindow() {
+    super.didMoveToWindow()
+    if window != nil { onMoveToWindow?() }
+  }
   /// Presses come only from hardware keyboards, so the on-screen Return still starts a line.
   override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
     guard presses.count == 1, let key = presses.first?.key else { return super.pressesBegan(presses, with: event) }

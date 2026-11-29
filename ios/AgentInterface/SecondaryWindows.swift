@@ -352,7 +352,7 @@ struct SecondaryConversationWindow: View {
       .accessibilityLabel("Send message")
     }
     .padding(6)
-    .glassSurface(RoundedRectangle(cornerRadius: 24, style: .continuous), interactive: true)
+    .glassSurface(RoundedRectangle(cornerRadius: 24, style: .continuous))
     .padding(.horizontal, 12).padding(.vertical, 8)
     .frame(maxWidth: 752).frame(maxWidth: .infinity)
   }

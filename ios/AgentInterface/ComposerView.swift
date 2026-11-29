@@ -94,7 +94,8 @@ struct ComposerView: View {
   }
   private var inputLineHeight: CGFloat {
     let _ = dynamicTypeSize
-    return max(44, UIFont.preferredFont(forTextStyle: .body).lineHeight + 22)
+    let line = UIFont.preferredFont(forTextStyle: .body).lineHeight
+    return ComposerTextView.fittedHeight(fitted: 0, line: line, maximumLines: 1)
   }
   private var card: some View {
     VStack(alignment: .leading, spacing: 6) {
@@ -118,7 +119,7 @@ struct ComposerView: View {
       }
       VoicePanel(voice: voice, disabled: voiceDisabled, bot: bot)
       footnotes
-    }.padding(4).glassSurface(RoundedRectangle(cornerRadius: 26, style: .continuous), interactive: true)
+    }.padding(4).glassSurface(RoundedRectangle(cornerRadius: 26, style: .continuous))
   }
   private var input: some View {
     // While a message is on its way the transcript shows it, so the box reads empty and is
@@ -134,10 +135,13 @@ struct ComposerView: View {
     )
     .overlay(alignment: .topLeading) {
       if store.composerDraft.text.isEmpty {
-        Text(placeholder).lineLimit(1).foregroundStyle(Palette.muted).allowsHitTesting(false).accessibilityHidden(true)
+        Text(placeholder).lineLimit(1).foregroundStyle(Palette.muted)
+          .padding(.top, ComposerTextView.contentInsets.top)
+          .padding(.leading, ComposerTextView.contentInsets.left)
+          .padding(.trailing, ComposerTextView.contentInsets.right)
+          .allowsHitTesting(false).accessibilityHidden(true)
       }
     }
-    .padding(.vertical, 11).padding(.horizontal, 6).frame(minHeight: 44)
     .opacity(store.draftReady ? 1 : 0.6)
   }
   private var placeholder: String {
