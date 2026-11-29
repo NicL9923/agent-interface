@@ -7,6 +7,11 @@ import {
   type LoginInputOutcome,
 } from "../harness/native-vault.js";
 import { visibleScopes, type SecretRepository } from "../store-secrets.js";
+import {
+  ComputerLeaseError,
+  sharedComputerLock,
+  type ComputerLeaseLock,
+} from "./computer-tools.js";
 import { toolDefinition, toolFailure, toolResult, type McpToolProvider } from "./mac-tools.js";
 import type { McpBotContext } from "./wildbots-mcp.js";
 
@@ -155,8 +160,14 @@ export function createVaultMcpTools({
   onRequestLogin,
   onRequestCode,
   now = Date.now,
+  lock = sharedComputerLock,
+  assertSession,
 }: {
   secrets: SecretRepository;
+  /** Serializes browser input with computer actions and handoffs. */
+  lock?: ComputerLeaseLock;
+  /** Throws when the assistant's session is no longer valid. Checked after a person answers. */
+  assertSession?: (ctx: McpBotContext) => void;
   browserBridge?: BrowserPageBridge;
   onRequestLogin?: (
     input: { origin: string; label: string; purpose: string; context: McpBotContext },
@@ -227,13 +238,18 @@ export function createVaultMcpTools({
               "Saved login not found in this assistant's vault.",
             );
           const expectedOrigins = [...new Set([login.origin, ...(login.allowedOrigins ?? [])])];
-          const filled = await browserBridge.fillLoginFields(
-            {
-              expectedOrigins,
-              identifier: login.identifier,
-              password: login.password,
-              submit: parsed.data.submit ?? false,
-            },
+          const { password } = login;
+          const filled = await lock.run(
+            (lease) =>
+              browserBridge.fillLoginFields(
+                {
+                  expectedOrigins,
+                  identifier: login.identifier,
+                  password,
+                  submit: parsed.data.submit ?? false,
+                },
+                lease,
+              ),
             signal,
           );
           return toolResult({
@@ -265,12 +281,16 @@ export function createVaultMcpTools({
             return toolFailure("no_otp", "This saved login does not have an authenticator secret.");
           const expectedOrigins = [...new Set([login.origin, ...(login.allowedOrigins ?? [])])];
           const code = generateTotpCode(login.otpSecret, now());
-          const filled = await browserBridge.fillTotpField(
-            {
-              expectedOrigins,
-              code,
-              submit: parsed.data.submit ?? false,
-            },
+          const filled = await lock.run(
+            (lease) =>
+              browserBridge.fillTotpField(
+                {
+                  expectedOrigins,
+                  code,
+                  submit: parsed.data.submit ?? false,
+                },
+                lease,
+              ),
             signal,
           );
           return toolResult({
@@ -336,14 +356,18 @@ export function createVaultMcpTools({
           );
           if (outcome.status === "cancelled")
             return toolResult({ ok: true, value: { status: "cancelled" } });
-          const filled = await browserBridge.fillTotpField(
-            {
-              expectedOrigins: [origin],
-              code: outcome.code,
-              submit: parsed.data.submit ?? false,
-            },
-            signal,
-          );
+          // A person may answer long after the request; the assistant could have changed since.
+          const filled = await lock.run((lease) => {
+            assertSession?.(ctx);
+            return browserBridge.fillTotpField(
+              {
+                expectedOrigins: [origin],
+                code: outcome.code,
+                submit: parsed.data.submit ?? false,
+              },
+              lease,
+            );
+          }, signal);
           return toolResult({
             ok: true,
             value: {
@@ -358,6 +382,7 @@ export function createVaultMcpTools({
         return toolFailure("unknown_tool", "Unknown vault tool.");
       } catch (error) {
         if (signal?.aborted) return toolFailure("cancelled", "The vault action was cancelled.");
+        if (error instanceof ComputerLeaseError) return toolFailure(error.code, error.message);
         const message =
           error instanceof Error ? error.message : "The vault sign-in action could not complete.";
         return toolFailure("failed", secrets.redactForBot(ctx.botId, message));
