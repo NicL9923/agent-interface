@@ -491,6 +491,12 @@ describe("shared computer MCP tools", () => {
     expect(
       await tools.callTool(one, "computer_request_handoff", { ...handoffInput, reason: "\u200b" }),
     ).toMatchObject(fail("invalid_arguments"));
+    // Advertised JSON Schemas must stay compatible with RE2/Go JSON Schema 2020-12 validators
+    // (no JS-only \uXXXX or \xXX escape sequences in regex patterns).
+    for (const tool of tools.listTools(one)) {
+      const serialized = JSON.stringify(tool.inputSchema);
+      expect(serialized, tool.name).not.toMatch(/\\\\[ux][0-9a-fA-F]{2,4}/);
+    }
     expect(onHandoffRequest).not.toHaveBeenCalled();
     expect(await tools.callTool(one, "computer_request_handoff", handoffInput)).toMatchObject(
       fail("declined"),
