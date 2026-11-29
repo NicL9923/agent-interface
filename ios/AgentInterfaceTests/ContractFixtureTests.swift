@@ -114,7 +114,7 @@ private typealias Check = @MainActor (Data) throws -> Void
     "card-state-save": check(ReplyCardState.self) { XCTAssertEqual($0.checkedIds, ["milk"]); XCTAssertTrue($0.notes.isEmpty) },
     "computer": check(ComputerStatus.self) {
       XCTAssertTrue($0.available); XCTAssertEqual($0.running, true); XCTAssertEqual($0.control.kind, "bot")
-      XCTAssertEqual($0.detail, "garden is using the computer")
+      XCTAssertEqual($0.detail, "Garden is using the computer")
     },
     "connection-retry": check(RuntimeStatus.self) { XCTAssertTrue($0.connected); XCTAssertNotNil($0.retryAt) },
     "conversation": check(Conversation.self) {
