@@ -733,6 +733,54 @@ describe("persistent session continuity", () => {
     s1.emit({ type: "turn.completed", turnId: r4.runId!, text: "Welcome!" });
   });
 
+  it("saves only the run IDs that still own rows above the watermark", async () => {
+    const { store, codex, runtime } = createEnv();
+    const bot = await createBot(runtime);
+    const delivery = (id: string, text: string) =>
+      store.transcripts.appendMessages(
+        bot.id,
+        [
+          {
+            id,
+            role: "assistant",
+            text,
+            origin: {
+              kind: "scheduled",
+              visibility: "conversation",
+              name: "Alert",
+              title: "Alert",
+            },
+          },
+        ],
+        "harness",
+      );
+    const idle = () =>
+      vi.waitFor(async () =>
+        expect((await runtime.conversation(bot.id)).activity.state).toBe("idle"),
+      );
+    const r1 = await runtime.submit(submitReq(bot.id, "req-prune-1", "First"));
+    await vi.waitFor(() => expect(codex.opened[0]?.turns).toHaveLength(1));
+    const s1 = codex.opened[0]!;
+    delivery("prune-delivery-1", "[Cron delivery: Alert]\n\nOne.");
+    s1.emit({ type: "turn.completed", turnId: r1.runId!, text: "Reply one." });
+    await idle();
+    expect(store.sessions.getSession(bot.id)?.seenRunIds).toEqual([r1.runId]);
+
+    const r2 = await runtime.submit(submitReq(bot.id, "req-prune-2", "Second"));
+    await vi.waitFor(() => expect(s1.turns).toHaveLength(2));
+    delivery("prune-delivery-2", "[Cron delivery: Alert]\n\nTwo.");
+    s1.emit({ type: "turn.completed", turnId: r2.runId!, text: "Reply two." });
+    await idle();
+    // Turn one's rows now sit below the watermark, so only turn two can still be replayed.
+    expect(store.sessions.getSession(bot.id)?.seenRunIds).toEqual([r2.runId]);
+
+    const r3 = await runtime.submit(submitReq(bot.id, "req-prune-3", "Third"));
+    await vi.waitFor(() => expect(s1.turns).toHaveLength(3));
+    s1.emit({ type: "turn.completed", turnId: r3.runId!, text: "Reply three." });
+    await idle();
+    expect(store.sessions.getSession(bot.id)?.seenRunIds).toEqual([]);
+  });
+
   it("keeps skipping the turn's own reply after a restart resumes the provider session", async () => {
     const { store, files, dir, codex, runtime } = createEnv();
     const bot = await createBot(runtime);

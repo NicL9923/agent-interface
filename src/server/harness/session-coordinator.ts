@@ -189,8 +189,8 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
       lastSeq?: number;
       memoryHash?: string;
       tasksHash?: string;
-      runId?: string;
-      clearSeenRunIds?: boolean;
+      /** Replaces the turns whose rows sit above `lastSeq` that the session already took part in. */
+      seenRunIds?: readonly string[];
       persist?: boolean;
     },
   ) {
@@ -200,8 +200,7 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
       live.lastSeq = update.lastSeq;
     if (update.memoryHash !== undefined) live.syncedMemoryHash = update.memoryHash;
     if (update.tasksHash !== undefined) live.syncedTasksHash = update.tasksHash;
-    if (update.clearSeenRunIds) live.seenRunIds.clear();
-    if (update.runId) live.seenRunIds.add(update.runId);
+    if (update.seenRunIds) live.seenRunIds = new Set(update.seenRunIds);
     if (update.persist && this.sessions) {
       const providerSessionId = live.session.providerSessionId ?? live.providerSessionId;
       if (providerSessionId) {

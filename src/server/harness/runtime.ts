@@ -843,11 +843,26 @@ export function createHarnessRuntime({
       const syncedSeq = hasMidTurnOutOfBand
         ? Math.min(turn.lastWrittenSeq, outOfBand.seq! - 1)
         : turn.lastWrittenSeq;
+      // Keep only the run IDs that still own rows above the new watermark; the rest can no
+      // longer be replayed, so they would only grow the saved session.
+      const live = coordinator.liveInfo(botId);
+      const watermark = Math.max(live?.lastSeq ?? 0, syncedSeq);
+      const candidates = hasMidTurnOutOfBand ? [...(live?.seenRunIds ?? []), turn.runId] : [];
+      const seenRunIds = candidates.length
+        ? (
+            store.db
+              .prepare(
+                `SELECT DISTINCT run_id FROM transcript_messages
+                 WHERE bot_id=? AND seq>? AND run_id IN (${candidates.map(() => "?").join(",")})`,
+              )
+              .all(botId, watermark, ...candidates) as { run_id: string }[]
+          ).map((row) => row.run_id)
+        : [];
       coordinator.markSynced(botId, {
         lastSeq: syncedSeq,
         memoryHash: turn.syncedSnapshot?.memoryHash,
         tasksHash: turn.syncedSnapshot?.tasksHash,
-        ...(hasMidTurnOutOfBand ? { runId: turn.runId } : { clearSeenRunIds: true }),
+        seenRunIds,
         persist: !turn.fallbackAttempted,
       });
     }

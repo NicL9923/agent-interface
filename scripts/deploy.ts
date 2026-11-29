@@ -13,6 +13,8 @@ export const DEFAULT_HOST = "hermes-prod";
 export const DEFAULT_REMOTE_ROOT = "/home/nicolas/.local/share/agent-interface";
 export const DEFAULT_SERVICE = "agent-interface.service";
 export const DEFAULT_HEALTH_URL = "http://127.0.0.1:3000/api/health/ready";
+/** flock's exit status when another deploy holds the host lock. */
+const LOCK_BUSY = 75;
 
 function shQuote(value: string): string {
   return `'${value.replace(/'/g, `'\\''`)}'`;
@@ -62,15 +64,6 @@ HEALTH_URL=${qUrl}
 SKIP_BACKUP=${backupFlag}
 KEEP=${options.keepReleases}
 
-# One deploy or rollback at a time per host: two runs that overlap could otherwise prune, roll back
-# or delete the release the other one just made live. The lock ends with this shell.
-exec 9>"$ROOT/deploy.lock"
-if ! flock -n 9; then
-  echo "Another deploy is running on this host; nothing was changed. Try again when it finishes." >&2
-  rm -f "$TARBALL"
-  exit 1
-fi
-
 SWAPPED=0
 cleanup() {
   status=$?
@@ -92,15 +85,12 @@ tar -xzf "$TARBALL" -C "$REL_DIR"
 rm -f "$TARBALL"
 
 cd "$REL_DIR"
-# One pin for CI and production: the release's own .bun-version picks the Bun that builds and
-# checks it, falling back to whichever Bun is on PATH.
+# One pin for CI and production: the release's own .bun-version names the Bun under runtime/
+# that builds it, and the launcher systemd runs (scripts/bun-launch.sh) uses that same binary.
 BUN_VERSION="$(tr -d '[:space:]' < .bun-version)"
 BUN_BIN="$ROOT/runtime/bun-v$BUN_VERSION/bun"
 if [ ! -x "$BUN_BIN" ]; then
-  BUN_BIN="$(command -v bun || true)"
-fi
-if [ -z "$BUN_BIN" ]; then
-  echo "Bun $BUN_VERSION was not found under $ROOT/runtime or on PATH." >&2
+  echo "Bun $BUN_VERSION is not installed at $BUN_BIN; install it there before deploying." >&2
   exit 1
 fi
 PATH="$(dirname "$BUN_BIN"):$PATH"
@@ -108,9 +98,9 @@ PATH="$(dirname "$BUN_BIN"):$PATH"
 pnpm install --frozen-lockfile
 pnpm run build
 pnpm run build:server:bun
-# The same check systemd runs before start, so a wrong Bun or a missing bundle fails here, before
-# the release goes live.
-node scripts/bun-service-check.mjs "$BUN_BIN"
+# The same check systemd runs before start, through the same launcher, so a wrong Bun or a missing
+# bundle fails here, before the release goes live.
+WILDBOTS_RUNTIME_DIR="$ROOT/runtime" sh scripts/bun-launch.sh check
 
 if [ -n "$PREV" ] && [ -d "$PREV/dist/client/assets" ]; then
   node -e 'console.log(JSON.stringify({ assets: process.argv[1] }))' "$PREV/dist/client/assets" > "$REL_DIR/dist/previous-release.json"
@@ -250,11 +240,23 @@ export function main(argv = process.argv.slice(2)): number {
     skipBackup: Boolean(values["skip-backup"]),
     keepReleases,
   });
-  const result = spawnSync("ssh", [values.host, "bash", "-s"], {
-    input: remoteScript,
-    encoding: "utf8",
-    stdio: ["pipe", "inherit", "inherit"],
-  });
+  // One deploy or rollback at a time per host: two that overlap could prune, roll back or delete
+  // the release the other just made live. flock holds the lock until the whole script, cleanup and
+  // rollback included, has ended, and --close keeps it out of the processes the script starts, so a
+  // build step that leaves a child behind cannot hold the next deploy off.
+  const lockPath = `${values["remote-root"]}/deploy.lock`;
+  const result = spawnSync(
+    "ssh",
+    [values.host, `flock --close -n -E ${LOCK_BUSY} ${shQuote(lockPath)} bash -s`],
+    { input: remoteScript, encoding: "utf8", stdio: ["pipe", "inherit", "inherit"] },
+  );
+  if (result.status === LOCK_BUSY) {
+    console.error(
+      "Another deploy is running on this host; nothing was changed. Try again when it finishes.",
+    );
+    spawnSync("ssh", [values.host, `rm -f ${shQuote(tarballRemote)}`], { stdio: "inherit" });
+    return 1;
+  }
   return result.status ?? 1;
 }
 

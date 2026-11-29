@@ -52,9 +52,9 @@ To install a new Bun on the host:
    [Bun releases](https://github.com/oven-sh/bun/releases) page, check it against the
    release's checksum, and put its `bun` binary at `APP_BASE/runtime/bun-vX.Y.Z/bun`.
    Keep each version in its own directory.
-2. Deploy. The deploy script prefers `runtime/bun-v$(cat .bun-version)/bun`, falls back to
-   the first `bun` on `PATH`, builds with it, and runs the service check below before the
-   release goes live.
+2. Deploy. The deploy script builds with `runtime/bun-v$(cat .bun-version)/bun` and stops,
+   before anything is swapped, when that binary is missing. It then runs the launcher's
+   service check, the one systemd runs, before the release goes live.
 
 The service check refuses a Bun whose version is not the pin and a release without its
 server bundle:
@@ -74,7 +74,9 @@ pnpm exec tsx scripts/deploy.ts --host HOST --ref COMMIT
 
 `--dry-run` resolves the commit and prints the plan. The script archives the commit with
 `git archive`, uploads it into the host's 0700 `staging/` folder, and runs one
-`set -euo pipefail` script there:
+`set -euo pipefail` script there under `flock` on `APP_BASE/deploy.lock`, so a second deploy
+started meanwhile changes nothing and exits 1. Each release name carries a random suffix, so
+two deploys of one commit never share a directory:
 
 1. Unpack into `releases/<name>`, then `pnpm install --frozen-lockfile`, `pnpm run build`
    and `pnpm run build:server:bun`.

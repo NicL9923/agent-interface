@@ -3,6 +3,7 @@
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import {
   chmodSync,
+  copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -36,6 +37,7 @@ describe("scripts/deploy.ts", () => {
   let remoteRoot: string;
   let logFile: string;
   let prevRelease: string;
+  let pinnedBun: string;
 
   beforeEach(() => {
     tmp = mkdtempSync(join(tmpdir(), "wildbots-deploy-test-"));
@@ -59,9 +61,14 @@ describe("scripts/deploy.ts", () => {
       'import { appendFileSync } from "node:fs";\nappendFileSync(process.env.CALLS_LOG, `bun-check ${process.argv[2]}\\n`);\nprocess.exit(process.env.FAIL_BUN_CHECK ? 1 : 0);\n',
       "utf8",
     );
+    copyFileSync(
+      join(REPO_ROOT, "scripts", "bun-launch.sh"),
+      join(repo, "scripts", "bun-launch.sh"),
+    );
     execFileSync("git", ["add", "."], { cwd: repo });
     execFileSync("git", ["commit", "-q", "-m", "initial"], { cwd: repo });
 
+    pinnedBun = join(remoteRoot, "runtime", "bun-v9.9.9", "bun");
     prevRelease = join(remoteRoot, "releases", "release-prev");
     mkdirSync(join(prevRelease, "dist", "client", "assets"), { recursive: true });
     symlinkSync(prevRelease, join(remoteRoot, "current"));
@@ -90,10 +97,10 @@ const { spawnSync } = require("node:child_process");
 const fs = require("node:fs");
 const rest = process.argv.slice(3);
 const env = { ...process.env, PATH: ${JSON.stringify(binDir)} + ${JSON.stringify(delimiter)} + process.env.PATH };
-const streamed = rest.join(" ") === "bash -s";
-const proc = streamed
-  ? spawnSync("bash", ["-s"], { input: fs.readFileSync(0, "utf8"), encoding: "utf8", env, stdio: ["pipe", "inherit", "inherit"] })
-  : spawnSync("bash", ["-c", rest.join(" ")], { encoding: "utf8", env, stdio: "inherit" });
+const command = rest.join(" ");
+const proc = command.endsWith("bash -s")
+  ? spawnSync("bash", ["-c", command], { input: fs.readFileSync(0, "utf8"), encoding: "utf8", env, stdio: ["pipe", "inherit", "inherit"] })
+  : spawnSync("bash", ["-c", command], { encoding: "utf8", env, stdio: "inherit" });
 process.exit(proc.status ?? 1);
 `,
     );
@@ -102,9 +109,15 @@ process.exit(proc.status ?? 1);
       `#!/usr/bin/env bash
 echo "pnpm $*" >> ${JSON.stringify(logFile)}
 mkdir -p dist/client/assets
+# A build step that leaves a background child behind, holding whatever descriptors it inherited.
+if [ -n "\${LEAVE_CHILD:-}" ] && [ "$1" = install ]; then
+  sleep 30 >/dev/null 2>&1 &
+  echo $! >> ${JSON.stringify(join(tmp, "children"))}
+fi
 `,
     );
-    makeExecutable(join(binDir, "bun"), "#!/usr/bin/env bash\necho 9.9.9\n");
+    mkdirSync(join(remoteRoot, "runtime", "bun-v9.9.9"), { recursive: true });
+    makeExecutable(pinnedBun, "#!/usr/bin/env bash\necho 9.9.9\n");
     // The first restart fails when FAIL_FIRST_RESTART is set; later ones pass.
     makeExecutable(
       join(binDir, "systemctl"),
@@ -194,7 +207,7 @@ fi
     const env = installFakes('{"ok":true}');
     const result = spawnSync(TSX_BIN, deployArgs(), { env, encoding: "utf8" });
     expect(result.status, result.stdout + result.stderr).toBe(0);
-    expect(readFileSync(logFile, "utf8")).toContain(`bun-check ${join(binDir, "bun")}`);
+    expect(readFileSync(logFile, "utf8")).toContain(`bun-check ${realpathSync(pinnedBun)}`);
     expect(readdirSync(join(remoteRoot, "staging"))).toEqual([]);
     expect(statSync(join(remoteRoot, "staging")).mode & 0o777).toBe(0o700);
   });
@@ -274,6 +287,32 @@ fi
     expect(made.map((name) => join(remoteRoot, "releases", name))).toContain(
       readlinkSync(join(remoteRoot, "current")),
     );
+  });
+
+  it("refuses to build with a Bun from PATH when the pinned Bun is not installed under runtime", () => {
+    const env = installFakes('{"ok":true}');
+    rmSync(pinnedBun);
+    makeExecutable(join(binDir, "bun"), "#!/usr/bin/env bash\necho 9.9.9\n");
+    const result = spawnSync(TSX_BIN, deployArgs(), { env, encoding: "utf8" });
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain(`Bun 9.9.9 is not installed at ${pinnedBun}`);
+    expect(realpathSync(join(remoteRoot, "current"))).toBe(realpathSync(prevRelease));
+    expect(readdirSync(join(remoteRoot, "releases"))).toEqual(["release-prev"]);
+  });
+
+  it("does not let a child a build step left behind hold the lock against the next deploy", () => {
+    const env = { ...installFakes('{"ok":true}'), LEAVE_CHILD: "1" };
+    const children = join(tmp, "children");
+    try {
+      for (let i = 0; i < 2; i++) {
+        const result = spawnSync(TSX_BIN, deployArgs(), { env, encoding: "utf8" });
+        expect(result.status, result.stdout + result.stderr).toBe(0);
+      }
+    } finally {
+      if (existsSync(children))
+        for (const pid of readFileSync(children, "utf8").split("\n").filter(Boolean))
+          spawnSync("kill", [pid]);
+    }
   });
 
   it("rejects --keep-releases below two", () => {
