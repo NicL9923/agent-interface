@@ -1,6 +1,11 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { harnessIconKey, providerIconKey, providerIconPaths } from "../src/shared/provider-icon";
+import {
+  harnessIconKey,
+  providerIconKey,
+  providerIconPaths,
+  resolveProviderIconKey,
+} from "../src/shared/provider-icon";
 
 describe("providerIconKey", () => {
   it.each([
@@ -14,7 +19,8 @@ describe("providerIconKey", () => {
     ["codex", "openai"],
     ["gemini", "google"],
     ["google", "google"],
-    ["antigravity", "google"],
+    ["antigravity", "antigravity"],
+    ["agy", "antigravity"],
     ["google-gemini-cli", "google"],
     ["google-ai-studio", "google"],
     ["xai", "xai"],
@@ -39,9 +45,15 @@ describe("providerIconKey", () => {
   it("maps native harnesses to their provider mark", () => {
     expect(harnessIconKey("codex")).toBe("openai");
     expect(harnessIconKey("claude-code")).toBe("anthropic");
-    expect(harnessIconKey("antigravity")).toBe("google");
+    expect(harnessIconKey("antigravity")).toBe("antigravity");
     expect(harnessIconKey("grok")).toBe("xai");
     expect(harnessIconKey("pi")).toBe("generic");
+  });
+  it("prefers the Antigravity logo for Google models running on Antigravity", () => {
+    expect(resolveProviderIconKey("google", "antigravity")).toBe("antigravity");
+    expect(resolveProviderIconKey("gemini", "antigravity")).toBe("antigravity");
+    expect(resolveProviderIconKey("google", "pi")).toBe("google");
+    expect(resolveProviderIconKey("google", undefined)).toBe("google");
   });
   it("draws the iOS marks from the same paths, as ios/tools/sync-provider-icons.mjs writes them", () => {
     const catalog = "ios/AgentInterface/Assets.xcassets/ProviderIcons";

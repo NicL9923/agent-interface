@@ -10,7 +10,8 @@ final class ChatChromeTests: XCTestCase {
     let cases: [(String?, ProviderIconKey)] = [
       ("anthropic", .anthropic), ("claude", .anthropic), ("claude-code", .anthropic),
       ("openai", .openai), ("openai-codex", .openai), ("openai-api", .openai), ("chatgpt", .openai),
-      ("gemini", .google), ("google", .google), ("google-gemini-cli", .google), ("google-ai-studio", .google),
+      ("gemini", .google), ("google", .google), ("antigravity", .antigravity), ("agy", .antigravity),
+      ("google-gemini-cli", .google), ("google-ai-studio", .google),
       ("xai", .xai), ("xai-oauth", .xai), ("grok", .xai), ("x-ai", .xai),
       ("openrouter", .openrouter), ("nous", .nous), ("nous-portal", .nous),
       ("ollama", .ollama), ("ollama-cloud", .ollama), ("mistral", .mistral), ("deepseek", .deepseek),
@@ -18,6 +19,9 @@ final class ChatChromeTests: XCTestCase {
       ("custom:house", .generic), ("lmstudio", .generic), ("openaix", .generic), ("", .generic), (nil, .generic),
     ]
     for (slug, key) in cases { XCTAssertEqual(ProviderIconKey.key(for: slug), key, slug ?? "nil") }
+    XCTAssertEqual(ProviderIconKey.key(for: "google", harness: "antigravity"), .antigravity)
+    XCTAssertEqual(ProviderIconKey.key(for: "gemini", harness: "antigravity"), .antigravity)
+    XCTAssertEqual(ProviderIconKey.key(for: "google", harness: "pi"), .google)
   }
   func testEveryMarkIsInTheAssetCatalog() {
     for key in ProviderIconKey.allCases {

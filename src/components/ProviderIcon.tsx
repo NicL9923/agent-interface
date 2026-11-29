@@ -1,4 +1,4 @@
-import { harnessIconKey, providerIconKey, providerIconPaths } from "../shared/provider-icon";
+import { providerIconPaths, resolveProviderIconKey } from "../shared/provider-icon";
 
 /** A small monochrome provider mark in the current text color. The name beside it is the label, so it is decorative. */
 export function ProviderIcon({
@@ -12,9 +12,7 @@ export function ProviderIcon({
   size?: number;
   className?: string;
 }) {
-  const fromProvider = providerIconKey(provider);
-  const key =
-    fromProvider !== "generic" ? fromProvider : harness ? harnessIconKey(harness) : fromProvider;
+  const key = resolveProviderIconKey(provider, harness);
   return (
     <svg
       className={className}
