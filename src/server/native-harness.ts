@@ -15,7 +15,11 @@ import { createMacMcpTools, type MacLinkRelay } from "./mcp/mac-tools.js";
 import { createTaskMcpTools } from "./mcp/task-tools.js";
 import { createTranscriptMcpTools } from "./mcp/transcript-tools.js";
 import { createVaultMcpTools } from "./mcp/vault-tools.js";
-import { createWildbotsMcpServer, type McpToolProvider } from "./mcp/wildbots-mcp.js";
+import {
+  assertBotSession,
+  createWildbotsMcpServer,
+  type McpToolProvider,
+} from "./mcp/wildbots-mcp.js";
 import { createMemoryMcpTools } from "./memory-learning.js";
 import type { MemorySkillsRepository } from "./store-memory.js";
 import type { Store } from "./store.js";
@@ -91,7 +95,7 @@ export function memoryToolProvider(
  * sessions are reused across turns; a bearer-token MCP session is minted only when a harness
  * session is actually opened, and revoked when that session is disposed.
  */
-function wildbotsServer(mcp: WildbotsMcp, bot: ManagedBotRecord): HarnessMcpServerSpec {
+export function wildbotsServer(mcp: WildbotsMcp, bot: ManagedBotRecord): HarnessMcpServerSpec {
   const ownerId = bot.ownerId || undefined;
   return {
     name: "wildbots",
@@ -103,12 +107,14 @@ function wildbotsServer(mcp: WildbotsMcp, bot: ManagedBotRecord): HarnessMcpServ
       ownerId,
       shared: bot.shared,
     }),
-    open: ({ sessionKey }) =>
+    // `scheduled` is the session's origin: interactive chats pass false, routines pass true.
+    open: ({ sessionKey, scheduled }) =>
       mcp.createSessionSpec({
         botId: bot.id,
         ownerId,
         shared: bot.shared,
         sessionKey,
+        ...(scheduled === undefined ? {} : { scheduled }),
       }),
   };
 }
@@ -181,6 +187,7 @@ export async function composeServerRuntime({
     createMacMcpTools({ store, relay }),
     createVaultMcpTools({
       secrets: store.secrets,
+      assertSession: (ctx) => assertBotSession(store, ctx),
       browserBridge: computer.enabled ? computer.browserBridge : undefined,
       onRequestLogin: async ({ origin, label, purpose, context }, signal) => {
         if (!requestLogin) throw new Error("Interactive login requests are not ready yet.");

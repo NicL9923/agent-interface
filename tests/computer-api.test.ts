@@ -10,6 +10,7 @@ import { installAuth, hash } from "../src/server/auth.js";
 import { installComputerRoutes, socketFrameLimit } from "../src/server/computer.js";
 import { loadConfig } from "../src/server/config.js";
 import { Store } from "../src/server/store.js";
+import type { ComputerStatus } from "../src/shared/computer.js";
 import type { Runtime } from "../src/shared/types.js";
 import { fakeRuntime, signIn } from "./helpers/server.js";
 import { errorHandler } from "../src/server/http-error.js";
@@ -765,6 +766,45 @@ it("declines a handoff only for an assistant the member can see, with a validate
   });
   s.computerRequest.mockImplementation(async () => ({ status: "maybe" }) as never);
   expect((await decline(s.one, body)).statusCode).toBe(502);
+});
+
+it("names the acting assistant on the desktop only to members who can see it, checked by ID", async () => {
+  const s = await setup();
+  // The assistant's display name is not its ID: the name `Ranch Hand` belongs to the ID `ranch-hand`.
+  s.store.savePresentation("ranch-hand", { shared: false, ownerId: "two" });
+  const control = async (headers: typeof s.one, native: ComputerStatus["control"]) => {
+    s.computerRequest.mockImplementation(async () => ({
+      available: true,
+      running: true,
+      browserReady: true,
+      label: "Household computer",
+      control: native,
+      terminal: { available: false, target: "" },
+    }));
+    const res = await s.app.inject({ method: "GET", url: "/api/computer", headers });
+    expect(res.statusCode).toBe(200);
+    return res.json().control;
+  };
+  const acting: ComputerStatus["control"] = {
+    kind: "bot",
+    botId: "ranch-hand",
+    name: "Ranch Hand",
+  };
+  expect(await control(s.two, acting)).toEqual(acting);
+  // Another member learns that an assistant is working, but neither its ID nor its name.
+  expect(await control(s.one, acting)).toEqual({ kind: "bot" });
+  // A native desktop that does not report the ID fails closed, even for a name that is public.
+  expect(await control(s.two, { kind: "bot", name: "Ranch Hand" })).toEqual({ kind: "bot" });
+  s.store.savePresentation("porch", { shared: true });
+  expect(await control(s.one, { kind: "bot", botId: "porch", name: "Porch" })).toEqual({
+    kind: "bot",
+    botId: "porch",
+    name: "Porch",
+  });
+  expect(await control(s.one, { kind: "human", mine: false })).toEqual({
+    kind: "human",
+    mine: false,
+  });
 });
 
 it("refuses terminal commands with line breaks, control characters, or excessive length", async () => {

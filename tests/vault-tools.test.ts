@@ -1,0 +1,122 @@
+import { afterEach, describe, expect, it } from "vitest";
+import type { BrowserPageBridge } from "../src/server/harness/native-computer.js";
+import { ComputerLeaseLock } from "../src/server/mcp/computer-tools.js";
+import { createVaultMcpTools } from "../src/server/mcp/vault-tools.js";
+import { SecretRepository } from "../src/server/store-secrets.js";
+import { Store } from "../src/server/store.js";
+import { Conflict } from "../src/shared/errors.js";
+
+const ctx = { botId: "bot", ownerId: "alice", shared: false };
+const login = {
+  id: "bank",
+  label: "Bank",
+  origin: "https://bank.example",
+  identifierType: "username",
+  identifier: "alice",
+  password: "hunter2",
+  otpSecret: "JBSWY3DPEHPK3PXP",
+};
+
+function deferred<T = void>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => (resolve = done));
+  return { promise, resolve };
+}
+
+const stores: Store[] = [];
+afterEach(() => stores.splice(0).forEach((store) => store.close()));
+
+function fixture(
+  options: { onRequestCode?: () => Promise<{ status: "submitted"; code: string }> } = {},
+) {
+  const store = new Store(":memory:");
+  stores.push(store);
+  const secrets = new SecretRepository(store);
+  secrets.setSecret({ kind: "bot", id: "bot" }, "login:bank", JSON.stringify(login), "alice");
+  const events: string[] = [];
+  const gate = deferred();
+  let holdFill = false;
+  const browserBridge: BrowserPageBridge = {
+    currentOrigin: async () => ({ origin: login.origin, url: login.origin }),
+    async fillLoginFields() {
+      events.push("login:start");
+      if (holdFill) await gate.promise;
+      events.push("login:end");
+      return { origin: login.origin, filledUsername: true, filledPassword: true, submitted: false };
+    },
+    async fillTotpField() {
+      events.push("totp:start");
+      if (holdFill) await gate.promise;
+      events.push("totp:end");
+      return { origin: login.origin, filledCode: true, submitted: false };
+    },
+  };
+  const lock = new ComputerLeaseLock();
+  let session = true;
+  const tools = createVaultMcpTools({
+    secrets,
+    browserBridge,
+    lock,
+    assertSession: () => {
+      if (!session) throw new Conflict("This assistant's session is no longer available.");
+    },
+    onRequestCode: options.onRequestCode,
+  });
+  return {
+    tools,
+    lock,
+    events,
+    gate,
+    hold: () => (holdFill = true),
+    endSession: () => (session = false),
+  };
+}
+
+describe("vault browser tools", () => {
+  it("fills inside the shared computer lock, so a computer action waits its turn", async () => {
+    const f = fixture();
+    f.hold();
+    const fill = f.tools.callTool(ctx, "vault_login_fill", { login_id: "bank" });
+    await Promise.resolve();
+    const other = f.lock.run(async () => {
+      f.events.push("other");
+    });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(f.events).toEqual(["login:start"]);
+    f.gate.resolve();
+    await Promise.all([fill, other]);
+    expect(f.events).toEqual(["login:start", "login:end", "other"]);
+  });
+
+  it("refuses a vault fill while a person holds the computer", async () => {
+    const f = fixture();
+    const handoff = deferred();
+    const held = f.lock.runHandoff(() => handoff.promise);
+    await Promise.resolve();
+    expect(await f.tools.callTool(ctx, "vault_totp_fill", { login_id: "bank" })).toMatchObject({
+      isError: true,
+      structuredContent: { error: { code: "handoff_active" } },
+    });
+    expect(f.events).toEqual([]);
+    handoff.resolve();
+    await held;
+  });
+
+  it("does not enter a code a person supplied after the assistant's session ended", async () => {
+    const answer = deferred<{ status: "submitted"; code: string }>();
+    const f = fixture({ onRequestCode: () => answer.promise });
+    const pending = f.tools.callTool(ctx, "vault_request_code", { origin: login.origin });
+    await Promise.resolve();
+    f.endSession();
+    answer.resolve({ status: "submitted", code: "123456" });
+    expect(await pending).toMatchObject({ isError: true });
+    expect(f.events).toEqual([]);
+  });
+
+  it("enters a supplied code while the session is still valid", async () => {
+    const f = fixture({ onRequestCode: async () => ({ status: "submitted", code: "123456" }) });
+    const result = await f.tools.callTool(ctx, "vault_request_code", { origin: login.origin });
+    expect(result.isError).toBeUndefined();
+    expect(f.events).toEqual(["totp:start", "totp:end"]);
+  });
+});

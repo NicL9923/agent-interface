@@ -300,6 +300,7 @@ const additions = `
   );
   CREATE INDEX IF NOT EXISTS native_group_rooms_created ON native_group_rooms(archived_at,created_at);
   CREATE INDEX IF NOT EXISTS native_group_messages_room ON native_group_messages(room_id,thread_id,seq);
+  CREATE INDEX IF NOT EXISTS native_group_messages_room_seq ON native_group_messages(room_id,seq);
   -- END native_groups
   -- BEGIN native_routines
   CREATE TABLE IF NOT EXISTS native_routines(

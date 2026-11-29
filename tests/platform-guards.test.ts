@@ -229,6 +229,51 @@ describe("SQLite retention, read-path non-mutation, and batched queries", () => 
     expect(remainingRetries.n).toBe(1);
   });
 
+  it("prunes group send idempotency rows whose message aged out or is gone, and keeps recent ones", () => {
+    const store = new Store(":memory:");
+    cleanups.push(async () => store.close());
+    const db = (
+      store as unknown as {
+        db: {
+          prepare: (sql: string) => { run: (...args: unknown[]) => unknown; all: () => unknown[] };
+        };
+      }
+    ).db;
+    const now = Date.now();
+    const day = 86_400_000;
+    db.prepare(
+      "INSERT INTO native_group_rooms(id,name,lead_bot_id,member_bot_ids_json,created_by,created_at,updated_at) VALUES('g1','G','a','[]','one',?,?)",
+    ).run(now, now);
+    const message = (id: string, createdAt: number) =>
+      db
+        .prepare(
+          "INSERT INTO native_group_messages(id,room_id,sender_kind,sender_id,sender_name,text,created_at) VALUES(?,'g1','human','one','One','hi',?)",
+        )
+        .run(id, createdAt);
+    message("m-old", now - 91 * day);
+    message("m-new", now - day);
+    const key = (name: string, value: string) =>
+      db.prepare("INSERT INTO metadata(key,value) VALUES(?,?)").run(name, value);
+    key("group_send:g1:req-old", "m-old");
+    key("group_send:g1:req-new", "m-new");
+    key("group_send:g1:req-gone", "m-missing");
+    // `_` is a LIKE wildcard; a key that only resembles the prefix must survive.
+    key("groupXsend:g1:req-other", "m-old");
+    key("settlement_backfill", "m-old");
+
+    store.pruneRetention(now);
+
+    expect(
+      (
+        db
+          .prepare(
+            "SELECT key FROM metadata WHERE key LIKE 'group%' OR key='settlement_backfill' ORDER BY key",
+          )
+          .all() as { key: string }[]
+      ).map((row) => row.key),
+    ).toEqual(["groupXsend:g1:req-other", "group_send:g1:req-new", "settlement_backfill"]);
+  });
+
   it("filters expired native sessions on read without mutating native_sessions until pruneRetention", () => {
     const store = new Store(":memory:");
     cleanups.push(async () => store.close());

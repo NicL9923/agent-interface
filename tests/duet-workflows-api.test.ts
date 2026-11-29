@@ -7,6 +7,7 @@ import { createWildbotsMcpServer } from "../src/server/mcp/wildbots-mcp.js";
 import { checkInPrompt } from "../src/server/main-assistant.js";
 import { memoryToolProvider } from "../src/server/native-harness.js";
 import { buildBrainDumpPrompt } from "../src/shared/brain-dump.js";
+import { InvalidInput } from "../src/shared/errors.js";
 import type { Bot, Routine, Runtime } from "../src/shared/types.js";
 import { fakeRuntime, localLogin } from "./helpers/server.js";
 
@@ -74,6 +75,9 @@ async function setupApp() {
       return bot;
     },
     saveBot: async (input, id) => {
+      // The native runtime refuses a personal assistant without an owner.
+      if (!input.shared && !(input as { ownerId?: string }).ownerId)
+        throw new InvalidInput("Choose an owner for this personal assistant.");
       const botId =
         id ??
         input.name

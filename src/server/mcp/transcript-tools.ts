@@ -92,9 +92,10 @@ export function createTranscriptMcpTools({
             isError: true,
           };
         }
+        // FTS highlighting can split a literal secret before redaction.
         const hits = transcripts.search([ctx.botId], parsed.data.query, {
           limit: parsed.data.limit ?? 8,
-          highlight: true,
+          highlight: false,
         });
         if (!hits.length) {
           return {

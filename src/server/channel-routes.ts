@@ -2,7 +2,7 @@ import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import type { TopicChannel } from "../shared/channels.js";
 import { mainEligible } from "../shared/main-assistant.js";
-import type { Runtime } from "../shared/types.js";
+import type { BotInput, Runtime } from "../shared/types.js";
 import { apiRoute } from "./api-route.js";
 import { signedIn } from "./auth.js";
 import { visibleBots, type Roster } from "./bot-access.js";
@@ -78,7 +78,8 @@ export function installChannelRoutes(
       ]
         .filter(Boolean)
         .join("\n\n");
-      const created = await runtime.saveBot({
+      // The native runtime requires an owner for a personal assistant; `BotInput` does not declare it.
+      const input: BotInput & { ownerId: string } = {
         name: channelName,
         description,
         instructions: baseInstructions,
@@ -89,7 +90,9 @@ export function installChannelRoutes(
         enabledTools: mainDetail.enabledTools,
         enabledSkills: mainDetail.enabledSkills,
         shared: false,
-      });
+        ownerId: userId,
+      };
+      const created = await runtime.saveBot(input);
       store.savePresentation(created.id, {
         shared: false,
         ownerId: userId,

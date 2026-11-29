@@ -9,7 +9,7 @@ import {
   type McpToolProvider,
 } from "./mac-tools.js";
 
-class ComputerLeaseError extends Error {
+export class ComputerLeaseError extends Error {
   constructor(
     readonly code: "timed_out" | "handoff_active" | "control_changed",
     message: string,
@@ -202,7 +202,8 @@ const definitions = Object.entries(computerActions).map(([name, { description, s
   toolDefinition(name, description, schema),
 );
 const configuredDefinitions = [...definitions, handoffDefinition];
-const sharedComputerLock = new ComputerLeaseLock();
+/** The one lock for the household computer, shared by the computer and vault tools. */
+export const sharedComputerLock = new ComputerLeaseLock();
 
 const handoffMessages = {
   declined: "The person chose Not now. Continue without this step or tell them what it blocks.",

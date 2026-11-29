@@ -4,7 +4,7 @@ import type { FastifyReply } from "fastify";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/server/app.js";
 import { loadConfig } from "../src/server/config.js";
-import { eventStreamConnection } from "../src/server/event-stream.js";
+import { eventStreamConnection, MAX_STREAMS_PER_USER } from "../src/server/event-stream.js";
 import {
   GROUP_POLL_MAX_MS,
   GROUP_SAFETY_POLL_MS,
@@ -539,6 +539,41 @@ describe("watching a group chat on the app event stream", () => {
       await Promise.all(
         open.flatMap((response) => (response.body ? [response.body.cancel()] : [])),
       );
+      await s.app.close();
+    }
+  });
+
+  it("holds no group watch for a stream the per-person stream cap refused", async () => {
+    const s = await setup();
+    const open: Response[] = [];
+    const release = () =>
+      Promise.all(
+        open
+          .splice(0)
+          .map((response) => response.body?.cancel().catch(() => {}) ?? Promise.resolve()),
+      );
+    try {
+      for (let index = 0; index < MAX_STREAMS_PER_USER; index++)
+        open.push(await fetch(`${s.base}/api/events`, { headers: { cookie: s.cookie } }));
+      // More refused attempts than a person may hold watches: each one that leaked would use a slot.
+      for (let attempt = 0; attempt <= GROUP_WATCHES_PER_PERSON; attempt++) {
+        const refused = await fetch(`${s.base}/api/events?group=shared`, {
+          headers: { cookie: s.cookie },
+        });
+        expect(refused.status, `attempt ${attempt + 1}`).toBe(429);
+        expect((await refused.json()).error).toBe("Too many open live update streams.");
+      }
+      await release();
+      await settle();
+      for (let index = 0; index < GROUP_WATCHES_PER_PERSON; index++) {
+        const response = await fetch(`${s.base}/api/events?group=shared`, {
+          headers: { cookie: s.cookie },
+        });
+        open.push(response);
+        expect(response.status, `watch ${index + 1}`).toBe(200);
+      }
+    } finally {
+      await release();
       await s.app.close();
     }
   });

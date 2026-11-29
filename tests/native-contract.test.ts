@@ -1079,7 +1079,7 @@ const runtime = {
     running: true,
     browserReady: true,
     label: "Household computer",
-    control: { kind: "bot", name: "garden" },
+    control: { kind: "bot", botId: "garden", name: "Garden" },
     terminal: { available: false, target: "" },
   }),
   close: async () => {},
