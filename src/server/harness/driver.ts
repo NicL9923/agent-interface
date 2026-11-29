@@ -36,7 +36,7 @@ export interface HarnessMcpServerSpec {
    * Materializes a plain server spec for one newly opened harness session and returns an optional
    * `revoke` callback invoked when that harness session is disposed.
    */
-  open?: (context: { sessionKey: string }) => {
+  open?: (context: { sessionKey: string; scheduled?: boolean }) => {
     spec: HarnessMcpServerSpec;
     revoke?: () => void;
   };
@@ -70,6 +70,7 @@ function stripMcpLifecycle(server: HarnessMcpServerSpec): HarnessMcpServerSpec {
 export function materializeMcpServers(
   servers: readonly HarnessMcpServerSpec[] | undefined,
   sessionKey: string,
+  options?: { scheduled?: boolean },
 ): { mcpServers: HarnessMcpServerSpec[] | undefined; revoke: () => void } {
   if (!servers) return { mcpServers: undefined, revoke: () => {} };
   const revokers: (() => void)[] = [];
@@ -88,7 +89,10 @@ export function materializeMcpServers(
   try {
     const mcpServers = servers.map((server) => {
       if (!server.open) return stripMcpLifecycle(server);
-      const opened = server.open({ sessionKey });
+      const opened = server.open({
+        sessionKey,
+        ...(options?.scheduled !== undefined ? { scheduled: options.scheduled } : {}),
+      });
       if (opened.revoke) revokers.push(opened.revoke);
       return stripMcpLifecycle(opened.spec);
     });

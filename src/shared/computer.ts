@@ -4,7 +4,7 @@ export interface ComputerStatus {
   browserReady: boolean;
   label: string;
   reason?: string;
-  control: { kind: "bot" | "human" | "idle"; name?: string; mine?: boolean };
+  control: { kind: "bot" | "human" | "idle"; botId?: string; name?: string; mine?: boolean };
   /** target is blank when this person may not use the shell. confirmationRequired asks for a fresh sign-in first. */
   terminal: { available: boolean; target: string; reason?: string; confirmationRequired?: boolean };
 }

@@ -91,6 +91,8 @@ export interface IntegrationRequest {
   fields?: Record<string, string>;
   mcp?: CustomMcpInput;
   scope?: IntegrationScope;
+  /** Whether the acting user may modify household-scoped integrations (admin only). */
+  canManageHousehold?: boolean;
   callbackUrl?: string;
   redirectUri?: string;
 }
