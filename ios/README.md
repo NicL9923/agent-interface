@@ -292,7 +292,7 @@ only=ClassName,ClassName/testMethod` runs just those tests. The UI tests skip
 real local server, and `ScreenshotTourTests`, which only produces evidence. An activity state this app version does not
 know decodes as "Status unknown" instead of failing the response.
 
-Set `MARKETING_VERSION` and `CURRENT_PROJECT_VERSION` in `ios/tools/generate-project.py`;
+Set `MARKETING_VERSION` and `CURRENT_PROJECT_VERSION` in `ios/tools/generate-project.mjs`;
 the app and both extensions share them. `SystemSurfaceEvidenceTests` renders the widget,
 Live Activity and update banner views to PNGs when run with
 `TEST_RUNNER_AGENT_INTERFACE_EVIDENCE_DIR=/path/to/output`.
@@ -372,7 +372,7 @@ the app record in App Store Connect with the main bundle ID and SKU
 membership, the main app's production APNs entitlement, its two notification
 capabilities and Associated Domains. It stops if the portal setup is incomplete.
 
-The release number lives in `ios/tools/generate-project.py` (`MARKETING_VERSION` and
+The release number lives in `ios/tools/generate-project.mjs` (`MARKETING_VERSION` and
 `CURRENT_PROJECT_VERSION`). To ship a new build, raise `CURRENT_PROJECT_VERSION` there, run
 `node ios/tools/generate-project.mjs`, and commit. That changes the iOS inputs, so the
 whole suite must pass again on the committed state, on the Mac mini:

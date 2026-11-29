@@ -180,7 +180,9 @@ final class SandboxProbeTests: XCTestCase {
   // MARK: What must keep working
 
   func testNetworkWorks() throws {
-    let output = try sandboxed("curl -sS -o /dev/null -w '%{http_code}' --max-time 20 https://example.com", timeout: 40)
+    // A host whose root is in /etc/ssl/cert.pem. Sites on roots missing from that bundle, such as
+    // example.com since it moved to SSL.com's 2022 ECC root, still fail inside the sandbox (#516).
+    let output = try sandboxed("curl -sS -o /dev/null -w '%{http_code}' --max-time 20 https://www.apple.com", timeout: 40)
     XCTAssertEqual(output.exitCode, 0, output.stderr)
     XCTAssertEqual(output.stdout, "200")
   }

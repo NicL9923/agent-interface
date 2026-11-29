@@ -126,9 +126,9 @@ it("sends the document policy on pages, the API policy on JSON, and leaves files
   expect(page.headers["content-security-policy"]).toBe(
     contentSecurityPolicy("https://app.example.invalid"),
   );
-  // Live Talk posts its WebRTC offer to OpenAI; nothing else on that origin is allowed.
+  // Live Talk posts its WebRTC offer to OpenAI or opens Grok Voice on xAI; nothing else on those origins is allowed.
   expect(page.headers["content-security-policy"]).toContain(
-    "connect-src 'self' wss://app.example.invalid https://accounts.google.com/gsi/ https://api.openai.com;",
+    "connect-src 'self' wss://app.example.invalid https://accounts.google.com/gsi/ https://api.openai.com wss://api.x.ai;",
   );
   expect(page.headers["content-security-policy"]).toContain(
     "script-src 'self' https://accounts.google.com/gsi/client;",

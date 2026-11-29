@@ -302,7 +302,10 @@ describe("conversation state", () => {
       await advance(0);
       expect(container.textContent).not.toContain("Growing!");
       expect(reads()).toBeGreaterThan(before);
-      // A new stream starts the server again from a whole event.
+      // The recovery backs off rather than reconnecting at once, then a new stream starts the server
+      // again from a whole event.
+      expect(FakeEventSource.created.length).toBe(streams);
+      await advance(3_000);
       expect(FakeEventSource.created.length).toBe(streams + 1);
     });
     it("reloads when there is no reply held to grow", async () => {

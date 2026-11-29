@@ -264,14 +264,24 @@ export function createClaudeDriver(options: ClaudeDriverOptions = {}): HarnessDr
     };
   }
 
+  const runProbe = async (force: boolean): Promise<HarnessProbeResult> => {
+    const current = force || !probed ? probe() : probed;
+    probed = current;
+    try {
+      const result = await current;
+      if (!result.available && probed === current) probed = undefined;
+      return result;
+    } catch (error) {
+      if (probed === current) probed = undefined;
+      throw error;
+    }
+  };
+
   return {
     id: "claude-code",
     displayName: "Claude Code",
     capabilities: CAPABILITIES,
-    probe: () => {
-      probed = probe();
-      return probed;
-    },
+    probe: () => runProbe(true),
     listModels(ctx): Promise<ModelProvider[]> {
       const key = ctx?.cacheKey ?? "";
       const cached = cachedModels.get(key);
@@ -281,7 +291,7 @@ export function createClaudeDriver(options: ClaudeDriverOptions = {}): HarnessDr
       const pending = pendingModels.get(key);
       if (pending) return pending;
       const listing = (async () => {
-        const [status, auth] = await Promise.all([(probed ??= probe()), authStatus(ctx)]);
+        const [status, auth] = await Promise.all([runProbe(false), authStatus(ctx)]);
         const authenticated = auth.state === "connected";
         const warnings: string[] = [];
         if (!status.available) warnings.push(status.reason ?? "Claude Code is unavailable.");
@@ -541,10 +551,14 @@ async function openClaudeSession(
     throw error;
   }
 
-  return new ClaudeSession(spec, ctx, child, providerSessionIdAtLaunch, async () => {
-    if (closeSudoProcess) await closeSudoProcess().catch(() => undefined);
-    await cleanupTemp();
-  }).start();
+  return new ClaudeSession(
+    spec,
+    ctx,
+    child,
+    providerSessionIdAtLaunch,
+    cleanupTemp,
+    closeSudoProcess,
+  ).start();
 }
 
 class ClaudeSession implements HarnessSession {
@@ -572,6 +586,7 @@ class ClaudeSession implements HarnessSession {
     private readonly child: ChildProcess,
     providerSessionId: string,
     private readonly cleanupTemp: () => Promise<void>,
+    private readonly closeSudoProcess?: () => Promise<void>,
   ) {
     this.id = spec.sessionKey;
     this.providerSessionId = providerSessionId;
@@ -702,16 +717,20 @@ class ClaudeSession implements HarnessSession {
     await this.terminate();
   }
 
-  /** Waits for exit after stdin closes, then escalates SIGTERM → SIGKILL. */
+  /** Waits for exit after stdin closes, then escalates via closeSudoProcess or SIGTERM → SIGKILL. */
   private async terminate(): Promise<void> {
     this.closing = true;
     if (!this.exited) {
       this.child.stdin?.end();
       if (!(await this.waitForExit(this.ctx.closeGraceMs))) {
-        this.signal("SIGTERM");
-        if (!(await this.waitForExit(this.ctx.killGraceMs))) {
-          this.signal("SIGKILL");
-          await this.exitPromise;
+        if (this.closeSudoProcess) {
+          await this.closeSudoProcess().catch(() => undefined);
+        } else {
+          this.signal("SIGTERM");
+          if (!(await this.waitForExit(this.ctx.killGraceMs))) {
+            this.signal("SIGKILL");
+            await this.exitPromise;
+          }
         }
       }
     }

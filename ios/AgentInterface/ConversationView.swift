@@ -1139,7 +1139,7 @@ struct ToolActivityView: View {
   /// What a running call with no result yet is waiting for.
   static func waiting(_ call: ToolCall?, result: String?, connected: Bool) -> String? {
     guard call?.status == "running", result == nil else { return nil }
-    return connected ? "Waiting for the result from Hermes." : "The current tool status will be checked when Hermes reconnects."
+    return connected ? "Waiting for the result from the server." : "The current tool status will be checked when the server reconnects."
   }
 }
 /// Short results keep their natural height; long results scroll inside the receipt.
@@ -1497,7 +1497,7 @@ struct AgentHandoff {
     }
     summary = message.toolCall?.status == "running" ? "Sending message…" : message.toolCall?.status == "failed" ? "Delivery failed" : "View handoff and response"
     response = [message.toolCall?.error, message.toolCall?.result, message.text].compactMap { $0 }.first { !$0.isEmpty }
-      ?? "Waiting for Hermes to report delivery."
+      ?? "Waiting for the server to report delivery."
   }
   func route(bots: [Bot], currentBotId: String, recipient: String) -> AgentExchangeRoute {
     let partner = MainAssistant.exchangePartner(target: incoming == nil ? replyHandle ?? target : nil, incomingName: incoming.map { handle ?? $0.name }, bots: bots, currentBotId: currentBotId)
@@ -1526,11 +1526,11 @@ struct ConnectionCopy: Equatable {
   var setup = false
   /// What waiting cannot fix: someone has to set the installation up or repair it.
   private static let setups: [String: ConnectionCopy] = [
-    "not_configured": ConnectionCopy(title: "Connect your household to Hermes", detail: "Set up the connection once on the computer running this app. Your existing assistants will appear here automatically.", setup: true),
-    "invalid_config": ConnectionCopy(title: "The connection needs a small correction", detail: "The saved Hermes address or token is incomplete. Run setup on the computer hosting this app to correct it.", setup: true),
-    "unauthorized": ConnectionCopy(title: "Hermes didn't accept the connection", detail: "The saved connection token needs to be updated. Your conversations are still with Hermes.", setup: true),
-    "addon_missing": ConnectionCopy(title: "Hermes is reachable. One step remains.", detail: "This installation needs the compatible connection add-on before it can safely send messages or recover work.", setup: true),
-    "incompatible": ConnectionCopy(title: "Hermes and this app need matching versions", detail: "Run the connection check on the app's computer for the required version and update instructions.", setup: true),
+    "not_configured": ConnectionCopy(title: "Set up an assistant runtime", detail: "No assistant harness is set up on the server yet. Set one up on the computer running this app. Your assistants will appear here automatically.", setup: true),
+    "invalid_config": ConnectionCopy(title: "The connection needs a small correction", detail: "The saved server address or token is incomplete. Run setup on the computer hosting this app to correct it.", setup: true),
+    "unauthorized": ConnectionCopy(title: "The server didn't accept the connection", detail: "The saved connection token needs to be updated. Your conversations are saved.", setup: true),
+    "addon_missing": ConnectionCopy(title: "The server needs one more step", detail: "This installation is missing a component it needs before it can safely send messages or recover work.", setup: true),
+    "incompatible": ConnectionCopy(title: "The server and this app need matching versions", detail: "Run the connection check on the app's computer for the required version and update instructions.", setup: true),
   ]
   /// Whether Hermes is down in a way that needs a person, so no retry of the app's own brings it back.
   static func needsSetup(_ connection: RuntimeStatus?) -> Bool {
@@ -1553,8 +1553,8 @@ struct ConnectionCopy: Equatable {
     if !lasting { return ConnectionCopy(title: connecting ? "Connecting…" : "Reconnecting…") }
     if appUnavailable { return ConnectionCopy(title: "Can't reach the app", detail: "\(kept)We'll keep trying.") }
     if chatOnly { return ConnectionCopy(title: "Can't refresh this chat", detail: "New messages may not show yet. \(kept)We'll keep trying.") }
-    if connecting { return ConnectionCopy(title: "Connecting to Hermes", detail: "Checking the connection and restoring your assistants.") }
-    return ConnectionCopy(title: "Hermes isn't answering", detail: "Messages can't be sent until it's back. \(kept)We'll keep trying.")
+    if connecting { return ConnectionCopy(title: "Connecting to the server", detail: "Checking the connection and restoring your assistants.") }
+    return ConnectionCopy(title: "The server isn't answering", detail: "Messages can't be sent until it's back. \(kept)We'll keep trying.")
   }
   /// The copy as one announcement. A title that already ends its sentence, as "Reconnecting…" does, gets no period.
   var spoken: String {

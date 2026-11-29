@@ -369,11 +369,11 @@ import UIKit
   }
   func testHomeWithoutHermesShowsSetupPanelAndExplainsBlockedCreate() {
     let app = launch(["DISCONNECTED"])
-    XCTAssertTrue(app.staticTexts["Connect your household to Hermes"].waitForExistence(timeout: 10), app.debugDescription)
+    XCTAssertTrue(app.staticTexts["Set up an assistant runtime"].waitForExistence(timeout: 10), app.debugDescription)
     XCTAssertTrue(app.staticTexts["Pick up with your assistants"].exists)
     XCTAssertTrue(app.buttons["Check connection"].exists)
     app.tapNewAssistant()
-    XCTAssertTrue(app.staticTexts["Assistant setup is unavailable while Hermes is disconnected."].waitForExistence(timeout: 5))
+    XCTAssertTrue(app.staticTexts["Assistant setup is unavailable while the server is disconnected."].waitForExistence(timeout: 5))
   }
   func testNotificationPromptAsksIosOnlyAfterEnableAndSettingsSwitchFollows() {
     let app = launch(["PUSH"])

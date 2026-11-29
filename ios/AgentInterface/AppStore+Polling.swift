@@ -33,11 +33,9 @@ extension AppStore {
       let expiry = UserDefaults.standard.string(forKey: DeviceDefaults.expiry(api.baseURL)),
       let date = ServerDate.parse(expiry), date.timeIntervalSinceNow < 60
     {
-      clearOfflineLibrary()
-      sessionExpired = true
-      stopStream()
-      error =
-        "Your sign-in is expiring. Sign in again to keep using this server. Your drafts are saved."
+      expireSession(
+        message:
+          "Your sign-in is expiring. Sign in again to keep using this server. Your drafts are saved.")
       return false
     }
     // Finds a LAN or tailnet route to this server, at most every couple of minutes.

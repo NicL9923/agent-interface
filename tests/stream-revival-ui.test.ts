@@ -82,6 +82,21 @@ const times = (from: number, seen: number) =>
   FakeEventSource.opened.slice(seen).map((source) => Math.round((source.at - from) / 100) / 10);
 
 describe("signals that a chat stream's failures are stale", () => {
+  it("closes the open stream when the device goes offline, leaving no zombie, and reopens it on return", async () => {
+    await mountRoot().render(createElement(Chat));
+    await advance(0);
+    const first = live()!;
+    await act(async () => first.connect());
+    await act(async () => {
+      window.dispatchEvent(new Event("offline"));
+    });
+    expect(first.readyState).toBe(FakeEventSource.CLOSED);
+    expect(live()).toBeUndefined();
+    await signal("online");
+    expect(attempts()).toBe(2);
+    expect(live()!.readyState).not.toBe(FakeEventSource.CLOSED);
+  });
+
   it("connects at once on the first and coalesces 100 more into none while the clock stands still", async () => {
     await refused();
     await signal("online");

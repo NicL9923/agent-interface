@@ -170,11 +170,11 @@ export async function createApp(
     service: options.providerAccounts,
     canManageHousehold: canManageIntegrations,
   });
-  await installComputerRoutes(app, config, store, runtime, () => false);
+  await installComputerRoutes(app, config, store, runtime);
   await installTerminalRequestRoutes(app, config, store, runtime);
   const macs = installMacLink(app, config, store);
   await installExperienceRoutes(app, runtime, store, roster);
-  await installAutomationRoutes(app, runtime, store, () => false, canManageIntegrations);
+  await installAutomationRoutes(app, runtime, store, undefined, canManageIntegrations);
   await installDiscoveryRoutes(app, runtime, store, roster);
   await installAccountUsageRoutes(app, runtime, store, {
     providerAccounts: options.providerAccounts,

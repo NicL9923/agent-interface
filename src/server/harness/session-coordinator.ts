@@ -28,6 +28,8 @@ export interface OpenSessionMetadata {
     memoryHash: string;
     tasksHash: string;
   };
+  /** Marks non-interactive turns (routines, group turns, bot-to-bot handoffs). Defaults to `false`. */
+  scheduled?: boolean;
 }
 
 export interface LiveSessionInfo {
@@ -39,6 +41,11 @@ export interface LiveSessionInfo {
   syncedMemoryHash: string;
   syncedTasksHash: string;
   lastSeq: number;
+  /**
+   * Turns this session already took part in whose rows sit above `lastSeq`, because an
+   * out-of-band row landed mid-turn. Missed-message replays skip them.
+   */
+  seenRunIds: ReadonlySet<string>;
   contextTokens?: number;
   contextWindow?: number;
 }
@@ -71,6 +78,7 @@ type LiveSession<T> = {
   syncedMemoryHash: string;
   syncedTasksHash: string;
   lastSeq: number;
+  seenRunIds: Set<string>;
   preRotationFlushed: boolean;
   unsubscribe: () => void;
   cleanup: () => void;
@@ -92,6 +100,7 @@ const sessionFingerprint = (
   driver: HarnessDriver,
   spec: Omit<HarnessSessionSpec, "sessionKey">,
   fingerprintPrompt?: string,
+  scheduled = false,
 ) =>
   createHash("sha256")
     .update(
@@ -101,6 +110,7 @@ const sessionFingerprint = (
           ...spec,
           ...(fingerprintPrompt !== undefined ? { systemPrompt: fingerprintPrompt } : {}),
           ...(spec.mcpServers ? { mcpServers: spec.mcpServers.map(mcpServerFingerprint) } : {}),
+          ...(scheduled ? { scheduled: true } : {}),
         },
       ]),
     )
@@ -163,6 +173,7 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
       syncedMemoryHash: live.syncedMemoryHash,
       syncedTasksHash: live.syncedTasksHash,
       lastSeq: live.lastSeq,
+      seenRunIds: new Set(live.seenRunIds),
       contextTokens: live.contextTokens,
       contextWindow: live.contextWindow,
     };
@@ -178,6 +189,8 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
       lastSeq?: number;
       memoryHash?: string;
       tasksHash?: string;
+      /** Replaces the turns whose rows sit above `lastSeq` that the session already took part in. */
+      seenRunIds?: readonly string[];
       persist?: boolean;
     },
   ) {
@@ -187,6 +200,7 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
       live.lastSeq = update.lastSeq;
     if (update.memoryHash !== undefined) live.syncedMemoryHash = update.memoryHash;
     if (update.tasksHash !== undefined) live.syncedTasksHash = update.tasksHash;
+    if (update.seenRunIds) live.seenRunIds = new Set(update.seenRunIds);
     if (update.persist && this.sessions) {
       const providerSessionId = live.session.providerSessionId ?? live.providerSessionId;
       if (providerSessionId) {
@@ -202,6 +216,7 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
           contextWindow: live.contextWindow ?? null,
           syncedMemoryHash: live.syncedMemoryHash,
           syncedTasksHash: live.syncedTasksHash,
+          seenRunIds: [...live.seenRunIds],
           updatedAt: this.now(),
         });
       }
@@ -242,7 +257,8 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
     await Promise.allSettled([slot.opening, slot.closing]);
     if (slot.active !== turn || this.closed) return;
 
-    const fingerprint = sessionFingerprint(driver, spec, metadata?.fingerprintPrompt);
+    const scheduled = metadata?.scheduled ?? false;
+    const fingerprint = sessionFingerprint(driver, spec, metadata?.fingerprintPrompt, scheduled);
     const live = slot.live;
     if (live?.fingerprint === fingerprint && !this.isOverBudget(live)) {
       live.onEvent = onEvent;
@@ -266,6 +282,7 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
         beforeSeq: turn.promptSeq,
         allowResume: !rotatingOverBudget,
         dynamicHashes: metadata?.dynamicHashes,
+        scheduled,
       });
 
       if (slot.active !== turn || slot.epoch !== epoch || this.closed) {
@@ -284,6 +301,7 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
         opened.syncedMemoryHash,
         opened.syncedTasksHash,
         opened.lastSeq,
+        opened.seenRunIds,
         opened.contextTokens,
         opened.contextWindow,
         opened.revokeMcp,
@@ -317,7 +335,8 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
       return existing.live?.session;
     }
 
-    const fingerprint = sessionFingerprint(driver, spec, metadata?.fingerprintPrompt);
+    const scheduled = metadata?.scheduled ?? false;
+    const fingerprint = sessionFingerprint(driver, spec, metadata?.fingerprintPrompt, scheduled);
     if (
       existing?.live &&
       existing.live.fingerprint === fingerprint &&
@@ -336,7 +355,9 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
     const opening = (async () => {
       if (slot.live) await this.dispose(botId, slot);
       if (rotatingOverBudget) this.sessions?.clearSession(botId);
-      if (slot.epoch !== epoch || this.closed) return;
+      // A turn reserved the slot while the old session closed. Its prompt may already be in the
+      // transcript, so a warm handoff read now could embed it; the turn opens its own session.
+      if (slot.active || slot.epoch !== epoch || this.closed) return;
 
       const latestSeq = this.transcripts.listPage(botId, { limit: 1 }).newestSeq ?? 0;
       const opened = await this.openOrResume({
@@ -348,6 +369,7 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
         fallbackLastSeq: latestSeq,
         allowResume: !rotatingOverBudget,
         dynamicHashes: metadata?.dynamicHashes,
+        scheduled,
       });
 
       if (slot.epoch !== epoch || this.closed) {
@@ -366,10 +388,13 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
         opened.syncedMemoryHash,
         opened.syncedTasksHash,
         opened.lastSeq,
+        opened.seenRunIds,
         opened.contextTokens,
         opened.contextWindow,
         opened.revokeMcp,
         onEvent,
+        // A turn that reserved the slot while this opened reuses it. Its prompt is newer than the
+        // handoff, so the session is not idle.
         slot.active ? undefined : this.now(),
       );
       return slot.live === entry ? opened.session : undefined;
@@ -468,6 +493,7 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
     fallbackLastSeq,
     allowResume,
     dynamicHashes,
+    scheduled,
   }: {
     botId: string;
     driver: HarnessDriver;
@@ -477,6 +503,7 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
     fallbackLastSeq?: number;
     allowResume: boolean;
     dynamicHashes?: { memoryHash: string; tasksHash: string };
+    scheduled: boolean;
   }): Promise<{
     session: HarnessSession;
     revokeMcp: () => void;
@@ -484,6 +511,7 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
     syncedMemoryHash: string;
     syncedTasksHash: string;
     lastSeq: number;
+    seenRunIds: string[];
     contextTokens?: number;
     contextWindow?: number;
   }> {
@@ -502,6 +530,7 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
       const { mcpServers, revoke: revokeMcp } = materializeMcpServers(
         spec.mcpServers,
         resumeSessionKey,
+        { scheduled },
       );
       try {
         const session = await driver.openSession({
@@ -517,6 +546,7 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
           syncedMemoryHash: stored.syncedMemoryHash,
           syncedTasksHash: stored.syncedTasksHash,
           lastSeq: stored.lastSeq,
+          seenRunIds: stored.seenRunIds ?? [],
           contextTokens: stored.contextTokens ?? undefined,
           contextWindow: stored.contextWindow ?? undefined,
         };
@@ -531,8 +561,14 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
     }
 
     const sessionKey = randomUUID();
-    const systemPrompt = this.handoff(botId, beforeSeq, spec.systemPrompt);
-    const { mcpServers, revoke: revokeMcp } = materializeMcpServers(spec.mcpServers, sessionKey);
+    // A warm open has no turn boundary. Bound its handoff to what existed when it started, so a
+    // prompt appended during a failed resume is not embedded here and then sent again as the turn.
+    const handoffBeforeSeq =
+      beforeSeq ?? (fallbackLastSeq !== undefined ? fallbackLastSeq + 1 : undefined);
+    const systemPrompt = this.handoff(botId, handoffBeforeSeq, spec.systemPrompt);
+    const { mcpServers, revoke: revokeMcp } = materializeMcpServers(spec.mcpServers, sessionKey, {
+      scheduled,
+    });
     try {
       const session = await driver.openSession({
         ...spec,
@@ -547,6 +583,7 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
         syncedMemoryHash: dynamicHashes?.memoryHash ?? "",
         syncedTasksHash: dynamicHashes?.tasksHash ?? "",
         lastSeq: beforeSeq ?? fallbackLastSeq ?? 0,
+        seenRunIds: [],
       };
     } catch (error) {
       revokeMcp();
@@ -580,6 +617,7 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
     syncedMemoryHash: string,
     syncedTasksHash: string,
     lastSeq: number,
+    seenRunIds: readonly string[],
     contextTokens: number | undefined,
     contextWindow: number | undefined,
     cleanup: () => void,
@@ -596,6 +634,7 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
       syncedMemoryHash,
       syncedTasksHash,
       lastSeq,
+      seenRunIds: new Set(seenRunIds),
       preRotationFlushed: false,
       unsubscribe: () => {},
       cleanup,

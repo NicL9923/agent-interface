@@ -25,6 +25,19 @@ let keepaliveBytes = 0;
 const inFlight = new Map<string, number>();
 // Consecutive failed saves per draft, for the retry backoff: 1 s, 2 s, 4 s, up to 30 s.
 const failures = new Map<string, number>();
+// One background retry per draft: its timer, and the earliest moment any save of that draft may start
+// after a failure. A newer failure replaces the timer, so none is left running untracked, and an edit
+// typed during the backoff waits it out instead of retrying at once.
+const retryTimers = new Map<string, ReturnType<typeof setTimeout>>();
+const retryAfter = new Map<string, number>();
+function clearRetry(key: string) {
+  clearTimeout(retryTimers.get(key));
+  retryTimers.delete(key);
+  retryAfter.delete(key);
+}
+/** How long a save of this draft waits: the usual pause for edits to settle, or the rest of its backoff. */
+const saveDelay = (key: string, pause: number) =>
+  Math.max(pause, (retryAfter.get(key) ?? 0) - Date.now());
 /**
  * Saves a draft on its base revision, then merges the response into the open copy and the cached
  * copy. Afterwards one rule holds: a copy left unsaved with no save in flight saves again, from
@@ -78,15 +91,20 @@ async function saveDraft(
       // A failed or timed-out save leaves the copy unsaved: check the rule again after a backoff.
       const count = (failures.get(key) ?? 0) + 1;
       failures.set(key, count);
-      setTimeout(
-        () => {
+      const wait = Math.min(30_000, 1000 * 2 ** (count - 1));
+      clearTimeout(retryTimers.get(key));
+      retryAfter.set(key, Date.now() + wait);
+      retryTimers.set(
+        key,
+        setTimeout(() => {
+          retryTimers.delete(key);
+          retryAfter.delete(key);
           if (!live()) return;
           options.settle?.();
           const cached = localRead<Draft>(key);
           if (cached?.dirty && !inFlight.has(key) && !shown())
             void saveDraft({ ...options, draft: cached }, retries);
-        },
-        Math.min(30_000, 1000 * 2 ** (count - 1)),
+        }, wait),
       );
       return;
     }
@@ -99,6 +117,7 @@ async function saveDraft(
     else inFlight.delete(key);
   }
   failures.delete(key);
+  clearRetry(key);
   if (!live()) return;
   const settled = !inFlight.has(key);
   // Applied to the copy as it is now. A 409 for the latest edit is the server's word, even if older.
@@ -571,7 +590,9 @@ export function useDraftPersistence({
       if (document.visibilityState === "hidden") save(true);
     };
     // One save at a time: a save in flight checks again when its response is merged.
-    const timer = inFlight.has(draftKey(user, botId)) ? undefined : setTimeout(save, 350);
+    const timer = inFlight.has(draftKey(user, botId))
+      ? undefined
+      : setTimeout(save, saveDelay(draftKey(user, botId), 350));
     window.addEventListener("pagehide", leave);
     document.addEventListener("visibilitychange", hide);
     function stop() {

@@ -643,22 +643,31 @@ final class AppStore: NSObject, ASWebAuthenticationPresentationContextProviding 
 
   func report(_ error: Error) {
     if error is CancellationError { return }
-    self.error = error.localizedDescription
     if let apiError = error as? APIError, apiError.isSessionExpired {
-      clearOfflineLibrary()
-      clearNotificationPrefetch()
-      if let api { try? SecureToken.save(nil, host: api.baseURL.absoluteString) }
-      api?.token = nil
-      stopPolling()
-      sessionExpired = true
-      // Clear every cross-process and system surface (widget snapshot + timeline reload, routines,
-      // Watch, Quick Actions, Spotlight, avatars, prefetch, alarms, biometric unlock, Live Activity)
-      // identically to cold expiry.
-      publishWidgetSnapshot()
-      CriticalAlarmManager.shared.cancelAll()
-      BiometricGate.shared.lock()
-      Task { await LiveActivityController.shared.endAll(unregister: false) }
+      expireSession(message: error.localizedDescription, serverEnded: true)
+    } else {
+      self.error = error.localizedDescription
     }
+  }
+  /// The one path for an ended sign-in, whether the server said so (`401 session_expired`) or the
+  /// stored expiry is about to pass. Invalidates credentials and clears every cross-process and
+  /// system surface (widget snapshot + timeline reload, routines, Watch, Quick Actions,
+  /// Spotlight, avatars, prefetch, alarms, biometric unlock, Live Activity) identically.
+  /// `serverEnded` is true when the server already refused the token. When only the stored expiry
+  /// is near, the session still works there, so the in-memory token stays long enough for the next
+  /// sign-in or sign-out to end it on the server; its stored copy is removed either way.
+  func expireSession(message: String, serverEnded: Bool = false) {
+    self.error = message
+    clearOfflineLibrary()
+    clearNotificationPrefetch()
+    if let api { try? SecureToken.save(nil, host: api.baseURL.absoluteString) }
+    if serverEnded { api?.token = nil }
+    stopPolling()
+    sessionExpired = true
+    publishWidgetSnapshot()
+    CriticalAlarmManager.shared.cancelAll()
+    BiometricGate.shared.lock()
+    Task { await LiveActivityController.shared.endAll(unregister: false) }
   }
 }
 /// Resumes a continuation exactly once, for whichever of several racing waits finishes first.

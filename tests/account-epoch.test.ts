@@ -339,4 +339,79 @@ describe("a sign-out the server may not have heard of", () => {
       Reflect.deleteProperty(navigator, "serviceWorker");
     }
   });
+  it("does not repeat an old account's word to a new worker after another tab replaced the record", async () => {
+    const told: unknown[] = [];
+    const listeners: (() => void)[] = [];
+    Object.defineProperty(navigator, "serviceWorker", {
+      configurable: true,
+      value: {
+        getRegistration: async () => ({
+          active: {
+            postMessage: (message: { user: unknown }) => {
+              told.push(message.user);
+            },
+          },
+        }),
+        addEventListener: (type: string, listener: () => void) => {
+          if (type === "controllerchange") listeners.push(listener);
+        },
+      },
+    });
+    try {
+      const epoch = await openWith(settled({ user: "one" }));
+      epoch.accountStart();
+      expect(epoch.accountNamed("one", undefined)).toBe(true);
+      await vi.advanceTimersByTimeAsync(10);
+      expect(told).toEqual(["one"]);
+      // Another tab signs in as member two; this tab has not yet heard about it.
+      localStorage.setItem(authEpochKey, settled({ user: "two" }, "other tab"));
+      listeners.forEach((listener) => listener());
+      await vi.advanceTimersByTimeAsync(10);
+      expect(told, "member one's word must not reach the new worker").toEqual(["one"]);
+    } finally {
+      Reflect.deleteProperty(navigator, "serviceWorker");
+    }
+  });
+  it("keeps the word owed until an active worker exists, then sends it when a worker takes control", async () => {
+    const told: unknown[] = [];
+    let registration: { active?: { postMessage: (m: { user: unknown }) => void } } | undefined =
+      undefined;
+    const listeners: (() => void)[] = [];
+    Object.defineProperty(navigator, "serviceWorker", {
+      configurable: true,
+      value: {
+        getRegistration: async () => registration,
+        addEventListener: (type: string, listener: () => void) => {
+          if (type === "controllerchange") listeners.push(listener);
+        },
+      },
+    });
+    try {
+      const epoch = await openWith(settled({ user: "one" }));
+      epoch.accountStart();
+      expect(epoch.accountNamed("one", undefined)).toBe(true);
+      await vi.advanceTimersByTimeAsync(10);
+      expect(told, "no active worker received it").toEqual([]);
+      // A bootstrap on the next focus asks again, since nothing counted as told.
+      registration = {
+        active: {
+          postMessage: (message) => {
+            told.push(message.user);
+          },
+        },
+      };
+      expect(epoch.accountNamed("one", undefined)).toBe(true);
+      await vi.advanceTimersByTimeAsync(10);
+      expect(told).toEqual(["one"]);
+      // Told once: a repeat is quiet until a new worker takes control.
+      epoch.accountNamed("one", undefined);
+      await vi.advanceTimersByTimeAsync(10);
+      expect(told).toEqual(["one"]);
+      listeners.forEach((listener) => listener());
+      await vi.advanceTimersByTimeAsync(10);
+      expect(told).toEqual(["one", "one"]);
+    } finally {
+      Reflect.deleteProperty(navigator, "serviceWorker");
+    }
+  });
 });

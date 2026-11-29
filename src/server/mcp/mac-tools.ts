@@ -86,7 +86,7 @@ type MacAction = Parameters<MacLinkRelay["invoke"]>[0]["action"];
 type MacStore = Pick<Store, "presentation"> & { macs: Pick<Store["macs"], "linked"> };
 
 const device = z.string().min(1).max(200).describe("A Mac's name from mac_list, or its ID.");
-const path = z.string();
+const path = z.string().min(1).max(4096);
 const offset = z.number().int().min(0).optional();
 const macTools = new Map<
   string,
@@ -142,7 +142,7 @@ macTool("write_file", "Create or atomically replace a file in a granted folder. 
   createOnly: z.boolean().optional().describe("Fail if the file exists."),
 });
 macTool("list_dir", "List a directory in a granted folder.", {
-  path,
+  path: path.optional().describe("Defaults to the first granted folder."),
   offset,
   limit: z.number().int().min(1).max(500).optional().describe("Defaults to 200 entries."),
 });

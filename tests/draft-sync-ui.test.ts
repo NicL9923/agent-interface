@@ -241,6 +241,27 @@ describe("draft sync across devices", () => {
     vi.mocked(write).mockImplementation(serve);
   });
 
+  it("keeps typing from bypassing the backoff after a failed save", async () => {
+    await renderApp();
+    const serve = vi.mocked(write).getMockImplementation()!;
+    vi.mocked(write).mockImplementationOnce(async () => {
+      throw new ApiError("Request failed (500)", 500);
+    });
+    await type("A");
+    await advance(400);
+    const attempts = () => draftPuts("shared").length;
+    const afterFailure = attempts();
+    // Typing 500 ms into the 1 second backoff would save 350 ms later, at 850 ms, without the rule.
+    await advance(500);
+    await type("AB");
+    await advance(400);
+    expect(attempts()).toBe(afterFailure);
+    await advance(300);
+    expect(attempts()).toBe(afterFailure + 1);
+    expect(draft("shared")).toMatchObject({ text: "AB" });
+    vi.mocked(write).mockImplementation(serve);
+  });
+
   it("drops text sent while its save was in flight, without a retry restoring it", async () => {
     await renderApp();
     const releaseSave = holdNext(isDraftSave, "after");

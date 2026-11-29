@@ -207,6 +207,25 @@ describe("direct Mac MCP tools", () => {
     });
   });
 
+  it("lists the first granted folder when no path is given and bounds every path", async () => {
+    const { tools, own, broker } = macFixture();
+    const socket = new MacSocket(broker, own, macState(one.botId));
+    socket.respond("list_dir", { entries: [], total: 0 });
+    expect((await tools.callTool(one, "mac_list_dir", {})).isError).toBeUndefined();
+    expect(socket.requests[0]).toMatchObject({ action: "list_dir", args: {} });
+    for (const [name, extra] of [
+      ["mac_list_dir", {}],
+      ["mac_read_file", {}],
+      ["mac_write_file", { content: "x" }],
+    ] as const)
+      for (const path of ["", "x".repeat(4097)])
+        expect(
+          await tools.callTool(one, name, { path, ...extra }),
+          `${name} ${path.length}`,
+        ).toMatchObject(fail("invalid_arguments"));
+    expect(socket.requests).toHaveLength(1);
+  });
+
   it("preserves device grants and treats a call without attendance metadata as unattended", async () => {
     const { tools, own, broker } = macFixture();
     const socket = new MacSocket(broker, own, macState(one.botId));

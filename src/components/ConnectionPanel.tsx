@@ -10,7 +10,7 @@ type Copy = { title: string; detail?: string; setup?: boolean };
 /** What waiting cannot fix: someone has to set the installation up or repair it. */
 const setups: Record<string, Copy> = {
   not_configured: {
-    title: "Connect your household to Hermes",
+    title: "Connect your household to its assistants",
     detail:
       "Set up the connection once on the computer running this app. Your existing assistants will appear here automatically.",
     setup: true,
@@ -18,29 +18,28 @@ const setups: Record<string, Copy> = {
   invalid_config: {
     title: "The connection needs a small correction",
     detail:
-      "The saved Hermes address or token is incomplete. Run setup on the computer hosting this app to correct it.",
+      "The saved runtime address or token is incomplete. Run setup on the computer hosting this app to correct it.",
     setup: true,
   },
   unauthorized: {
-    title: "Hermes didn't accept the connection",
-    detail:
-      "The saved connection token needs to be updated. Your conversations are still with Hermes.",
+    title: "The assistant runtime didn't accept the connection",
+    detail: "The saved connection token needs to be updated. Your conversations are still saved.",
     setup: true,
   },
   addon_missing: {
-    title: "Hermes is reachable. One step remains.",
+    title: "The assistant runtime is reachable. One step remains.",
     detail:
       "This installation needs the compatible connection add-on before it can safely send messages or recover work.",
     setup: true,
   },
   incompatible: {
-    title: "Hermes and this app need matching versions",
+    title: "The assistant runtime and this app need matching versions",
     detail:
       "Run the connection check on the app's computer for the required version and update instructions.",
     setup: true,
   },
 };
-/** Whether Hermes is down in a way that needs a person, so no retry of the app's own will bring it back. */
+/** Whether the assistant runtime is down in a way that needs a person, so no retry of the app's own will bring it back. */
 export const needsSetup = (connection: RuntimeStatus) =>
   !connection.connected && Object.hasOwn(setups, connection.code ?? "");
 
@@ -118,11 +117,11 @@ export function connectionCopy({
     };
   if (connecting)
     return {
-      title: "Connecting to Hermes",
+      title: "Connecting to your assistants",
       detail: "Checking the connection and restoring your assistants.",
     };
   return {
-    title: "Hermes isn't answering",
+    title: "Your assistants aren't answering",
     detail: `Messages can't be sent until it's back. ${kept}We'll keep trying.`,
   };
 }
@@ -161,7 +160,7 @@ export function ConnectionPanel({
       <summary>{copy.setup ? "Set up this installation" : "Connection details"}</summary>
       {connection.address && (
         <p>
-          Hermes address: <code>{connection.address}</code>
+          Runtime address: <code>{connection.address}</code>
         </p>
       )}
       {connection.detail && <p>{connection.detail}</p>}
@@ -187,10 +186,10 @@ export function ConnectionPanel({
   );
   if (compact) {
     // A line with a reason has something to act on; the one-line "Reconnecting…" does not. The details
-    // are Hermes's, so they stay out of a notice about the network, live updates or one chat.
+    // are the runtime's, so they stay out of a notice about the network, live updates or one chat.
     const explained = !!copy.detail;
     return (
-      <section className="connection-panel compact" aria-label="Hermes connection">
+      <section className="connection-panel compact" aria-label="Assistant connection">
         <div className="connection-line">
           <Icon
             name={offline ? "offline" : copy.setup ? "alert" : "spinner"}
@@ -208,7 +207,7 @@ export function ConnectionPanel({
     );
   }
   return (
-    <section className="connection-panel setup" aria-label="Hermes connection">
+    <section className="connection-panel setup" aria-label="Assistant connection">
       <Avatar size={84} state="disconnected" offline={offline} />
       <div className="connection-copy">
         <p className="eyebrow">Your household workspace</p>
@@ -226,7 +225,7 @@ export function ConnectionPanel({
             <li>
               <span aria-hidden="true">2</span>
               <div>
-                <strong>Connect the app to Hermes</strong>
+                <strong>Connect the app to its assistants</strong>
                 <small>
                   Guided setup checks the address, access and compatibility before saving.
                 </small>
@@ -236,7 +235,7 @@ export function ConnectionPanel({
               <span aria-hidden="true">3</span>
               <div>
                 <strong>Pick up with your assistants</strong>
-                <small>Their existing conversations stay in Hermes.</small>
+                <small>Their existing conversations stay saved.</small>
               </div>
             </li>
           </ol>

@@ -104,6 +104,7 @@ const names: Record<string, string> = {
   "opencode-zen": "OpenCode Zen",
   google: "Gemini",
   gemini: "Gemini",
+  antigravity: "Antigravity",
   xai: "Grok",
 };
 /** The account's name as people know it: ChatGPT for Hermes's `openai-codex` sign-in, else the slug in words. */

@@ -7,11 +7,12 @@ import SwiftUI
 /// Anthropic, Google, OpenRouter, Ollama, Mistral AI and DeepSeek come from Simple Icons (CC0 1.0),
 /// OpenAI from Simple Icons 13.21.0, and xAI, Nous and the generic mark are simple original glyphs.
 enum ProviderIconKey: String, CaseIterable {
-  case anthropic, openai, google, xai, openrouter, nous, ollama, mistral, deepseek, generic
+  case anthropic, openai, google, antigravity, xai, openrouter, nous, ollama, mistral, deepseek, generic
   var assetName: String { "provider-\(rawValue)" }
   /// A slug matches a name when it is that name, or starts with it and a `-`, `_` or `.`.
   private static let names: [(ProviderIconKey, [String])] = [
-    (.anthropic, ["anthropic", "claude"]), (.openai, ["openai", "chatgpt", "codex"]), (.google, ["google", "gemini", "vertex", "antigravity"]),
+    (.anthropic, ["anthropic", "claude"]), (.openai, ["openai", "chatgpt", "codex"]),
+    (.antigravity, ["antigravity", "agy"]), (.google, ["google", "gemini", "vertex"]),
     (.xai, ["xai", "x-ai", "x.ai", "grok"]), (.openrouter, []), (.nous, ["nous"]), (.ollama, ["ollama"]),
     (.mistral, ["mistral"]), (.deepseek, ["deepseek"]),
   ]
@@ -23,12 +24,13 @@ enum ProviderIconKey: String, CaseIterable {
     }?.0 ?? .generic
   }
   static func key(for provider: String?, harness: String?) -> ProviderIconKey {
+    let harnessSlug = (harness ?? "").trimmingCharacters(in: .whitespaces).lowercased()
+    if harnessSlug == "antigravity" || harnessSlug == "agy" { return .antigravity }
     let fromProvider = key(for: provider)
     if fromProvider != .generic { return fromProvider }
-    switch (harness ?? "").trimmingCharacters(in: .whitespaces).lowercased() {
+    switch harnessSlug {
     case "codex": return .openai
     case "claude-code", "claude": return .anthropic
-    case "antigravity", "agy": return .google
     case "grok": return .xai
     default: return fromProvider
     }

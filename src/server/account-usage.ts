@@ -275,7 +275,7 @@ export async function installAccountUsageRoutes(
             : harness === "grok"
               ? "xai"
               : harness === "antigravity"
-                ? "google"
+                ? "antigravity"
                 : harness;
       const nativeAccounts: UsageAccount[] = overview.accounts.map((acc) => {
         const assignedBotIds = store.managedBots

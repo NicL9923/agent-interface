@@ -657,7 +657,7 @@ struct BotSettingsView: View {
         }.accessibilityIdentifier("avatarPreviewState")
           .accessibilityLabel("Preview state").accessibilityValue(previewState.label)
           .disabled(portraitMissing)
-          .accessibilityHint("Preview only. Real activity comes from Hermes.")
+          .accessibilityHint("Preview only. Real activity comes from the server.")
         Text("Preview only").font(.caption).foregroundStyle(Palette.muted)
       }
     }.padding(.horizontal, 20).padding(.vertical, 12).background(Palette.surface(scheme))
@@ -901,7 +901,7 @@ struct BotSettingsView: View {
           if item.required == true || installed != nil {
             VStack(alignment: .leading, spacing: 6) {
               control
-              if item.required == true { Text("Required by Hermes").font(.footnote).foregroundStyle(Palette.muted) }
+              if item.required == true { Text("Required").font(.footnote).foregroundStyle(Palette.muted) }
               if let installed { installedSkillActions(installed) }
             }
           } else { control }
@@ -915,7 +915,7 @@ struct BotSettingsView: View {
           }
         }
         if rows.isEmpty && catalogReady.contains(kind) {
-          Text("No \(kind.rawValue) were reported by Hermes.").foregroundStyle(Palette.muted)
+          Text("No \(kind.rawValue) were reported by the server.").foregroundStyle(Palette.muted)
         }
         if let skillControl, kind == .skills { skillLockStatus(skillControl) }
       }
@@ -923,7 +923,7 @@ struct BotSettingsView: View {
       VStack(alignment: .leading, spacing: 4) {
         Text(kind == .skills ? "Required skills stay enabled. Save changes to apply your choices." : "Save changes to apply your choices.")
         if skillState?.lockSupported == true {
-          Text("Lock a skill to keep assistants from changing it. You can still edit it in Hermes.")
+          Text("Lock a skill to keep assistants from changing it. You can still edit it in the assistant's skill files.")
           if skillControl?.value?.canManageLearningPolicy == false { Text("Only an integration administrator can lock or unlock skills.") }
         }
       }.foregroundStyle(Palette.muted)
@@ -1528,7 +1528,7 @@ private struct RoutineAdvancedFields: View {
       TextField("Profile script, e.g. reports/morning.py", text: Binding(
         get: { routine.script ?? "" }, set: { routine.script = $0.isEmpty ? nil : $0 }))
         .textInputAutocapitalization(.never).autocorrectionDisabled()
-      Text("Use an existing file in this assistant's Hermes scripts directory. With a model, its output becomes context. This option skips the model for script execution. Delivery to WildBots Bot Chat starts a separate model turn. Shell commands are not supported.")
+      Text("Use an existing file in this assistant's scripts directory. With a model, its output becomes context. This option skips the model for script execution. Delivery to WildBots Bot Chat starts a separate model turn. Shell commands are not supported.")
         .font(.caption).foregroundStyle(.secondary)
       if routine.noAgent == true && (routine.script ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
         Text("Script-only routines require a profile script.").foregroundStyle(Palette.danger)
@@ -1585,7 +1585,7 @@ private struct RoutineAdvancedFields: View {
           set: { routine.enabledToolsets = toggled(routine.enabledToolsets ?? [], id: id, selected: $0) }))
       }
       if selected.isEmpty {
-        Text("No tools allowed. Existing zero-tool settings are preserved, but Hermes cannot save a new empty selection here. Select a toolset or use profile tools.")
+        Text("No tools allowed. Existing zero-tool settings are preserved, but a new empty selection cannot be saved here. Select a toolset or use profile tools.")
           .font(.caption)
       }
     }
@@ -1665,7 +1665,7 @@ private enum SettingsConfirmation: Identifiable {
     case .personal: "It will disappear for the rest of the household, along with its conversation, routines and group chats."
     case .shareMain(let name, let checkIns): "\(name) is your main assistant. Sharing it ends that\(checkIns ? " and turns off its check-ins" : ""), and everyone in the household will see its chat."
     case .shareLeftover(let name): "\(name) still has check-ins from when it was your main assistant. Sharing it turns them off, and everyone in the household will see its chat."
-    case .delete: "This deletes the assistant in Hermes and removes its settings from WildBots."
+    case .delete: "This deletes the assistant and its settings from WildBots."
     case .discard: "Your unsaved changes will be lost."
     case .leaveMemory: "Your unsaved memory edits will be lost. Save them before leaving if you want to keep them."
     }
@@ -1775,7 +1775,7 @@ private struct AvatarStage: View {
             .accessibilityIdentifier("previewState.\(option.rawValue)")
         }
       }
-      Text("Preview only. The real state always comes from Hermes.").font(.footnote)
+      Text("Preview only. The real state always comes from the server.").font(.footnote)
         .foregroundStyle(Palette.messageMetadata)
     }
     .frame(maxWidth: .infinity).padding(.horizontal, 16).padding(.top, 16).padding(.bottom, 14)

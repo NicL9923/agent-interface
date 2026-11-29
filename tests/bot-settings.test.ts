@@ -202,7 +202,7 @@ describe.each(["tools", "skills"])("%s in Behavior", (kind) => {
     expect(container.textContent).toContain("Gateway unavailable");
     serve(`/bots/shared/${kind}`, []);
     await click(`Retry loading ${kind}`);
-    expect(container.textContent).toContain(`No ${kind} were reported by Hermes`);
+    expect(container.textContent).toContain(`No ${kind} were reported by the assistant`);
     expect(container.textContent).not.toContain("Gateway unavailable");
   });
 });
@@ -223,7 +223,7 @@ it("keeps required skills enabled when Hermes reports them disabled", async () =
   const required = checkbox("required");
   expect(required.checked).toBe(true);
   expect(required.disabled).toBe(true);
-  expect(container.textContent?.match(/Required by Hermes/g)).toHaveLength(1);
+  expect(container.textContent?.match(/Required by WildBots/g)).toHaveLength(1);
   await act(async () => checkbox("optional").click());
   await click("Save changes");
   expect(write).toHaveBeenCalledExactlyOnceWith(

@@ -424,7 +424,7 @@ import XCTest
     XCTAssertTrue(GroupRows.canCreate(nil, bots: [], pending: true), "A saved request can always be finished")
     XCTAssertNil(GroupRows.creationHint(catalog(), connected: true))
     XCTAssertEqual(GroupRows.creationHint(catalog(canSend: false, reason: "Coordinator is down."), connected: true), "Coordinator is down.")
-    XCTAssertEqual(GroupRows.creationHint(catalog(), connected: false), "Reconnect to Hermes to make a group chat.")
+    XCTAssertEqual(GroupRows.creationHint(catalog(), connected: false), "Reconnect to the server to make a group chat.")
   }
   func testTheCatalogDecodesEachRoomsNewestMessageAndOlderServersOmitIt() throws {
     let json = #"{"supported":true,"canSend":true,"rooms":[{"room_id":"a","name":"A","members":[],"latest":{"text":"Brisket","at":"2026-10-31T10:00:00.000Z","author":"Planner"}},{"room_id":"b","name":"B","members":[]}]}"#

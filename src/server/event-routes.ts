@@ -137,20 +137,7 @@ export function installEventRoutes(
       initial.rosterUnknown,
     );
     let stream: EventStream | undefined;
-    // Admitted before the stream opens, so a refused watch answers 429 instead of a silent stream.
-    // A room that gains someone else's private assistant ends the watch, as its routes answer 404.
-    const unwatchGroup =
-      group === undefined
-        ? undefined
-        : groups.watch(group, userId, (state) => {
-            if (!roomAccessible(state.room, (profile) => visibleTo(store, profile, userId))) {
-              stream?.end();
-              return;
-            }
-            stream?.send(
-              `event: group\ndata: ${JSON.stringify({ roomId: group, latestSeq: state.room.latest_seq ?? 0 })}\n\n`,
-            );
-          });
+    let unwatchGroup: (() => void) | undefined;
     const changed = (bots: Bot[], nativeAvatar: boolean, projected: Map<string, string>) => {
       if (!stillSignedIn(store, config, req)) {
         stream?.end();
@@ -181,6 +168,19 @@ export function installEventRoutes(
     // Nothing it reserved outlives a setup that failed.
     stream = connection.open(streams, {
       reserve: () => {
+        // Admitted inside `reserve` so a stream-limit 429 never leaks a group watch slot or poller,
+        // and a refused watch still answers 429 before the stream opens.
+        // A room that gains someone else's private assistant ends the watch, as its routes answer 404.
+        if (group !== undefined)
+          unwatchGroup = groups.watch(group, userId, (state) => {
+            if (!roomAccessible(state.room, (profile) => visibleTo(store, profile, userId))) {
+              stream?.end();
+              return;
+            }
+            stream?.send(
+              `event: group\ndata: ${JSON.stringify({ roomId: group, latestSeq: state.room.latest_seq ?? 0 })}\n\n`,
+            );
+          });
         rosterListeners.add(changed);
         unwatchRoster ??= runtime.watchRoster?.(evaluateRoster);
         unwatchCatalog = catalogs?.watch(userId, () => {

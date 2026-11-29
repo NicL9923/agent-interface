@@ -110,6 +110,24 @@ function textResult(value: unknown): McpToolResult {
   };
 }
 
+/** Throws when the bot a session was opened for was archived, privatized, shared or re-owned since. */
+export function assertBotSession(
+  store: Pick<Store, "managedBots" | "presentation">,
+  ctx: McpBotContext,
+) {
+  const bot = store.managedBots.getManagedBot(ctx.botId);
+  const presentation = store.presentation(ctx.botId);
+  if (
+    !bot ||
+    bot.archivedAt != null ||
+    bot.shared !== ctx.shared ||
+    (bot.ownerId || undefined) !== ctx.ownerId ||
+    (presentation.shared !== undefined && presentation.shared !== ctx.shared) ||
+    (presentation.ownerId !== undefined && presentation.ownerId !== ctx.ownerId)
+  )
+    throw new Conflict("This assistant's session is no longer available.");
+}
+
 function builtInTools(options: WildbotsMcpOptions, assertSession: (ctx: McpBotContext) => void) {
   const { store, secrets, imageGeneration, onSecretRequest, onMessageBot } = options;
   const tools = new Map<string, { definition: McpToolDefinition; call: ToolCall }>();
@@ -305,19 +323,7 @@ export async function createWildbotsMcpServer(options: WildbotsMcpOptions) {
   let address: string;
   let closing: Promise<void> | undefined;
 
-  function assertSession(ctx: McpBotContext) {
-    const bot = store.managedBots.getManagedBot(ctx.botId);
-    const presentation = store.presentation(ctx.botId);
-    if (
-      !bot ||
-      bot.archivedAt != null ||
-      bot.shared !== ctx.shared ||
-      (bot.ownerId || undefined) !== ctx.ownerId ||
-      (presentation.shared !== undefined && presentation.shared !== ctx.shared) ||
-      (presentation.ownerId !== undefined && presentation.ownerId !== ctx.ownerId)
-    )
-      throw new Conflict("This assistant's session is no longer available.");
-  }
+  const assertSession = (ctx: McpBotContext) => assertBotSession(store, ctx);
   const builtIns = builtInTools(options, assertSession);
 
   function authorizedSession(header: string | undefined): Session | undefined {
@@ -425,7 +431,11 @@ export async function createWildbotsMcpServer(options: WildbotsMcpOptions) {
     const controller = new AbortController();
     session.calls.set(id, controller);
     const signal = AbortSignal.any([session.signal, controller.signal]);
+    // A client that disconnects mid-call abandons it, so the tool stops instead of finishing unseen.
+    const onClose = () => controller.abort();
+    res.once("close", onClose);
     const onCancel = addAbortListener(signal, () => {
+      if (res.destroyed || res.writableEnded) return;
       if (session.signal.aborted) unauthorized(res);
       else send(res, 202);
     });
@@ -452,6 +462,7 @@ export async function createWildbotsMcpServer(options: WildbotsMcpOptions) {
           isError: true,
         });
     } finally {
+      res.off("close", onClose);
       onCancel[Symbol.dispose]();
       session.calls.delete(id);
     }

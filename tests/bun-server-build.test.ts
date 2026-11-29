@@ -1,4 +1,5 @@
 import { execFile, spawn } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { once } from "node:events";
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer, type AddressInfo } from "node:net";
@@ -13,6 +14,8 @@ const build = "scripts/build-server.mjs";
 const check = "scripts/bun-service-check.mjs";
 const bundle = "dist/server/index.js";
 const host = "127.0.0.1";
+// The one Bun pin, shared with CI and deploy.
+const bunVersion = readFileSync(join(root, ".bun-version"), "utf8").trim();
 
 it("reports how to install Bun when the build cannot find it on PATH", async () => {
   await expect(
@@ -21,7 +24,7 @@ it("reports how to install Bun when the build cannot find it on PATH", async () 
 });
 
 it(
-  "builds and starts the systemd server bundle under Bun 1.4.5",
+  "builds and starts the systemd server bundle under the pinned Bun",
   { timeout: 25_000 },
   async ({ skip }) => {
     const { stdout } = await run("bun", ["--no-env-file", "-p", "process.execPath"], {
@@ -40,6 +43,7 @@ it(
         cp(join(root, build), join(release, build)),
         cp(join(root, check), join(release, check)),
         cp(join(root, "src"), join(release, "src"), { recursive: true }),
+        cp(join(root, ".bun-version"), join(release, ".bun-version")),
         cp(join(root, "package.json"), join(release, "package.json")),
         cp(join(root, "tsconfig.json"), join(release, "tsconfig.json")),
       ]);
@@ -53,14 +57,14 @@ it(
         stderr: expect.stringContaining("Cannot run Bun at "),
       });
       await expect(preflight(process.execPath)).rejects.toMatchObject({
-        stderr: expect.stringContaining("Expected Bun 1.4.5"),
+        stderr: expect.stringContaining(`Expected Bun ${bunVersion}`),
       });
       await expect(preflight(bun)).rejects.toMatchObject({
         stderr: expect.stringContaining("Run pnpm run build:server:bun."),
       });
 
       await run(process.execPath, [build], { cwd: release, timeout: 10_000 });
-      expect((await preflight(bun)).stdout).toContain("Bun 1.4.5");
+      expect((await preflight(bun)).stdout).toContain(`Bun ${bunVersion}`);
       expect(await readFile(join(release, bundle), "utf8")).toMatch(
         /\/\/# sourceMappingURL=index\.js\.map/,
       );

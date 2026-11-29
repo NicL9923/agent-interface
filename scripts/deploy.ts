@@ -2,6 +2,7 @@
 /** Deploy WildBots to a Linux host with atomic release swap and automatic rollback. */
 
 import { execFileSync, spawnSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -12,6 +13,8 @@ export const DEFAULT_HOST = "hermes-prod";
 export const DEFAULT_REMOTE_ROOT = "/home/nicolas/.local/share/agent-interface";
 export const DEFAULT_SERVICE = "agent-interface.service";
 export const DEFAULT_HEALTH_URL = "http://127.0.0.1:3000/api/health/ready";
+/** flock's exit status when another deploy holds the host lock. */
+const LOCK_BUSY = 75;
 
 function shQuote(value: string): string {
   return `'${value.replace(/'/g, `'\\''`)}'`;
@@ -61,6 +64,17 @@ HEALTH_URL=${qUrl}
 SKIP_BACKUP=${backupFlag}
 KEEP=${options.keepReleases}
 
+SWAPPED=0
+cleanup() {
+  status=$?
+  rm -f "$TARBALL"
+  # A release that failed before it went live leaves nothing behind.
+  if [ "$status" -ne 0 ] && [ "$SWAPPED" = "0" ] && [ -n "$REL_NAME" ]; then
+    rm -rf "$REL_DIR"
+  fi
+}
+trap cleanup EXIT
+
 mkdir -p "$ROOT/releases" "$REL_DIR"
 PREV=""
 if [ -L "$ROOT/current" ]; then
@@ -71,9 +85,22 @@ tar -xzf "$TARBALL" -C "$REL_DIR"
 rm -f "$TARBALL"
 
 cd "$REL_DIR"
+# One pin for CI and production: the release's own .bun-version names the Bun under runtime/
+# that builds it, and the launcher systemd runs (scripts/bun-launch.sh) uses that same binary.
+BUN_VERSION="$(tr -d '[:space:]' < .bun-version)"
+BUN_BIN="$ROOT/runtime/bun-v$BUN_VERSION/bun"
+if [ ! -x "$BUN_BIN" ]; then
+  echo "Bun $BUN_VERSION is not installed at $BUN_BIN; install it there before deploying." >&2
+  exit 1
+fi
+PATH="$(dirname "$BUN_BIN"):$PATH"
+
 pnpm install --frozen-lockfile
 pnpm run build
 pnpm run build:server:bun
+# The same check systemd runs before start, through the same launcher, so a wrong Bun or a missing
+# bundle fails here, before the release goes live.
+WILDBOTS_RUNTIME_DIR="$ROOT/runtime" sh scripts/bun-launch.sh check
 
 if [ -n "$PREV" ] && [ -d "$PREV/dist/client/assets" ]; then
   node -e 'console.log(JSON.stringify({ assets: process.argv[1] }))' "$PREV/dist/client/assets" > "$REL_DIR/dist/previous-release.json"
@@ -83,34 +110,43 @@ if [ "$SKIP_BACKUP" = "0" ] && [ -n "$PREV" ] && [ -f "$PREV/.agents/tools/backu
   (set -a; source "$ROOT/shared/app.env"; set +a; if [ -n "\${APP_DATABASE:-}" ] && [ -n "\${APP_BACKUP_DIR:-}" ]; then node "$PREV/.agents/tools/backup-app.mjs" "$APP_DATABASE" "$APP_BACKUP_DIR"; fi) || echo "Warning: pre-deploy backup returned non-zero; continuing." >&2
 fi
 
+wait_healthy() {
+  for _ in $(seq 1 "$1"); do
+    BODY="$(curl -fsS --max-time 2 "$HEALTH_URL" 2>/dev/null || true)"
+    if printf '%s' "$BODY" | grep -q '"ok":true'; then
+      echo "Health check passed: $BODY"
+      return 0
+    fi
+    sleep 1
+  done
+  return 1
+}
+
 rollback() {
-  echo "Deploy verification failed; rolling back to $PREV" >&2
-  if [ -n "$PREV" ] && [ -d "$PREV" ]; then
-    ln -sfn "$PREV" "$ROOT/current.rollback"
-    mv -Tf "$ROOT/current.rollback" "$ROOT/current"
-    systemctl --user restart "$SERVICE"
+  echo "Deploy failed; rolling back to \${PREV:-nothing}" >&2
+  if [ -z "$PREV" ] || [ ! -d "$PREV" ]; then
+    echo "There is no previous release to roll back to." >&2
+    exit 1
+  fi
+  ln -sfn "$PREV" "$ROOT/current.rollback"
+  mv -Tf "$ROOT/current.rollback" "$ROOT/current"
+  if ! systemctl --user restart "$SERVICE"; then
+    echo "Rollback restart failed; $SERVICE may be down." >&2
+    exit 2
+  fi
+  if ! wait_healthy 30; then
+    echo "Rolled back to $PREV, but it did not pass its health check; $SERVICE may be down." >&2
+    exit 2
   fi
   exit 1
 }
 
+SWAPPED=1
 ln -sfn "$REL_DIR" "$ROOT/current.next"
 mv -Tf "$ROOT/current.next" "$ROOT/current"
-systemctl --user restart "$SERVICE"
+systemctl --user restart "$SERVICE" || rollback
 
-OK=0
-for _ in $(seq 1 30); do
-  BODY="$(curl -fsS --max-time 2 "$HEALTH_URL" 2>/dev/null || true)"
-  if printf '%s' "$BODY" | grep -q '"ok":true'; then
-    OK=1
-    echo "Health check passed: $BODY"
-    break
-  fi
-  sleep 1
-done
-
-if [ "$OK" != "1" ]; then
-  rollback
-fi
+wait_healthy 30 || rollback
 
 # Prune old releases, always keeping current, previous, and the newest KEEP releases.
 node - "$ROOT/releases" "$REL_DIR" "$PREV" "$KEEP" <<'NODE'
@@ -168,8 +204,11 @@ export function main(argv = process.argv.slice(2)): number {
     .toISOString()
     .replace(/[-:]/g, "")
     .replace(/\.\d+Z$/, "Z");
-  const releaseName = `release-${short}-${stamp}`;
-  const tarballRemote = `/tmp/wildbots-${releaseName}.tar.gz`;
+  // The random part keeps two deploys of one commit in the same second from sharing a directory or archive.
+  const releaseName = `release-${short}-${stamp}-${randomBytes(3).toString("hex")}`;
+  // Staged under the app's own folder, in a directory only its owner can enter, not world-visible /tmp.
+  const stagingRemote = `${values["remote-root"]}/staging`;
+  const tarballRemote = `${stagingRemote}/wildbots-${releaseName}.tar.gz`;
 
   if (values["dry-run"]) {
     console.log(
@@ -182,6 +221,9 @@ export function main(argv = process.argv.slice(2)): number {
   try {
     const tarballLocal = join(tmp, `${releaseName}.tar.gz`);
     createArchive(sha, repo, tarballLocal);
+    execFileSync("ssh", [values.host, `umask 077 && mkdir -p -m 700 ${shQuote(stagingRemote)}`], {
+      stdio: "inherit",
+    });
     execFileSync("scp", ["-q", tarballLocal, `${values.host}:${tarballRemote}`], {
       stdio: "inherit",
     });
@@ -198,11 +240,23 @@ export function main(argv = process.argv.slice(2)): number {
     skipBackup: Boolean(values["skip-backup"]),
     keepReleases,
   });
-  const result = spawnSync("ssh", [values.host, "bash", "-s"], {
-    input: remoteScript,
-    encoding: "utf8",
-    stdio: ["pipe", "inherit", "inherit"],
-  });
+  // One deploy or rollback at a time per host: two that overlap could prune, roll back or delete
+  // the release the other just made live. flock holds the lock until the whole script, cleanup and
+  // rollback included, has ended, and --close keeps it out of the processes the script starts, so a
+  // build step that leaves a child behind cannot hold the next deploy off.
+  const lockPath = `${values["remote-root"]}/deploy.lock`;
+  const result = spawnSync(
+    "ssh",
+    [values.host, `flock --close -n -E ${LOCK_BUSY} ${shQuote(lockPath)} bash -s`],
+    { input: remoteScript, encoding: "utf8", stdio: ["pipe", "inherit", "inherit"] },
+  );
+  if (result.status === LOCK_BUSY) {
+    console.error(
+      "Another deploy is running on this host; nothing was changed. Try again when it finishes.",
+    );
+    spawnSync("ssh", [values.host, `rm -f ${shQuote(tarballRemote)}`], { stdio: "inherit" });
+    return 1;
+  }
   return result.status ?? 1;
 }
 

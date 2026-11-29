@@ -40,7 +40,7 @@ Effect 4.1.4 is the current pinned release. The app does not add platform or tes
 and later releases within major 26. Both versions satisfy the published
 requirements of Vite, Fastify, Google auth, and Vitest. Odd Node majors are excluded.
 No third-party SQLite driver or native build is required. Node ships the database
-binding and engine (and production runs on Bun 1.4.5 via `pnpm run build:server:bun`).
+binding and engine (and production runs on the Bun in `.bun-version` via `pnpm run build:server:bun`).
 
 `components.json` configures shadcn's Base UI registry conventions; the customized
 components live in this repository. The shadcn CLI is development tooling rather than a

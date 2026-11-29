@@ -366,7 +366,10 @@ export function useSession(events: SessionEvents, start: "bootstrap" | "signed-o
     const revive = () => stream.reconnect();
     wake();
     const retry = setInterval(wake, 45_000);
+    // An offline device holds no stream, so no zombie socket waits out its watchdog.
+    const offline = () => stream.suspend();
     window.addEventListener("online", revive);
+    window.addEventListener("offline", offline);
     window.addEventListener("focus", wake);
     window.addEventListener("agent-interface:reconnect", revive);
     document.addEventListener("visibilitychange", wake);
@@ -374,6 +377,7 @@ export function useSession(events: SessionEvents, start: "bootstrap" | "signed-o
       clearInterval(retry);
       stream.close();
       window.removeEventListener("online", revive);
+      window.removeEventListener("offline", offline);
       window.removeEventListener("focus", wake);
       window.removeEventListener("agent-interface:reconnect", revive);
       document.removeEventListener("visibilitychange", wake);

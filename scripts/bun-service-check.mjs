@@ -2,11 +2,15 @@
 /** Check the pinned Bun and its staged server bundle before systemd starts WildBots. */
 
 import { execFileSync } from "node:child_process";
-import { statSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const VERSION = "1.4.5";
+// The one Bun pin lives in .bun-version at the repository root, read by CI and deploy too.
+const VERSION = readFileSync(
+  join(dirname(fileURLToPath(import.meta.url)), "..", ".bun-version"),
+  "utf8",
+).trim();
 
 function main(argv = process.argv.slice(2)) {
   if (argv.length !== 1 || argv[0].startsWith("-")) {

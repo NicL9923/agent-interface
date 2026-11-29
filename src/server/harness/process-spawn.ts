@@ -13,6 +13,7 @@ const envName = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
 const locale = ["LANG", "LANGUAGE", "LC_ALL", "LC_CTYPE", "LC_MESSAGES", "TZ", "TERM"];
 const systemPath = "/usr/local/bin:/usr/bin:/bin";
 const graceMs = 1_000;
+export const HARNESS_PROCESS_GRACE_MS = graceMs;
 
 export function validateHarnessOsUser(osUser: string): void {
   if (!username.test(osUser) || /\s/.test(osUser))
@@ -105,7 +106,7 @@ function signalGroup(pid: number, signal: NodeJS.Signals | 0): boolean {
 
 // sudo relays signals to this supervisor. It owns the actual command's group, so it can
 // reach every member even when the server's Unix user has no permission to signal them.
-const supervise = `
+export const SUPERVISE_SCRIPT = `
   const { spawn } = require("node:child_process");
   const { userInfo } = require("node:os");
   const [keys, headless, command, ...args] = process.argv.slice(1);
@@ -120,6 +121,9 @@ const supervise = `
   }
   const child = spawn(command, args, { env, detached: true, stdio: "inherit" });
   let closing = false;
+  let exitCode = 1;
+  let killTimer;
+  let pollTimer;
   function signal(value) {
     if (!child.pid) return false;
     try {
@@ -130,18 +134,45 @@ const supervise = `
       return false;
     }
   }
+  function finish(code) {
+    clearTimeout(killTimer);
+    clearInterval(pollTimer);
+    process.exit(code);
+  }
+  function watchGroupGone() {
+    if (!signal(0)) finish(exitCode);
+    if (!pollTimer) {
+      pollTimer = setInterval(() => {
+        if (!signal(0)) finish(exitCode);
+      }, 25);
+      pollTimer.unref?.();
+    }
+  }
   function close(code) {
     if (closing) return;
     closing = true;
-    if (!signal("SIGTERM")) process.exit(code);
-    setTimeout(() => {
+    exitCode = code;
+    if (!signal("SIGTERM")) finish(code);
+    killTimer = setTimeout(() => {
       signal("SIGKILL");
-      process.exit(code);
+      finish(code);
     }, ${graceMs});
+    if (child.exitCode !== null || child.signalCode !== null) watchGroupGone();
   }
   process.on("SIGTERM", () => close(143));
   process.on("SIGHUP", () => close(129));
-  child.once("exit", (code) => close(code ?? 1));
+  process.on("SIGINT", () => {
+    if (!signal("SIGINT")) finish(130);
+  });
+  child.once("exit", (code, sig) => {
+    const resolved = code ?? (sig === "SIGINT" ? 130 : sig === "SIGTERM" ? 143 : 1);
+    if (closing) {
+      watchGroupGone();
+      return;
+    }
+    if (!signal(0)) finish(resolved);
+    close(resolved);
+  });
   child.once("error", (error) => {
     console.error(error.message);
     close(1);
@@ -195,7 +226,7 @@ export function spawnHarnessProcess(
         "--",
         process.execPath,
         "-e",
-        supervise,
+        SUPERVISE_SCRIPT,
         "--",
         JSON.stringify([...locale.filter((key) => !unset.has(key)), ...Object.keys(explicit)]),
         options.headlessFileStorage ? "1" : "0",

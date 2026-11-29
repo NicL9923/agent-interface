@@ -232,9 +232,12 @@ export const MessageRail = memo(function MessageRail({
     if (shownNow.current && column) for (const turn of column.children) watch(turn);
     else for (const turn of watched.current) unwatch(turn);
   };
-  // New messages, or an earlier page, change what overflows. Whether they moved any sent message is
-  // revalidate's to tell: new IDs measure all, and anything else checks the last sent message alone.
-  useLayoutEffect(() => measure.current(), [entries]);
+  // New or removed messages, or an earlier page, change what overflows. Whether they moved any sent message is
+  // revalidate's to tell: new IDs measure all, and anything else checks the last sent message alone. A
+  // streaming reply rebuilds `entries` on every tick with the same IDs, so this keys on the stable ID list
+  // instead of forcing layout each tick. The growth itself reaches `measure` through the ResizeObserver on
+  // the column, which sees the overflow change before paint.
+  useLayoutEffect(() => measure.current(), [entryIds]);
   useLayoutEffect(() => watchAll.current(), [shown]);
   useEffect(() => {
     const view = scroll.current;

@@ -178,7 +178,9 @@ export function GroupRoomView({
     const revive = () => stream.reconnect();
     wake();
     const retry = setInterval(wake, 45_000);
+    const offline = () => stream.suspend();
     window.addEventListener("online", revive);
+    window.addEventListener("offline", offline);
     window.addEventListener("focus", wake);
     document.addEventListener("visibilitychange", wake);
     // The household stream's catalog notice also covers this room leaving the person's list, which ends
@@ -188,6 +190,7 @@ export function GroupRoomView({
       clearInterval(retry);
       stream.close();
       window.removeEventListener("online", revive);
+      window.removeEventListener("offline", offline);
       window.removeEventListener("focus", wake);
       document.removeEventListener("visibilitychange", wake);
       window.removeEventListener(GROUPS_EVENT, refresh);
@@ -264,7 +267,7 @@ export function GroupRoomView({
           params: { roomId },
           body: input,
         });
-        if (response.accepted !== true) throw new Error("Hermes did not confirm this message.");
+        if (response.accepted !== true) throw new Error("WildBots did not confirm this message.");
         localStorage.removeItem(attemptKey);
         localStorage.removeItem(`${attemptKey}:draft`);
         if (scope.current === attemptKey) {
@@ -566,7 +569,7 @@ export function GroupRoomView({
                 ) : (
                   <p key={actionItem.task_id} className="capability-note">
                     The last turn from {memberName(actionItem.member_id)} is unconfirmed. Open this
-                    group in Hermes to review it before retrying.
+                    group in the assistant's own app to review it before retrying.
                   </p>
                 ),
               )}

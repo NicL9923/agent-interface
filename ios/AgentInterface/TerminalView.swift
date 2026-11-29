@@ -66,7 +66,7 @@ enum TerminalLink {
     case confirm
     case shell
   }
-  static let unavailableReason = "The system terminal is not available on this Hermes host yet."
+  static let unavailableReason = "The system terminal is not available on this server yet."
   /// Where the screen is: waiting for the status, refused (not an administrator, turned off, not
   /// installed), asking the person to confirm it's them, or opening the shell. `reauthenticate` is
   /// the server's own 401 after the window closed; `confirmedHere` is a confirmation this screen
@@ -283,11 +283,11 @@ struct TerminalView: View {
     VStack(spacing: 14) {
       Image(systemName: "person.badge.shield.checkmark").font(.largeTitle).foregroundStyle(Palette.accent)
       Text("Confirm it's you").font(.title3.bold())
-      Text("The terminal is a real shell on the Hermes host. Sign in again to open it. This lasts 2 hours.")
+      Text("The terminal is a real shell on the server. Sign in again to open it. This lasts 2 hours.")
         .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
       if let error { Text(error).font(.footnote).foregroundStyle(Palette.attention).multilineTextAlignment(.center).accessibilityIdentifier("terminalNotice") }
       Button(confirming ? "Confirming…" : "Confirm with Google") { Task { await confirmIdentity() } }
-        // The app server, not Hermes: the terminal is how an administrator repairs a Hermes that is down.
+        // The app server, not the assistant runtime: the terminal is how an administrator repairs a runtime that is down.
         .buttonStyle(.accentProminent).controlSize(.large).disabled(confirming || !signedIn)
         .accessibilityIdentifier("terminalConfirm")
     }.padding(24).frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -326,7 +326,7 @@ struct TerminalView: View {
         .font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading).padding(12)
     }
   }
-  /// Signed in to the app server, whether or not Hermes is connected.
+  /// Signed in to the app server, whether or not the assistant runtime is connected.
   private var signedIn: Bool { store.api?.token != nil && !store.sessionExpired && !store.appUnavailable }
   private func offer(_ command: String) -> some View {
     VStack(alignment: .leading, spacing: 6) {
@@ -670,7 +670,7 @@ struct TerminalRequestView: View {
         await store.refreshConversation()
       } catch let failure as APIError where failure.status == 403 || failure.status == 404 || failure.status == 409 {
         error = failure.message
-      } catch { self.error = "Couldn't reach Hermes. Try \(decision == TerminalDecision.done ? "Done" : "Not now") again." }
+      } catch { self.error = "Couldn't reach the server. Try \(decision == TerminalDecision.done ? "Done" : "Not now") again." }
     }
   }
 }

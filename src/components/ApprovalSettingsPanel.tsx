@@ -44,22 +44,22 @@ export function ApprovalSettingsPanel({ botId, name }: { botId: string; name: st
           params: { id: botId },
           body: { pattern },
         }),
-      `Removed “${pattern}”. Hermes will ask again next time.`,
+      `Removed “${pattern}”. WildBots will ask again next time.`,
     );
   const review = (autoReview: boolean) =>
     apply(
       () =>
         request("PUT /bots/:id/approval-settings", { params: { id: botId }, body: { autoReview } }),
       autoReview
-        ? "Hermes now reviews routine commands itself."
-        : "Hermes now asks before every flagged command.",
+        ? "WildBots now reviews routine commands itself."
+        : "WildBots now asks before every flagged command.",
     );
   return (
     <div className="automation-panel approval-settings">
       <h2 id="settings-approvals-heading">Always-allowed commands</h2>
       <p className="muted">
         {name} runs these kinds of commands without asking, in every conversation. Each one is a
-        kind Hermes flags, so it covers more than the command you first allowed.
+        kind WildBots flags, so it covers more than the command you first allowed.
       </p>
       {settings &&
         (settings.allowlist.length ? (
@@ -83,8 +83,9 @@ export function ApprovalSettingsPanel({ botId, name }: { botId: string; name: st
         ))}
       {settings && settings.allowlist.length > 0 && (
         <p className="capability-note">
-          Removing one takes effect at {name}'s next command in this app. Another Hermes app, such
-          as Discord, may keep allowing it until its chat ends or Hermes restarts.
+          Removing one takes effect at {name}'s next command in this app. Another app this assistant
+          is connected to, such as Discord, may keep allowing it until its chat ends or WildBots
+          restarts.
         </p>
       )}
       {settings && (
@@ -104,12 +105,13 @@ export function ApprovalSettingsPanel({ botId, name }: { botId: string; name: st
             Auto-review routine commands
           </label>
           <p className="muted">
-            Hermes checks each flagged command first and runs the ones it judges safe without
+            WildBots checks each flagged command first and runs the ones it judges safe without
             asking. Anything it doubts still comes to you, and only for once.
           </p>
           {settings.mode === "off" && (
             <p className="capability-note">
-              Hermes doesn't ask before commands for this assistant. Change that in Hermes.
+              WildBots doesn't ask before commands for this assistant. Change that in the
+              assistant's own settings.
             </p>
           )}
           {settings.mode !== "off" && !settings.canManageAutoReview && (
@@ -125,10 +127,10 @@ export function ApprovalSettingsPanel({ botId, name }: { botId: string; name: st
       {action.notice && <FormMessage tone="notice">{action.notice}</FormMessage>}
       {enabling && (
         <SettingsConfirmation
-          title="Let Hermes approve routine commands?"
+          title="Let WildBots approve routine commands?"
           confirmLabel="Turn on auto-review"
           cancelLabel="Keep asking me"
-          detail={`Hermes will run commands it judges safe for ${name} without asking you. You'll still be asked about anything it doubts.`}
+          detail={`WildBots will run commands it judges safe for ${name} without asking you. You'll still be asked about anything it doubts.`}
           busy={action.busy}
           fallbackFocus={toggle}
           onCancel={() => setEnabling(false)}

@@ -194,6 +194,31 @@ describe("GitHub workflows", () => {
     expect(problems).toEqual([]);
   });
 
+  it("records a checksum for the Bun pinned in .bun-version", () => {
+    // CI installs Bun from .bun-version and verifies the archive against this record, so a bump
+    // that forgets the checksum fails here instead of in the Bun job.
+    const version = readFileSync(join(root, ".bun-version"), "utf8").trim();
+    const checksums = JSON.parse(
+      readFileSync(join(root, ".github", "bun-checksums.json"), "utf8"),
+    ) as Record<string, string>;
+    expect(version).toMatch(/^\d+\.\d+\.\d+$/);
+    expect(
+      checksums[version],
+      `.github/bun-checksums.json has no checksum for Bun ${version}`,
+    ).toMatch(/^[0-9a-f]{64}$/);
+  });
+
+  it("runs the Mac core tests on a free standard macOS runner when mac/ changes", () => {
+    const text = readFileSync(join(directory, "mac.yml"), "utf8");
+    expect(workflowProblem(text)).toBeUndefined();
+    const parsed = parseYaml(text);
+    if ("error" in parsed) throw new Error(parsed.error);
+    const on = (parsed.value as { on: Record<string, { paths?: string[] }> }).on;
+    expect(on.pull_request?.paths).toContain("mac/**");
+    expect(text).toMatch(/runs-on: macos-/);
+    expect(text).toContain("swift test");
+  });
+
   it("records the image digest for the installed @playwright/test", () => {
     // On a Playwright upgrade this fails until the new version's digest is added, with the command that finds it.
     expect(

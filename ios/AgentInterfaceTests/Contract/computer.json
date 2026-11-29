@@ -7,7 +7,8 @@
     "label": "Household computer",
     "control": {
       "kind": "bot",
-      "name": "garden"
+      "botId": "garden",
+      "name": "Garden"
     },
     "terminal": {
       "available": false,

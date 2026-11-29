@@ -305,6 +305,20 @@ private final class RouteHost: FakeHost, @unchecked Sendable {
     XCTAssertNil(api.activeRoute)
   }
 
+  func testRouteDiscoveryAsksThePrimaryOriginEvenWhileARouteIsActive() async {
+    let lan = RouteHost()
+    let (primary, api, _) = installation([(lan, .lan)])
+    await api.runRouteCheck()
+    XCTAssertNotNil(api.activeRoute)
+    let primaryBefore = primary.requests.filter { $0.url?.path == "/api/native/routes" }.count
+    let lanBefore = lan.requests.filter { $0.url?.path == "/api/native/routes" }.count
+    await api.runRouteCheck()
+    XCTAssertEqual(primary.requests.filter { $0.url?.path == "/api/native/routes" }.count, primaryBefore + 1,
+      "discovery of routes and pins went to the primary origin")
+    XCTAssertEqual(lan.requests.filter { $0.url?.path == "/api/native/routes" }.count, lanBefore + 1,
+      "the route only saw its own probe, not a discovery read")
+  }
+
   func testANetworkChangeLeavesTheRouteAndForgetsRestingRoutes() async {
     let lan = RouteHost()
     let (_, api, routes) = installation([(lan, .lan)])

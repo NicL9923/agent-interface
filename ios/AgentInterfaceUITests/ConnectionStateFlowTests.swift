@@ -56,7 +56,7 @@ import XCTest
     XCTAssertFalse(app.buttons["reconnectNow"].exists, "One line: the app is already retrying")
     XCTAssertFalse(app.staticTexts["connectionDetail"].exists)
     try capture("ios-2-one-line")
-    let lasting = app.staticTexts["Hermes isn't answering"]
+    let lasting = app.staticTexts["The server isn't answering"]
     XCTAssertTrue(lasting.waitForExistence(timeout: 15), app.debugDescription)
     XCTAssertGreaterThanOrEqual(since(lostAt), 10, "Named once it lasts")
     XCTAssertEqual(app.staticTexts["connectionDetail"].label, "Messages can't be sent until it's back. We'll keep trying.",
@@ -101,7 +101,7 @@ import XCTest
     let newGroup = app.buttons["newGroup"]
     XCTAssertTrue(newGroup.waitForExistence(timeout: 5), app.debugDescription)
     XCTAssertTrue(newGroup.isEnabled, "One assistant's chat says nothing about making a group")
-    XCTAssertFalse(app.staticTexts["Reconnect to Hermes to make a group chat."].exists)
+    XCTAssertFalse(app.staticTexts["Reconnect to the server to make a group chat."].exists)
     newGroup.tap()
     app.buttons["Close"].tapWhenReady()
     app.buttons["room.fixture-room"].tapWhenReady(timeout: 15)
@@ -115,7 +115,7 @@ import XCTest
     let save = app.buttons["saveGroupSettings"]
     XCTAssertTrue(save.waitForExistence(timeout: 5), app.debugDescription)
     XCTAssertTrue(save.isEnabled, "or about the room's settings")
-    XCTAssertFalse(app.staticTexts["Reconnect to Hermes to change these settings."].exists)
+    XCTAssertFalse(app.staticTexts["Reconnect to the server to change these settings."].exists)
     app.buttons["Cancel"].tapWhenReady()
   }
 

@@ -23,6 +23,7 @@ import {
   type SecretInputRequest,
   type WildbotsMcpOptions,
 } from "../src/server/mcp/wildbots-mcp.js";
+import { wildbotsServer } from "../src/server/native-harness.js";
 import { redactSecrets, SecretRepository, type SecretScope } from "../src/server/store-secrets.js";
 import { Store } from "../src/server/store.js";
 import type { ManagedBotRecord } from "../src/shared/harness.js";
@@ -331,6 +332,74 @@ describe("WildBots loopback MCP", () => {
     } finally {
       finished.resolve({ content: [] });
     }
+  });
+
+  it("aborts an in-flight tool call when the HTTP client disconnects", async () => {
+    const started = deferred<AbortSignal>();
+    const finished = deferred<McpToolResult>();
+    const session = await connect(
+      (
+        await listen({
+          extraToolProviders: [
+            {
+              listTools: () => [
+                { name: "wait", description: "Wait", inputSchema: { type: "object" } },
+              ],
+              callTool(_ctx, _name, _args, signal) {
+                started.resolve(signal!);
+                return finished.promise;
+              },
+            },
+          ],
+        })
+      ).createSessionSpec(personal),
+    );
+    const client = new AbortController();
+    const pending = fetch(session.spec.url!, {
+      method: "POST",
+      signal: client.signal,
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: session.spec.headers!.Authorization,
+      },
+      body: JSON.stringify(rpc("tools/call", { name: "wait" }, 11)),
+    }).catch(() => undefined);
+    const signal = await started.promise;
+    try {
+      expect(signal.aborted).toBe(false);
+      client.abort();
+      await pending;
+      await vi.waitFor(() => expect(signal.aborted).toBe(true));
+      // The session itself survives a client that left.
+      expect((await send(session, rpc("ping"))).status).toBe(200);
+    } finally {
+      finished.resolve({ content: [] });
+    }
+  });
+
+  it("tells each harness session whether it was opened for a scheduled run", async () => {
+    const seen: (boolean | undefined)[] = [];
+    const mcp = await listen({
+      extraToolProviders: [
+        {
+          listTools: () => [{ name: "who", description: "Who", inputSchema: { type: "object" } }],
+          async callTool(ctx) {
+            seen.push(ctx.scheduled);
+            return { content: [] };
+          },
+        },
+      ],
+    });
+    const bot = store.managedBots.getManagedBot(personal.botId)!;
+    const server = wildbotsServer(mcp, bot);
+    for (const scheduled of [false, true, undefined]) {
+      const { spec } = server.open!({
+        sessionKey: `k-${scheduled}`,
+        ...(scheduled === undefined ? {} : { scheduled }),
+      });
+      await call(await connect({ spec, revoke() {} }), "who");
+    }
+    expect(seen).toEqual([false, true, undefined]);
   });
 
   it("stops serving an existing session after its bot is shared or changes owner", async () => {

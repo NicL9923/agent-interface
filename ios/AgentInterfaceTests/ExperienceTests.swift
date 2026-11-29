@@ -157,6 +157,41 @@ final class ExperienceTests: XCTestCase {
     XCTAssertEqual(body, ["seenAt": snapshot.generatedAt, "frontier": "42"])
   }
 
+  /// `GET /api/today` as the server sends it while a confirmation and a task are pending: the
+  /// confirmation carries `summary` (not `description`) and the task `botId` (not `assignedBotId`).
+  func testTodayDecodesPendingConfirmationAndTaskAsTheServerSendsThem() throws {
+    let json = #"""
+    {"generatedAt":"2026-10-01T13:30:00Z","since":"2026-10-01T12:00:00Z","items":[],"events":[],
+     "unavailableBots":[],"frontier":"42","hasMore":false,
+     "confirmations":[{"id":"c1","botId":"ranch","botName":"Ranch","kind":"send_email","title":"Send the invoice",
+       "summary":"Email the invoice to the feed store","target":"store@example.com",
+       "fields":[{"label":"Subject","value":"Invoice 12"}],"status":"pending","decidedBy":null,
+       "decisionNote":null,"createdAt":"2026-10-01T13:00:00Z","decidedAt":null}],
+     "tasks":[{"id":"t1","botId":"ranch","botName":"Ranch","title":"Fix the gate","notes":"North pasture",
+       "status":"open","summary":null,"sourceMessageId":null,"createdBy":"u1","createdAt":"2026-10-01T10:00:00Z",
+       "updatedAt":"2026-10-01T10:00:00Z","completedAt":null,"completedBy":null}]}
+    """#
+    let overview = try JSONDecoder().decode(TodayOverview.self, from: Data(json.utf8))
+    let confirmation = try XCTUnwrap(overview.confirmations?.first)
+    XCTAssertEqual(confirmation.summary, "Email the invoice to the feed store")
+    XCTAssertEqual(confirmation.botId, "ranch")
+    XCTAssertEqual(confirmation.target, "store@example.com")
+    XCTAssertEqual(confirmation.fields, [ConfirmationField(label: "Subject", value: "Invoice 12")])
+    let task = try XCTUnwrap(overview.tasks?.first)
+    XCTAssertEqual(task.botId, "ranch")
+    XCTAssertEqual(task.notes, "North pasture")
+    XCTAssertNil(task.summary)
+  }
+  @MainActor func testConfirmationDecisionPostsTheServersVerbToTheBotScopedRoute() async throws {
+    let server = FakeServer { _ in .init(body: #"{"confirmation":{"id":"c/1"}}"#) }
+    let api = server.api(token: "fixture-token")
+    try await api.decideConfirmation(botId: "ranch", id: "c/1", decision: "approved")
+    let request = try XCTUnwrap(server.lastRequest)
+    XCTAssertEqual(request.httpMethod, "POST")
+    XCTAssertEqual(request.url?.absoluteString.hasSuffix("/api/bots/ranch/confirmations/c%2F1"), true)
+    XCTAssertEqual(try server.lastJSON()["decision"] as? String, "approved")
+  }
+
 }
 
 extension ExperienceTests {

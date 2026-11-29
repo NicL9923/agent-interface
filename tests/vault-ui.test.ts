@@ -2,10 +2,10 @@
 import { act, createElement } from "react";
 import type { ReactElement } from "react";
 import type { Root } from "react-dom/client";
-import { beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { api, ApiError, write } from "../src/client-api";
 import { SecureRequestCard } from "../src/components/SecureRequestCard";
-import { VaultPanel } from "../src/components/VaultPanel";
+import { secretKey, VaultPanel } from "../src/components/VaultPanel";
 import type { ProfileVault, SecureRequest } from "../src/shared/vault";
 import { button, click, mountRoot, typeInto } from "./ui-harness";
 
@@ -638,4 +638,91 @@ it("manages named assistant secrets with inline validation and removal confirmat
   expect(container.textContent).toContain("Remove secret WEATHER_API_KEY from WildBots?");
   await click("Remove secret");
   expect(write).toHaveBeenLastCalledWith("/bots/ranch/vault/secrets/WEATHER_API_KEY", {}, "DELETE");
+});
+
+const FIVE_MINUTES = 5 * 60_000;
+const withTimers = async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+};
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+it("disables Add login, Add secret and Reload while the view is locked, and drops half-done work", async () => {
+  vi.mocked(api).mockResolvedValue(vault);
+  await render(createElement(VaultPanel, { botId: "ranch" }));
+  await click("Add login");
+  await type("Label", "Feed store");
+  await click("Lock view");
+  for (const name of ["Add login", "Add secret", "Reload logins"])
+    expect(button(name).disabled, name).toBe(true);
+  // Nothing is waiting behind the hidden view, so showing it again starts clean.
+  await click("Show vault");
+  expect(container.querySelector("form")).toBeNull();
+  expect(button("Add login").getAttribute("aria-expanded")).toBe("false");
+  expect(button("Add login").disabled).toBe(false);
+});
+
+it("locks after five idle minutes, but typing starts the five minutes over", async () => {
+  await withTimers();
+  vi.mocked(api).mockResolvedValue(vault);
+  await render(createElement(VaultPanel, { botId: "ranch" }));
+  await click("Add login");
+  await act(async () => vi.advanceTimersByTime(FIVE_MINUTES - 1_000));
+  await type("Label", "Feed store");
+  await act(async () => vi.advanceTimersByTime(FIVE_MINUTES - 1_000));
+  expect(container.querySelector("form"), "the edit survived the first deadline").not.toBeNull();
+  expect(container.textContent).not.toContain("Vault entries are hidden for privacy");
+  await act(async () => vi.advanceTimersByTime(1_000));
+  expect(container.textContent).toContain("Vault entries are hidden for privacy");
+  expect(container.querySelector("form")).toBeNull();
+});
+
+it("tells secrets with one name apart by backend and scope", async () => {
+  const same = {
+    name: "API_KEY",
+    createdAt: "2026-11-27T12:00:00Z",
+    updatedAt: "2026-11-27T12:00:00Z",
+    canRemove: true,
+  };
+  const shared: ProfileVault = {
+    ...vault,
+    secrets: [
+      { ...same, scope: "bot", backend: "local" },
+      { ...same, scope: "household", backend: "local" },
+      { ...same, scope: "household", backend: "headnet" },
+    ],
+  };
+  expect(new Set(shared.secrets!.map(secretKey)).size).toBe(3);
+  vi.mocked(api).mockResolvedValue(shared);
+  await render(createElement(VaultPanel, { botId: "ranch" }));
+  const removers = () =>
+    Array.from(container.querySelectorAll("button")).filter(
+      (item) => item.textContent === "Remove...",
+    );
+  // The login's Remove... comes first; the three secrets follow.
+  await act(async () => removers()[2]!.click());
+  // Only the one chosen asks for confirmation.
+  expect(container.querySelectorAll(".vault-remove-confirmation")).toHaveLength(1);
+  expect(container.textContent).toContain("Remove secret API_KEY from WildBots?");
+  expect(removers()).toHaveLength(3);
+});
+
+it("returns focus to the Edit button when an edit is cancelled", async () => {
+  vi.mocked(api).mockResolvedValue(vault);
+  await render(createElement(VaultPanel, { botId: "ranch" }));
+  await click("Edit");
+  expect(container.querySelector("form")).not.toBeNull();
+  await click("Cancel");
+  expect(document.activeElement).toBe(button("Edit"));
+});
+
+it("returns focus to the Edit button after a saved edit", async () => {
+  vi.mocked(api).mockResolvedValue(vault);
+  vi.mocked(write).mockResolvedValue({});
+  await render(createElement(VaultPanel, { botId: "ranch" }));
+  await click("Edit");
+  await submit();
+  expect(write).toHaveBeenCalled();
+  expect(document.activeElement).toBe(button("Edit"));
 });
