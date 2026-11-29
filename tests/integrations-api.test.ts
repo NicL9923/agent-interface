@@ -155,6 +155,7 @@ it("rejects traversal, extra commands and client-controlled callback origins bef
     operation: "connect",
     profile: "ranch",
     id: "google_workspace",
+    canManageHousehold: true,
     redirectUri: `${origin}/integrations/google/callback`,
   });
 });

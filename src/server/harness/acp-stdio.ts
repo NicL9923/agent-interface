@@ -2,7 +2,12 @@
 // The upstream license notice is in grok-driver.ts.
 
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { filterHarnessEnv, otherHarnessUser, spawnHarnessProcess } from "./process-spawn.js";
+import {
+  HARNESS_PROCESS_GRACE_MS,
+  filterHarnessEnv,
+  otherHarnessUser,
+  spawnHarnessProcess,
+} from "./process-spawn.js";
 
 type RpcId = number | string;
 type RpcObject = Record<string, unknown>;
@@ -11,6 +16,7 @@ type RpcHandler = (method: string, params: unknown) => unknown;
 const MAX_FRAME_LENGTH = 32 * 1024 * 1024;
 const STDERR_TAIL_LENGTH = 4096;
 const TERMINATION_GRACE_MS = 250;
+const CLOSE_PROCESS_TIMEOUT_MS = TERMINATION_GRACE_MS + HARNESS_PROCESS_GRACE_MS * 2 + 1_000;
 
 export function acpRecord(value: unknown): RpcObject | undefined {
   return value !== null && typeof value === "object" && !Array.isArray(value)
@@ -108,17 +114,23 @@ export class AcpStdio {
       if (!this.closeProcess && process.platform !== "win32") this.signal("SIGKILL");
     });
     this.child.once("close", (code, signal) => {
-      this.ended = true;
-      clearTimeout(this.terminateTimer);
-      clearTimeout(this.killTimer);
-      const status = signal ?? (code === null ? "an unknown status" : `exit code ${code}`);
-      const diagnostics = this.stderr.trim();
-      const reason =
-        this.stopping ??
-        new Error(`ACP agent exited with ${status}${diagnostics ? `: ${diagnostics}` : ""}`);
-      for (const request of this.pending.values()) request.reject(reason);
-      this.exit.resolve({ reason, unexpected: !this.intentional });
+      this.finish(code, signal);
     });
+  }
+
+  private finish(code: number | null = null, signal: NodeJS.Signals | null = null) {
+    if (this.ended) return;
+    this.ended = true;
+    clearTimeout(this.terminateTimer);
+    clearTimeout(this.killTimer);
+    const status = signal ?? (code === null ? "an unknown status" : `exit code ${code}`);
+    const diagnostics = this.stderr.trim();
+    const reason =
+      this.stopping ??
+      new Error(`ACP agent exited with ${status}${diagnostics ? `: ${diagnostics}` : ""}`);
+    for (const request of this.pending.values()) request.reject(reason);
+    this.pending.clear();
+    this.exit.resolve({ reason, unexpected: !this.intentional });
   }
 
   request(
@@ -180,7 +192,21 @@ export class AcpStdio {
     for (const request of this.pending.values()) request.reject(error);
     this.child.stdin.end();
     if (this.closeProcess) {
-      this.terminateTimer = setTimeout(() => void this.closeProcess?.(), TERMINATION_GRACE_MS);
+      const closeProcess = this.closeProcess;
+      const forceFinish = () => {
+        this.child.stdin.destroy();
+        this.child.stdout.destroy();
+        this.child.stderr.destroy();
+        this.finish();
+      };
+      this.terminateTimer = setTimeout(() => {
+        void closeProcess()
+          .catch(() => undefined)
+          .finally(() => {
+            if (!this.ended) forceFinish();
+          });
+      }, TERMINATION_GRACE_MS);
+      this.killTimer = setTimeout(forceFinish, CLOSE_PROCESS_TIMEOUT_MS);
       return;
     }
     this.terminateTimer = setTimeout(() => this.signal("SIGTERM"), TERMINATION_GRACE_MS);

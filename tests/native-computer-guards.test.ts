@@ -1,0 +1,440 @@
+// @vitest-environment node
+import { once } from "node:events";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer as createHttpServer } from "node:http";
+import { createServer as createTcpServer, type AddressInfo, type Socket } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { WebSocketServer, type WebSocket } from "ws";
+import {
+  CdpClient,
+  TcpRfbBridge,
+  assertSafeBrowserUrl,
+  assertSafeBrowserUrlAsync,
+  createNativeComputerService,
+} from "../src/server/harness/native-computer.js";
+import { ComputerLeaseLock, createComputerMcpTools } from "../src/server/mcp/computer-tools.js";
+import { rawDataText } from "../src/server/raw-data-text.js";
+import type { DnsLookup } from "../src/server/net/safe-http.js";
+import type { ComputerStatus } from "../src/shared/computer.js";
+import { Conflict, InvalidInput } from "../src/shared/errors.js";
+
+const cleanups: (() => unknown)[] = [];
+afterEach(async () => {
+  for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
+});
+
+const botCtx = {
+  botId: "secret-bot",
+  ownerId: "one",
+  shared: false,
+  scheduled: false,
+  sessionKey: "s1",
+};
+
+async function listen(server: { listen: (port: number, host: string) => unknown }) {
+  server.listen(0, "127.0.0.1");
+  await once(server as never, "listening");
+  return ((server as unknown as { address: () => AddressInfo }).address() as AddressInfo).port;
+}
+
+async function unusedPort() {
+  const probe = createTcpServer();
+  const port = await listen(probe);
+  await new Promise<void>((resolve) => probe.close(() => resolve()));
+  return port;
+}
+
+/** Fake Chrome DevTools endpoint. `onCommand` answers each command; returning undefined means `{}`. */
+async function fakeChrome(
+  onCommand: (
+    method: string,
+    params: Record<string, unknown>,
+    ws: WebSocket,
+  ) => Record<string, unknown> | undefined | Promise<Record<string, unknown> | undefined>,
+) {
+  const commands: { method: string; params: Record<string, unknown> }[] = [];
+  const wss = new WebSocketServer({ noServer: true });
+  const http = createHttpServer((req, res) => {
+    const port = (http.address() as AddressInfo).port;
+    res.setHeader("Content-Type", "application/json");
+    if (req.url === "/json/version") res.end(JSON.stringify({ Browser: "FakeChrome/1.0" }));
+    else if (req.url === "/json/list")
+      res.end(
+        JSON.stringify([
+          {
+            id: "page-1",
+            type: "page",
+            url: "about:blank",
+            webSocketDebuggerUrl: `ws://127.0.0.1:${port}/devtools/page/page-1`,
+          },
+        ]),
+      );
+    else {
+      res.statusCode = 404;
+      res.end();
+    }
+  });
+  http.on("upgrade", (req, socket, head) => {
+    wss.handleUpgrade(req, socket, head, (ws) => {
+      ws.on("message", (raw) => {
+        const msg = JSON.parse(rawDataText(raw)) as {
+          id: number;
+          method: string;
+          params?: Record<string, unknown>;
+        };
+        commands.push({ method: msg.method, params: msg.params ?? {} });
+        void Promise.resolve(onCommand(msg.method, msg.params ?? {}, ws)).then((result) =>
+          ws.send(JSON.stringify({ id: msg.id, result: result ?? {} })),
+        );
+      });
+    });
+  });
+  const cdpPort = await listen(http);
+  const vnc = createTcpServer((socket) => socket.on("error", () => {}));
+  const vncPort = await listen(vnc);
+  cleanups.push(async () => {
+    for (const client of wss.clients) client.terminate();
+    await new Promise<void>((resolve) => wss.close(() => resolve()));
+    await new Promise<void>((resolve) => http.close(() => resolve()));
+    await new Promise<void>((resolve) => vnc.close(() => resolve()));
+  });
+  return { commands, cdpPort, vncPort };
+}
+
+const lookup: DnsLookup = async (host) =>
+  host === "internal.example.test"
+    ? [{ address: "10.0.0.42", family: 4 }]
+    : [{ address: "93.184.216.34", family: 4 }];
+
+function computerFor(chrome: { cdpPort: number; vncPort: number }) {
+  const computer = createNativeComputerService(
+    {
+      stateDirectory: "/tmp/fake-computer-guards",
+      vncPort: chrome.vncPort,
+      cdpPort: chrome.cdpPort,
+      display: ":99",
+      geometry: "1280x800",
+    },
+    {
+      externalProcesses: true,
+      botName: (id) => (id === "secret-bot" ? "Personal Helper" : id),
+      lookup,
+    },
+  );
+  cleanups.push(() => computer.close());
+  const tools = createComputerMcpTools({
+    backend: computer.backend,
+    lock: new ComputerLeaseLock(),
+  });
+  return { computer, tools };
+}
+
+describe("shared browser address guard", () => {
+  it.each([
+    "http://[::ffff:127.0.0.1]/",
+    "http://[::ffff:7f00:1]/",
+    "http://[::ffff:10.0.0.1]/",
+    "http://[::ffff:169.254.169.254]/latest/meta-data",
+    "http://[::ffff:100.64.0.1]/",
+    "http://[::]/",
+    "http://0.0.0.0/",
+    "http://0.1.2.3/",
+    "http://100.64.0.1/",
+    "http://100.127.255.254/",
+    "http://[fe80::1]/",
+    "http://[febf::1]/",
+    "http://[fc00::1]/",
+    "http://[fd12:3456::1]/",
+    "http://localhost./",
+    "http://foo.localhost./",
+    "http://metadata.google.internal./",
+    "http://0x7f000001/",
+    "http://2130706433/",
+  ])("refuses %s", (url) => {
+    expect(() => assertSafeBrowserUrl(url)).toThrow(InvalidInput);
+  });
+
+  it.each(["http://100.63.255.255/", "http://100.128.0.1/", "http://172.32.0.1/"])(
+    "allows the public neighbor %s",
+    (url) => {
+      expect(assertSafeBrowserUrl(url)).toBe(url);
+    },
+  );
+
+  it("still refuses cloud metadata when private hosts are allowed", () => {
+    expect(assertSafeBrowserUrl("http://127.0.0.1:3000/", true)).toBe("http://127.0.0.1:3000/");
+    expect(() => assertSafeBrowserUrl("http://169.254.169.254/", true)).toThrow(InvalidInput);
+  });
+
+  it.each([
+    ["one private answer among public ones", ["93.184.216.34", "::ffff:127.0.0.1"]],
+    ["a CGNAT answer", ["100.64.1.10"]],
+    ["a metadata answer", ["169.254.169.254"]],
+  ])("refuses a DNS name with %s", async (_label, addresses) => {
+    const answers: DnsLookup = async () =>
+      addresses.map((address) => ({ address, family: address.includes(":") ? 6 : 4 }));
+    await expect(
+      assertSafeBrowserUrlAsync("https://rebind.example.test/app", false, answers),
+    ).rejects.toThrow("The shared browser cannot navigate to local or private network addresses.");
+  });
+
+  it("allows a DNS name with only public answers", async () => {
+    await expect(
+      assertSafeBrowserUrlAsync("https://public.example.test/app", false, lookup),
+    ).resolves.toBe("https://public.example.test/app");
+  });
+});
+
+describe("shared browser navigation", () => {
+  /** Chrome pauses the redirected document request before connecting, as CDP Fetch does. */
+  async function redirectingChrome(
+    redirectTo: string,
+    landedOn = "https://public.example.test/ok",
+  ) {
+    return fakeChrome((method, _params, ws) => {
+      if (method === "Page.navigate" && _params.url !== "about:blank")
+        ws.send(
+          JSON.stringify({
+            method: "Fetch.requestPaused",
+            params: {
+              requestId: "redirect-1",
+              request: { url: redirectTo },
+              resourceType: "Document",
+            },
+          }),
+        );
+      if (method === "Runtime.evaluate")
+        return { result: { value: JSON.stringify({ url: landedOn, title: "Page" }) } };
+      return undefined;
+    });
+  }
+
+  it.each([
+    ["an IPv4-mapped loopback literal", "http://[::ffff:127.0.0.1]:9222/json/list"],
+    ["a name that resolves to RFC1918", "https://internal.example.test/secret"],
+    ["cloud metadata", "http://169.254.169.254/latest/meta-data/"],
+  ])("fails the request and the navigation when a redirect targets %s", async (_label, target) => {
+    const chrome = await redirectingChrome(target);
+    const { tools } = computerFor(chrome);
+    const result = await tools.callTool(botCtx, "browser_navigate", {
+      url: "https://public.example.test/start",
+    });
+    expect(result.isError).toBe(true);
+    expect(JSON.stringify(result)).toContain("local or private network");
+    expect(chrome.commands).toContainEqual({
+      method: "Fetch.failRequest",
+      params: { requestId: "redirect-1", errorReason: "BlockedByClient" },
+    });
+    expect(chrome.commands.some((c) => c.method === "Fetch.continueRequest")).toBe(false);
+    expect(chrome.commands.at(-1)?.method).toBe("Fetch.disable");
+  });
+
+  it("continues a redirect to a public host and reports where the page landed", async () => {
+    const chrome = await redirectingChrome("https://public.example.test/ok");
+    const { tools } = computerFor(chrome);
+    const result = await tools.callTool(botCtx, "browser_navigate", {
+      url: "https://public.example.test/start",
+    });
+    expect(result.isError).toBeUndefined();
+    expect(JSON.stringify(result)).toContain("https://public.example.test/ok");
+    expect(chrome.commands).toContainEqual({
+      method: "Fetch.continueRequest",
+      params: { requestId: "redirect-1" },
+    });
+  });
+
+  it("leaves a page that script-redirected to a private address on about:blank", async () => {
+    const chrome = await redirectingChrome(
+      "https://public.example.test/ok",
+      "http://192.168.1.1/admin",
+    );
+    const { tools } = computerFor(chrome);
+    const result = await tools.callTool(botCtx, "browser_navigate", {
+      url: "https://public.example.test/start",
+    });
+    expect(result.isError).toBe(true);
+    expect(chrome.commands).toContainEqual({
+      method: "Page.navigate",
+      params: { url: "about:blank" },
+    });
+  });
+
+  it("refuses a first hop that resolves to a private address before Chrome is asked", async () => {
+    const chrome = await redirectingChrome("https://public.example.test/ok");
+    const { tools } = computerFor(chrome);
+    const result = await tools.callTool(botCtx, "browser_navigate", {
+      url: "https://internal.example.test/",
+    });
+    expect(result.isError).toBe(true);
+    expect(chrome.commands.some((c) => c.method === "Page.navigate")).toBe(false);
+  });
+
+  it("reports the controlling bot's id with its display name", async () => {
+    let release!: () => void;
+    let entered!: () => void;
+    const typing = new Promise<void>((resolve) => (entered = resolve));
+    const chrome = await fakeChrome(async (method) => {
+      if (method === "Input.insertText") {
+        entered();
+        await new Promise<void>((resolve) => (release = resolve));
+      }
+      return undefined;
+    });
+    const { computer, tools } = computerFor(chrome);
+    const inFlight = tools.callTool(botCtx, "computer_type", { text: "hello" });
+    await typing;
+    const status = (await computer.computerRequest({ action: "status" })) as ComputerStatus;
+    expect(status.control).toEqual({ kind: "bot", botId: "secret-bot", name: "Personal Helper" });
+    release();
+    await inFlight;
+  });
+});
+
+describe("shared computer connections and processes", () => {
+  it("rejects withPage instead of hanging when aborted or dropped during the WebSocket handshake", async () => {
+    const held = new Set<Socket>();
+    const hanging = createTcpServer((socket) => {
+      held.add(socket);
+      socket.on("error", () => {});
+    });
+    const hangPort = await listen(hanging);
+    const dropping = createTcpServer((socket) => {
+      socket.on("error", () => {});
+      socket.destroy();
+    });
+    const dropPort = await listen(dropping);
+    let targetPort = hangPort;
+    const cdpHttp = createHttpServer((req, res) => {
+      res.setHeader("Content-Type", "application/json");
+      res.end(
+        JSON.stringify([
+          {
+            id: "p1",
+            type: "page",
+            url: "about:blank",
+            webSocketDebuggerUrl: `ws://127.0.0.1:${targetPort}/devtools/page/p1`,
+          },
+        ]),
+      );
+    });
+    const cdpPort = await listen(cdpHttp);
+    cleanups.push(async () => {
+      for (const socket of held) socket.destroy();
+      await Promise.all(
+        [hanging, dropping, cdpHttp].map(
+          (server) => new Promise<void>((resolve) => server.close(() => resolve())),
+        ),
+      );
+    });
+    const client = new CdpClient(cdpPort);
+
+    const controller = new AbortController();
+    setTimeout(() => controller.abort(), 50);
+    await expect(client.withPage(async () => "ok", controller.signal)).rejects.toThrow(
+      "The browser action was cancelled.",
+    );
+    // A lease that expires mid-handshake is handed on instead of deadlocking the lock.
+    const lock = new ComputerLeaseLock({ leaseTtlMs: 100 });
+    await expect(lock.run((lease) => client.withPage(async () => "ok", lease))).rejects.toThrow(
+      "The computer action timed out.",
+    );
+    await expect(lock.run(async () => "next")).resolves.toBe("next");
+    targetPort = dropPort;
+    await expect(client.withPage(async () => "ok")).rejects.toThrow();
+  });
+
+  it("emits a TcpRfbBridge close once with the requested code, even if the peer never closes", async () => {
+    const peers = new Set<Socket>();
+    const halfOpen = createTcpServer({ allowHalfOpen: true }, (socket) => {
+      peers.add(socket);
+      socket.on("error", () => {});
+    });
+    const port = await listen(halfOpen);
+    cleanups.push(async () => {
+      for (const socket of peers) socket.destroy();
+      await new Promise<void>((resolve) => halfOpen.close(() => resolve()));
+    });
+    const bridge = new TcpRfbBridge("127.0.0.1", port);
+    await once(bridge, "open");
+    const codes: number[] = [];
+    bridge.on("close", (code: number) => codes.push(code));
+    bridge.close(1001);
+    bridge.close(1002);
+    await once(bridge, "close");
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(codes).toEqual([1001]);
+  });
+
+  function stubbornVnc(dir: string, name: string) {
+    const pidFile = join(dir, `${name}.pid`);
+    const script = join(dir, `${name}.sh`);
+    // Ignores SIGTERM and never opens the display port, so only SIGKILL ends it.
+    writeFileSync(
+      script,
+      `#!/usr/bin/env bash\ntrap '' TERM\necho $$ > ${JSON.stringify(pidFile)}\nwhile true; do sleep 1; done\n`,
+    );
+    chmodSync(script, 0o755);
+    return { script, pid: () => Number(readFileSync(pidFile, "utf8").trim()) };
+  }
+
+  const alive = (pid: number) => {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  it("kills a display server that never became ready, escalating past an ignored SIGTERM", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "wildbots-computer-cleanup-"));
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+    const vnc = stubbornVnc(dir, "vnc");
+    const svc = createNativeComputerService(
+      {
+        stateDirectory: join(dir, "state"),
+        vncPort: await unusedPort(),
+        cdpPort: await unusedPort(),
+        display: ":98",
+        geometry: "1280x800",
+        vncBin: vnc.script,
+        chromeBin: "/bin/true",
+      },
+      { vncReadyTimeoutMs: 250, shutdownGraceMs: 150 },
+    );
+    cleanups.push(() => svc.close());
+    await expect(
+      svc.computerRequest({ action: "observe", actorId: "one", actorName: "Alice" }),
+    ).rejects.toThrow("Could not start the shared desktop display server.");
+    expect(alive(vnc.pid())).toBe(false);
+  });
+
+  it("stops a start in progress when the service closes and refuses later starts", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "wildbots-computer-cleanup-"));
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+    const vnc = stubbornVnc(dir, "vnc");
+    const svc = createNativeComputerService(
+      {
+        stateDirectory: join(dir, "state"),
+        vncPort: await unusedPort(),
+        cdpPort: await unusedPort(),
+        display: ":97",
+        geometry: "1280x800",
+        vncBin: vnc.script,
+        chromeBin: "/bin/true",
+      },
+      { vncReadyTimeoutMs: 5_000, shutdownGraceMs: 150 },
+    );
+    const starting = svc.computerRequest({ action: "observe", actorId: "one", actorName: "Alice" });
+    await vi.waitFor(() => expect(vnc.pid()).toBeGreaterThan(0));
+    const pid = vnc.pid();
+    await svc.close();
+    await expect(starting).rejects.toThrow(Conflict);
+    expect(alive(pid)).toBe(false);
+    await expect(
+      svc.computerRequest({ action: "observe", actorId: "one", actorName: "Alice" }),
+    ).rejects.toThrow("The shared desktop service is closed.");
+  });
+});

@@ -1018,3 +1018,88 @@ describe("native integrations and custom MCP manager", () => {
     expect(latePrepared.map((s) => s.name)).toEqual(["late-oauth"]);
   });
 });
+
+describe("native integration credential handling", () => {
+  it("verifies a Gemini key with the x-goog-api-key header, never in the URL", async () => {
+    const calls: { url: string; headers?: HeadersInit }[] = [];
+    const fetchImpl = vi.fn(async (input: string, init?: RequestInit) => {
+      calls.push({ url: input, headers: init?.headers });
+      return new Response("{}", { status: 200 });
+    }) as unknown as typeof fetch;
+    const { handler } = setup({ env: {}, fetchImpl });
+    await handler.handle({
+      operation: "connect",
+      profile: "alpha",
+      id: "key:gemini",
+      fields: { api_key: "AIza-gemini-canary" },
+    });
+    const checked = await handler.handle({
+      operation: "check",
+      profile: "alpha",
+      id: "key:gemini",
+    });
+    expect(checked).toMatchObject({ status: "connected" });
+    expect(calls).toEqual([
+      {
+        url: "https://generativelanguage.googleapis.com/v1beta/models",
+        headers: { "x-goog-api-key": "AIza-gemini-canary" },
+      },
+    ]);
+  });
+
+  it("lets only a household administrator cancel a pending household OAuth sign-in", async () => {
+    const fetchImpl = vi.fn(async (url: string) => {
+      const origin = new URL(url).origin;
+      if (url.endsWith("/.well-known/oauth-protected-resource/mcp"))
+        return Response.json({ resource: `${origin}/mcp`, authorization_servers: [origin] });
+      if (url.endsWith("/.well-known/oauth-authorization-server"))
+        return Response.json({
+          issuer: origin,
+          authorization_endpoint: `${origin}/oauth/authorize`,
+          token_endpoint: `${origin}/oauth/token`,
+          registration_endpoint: `${origin}/oauth/register`,
+          code_challenge_methods_supported: ["S256"],
+        });
+      if (url.endsWith("/oauth/register"))
+        return Response.json({ client_id: "c1" }, { status: 201 });
+      return new Response("unauthorized", { status: 401 });
+    }) as unknown as typeof fetch;
+    const { handler } = setup({ fetchImpl, useDefaultProbe: true });
+    const started = (await handler.handle({
+      operation: "add_mcp",
+      profile: "personal-one",
+      canManageHousehold: true,
+      redirectUri: "https://wildbots.example.test/integrations/mcp/callback",
+      mcp: {
+        name: "home",
+        url: "https://oauth.example.test/mcp",
+        auth: "oauth",
+        scope: "household",
+      },
+    })) as IntegrationFlow;
+    expect(started).toMatchObject({ kind: "redirect", status: "pending" });
+
+    await expect(
+      handler.handle({
+        operation: "cancel",
+        profile: "personal-one",
+        flowId: started.flowId,
+        canManageHousehold: false,
+      }),
+    ).rejects.toMatchObject({
+      statusCode: 403,
+      message: "Only a household integration administrator can change shared connections.",
+    });
+    await expect(
+      handler.handle({ operation: "flow", profile: "personal-one", flowId: started.flowId }),
+    ).resolves.toMatchObject({ status: "pending" });
+    await expect(
+      handler.handle({
+        operation: "cancel",
+        profile: "personal-one",
+        flowId: started.flowId,
+        canManageHousehold: true,
+      }),
+    ).resolves.toMatchObject({ status: "cancelled" });
+  });
+});

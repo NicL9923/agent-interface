@@ -869,6 +869,7 @@ export function createAntigravityDriver(options: AntigravityDriverOptions = {}):
     options.geminiDir ?? process.env.WILDBOTS_ANTIGRAVITY_GEMINI_DIR ?? join(homedir(), ".gemini");
   const modelCacheTtlMs = options.modelCacheTtlMs ?? DEFAULT_MODEL_CACHE_TTL_MS;
   const cachedModels = new Map<string, { at: number; providers: ModelProvider[] }>();
+  const pendingModels = new Map<string, Promise<ModelProvider[]>>();
   let discoveredVersion: string | undefined;
 
   const buildEnv = (
@@ -955,65 +956,73 @@ export function createAntigravityDriver(options: AntigravityDriverOptions = {}):
         return { available: false, reason };
       }
     },
-    async listModels(ctx?: HarnessAuthContext): Promise<ModelProvider[]> {
+    listModels(ctx?: HarnessAuthContext): Promise<ModelProvider[]> {
       const key = ctx?.cacheKey ?? "";
       const cached = cachedModels.get(key);
       if (modelCacheTtlMs > 0 && cached && Date.now() - cached.at < modelCacheTtlMs) {
-        return cached.providers;
+        return Promise.resolve(cached.providers);
       }
-      ensureProfileDir();
-      const scratch = await mkdtemp(join(tmpdir(), "wildbots-agy-models-"));
-      const { env, apiKey } = buildEnv(ctx?.env, ctx?.unsetEnv);
-      const client = new AcpStdio({
-        command,
-        args: acpArgs(false),
-        cwd: scratch,
-        env,
-        requestTimeoutMs: options.requestTimeoutMs ?? 30_000,
-      });
-      let authenticated = false;
-      let warning: string | undefined;
-      let models: ModelProvider["models"] = [];
-      try {
-        const initialized = await initialize(client, discoveredVersion);
-        const { setup } = await setupSession(
-          client,
-          initialized,
+      const pending = pendingModels.get(key);
+      if (pending) return pending;
+      const listing = (async (): Promise<ModelProvider[]> => {
+        ensureProfileDir();
+        const scratch = await mkdtemp(join(tmpdir(), "wildbots-agy-models-"));
+        const { env, apiKey } = buildEnv(ctx?.env, ctx?.unsetEnv);
+        const client = new AcpStdio({
+          command,
+          args: acpArgs(false),
+          cwd: scratch,
+          env,
+          requestTimeoutMs: options.requestTimeoutMs ?? 30_000,
+        });
+        let authenticated = false;
+        let warning: string | undefined;
+        let models: ModelProvider["models"] = [];
+        try {
+          const initialized = await initialize(client, discoveredVersion);
+          const { setup } = await setupSession(
+            client,
+            initialized,
+            {
+              botId: "probe",
+              sessionKey: "probe",
+              cwd: scratch,
+              model: DEFAULT_MODEL,
+              fullPermissions: false,
+            },
+            [],
+            apiKey,
+          );
+          authenticated = true;
+          models = modelsFromSetup(setup);
+        } catch (error) {
+          warning = errorMessage(error);
+        } finally {
+          await client.close().catch(() => undefined);
+          await rm(scratch, { recursive: true, force: true }).catch(() => undefined);
+        }
+        if (models.length === 0) {
+          models = [{ id: DEFAULT_MODEL, name: DEFAULT_MODEL_NAME, available: authenticated }];
+        }
+        const providers: ModelProvider[] = [
           {
-            botId: "probe",
-            sessionKey: "probe",
-            cwd: scratch,
-            model: DEFAULT_MODEL,
-            fullPermissions: false,
+            id: "google",
+            name: "Antigravity (Google)",
+            aliases: ["antigravity"],
+            authenticated,
+            models,
+            ...(warning ? { warning } : {}),
           },
-          [],
-          apiKey,
-        );
-        authenticated = true;
-        models = modelsFromSetup(setup);
-      } catch (error) {
-        warning = errorMessage(error);
-      } finally {
-        await client.close().catch(() => undefined);
-        await rm(scratch, { recursive: true, force: true }).catch(() => undefined);
-      }
-      if (models.length === 0) {
-        models = [{ id: DEFAULT_MODEL, name: DEFAULT_MODEL_NAME, available: authenticated }];
-      }
-      const providers: ModelProvider[] = [
-        {
-          id: "google",
-          name: "Antigravity (Google)",
-          aliases: ["antigravity"],
-          authenticated,
-          models,
-          ...(warning ? { warning } : {}),
-        },
-      ];
-      if (authenticated && modelCacheTtlMs > 0) {
-        cachedModels.set(key, { at: Date.now(), providers });
-      }
-      return providers;
+        ];
+        if (authenticated && modelCacheTtlMs > 0) {
+          cachedModels.set(key, { at: Date.now(), providers });
+        }
+        return providers;
+      })().finally(() => {
+        pendingModels.delete(key);
+      });
+      pendingModels.set(key, listing);
+      return listing;
     },
     invalidateModels(cacheKey) {
       if (cacheKey === undefined) cachedModels.clear();
