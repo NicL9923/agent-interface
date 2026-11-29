@@ -111,6 +111,7 @@ export async function installIntegrationsRoutes(
         operation,
         id,
         ...input,
+        canManageHousehold: options.canManage(req),
         redirectUri,
       }),
       req,
@@ -165,6 +166,7 @@ export async function installIntegrationsRoutes(
           profile: selected,
           mcp,
           ...(mcp.scope ? { scope: mcp.scope } : {}),
+          canManageHousehold: options.canManage(req),
           redirectUri: `${options.origin}/integrations/mcp/callback`,
         }),
         req,
@@ -187,6 +189,7 @@ export async function installIntegrationsRoutes(
     return request({
       operation: "cancel",
       profile: selectedProfile,
+      canManageHousehold: options.canManage(req),
       flowId: z.object({ flowId: z.string().regex(/^[A-Za-z0-9_-]{20,128}$/) }).parse(req.params)
         .flowId,
     }) as Promise<IntegrationFlow>;
