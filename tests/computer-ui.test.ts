@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, createElement, StrictMode } from "react";
 import type { Root } from "react-dom/client";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { initialPanel } from "../src/app/view";
 import { ComputerPanel } from "../src/components/ComputerPanel";
 import { api, ApiError, write } from "../src/client-api";
@@ -353,6 +353,100 @@ describe("shared computer", () => {
     expect(button("Take over").disabled).toBe(false);
     expect(button("Hand back").disabled).toBe(false);
     expect(container.textContent).toContain("Watching your desktop session");
+  });
+
+  describe("a hidden or unreachable page", () => {
+    let visibility: DocumentVisibilityState;
+    const setVisibility = async (next: DocumentVisibilityState) => {
+      visibility = next;
+      await act(async () => {
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+    };
+    const statusReads = () =>
+      vi.mocked(api).mock.calls.filter(([path]) => path === "/computer").length;
+    beforeEach(() => {
+      visibility = "visible";
+      Object.defineProperty(document, "visibilityState", {
+        configurable: true,
+        get: () => visibility,
+      });
+    });
+    afterEach(() => {
+      Reflect.deleteProperty(document, "visibilityState");
+    });
+
+    it("disconnects the desktop while hidden and attaches a fresh one when shown", async () => {
+      const desktop = await connectedDesktop();
+      await setVisibility("hidden");
+      expect(desktop.disconnect).toHaveBeenCalled();
+      const hiddenTickets = vi.mocked(write).mock.calls.filter(([p]) => p === "/computer/desktop");
+      await act(async () => vi.advanceTimersByTimeAsync(60_000));
+      expect(mocks.desktops).toHaveLength(1);
+      expect(vi.mocked(write).mock.calls.filter(([p]) => p === "/computer/desktop")).toHaveLength(
+        hiddenTickets.length,
+      );
+      await setVisibility("visible");
+      expect(mocks.desktops).toHaveLength(2);
+    });
+
+    it("does not poll the status while hidden and reads it again when shown", async () => {
+      await render();
+      await setVisibility("hidden");
+      const before = statusReads();
+      await act(async () => vi.advanceTimersByTimeAsync(30_000));
+      expect(statusReads()).toBe(before);
+      await setVisibility("visible");
+      expect(statusReads()).toBe(before + 1);
+    });
+
+    it("backs off the status poll while the computer is unreachable", async () => {
+      vi.mocked(api).mockRejectedValue(new Error("down"));
+      await render();
+      await act(async () => vi.advanceTimersByTimeAsync(60_000));
+      // A flat 3 second poll would read 21 times; backing off reads far fewer.
+      expect(statusReads()).toBeLessThan(10);
+      expect(container.textContent).toContain("Can't reach the shared computer");
+    });
+
+    it("waits for the page to show before retrying a lost desktop", async () => {
+      const desktop = await connectedDesktop();
+      await act(async () => desktop.dispatchEvent(new Event("disconnect")));
+      await setVisibility("hidden");
+      await act(async () => vi.advanceTimersByTimeAsync(60_000));
+      expect(mocks.desktops).toHaveLength(1);
+    });
+
+    it("backs off repeated desktop retries", async () => {
+      const desktop = await connectedDesktop();
+      await act(async () => desktop.dispatchEvent(new Event("disconnect")));
+      await act(async () => vi.advanceTimersByTimeAsync(2500));
+      expect(mocks.desktops).toHaveLength(2);
+      await act(async () => mocks.desktops.at(-1)!.dispatchEvent(new Event("disconnect")));
+      await act(async () => vi.advanceTimersByTimeAsync(2500));
+      expect(mocks.desktops, "the second wait is longer").toHaveLength(2);
+      await act(async () => vi.advanceTimersByTimeAsync(2500));
+      expect(mocks.desktops).toHaveLength(3);
+    });
+
+    it("does not leave Take over stuck on a request from a desktop that reconnected", async () => {
+      const desktop = await connectedDesktop();
+      vi.mocked(write).mockImplementation(async (path) => {
+        if (path === "/computer/desktop")
+          return {
+            path: `/api/computer/desktop/ws?ticket=desktop-${++ticket}`,
+            viewerId: "viewer-1",
+            expiresAt: "f",
+          } as never;
+        return new Promise(() => {});
+      });
+      await click("Take over");
+      expect(button("Updating control…").disabled).toBe(true);
+      await act(async () => desktop.dispatchEvent(new Event("disconnect")));
+      await act(async () => vi.advanceTimersByTimeAsync(2500));
+      await act(async () => mocks.desktops.at(-1)!.dispatchEvent(new Event("connect")));
+      expect(button("Take over").disabled).toBe(false);
+    });
   });
 
   it("does not enable an old desktop if takeover finishes after its socket disconnects", async () => {
