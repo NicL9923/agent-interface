@@ -342,7 +342,7 @@ final class ConnectionCopyTests: XCTestCase {
   func testSpeaksTheTitleAsASentenceAndAddsNoPeriodAfterAnEllipsis() {
     XCTAssertEqual(ConnectionCopy(title: "Reconnecting…").spoken, "Reconnecting…")
     XCTAssertEqual(ConnectionCopy(title: "Can't reach the app", detail: "We'll keep trying.").spoken, "Can't reach the app. We'll keep trying.")
-    XCTAssertEqual(ConnectionCopy(title: "The server needs one more step", detail: "More.").spoken, "The server needs one more step More.")
+    XCTAssertEqual(ConnectionCopy(title: "The server is reachable. One step remains.", detail: "More.").spoken, "The server is reachable. One step remains. More.")
   }
 }
 
