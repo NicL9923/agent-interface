@@ -486,6 +486,8 @@ struct ProviderAccountsView: View {
   @State private var connectTarget: ProviderConnectTarget?
   @State private var rotatingAccount: ProviderAccount?
   @State private var rotatedKey = ""
+  @State private var renamingAccount: ProviderAccount?
+  @State private var renamedLabel = ""
   @State private var removingAccount: ProviderAccount?
   private var accounts: [ProviderAccount] { overview?.accounts ?? [] }
   private var personal: [ProviderAccount] { accounts.filter { $0.scope == "personal" } }
@@ -541,6 +543,18 @@ struct ProviderAccountsView: View {
         notice = "Connected \(Harness.label(target.harness))."
         Task { await load() }
       }
+    }
+    .alert("Rename account", isPresented: Binding(
+      get: { renamingAccount != nil },
+      set: { if !$0 { renamingAccount = nil; renamedLabel = "" } }
+    )) {
+      TextField("Account label", text: $renamedLabel)
+      Button("Save name") {
+        if let account = renamingAccount { Task { await renameAccount(account) } }
+      }
+      Button("Cancel", role: .cancel) { renamingAccount = nil; renamedLabel = "" }
+    } message: {
+      if let account = renamingAccount { Text("Enter a new label for \(account.label).") }
     }
     .alert("Rotate API key", isPresented: Binding(
       get: { rotatingAccount != nil },
@@ -624,6 +638,10 @@ struct ProviderAccountsView: View {
           Button("Sign out") { Task { await signOut(account) } }
             .buttonStyle(.bordered).disabled(busy)
         }
+        if account.canManage {
+          Button("Rename") { renamedLabel = account.label; renamingAccount = account }
+            .buttonStyle(.bordered).disabled(busy)
+        }
         if account.canManage && account.source == "stored_key" {
           Button("Rotate key") { rotatedKey = ""; rotatingAccount = account }
             .buttonStyle(.bordered).disabled(busy)
@@ -669,6 +687,17 @@ struct ProviderAccountsView: View {
     busyId = nil
     if result != nil { notice = "Signed out of \(account.label)."; await load() }
   }
+  private func renameAccount(_ account: ProviderAccount) async {
+    let nextLabel = renamedLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !nextLabel.isEmpty else { return }
+    busyId = account.id; error = nil; notice = nil
+    struct PatchBody: Encodable { var label: String }
+    let result: ProviderAccount? = await store.run(error: $error) {
+      try await $0.api.write("/provider-accounts/\(APIClient.component(account.id))", PatchBody(label: nextLabel), method: "PATCH")
+    }
+    renamedLabel = ""; renamingAccount = nil; busyId = nil
+    if result != nil { notice = "Renamed account to \(nextLabel)."; await load() }
+  }
   private func rotateKey(_ account: ProviderAccount) async {
     let key = rotatedKey.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !key.isEmpty else { return }
@@ -711,6 +740,7 @@ struct ProviderConnectSheet: View {
   @State private var scope = "personal"
   @State private var label = ""
   @State private var apiKey = ""
+  @State private var envVar = ""
   @State private var busy = false
   @State private var error: String?
   @State private var flow: ProviderLoginFlow?
@@ -750,7 +780,11 @@ struct ProviderConnectSheet: View {
               }.disabled(busy)
             }
             if method?.sources.contains("cli_login") ?? (harness == "codex" || harness == "claude-code") {
-              Button(harness == "codex" ? "Sign in with ChatGPT (device code)" : "Sign in with Claude CLI") {
+              Button(harness == "codex"
+                ? "Sign in with ChatGPT (device code)"
+                : harness == "claude-code"
+                  ? "Sign in with Claude CLI"
+                  : "Sign in with \(Harness.label(harness)) CLI") {
                 source = "cli_login"; useHostHome = false
                 Task { await connect() }
               }.disabled(busy)
@@ -758,7 +792,14 @@ struct ProviderConnectSheet: View {
           }
           Section("API key") {
             TextField("Optional label", text: $label)
-            SecureField(harness == "claude-code" ? "Anthropic API key" : "OpenAI API key", text: $apiKey)
+            SecureField(
+              harness == "claude-code"
+                ? "Anthropic API key"
+                : harness == "codex"
+                  ? "OpenAI API key"
+                  : "\(Harness.label(harness)) API key",
+              text: $apiKey
+            )
             if overview?.canManageHousehold == true {
               Picker("Scope", selection: $scope) {
                 Text("Personal").tag("personal")
@@ -769,6 +810,16 @@ struct ProviderConnectSheet: View {
               source = "stored_key"
               Task { await connect() }
             }.disabled(busy || apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+          }
+          if overview?.canManageHousehold == true && (method?.sources.contains("host_env") ?? true) {
+            Section("Host environment variable") {
+              TextField(method?.defaultEnvVar ?? "API_KEY", text: $envVar)
+                .textInputAutocapitalization(.characters).autocorrectionDisabled()
+              Button("Connect host env") {
+                source = "host_env"
+                Task { await connect() }
+              }.disabled(busy || (envVar.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && (method?.defaultEnvVar ?? "").isEmpty))
+            }
           }
         }
       }.navigationTitle(existingAccount.map { "Sign in to \($0.label)" } ?? "Connect \(Harness.label(harness))").navigationBarTitleDisplayMode(.inline)
@@ -800,6 +851,7 @@ struct ProviderConnectSheet: View {
   private func defaultLabel(for source: String) -> String {
     let base = Harness.label(harness)
     if source == "stored_key" { return "\(base) API key" }
+    if source == "host_env" { return "\(base) (host env)" }
     if harness == "codex" { return "Codex (ChatGPT)" }
     return base
   }
@@ -807,18 +859,22 @@ struct ProviderConnectSheet: View {
     busy = true; error = nil
     struct Body: Encodable {
       var harness: String; var source: String; var scope: String
-      var label: String?; var apiKey: String?; var useHostHome: Bool?
+      var label: String?; var apiKey: String?; var envVar: String?; var useHostHome: Bool?
     }
     let effectiveScope = source == "cli_login"
       ? "personal"
       : (overview?.canManageHousehold == true ? scope : "personal")
     let trimmedLabel = label.trimmingCharacters(in: .whitespacesAndNewlines)
+    let resolvedEnv = envVar.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+      ? method?.defaultEnvVar
+      : envVar.trimmingCharacters(in: .whitespacesAndNewlines)
     let body = Body(
       harness: harness,
       source: source,
       scope: effectiveScope,
       label: trimmedLabel.isEmpty ? defaultLabel(for: source) : trimmedLabel,
       apiKey: source == "stored_key" ? apiKey.trimmingCharacters(in: .whitespacesAndNewlines) : nil,
+      envVar: source == "host_env" ? resolvedEnv : nil,
       useHostHome: source == "cli_login" ? useHostHome : nil
     )
     let result: CreateProviderAccountResponse? = await store.run(busy: $busy, error: $error) {

@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { BOT_TASK_STATUSES, TASK_STATUSES } from "../shared/tasks.js";
@@ -13,6 +14,20 @@ export function installTaskRoutes(
   app: FastifyInstance,
   { runtime, store }: { runtime: Runtime; store: Store },
 ) {
+  const notifyBot = async (botId: string, userId: string, text: string) => {
+    try {
+      await runtime.submit({
+        requestId: `task-${randomUUID()}`,
+        botId,
+        text,
+        attachments: [],
+        senderId: userId,
+      });
+    } catch (error) {
+      app.log.warn({ botId, error }, "Could not wake assistant for task update");
+    }
+  };
+
   apiRoute(app, "GET /tasks", {}, async (req) => {
     const userId = signedIn(req).id;
     const query = z
@@ -47,6 +62,7 @@ export function installTaskRoutes(
           title: z.string().min(1).max(200),
           notes: z.string().max(10_000).optional(),
           status: z.enum(BOT_TASK_STATUSES).optional(),
+          notify: z.boolean().optional(),
         })
         .strict(),
     },
@@ -62,6 +78,14 @@ export function installTaskRoutes(
         status: body.status,
         createdBy: `user:${userId}`,
       });
+      if (body.notify) {
+        const lines = [
+          `[Tracked task created: ${task.title} (id: ${task.id})]`,
+          ...(task.notes.trim() ? [`Notes: ${task.notes.trim()}`] : []),
+          "Please work on this task and update it via `task_update` when you need input or are ready for review.",
+        ];
+        void notifyBot(bot.id, userId, lines.join("\n"));
+      }
       return { task: { ...task, botName: bot.name } };
     },
   );
@@ -77,6 +101,7 @@ export function installTaskRoutes(
           status: z.enum(TASK_STATUSES).optional(),
           summary: z.string().max(4_000).nullable().optional(),
           feedback: z.string().max(4_000).optional(),
+          notify: z.boolean().optional(),
         })
         .strict(),
     },
@@ -86,10 +111,19 @@ export function installTaskRoutes(
       const existing = store.tasks.get(taskId);
       if (!existing || !visibleTo(store, existing.botId, userId))
         throw httpError(404, "Task not found.");
-      const updated = store.tasks.update(taskId, body, {
+      const { notify, ...patch } = body;
+      const updated = store.tasks.update(taskId, patch, {
         id: `user:${userId}`,
         allowComplete: true,
       });
+      if (notify && body.feedback?.trim()) {
+        const lines = [
+          `[Tracked task update: ${updated.title} (id: ${updated.id})]`,
+          `Requested changes: ${body.feedback.trim()}`,
+          "Please address these changes and update the task via `task_update` when ready for review.",
+        ];
+        void notifyBot(updated.botId, userId, lines.join("\n"));
+      }
       const bots = await visibleBots(runtime, store, userId);
       const botName = bots.find((item) => item.id === updated.botId)?.name ?? updated.botId;
       return { task: { ...updated, botName } };

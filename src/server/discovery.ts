@@ -1,7 +1,7 @@
 import { apiRoute } from "./api-route.js";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
-import { assertNotManaged, isManagedCheckIn } from "./main-assistant.js";
+import { assertNotManaged, managedRoutineKind } from "./main-assistant.js";
 import { assertRoutineEditable } from "./experience.js";
 import { signedIn } from "./auth.js";
 import type { Routine, Runtime } from "../shared/types.js";
@@ -276,11 +276,14 @@ export async function installDiscoveryRoutes(
       signedIn(req).id,
       all
         .filter((row) => allowed.has(row.botId))
-        .map((row) => ({
-          ...row,
-          recipientIds: store.getRoutineRecipients(row.botId, row.id),
-          ...(isManagedCheckIn(store, row) ? { managed: "check-in" as const } : {}),
-        })),
+        .map((row) => {
+          const managed = managedRoutineKind(store, row);
+          return {
+            ...row,
+            recipientIds: store.getRoutineRecipients(row.botId, row.id),
+            ...(managed ? { managed } : {}),
+          };
+        }),
     );
     const unavailableBots: string[] = [];
     const usage: UsageSummary[] = (

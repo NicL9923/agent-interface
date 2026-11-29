@@ -266,6 +266,8 @@ export function QuoteSelection({
         return setPlace(null);
       const rect = selection.getRangeAt(0).getBoundingClientRect(),
         outer = box.getBoundingClientRect();
+      // Hide when the selected text has scrolled completely outside the visible transcript frame.
+      if (rect.bottom < outer.top || rect.top > outer.bottom) return setPlace(null);
       // Touch keeps the system's own menu above a selection, so the button goes below it there.
       const below = matchMedia("(pointer: coarse)").matches;
       const top = (below ? rect.bottom + 8 : rect.top - 44) - outer.top;
@@ -273,7 +275,7 @@ export function QuoteSelection({
         Math.max(8, rect.left + rect.width / 2 - outer.left - 40),
         outer.width - 96,
       );
-      setPlace({ text, top: Math.max(4, top), left });
+      setPlace({ text, top: Math.min(Math.max(4, top), Math.max(4, outer.height - 40)), left });
     };
     const view = scroll.current;
     document.addEventListener("selectionchange", measure);

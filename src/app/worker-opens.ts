@@ -2,12 +2,13 @@ import { useEffect } from "react";
 
 /** What a notification tap can ask an open window to show. */
 export type Destination =
-  | { view: "today" }
+  | { view: "today" | "outputs" | "find" }
+  | { view: "group"; roomId: string }
   | { botId: string; routineId?: string; messageId?: string };
 
 /**
  * The view or chat an app address names, read the way the first load reads its address. Only this
- * origin's `/` opens anything; an address that names neither Today nor a chat is null.
+ * origin's `/` opens anything; an address that names no known destination is null.
  */
 export function destinationOf(value: unknown): Destination | null {
   if (typeof value !== "string") return null;
@@ -18,7 +19,12 @@ export function destinationOf(value: unknown): Destination | null {
     return null;
   }
   if (url.origin !== location.origin || url.pathname !== "/") return null;
-  if (url.searchParams.get("view") === "today") return { view: "today" };
+  const view = url.searchParams.get("view");
+  if (view === "today" || view === "outputs" || view === "find") return { view };
+  if (view === "group") {
+    const roomId = url.searchParams.get("room");
+    return roomId ? { view: "group", roomId } : null;
+  }
   const botId = url.searchParams.get("bot");
   if (!botId) return null;
   return {

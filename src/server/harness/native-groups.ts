@@ -348,6 +348,58 @@ export function createNativeGroupAdapter({
         repository.openRoom(input.roomId);
         throw new Conflict("Group approvals are not required for native assistants.");
       }
+      case "update": {
+        const current = repository.openRoom(input.roomId);
+        const memberBotIds = input.members
+          ? input.members.map((member) => member.profile)
+          : undefined;
+        if (memberBotIds && memberBotIds.length < 2)
+          throw new InvalidInput("Choose at least 2 assistants for a group chat.");
+        const nextMembers = memberBotIds ?? current.memberBotIds;
+        const leadBotId = nextMembers.includes(current.leadBotId)
+          ? current.leadBotId
+          : nextMembers[0]!;
+        const updated = repository.updateRoom(
+          current.id,
+          {
+            ...(input.name !== undefined ? { name: input.name } : {}),
+            ...(memberBotIds !== undefined ? { memberBotIds, leadBotId } : {}),
+            ...(input.maxRounds !== undefined ? { maxRounds: input.maxRounds } : {}),
+          },
+          now(),
+        );
+        const changes: string[] = [];
+        if (input.name !== undefined && input.name !== current.name)
+          changes.push(`renamed to "${updated.name}"`);
+        if (memberBotIds !== undefined) changes.push("updated members");
+        if (input.maxRounds !== undefined && input.maxRounds !== current.maxRounds)
+          changes.push(`max turns set to ${updated.maxRounds}`);
+        if (changes.length) {
+          repository.appendMessage(
+            {
+              id: randomUUID(),
+              roomId: current.id,
+              threadId: null,
+              senderKind: "system",
+              senderId: current.id,
+              senderName: updated.name,
+              text: `Group ${changes.join(", ")}.`,
+              mentions: [],
+              round: 0,
+            },
+            now(),
+          );
+        }
+        notifyRoom(current.id);
+        return { room: toRoom(updated) };
+      }
+      case "archive": {
+        repository.openRoom(input.roomId);
+        coordinator.stopRoom(input.roomId);
+        repository.archiveRoom(input.roomId, now());
+        notifyRoom(input.roomId);
+        return { archived: true as const };
+      }
     }
   }
 

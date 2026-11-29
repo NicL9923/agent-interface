@@ -272,6 +272,73 @@ export function AdvancedRoutineFields({
                 </label>
               ))}
             </fieldset>
+            <fieldset>
+              <legend>Schedule &amp; quiet hours</legend>
+              <label>
+                Timezone (optional)
+                <Input
+                  value={value.timezone ?? ""}
+                  onChange={(event) => set({ timezone: event.target.value || undefined })}
+                  placeholder="America/Chicago"
+                />
+              </label>
+              <label>
+                Quiet hours start (optional)
+                <Input
+                  type="time"
+                  value={value.quietHours?.start ?? ""}
+                  onChange={(event) => {
+                    const start = event.target.value;
+                    if (!start && !value.quietHours?.end) {
+                      set({ quietHours: null });
+                    } else {
+                      set({
+                        quietHours: {
+                          start,
+                          end: value.quietHours?.end ?? "07:00",
+                        },
+                      });
+                    }
+                  }}
+                />
+              </label>
+              <label>
+                Quiet hours end (optional)
+                <Input
+                  type="time"
+                  value={value.quietHours?.end ?? ""}
+                  onChange={(event) => {
+                    const end = event.target.value;
+                    if (!end && !value.quietHours?.start) {
+                      set({ quietHours: null });
+                    } else {
+                      set({
+                        quietHours: {
+                          start: value.quietHours?.start ?? "22:00",
+                          end,
+                        },
+                      });
+                    }
+                  }}
+                />
+              </label>
+              <label>
+                If a scheduled run is missed
+                <select
+                  value={value.missedPolicy ?? ""}
+                  onChange={(event) =>
+                    set({
+                      missedPolicy:
+                        (event.target.value as Routine["missedPolicy"] | "") || undefined,
+                    })
+                  }
+                >
+                  <option value="">Server default (skip)</option>
+                  <option value="skip">Skip missed run</option>
+                  <option value="run_once">Run once when back online</option>
+                </select>
+              </label>
+            </fieldset>
           </fieldset>
         </div>
       )}

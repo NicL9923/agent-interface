@@ -18,6 +18,7 @@ import {
   preloadDiscovery,
   preloadGroupCreate,
   preloadGroupRoom,
+  preloadOutputs,
   preloadToday,
   scheduleIntentPrefetch,
 } from "./intent-prefetch";
@@ -129,9 +130,17 @@ export const Sidebar = memo(function Sidebar({
   onNewChannel?: () => void;
 }) {
   const prefs = boot.preferences;
-  // The main assistant leads home, above the pinned ones, and appears nowhere else on it.
+  // The main assistant leads home, above the pinned ones, with its topic channels nested underneath.
   const main = mainBot(prefs, boot.bots);
-  const others = boot.bots.filter((bot) => bot !== main);
+  const channelRecords =
+    main && "channels" in boot && Array.isArray(boot.channels)
+      ? boot.channels.filter((ch) => ch.parentBotId === main.id)
+      : [];
+  const channelById = new Map(channelRecords.map((ch) => [ch.botId, ch]));
+  const channelBots = channelRecords
+    .map((ch) => boot.bots.find((bot) => bot.id === ch.botId))
+    .filter((bot): bot is Bot => !!bot && bot !== main);
+  const others = boot.bots.filter((bot) => bot !== main && !channelById.has(bot.id));
   const pinned = prefs.favorites
     .map((id) => others.find((bot) => bot.id === id))
     .filter((bot): bot is Bot => !!bot);
@@ -422,6 +431,7 @@ export const Sidebar = memo(function Sidebar({
               disabled={saved}
               onNewBot={onNewBot}
               onNewGroup={groups.onCreate}
+              onNewChannel={main ? onNewChannel : undefined}
             />
           </span>
         </span>
@@ -501,6 +511,47 @@ export const Sidebar = memo(function Sidebar({
                       </Button>
                     )}
                   </div>
+                )}
+                {channelBots.length > 0 && (
+                  <ul className="home-channels" aria-label={`${main.name} channels`}>
+                    {channelBots.map((channelBot) => {
+                      const ch = channelById.get(channelBot.id);
+                      const chState = activity(channelBot);
+                      const chWorking = !connectionLost && chState !== "idle" && chState !== "done";
+                      return (
+                        <li key={channelBot.id}>
+                          <Button
+                            className={`bot-item channel-row${current(channelBot) ? " selected" : ""}${unread(channelBot) ? " unread" : ""}`}
+                            aria-current={current(channelBot) ? "page" : undefined}
+                            {...intent(channelBot)}
+                            onClick={() => onSelectBot(channelBot.id)}
+                          >
+                            <span className="channel-hash" aria-hidden="true">
+                              #
+                            </span>
+                            <span className="bot-row-text">
+                              <span className="bot-row-top">
+                                <strong>{ch?.topic || channelBot.name.replace(/^#/, "")}</strong>
+                                {(unread(channelBot) || channelBot.lastMessage?.at) && (
+                                  <span className="bot-row-meta">
+                                    {unread(channelBot) && <UnreadMark />}
+                                    {channelBot.lastMessage?.at && (
+                                      <ListDate value={channelBot.lastMessage.at} />
+                                    )}
+                                  </span>
+                                )}
+                              </span>
+                              {chWorking && (
+                                <small className={`bot-activity state-${chState}`}>
+                                  {offline ? "Offline" : stateLabels[chState]}
+                                </small>
+                              )}
+                            </span>
+                          </Button>
+                        </li>
+                      );
+                    })}
+                  </ul>
                 )}
               </div>
             );
@@ -591,6 +642,7 @@ export const Sidebar = memo(function Sidebar({
           <Button
             aria-current={view === "outputs" ? "page" : undefined}
             disabled={saved}
+            {...intentPrefetchHandlers(preloadOutputs, !saved)}
             onClick={() => onView("outputs")}
           >
             <Icon name="file-text" size={16} /> Outputs

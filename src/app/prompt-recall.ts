@@ -1,17 +1,25 @@
+import { messageOrigin } from "../shared/message-origin";
 import type { Message } from "../shared/types";
 
 /** This person's own messages in a chat, newest first, without repeats of the same text. */
-export function ownPrompts(messages: readonly Message[] | undefined, userId: string) {
+export function ownPrompts(
+  messages: readonly Message[] | undefined,
+  userId: string,
+  options?: { ownRows?: ReadonlySet<string>; privateAssistant?: boolean },
+) {
   const seen = new Set<string>();
   const prompts: string[] = [];
   for (let index = (messages?.length ?? 0) - 1; index >= 0; index--) {
     const message = messages![index]!;
-    if (
-      message.role !== "user" ||
-      message.sender?.id !== userId ||
-      message.id.endsWith("-inflight")
-    )
-      continue;
+    if (message.role !== "user" || message.id.endsWith("-inflight")) continue;
+    const origin = messageOrigin(message);
+    const human = !origin || origin.kind === "human";
+    const mine =
+      message.sender?.id === userId ||
+      (!message.sender &&
+        human &&
+        (options?.privateAssistant || options?.ownRows?.has(message.id)));
+    if (!mine) continue;
     const text = message.text.trim();
     if (!text || seen.has(text)) continue;
     seen.add(text);

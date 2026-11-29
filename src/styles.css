@@ -2152,4 +2152,21 @@
       border-color: var(--line);
     }
   }
+  .composer-send-group {
+    grid-area: send;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .composer-limit {
+    grid-area: panel;
+    margin: 0;
+    font-size: 0.75rem;
+    color: var(--muted);
+    text-align: right;
+  }
+  .composer-limit.over {
+    color: var(--danger);
+    font-weight: 600;
+  }
 }

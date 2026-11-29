@@ -41,12 +41,14 @@ export function ProviderAccountsPanel({ onChanged }: { onChanged?: () => void })
   } | null>(null);
   const [busyAction, setBusyAction] = useState<{
     id: string;
-    kind: "check" | "sign_out" | "rotate" | "remove";
+    kind: "check" | "sign_out" | "rotate" | "rename" | "remove";
   } | null>(null);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [rotatingId, setRotatingId] = useState("");
   const [newKey, setNewKey] = useState("");
+  const [renamingId, setRenamingId] = useState("");
+  const [newLabel, setNewLabel] = useState("");
   const [removingId, setRemovingId] = useState("");
   const confirmRemoveRef = useRef<HTMLButtonElement>(null);
 
@@ -61,7 +63,7 @@ export function ProviderAccountsPanel({ onChanged }: { onChanged?: () => void })
 
   const runAction = async (
     id: string,
-    kind: "check" | "sign_out" | "rotate" | "remove",
+    kind: "check" | "sign_out" | "rotate" | "rename" | "remove",
     fn: () => Promise<void>,
     success?: string,
   ) => {
@@ -94,6 +96,25 @@ export function ProviderAccountsPanel({ onChanged }: { onChanged?: () => void })
         setRotatingId("");
       },
       `Updated API key for ${account.label}.`,
+    );
+  };
+
+  const renameAccount = async (event: FormEvent, account: ProviderAccount) => {
+    event.preventDefault();
+    const trimmed = newLabel.trim();
+    if (!trimmed) return;
+    await runAction(
+      account.id,
+      "rename",
+      async () => {
+        await request("PATCH /provider-accounts/:id", {
+          params: { id: account.id },
+          body: { label: trimmed },
+        });
+        setNewLabel("");
+        setRenamingId("");
+      },
+      `Renamed account to ${trimmed}.`,
     );
   };
 
@@ -203,12 +224,26 @@ export function ProviderAccountsPanel({ onChanged }: { onChanged?: () => void })
                   {busyKind === "sign_out" ? "Signing out…" : "Sign out"}
                 </Button>
               )}
+            {account.canManage && (
+              <Button
+                type="button"
+                disabled={busy}
+                onClick={() => {
+                  setRenamingId(renamingId === account.id ? "" : account.id);
+                  setNewLabel(account.label);
+                  setRotatingId("");
+                }}
+              >
+                Rename
+              </Button>
+            )}
             {account.canManage && account.source === "stored_key" && (
               <Button
                 type="button"
                 disabled={busy}
                 onClick={() => {
                   setRotatingId(rotatingId === account.id ? "" : account.id);
+                  setRenamingId("");
                   setNewKey("");
                 }}
               >
@@ -221,6 +256,29 @@ export function ProviderAccountsPanel({ onChanged }: { onChanged?: () => void })
               </Button>
             )}
           </div>
+        )}
+        {renamingId === account.id && (
+          <form
+            className="provider-rotate-form"
+            onSubmit={(event) => void renameAccount(event, account)}
+          >
+            <Input
+              type="text"
+              required
+              maxLength={80}
+              aria-label={`New label for ${account.label}`}
+              placeholder="Account label"
+              value={newLabel}
+              disabled={busy}
+              onChange={(event) => setNewLabel(event.target.value)}
+            />
+            <Button type="submit" className="primary" disabled={busy || !newLabel.trim()}>
+              {busyKind === "rename" ? "Saving…" : "Save name"}
+            </Button>
+            <Button type="button" disabled={busy} onClick={() => setRenamingId("")}>
+              Cancel
+            </Button>
+          </form>
         )}
         {rotatingId === account.id && (
           <form

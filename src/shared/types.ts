@@ -1,4 +1,6 @@
 import type { CredentialHealthState, CredentialSource } from "./harness.js";
+import type { ActionConfirmation } from "./confirmations.js";
+import type { TopicChannel } from "./channels.js";
 import type { AutomationRequester } from "./automation.js";
 import type { ExperienceRequester } from "./experience.js";
 import type {
@@ -467,6 +469,7 @@ export interface AttentionRequest {
 }
 export interface Conversation {
   attention?: AttentionRequest[];
+  confirmations?: ActionConfirmation[];
   botId: string;
   sessionId?: string;
   /**
@@ -614,8 +617,12 @@ export interface Routine {
   lastStatus?: string;
   lastError?: string;
   lastDeliveryError?: string;
-  /** Kept by WildBots for a feature, not edited as a routine: "check-in" is a member's main-assistant check-ins. */
-  managed?: "check-in";
+  /** Native scheduler timezone, quiet hours, and missed-run policy. */
+  timezone?: string | null;
+  quietHours?: { start: string; end: string } | null;
+  missedPolicy?: "skip" | "run_once" | null;
+  /** Kept by WildBots for a feature, not edited as a routine: "check-in" or "morning-brief". */
+  managed?: "check-in" | "morning-brief";
   /** Server only, never sent to clients: native job settings the app does not read, such as a monitor script. */
   nativeOverrides?: string[];
 }
@@ -624,6 +631,8 @@ export interface Bootstrap {
   household: User[];
   preferences: Preferences;
   bots: Bot[];
+  /** Personal topic channels created under the member's main assistant. */
+  channels?: TopicChannel[];
   capabilities: Capabilities;
   connection: RuntimeStatus;
   /**

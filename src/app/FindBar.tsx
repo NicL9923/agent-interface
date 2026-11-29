@@ -41,7 +41,11 @@ export function FindBar({
     needle: "",
     matches: [],
   });
-  const [remote, setRemote] = useState<{ query: string; hits: SearchHit[] } | null>(null);
+  const [remote, setRemote] = useState<{
+    query: string;
+    hits: SearchHit[];
+    status: "done" | "error" | "partial";
+  } | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const needle = query.trim().toLocaleLowerCase();
   useEffect(() => {
@@ -65,10 +69,15 @@ export function FindBar({
     const timer = setTimeout(() => {
       request("GET /search", { query: { q, botId } }).then(
         (result) => {
-          if (ticket === latest.current) setRemote({ query: q, hits: result.hits });
+          if (ticket === latest.current)
+            setRemote({
+              query: q,
+              hits: result.hits,
+              status: result.unavailableBots?.includes(botId) ? "partial" : "done",
+            });
         },
         () => {
-          /* Loaded matches still work. */
+          if (ticket === latest.current) setRemote({ query: q, hits: [], status: "error" });
         },
       );
     }, SEARCH_DELAY);
@@ -114,20 +123,33 @@ export function FindBar({
       registry.delete("find-current");
     };
   }, [local, needle, current, scroll]);
+  const [openedRemoteId, setOpenedRemoteId] = useState<string | null>(null);
   const go = (delta: number) => {
     if (!matches.length) return;
+    // If the newest remote-only match is selected but not yet loaded/opened, Enter opens it first instead of skipping it.
+    if (current && !current.loaded && openedRemoteId !== current.messageId) {
+      setOpenedRemoteId(current.messageId);
+      openMessage(current.messageId, true, needle);
+      return;
+    }
     const next = matches[(index + delta + matches.length) % matches.length];
     setSelected(next.messageId);
+    setOpenedRemoteId(next.loaded ? null : next.messageId);
     openMessage(next.messageId, true, needle);
   };
-  const searching = query.trim().length >= SEARCH_MIN && remote?.query !== query.trim();
+  const remoteForQuery = remote?.query === query.trim() ? remote : null;
+  const searching = query.trim().length >= SEARCH_MIN && !remoteForQuery;
+  const remoteIncomplete =
+    remoteForQuery?.status === "error" || remoteForQuery?.status === "partial";
   const status = !needle
     ? ""
     : matches.length
-      ? `${index + 1} of ${matches.length}`
+      ? `${index + 1} of ${matches.length}${remoteIncomplete ? " (loaded only)" : ""}`
       : searching
         ? "Searching…"
-        : "No matches";
+        : remoteIncomplete
+          ? "0 loaded · older history unavailable"
+          : "No matches";
   return (
     <div
       className="find-bar"

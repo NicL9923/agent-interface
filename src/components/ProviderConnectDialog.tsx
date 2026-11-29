@@ -143,10 +143,30 @@ export function ProviderConnectDialog({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [copyStatus, setCopyStatus] = useState("");
-  const [flow, setFlow] = useState<ProviderLoginFlow>();
+  const flowStorageKey = `wildbots:provider-flow:${existingAccount?.id ?? harness}`;
+  const [flow, setFlow] = useState<ProviderLoginFlow | undefined>(() => {
+    try {
+      const saved = sessionStorage.getItem(flowStorageKey);
+      if (!saved) return undefined;
+      const parsed = JSON.parse(saved) as ProviderLoginFlow;
+      return parsed?.flowId && parsed?.status === "pending" ? parsed : undefined;
+    } catch {
+      return undefined;
+    }
+  });
+  const [retrySignIn, setRetrySignIn] = useState(0);
   const [pendingAccount, setPendingAccount] = useState<ProviderAccount | undefined>(
     existingAccount,
   );
+  const persistFlow = (next: ProviderLoginFlow | undefined) => {
+    try {
+      if (next && next.status === "pending") {
+        sessionStorage.setItem(flowStorageKey, JSON.stringify(next));
+      } else {
+        sessionStorage.removeItem(flowStorageKey);
+      }
+    } catch {}
+  };
   const onConnectedRef = useRef(onConnected);
   onConnectedRef.current = onConnected;
 
@@ -208,8 +228,10 @@ export function ProviderConnectDialog({
         if (controller.signal.aborted) return;
         setPendingAccount(existingAccount);
         if (next.status === "approved" || next.kind === "connected") {
+          persistFlow(undefined);
           onConnectedRef.current({ ...existingAccount, state: "connected" });
         } else {
+          persistFlow(next);
           setFlow(next);
         }
       })
@@ -220,7 +242,8 @@ export function ProviderConnectDialog({
         if (!controller.signal.aborted) setBusy(false);
       });
     return () => controller.abort();
-  }, [existingAccount, flow]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [existingAccount, flow, retrySignIn]);
 
   // Poll pending login flow until settled.
   const pendingFlowId = flow?.status === "pending" ? flow.flowId : undefined;
@@ -237,8 +260,13 @@ export function ProviderConnectDialog({
       pollMs: 2500,
       onData: (next) => {
         if (!next || typeof next.status !== "string") return;
-        setFlow((prev) => (prev && prev.flowId === next.flowId ? { ...prev, ...next } : next));
+        setFlow((prev) => {
+          const merged = prev && prev.flowId === next.flowId ? { ...prev, ...next } : next;
+          persistFlow(merged.status === "pending" ? merged : undefined);
+          return merged;
+        });
         if (next.status === "approved") {
+          persistFlow(undefined);
           const resolved = pendingAccount
             ? { ...pendingAccount, state: "connected" as const }
             : ({
@@ -297,8 +325,10 @@ export function ProviderConnectDialog({
       setApiKey("");
       setPendingAccount(result.account);
       if (result.flow && result.flow.status === "pending") {
+        persistFlow(result.flow);
         setFlow(result.flow);
       } else if (result.account.state === "connected") {
+        persistFlow(undefined);
         onConnectedRef.current(result.account);
       } else {
         setError(
@@ -348,6 +378,7 @@ export function ProviderConnectDialog({
       /* Close even if already settled. */
     } finally {
       setBusy(false);
+      persistFlow(undefined);
       setFlow(undefined);
       onClose();
     }
@@ -379,7 +410,7 @@ export function ProviderConnectDialog({
           className="icon-button"
           aria-label="Close provider connection"
           disabled={busy}
-          onClick={() => (flow?.status === "pending" ? void cancelFlow() : onClose())}
+          onClick={onClose}
         >
           <Icon name="close" size={20} />
         </Button>
@@ -450,144 +481,163 @@ export function ProviderConnectDialog({
                   {busy ? "Checking…" : "Check again"}
                 </Button>
               )}
+              {flow.status === "pending" && (
+                <Button type="button" disabled={busy} onClick={onClose}>
+                  Keep waiting in background
+                </Button>
+              )}
               <Button type="button" disabled={busy} onClick={() => void cancelFlow()}>
                 {flow.status === "pending" ? "Cancel sign-in" : "Close"}
               </Button>
             </div>
           </section>
+        ) : existingAccount ? (
+          <div className="provider-connect-actions">
+            {error && (
+              <Button
+                type="button"
+                className="primary"
+                disabled={busy}
+                onClick={() => setRetrySignIn((n) => n + 1)}
+              >
+                {busy ? "Retrying…" : "Try again"}
+              </Button>
+            )}
+            <Button type="button" disabled={busy} onClick={onClose}>
+              Close
+            </Button>
+          </div>
         ) : (
-          !existingAccount && (
-            <form className="provider-connect-form" onSubmit={(event) => void submit(event)}>
-              {!initialHarness && selectableHarnesses.length > 1 && (
-                <label>
-                  Provider
-                  <NativeSelect
-                    value={harness}
+          <form className="provider-connect-form" onSubmit={(event) => void submit(event)}>
+            {!initialHarness && selectableHarnesses.length > 1 && (
+              <label>
+                Provider
+                <NativeSelect
+                  value={harness}
+                  disabled={busy}
+                  onChange={(event) => {
+                    const next = event.target.value as NativeHarnessKind;
+                    setHarness(next);
+                    setLabel("");
+                    setApiKey("");
+                    setEnvVar("");
+                    setMethodKey(undefined);
+                    setError("");
+                  }}
+                >
+                  {selectableHarnesses.map((item) => (
+                    <option key={item.harness} value={item.harness}>
+                      {item.displayName}
+                      {item.cliAvailable ? "" : " (CLI unavailable)"}
+                    </option>
+                  ))}
+                </NativeSelect>
+              </label>
+            )}
+            <div className="provider-method-list" role="group" aria-label="Connection method">
+              {options.map((option) => {
+                const chosen = selectedOption?.kind === option.kind;
+                return (
+                  <button
+                    key={option.kind}
+                    type="button"
+                    className="provider-method-card"
+                    aria-pressed={chosen}
                     disabled={busy}
-                    onChange={(event) => {
-                      const next = event.target.value as NativeHarnessKind;
-                      setHarness(next);
-                      setLabel("");
-                      setApiKey("");
-                      setEnvVar("");
-                      setMethodKey(undefined);
+                    onClick={() => {
+                      setMethodKey(option.kind);
+                      setLabel(defaultLabelFor(harness, option));
+                      if (option.kind === "host_env" && method?.defaultEnvVar) {
+                        setEnvVar(method.defaultEnvVar);
+                      }
                       setError("");
                     }}
                   >
-                    {selectableHarnesses.map((item) => (
-                      <option key={item.harness} value={item.harness}>
-                        {item.displayName}
-                        {item.cliAvailable ? "" : " (CLI unavailable)"}
-                      </option>
-                    ))}
-                  </NativeSelect>
-                </label>
-              )}
-              <div className="provider-method-list" role="group" aria-label="Connection method">
-                {options.map((option) => {
-                  const chosen = selectedOption?.kind === option.kind;
-                  return (
-                    <button
-                      key={option.kind}
-                      type="button"
-                      className="provider-method-card"
-                      aria-pressed={chosen}
-                      disabled={busy}
-                      onClick={() => {
-                        setMethodKey(option.kind);
-                        setLabel(defaultLabelFor(harness, option));
-                        if (option.kind === "host_env" && method?.defaultEnvVar) {
-                          setEnvVar(method.defaultEnvVar);
-                        }
-                        setError("");
-                      }}
-                    >
-                      <span className="provider-method-copy">
-                        <strong>{option.title}</strong>
-                        <small>{option.detail}</small>
-                      </span>
-                      {chosen && <Icon name="check" size={18} />}
-                    </button>
-                  );
-                })}
-              </div>
-              {selectedOption?.source === "stored_key" && (
-                <label>
-                  {harness === "codex"
-                    ? "OpenAI API key"
-                    : harness === "claude-code"
-                      ? "Anthropic API key"
-                      : "API key"}
-                  <Input
-                    type="password"
-                    required
-                    autoComplete="off"
-                    placeholder={
-                      harness === "claude-code"
-                        ? "sk-ant-…"
-                        : harness === "codex"
-                          ? "sk-…"
-                          : "Paste key"
-                    }
-                    value={apiKey}
-                    disabled={busy}
-                    onChange={(event) => setApiKey(event.target.value)}
-                  />
-                </label>
-              )}
-              {selectedOption?.source === "host_env" && (
-                <label>
-                  Environment variable name
-                  <Input
-                    type="text"
-                    required
-                    autoComplete="off"
-                    placeholder={method?.defaultEnvVar ?? "OPENAI_API_KEY"}
-                    value={envVar}
-                    disabled={busy}
-                    onChange={(event) => setEnvVar(event.target.value)}
-                  />
-                </label>
-              )}
+                    <span className="provider-method-copy">
+                      <strong>{option.title}</strong>
+                      <small>{option.detail}</small>
+                    </span>
+                    {chosen && <Icon name="check" size={18} />}
+                  </button>
+                );
+              })}
+            </div>
+            {selectedOption?.source === "stored_key" && (
               <label>
-                Account label
+                {harness === "codex"
+                  ? "OpenAI API key"
+                  : harness === "claude-code"
+                    ? "Anthropic API key"
+                    : "API key"}
                 <Input
-                  type="text"
-                  maxLength={80}
-                  value={label}
+                  type="password"
+                  required
+                  autoComplete="off"
+                  placeholder={
+                    harness === "claude-code"
+                      ? "sk-ant-…"
+                      : harness === "codex"
+                        ? "sk-…"
+                        : "Paste key"
+                  }
+                  value={apiKey}
                   disabled={busy}
-                  onChange={(event) => setLabel(event.target.value)}
+                  onChange={(event) => setApiKey(event.target.value)}
                 />
               </label>
-              {canManageHousehold && selectedOption?.source !== "cli_login" && (
-                <label>
-                  Who can use this account
-                  <NativeSelect
-                    value={scope}
-                    disabled={busy}
-                    onChange={(event) => setScope(event.target.value as ProviderAccountScope)}
-                  >
-                    <option value="personal">Personal (your assistants)</option>
-                    <option value="household">Shared household (all assistants)</option>
-                  </NativeSelect>
-                </label>
-              )}
-              <div className="provider-connect-actions">
-                <Button type="button" disabled={busy} onClick={onClose}>
-                  Cancel
-                </Button>
-                <Button type="submit" className="primary" disabled={busy || !selectedOption}>
-                  {busy
-                    ? "Connecting…"
-                    : selectedOption?.kind === "fresh_cli"
-                      ? "Start sign-in"
-                      : selectedOption?.kind === "host_cli"
-                        ? "Connect host sign-in"
-                        : "Connect"}
-                </Button>
-              </div>
-            </form>
-          )
+            )}
+            {selectedOption?.source === "host_env" && (
+              <label>
+                Environment variable name
+                <Input
+                  type="text"
+                  required
+                  autoComplete="off"
+                  placeholder={method?.defaultEnvVar ?? "OPENAI_API_KEY"}
+                  value={envVar}
+                  disabled={busy}
+                  onChange={(event) => setEnvVar(event.target.value)}
+                />
+              </label>
+            )}
+            <label>
+              Account label
+              <Input
+                type="text"
+                maxLength={80}
+                value={label}
+                disabled={busy}
+                onChange={(event) => setLabel(event.target.value)}
+              />
+            </label>
+            {canManageHousehold && selectedOption?.source !== "cli_login" && (
+              <label>
+                Who can use this account
+                <NativeSelect
+                  value={scope}
+                  disabled={busy}
+                  onChange={(event) => setScope(event.target.value as ProviderAccountScope)}
+                >
+                  <option value="personal">Personal (your assistants)</option>
+                  <option value="household">Shared household (all assistants)</option>
+                </NativeSelect>
+              </label>
+            )}
+            <div className="provider-connect-actions">
+              <Button type="button" disabled={busy} onClick={onClose}>
+                Cancel
+              </Button>
+              <Button type="submit" className="primary" disabled={busy || !selectedOption}>
+                {busy
+                  ? "Connecting…"
+                  : selectedOption?.kind === "fresh_cli"
+                    ? "Start sign-in"
+                    : selectedOption?.kind === "host_cli"
+                      ? "Connect host sign-in"
+                      : "Connect"}
+              </Button>
+            </div>
+          </form>
         )}
       </div>
     </Dialog>

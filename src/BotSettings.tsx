@@ -64,6 +64,7 @@ function formFromBot(bot: Bot | null, boot: Bootstrap): BotForm {
     instructions: bot?.instructions || "",
     model: modelSource?.model || "",
     provider: modelSource?.provider,
+    ...(bot?.credential?.id ? { credentialId: bot.credential.id } : {}),
     shared: bot?.shared ?? true,
     enabledMcpServers: bot?.enabledMcpServers ?? [],
   };
@@ -87,11 +88,13 @@ const same = (left: unknown, right: unknown) => JSON.stringify(left) === JSON.st
 function LoadedBotSettings({
   bot,
   bootstrap,
+  initialTab,
   onClose,
   onSaved,
   onCreated,
   onDeleted,
   onOpenRoutine,
+  onOpenDetails,
   editPreferences,
   saveRefusal,
   loading,
@@ -102,12 +105,14 @@ function LoadedBotSettings({
   closer?: RefObject<SheetClose | null>;
   bot: Bot | "new";
   bootstrap: Bootstrap;
+  initialTab?: string;
   onClose: () => void;
   onSaved: () => void;
   /** Called once a new assistant exists, so the app can open its conversation. */
   onCreated?: (botId: string) => void;
   onDeleted?: (botId: string) => void;
   onOpenRoutine?: (botId: string, routineId: string) => void;
+  onOpenDetails?: () => void;
   /** Saves this person's preferences, for "Show runs in chat". */
   editPreferences?: EditPreferences;
   /** Why the last preferences save was refused; its change has already left the screen. */
@@ -120,9 +125,12 @@ function LoadedBotSettings({
   const [step, setStep] = useState<"look" | "role">("look");
   const [avatarFailure, setAvatarFailure] = useState("");
   const compactSettings = useCompactSettings();
-  const [tab, setTab] = useState<SettingsTab>("profile");
+  const validInitialTab = settingsSections.some((section) => section.id === initialTab)
+    ? (initialTab as SettingsTab)
+    : undefined;
+  const [tab, setTab] = useState<SettingsTab>(validInitialTab ?? "profile");
   // On a phone the sheet opens on the section list; wider layouts always show a section.
-  const [atIndex, setAtIndex] = useState(true);
+  const [atIndex, setAtIndex] = useState(!validInitialTab);
   const showingIndex = compactSettings && atIndex;
   const section: SettingsTab | null = existing && !showingIndex ? tab : null;
   const [memoryDirty, setMemoryDirty] = useState(false);
@@ -1040,6 +1048,7 @@ function LoadedBotSettings({
                   busy={busy}
                   profile={existing.id}
                   savedHarness={savedHarness}
+                  existingCredential={existing.credential}
                   bootstrap={bootstrap}
                   refreshToken={catalogRefresh}
                   onModelChange={() => {
@@ -1086,7 +1095,7 @@ function LoadedBotSettings({
                 <section className="settings-section" aria-labelledby="settings-approvals-heading">
                   <ApprovalSettingsPanel key={existing.id} botId={existing.id} name={savedName} />
                 </section>
-                {advanced && (
+                {(advanced || mcpServers.length > 0) && (
                   <section
                     className="settings-section mcp-servers"
                     role="group"
@@ -1170,6 +1179,7 @@ function LoadedBotSettings({
                   {unavailable("routines")}
                   <RoutineManager
                     onOpenRoutine={onOpenRoutine}
+                    onOpenDetails={onOpenDetails}
                     botId={existing.id}
                     routines={routines}
                     reload={routinesResource.reload}

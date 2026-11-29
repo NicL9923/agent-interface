@@ -46,12 +46,14 @@ export function GroupRoomView({
   canSend,
   reason,
   onChanged,
+  onArchived,
 }: {
   bootstrap: Bootstrap;
   roomId: string;
   canSend: boolean;
   reason?: string;
   onChanged: () => void;
+  onArchived?: () => void;
 }) {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const bubbles = bootstrap.preferences.chatStyle !== "classic";
@@ -317,11 +319,12 @@ export function GroupRoomView({
       ? event.payload.text.replace(/\s+/g, " ").trim().slice(0, 100)
       : "Message";
   const describe = (event: GroupEvent) => `${author(event)}: ${snippet(event)}`;
-  // Messages, with the lead's hand-offs between them. Each message knows the one before it, for thread runs.
+  // Messages, with the lead's hand-offs and system notices between them. Each message knows the one before it, for thread runs.
   const transcript: { event: GroupEvent; previous?: GroupEvent }[] = [];
   let previousMessage: GroupEvent | undefined;
   for (const event of events) {
-    if (event.kind === "room.assignment") transcript.push({ event });
+    if (event.kind === "room.assignment" || event.kind === "room.notice")
+      transcript.push({ event });
     else if (event.kind === "message.user" || event.kind === "message.member") {
       transcript.push({ event, previous: previousMessage });
       previousMessage = event;
@@ -447,6 +450,15 @@ export function GroupRoomView({
                 </div>
               </div>
               {transcript.map(({ event, previous }) => {
+                if (event.kind === "room.notice") {
+                  const noticeText =
+                    typeof event.payload.text === "string" ? event.payload.text.trim() : "";
+                  return noticeText ? (
+                    <p className="group-assignment group-notice" key={event.event_id} role="status">
+                      {noticeText}
+                    </p>
+                  ) : null;
+                }
                 const handoff = assignmentText(event, members);
                 if (handoff !== null)
                   return (
@@ -684,9 +696,24 @@ export function GroupRoomView({
                     {status}
                   </span>
                   {pending ? (
-                    <button type="submit" className="primary" disabled={busy || !writable}>
-                      Retry same saved message
-                    </button>
+                    <div className="group-retry-actions">
+                      <button type="submit" className="primary" disabled={busy || !writable}>
+                        Retry same saved message
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => {
+                          localStorage.removeItem(key);
+                          const restored = pending.text;
+                          setPending(null);
+                          setError("");
+                          saveDraft(restored);
+                        }}
+                      >
+                        Discard & edit
+                      </button>
+                    </div>
                   ) : (
                     <button
                       type="submit"
@@ -714,10 +741,16 @@ export function GroupRoomView({
           roomId={roomId}
           name={state.room.name}
           members={members}
+          availableBots={bootstrap.bots}
+          maxRounds={state.driver_status?.max_rounds ?? 4}
           context={context}
           writable={bootstrap.connection.connected}
           onClose={() => setSettingsOpen(false)}
           onSaved={settingsSaved}
+          onArchived={() => {
+            setSettingsOpen(false);
+            onArchived?.();
+          }}
         />
       )}
     </div>

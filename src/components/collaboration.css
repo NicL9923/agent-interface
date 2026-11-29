@@ -574,4 +574,22 @@
     border-radius: 999px;
     padding: 0 8px;
   }
+  .group-retry-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .group-members-field {
+    display: grid;
+    gap: 8px;
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    padding: 12px;
+    margin: 0;
+  }
+  .group-member-option {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
 }

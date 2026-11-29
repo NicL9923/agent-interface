@@ -21,14 +21,24 @@ type Focus = { id: string; control: "edit" | "up" | "down" };
  * Messages sent during a turn on a harness without native steering wait here for the next turn. The
  * panel appears above the message box only while at least one waits, and never for a Hermes bot.
  */
-export function QueuePanel({ boot, bot, active }: { boot: Bootstrap; bot: Bot; active: boolean }) {
+export function QueuePanel({
+  boot,
+  bot,
+  active,
+  disabled = false,
+}: {
+  boot: Bootstrap;
+  bot: Bot;
+  active: boolean;
+  disabled?: boolean;
+}) {
   // Most bots have no queue, so they mount none of its state: typing in their chat stays one commit
   // per keystroke (tests/keystroke-delta-work.test.ts).
   const supported = !!botCapability(boot, bot, "queueManagement")?.supported;
-  return supported ? <LiveQueue bot={bot} active={active} /> : null;
+  return supported ? <LiveQueue bot={bot} active={active} disabled={disabled} /> : null;
 }
 
-function LiveQueue({ bot, active }: { bot: Bot; active: boolean }) {
+function LiveQueue({ bot, active, disabled }: { bot: Bot; active: boolean; disabled: boolean }) {
   const [waiting, setWaiting] = useState(false);
   const queue = useResource<BotQueue>(routeUrl("GET /bots/:id/queue", { id: bot.id }), {
     load: (_, signal) => queueApi.read(bot.id, signal),
@@ -135,7 +145,10 @@ function LiveQueue({ bot, active }: { bot: Bot; active: boolean }) {
         {items.map((item, index) => {
           const original = item.text;
           const draft = editing?.id === item.id ? editing.text : null;
-          const preview = original.trim() || (item.attachments?.length ? "Attachments only" : "");
+          const attachmentCount = item.attachments?.length ?? 0;
+          const preview = original.trim() || (attachmentCount ? "Attachments only" : "");
+          const alreadyNext = index === 0 && item.priority === "send_now";
+          const controlsDisabled = disabled || action.busy || !!editing;
           return (
             <li className="queue-item" key={item.id}>
               {draft !== null ? (
@@ -149,9 +162,20 @@ function LiveQueue({ bot, active }: { bot: Bot; active: boolean }) {
                     autoFocus
                     maxLength={MAX_MESSAGE_TEXT}
                     value={draft}
-                    disabled={action.busy}
+                    disabled={disabled || action.busy}
                     onChange={(event) => setEditing({ id: item.id, text: event.target.value })}
                     onKeyDown={(event) => {
+                      if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+                        event.preventDefault();
+                        if (
+                          !disabled &&
+                          !action.busy &&
+                          draft !== original &&
+                          (draft.trim() || attachmentCount > 0)
+                        )
+                          event.currentTarget.form?.requestSubmit();
+                        return;
+                      }
                       if (event.key !== "Escape") return;
                       event.preventDefault();
                       event.stopPropagation();
@@ -163,7 +187,12 @@ function LiveQueue({ bot, active }: { bot: Bot; active: boolean }) {
                     <button
                       type="submit"
                       className="primary"
-                      disabled={action.busy || !draft.trim() || draft === original}
+                      disabled={
+                        disabled ||
+                        action.busy ||
+                        (!draft.trim() && attachmentCount === 0) ||
+                        draft === original
+                      }
                     >
                       Save
                     </button>
@@ -181,7 +210,16 @@ function LiveQueue({ bot, active }: { bot: Bot; active: boolean }) {
                 </form>
               ) : (
                 <>
-                  <p className="queue-text">{preview}</p>
+                  <p className="queue-text">
+                    {preview}
+                    {attachmentCount > 0 && original.trim() && (
+                      <span className="queue-hint">
+                        {" "}
+                        · {attachmentCount} {attachmentCount === 1 ? "attachment" : "attachments"}
+                      </span>
+                    )}
+                    {item.priority === "send_now" && <span className="queue-hint"> · Next up</span>}
+                  </p>
                   <div className="queue-actions">
                     <button
                       type="button"
@@ -189,7 +227,7 @@ function LiveQueue({ bot, active }: { bot: Bot; active: boolean }) {
                       aria-label={`Edit queued message ${index + 1}`}
                       title="Edit"
                       ref={ref(`${item.id}:edit`)}
-                      disabled={action.busy || !!editing}
+                      disabled={controlsDisabled}
                       onClick={() => setEditing({ id: item.id, text: original })}
                     >
                       <Icon name="pencil" size={16} />
@@ -200,7 +238,7 @@ function LiveQueue({ bot, active }: { bot: Bot; active: boolean }) {
                       aria-label={`Move queued message ${index + 1} up`}
                       title="Move up"
                       ref={ref(`${item.id}:up`)}
-                      disabled={action.busy || !!editing || index === 0}
+                      disabled={controlsDisabled || index === 0}
                       onClick={() => move(item, index, "up")}
                     >
                       <Icon name="chevron-up" size={16} />
@@ -211,7 +249,7 @@ function LiveQueue({ bot, active }: { bot: Bot; active: boolean }) {
                       aria-label={`Move queued message ${index + 1} down`}
                       title="Move down"
                       ref={ref(`${item.id}:down`)}
-                      disabled={action.busy || !!editing || index === items.length - 1}
+                      disabled={controlsDisabled || index === items.length - 1}
                       onClick={() => move(item, index, "down")}
                     >
                       <Icon name="chevron-down" size={16} />
@@ -220,20 +258,23 @@ function LiveQueue({ bot, active }: { bot: Bot; active: boolean }) {
                       type="button"
                       className="queue-send"
                       aria-label={`Send queued message ${index + 1} now`}
-                      disabled={action.busy || !!editing}
+                      disabled={controlsDisabled || alreadyNext}
                       onClick={() =>
-                        change(() => queueApi.sendNow(bot.id, item.id), "Sending it now.")
+                        change(
+                          () => queueApi.sendNow(bot.id, item.id),
+                          "Moved to the front of the queue.",
+                        )
                       }
                     >
                       <Icon name="send" size={14} />
-                      <span>Send now</span>
+                      <span>{alreadyNext ? "Next up" : "Send next"}</span>
                     </button>
                     <button
                       type="button"
                       className="icon-button queue-cancel"
                       aria-label={`Cancel queued message ${index + 1}`}
                       title="Cancel"
-                      disabled={action.busy || !!editing}
+                      disabled={controlsDisabled}
                       onClick={() =>
                         change(() => queueApi.cancel(bot.id, item.id), "Cancelled the message.")
                       }

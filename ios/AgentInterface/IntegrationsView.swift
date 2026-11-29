@@ -66,8 +66,10 @@ struct IntegrationConnection: Codable, Equatable, Identifiable {
 struct IntegrationCatalog: Codable, Equatable {
   var profile: String
   var canManage: Bool
+  var canManageHousehold: Bool? = nil
   var connections: [IntegrationConnection]
   var connectedSummary: String { "\(connections.filter { $0.status == "connected" }.count) connected" }
+  var allowsHousehold: Bool { canManageHousehold ?? canManage }
 }
 struct IntegrationFlow: Codable, Equatable {
   var kind: String
@@ -205,7 +207,7 @@ struct IntegrationsView: View {
                 Picker("Scope", selection: $editingScope) {
                   Text("This assistant only").tag("bot")
                   if allowOwnerScope { Text("My personal assistants").tag("owner") }
-                  Text("Household (all assistants)").tag("household")
+                  if catalog?.allowsHousehold == true { Text("Household (all assistants)").tag("household") }
                 }
               }
               ForEach(connection.setup) { field in
@@ -336,7 +338,7 @@ struct IntegrationsView: View {
         if operation == "connect" && connection.actions.connect {
           let connectButton = Button(["not_connected", "unsupported"].contains(connection.status) ? "Connect" : "Reconnect") {
             fields = Dictionary(uniqueKeysWithValues: connection.setup.compactMap { field in field.defaultValue.map { (field.key, $0) } })
-            editingScope = connection.scope ?? "bot"
+            editingScope = (connection.scope == "household" && catalog?.allowsHousehold != true) ? "bot" : (connection.scope ?? "bot")
             if connection.setup.isEmpty { Task { await operate(connection, "connect") } } else { editing = connection }
           }.disabled(busy || !canManage || flow?.status == "pending")
           if connection.recommendsConnect { connectButton.buttonStyle(.accentProminent) }
@@ -349,7 +351,8 @@ struct IntegrationsView: View {
         }
       }
       if connection.actions.disconnect {
-        Button("Disconnect", role: .destructive) { disconnecting = connection; showDisconnect = true }.disabled(busy || !canManage)
+        Button("Disconnect", role: .destructive) { disconnecting = connection; showDisconnect = true }
+          .disabled(busy || !canManage || (connection.scope == "household" && catalog?.allowsHousehold != true))
       }
     }.padding(.vertical, 8).buttonStyle(.borderless)
     }
@@ -383,7 +386,7 @@ struct IntegrationsView: View {
         Picker("Scope", selection: $mcpScope) {
           Text("This assistant only").tag("bot")
           if allowOwnerScope { Text("My personal assistants").tag("owner") }
-          Text("Household (all assistants)").tag("household")
+          if catalog?.allowsHousehold == true { Text("Household (all assistants)").tag("household") }
         }
         Picker("Sign-in method", selection: $mcpAuth) {
           Text("No sign-in").tag("none"); Text("Sign in with browser").tag("oauth"); Text("Access token").tag("bearer")

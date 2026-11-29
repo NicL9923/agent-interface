@@ -13,6 +13,10 @@ export interface VoiceControlsProps {
   name?: string;
   botId: string;
   disabled?: boolean;
+  /** Transient connection loss prevents starting/submitting, but never discards an active local recording. */
+  connectionLost?: boolean;
+  /** Changes when the draft is edited or sent, clearing stale dictation notices. */
+  draftKey?: string;
   onTranscript: (text: string) => void;
   onStateChange?: (state: VoiceState) => void;
   /** A control shown beside Record voice, such as live Talk. */
@@ -30,6 +34,8 @@ const message = (error: unknown) =>
 export function VoiceControls({
   botId,
   disabled = false,
+  connectionLost = false,
+  draftKey,
   onTranscript,
   onStateChange,
   avatar,
@@ -83,8 +89,27 @@ export function VoiceControls({
   useEffect(() => {
     if (disabled && active.current !== "idle") cancel();
   }, [disabled, cancel]);
+  // Auto-clear the dictation notice after a few seconds or when the draft changes.
+  useEffect(() => {
+    if (!notice) return;
+    const timerId = setTimeout(() => setNotice(""), 6000);
+    return () => clearTimeout(timerId);
+  }, [notice]);
+  const lastDraftKey = useRef(draftKey);
+  useEffect(() => {
+    if (lastDraftKey.current !== draftKey) {
+      lastDraftKey.current = draftKey;
+      if (notice) setNotice("");
+    }
+  }, [draftKey, notice]);
 
   async function transcribe(blob: Blob) {
+    if (connectionLost) {
+      setRecording(blob);
+      setError("Connection unavailable. Your recording is kept here for retry once reconnected.");
+      transition("idle");
+      return;
+    }
     const run = ++generation.current;
     const controller = new AbortController();
     request.current = controller;
@@ -118,7 +143,7 @@ export function VoiceControls({
     }
   }
   async function startRecording() {
-    if (active.current !== "idle" || disabled || talkLive()) return;
+    if (active.current !== "idle" || disabled || connectionLost || talkLive()) return;
     if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
       setError(
         "Recording needs a browser with microphone support and a secure connection. You can still type your message.",
@@ -236,7 +261,7 @@ export function VoiceControls({
           <button
             type="button"
             aria-label="Record voice"
-            disabled={disabled || busy}
+            disabled={disabled || connectionLost || busy}
             title={
               !supported
                 ? "Microphone recording is unavailable in this browser. You can still type."
@@ -263,7 +288,11 @@ export function VoiceControls({
         )}
         {recording && !busy && (
           <>
-            <button type="button" disabled={disabled} onClick={() => void transcribe(recording)}>
+            <button
+              type="button"
+              disabled={disabled || connectionLost}
+              onClick={() => void transcribe(recording)}
+            >
               Retry transcription
             </button>
             <button

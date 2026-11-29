@@ -1,4 +1,4 @@
-export type VaultSourceName = "local" | "onepassword" | "bitwarden";
+export type VaultSourceName = "local" | "headnet" | "onepassword" | "bitwarden";
 export type VaultItemScope = "bot" | "owner" | "household";
 export interface VaultLogin {
   id: string;
@@ -23,12 +23,14 @@ export interface VaultSource {
   canToggle: boolean;
   canUnlock: boolean;
   canLock: boolean;
+  detail?: string;
 }
 export interface VaultSecret {
   name: string;
   createdAt: string;
   updatedAt: string;
   scope?: VaultItemScope;
+  backend?: VaultSourceName;
   canRemove: boolean;
 }
 export interface AddVaultSecret {
@@ -54,6 +56,16 @@ export interface AddVaultLogin {
   identifier: string;
   password: string;
   otpSecret?: string;
+  scope?: VaultItemScope;
+}
+export interface UpdateVaultLogin {
+  label?: string;
+  origin?: string;
+  identifierType?: "email" | "phone" | "username";
+  identifier?: string;
+  password?: string;
+  otpSecret?: string;
+  clearOtp?: boolean;
   scope?: VaultItemScope;
 }
 export type SecureRequestMethod =
@@ -93,6 +105,14 @@ export type VaultRequest =
       operation: "add_login";
       profile: string;
       login: AddVaultLogin;
+      actor?: string;
+      canManageHousehold?: boolean;
+    }
+  | {
+      operation: "update_login";
+      profile: string;
+      itemId: string;
+      login: UpdateVaultLogin;
       actor?: string;
       canManageHousehold?: boolean;
     }

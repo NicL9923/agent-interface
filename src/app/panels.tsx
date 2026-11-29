@@ -15,6 +15,7 @@ export const loadDiscoveryPanel = () => import("../components/DiscoveryPanel");
 export const loadGroupRoomView = () => import("../components/GroupChats");
 export const loadGroupCreate = () => import("../components/GroupCreate");
 export const loadTodayPanel = () => import("../components/TodayPanel");
+export const loadOutputsPanel = () => import("../components/OutputsPanel");
 export const loadCommandPalette = () => import("./CommandPalette");
 export const loadMainAssistantPicker = () => import("./MainAssistantPicker");
 export const loadShortcutsDialog = () => import("./ShortcutsDialog");
@@ -66,7 +67,7 @@ export const ShortcutsDialog = lazy(() =>
   loadShortcutsDialog().then((module) => ({ default: module.ShortcutsDialog })),
 );
 export const OutputsPanel = lazy(() =>
-  import("../components/OutputsPanel").then((module) => ({ default: module.OutputsPanel })),
+  loadOutputsPanel().then((module) => ({ default: module.OutputsPanel })),
 );
 export const BrainDumpDialog = lazy(() =>
   import("../components/BrainDumpDialog").then((module) => ({ default: module.BrainDumpDialog })),

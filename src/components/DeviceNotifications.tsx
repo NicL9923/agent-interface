@@ -1,4 +1,5 @@
-import { useId } from "react";
+import { useId, useState } from "react";
+import { request } from "../client-api";
 import type { useDeviceNotifications } from "./use-device-notifications";
 import "./device-notifications.css";
 import { Icon } from "./Icon";
@@ -8,12 +9,31 @@ type Notifications = ReturnType<typeof useDeviceNotifications>;
 export function NotificationSettings({
   notifications,
   title = "Notifications",
+  testBotId,
 }: {
   notifications: Notifications;
   title?: string;
+  testBotId?: string;
 }) {
   const descriptionId = useId();
   const titleId = `${descriptionId}-title`;
+  const [testing, setTesting] = useState(false);
+  const [testResult, setTestResult] = useState("");
+  const [testError, setTestError] = useState("");
+  const sendTest = async () => {
+    if (!testBotId || testing) return;
+    setTesting(true);
+    setTestResult("");
+    setTestError("");
+    try {
+      const result = await request("POST /push/test", { body: { botId: testBotId } });
+      setTestResult(result.detail || "Test notification sent.");
+    } catch (cause) {
+      setTestError(cause instanceof Error ? cause.message : "Could not send test notification.");
+    } finally {
+      setTesting(false);
+    }
+  };
   return (
     <section
       className={`notification-settings${notifications.blocked ? " is-blocked" : ""}`}
@@ -45,6 +65,19 @@ export function NotificationSettings({
         {notifications.blocked && <Icon name="alert" size={16} />}
         {notifications.message}
       </p>
+      {notifications.enabled && testBotId && (
+        <div className="notification-test-row">
+          <button
+            type="button"
+            disabled={notifications.busy || testing}
+            onClick={() => void sendTest()}
+          >
+            {testing ? "Sending test…" : "Send test notification"}
+          </button>
+          {testResult && <FormMessage tone="notice">{testResult}</FormMessage>}
+          {testError && <FormMessage tone="error">{testError}</FormMessage>}
+        </div>
+      )}
       {notifications.busy && <p role="status">Updating notifications…</p>}
       {notifications.error && <FormMessage tone="error">{notifications.error}</FormMessage>}
       {notifications.error && (

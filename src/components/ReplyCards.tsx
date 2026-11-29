@@ -3,7 +3,7 @@ import { Dialog } from "./ui/dialog";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import { Textarea } from "./ui/textarea";
-import { useId, useState } from "react";
+import { useId, useRef, useState } from "react";
 import { request } from "../client-api";
 import { useAction } from "../app/use-action";
 import { useResource } from "../app/use-resource";
@@ -173,19 +173,32 @@ function SavedCard({
     onData: accept,
   });
   const saving = useAction();
+  const queued = useRef<ReplyCardState | null>(null);
   function save(next: ReplyCardState) {
-    if (!path || saving.busy) return;
+    if (!path) return;
     setDraft(next);
-    void saving.run(async ({ current }) => {
-      const result = await request("PUT /bots/:id/messages/:messageId/cards/:cardId/state", {
-        params,
-        body: next,
+    if (saving.busy) {
+      queued.current = next;
+      return;
+    }
+    const flush = (state: ReplyCardState) => {
+      void saving.run(async ({ current }) => {
+        const result = await request("PUT /bots/:id/messages/:messageId/cards/:cardId/state", {
+          params,
+          body: state,
+        });
+        if (!current()) return;
+        const pendingNext = queued.current;
+        if (pendingNext) {
+          queued.current = null;
+          flush(pendingNext);
+        } else {
+          accept(result);
+          setEditing(null);
+        }
       });
-      if (current()) {
-        accept(result);
-        setEditing(null);
-      }
-    });
+    };
+    flush(next);
   }
   const reload = () => {
     saving.setError("");
@@ -193,6 +206,7 @@ function SavedCard({
   };
   const error = saving.error || stored.error;
   const busy = stored.loading || saving.busy || unavailable || !path;
+  const checklistDisabled = stored.loading || unavailable || !path || !!stored.error;
   const failedSave = !!saving.error && JSON.stringify(saved) !== JSON.stringify(draft);
   return (
     <section className={`reply-card reply-card-${card.type}`} aria-label={card.title}>
@@ -200,7 +214,7 @@ function SavedCard({
         <span className="eyebrow">{eyebrows[card.type]}</span>
         {card.type === "checklist" && (
           <span className="muted">
-            {saved.checkedIds.length} / {card.items.length}
+            {draft.checkedIds.length} / {card.items.length}
           </span>
         )}
       </div>
@@ -213,7 +227,7 @@ function SavedCard({
                 <Input
                   type="checkbox"
                   checked={draft.checkedIds.includes(item.id)}
-                  disabled={busy || !!error}
+                  disabled={checklistDisabled}
                   onChange={(e) =>
                     save({
                       ...draft,
@@ -265,6 +279,7 @@ function SavedCard({
                       type="button"
                       disabled={busy}
                       onClick={() => {
+                        saving.setError("");
                         setDraft(saved);
                         setEditing(null);
                       }}

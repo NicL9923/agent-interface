@@ -381,31 +381,55 @@ export async function installExperienceRoutes(
       })),
     );
     const readyDrafts: TodayReadyDraft[] = items.flatMap((item) => {
-      if (!item.latestMessage?.text) return [];
-      const cards = replyCardsFromText(item.latestMessage.text).filter(
-        (card): card is EmailCard | EventCard => card.type === "email" || card.type === "event",
-      );
-      return cards.map((card) => ({
-        botId: item.botId,
-        botName: item.botName,
-        messageId: item.latestMessage!.id,
-        ...(item.latestMessage!.createdAt ? { createdAt: item.latestMessage!.createdAt } : {}),
-        card,
-      }));
+      const recentStored = store.transcripts
+        .listPage(item.botId, { limit: 16 })
+        .messages.filter((msg) => msg.role === "assistant" && msg.text)
+        .slice(-6)
+        .reverse();
+      const candidates = recentStored.length
+        ? recentStored
+        : item.latestMessage?.text
+          ? [item.latestMessage]
+          : [];
+      const seenCardIds = new Set<string>();
+      const drafts: TodayReadyDraft[] = [];
+      for (const msg of candidates) {
+        const cards = replyCardsFromText(msg.text).filter(
+          (card): card is EmailCard | EventCard => card.type === "email" || card.type === "event",
+        );
+        for (const card of cards) {
+          if (seenCardIds.has(card.id)) continue;
+          seenCardIds.add(card.id);
+          drafts.push({
+            botId: item.botId,
+            botName: item.botName,
+            messageId: msg.id,
+            ...(msg.createdAt ? { createdAt: msg.createdAt } : {}),
+            card,
+          });
+        }
+      }
+      return drafts;
     });
     let morningBrief: TodayMorningBrief | undefined;
     const mainBotId = store.preferences(userId).mainBotId;
     if (mainBotId && ids.has(mainBotId)) {
       const recentMain = store.transcripts.listPage(mainBotId, { limit: 30 }).messages;
+      const briefNeedle = MORNING_BRIEF_ROUTINE_NAME.toLowerCase();
       const briefMessage = [...recentMain].reverse().find((msg) => {
         if (msg.role !== "assistant" || !msg.text.trim()) return false;
         const origin = msg.origin;
-        if (origin?.kind !== "scheduled") return false;
-        const label = (origin.title ?? origin.name ?? "").toLowerCase();
-        return label.includes(MORNING_BRIEF_ROUTINE_NAME.toLowerCase());
+        if (origin?.kind === "scheduled") {
+          const label = (origin.title ?? origin.name ?? "").toLowerCase();
+          if (label.includes(briefNeedle)) return true;
+        }
+        const firstLine = msg.text.split("\n", 1)[0]?.trim().toLowerCase() ?? "";
+        return firstLine.startsWith("[cron delivery:") && firstLine.includes(briefNeedle);
       });
       if (briefMessage) {
-        const cleanText = redact.text(briefMessage.text);
+        const cleanText = redact.text(
+          briefMessage.text.replace(/^\[Cron delivery:[^\]]*\]\s*\n*/i, ""),
+        );
         morningBrief = {
           botId: mainBotId,
           botName: namesById.get(mainBotId) ?? mainBotId,

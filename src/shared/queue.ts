@@ -12,6 +12,7 @@ export interface QueuedMessage {
   attachments?: FileRef[];
   /** Who sent it. */
   senderId?: string;
+  priority?: QueueItemPriority;
   createdAt?: string | number;
 }
 /** A bot's queued messages, in the order they will run. */

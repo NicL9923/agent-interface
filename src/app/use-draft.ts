@@ -73,6 +73,7 @@ async function saveDraft(
         : request("PUT /bots/:id/draft", { params: { id: botId }, body })),
     );
   } catch (e) {
+    if (e instanceof ApiError && e.status === 400) return;
     if (!(e instanceof ApiError && e.code === "draft_conflict")) {
       // A failed or timed-out save leaves the copy unsaved: check the rule again after a backoff.
       const count = (failures.get(key) ?? 0) + 1;

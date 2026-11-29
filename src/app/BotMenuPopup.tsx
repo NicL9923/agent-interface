@@ -106,35 +106,39 @@ export function BotMenuPopup({
         finalFocus={trigger}
         positionerProps={{ collisionPadding: 12, ...(keyboardAnchor ? { anchor: trigger } : {}) }}
       >
-        <ContextMenuItem onClick={onPin}>
-          <Icon name="pin" size={16} />
-          {pinned ? "Unpin" : "Pin to top"}
-        </ContextMenuItem>
-        <ContextMenuSubmenu>
-          <ContextMenuSubmenuTrigger>
-            <Icon name="folder" size={16} />
-            Move to section
-            <Icon name="chevron" size={14} className="bot-menu-more" />
-          </ContextMenuSubmenuTrigger>
-          <ContextMenuSubmenuContent className="bot-menu" aria-label="Home section">
-            <ContextMenuRadioGroup
-              value={current}
-              onValueChange={(value) => onMove(value ? String(value) : null)}
-            >
-              <ContextMenuRadioItem value="">None</ContextMenuRadioItem>
-              {preferences.sections.map((section) => (
-                <ContextMenuRadioItem key={section.id} value={section.id}>
-                  {section.name}
-                </ContextMenuRadioItem>
-              ))}
-            </ContextMenuRadioGroup>
-            <ContextMenuSeparator />
-            <ContextMenuItem onClick={onNewSection}>
-              <Icon name="plus" size={16} />
-              New section…
+        {preferences.mainBotId !== bot.id && (
+          <>
+            <ContextMenuItem onClick={onPin}>
+              <Icon name="pin" size={16} />
+              {pinned ? "Unpin" : "Pin to top"}
             </ContextMenuItem>
-          </ContextMenuSubmenuContent>
-        </ContextMenuSubmenu>
+            <ContextMenuSubmenu>
+              <ContextMenuSubmenuTrigger>
+                <Icon name="folder" size={16} />
+                Move to section
+                <Icon name="chevron" size={14} className="bot-menu-more" />
+              </ContextMenuSubmenuTrigger>
+              <ContextMenuSubmenuContent className="bot-menu" aria-label="Home section">
+                <ContextMenuRadioGroup
+                  value={current}
+                  onValueChange={(value) => onMove(value ? String(value) : null)}
+                >
+                  <ContextMenuRadioItem value="">None</ContextMenuRadioItem>
+                  {preferences.sections.map((section) => (
+                    <ContextMenuRadioItem key={section.id} value={section.id}>
+                      {section.name}
+                    </ContextMenuRadioItem>
+                  ))}
+                </ContextMenuRadioGroup>
+                <ContextMenuSeparator />
+                <ContextMenuItem onClick={onNewSection}>
+                  <Icon name="plus" size={16} />
+                  New section…
+                </ContextMenuItem>
+              </ContextMenuSubmenuContent>
+            </ContextMenuSubmenu>
+          </>
+        )}
         <ContextMenuItem onClick={onSettings}>
           <Icon name="gear" size={16} />
           Assistant settings

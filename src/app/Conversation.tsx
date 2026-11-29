@@ -35,6 +35,8 @@ import { useTurnRetry } from "./use-turn-retry";
 import { emptyReplyKeys, replyKeys } from "./reply-keys";
 import { AttentionList } from "./AttentionList";
 import { ApprovalCard, DeclinedStep } from "./ApprovalCard";
+import { ActionConfirmationCard } from "../components/ActionConfirmationCard";
+import { botCapability } from "./harness";
 import { useDeclined } from "./decline-handoff";
 import { FindBar } from "./FindBar";
 import { MessageRail } from "./MessageRail";
@@ -215,11 +217,15 @@ export const Conversation = memo(function Conversation({
         .map((entry) => entry.routineId),
     [prefs.hiddenRoutineRuns, botId],
   );
+  const routinesCap = botCapability(boot, selected, "routines");
+  const chatCap = botCapability(boot, selected, "chat");
+  const idempotencyCap = botCapability(boot, selected, "idempotency");
+  const approvalsCap = botCapability(boot, selected, "approvals");
   const runs = useRoutineRuns({
     botId,
     messages: canonical?.botId === botId ? canonical.messages : undefined,
     complete: history.complete,
-    enabled: !!selected && !!boot.capabilities.routines?.supported,
+    enabled: !!selected && !!routinesCap.supported,
     hiddenRoutines,
   });
   const runSlots = useMemo(() => placeRuns(blocks.map(turnTime), runs), [blocks, runs]);
@@ -322,8 +328,8 @@ export const Conversation = memo(function Conversation({
     botId,
     userId: boot.user.id,
     canonical,
-    blocked: !!echo || startingTurn || connectionLost || !boot.capabilities.chat.supported,
-    resendable: boot.capabilities.idempotency.supported,
+    blocked: !!echo || startingTurn || connectionLost || !chatCap.supported,
+    resendable: idempotencyCap.supported,
     report: setError,
   });
   // Find in chat takes Cmd/Ctrl+F while a conversation is on screen. Covered by a dialog or the
@@ -522,9 +528,7 @@ export const Conversation = memo(function Conversation({
                     >
                       Discuss {selected.name}'s role
                     </button>
-                    {!boot.capabilities.chat.supported && (
-                      <p className="muted">{boot.capabilities.chat.reason}</p>
-                    )}
+                    {!chatCap.supported && <p className="muted">{chatCap.reason}</p>}
                   </div>
                 ) : null}
                 {selected && showActivity && (
@@ -648,6 +652,14 @@ export const Conversation = memo(function Conversation({
                   disconnected={connectionLost}
                   report={setError}
                 />
+                {(conversation?.confirmations ?? []).map((item) => (
+                  <ActionConfirmationCard
+                    key={`${boot.user.id}:${botId}:confirm:${item.id}`}
+                    item={item}
+                    disabled={connectionLost}
+                    onError={setError}
+                  />
+                ))}
                 {approvals.map(({ item: approval, leavingSince }) => (
                   <ApprovalCard
                     key={`${boot.user.id}:${botId}:${approval.id}`}
@@ -656,8 +668,8 @@ export const Conversation = memo(function Conversation({
                     userId={boot.user.id}
                     disconnected={connectionLost}
                     assistantName={selected?.name ?? "The assistant"}
-                    supported={boot.capabilities.approvals.supported}
-                    unavailableReason={boot.capabilities.approvals.reason}
+                    supported={approvalsCap.supported}
+                    unavailableReason={approvalsCap.reason}
                     report={setError}
                     leaving={leavingSince !== undefined}
                   />

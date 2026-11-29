@@ -625,10 +625,10 @@ struct ComputerHandoff: Codable, Equatable {
   var sessionId: String
   var reason: String
   var whatToDo: String
-  /// Tools that act on the household computer, as the Hermes add-on brackets them.
+  /// Tools that act on the household computer, across Hermes and native MCP prefixes.
   static func usesComputer(_ tool: String?) -> Bool {
     guard let tool else { return false }
-    return tool == "computer_use" || tool.hasPrefix("browser_")
+    return tool.range(of: #"(?:^|[:/._-])(?:computer|browser)_"#, options: [.regularExpression, .caseInsensitive]) != nil
   }
 }
 struct ComputerHandoffResult: Decodable { var status: String }
@@ -696,7 +696,7 @@ struct ComputerHandoffView: View {
         if result.status == "expired" { error = "This request had already closed. Refresh the conversation to see what happened."; return }
         SettledRequests.shared.remember(botId: botId, requestId: id, text: "You chose Not now. \(name) will continue without it.")
         await store.refreshConversation()
-      } catch { self.error = "Couldn't reach Hermes. Try Not now again." }
+      } catch { self.error = "Couldn't reach WildBots. Try Not now again." }
     }
   }
 }

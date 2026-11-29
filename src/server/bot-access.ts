@@ -424,6 +424,8 @@ export const assistantRoutes: Readonly<Record<string, BotScope>> = {
   "POST /api/groups/:roomId/messages": "group",
   "POST /api/groups/:roomId/stop": "group",
   "POST /api/groups/:roomId/context": "group",
+  "PATCH /api/groups/:roomId": "group",
+  "DELETE /api/groups/:roomId": "group",
   "POST /api/groups/:roomId/approve": "group",
   "GET /api/integrations": "query",
   "POST /api/integrations/:id/check": "body",

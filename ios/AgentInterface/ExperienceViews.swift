@@ -52,8 +52,31 @@ enum EventCopy {
     }
   }
 }
+struct TodayMorningBrief: Decodable {
+  var botId: String; var botName: String; var messageId: String; var text: String; var createdAt: String
+}
+struct TodayActionConfirmation: Decodable, Identifiable {
+  var id: String; var botId: String; var title: String; var description: String; var details: String?; var status: String
+}
+struct TodayNativeTask: Decodable, Identifiable {
+  var id: String; var title: String; var notes: String?; var summary: String?; var status: String; var assignedBotId: String?
+}
+struct TodayLearningRevisionState: Decodable {
+  var text: String
+}
+struct TodayLearningRevision: Decodable, Identifiable {
+  var id: String; var target: String; var name: String; var action: String; var reason: String; var next: TodayLearningRevisionState
+}
+struct TodayLearningProposal: Decodable, Identifiable {
+  var botId: String; var botName: String; var revision: TodayLearningRevision
+  var id: String { "\(botId):\(revision.id)" }
+}
 struct TodayOverview: Decodable {
   var generatedAt: String; var since: String; var items: [TodayItem]; var events: [TodayEvent]; var unavailableBots: [String]; var frontier: String; var hasMore: Bool; var upcoming: [Routine]?
+  var morningBrief: TodayMorningBrief? = nil
+  var confirmations: [TodayActionConfirmation]? = nil
+  var tasks: [TodayNativeTask]? = nil
+  var learningProposals: [TodayLearningProposal]? = nil
   func recentMessage(_ item: TodayItem) -> TodayMessage? {
     guard let message = item.latestMessage, let date = message.createdAt.flatMap(ServerDate.parse), let since = ServerDate.parse(since), date > since else { return nil }
     return message
@@ -121,10 +144,98 @@ struct TodayView: View {
           Text("Checked \(checkedAt.map { When.format($0, inline: true) } ?? When.format(value.generatedAt, inline: true))")
             .font(.caption).foregroundStyle(Palette.muted)
         }.listRowBackground(Color.clear)
+        if let brief = value.morningBrief {
+          Section {
+            VStack(alignment: .leading, spacing: 8) {
+              HStack {
+                Text(brief.botName).font(.subheadline.bold())
+                Spacer()
+                Text(When.format(brief.createdAt, inline: true)).font(.caption).foregroundStyle(Palette.muted)
+              }
+              Text(brief.text).font(.subheadline).lineLimit(10)
+              Button("Open conversation") { open(brief.botId) }
+                .font(.footnote.weight(.medium)).tint(Palette.accent)
+            }.padding(.vertical, 4)
+          } header: { sectionTitle("Morning brief") }
+            .listRowBackground(Palette.raised(scheme))
+        }
+        if let confirmations = value.confirmations, !confirmations.isEmpty {
+          Section {
+            ForEach(confirmations) { confirmation in
+              VStack(alignment: .leading, spacing: 8) {
+                Text(confirmation.title).font(.headline)
+                Text(confirmation.description).font(.subheadline).foregroundStyle(.secondary)
+                if let details = confirmation.details, !details.isEmpty {
+                  Text(details).font(.caption).foregroundStyle(Palette.muted)
+                }
+                HStack(spacing: 12) {
+                  Button("Approve") {
+                    Task { await decideConfirmation(confirmation.id, decision: "approve") }
+                  }.buttonStyle(.accentProminent).disabled(busy)
+                  Button("Decline", role: .destructive) {
+                    Task { await decideConfirmation(confirmation.id, decision: "decline") }
+                  }.buttonStyle(.bordered).disabled(busy)
+                }
+              }.padding(.vertical, 4).buttonStyle(.borderless)
+            }
+          } header: { sectionTitle("Actions to confirm") }
+            .listRowBackground(Palette.raised(scheme))
+        }
         if !attention(value).isEmpty {
           Section {
             ForEach(attention(value)) { item in TodayAttentionRow(item: item) { open(item.botId) } }
           } header: { sectionTitle("Needs your attention") }
+            .listRowBackground(Palette.raised(scheme))
+        }
+        if let proposals = value.learningProposals, !proposals.isEmpty {
+          Section {
+            ForEach(proposals) { proposal in
+              VStack(alignment: .leading, spacing: 6) {
+                Text("\(proposal.botName) · \(proposal.revision.name)").font(.headline)
+                if !proposal.revision.reason.isEmpty {
+                  Text(proposal.revision.reason).font(.caption).foregroundStyle(Palette.muted)
+                }
+                Text(proposal.revision.next.text).font(.footnote).lineLimit(5)
+                HStack(spacing: 12) {
+                  Button("Approve") {
+                    Task { await decideProposal(proposal, decision: "approve") }
+                  }.buttonStyle(.accentProminent).disabled(busy)
+                  Button("Reject", role: .destructive) {
+                    Task { await decideProposal(proposal, decision: "reject") }
+                  }.buttonStyle(.bordered).disabled(busy)
+                }
+              }.padding(.vertical, 4).buttonStyle(.borderless)
+            }
+          } header: { sectionTitle("Memory & skill updates") }
+            .listRowBackground(Palette.raised(scheme))
+        }
+        if let tasks = value.tasks, !tasks.isEmpty {
+          Section {
+            ForEach(tasks) { task in
+              VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                  Text(task.title).font(.headline)
+                  Spacer()
+                  Text(task.status.replacingOccurrences(of: "_", with: " ")).font(.caption).foregroundStyle(Palette.muted)
+                }
+                if let notes = task.notes, !notes.isEmpty {
+                  Text(notes).font(.footnote).foregroundStyle(.secondary)
+                }
+                if let summary = task.summary, !summary.isEmpty {
+                  Text(summary).font(.caption).foregroundStyle(Palette.muted)
+                }
+                HStack(spacing: 12) {
+                  Button("Mark done") {
+                    Task { await completeTask(task.id) }
+                  }.buttonStyle(.bordered).disabled(busy)
+                  if let botId = task.assignedBotId {
+                    Button("Open \(botName(botId))") { open(botId) }
+                      .font(.footnote).tint(Palette.accent)
+                  }
+                }
+              }.padding(.vertical, 4).buttonStyle(.borderless)
+            }
+          } header: { sectionTitle("Tasks") }
             .listRowBackground(Palette.raised(scheme))
         }
         Section {
@@ -256,6 +367,29 @@ struct TodayView: View {
       let marked: Void? = await store.run(busy: $busy, error: $error) { try await $0.api.markTodaySeen(snapshot) }
       if marked != nil { await load() }
     }
+  }
+  private func decideConfirmation(_ id: String, decision: String) async {
+    struct Body: Encodable { var decision: String }
+    let ok: EmptyResponse? = await store.run(busy: $busy, error: $error) {
+      try await $0.api.write("/confirmations/\(APIClient.component(id))/decide", Body(decision: decision))
+    }
+    if ok != nil { applied = nil; await load(manual: true) }
+  }
+  private func decideProposal(_ proposal: TodayLearningProposal, decision: String) async {
+    let ok: EmptyResponse? = await store.run(busy: $busy, error: $error) {
+      try await $0.api.write(
+        "/bots/\(APIClient.component(proposal.botId))/learning/proposals/\(APIClient.component(proposal.revision.id))/\(decision)",
+        [String: String]()
+      )
+    }
+    if ok != nil { applied = nil; await load(manual: true) }
+  }
+  private func completeTask(_ taskId: String) async {
+    struct Body: Encodable { var status: String }
+    let ok: EmptyResponse? = await store.run(busy: $busy, error: $error) {
+      try await $0.api.write("/tasks/\(APIClient.component(taskId))", Body(status: "done"), method: "PATCH")
+    }
+    if ok != nil { applied = nil; await load(manual: true) }
   }
 }
 

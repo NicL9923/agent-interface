@@ -288,7 +288,10 @@ it("requires local deletion confirmation and leaves external entries to their ow
     return { removed: true };
   });
   await render(createElement(VaultPanel, { botId: "ranch" }));
-  expect(container.querySelectorAll(".vault-entry button")).toHaveLength(1);
+  expect(container.querySelectorAll(".vault-entry button")).toHaveLength(2);
+  expect(
+    Array.from(container.querySelectorAll(".vault-entry button")).map((b) => b.textContent),
+  ).toEqual(["Edit", "Remove..."]);
   await click("Remove...");
   expect(write).not.toHaveBeenCalled();
   expect(document.activeElement).toBe(button("Keep login"));

@@ -425,7 +425,9 @@ struct BotSettingsView: View {
         pageLink(.logins, detail: "Passwords saved for this assistant's profile", systemImage: "person.badge.key")
         pageLink(.approvals, detail: "Commands it runs without asking, and auto-review", systemImage: "checkmark.shield")
       }
-      if advanced { mcpSection.disabled(busy || !detailLoaded) }
+      if advanced || !McpServerChoices.names(available: availableMcpServers, enabled: form.enabledMcpServers).isEmpty {
+        mcpSection.disabled(busy || !detailLoaded)
+      }
     }.householdListBackground().accessibilityIdentifier("settings.access")
   }
   private var automationPage: some View {

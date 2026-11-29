@@ -427,6 +427,7 @@ export function FormReplyCard({
         return rest;
       });
   };
+  const [confirmEdit, setConfirmEdit] = useState(false);
   if (status === "interrupted")
     return (
       <>
@@ -463,6 +464,44 @@ export function FormReplyCard({
         </p>
       </>
     );
+  async function retryChecking() {
+    if (inFlight.current || status !== "checking" || !pending || unavailable) return;
+    inFlight.current = true;
+    setStatus("sending");
+    setError("");
+    setConfirmEdit(false);
+    const from = pending;
+    const text = formAnswerText(card, from.answers);
+    try {
+      settle(
+        from,
+        await request("POST /bots/:id/messages", {
+          params: { id: botId },
+          body: {
+            requestId: from.id,
+            text,
+            attachments: [],
+            reviewedUncertain: true,
+            ...(tools?.reviewedInterruption && { reviewedInterruption: true }),
+          },
+        }),
+      );
+    } catch (cause) {
+      if (cause instanceof ApiError && cause.status < 500) {
+        setPending(null);
+        setStatus("editing");
+        setError(cause.message || refused);
+        save({ attempt: from.attempt + 1, answers: from.answers, state: "editing" });
+        setAttempt(from.attempt + 1);
+      } else {
+        setPending(from);
+        setStatus("checking");
+        setError(unconfirmed);
+      }
+    } finally {
+      inFlight.current = false;
+    }
+  }
   const locked = status !== "editing";
   return (
     <form
@@ -500,6 +539,33 @@ export function FormReplyCard({
               ? "Checking…"
               : (card.submitLabel ?? "Send answers")}
         </Button>
+        {status === "checking" && pending && !confirmEdit && (
+          <>
+            <Button type="button" disabled={unavailable} onClick={() => void retryChecking()}>
+              Retry sending
+            </Button>
+            <Button type="button" onClick={() => setConfirmEdit(true)}>
+              Edit answers
+            </Button>
+          </>
+        )}
+        {status === "checking" && confirmEdit && (
+          <>
+            <Button
+              type="button"
+              onClick={() => {
+                setConfirmEdit(false);
+                setPending(null);
+                sendAgain();
+              }}
+            >
+              Discard check & edit
+            </Button>
+            <Button type="button" onClick={() => setConfirmEdit(false)}>
+              Keep checking
+            </Button>
+          </>
+        )}
       </div>
       {unavailable && status === "editing" && (
         <small className="muted">Reconnect to send your answers.</small>

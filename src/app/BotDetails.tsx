@@ -162,14 +162,16 @@ export function BotDetails({
           <p>{sharing(bot)}</p>
         </div>
         <div className="bot-details-actions" role="group" aria-label="Quick actions">
-          <Button
-            className={`bot-details-action${pinned ? " on" : ""}`}
-            aria-pressed={pinned}
-            onClick={() => commit((value) => setPinned(value, bot.id, !pinned), ["favorites"])}
-          >
-            <Icon name="pin" filled={pinned} />
-            {pinned ? "Unpin" : "Pin"}
-          </Button>
+          {!isMain && (
+            <Button
+              className={`bot-details-action${pinned ? " on" : ""}`}
+              aria-pressed={pinned}
+              onClick={() => commit((value) => setPinned(value, bot.id, !pinned), ["favorites"])}
+            >
+              <Icon name="pin" filled={pinned} />
+              {pinned ? "Unpin" : "Pin"}
+            </Button>
+          )}
           {canBeMain && (
             <Button
               className={`bot-details-action${isMain ? " on" : ""}`}
@@ -350,36 +352,38 @@ export function BotDetails({
               }}
             />
           </label>
-          <label className="settings-row">
-            <span className="row-label">Home section</span>
-            <NativeSelect
-              value={creating ? newSectionValue : (section?.id ?? "")}
-              onChange={(event) => {
-                const value = event.target.value;
-                if (value === newSectionValue) {
-                  setCreating(true);
-                  return;
-                }
-                setCreating(false);
-                setMoveNotice("");
-                void editPreferences(
-                  (current) => moveBotToSection(current, bot.id, value || null),
-                  ["sections"],
-                ).then((result) => {
-                  if (result === "unchanged" && value)
-                    setMoveNotice(`That section is gone, so ${bot.name} stayed where it was.`);
-                });
-              }}
-            >
-              <option value="">None</option>
-              {prefs.sections.map((item) => (
-                <option key={item.id} value={item.id}>
-                  {item.name}
-                </option>
-              ))}
-              <option value={newSectionValue}>New section…</option>
-            </NativeSelect>
-          </label>
+          {!isMain && (
+            <label className="settings-row">
+              <span className="row-label">Home section</span>
+              <NativeSelect
+                value={creating ? newSectionValue : (section?.id ?? "")}
+                onChange={(event) => {
+                  const value = event.target.value;
+                  if (value === newSectionValue) {
+                    setCreating(true);
+                    return;
+                  }
+                  setCreating(false);
+                  setMoveNotice("");
+                  void editPreferences(
+                    (current) => moveBotToSection(current, bot.id, value || null),
+                    ["sections"],
+                  ).then((result) => {
+                    if (result === "unchanged" && value)
+                      setMoveNotice(`That section is gone, so ${bot.name} stayed where it was.`);
+                  });
+                }}
+              >
+                <option value="">None</option>
+                {prefs.sections.map((item) => (
+                  <option key={item.id} value={item.id}>
+                    {item.name}
+                  </option>
+                ))}
+                <option value={newSectionValue}>New section…</option>
+              </NativeSelect>
+            </label>
+          )}
           {creating && (
             <form
               className="settings-row section-add"

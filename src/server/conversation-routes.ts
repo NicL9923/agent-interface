@@ -354,9 +354,11 @@ export function installConversationRoutes(
       claims.some((claim) => claim.retryOf === message.id),
     );
     const retry = claims.find((claim) => claim.retryOf === retried?.id);
+    const confirmations = store.confirmations.listPendingForBots([req.params.id], 20);
     reply.header("Server-Timing", readTimingHeader(timing, read, performance.now() - started));
     return {
       ...result,
+      ...(confirmations.length ? { confirmations } : {}),
       ...(retry ? { retry: { ...retry.receipt, retryOf: retry.retryOf } } : {}),
       ...(earlier !== undefined ? { earlier, earlierFiles } : {}),
       ...(before !== undefined ? { before } : {}),

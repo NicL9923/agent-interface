@@ -6,6 +6,7 @@ import type { Bootstrap } from "../shared/types";
 import { EmailDraftCard } from "./EmailDraftCard";
 import { Icon } from "./Icon";
 import { InlineUi } from "./InlineUi";
+import { ReplyCards } from "./ReplyCards";
 import { When } from "./When";
 import { Button } from "./ui/button";
 import { FormMessage } from "./ui/form-message";
@@ -52,13 +53,37 @@ export function OutputsPanel({
   onOpenMessage: (botId: string, messageId?: string) => void;
 }) {
   const searchId = useId();
-  const [kind, setKind] = useState<"all" | DeliverableKind>("all");
+  const [kind, setKind] = useState<"all" | DeliverableKind>(() => {
+    const params = new URLSearchParams(location.search);
+    if (params.get("view") !== "outputs") return "all";
+    const param = params.get("kind");
+    return param === "view" || param === "card" || param === "file" ? param : "all";
+  });
   const [botId, setBotId] = useState("");
   const [query, setQuery] = useState("");
+  const [debouncedQuery, setDebouncedQuery] = useState("");
+  const [refreshTick, setRefreshTick] = useState(0);
   const [items, setItems] = useState<DeliverableItem[]>([]);
   const [selectedId, setSelectedId] = useState<string>("");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+
+  useEffect(() => {
+    const url = new URL(location.href);
+    if (url.searchParams.get("view") !== "outputs") return;
+    if (kind === "all") url.searchParams.delete("kind");
+    else url.searchParams.set("kind", kind);
+    window.history.replaceState(window.history.state, "", url);
+  }, [kind]);
+
+  useEffect(() => {
+    if (!query.trim()) {
+      setDebouncedQuery("");
+      return;
+    }
+    const timer = setTimeout(() => setDebouncedQuery(query.trim()), 300);
+    return () => clearTimeout(timer);
+  }, [query]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -68,7 +93,7 @@ export function OutputsPanel({
       query: {
         kind,
         ...(botId ? { botId } : {}),
-        ...(query.trim() ? { q: query.trim() } : {}),
+        ...(debouncedQuery ? { q: debouncedQuery } : {}),
       },
       signal: controller.signal,
     })
@@ -86,9 +111,10 @@ export function OutputsPanel({
         if (!controller.signal.aborted) setLoading(false);
       });
     return () => controller.abort();
-  }, [kind, botId, query]);
+  }, [kind, botId, debouncedQuery, refreshTick]);
 
   const selected = items.find((item) => item.id === selectedId) ?? items[0];
+  const filtered = kind !== "all" || Boolean(botId) || Boolean(query.trim());
 
   return (
     <div className="today-panel outputs-panel">
@@ -130,6 +156,13 @@ export function OutputsPanel({
                 </option>
               ))}
             </NativeSelect>
+            <Button
+              disabled={loading}
+              aria-label="Refresh outputs"
+              onClick={() => setRefreshTick((tick) => tick + 1)}
+            >
+              <Icon name="refresh" size={16} /> Refresh
+            </Button>
           </div>
         </div>
 
@@ -140,9 +173,25 @@ export function OutputsPanel({
           </p>
         )}
         {!loading && !items.length && !error && (
-          <p className="today-empty">
-            No saved interactive views, cards, drafts, or generated files yet.
-          </p>
+          <div className="today-empty">
+            <p>
+              {filtered
+                ? "No outputs match the current filters."
+                : "No saved interactive views, cards, drafts, or generated files yet."}
+            </p>
+            {filtered && (
+              <Button
+                onClick={() => {
+                  setKind("all");
+                  setBotId("");
+                  setQuery("");
+                  setDebouncedQuery("");
+                }}
+              >
+                Clear filters
+              </Button>
+            )}
+          </div>
         )}
 
         {items.length > 0 && (
@@ -195,11 +244,13 @@ export function OutputsPanel({
                 {selected.kind === "card" && selected.card?.type === "event" && (
                   <div className="outputs-card-detail">
                     <p>
-                      <strong>Starts:</strong> {selected.card.start}
+                      <strong>Starts:</strong>{" "}
+                      <When value={selected.card.start} relative={false} inline />
                     </p>
                     {selected.card.end && (
                       <p>
-                        <strong>Ends:</strong> {selected.card.end}
+                        <strong>Ends:</strong>{" "}
+                        <When value={selected.card.end} relative={false} inline />
                       </p>
                     )}
                     {selected.card.location && (
@@ -231,25 +282,15 @@ export function OutputsPanel({
                   </div>
                 )}
 
-                {selected.kind === "card" && selected.card?.type === "checklist" && (
-                  <ul className="outputs-checklist">
-                    {selected.card.items.map((item) => (
-                      <li key={item.id}>{item.text}</li>
-                    ))}
-                  </ul>
-                )}
-
-                {selected.kind === "card" && selected.card?.type === "itinerary" && (
-                  <ol className="outputs-checklist">
-                    {selected.card.items.map((item) => (
-                      <li key={item.id}>
-                        <strong>{item.title}</strong>
-                        {item.time ? ` · ${item.time}` : ""}
-                        {item.detail ? ` — ${item.detail}` : ""}
-                      </li>
-                    ))}
-                  </ol>
-                )}
+                {selected.kind === "card" &&
+                  (selected.card?.type === "checklist" || selected.card?.type === "itinerary") && (
+                    <ReplyCards
+                      document={{ version: 1, cards: [selected.card] }}
+                      botId={selected.botId}
+                      messageId={selected.messageId}
+                      userId={bootstrap.user.id}
+                    />
+                  )}
 
                 {selected.kind === "file" && selected.file && (
                   <div className="outputs-file-detail">

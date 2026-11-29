@@ -7,8 +7,13 @@ import { join } from "node:path";
 import WebSocket, { type RawData } from "ws";
 import { Conflict, InvalidInput } from "../../shared/errors.js";
 import type { ComputerAttachment, ComputerRequest, ComputerStatus } from "../../shared/computer.js";
+import type { AttentionRequest } from "../../shared/types.js";
 import type { ComputerDesktopConfig } from "../config.js";
-import type { ComputerAction, ComputerBackend } from "../mcp/computer-tools.js";
+import type {
+  ComputerAction,
+  ComputerBackend,
+  ComputerHandoffOutcome,
+} from "../mcp/computer-tools.js";
 import type { McpToolContext } from "../mcp/mac-tools.js";
 import { rawDataText } from "../raw-data-text.js";
 
@@ -367,6 +372,12 @@ export interface NativeComputerService {
   readonly enabled: boolean;
   computerRequest(input: ComputerRequest): Promise<ComputerStatus | ComputerAttachment>;
   connectComputerDisplay(attachment: ComputerAttachment): WebSocket;
+  requestHandoff(
+    input: { botId: string; sessionId: string; reason: string; whatToDo: string },
+    signal: AbortSignal,
+  ): Promise<ComputerHandoffOutcome>;
+  listHandoffs(botId: string): AttentionRequest[];
+  cancelHandoffs(botId: string, outcome?: ComputerHandoffOutcome): void;
   backend: ComputerBackend;
   browserBridge: BrowserPageBridge;
   close(): Promise<void>;
@@ -658,6 +669,12 @@ export function createNativeComputerService(
     allowPrivateHosts?: boolean;
     /** Tests can inject an external VNC/CDP pair without spawning Xtigervnc or Chrome. */
     externalProcesses?: boolean;
+    /** Resolves an internal bot ID to its display name for status banners. */
+    botName?: (botId: string) => string | undefined;
+    /** Called when a handoff is created or settled so live streams refresh. */
+    onHandoffChanged?: (botId: string) => void;
+    /** Handoff timeout in ms (defaults to 15 minutes). */
+    handoffTimeoutMs?: number;
   } = {},
 ): NativeComputerService {
   const cdp = config ? new CdpClient(config.cdpPort) : undefined;
@@ -667,6 +684,17 @@ export function createNativeComputerService(
   let control: ControlState = { kind: "idle" };
   const viewers = new Map<string, { actorId: string; actorName: string }>();
   const allowPrivateHosts = options.allowPrivateHosts ?? false;
+  type PendingHandoff = {
+    id: string;
+    botId: string;
+    epoch: string;
+    sessionId: string;
+    taken: boolean;
+    attention: AttentionRequest;
+    settle: (outcome: ComputerHandoffOutcome) => void;
+  };
+  const handoffs = new Map<string, PendingHandoff>();
+  const handoffTimeoutMs = options.handoffTimeoutMs ?? 15 * 60_000;
 
   const vncBin = config?.vncBin ?? DEFAULT_VNC_BIN;
   const chromeBin = findChromeBinary(config?.chromeBin);
@@ -777,7 +805,7 @@ export function createNativeComputerService(
         control.kind === "human"
           ? { kind: "human", name: control.actorName, mine: control.actorId === actorId }
           : control.kind === "bot"
-            ? { kind: "bot", name: control.botId }
+            ? { kind: "bot", name: options.botName?.(control.botId) || control.botId }
             : { kind: "idle" };
       return {
         available: true,
@@ -818,17 +846,34 @@ export function createNativeComputerService(
           actorName: input.actorName,
           viewerId: input.viewerId,
         };
+        for (const pending of handoffs.values()) pending.taken = true;
         return statusFor(input.actorId);
       }
       case "release": {
         if (
           control.kind === "human" &&
           (control.viewerId === input.viewerId || control.actorId === input.actorId)
-        )
+        ) {
           control = { kind: "idle" };
+          for (const pending of [...handoffs.values()]) {
+            if (pending.taken) pending.settle("handed_back");
+          }
+        }
         return statusFor(input.actorId);
       }
-      case "handoff":
+      case "handoff": {
+        const entry = handoffs.get(input.requestId);
+        if (
+          !entry ||
+          entry.botId !== input.profile ||
+          entry.epoch !== input.epoch ||
+          entry.sessionId !== input.sessionId
+        ) {
+          return { status: "expired" } as unknown as ComputerStatus;
+        }
+        entry.settle("declined");
+        return { status: "ok" } as unknown as ComputerStatus;
+      }
       case "terminal_request":
         return { status: "expired" } as unknown as ComputerStatus;
     }
@@ -1087,7 +1132,71 @@ export function createNativeComputerService(
     },
   };
 
+  function requestHandoff(
+    input: { botId: string; sessionId: string; reason: string; whatToDo: string },
+    signal: AbortSignal,
+  ): Promise<ComputerHandoffOutcome> {
+    if (!config || !configured) return Promise.resolve("computer_unavailable");
+    if (signal.aborted) return Promise.resolve("cancelled");
+    const id = `handoff_${randomBytes(8).toString("hex")}`;
+    const epoch = `ep_${randomBytes(6).toString("hex")}`;
+    return new Promise<ComputerHandoffOutcome>((resolve) => {
+      let settled = false;
+      const cleanup = () => {
+        clearTimeout(timer);
+        signal.removeEventListener("abort", onAbort);
+        handoffs.delete(id);
+      };
+      const settle = (outcome: ComputerHandoffOutcome) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        options.onHandoffChanged?.(input.botId);
+        resolve(outcome);
+      };
+      const onAbort = () => settle("cancelled");
+      const timer = setTimeout(() => settle("timed_out"), handoffTimeoutMs);
+      signal.addEventListener("abort", onAbort, { once: true });
+      handoffs.set(id, {
+        id,
+        botId: input.botId,
+        epoch,
+        sessionId: input.sessionId,
+        taken: false,
+        attention: {
+          id,
+          kind: "computer",
+          title: input.reason,
+          detail: input.whatToDo,
+          computer: {
+            epoch,
+            sessionId: input.sessionId,
+            reason: input.reason,
+            whatToDo: input.whatToDo,
+          },
+        },
+        settle,
+      });
+      options.onHandoffChanged?.(input.botId);
+    });
+  }
+
+  function listHandoffs(botId: string): AttentionRequest[] {
+    const result: AttentionRequest[] = [];
+    for (const entry of handoffs.values()) {
+      if (entry.botId === botId) result.push(entry.attention);
+    }
+    return result;
+  }
+
+  function cancelHandoffs(botId: string, outcome: ComputerHandoffOutcome = "cancelled"): void {
+    for (const entry of [...handoffs.values()]) {
+      if (entry.botId === botId) entry.settle(outcome);
+    }
+  }
+
   async function close(): Promise<void> {
+    for (const entry of [...handoffs.values()]) entry.settle("cancelled");
     if (chromeProc) {
       chromeProc.kill("SIGTERM");
       chromeProc = undefined;
@@ -1104,6 +1213,9 @@ export function createNativeComputerService(
     enabled: configured,
     computerRequest,
     connectComputerDisplay,
+    requestHandoff,
+    listHandoffs,
+    cancelHandoffs,
     backend,
     browserBridge,
     close,

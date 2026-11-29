@@ -83,9 +83,17 @@ export function TalkPanel({ talk, name }: { talk: Talk; name: string }) {
         </div>
       )}
       {talk.error && (
-        <p className="talk-inline-error" role="alert">
-          {talk.error}
-        </p>
+        <div className="talk-inline-error" role="alert">
+          <span>{talk.error}</span>
+          <button
+            type="button"
+            className="icon-button"
+            aria-label="Dismiss talk error"
+            onClick={talk.dismiss}
+          >
+            <Icon name="close" size={14} />
+          </button>
+        </div>
       )}
     </section>
   );

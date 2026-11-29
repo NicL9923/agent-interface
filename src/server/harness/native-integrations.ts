@@ -745,6 +745,7 @@ export function createNativeIntegrationsHandler({
   env = process.env,
   fetchImpl,
   probeMcp,
+  probeKey,
   now = () => new Date().toISOString(),
   nowMs = () => Date.now(),
 }: {
@@ -753,6 +754,10 @@ export function createNativeIntegrationsHandler({
   env?: NodeJS.ProcessEnv;
   fetchImpl?: typeof fetch;
   probeMcp?: (url: string, token: string | undefined) => Promise<McpProbeResult>;
+  probeKey?: (
+    spec: KeyConnectorSpec,
+    apiKey: string,
+  ) => Promise<{ status: IntegrationStatus; detail: string }>;
   now?: () => string;
   nowMs?: () => number;
 }): NativeIntegrationsHandler {
@@ -760,6 +765,74 @@ export function createNativeIntegrationsHandler({
   const keyMap = new Map(KEY_CONNECTORS.map((spec) => [spec.id, spec]));
   const runProbe =
     probeMcp ?? ((url: string, token?: string) => defaultProbeMcp(url, token, outboundFetch));
+  const defaultProbeKey = async (
+    spec: KeyConnectorSpec,
+    apiKey: string,
+  ): Promise<{ status: IntegrationStatus; detail: string }> => {
+    const trimmed = apiKey.trim();
+    if (!trimmed) return { status: "not_connected", detail: "No API key configured." };
+    const req: { url: string; headers: Record<string, string> } | null =
+      spec.envVar === "OPENAI_API_KEY"
+        ? {
+            url: "https://api.openai.com/v1/models",
+            headers: { Authorization: `Bearer ${trimmed}` },
+          }
+        : spec.envVar === "ANTHROPIC_API_KEY"
+          ? {
+              url: "https://api.anthropic.com/v1/models",
+              headers: { "x-api-key": trimmed, "anthropic-version": "2023-06-01" },
+            }
+          : spec.envVar === "XAI_API_KEY"
+            ? { url: "https://api.x.ai/v1/models", headers: { Authorization: `Bearer ${trimmed}` } }
+            : spec.envVar === "OPENROUTER_API_KEY"
+              ? {
+                  url: "https://openrouter.ai/api/v1/auth/key",
+                  headers: { Authorization: `Bearer ${trimmed}` },
+                }
+              : spec.envVar === "GEMINI_API_KEY"
+                ? {
+                    url: `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(trimmed)}`,
+                    headers: {},
+                  }
+                : spec.envVar === "GITHUB_TOKEN"
+                  ? {
+                      url: "https://api.github.com/user",
+                      headers: {
+                        Authorization: `Bearer ${trimmed}`,
+                        "User-Agent": "WildBots",
+                      },
+                    }
+                  : spec.envVar === "BRAVE_API_KEY"
+                    ? {
+                        url: "https://api.search.brave.com/res/v1/web/search?q=test&count=1",
+                        headers: { "X-Subscription-Token": trimmed },
+                      }
+                    : null;
+    if (!req) return { status: "connected", detail: `${spec.name} API key is saved.` };
+    try {
+      const response = await outboundFetch(
+        req.url,
+        { method: "GET", headers: req.headers, timeoutMs: 5_000 },
+        { label: `${spec.name} API`, requireHttpsUnlessLoopback: true, allowPrivate: false },
+      );
+      if (response.ok) return { status: "connected", detail: `${spec.name} API key verified.` };
+      if (response.status === 401 || response.status === 403)
+        return {
+          status: "expired",
+          detail: `${spec.name} rejected this API key (HTTP ${response.status}). Check or replace the key.`,
+        };
+      return {
+        status: "unavailable",
+        detail: `${spec.name} returned HTTP ${response.status} during verification.`,
+      };
+    } catch {
+      return {
+        status: "unavailable",
+        detail: `Could not reach ${spec.name} right now to verify this API key.`,
+      };
+    }
+  };
+  const runKeyProbe = probeKey ?? (fetchImpl ? defaultProbeKey : undefined);
   const flowsById = new Map<string, PendingOAuthFlow>();
   const flowsByState = new Map<string, PendingOAuthFlow>();
   const refreshInFlight = new Map<string, Promise<StoredMcpServer | undefined>>();
@@ -1883,7 +1956,22 @@ export function createNativeIntegrationsHandler({
         const id = input.id ?? "";
         const checkedAt = now();
         const keySpec = keyMap.get(id);
-        if (keySpec) return toKeyConnection(bot, keySpec, checkedAt);
+        if (keySpec) {
+          const base = toKeyConnection(bot, keySpec, checkedAt);
+          if (base.status !== "connected") return base;
+          const stored = readBotKeySecret(bot, keySpec.keyName);
+          const envValue = Object.hasOwn(env, keySpec.envVar) ? env[keySpec.envVar]?.trim() : "";
+          const activeKey = stored?.value.trim() || envValue || "";
+          const verifier = runKeyProbe ?? (process.env.VITEST ? undefined : defaultProbeKey);
+          if (!verifier || !activeKey) return base;
+          const probe = await verifier(keySpec, activeKey);
+          return {
+            ...base,
+            status: probe.status,
+            detail: probe.detail,
+            checkedAt,
+          };
+        }
         if (id.startsWith(MCP_PREFIX)) {
           const name = id.slice(MCP_PREFIX.length);
           const entry = readStoredMcp(bot, name, parseIntegrationScope(input.scope));
