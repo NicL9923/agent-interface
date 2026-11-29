@@ -193,8 +193,10 @@ import UIKit
     // Only once the Behavior page shows its model row does the catalog's absence mean it starts collapsed.
     scroll(app, to: app.buttons["assistantModel"])
     XCTAssertFalse(app.textFields["modelSearch"].exists, "The catalog opens from the collapsed model row")
-    XCTAssertEqual(app.buttons["assistantModel"].label, "configured-model, OpenRouter")
-    app.buttons["assistantModel"].tap()
+    let modelRow = app.buttons["assistantModel"]
+    expectation(for: NSPredicate(format: "label == %@", "Configured model, OpenRouter"), evaluatedWith: modelRow)
+    waitForExpectations(timeout: 5)
+    modelRow.tap()
     let search = app.textFields["modelSearch"]
     XCTAssertTrue(search.waitForExistence(timeout: 5))
     search.typeWhenFocused("Fixture fast")
