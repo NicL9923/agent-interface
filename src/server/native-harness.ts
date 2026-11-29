@@ -13,6 +13,7 @@ import { createComputerMcpTools } from "./mcp/computer-tools.js";
 import { createConfirmationMcpTools } from "./mcp/confirmation-tools.js";
 import { createMacMcpTools, type MacLinkRelay } from "./mcp/mac-tools.js";
 import { createTaskMcpTools } from "./mcp/task-tools.js";
+import { createTranscriptMcpTools } from "./mcp/transcript-tools.js";
 import { createVaultMcpTools } from "./mcp/vault-tools.js";
 import { createWildbotsMcpServer, type McpToolProvider } from "./mcp/wildbots-mcp.js";
 import { createMemoryMcpTools } from "./memory-learning.js";
@@ -171,6 +172,10 @@ export async function composeServerRuntime({
       .map((row) => row.id);
   const extraToolProviders: McpToolProvider[] = [
     memoryToolProvider(store.memory, ownerPersonalBots),
+    createTranscriptMcpTools({
+      transcripts: store.transcripts,
+      redact: (botId, value) => store.secrets.redactForBot(botId, value),
+    }),
     createTaskMcpTools(store.tasks),
     createConfirmationMcpTools(store.confirmations),
     createMacMcpTools({ store, relay }),

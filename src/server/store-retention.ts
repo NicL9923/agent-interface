@@ -79,6 +79,8 @@ export class RetentionRepository {
         "native_tasks",
         "action_confirmations",
         "bot_shared_memory_prefs",
+        "bot_harness_sessions",
+        "bot_session_summaries",
       ])
         this.db.prepare(`DELETE FROM ${table} WHERE bot_id=?`).run(botId);
       this.db

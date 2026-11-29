@@ -23,6 +23,7 @@ import { NativeGroupRepository } from "./group-coordinator.js";
 import { TaskRepository } from "./store-tasks.js";
 import { ConfirmationRepository } from "./store-confirmations.js";
 import { ChannelRepository } from "./store-channels.js";
+import { SessionStateRepository } from "./store-sessions.js";
 import type { FileSigner } from "./file-signer.js";
 
 export { schemaVersion } from "./store-database.js";
@@ -72,6 +73,7 @@ export class Store {
   readonly tasks: TaskRepository;
   readonly confirmations: ConfirmationRepository;
   readonly channels: ChannelRepository;
+  readonly sessions: SessionStateRepository;
   private secretRepository?: SecretRepository;
   private readonly headnetVault?: HeadnetVaultClient;
   constructor(path: string, options: { headnetVault?: HeadnetVaultClient } = {}) {
@@ -122,6 +124,7 @@ export class Store {
     this.tasks = new TaskRepository(this.database);
     this.confirmations = new ConfirmationRepository(this.database);
     this.channels = new ChannelRepository(this.database);
+    this.sessions = new SessionStateRepository(this.database);
   }
   /**
    * The mini-vault. Opened on first use, because opening it derives the vault key from WILDBOTS_VAULT_KEY or
