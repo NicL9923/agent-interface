@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 
 const root = new URL("../", import.meta.url);
 const build = spawnSync(
@@ -17,7 +18,8 @@ const build = spawnSync(
 );
 
 if (build.error?.code === "ENOENT") {
-  console.error("Bun is missing from PATH. Install Bun 1.4.5 and add its directory to PATH.");
+  const pin = readFileSync(new URL(".bun-version", root), "utf8").trim();
+  console.error(`Bun is missing from PATH. Install Bun ${pin} and add its directory to PATH.`);
   process.exit(1);
 }
 if (build.error) throw build.error;

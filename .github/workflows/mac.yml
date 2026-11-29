@@ -1,0 +1,40 @@
+name: Mac companion
+
+# The Mac companion's headless core (protocol, policy, confinement, journal, link state machine)
+# builds and tests with SwiftPM on GitHub's free standard macOS runner. It runs only when `mac/**`
+# or this file changes, so Node-only changes never wait for it and it never runs for them.
+on:
+  pull_request:
+    paths:
+      - "mac/**"
+      - ".github/workflows/mac.yml"
+  push:
+    branches: [main]
+    paths:
+      - "mac/**"
+      - ".github/workflows/mac.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mac-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  swift-test:
+    name: swift test (mac/)
+    runs-on: macos-26
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          filter: blob:none
+          sparse-checkout: mac
+      - name: Show the image's Swift
+        run: swift --version
+      - name: Run the Mac core tests
+        working-directory: mac
+        run: swift test --parallel
