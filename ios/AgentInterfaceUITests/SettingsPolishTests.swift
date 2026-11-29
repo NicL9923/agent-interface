@@ -313,7 +313,7 @@ import XCTest
     reveal(app, app.buttons["voiceOption.cedar"])
     XCTAssertTrue(app.buttons["voiceOption.cedar"].wait(until: "selected == true"), "The saved voice survives reopening")
   }
-  func testMcpServersAreSwitchesInAdvancedAndHiddenInSimple() throws {
+  func testMcpServersAreSwitchesOnAccessInAdvancedAndSimple() throws {
     var app = launch(presentation: "advanced")
     openRanchSettings(app)
     app.selectSettingsTab("Access")
@@ -335,7 +335,7 @@ import XCTest
     app.selectSettingsTab("Access")
     XCTAssertTrue(app.buttons["settingsPage.logins"].waitForExistence(timeout: 5))
     XCTAssertFalse(app.buttons["settingsPage.connections"].exists, "Access no longer lists the integrations manager")
-    XCTAssertFalse(app.switches["mcpServer.existing-calendar"].exists)
+    XCTAssertTrue(app.switches["mcpServer.existing-calendar"].waitForExistence(timeout: 5), "Configured MCP server switches stay accessible in Simple mode")
   }
 
 }
