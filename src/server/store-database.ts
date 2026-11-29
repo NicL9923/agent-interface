@@ -490,6 +490,27 @@ const additions = `
     enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0,1))
   );
   -- END morning_briefs_and_shared_memory
+  -- BEGIN persistent_harness_sessions
+  CREATE TABLE IF NOT EXISTS bot_harness_sessions(
+    bot_id TEXT PRIMARY KEY NOT NULL,
+    harness TEXT NOT NULL,
+    model TEXT NOT NULL,
+    provider_session_id TEXT NOT NULL,
+    base_fingerprint TEXT NOT NULL,
+    last_seq INTEGER NOT NULL DEFAULT 0,
+    context_tokens INTEGER,
+    context_window INTEGER,
+    synced_memory_hash TEXT NOT NULL DEFAULT '',
+    synced_tasks_hash TEXT NOT NULL DEFAULT '',
+    updated_at INTEGER NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS bot_session_summaries(
+    bot_id TEXT PRIMARY KEY NOT NULL,
+    through_seq INTEGER NOT NULL,
+    summary_markdown TEXT NOT NULL,
+    updated_at INTEGER NOT NULL
+  );
+  -- END persistent_harness_sessions
 `;
 export const schemaVersion = migrations.length;
 function addColumn(db: DatabaseSync, table: string, column: string, definition: string) {

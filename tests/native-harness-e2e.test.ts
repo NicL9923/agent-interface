@@ -331,7 +331,8 @@ describe("native harnesses in the live server", () => {
       "turn 3 idle",
     );
 
-    // Changing active memory also rotates the session and revokes the prior MCP token.
+    // Changing active memory keeps the warm session alive (preserving KV cache & MCP token) and
+    // delivers the memory update via per-turn delta context.
     store.memory.importItems(scout.id, {
       entries: [
         { kind: "memory", key: "pasture", content: "North gate repaired.", reason: "test" },
@@ -339,10 +340,11 @@ describe("native harnesses in the live server", () => {
       skills: [],
     });
     await send(scout.id, "Fourth turn after memory update.");
-    await until(() => claude.opened.length === 3, "session rotation on memory change");
-    expect((await pingMcp(secondMcp)).status).toBe(401);
-    const thirdMcp = claude.opened[2].spec.mcpServers![0];
-    expect((await pingMcp(thirdMcp)).status).toBe(200);
+    await until(() => claude.session.turns.length === 2, "turn 4 dispatched on warm session");
+    expect(claude.opened).toHaveLength(2);
+    expect((await pingMcp(secondMcp)).status).toBe(200);
+    expect(claude.session.turns[1]?.text).toContain("North gate repaired.");
+    expect(claude.session.turns[1]?.text).toContain("Fourth turn after memory update.");
     claude.session.complete("Fourth answer.");
     await until(
       async () =>
@@ -370,9 +372,9 @@ describe("native harnesses in the live server", () => {
     });
     expect(disabledMcp.statusCode).toBe(200);
     await send(scout.id, "Fifth turn without MCP.");
-    await until(() => claude.opened.length === 4, "session rotation on mcp/model change");
-    expect((await pingMcp(thirdMcp)).status).toBe(401);
-    expect(claude.opened[3].spec.mcpServers).toEqual([]);
+    await until(() => claude.opened.length === 3, "session rotation on mcp/model change");
+    expect((await pingMcp(secondMcp)).status).toBe(401);
+    expect(claude.opened[2].spec.mcpServers).toEqual([]);
   });
 
   it("uploads an attachment to a native assistant and downloads it again", async () => {

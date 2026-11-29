@@ -230,6 +230,30 @@ export class TranscriptRepository {
     return row?.seq;
   }
 
+  /** Reads a bounded chronological window around `aroundSeq` for one assistant's transcript. */
+  listWindow(
+    botId: string,
+    aroundSeq: number,
+    { before = 4, after = 6 }: { before?: number; after?: number } = {},
+  ): TranscriptMessage[] {
+    if (!Number.isSafeInteger(aroundSeq) || aroundSeq < 1)
+      throw new RangeError("Invalid transcript sequence.");
+    if (!Number.isSafeInteger(before) || before < 0 || before > 30)
+      throw new RangeError("Invalid transcript window before count.");
+    if (!Number.isSafeInteger(after) || after < 0 || after > 30)
+      throw new RangeError("Invalid transcript window after count.");
+    const minSeq = Math.max(1, aroundSeq - before);
+    const maxSeq = aroundSeq + after;
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM transcript_messages
+        WHERE bot_id=? AND seq>=? AND seq<=?
+        ORDER BY seq ASC LIMIT ?`,
+      )
+      .all(botId, minSeq, maxSeq, before + after + 1) as MessageRow[];
+    return rows.map(messageFromRow);
+  }
+
   /** Search only the bot IDs the caller is authorized to read. Snippets are plain text. */
   search(
     botIds: readonly string[],

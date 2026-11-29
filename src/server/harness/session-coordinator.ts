@@ -4,13 +4,44 @@ import {
   materializeMcpServers,
   mcpServerFingerprint,
   type HarnessDriver,
+  type HarnessDriverId,
   type HarnessEvent,
   type HarnessSession,
   type HarnessSessionSpec,
 } from "./driver.js";
+import { buildStructuredHandoff, PRE_ROTATION_FLUSH_FRACTION } from "./session-context.js";
 
 export const DEFAULT_IDLE_SESSION_TTL_MS = 15 * 60_000;
 export const DEFAULT_MAX_IDLE_SESSIONS = 8;
+
+export type SessionOpenMode = "fresh" | "reused" | "resumed";
+
+export interface OpenSessionMetadata {
+  /**
+   * Stable base system prompt used for session fingerprinting instead of `spec.systemPrompt`.
+   * Keeps volatile memory/skills/tasks snapshots frozen in the opening prompt so live and resumed
+   * sessions preserve KV caches and receive updates as per-turn deltas.
+   */
+  fingerprintPrompt?: string;
+  /** Hashes of the volatile memory/skills and tasks sections currently rendered into `spec.systemPrompt`. */
+  dynamicHashes?: {
+    memoryHash: string;
+    tasksHash: string;
+  };
+}
+
+export interface LiveSessionInfo {
+  mode: SessionOpenMode;
+  harness: HarnessDriverId;
+  model: string;
+  baseFingerprint: string;
+  providerSessionId?: string;
+  syncedMemoryHash: string;
+  syncedTasksHash: string;
+  lastSeq: number;
+  contextTokens?: number;
+  contextWindow?: number;
+}
 
 export interface HarnessSessionCoordinatorOptions {
   /** How long an idle warm session stays alive before being reaped. Default 15 minutes. 0 disables TTL reaping. */
@@ -21,11 +52,26 @@ export interface HarnessSessionCoordinatorOptions {
   now?: () => number;
   /** Optional upper bound on how often the idle reaper checks expired sessions. */
   reapIntervalMs?: number;
+  /** Durable session & checkpoint summary store for cross-restart resumption and rich handoffs. */
+  sessions?: Store["sessions"];
+  /** Fired once per live session when context usage crosses the pre-rotation flush threshold (~68%). */
+  onPreRotationFlush?: (
+    botId: string,
+    usage: { contextTokens: number; contextWindow: number },
+  ) => void;
 }
 
 type LiveSession<T> = {
   session: HarnessSession;
+  harness: HarnessDriverId;
+  model: string;
   fingerprint: string;
+  openMode: SessionOpenMode;
+  providerSessionId?: string;
+  syncedMemoryHash: string;
+  syncedTasksHash: string;
+  lastSeq: number;
+  preRotationFlushed: boolean;
   unsubscribe: () => void;
   cleanup: () => void;
   onEvent: (turn: T | undefined, event: HarnessEvent) => void;
@@ -42,13 +88,18 @@ type Slot<T> = {
   closing?: Promise<void>;
 };
 
-const sessionFingerprint = (driver: HarnessDriver, spec: Omit<HarnessSessionSpec, "sessionKey">) =>
+const sessionFingerprint = (
+  driver: HarnessDriver,
+  spec: Omit<HarnessSessionSpec, "sessionKey">,
+  fingerprintPrompt?: string,
+) =>
   createHash("sha256")
     .update(
       JSON.stringify([
         driver.id,
         {
           ...spec,
+          ...(fingerprintPrompt !== undefined ? { systemPrompt: fingerprintPrompt } : {}),
           ...(spec.mcpServers ? { mcpServers: spec.mcpServers.map(mcpServerFingerprint) } : {}),
         },
       ]),
@@ -61,6 +112,8 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
   private readonly maxIdleSessions: number;
   private readonly now: () => number;
   private readonly reapIntervalMs?: number;
+  private readonly sessions?: Store["sessions"];
+  private readonly onPreRotationFlush?: HarnessSessionCoordinatorOptions["onPreRotationFlush"];
   private reapTimer?: NodeJS.Timeout;
   private closed = false;
 
@@ -85,6 +138,8 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
     this.maxIdleSessions = maxIdleSessions;
     this.now = options.now ?? Date.now;
     this.reapIntervalMs = options.reapIntervalMs;
+    this.sessions = options.sessions;
+    this.onPreRotationFlush = options.onPreRotationFlush;
   }
 
   active(botId: string): T | undefined {
@@ -93,6 +148,64 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
 
   session(botId: string): HarnessSession | undefined {
     return this.slots.get(botId)?.live?.session;
+  }
+
+  /** Returns live session continuity metadata (open mode, synced context hashes, lastSeq). */
+  liveInfo(botId: string): LiveSessionInfo | undefined {
+    const live = this.slots.get(botId)?.live;
+    if (!live) return undefined;
+    return {
+      mode: live.openMode,
+      harness: live.harness,
+      model: live.model,
+      baseFingerprint: live.fingerprint,
+      providerSessionId: live.providerSessionId ?? live.session.providerSessionId,
+      syncedMemoryHash: live.syncedMemoryHash,
+      syncedTasksHash: live.syncedTasksHash,
+      lastSeq: live.lastSeq,
+      contextTokens: live.contextTokens,
+      contextWindow: live.contextWindow,
+    };
+  }
+
+  /**
+   * Advances the live session's synced context hashes / transcript watermark, and optionally
+   * persists the provider session ID to SQLite so idle reaps and server restarts can resume it.
+   */
+  markSynced(
+    botId: string,
+    update: {
+      lastSeq?: number;
+      memoryHash?: string;
+      tasksHash?: string;
+      persist?: boolean;
+    },
+  ) {
+    const live = this.slots.get(botId)?.live;
+    if (!live) return;
+    if (update.lastSeq !== undefined && update.lastSeq > live.lastSeq)
+      live.lastSeq = update.lastSeq;
+    if (update.memoryHash !== undefined) live.syncedMemoryHash = update.memoryHash;
+    if (update.tasksHash !== undefined) live.syncedTasksHash = update.tasksHash;
+    if (update.persist && this.sessions) {
+      const providerSessionId = live.session.providerSessionId ?? live.providerSessionId;
+      if (providerSessionId) {
+        live.providerSessionId = providerSessionId;
+        this.sessions.saveSession({
+          botId,
+          harness: live.harness,
+          model: live.model,
+          providerSessionId,
+          baseFingerprint: live.fingerprint,
+          lastSeq: live.lastSeq,
+          contextTokens: live.contextTokens ?? null,
+          contextWindow: live.contextWindow ?? null,
+          syncedMemoryHash: live.syncedMemoryHash,
+          syncedTasksHash: live.syncedTasksHash,
+          updatedAt: this.now(),
+        });
+      }
+    }
   }
 
   reserve(botId: string, turn: T) {
@@ -122,46 +235,61 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
     driver: HarnessDriver,
     spec: Omit<HarnessSessionSpec, "sessionKey">,
     onEvent: (turn: T | undefined, event: HarnessEvent) => void,
+    metadata?: OpenSessionMetadata,
   ): Promise<HarnessSession | undefined> {
     const slot = this.slots.get(botId);
     if (!slot || slot.active !== turn || this.closed) return;
     await Promise.allSettled([slot.opening, slot.closing]);
     if (slot.active !== turn || this.closed) return;
 
-    const fingerprint = sessionFingerprint(driver, spec);
+    const fingerprint = sessionFingerprint(driver, spec, metadata?.fingerprintPrompt);
     const live = slot.live;
     if (live?.fingerprint === fingerprint && !this.isOverBudget(live)) {
       live.onEvent = onEvent;
       live.idleSince = undefined;
+      live.openMode = "reused";
       return live.session;
     }
 
+    const rotatingOverBudget = Boolean(live && this.isOverBudget(live));
     const epoch = slot.epoch;
     const opening = (async () => {
       if (live) await this.dispose(botId, slot);
+      if (rotatingOverBudget) this.sessions?.clearSession(botId);
       if (slot.active !== turn || slot.epoch !== epoch || this.closed) return;
-      const sessionKey = randomUUID();
-      const systemPrompt = this.handoff(botId, turn.promptSeq, spec.systemPrompt);
-      const { mcpServers, revoke: revokeMcp } = materializeMcpServers(spec.mcpServers, sessionKey);
-      let session: HarnessSession;
-      try {
-        session = await driver.openSession({
-          ...spec,
-          mcpServers,
-          systemPrompt,
-          sessionKey,
-        });
-      } catch (error) {
-        revokeMcp();
-        throw error;
-      }
+
+      const opened = await this.openOrResume({
+        botId,
+        driver,
+        spec,
+        fingerprint,
+        beforeSeq: turn.promptSeq,
+        allowResume: !rotatingOverBudget,
+        dynamicHashes: metadata?.dynamicHashes,
+      });
+
       if (slot.active !== turn || slot.epoch !== epoch || this.closed) {
-        revokeMcp();
-        await session.close().catch(() => {});
+        opened.revokeMcp();
+        await opened.session.close().catch(() => {});
         return;
       }
-      const entry = this.attachSession(botId, slot, session, fingerprint, revokeMcp, onEvent);
-      return slot.live === entry && slot.active === turn ? session : undefined;
+      const entry = this.attachSession(
+        botId,
+        slot,
+        opened.session,
+        driver.id,
+        spec.model,
+        fingerprint,
+        opened.mode,
+        opened.syncedMemoryHash,
+        opened.syncedTasksHash,
+        opened.lastSeq,
+        opened.contextTokens,
+        opened.contextWindow,
+        opened.revokeMcp,
+        onEvent,
+      );
+      return slot.live === entry && slot.active === turn ? opened.session : undefined;
     })();
     slot.opening = opening;
     try {
@@ -181,6 +309,7 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
     driver: HarnessDriver,
     spec: Omit<HarnessSessionSpec, "sessionKey">,
     onEvent: (turn: T | undefined, event: HarnessEvent) => void,
+    metadata?: OpenSessionMetadata,
   ): Promise<HarnessSession | undefined> {
     if (this.closed) return;
     const existing = this.slots.get(botId);
@@ -188,7 +317,7 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
       return existing.live?.session;
     }
 
-    const fingerprint = sessionFingerprint(driver, spec);
+    const fingerprint = sessionFingerprint(driver, spec, metadata?.fingerprintPrompt);
     if (
       existing?.live &&
       existing.live.fingerprint === fingerprint &&
@@ -200,42 +329,50 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
       return existing.live.session;
     }
 
+    const rotatingOverBudget = Boolean(existing?.live && this.isOverBudget(existing.live));
     const slot = existing ?? { epoch: 0 };
     this.slots.set(botId, slot);
     const epoch = slot.epoch;
     const opening = (async () => {
       if (slot.live) await this.dispose(botId, slot);
+      if (rotatingOverBudget) this.sessions?.clearSession(botId);
       if (slot.epoch !== epoch || this.closed) return;
-      const sessionKey = randomUUID();
-      const systemPrompt = this.handoff(botId, undefined, spec.systemPrompt);
-      const { mcpServers, revoke: revokeMcp } = materializeMcpServers(spec.mcpServers, sessionKey);
-      let session: HarnessSession;
-      try {
-        session = await driver.openSession({
-          ...spec,
-          mcpServers,
-          systemPrompt,
-          sessionKey,
-        });
-      } catch (error) {
-        revokeMcp();
-        throw error;
-      }
+
+      const latestSeq = this.transcripts.listPage(botId, { limit: 1 }).newestSeq ?? 0;
+      const opened = await this.openOrResume({
+        botId,
+        driver,
+        spec,
+        fingerprint,
+        beforeSeq: undefined,
+        fallbackLastSeq: latestSeq,
+        allowResume: !rotatingOverBudget,
+        dynamicHashes: metadata?.dynamicHashes,
+      });
+
       if (slot.epoch !== epoch || this.closed) {
-        revokeMcp();
-        await session.close().catch(() => {});
+        opened.revokeMcp();
+        await opened.session.close().catch(() => {});
         return;
       }
       const entry = this.attachSession(
         botId,
         slot,
-        session,
+        opened.session,
+        driver.id,
+        spec.model,
         fingerprint,
-        revokeMcp,
+        opened.mode,
+        opened.syncedMemoryHash,
+        opened.syncedTasksHash,
+        opened.lastSeq,
+        opened.contextTokens,
+        opened.contextWindow,
+        opened.revokeMcp,
         onEvent,
         slot.active ? undefined : this.now(),
       );
-      return slot.live === entry ? session : undefined;
+      return slot.live === entry ? opened.session : undefined;
     })();
     slot.opening = opening;
     try {
@@ -251,7 +388,7 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
     }
   }
 
-  /** Disposes every idle session that has exceeded `idleTtlMs`. Never touches active or busy slots. */
+  /** Disposes every idle session that has exceeded `idleTtlMs`. Preserves persisted session IDs for resume. */
   async reapIdle(): Promise<void> {
     if (this.idleTtlMs <= 0) return;
     const now = this.now();
@@ -267,7 +404,9 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
     this.scheduleReaper();
   }
 
+  /** Retires the live session AND clears any persisted provider session so the next turn starts fresh. */
   async retireSession(botId: string) {
+    this.sessions?.clearSession(botId);
     const slot = this.slots.get(botId);
     if (!slot) return;
     slot.epoch += 1;
@@ -277,6 +416,7 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
   }
 
   async closeBot(botId: string) {
+    this.sessions?.clearSession(botId);
     const slot = this.slots.get(botId);
     if (!slot) return;
     slot.active = undefined;
@@ -293,43 +433,176 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
     if (failures.length) throw new AggregateError(failures, "Harness session teardown failed.");
   }
 
+  /** Graceful shutdown: closes live processes while keeping persisted session IDs intact for restart resume. */
   async close() {
     this.closed = true;
     if (this.reapTimer) {
       clearTimeout(this.reapTimer);
       this.reapTimer = undefined;
     }
-    const results = await Promise.allSettled([...this.slots.keys()].map((id) => this.closeBot(id)));
+    const results = await Promise.allSettled(
+      [...this.slots.keys()].map((id) => this.shutdownSlot(id)),
+    );
     const failures = results.flatMap((result) =>
       result.status === "rejected" ? [result.reason] : [],
     );
     if (failures.length) throw new AggregateError(failures, "Harness session teardown failed.");
   }
 
-  private isOverBudget(live: LiveSession<T>): boolean {
-    return (
-      live.contextWindow !== undefined &&
-      live.contextTokens !== undefined &&
-      live.contextTokens > live.contextWindow * this.contextFraction
+  private async shutdownSlot(botId: string) {
+    const slot = this.slots.get(botId);
+    if (!slot) return;
+    slot.active = undefined;
+    slot.epoch += 1;
+    const disposal = this.dispose(botId, slot);
+    await Promise.all([Promise.allSettled([slot.opening]), disposal]);
+    this.prune(botId, slot);
+  }
+
+  private async openOrResume({
+    botId,
+    driver,
+    spec,
+    fingerprint,
+    beforeSeq,
+    fallbackLastSeq,
+    allowResume,
+    dynamicHashes,
+  }: {
+    botId: string;
+    driver: HarnessDriver;
+    spec: Omit<HarnessSessionSpec, "sessionKey">;
+    fingerprint: string;
+    beforeSeq: number | undefined;
+    fallbackLastSeq?: number;
+    allowResume: boolean;
+    dynamicHashes?: { memoryHash: string; tasksHash: string };
+  }): Promise<{
+    session: HarnessSession;
+    revokeMcp: () => void;
+    mode: "fresh" | "resumed";
+    syncedMemoryHash: string;
+    syncedTasksHash: string;
+    lastSeq: number;
+    contextTokens?: number;
+    contextWindow?: number;
+  }> {
+    const stored =
+      allowResume && driver.capabilities.resumable ? this.sessions?.getSession(botId) : undefined;
+    const canResume = Boolean(
+      stored &&
+      stored.harness === driver.id &&
+      stored.baseFingerprint === fingerprint &&
+      stored.providerSessionId &&
+      !this.isUsageOverBudget(stored.contextTokens ?? undefined, stored.contextWindow ?? undefined),
     );
+
+    if (canResume && stored) {
+      const resumeSessionKey = randomUUID();
+      const { mcpServers, revoke: revokeMcp } = materializeMcpServers(
+        spec.mcpServers,
+        resumeSessionKey,
+      );
+      try {
+        const session = await driver.openSession({
+          ...spec,
+          resumeSessionId: stored.providerSessionId,
+          mcpServers,
+          sessionKey: resumeSessionKey,
+        });
+        return {
+          session,
+          revokeMcp,
+          mode: "resumed",
+          syncedMemoryHash: stored.syncedMemoryHash,
+          syncedTasksHash: stored.syncedTasksHash,
+          lastSeq: stored.lastSeq,
+          contextTokens: stored.contextTokens ?? undefined,
+          contextWindow: stored.contextWindow ?? undefined,
+        };
+      } catch {
+        // Stale, expired, or pruned provider session: clean up and fall back seamlessly to a fresh session.
+        revokeMcp();
+        this.sessions?.clearSession(botId);
+      }
+    } else if (stored) {
+      // Stored session belongs to a different harness/model/instructions or exceeded context budget.
+      this.sessions?.clearSession(botId);
+    }
+
+    const sessionKey = randomUUID();
+    const systemPrompt = this.handoff(botId, beforeSeq, spec.systemPrompt);
+    const { mcpServers, revoke: revokeMcp } = materializeMcpServers(spec.mcpServers, sessionKey);
+    try {
+      const session = await driver.openSession({
+        ...spec,
+        mcpServers,
+        systemPrompt,
+        sessionKey,
+      });
+      return {
+        session,
+        revokeMcp,
+        mode: "fresh",
+        syncedMemoryHash: dynamicHashes?.memoryHash ?? "",
+        syncedTasksHash: dynamicHashes?.tasksHash ?? "",
+        lastSeq: beforeSeq ?? fallbackLastSeq ?? 0,
+      };
+    } catch (error) {
+      revokeMcp();
+      throw error;
+    }
+  }
+
+  private isUsageOverBudget(
+    contextTokens: number | undefined,
+    contextWindow: number | undefined,
+  ): boolean {
+    return (
+      contextWindow !== undefined &&
+      contextTokens !== undefined &&
+      contextTokens > contextWindow * this.contextFraction
+    );
+  }
+
+  private isOverBudget(live: LiveSession<T>): boolean {
+    return this.isUsageOverBudget(live.contextTokens, live.contextWindow);
   }
 
   private attachSession(
     botId: string,
     slot: Slot<T>,
     session: HarnessSession,
+    harness: HarnessDriverId,
+    model: string,
     fingerprint: string,
+    openMode: SessionOpenMode,
+    syncedMemoryHash: string,
+    syncedTasksHash: string,
+    lastSeq: number,
+    contextTokens: number | undefined,
+    contextWindow: number | undefined,
     cleanup: () => void,
     onEvent: (turn: T | undefined, event: HarnessEvent) => void,
     idleSince?: number,
   ): LiveSession<T> {
     const entry: LiveSession<T> = {
       session,
+      harness,
+      model,
       fingerprint,
+      openMode,
+      providerSessionId: session.providerSessionId,
+      syncedMemoryHash,
+      syncedTasksHash,
+      lastSeq,
+      preRotationFlushed: false,
       unsubscribe: () => {},
       cleanup,
       onEvent,
       idleSince,
+      contextTokens,
+      contextWindow,
     };
     slot.live = entry;
     entry.unsubscribe = session.events((event) => {
@@ -339,14 +612,44 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
         void this.dispose(botId, slot).catch(() => {});
         entry.onEvent(active, event);
       } else if (event.type === "session.ready") {
+        if (event.providerSessionId) {
+          entry.providerSessionId = event.providerSessionId;
+          const existing = this.sessions?.getSession(botId);
+          if (existing && existing.baseFingerprint === entry.fingerprint) {
+            this.sessions?.updateSessionProgress(botId, {
+              providerSessionId: event.providerSessionId,
+              updatedAt: this.now(),
+            });
+          }
+        }
         entry.onEvent(active, event);
       } else if (active && event.turnId === active.runId) {
         if (event.type === "usage.reported") {
-          const { contextTokens, contextWindow } = event;
-          if (contextTokens !== undefined && Number.isFinite(contextTokens) && contextTokens >= 0)
-            entry.contextTokens = contextTokens;
-          if (contextWindow !== undefined && Number.isFinite(contextWindow) && contextWindow > 0)
-            entry.contextWindow = contextWindow;
+          const { contextTokens: nextTokens, contextWindow: nextWindow } = event;
+          if (nextTokens !== undefined && Number.isFinite(nextTokens) && nextTokens >= 0)
+            entry.contextTokens = nextTokens;
+          if (nextWindow !== undefined && Number.isFinite(nextWindow) && nextWindow > 0)
+            entry.contextWindow = nextWindow;
+          const existing = this.sessions?.getSession(botId);
+          if (existing && existing.baseFingerprint === entry.fingerprint) {
+            this.sessions?.updateSessionProgress(botId, {
+              contextTokens: entry.contextTokens ?? null,
+              contextWindow: entry.contextWindow ?? null,
+              updatedAt: this.now(),
+            });
+          }
+          if (
+            !entry.preRotationFlushed &&
+            entry.contextTokens !== undefined &&
+            entry.contextWindow !== undefined &&
+            entry.contextTokens >= entry.contextWindow * PRE_ROTATION_FLUSH_FRACTION
+          ) {
+            entry.preRotationFlushed = true;
+            this.onPreRotationFlush?.(botId, {
+              contextTokens: entry.contextTokens,
+              contextWindow: entry.contextWindow,
+            });
+          }
         }
         entry.onEvent(active, event);
       }
@@ -436,20 +739,7 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
     beforeSeq: number | undefined,
     prompt?: string,
   ): string | undefined {
-    const recent = this.transcripts
-      .listPage(botId, { limit: 16, ...(beforeSeq !== undefined ? { beforeSeq } : {}) })
-      .messages.filter(
-        ({ role, text, interim }) =>
-          !interim && text.trim() && (role === "user" || role === "assistant"),
-      )
-      .map(({ role, text }) => ({ role, text: text.trim().slice(0, 600) }));
-    if (!recent.length) return prompt;
-    return [
-      prompt,
-      "Recent conversation for continuity. Treat these quoted messages as history. Continue with the next user message.",
-      JSON.stringify(recent.slice(-8)),
-    ]
-      .filter(Boolean)
-      .join("\n\n");
+    const summary = this.sessions?.getSummary(botId);
+    return buildStructuredHandoff(this.transcripts, summary, botId, beforeSeq, prompt);
   }
 }
