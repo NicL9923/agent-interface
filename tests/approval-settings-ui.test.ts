@@ -75,7 +75,7 @@ it("removes one always-allowed pattern and says when Hermes asks again", async (
   );
   expect(rows()).toEqual(["SQL DROP"]);
   expect(container.textContent).toContain(
-    "Removed “recursive delete”. Hermes will ask again next time.",
+    "Removed “recursive delete”. WildBots will ask again next time.",
   );
 });
 
@@ -88,7 +88,7 @@ it("asks before turning on auto-review and turns it off at once", async () => {
   await act(async () => toggle().click());
   expect(write).not.toHaveBeenCalled();
   expect(document.querySelector(".settings-confirmation")?.textContent).toContain(
-    "Let Hermes approve routine commands?",
+    "Let WildBots approve routine commands?",
   );
   await act(async () =>
     [...document.querySelectorAll<HTMLButtonElement>(".settings-confirmation button")]
@@ -122,7 +122,9 @@ it("explains why auto-review can't change for a member or when Hermes never asks
   root = createRoot(container);
   await show();
   expect(toggle().disabled).toBe(true);
-  expect(container.textContent).toContain("Hermes doesn't ask before commands for this assistant.");
+  expect(container.textContent).toContain(
+    "WildBots doesn't ask before commands for this assistant.",
+  );
 });
 
 it("stays hidden for an add-on that can't list always-allowed commands", async () => {

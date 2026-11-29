@@ -201,7 +201,7 @@ const rosterChanged = async () => {
   });
   await advance(0);
 };
-const notice = () => container.querySelector('[aria-label="Hermes connection"]');
+const notice = () => container.querySelector('[aria-label="Assistant connection"]');
 const shown = () => notice() !== null;
 const says = () => notice()?.querySelector("h2")?.textContent;
 const reconnectNow = () =>
@@ -437,7 +437,7 @@ describe("a failed conversation read", () => {
       );
       await advance(OUTAGE_GRACE_MS);
       await advance(OUTAGE_LASTING_MS - OUTAGE_GRACE_MS);
-      expect(says()).toBe("Hermes isn't answering");
+      expect(says()).toBe("Your assistants aren't answering");
       expect(dimmedInList()).toEqual(new Set(["Shared", "Other"]));
       expect(container.querySelector(".home-sync")?.textContent).toBe("Reconnecting");
     });
@@ -546,7 +546,7 @@ describe("a failed conversation read", () => {
       await read();
       await advance(OUTAGE_GRACE_MS);
       await advance(OUTAGE_LASTING_MS - OUTAGE_GRACE_MS);
-      expect(says()).toBe("Hermes isn't answering");
+      expect(says()).toBe("Your assistants aren't answering");
       // Hermes is back; this chat's reads still fail.
       boot = healthy;
       await rosterChanged();

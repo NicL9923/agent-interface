@@ -145,12 +145,12 @@ it("shows what went wrong under the reply and clears it on the next try", async 
     "too long to read aloud",
   );
   requestApi.mockRejectedValueOnce(
-    new Error("Spoken replies are unavailable on this Hermes connection."),
+    new Error("Spoken replies are unavailable on this Assistant connection."),
   );
   await press("a", "Listen to reply");
   expect(container.querySelectorAll('[role="alert"]')).toHaveLength(1);
   expect(container.querySelector('[data-id="a"] [role="alert"]')?.textContent).toContain(
-    "unavailable on this Hermes connection",
+    "unavailable on this Assistant connection",
   );
   expect(button("a", "Listen to reply")).toBeTruthy();
 });

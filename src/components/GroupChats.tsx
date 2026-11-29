@@ -267,7 +267,7 @@ export function GroupRoomView({
           params: { roomId },
           body: input,
         });
-        if (response.accepted !== true) throw new Error("Hermes did not confirm this message.");
+        if (response.accepted !== true) throw new Error("WildBots did not confirm this message.");
         localStorage.removeItem(attemptKey);
         localStorage.removeItem(`${attemptKey}:draft`);
         if (scope.current === attemptKey) {
@@ -569,7 +569,7 @@ export function GroupRoomView({
                 ) : (
                   <p key={actionItem.task_id} className="capability-note">
                     The last turn from {memberName(actionItem.member_id)} is unconfirmed. Open this
-                    group in Hermes to review it before retrying.
+                    group in the assistant's own app to review it before retrying.
                   </p>
                 ),
               )}

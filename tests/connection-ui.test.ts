@@ -559,8 +559,8 @@ describe("setup and recovery interface", () => {
     ).toBe(true);
     // Live updates had been down for 20 seconds, so nothing is left to wait out: the notice names what
     // is down at once and, because the message box holds words, that they are kept.
-    const notice = container.querySelector('[aria-label="Hermes connection"]')!;
-    expect(notice.querySelector("h2")!.textContent).toBe("Hermes isn't answering");
+    const notice = container.querySelector('[aria-label="Assistant connection"]')!;
+    expect(notice.querySelector("h2")!.textContent).toBe("Your assistants aren't answering");
     expect(notice.querySelector("p")!.textContent).toContain("Your draft is kept.");
     expect(JSON.parse(localStorage.getItem("agent-interface:draft:one:shared")!).text).toBe(
       "My unsent draft",
@@ -573,19 +573,21 @@ describe("setup and recovery interface", () => {
     boot = { ...boot, bots: [], connection: { connected: false, code: "unreachable" } };
     history.replaceState(null, "", "/");
     await renderApp();
-    const notice = container.querySelector('[aria-label="Hermes connection"]')!;
-    expect(notice.querySelector("h2")!.textContent).toBe("Hermes isn't answering");
+    const notice = container.querySelector('[aria-label="Assistant connection"]')!;
+    expect(notice.querySelector("h2")!.textContent).toBe("Your assistants aren't answering");
     expect(button("Reconnect now", notice)).toBeDefined();
     expect(container.textContent).not.toContain("A little less to carry.");
   });
 
   it("shows a connection that now needs a person at once, with the check it needs", async () => {
     await renderApp();
-    expect(container.querySelector('[aria-label="Hermes connection"]')).toBeNull();
+    expect(container.querySelector('[aria-label="Assistant connection"]')).toBeNull();
     boot = { ...boot, connection: { connected: false, code: "unauthorized" } };
     await act(async () => window.dispatchEvent(new Event("online")));
-    const notice = container.querySelector('[aria-label="Hermes connection"]')!;
-    expect(notice.querySelector("h2")!.textContent).toBe("Hermes didn't accept the connection");
+    const notice = container.querySelector('[aria-label="Assistant connection"]')!;
+    expect(notice.querySelector("h2")!.textContent).toBe(
+      "The assistant runtime didn't accept the connection",
+    );
     expect(button("Check connection", notice)).toBeDefined();
   });
 

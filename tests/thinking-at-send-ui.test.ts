@@ -441,7 +441,7 @@ describe("the assistant's thinking row from the moment a message is sent", () =>
     expect(status()).toBe("Shared is thinking...");
     await advance(1);
     expect(row()).toBeNull();
-    expect(container.querySelector('[aria-label="Hermes connection"] h2')?.textContent).toBe(
+    expect(container.querySelector('[aria-label="Assistant connection"] h2')?.textContent).toBe(
       "You're offline",
     );
   });

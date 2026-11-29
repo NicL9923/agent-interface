@@ -910,7 +910,7 @@ describe("approval decisions", () => {
       const buttons = [...container.querySelectorAll<HTMLButtonElement>(".approval-card button")];
       expect(buttons.every((button) => button.disabled)).toBe(true);
       expect(container.querySelector(".approval-card")?.textContent).toContain(
-        "Reconnect to Hermes to answer.",
+        "Reconnect to answer.",
       );
       expect(container.querySelector(".status-dock")?.firstElementChild?.className).toContain(
         "dock-connection",
@@ -2703,7 +2703,7 @@ describe("form replies", () => {
     expect((messagesWritten()[0][1] as { requestId: string }).requestId).toBe(await formId(1));
   });
 
-  it("follows the attempt it sent, not a refused earlier one, while Hermes hasn't confirmed it", async () => {
+  it("follows the attempt it sent, not a refused earlier one, while WildBots hasn't confirmed it", async () => {
     const statuses = new Map<string, string>();
     const looked = receipts(statuses);
     let status = "rejected";
@@ -2718,7 +2718,7 @@ describe("form replies", () => {
     await send();
     await waitForUi(() =>
       expect(card().querySelector('[role="alert"]')?.textContent).toBe(
-        "Hermes didn't take your answers.",
+        "WildBots didn't take your answers.",
       ),
     );
     statuses.set(await formId(0), "rejected");
@@ -3179,7 +3179,7 @@ describe("form replies", () => {
     await send();
     await waitForUi(() =>
       expect(card().querySelector('[role="alert"]')?.textContent).toBe(
-        "Hermes didn't take your answers. Hermes is busy.",
+        "WildBots didn't take your answers. Hermes is busy.",
       ),
     );
     status = "accepted";
@@ -3410,7 +3410,7 @@ describe("approval scopes, the decline handoff, recommended answers and steering
     ).toEqual(["Allow once", "Allow for this conversation", "Decline"]);
     expect(card.querySelector(".approval-command")?.textContent).toBe("rm -rf ./build");
     expect(card.textContent).toContain(
-      "covers every command Hermes flags as “recursive delete”, not only this one",
+      "covers every command WildBots flags as “recursive delete”, not only this one",
     );
     await act(async () => buttonText("Allow for this conversation")!.click());
     expect(decisions()).toEqual([{ decision: "approved", scope: "session" }]);
@@ -3427,7 +3427,7 @@ describe("approval scopes, the decline handoff, recommended answers and steering
     await act(async () => buttonText("Always allow…")!.click());
     expect(dialog()?.textContent).toContain("Always allow this for Shared?");
     expect(dialog()?.textContent).toContain(
-      "any command Hermes flags as “recursive delete” without asking, in every conversation",
+      "any command WildBots flags as “recursive delete” without asking, in every conversation",
     );
     expect(dialog()?.querySelector(".approval-command")?.textContent).toBe("rm -rf ./build");
     expect(dialog()?.textContent).toContain("Always-allowed commands");
