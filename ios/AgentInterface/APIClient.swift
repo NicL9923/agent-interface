@@ -171,6 +171,9 @@ extension Data {
     baseURL = previous.baseURL
     session = previous.session
     injectedSession = previous.injectedSession
+    _streamSession = previous._streamSession
+    ownsStreamSession = previous.ownsStreamSession
+    previous.ownsStreamSession = false
     self.token = token
     localCookieAuth = previous.localCookieAuth
     now = previous.now
@@ -187,6 +190,11 @@ extension Data {
     routeCheck?.cancel()
     routeCheck = nil
     pathWatch = nil
+    if ownsStreamSession {
+      _streamSession?.invalidateAndCancel()
+      _streamSession = nil
+      ownsStreamSession = false
+    }
   }
   /// Runs one request for a caller. Nothing is sent through a retired client, and an answer or a
   /// failure that arrives after retirement is dropped.
@@ -231,12 +239,13 @@ extension Data {
   }
   func data(
     path: String, method: String = "GET", body: Data? = nil, contentType: String? = nil,
-    authenticated: Bool = true
+    authenticated: Bool = true, primaryOriginOnly: Bool = false
   ) async throws -> Data {
     try await live {
       try await exchange(
         path: path, method: method, body: body, contentType: contentType,
-        authenticated: authenticated, conditional: method == "GET").data
+        authenticated: authenticated, conditional: method == "GET",
+        primaryOriginOnly: primaryOriginOnly).data
     }
   }
   private func request(path: String, method: String, contentType: String?, authenticated: Bool, route: DirectRoute? = nil) throws -> URLRequest {
@@ -284,10 +293,12 @@ extension Data {
   /// The body with its ETag: a 304 answers with the validated body and its tag.
   private func exchange(
     path: String, method: String, body: Data?, contentType: String?, authenticated: Bool,
-    conditional: Bool
+    conditional: Bool, primaryOriginOnly: Bool = false
   ) async throws -> (data: Data, etag: String?) {
-    // Signed-out requests, such as sign-in, stay on the primary origin; a direct route refuses them.
-    let route = authenticated && token != nil ? activeRoute : nil
+    // Signed-out requests, such as sign-in, and primary-origin-only reads (such as route/pin
+    // discovery) stay on the primary origin; a direct route refuses signed-out calls and cannot
+    // advertise new pins.
+    let route = !primaryOriginOnly && authenticated && token != nil ? activeRoute : nil
     // A request sent again on the primary origin goes only under the identity that first sent it.
     let sentToken = token
     let pinning = route.map { DirectTaskDelegate(pin: $0.certificateSha256) }
@@ -301,7 +312,8 @@ extension Data {
       if let route, token == sentToken, directRouteFailed(route, error: error, unsent: pinning?.refused == true, method: method) {
         return try await exchange(
           path: path, method: method, body: body, contentType: contentType,
-          authenticated: authenticated, conditional: conditional)
+          authenticated: authenticated, conditional: conditional,
+          primaryOriginOnly: primaryOriginOnly)
       }
       throw Self.unreachable(error, read: method == "GET")
     }
@@ -314,7 +326,8 @@ extension Data {
       guard token == sentToken else { throw Self.failure(response.statusCode, data) }
       return try await exchange(
         path: path, method: method, body: body, contentType: contentType,
-        authenticated: authenticated, conditional: conditional)
+        authenticated: authenticated, conditional: conditional,
+        primaryOriginOnly: primaryOriginOnly)
     }
     if response.statusCode == 304, conditional {
       // Reuse the body only if it is still the one this request validated. A sign-out or
@@ -325,7 +338,8 @@ extension Data {
       }
       return try await exchange(
         path: path, method: method, body: body, contentType: contentType,
-        authenticated: authenticated, conditional: false)
+        authenticated: authenticated, conditional: false,
+        primaryOriginOnly: primaryOriginOnly)
     }
     guard (200..<300).contains(response.statusCode) else {
       let failure = Self.failure(response.statusCode, data)
@@ -333,7 +347,8 @@ extension Data {
       if method == "GET", conditional, response.statusCode == 503, failure.code == "assistants_changed" {
         return try await exchange(
           path: path, method: method, body: body, contentType: contentType,
-          authenticated: authenticated, conditional: false)
+          authenticated: authenticated, conditional: false,
+          primaryOriginOnly: primaryOriginOnly)
       }
       if authenticated, failure.isSessionExpired, path != "/api/auth/logout" {
         onSessionExpired?(failure, self, sentToken)
@@ -346,10 +361,17 @@ extension Data {
     return (data, etag)
   }
   /// Event streams stay open for hours, so they get their own session without the resource
-  /// timeout. Tests that supply a session stream through it.
+  /// timeout. Tests that supply a session stream through it. Shared across `successor(token:)`
+  /// clients and invalidated when a discarded client retires.
   private var injectedSession = false
-  private lazy var streamSession: URLSession = {
-    if injectedSession { return session }
+  private var ownsStreamSession = false
+  private var _streamSession: URLSession?
+  var streamSession: URLSession {
+    if let existing = _streamSession { return existing }
+    if injectedSession {
+      _streamSession = session
+      return session
+    }
     let config = URLSessionConfiguration.ephemeral
     config.urlCache = nil
     config.requestCachePolicy = .reloadIgnoringLocalCacheData
@@ -357,8 +379,11 @@ extension Data {
     config.timeoutIntervalForRequest = 70
     config.timeoutIntervalForResource = 24 * 60 * 60
     config.httpCookieStorage = session.configuration.httpCookieStorage
-    return URLSession(configuration: config, delegate: APISessionDelegate(origin: baseURL), delegateQueue: nil)
-  }()
+    let created = URLSession(configuration: config, delegate: APISessionDelegate(origin: baseURL), delegateQueue: nil)
+    _streamSession = created
+    ownsStreamSession = true
+    return created
+  }
   /// An open server event stream; read its `lines`. Anything but an open stream throws. A reader
   /// that stops before the stream ends cancels its `task`, so the connection closes with it.
   func events(_ path: String) async throws -> URLSession.AsyncBytes {
@@ -410,9 +435,9 @@ extension Data {
     }
     return bytes
   }
-  func get<T: Decodable & SendableMetatype>(_ path: String) async throws -> T {
+  func get<T: Decodable & SendableMetatype>(_ path: String, primaryOriginOnly: Bool = false) async throws -> T {
     try await live {
-      let body = try await data(path: "/api" + path)
+      let body = try await data(path: "/api" + path, primaryOriginOnly: primaryOriginOnly)
       return try await Self.decoded(body, from: "/api" + path)
     }
   }
