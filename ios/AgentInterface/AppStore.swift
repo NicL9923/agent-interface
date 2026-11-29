@@ -644,7 +644,7 @@ final class AppStore: NSObject, ASWebAuthenticationPresentationContextProviding 
   func report(_ error: Error) {
     if error is CancellationError { return }
     if let apiError = error as? APIError, apiError.isSessionExpired {
-      expireSession(message: error.localizedDescription)
+      expireSession(message: error.localizedDescription, serverEnded: true)
     } else {
       self.error = error.localizedDescription
     }
@@ -653,12 +653,15 @@ final class AppStore: NSObject, ASWebAuthenticationPresentationContextProviding 
   /// stored expiry is about to pass. Invalidates credentials and clears every cross-process and
   /// system surface (widget snapshot + timeline reload, routines, Watch, Quick Actions,
   /// Spotlight, avatars, prefetch, alarms, biometric unlock, Live Activity) identically.
-  func expireSession(message: String) {
+  /// `serverEnded` is true when the server already refused the token. When only the stored expiry
+  /// is near, the session still works there, so the in-memory token stays long enough for the next
+  /// sign-in or sign-out to end it on the server; its stored copy is removed either way.
+  func expireSession(message: String, serverEnded: Bool = false) {
     self.error = message
     clearOfflineLibrary()
     clearNotificationPrefetch()
     if let api { try? SecureToken.save(nil, host: api.baseURL.absoluteString) }
-    api?.token = nil
+    if serverEnded { api?.token = nil }
     stopPolling()
     sessionExpired = true
     publishWidgetSnapshot()
