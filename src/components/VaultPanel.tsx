@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { ApiError, request } from "../client-api";
 import { routeUrl } from "../shared/api";
 import { useAction } from "../app/use-action";
@@ -42,6 +42,12 @@ function scopeTag(scope?: VaultItemScope): string | null {
   return null;
 }
 
+/** Secrets share names across assistants' scopes and backends, so identity is all three. */
+export const secretKey = (secret: { backend?: string; scope?: string; name: string }) =>
+  `${secret.backend ?? "local"}:${secret.scope ?? "bot"}:${secret.name}`;
+
+const AUTO_LOCK_MS = 5 * 60_000;
+
 export function VaultPanel({ botId, isPersonal = false }: { botId: string; isPersonal?: boolean }) {
   const addButton = useRef<HTMLButtonElement>(null);
   const addSecretButton = useRef<HTMLButtonElement>(null);
@@ -54,6 +60,8 @@ export function VaultPanel({ botId, isPersonal = false }: { botId: string; isPer
   const returnToAdd = useRef(false);
   const returnToAddSecret = useRef(false);
   const returnToReload = useRef(false);
+  const editButtons = useRef(new Map<string, HTMLButtonElement>());
+  const returnToEdit = useRef<string | null>(null);
   const removePromptId = useId();
   const removeSecretPromptId = useId();
   const errorId = useId();
@@ -108,18 +116,33 @@ export function VaultPanel({ botId, isPersonal = false }: { botId: string; isPer
       window.removeEventListener("pagehide", clearSecretFields);
     };
   }, []);
+  /** Hides the entries and drops everything half done in them, secrets included. */
+  function lock() {
+    clearSecretFields();
+    setAdding(false);
+    setEditingLogin(null);
+    setClearOtp(false);
+    setAddingSecret(false);
+    setRemove(null);
+    setRemoveSecret(null);
+    setUnlock(null);
+    returnToEdit.current = null;
+    setHiddenView(true);
+  }
+  // The view locks after 5 minutes without the person touching it. Typing, clicking or tabbing inside the
+  // panel starts the 5 minutes over, so an edit in progress is not wiped under their hands.
+  const autoLock = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const lockLatest = useRef(lock);
+  lockLatest.current = lock;
+  const armAutoLock = useCallback(() => {
+    clearTimeout(autoLock.current);
+    autoLock.current = setTimeout(() => lockLatest.current(), AUTO_LOCK_MS);
+  }, []);
   useEffect(() => {
     if (hiddenView) return;
-    const timer = setTimeout(() => {
-      clearSecretFields();
-      setAdding(false);
-      setEditingLogin(null);
-      setAddingSecret(false);
-      setUnlock(null);
-      setHiddenView(true);
-    }, 5 * 60_000);
-    return () => clearTimeout(timer);
-  }, [hiddenView, adding, editingLogin, addingSecret, remove, removeSecret, unlock]);
+    armAutoLock();
+    return () => clearTimeout(autoLock.current);
+  }, [hiddenView, adding, editingLogin, addingSecret, remove, removeSecret, unlock, armAutoLock]);
   // Reloading is how a person reviews an uncertain change, so it retires that warning.
   function reload() {
     returnToReload.current = true;
@@ -133,6 +156,7 @@ export function VaultPanel({ botId, isPersonal = false }: { botId: string; isPer
     await action.run(work, {
       success,
       onSuccess: () => {
+        if (editingLogin) returnToEdit.current = editingLogin.id;
         setRemove(null);
         setRemoveSecret(null);
         setUnlock(null);
@@ -162,6 +186,8 @@ export function VaultPanel({ botId, isPersonal = false }: { botId: string; isPer
     });
   }
   const disabled = busy || loading || uncertain;
+  // A locked view shows no forms, so the buttons that would open them do nothing until it is shown again.
+  const lockedOut = disabled || hiddenView;
   const trimmedOrigin = form.origin.trim();
   const originInvalid = trimmedOrigin.length > 0 && !validOrigin(trimmedOrigin);
   const trimmedSecretName = secretName.trim();
@@ -200,6 +226,16 @@ export function VaultPanel({ botId, isPersonal = false }: { botId: string; isPer
       (trigger && !trigger.disabled ? trigger : reloadButton.current)?.focus();
       returnToUnlock.current = null;
     }
+    if (!editingLogin && returnToEdit.current) {
+      const trigger = editButtons.current.get(returnToEdit.current);
+      (trigger && !trigger.disabled
+        ? trigger
+        : !disabled
+          ? addButton.current
+          : reloadButton.current
+      )?.focus();
+      returnToEdit.current = null;
+    }
     if (!adding && returnToAdd.current) {
       (!disabled ? addButton.current : reloadButton.current)?.focus();
       returnToAdd.current = false;
@@ -208,10 +244,26 @@ export function VaultPanel({ botId, isPersonal = false }: { botId: string; isPer
       (!disabled ? addSecretButton.current : reloadButton.current)?.focus();
       returnToAddSecret.current = false;
     }
-  }, [remove, removeSecret, adding, addingSecret, unlock, busy, loading, disabled, uncertain]);
+  }, [
+    remove,
+    removeSecret,
+    adding,
+    addingSecret,
+    editingLogin,
+    unlock,
+    busy,
+    loading,
+    disabled,
+    uncertain,
+  ]);
   const secrets = vault?.secrets ?? [];
   return (
-    <section className="vault-panel">
+    <section
+      className="vault-panel"
+      onKeyDownCapture={() => !hiddenView && armAutoLock()}
+      onInputCapture={() => !hiddenView && armAutoLock()}
+      onPointerDownCapture={() => !hiddenView && armAutoLock()}
+    >
       <div className="vault-heading">
         <h2>Passwords &amp; logins</h2>
         <div className="vault-heading-actions">
@@ -219,7 +271,7 @@ export function VaultPanel({ botId, isPersonal = false }: { botId: string; isPer
             ref={addButton}
             type="button"
             aria-expanded={adding}
-            disabled={disabled}
+            disabled={lockedOut}
             onClick={() => {
               returnToAdd.current = true;
               returnToAddSecret.current = false;
@@ -242,7 +294,7 @@ export function VaultPanel({ botId, isPersonal = false }: { botId: string; isPer
             ref={addSecretButton}
             type="button"
             aria-expanded={addingSecret}
-            disabled={disabled}
+            disabled={lockedOut}
             onClick={() => {
               returnToAddSecret.current = true;
               returnToAdd.current = false;
@@ -265,7 +317,7 @@ export function VaultPanel({ botId, isPersonal = false }: { botId: string; isPer
             className="vault-reload"
             type="button"
             aria-describedby={uncertain ? errorId : undefined}
-            disabled={busy || loading}
+            disabled={busy || loading || hiddenView}
             onClick={reload}
           >
             Reload logins
@@ -274,14 +326,8 @@ export function VaultPanel({ botId, isPersonal = false }: { botId: string; isPer
             type="button"
             disabled={busy}
             onClick={() => {
-              if (!hiddenView) {
-                clearSecretFields();
-                setAdding(false);
-                setEditingLogin(null);
-                setAddingSecret(false);
-                setUnlock(null);
-              }
-              setHiddenView(!hiddenView);
+              if (hiddenView) setHiddenView(false);
+              else lock();
             }}
           >
             {hiddenView ? "Show vault" : "Lock view"}
@@ -751,6 +797,8 @@ export function VaultPanel({ botId, isPersonal = false }: { botId: string; isPer
                   type="button"
                   disabled={busy}
                   onClick={() => {
+                    // Focus goes back to the Edit button that opened the form.
+                    returnToEdit.current = editingLogin?.id ?? null;
                     setEditingLogin(null);
                     setClearOtp(false);
                     clearSecretFields();
@@ -824,6 +872,10 @@ export function VaultPanel({ botId, isPersonal = false }: { botId: string; isPer
                         <div className="actions">
                           {item.backend === "local" && (
                             <button
+                              ref={(node) => {
+                                if (node) editButtons.current.set(item.id, node);
+                                else editButtons.current.delete(item.id);
+                              }}
                               type="button"
                               disabled={disabled}
                               onClick={() => {
@@ -873,7 +925,7 @@ export function VaultPanel({ botId, isPersonal = false }: { botId: string; isPer
                   <p className="muted">No saved API keys or custom secrets for this assistant.</p>
                 )}
                 {secrets.map((secret) => (
-                  <article className="vault-entry" key={secret.name}>
+                  <article className="vault-entry" key={secretKey(secret)}>
                     <div className="vault-entry-heading">
                       <h4>
                         <code>{secret.name}</code>
@@ -884,7 +936,7 @@ export function VaultPanel({ botId, isPersonal = false }: { botId: string; isPer
                       </small>
                     </div>
                     {secret.canRemove &&
-                      (removeSecret === secret.name ? (
+                      (removeSecret === secretKey(secret) ? (
                         <div className="vault-remove-confirmation">
                           <p id={removeSecretPromptId}>
                             Remove secret {secret.name} from WildBots?
@@ -924,16 +976,16 @@ export function VaultPanel({ botId, isPersonal = false }: { botId: string; isPer
                       ) : (
                         <button
                           ref={(node) => {
-                            const key = `secret:${secret.name}`;
+                            const key = `secret:${secretKey(secret)}`;
                             if (node) removeButtons.current.set(key, node);
                             else removeButtons.current.delete(key);
                           }}
                           type="button"
                           disabled={disabled}
                           onClick={() => {
-                            returnToRemove.current = `secret:${secret.name}`;
+                            returnToRemove.current = `secret:${secretKey(secret)}`;
                             setRemove(null);
-                            setRemoveSecret(secret.name);
+                            setRemoveSecret(secretKey(secret));
                           }}
                         >
                           Remove...
