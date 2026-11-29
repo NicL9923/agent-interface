@@ -22,7 +22,7 @@ import { When } from "./When";
 
 const statusLabels: Record<IntegrationConnection["status"], string> = {
   connected: "Connected",
-  configured: "Configured · not checked",
+  configured: "Configured",
   not_connected: "Not connected",
   expired: "Expired",
   missing_permission: "Permission needed",
@@ -107,7 +107,8 @@ export function IntegrationList({
       pollMs: only ? 15000 : undefined,
     },
   );
-  const { data: everything, loading, reload: refresh } = connections;
+  const { data: everything, loading, reload: refresh, setData } = connections;
+  const [refreshing, setRefreshing] = useState(false);
   const catalog =
     everything && only
       ? { ...everything, connections: everything.connections.filter((item) => item.id === only) }
@@ -171,10 +172,14 @@ export function IntegrationList({
     },
   );
   const error = action.error || connections.error || flowCheck.error;
-  // A refresh someone asks for answers "Refresh status before trying again", so it retires that error.
+  // A refresh someone asks for answers "Refresh before trying again", so it retires that error.
   const refreshStatus = () => {
     action.setError("");
-    void refresh();
+    setRefreshing(true);
+    void request("GET /integrations", { query: { profile, refresh: "1" } })
+      .then((next) => setData(next))
+      .catch((cause) => action.setError((cause as Error).message))
+      .finally(() => setRefreshing(false));
   };
   useEffect(() => {
     let saved: string | null = null;
@@ -283,8 +288,13 @@ export function IntegrationList({
               ? `${catalog.connections.filter((c) => c.status === "connected").length} connected`
               : "Checking connections…"}
           </span>
-          <Button ref={refreshButton} disabled={loading || busy} onClick={refreshStatus}>
-            {loading ? "Refreshing…" : "Refresh status"}
+          <Button
+            ref={refreshButton}
+            disabled={loading || refreshing || busy}
+            onClick={refreshStatus}
+          >
+            <Icon name="refresh" size={16} className={refreshing ? "spin" : undefined} />
+            {loading || refreshing ? "Refreshing…" : "Refresh"}
           </Button>
         </div>
       )}
@@ -446,7 +456,6 @@ export function IntegrationList({
               .filter((item) => item.category === category)
               .map((item) => {
                 const localApple = item.id === "apple";
-                const recommendsCheck = ["configured", "unavailable"].includes(item.status);
                 const recommendsConnect = [
                   "not_connected",
                   "unsupported",
@@ -517,7 +526,7 @@ export function IntegrationList({
                         </ul>
                       </details>
                     )}
-                    {(item.actions.connect || item.actions.check || item.actions.disconnect) &&
+                    {(item.actions.connect || item.actions.disconnect) &&
                       (disconnect === item.id ? (
                         <div className="integration-confirmation">
                           <p id={disconnectPromptId}>
@@ -549,52 +558,34 @@ export function IntegrationList({
                         </div>
                       ) : (
                         <div className="actions">
-                          {(recommendsCheck ? ["check", "connect"] : ["connect", "check"]).map(
-                            (operation) =>
-                              operation === "connect"
-                                ? item.actions.connect && (
-                                    <Button
-                                      key={operation}
-                                      className={recommendsConnect ? "primary" : ""}
-                                      disabled={
-                                        busy || !catalog!.canManage || flow?.status === "pending"
-                                      }
-                                      onClick={() => {
-                                        if (item.setup.length) {
-                                          setEditing(item);
-                                          setEditingScope(
-                                            item.scope === "household" && !canManageHousehold
-                                              ? "bot"
-                                              : (item.scope ?? "bot"),
-                                          );
-                                          setFields(
-                                            Object.fromEntries(
-                                              item.setup
-                                                .filter((field) => field.defaultValue !== undefined)
-                                                .map((field) => [field.key, field.defaultValue!]),
-                                            ),
-                                          );
-                                        } else void act(item.id, "connect");
-                                      }}
-                                    >
-                                      {busy && working === item.id
-                                        ? "Working…"
-                                        : item.status === "not_connected" ||
-                                            item.status === "unsupported"
-                                          ? "Connect"
-                                          : "Reconnect"}
-                                    </Button>
-                                  )
-                                : item.actions.check && (
-                                    <Button
-                                      key={operation}
-                                      className={recommendsCheck ? "primary" : ""}
-                                      disabled={busy}
-                                      onClick={() => void act(item.id, "check")}
-                                    >
-                                      Check connection
-                                    </Button>
-                                  ),
+                          {item.actions.connect && (
+                            <Button
+                              className={recommendsConnect ? "primary" : ""}
+                              disabled={busy || !catalog!.canManage || flow?.status === "pending"}
+                              onClick={() => {
+                                if (item.setup.length) {
+                                  setEditing(item);
+                                  setEditingScope(
+                                    item.scope === "household" && !canManageHousehold
+                                      ? "bot"
+                                      : (item.scope ?? "bot"),
+                                  );
+                                  setFields(
+                                    Object.fromEntries(
+                                      item.setup
+                                        .filter((field) => field.defaultValue !== undefined)
+                                        .map((field) => [field.key, field.defaultValue!]),
+                                    ),
+                                  );
+                                } else void act(item.id, "connect");
+                              }}
+                            >
+                              {busy && working === item.id
+                                ? "Working…"
+                                : item.status === "not_connected" || item.status === "unsupported"
+                                  ? "Connect"
+                                  : "Reconnect"}
+                            </Button>
                           )}
                           {item.actions.disconnect && (
                             <Button

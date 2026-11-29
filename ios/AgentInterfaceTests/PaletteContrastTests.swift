@@ -114,7 +114,6 @@ import XCTest
       ("a request card's caption, its connection, handoff and terminal errors, and an integration error in it", [Self.raised], 4.5),
       ("an approval's Your decision needed", [Self.raised], 4.5),
       ("a Today attention reason at rest", [Self.raised], 4.5),
-      ("Hermes updates: the busy message", Self.systemRows, 4.5),
       ("a Work task's Blocked line", Self.systemRows, 4.5),
       ("a routine run's status word", [Self.raised], 4.5),
       ("an assistant's activity on home", homeRows, 4.5),

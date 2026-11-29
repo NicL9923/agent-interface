@@ -2,6 +2,7 @@
 import { act, createElement } from "react";
 import type { Root } from "react-dom/client";
 import { beforeEach, expect, it, vi } from "vitest";
+import { clearModelCache } from "../src/app/model-cache";
 import { ChatModelPicker } from "../src/components/ChatModelPicker";
 import { ApiError, api, write } from "../src/client-api";
 import type { Bootstrap, Bot, ModelCatalog } from "../src/shared/types";
@@ -63,7 +64,9 @@ beforeEach(() => {
       queueMicrotask(() => this.dispatchEvent(new Event("close")));
     },
   });
+  clearModelCache();
   vi.clearAllMocks();
+  vi.mocked(write).mockReset();
   vi.mocked(api).mockImplementation(
     async <T>(path: string) =>
       (path.endsWith("/inference")
@@ -518,4 +521,53 @@ it("asks for confirmation when switching to a model on another harness and sends
     "PATCH",
   );
   expect(onSaved).toHaveBeenCalledOnce();
+});
+
+it("prefetches models and inference on mount, opens instantly from cache, silently refreshes, and keeps reasoning/speed above the model list", async () => {
+  await render();
+  expect(api).toHaveBeenCalledWith("/models?botId=ranch&scope=all");
+  expect(api).toHaveBeenCalledWith("/bots/ranch/inference");
+
+  // Keep the background refresh pending while opening the popover: cached data renders immediately.
+  let finishRefresh!: (value: ModelCatalog) => void;
+  vi.mocked(api).mockImplementation(<T>(path: string) => {
+    if (path.startsWith("/models")) {
+      return new Promise<T>((resolve) => {
+        finishRefresh = resolve as (value: ModelCatalog) => void;
+      });
+    }
+    return Promise.resolve(
+      (path.endsWith("/inference") ? { reasoning: "high", speed: "normal" } : bot) as T,
+    );
+  });
+  await openPicker();
+  expect(document.body.textContent).toContain("Saved model");
+  expect(document.body.textContent).not.toContain("Loading models");
+  expect(document.body.textContent).not.toContain("Loading reasoning and speed");
+
+  // Reasoning and speed controls appear above the model selector list (never buried at the bottom).
+  const controls = document.body.querySelector(".inference-controls")!;
+  const selector = document.body.querySelector(".model-selector")!;
+  expect(controls).not.toBeNull();
+  expect(selector).not.toBeNull();
+  expect(
+    Boolean(controls.compareDocumentPosition(selector) & Node.DOCUMENT_POSITION_FOLLOWING),
+  ).toBe(true);
+
+  // Silent background refresh updates the list seamlessly.
+  await act(async () =>
+    finishRefresh({
+      ...catalog,
+      providers: [
+        {
+          ...catalog.providers[0],
+          models: [
+            ...catalog.providers[0].models,
+            { id: "silent-model", name: "Silent refreshed model", available: true },
+          ],
+        },
+      ],
+    }),
+  );
+  expect(document.body.textContent).toContain("Silent refreshed model");
 });

@@ -262,6 +262,17 @@ export function createNativeIntegrationsHandler({
 }): NativeIntegrationsHandler {
   const outboundFetch = createSafeOutboundFetch(fetchImpl);
   const keyMap = new Map(KEY_CONNECTORS.map((spec) => [spec.id, spec]));
+  const AUTO_CHECK_TTL_MS = 60_000;
+  const keyChecks = new Map<
+    string,
+    {
+      at: number;
+      checkedAt: string;
+      status: IntegrationStatus;
+      detail: string;
+      fingerprint: string;
+    }
+  >();
   const runProbe =
     probeMcp ?? ((url: string, token?: string) => defaultProbeMcp(url, token, outboundFetch));
   const defaultProbeKey = async (
@@ -520,13 +531,23 @@ export function createNativeIntegrationsHandler({
   function toKeyConnection(
     bot: ManagedBotRecord,
     spec: KeyConnectorSpec,
-    checkedAt?: string,
+    checked?: string | { checkedAt: string; status: IntegrationStatus; detail: string },
   ): IntegrationConnection {
     const stored = readBotKeySecret(bot, spec.keyName);
     const envValue = Object.hasOwn(env, spec.envVar) ? env[spec.envVar]?.trim() : "";
     const hasStored = Boolean(stored?.value.trim());
     const hasEnv = Boolean(envValue);
     const connected = hasStored || hasEnv;
+    const checkedObj = typeof checked === "object" ? checked : undefined;
+    const checkedAt = typeof checked === "string" ? checked : checkedObj?.checkedAt;
+    const status: IntegrationStatus = connected
+      ? (checkedObj?.status ?? "connected")
+      : "not_connected";
+    const baseDetail = stored
+      ? `${spec.description} Encrypted key saved in ${scopeSummary(stored.scope, bot.name)}.`
+      : hasEnv
+        ? `${spec.description} Configured via ${spec.envVar} on this host.`
+        : `${spec.description} Add an API key to enable for ${bot.name}.`;
     return {
       id: spec.id,
       name: spec.name,
@@ -540,12 +561,8 @@ export function createNativeIntegrationsHandler({
           : "WildBots",
       profile: bot.id,
       ...(stored ? { scope: stored.scope.kind } : {}),
-      status: connected ? "connected" : "not_connected",
-      detail: stored
-        ? `${spec.description} Encrypted key saved in ${scopeSummary(stored.scope, bot.name)}.`
-        : hasEnv
-          ? `${spec.description} Configured via ${spec.envVar} on this host.`
-          : `${spec.description} Add an API key to enable for ${bot.name}.`,
+      status,
+      detail: checkedObj?.detail ? `${baseDetail} ${checkedObj.detail}` : baseDetail,
       ...(checkedAt ? { checkedAt } : {}),
       uses: spec.envVar,
       permissions: [],
@@ -711,10 +728,70 @@ export function createNativeIntegrationsHandler({
 
     switch (input.operation) {
       case "list": {
+        const forceRefresh = input.refresh === true;
+        const verifier = runKeyProbe ?? (process.env.VITEST ? undefined : defaultProbeKey);
+        const keyConnections = await Promise.all(
+          KEY_CONNECTORS.map(async (spec) => {
+            const stored = readBotKeySecret(bot, spec.keyName);
+            const envValue = Object.hasOwn(env, spec.envVar) ? env[spec.envVar]?.trim() : "";
+            const apiKey = stored?.value.trim() || envValue;
+            if (!apiKey) return toKeyConnection(bot, spec);
+            const cacheKey = `${bot.id}:${spec.id}`;
+            const cached = keyChecks.get(cacheKey);
+            const fresh =
+              !forceRefresh &&
+              cached &&
+              cached.fingerprint === apiKey &&
+              nowMs() - cached.at < AUTO_CHECK_TTL_MS;
+            if (fresh) return toKeyConnection(bot, spec, cached);
+            if (!verifier) return toKeyConnection(bot, spec);
+            const probed = await verifier(spec, apiKey).catch(() => undefined);
+            if (!probed) return toKeyConnection(bot, spec);
+            const checkedAt = now();
+            const entry = {
+              at: nowMs(),
+              checkedAt,
+              status: probed.status,
+              detail: probed.detail,
+              fingerprint: apiKey,
+            };
+            keyChecks.set(cacheKey, entry);
+            return toKeyConnection(bot, spec, entry);
+          }),
+        );
+        const storedMcps = listStoredMcp(bot);
+        const mcpConnections = await Promise.all(
+          storedMcps.map(async (entry) => {
+            const { server, scope } = entry;
+            const checkedMs = server.checkedAt ? Date.parse(server.checkedAt) : Number.NaN;
+            const fresh =
+              !forceRefresh &&
+              Number.isFinite(checkedMs) &&
+              nowMs() - checkedMs < AUTO_CHECK_TTL_MS;
+            if (fresh) return toMcpConnection(bot, entry);
+            if (server.auth === "oauth" && !server.oauth?.accessToken) {
+              return toMcpConnection(bot, entry);
+            }
+            if (!forceRefresh && !probeMcp && !fetchImpl && process.env.VITEST) {
+              return toMcpConnection(bot, entry);
+            }
+            const token = activeTokenFor(server);
+            const probed = await runProbe(server.url, token).catch(() => undefined);
+            if (!probed) return toMcpConnection(bot, entry);
+            const updated: StoredMcpServer = {
+              ...server,
+              checkedAt: now(),
+              lastStatus: probed.status,
+              lastDetail: probed.detail,
+            };
+            saveStoredMcp(scope, updated);
+            return toMcpConnection(bot, { server: updated, scope });
+          }),
+        );
         const connections: IntegrationConnection[] = [
-          ...KEY_CONNECTORS.map((spec) => toKeyConnection(bot, spec)),
+          ...keyConnections,
           appleConnection(bot),
-          ...listStoredMcp(bot).map((entry) => toMcpConnection(bot, entry)),
+          ...mcpConnections,
         ];
         return {
           profile: bot.id,

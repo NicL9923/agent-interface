@@ -826,7 +826,10 @@ export interface Runtime {
    * version the turn read after it reaches in `turnVersion`. A stream that sends turn events may hold its notice
    * until that event goes, and send it only if none does; any other caller ignores the version.
    */
-  watch?: (botId: string, changed: (kind?: "inflight", turnVersion?: string) => void) => () => void;
+  watch?: (
+    botId: string,
+    changed: (kind?: "inflight" | "urgent", turnVersion?: string) => void,
+  ) => () => void;
   /** The live reply, built only on what a client's conversation read stored, for `?inflight=1` and `?inflight=2`. */
   inflight?: (botId: string) => Inflight | undefined;
   /**

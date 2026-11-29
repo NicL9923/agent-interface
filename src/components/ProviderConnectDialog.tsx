@@ -478,7 +478,7 @@ export function ProviderConnectDialog({
             <div className="provider-connect-actions">
               {flow.status === "pending" && (
                 <Button type="button" disabled={busy} onClick={() => void checkPending()}>
-                  {busy ? "Checking…" : "Check again"}
+                  {busy ? "Refreshing…" : "Refresh"}
                 </Button>
               )}
               {flow.status === "pending" && (

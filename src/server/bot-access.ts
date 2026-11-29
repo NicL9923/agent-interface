@@ -391,6 +391,7 @@ export const assistantRoutes: Readonly<Record<string, BotScope>> = {
   "POST /api/provider-accounts/:id/check": "none",
   "POST /api/provider-accounts/:id/sign-in": "none",
   "POST /api/provider-accounts/:id/sign-out": "none",
+  "POST /api/provider-accounts/providers/:harness/update": "none",
   "GET /api/provider-accounts/flows/:flowId": "none",
   "DELETE /api/provider-accounts/flows/:flowId": "none",
   "GET /api/submissions/:id": "none",

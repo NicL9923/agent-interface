@@ -173,6 +173,7 @@ export function useConversation(
   current.current = conversation;
   const requestEarlier = useRef<() => void>(() => {});
   const requestStart = useRef<(messageId: string) => void>(() => {});
+  const requestRefresh = useRef<() => void>(() => {});
   const rebind = useRef<() => void>(() => {});
   const botIdRef = useRef(botId);
   botIdRef.current = botId;
@@ -471,6 +472,10 @@ export function useConversation(
       start = messageId;
       void load();
     };
+    requestRefresh.current = () => {
+      if (!live) return;
+      void load();
+    };
     void load();
     // Rapid inflight-delta events in one animation frame coalesce into a single commit: the first
     // delta when no frame is pending commits immediately (0ms latency), and any subsequent deltas
@@ -643,6 +648,7 @@ export function useConversation(
       stopRetrying();
       requestEarlier.current = () => {};
       requestStart.current = () => {};
+      requestRefresh.current = () => {};
       rebind.current = () => {};
       stopPolling();
       stream.close();
@@ -1099,6 +1105,7 @@ export function useConversation(
   // One object while nothing in it changes, so the memoized transcript skips a keystroke in the composer.
   const hasEarlier = (conversation?.earlier ?? 0) > 0;
   const complete = conversation?.earlier === 0;
+  const refresh = useCallback(() => requestRefresh.current(), []);
   const history = useMemo(
     () => ({
       earlier: hasEarlier,
@@ -1114,6 +1121,7 @@ export function useConversation(
       openMessage,
       openAt,
       jumpTo,
+      refresh,
     }),
     [
       hasEarlier,
@@ -1129,6 +1137,7 @@ export function useConversation(
       openMessage,
       openAt,
       jumpTo,
+      refresh,
     ],
   );
   return {

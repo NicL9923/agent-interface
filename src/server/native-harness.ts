@@ -9,6 +9,7 @@ import { createDefaultHarnessDrivers, type HarnessVoiceDelegate } from "./harnes
 import { createNativeComputerService } from "./harness/native-computer.js";
 import { createServerHarnessRuntime } from "./harness/wiring.js";
 import { createProviderAccounts, type ProviderAccountsService } from "./provider-accounts.js";
+import { createProviderUpdater } from "./provider-updates.js";
 import { createComputerMcpTools } from "./mcp/computer-tools.js";
 import { createConfirmationMcpTools } from "./mcp/confirmation-tools.js";
 import { createMacMcpTools, type MacLinkRelay } from "./mcp/mac-tools.js";
@@ -268,6 +269,7 @@ export async function composeServerRuntime({
       store,
       drivers: activeDrivers,
       workspaceRoot: config.nativeHarness.workspaceRoot,
+      updater: createProviderUpdater(),
       onChanged: (credential) =>
         void server.harnessRuntime.retireCredentialSessions(credential.id).catch(() => undefined),
     });

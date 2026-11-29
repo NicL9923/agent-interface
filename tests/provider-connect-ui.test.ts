@@ -232,13 +232,53 @@ describe("ProviderConnectDialog", () => {
 });
 
 describe("ProviderAccountsPanel", () => {
-  it("lists connected accounts, quick-connect cards for Codex & Claude, and supports check and sign-out", async () => {
+  it("lists connected accounts, provider CLI versions/updates, and refreshes without Check buttons", async () => {
+    const withUpdates = {
+      ...overview,
+      methods: overview.methods.map((method) =>
+        method.harness === "codex"
+          ? {
+              ...method,
+              update: {
+                latestVersion: "0.175.0",
+                updateAvailable: true,
+                canUpdate: true,
+                state: "idle" as const,
+              },
+            }
+          : method,
+      ),
+    };
+    vi.mocked(api).mockResolvedValue(withUpdates);
     await act(async () => root.render(createElement(ProviderAccountsPanel, {})));
     expect(container.textContent).toContain("Codex (ChatGPT)");
     expect(container.textContent).toContain("Used by 2 assistants");
     expect(container.textContent).toContain("Connect Claude Code");
-    vi.mocked(write).mockResolvedValueOnce(overview.accounts[0]);
-    await click("Check", container);
-    expect(write).toHaveBeenCalledWith("/provider-accounts/acc-codex/check", {});
+    expect(container.textContent).toContain("Update available: v0.175.0");
+    expect(
+      Array.from(container.querySelectorAll("button")).some(
+        (btn) => btn.textContent?.trim() === "Check",
+      ),
+    ).toBe(false);
+
+    vi.mocked(write).mockResolvedValueOnce({
+      message: "Updated Codex to 0.175.0.",
+      method: {
+        ...withUpdates.methods[0],
+        cliVersion: "0.175.0",
+        update: {
+          latestVersion: "0.175.0",
+          updateAvailable: false,
+          canUpdate: true,
+          state: "succeeded" as const,
+        },
+      },
+    });
+    await click("Update to v0.175.0", container);
+    expect(write).toHaveBeenCalledWith("/provider-accounts/providers/codex/update", {});
+    expect(container.textContent).toContain("Updated Codex to 0.175.0.");
+
+    await click("Refresh", container);
+    expect(api).toHaveBeenCalledWith("/provider-accounts?refresh=1");
   });
 });

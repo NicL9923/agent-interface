@@ -7,7 +7,8 @@ import type { DesktopKey } from "./desktop-keys";
  * out of every page's first load.
  */
 export const terminalOptions: ITerminalOptions = {
-  fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
+  fontFamily:
+    '"JetBrainsMono Nerd Font Mono", "JetBrainsMono Nerd Font", "JetBrains Mono", ui-monospace, "SFMono-Regular", Menlo, monospace',
   fontSize: 14,
   cursorBlink: true,
   screenReaderMode: true,

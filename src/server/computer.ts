@@ -34,6 +34,10 @@ const viewer = z.string().regex(/^[A-Za-z0-9_-]{16,200}$/);
 const ticketQuery = z.object({ ticket: z.string().regex(/^[A-Za-z0-9_-]{43}$/) }).strict();
 const empty = z.object({}).strict();
 const maxBuffered = 4 * 1024 * 1024;
+/** Full-frame RFB updates (e.g. 1280x800 raw) exceed 4 MiB; apply upstream backpressure before hitting this ceiling. */
+const maxDesktopBuffered = 16 * 1024 * 1024;
+const desktopHighWater = 512 * 1024;
+const desktopLowWater = 256 * 1024;
 const frameSize = (data: RawData) =>
   Array.isArray(data) ? data.reduce((size, item) => size + item.length, 0) : data.byteLength;
 // The WebSocket plugin admits frames up to a linked Mac's 8 MiB; these sockets keep their own 256 KiB limit.
@@ -407,7 +411,21 @@ export async function installComputerRoutes(
       desktopViewers.set(viewerKey, (desktopViewers.get(viewerKey) ?? 0) + 1);
       let pending: { data: RawData; binary: boolean }[] = [],
         bytes = 0;
+      let upstreamPaused = false;
+      let drainTimer: ReturnType<typeof setInterval> | undefined;
+      const pauseable = upstream as WebSocket & { pause?: () => void; resume?: () => void };
+      const clearDrain = () => {
+        if (drainTimer) {
+          clearInterval(drainTimer);
+          drainTimer = undefined;
+        }
+        if (upstreamPaused) {
+          upstreamPaused = false;
+          pauseable.resume?.();
+        }
+      };
       function stop(code = 1011, reason = "Desktop disconnected") {
+        clearDrain();
         if (socket.readyState === WebSocket.OPEN) socket.close(code, reason);
         if (upstream.readyState === WebSocket.OPEN)
           upstream.close(code === 1000 || code === 1001 ? code : 1011);
@@ -452,14 +470,27 @@ export async function installComputerRoutes(
       });
       upstream.on("message", (data, binary) => {
         if (!check() || socket.readyState !== WebSocket.OPEN) return;
-        if (socket.bufferedAmount > maxBuffered) {
+        if (socket.bufferedAmount > maxDesktopBuffered) {
           stop(1013, "Desktop connection is too slow");
           return;
         }
         socket.send(data, { binary });
+        if (socket.bufferedAmount > desktopHighWater && !upstreamPaused && pauseable.pause) {
+          upstreamPaused = true;
+          pauseable.pause();
+          drainTimer ??= setInterval(() => {
+            if (socket.readyState !== WebSocket.OPEN) {
+              clearDrain();
+              return;
+            }
+            if (socket.bufferedAmount <= desktopLowWater) clearDrain();
+          }, 25);
+          drainTimer.unref?.();
+        }
       });
       upstream.on("error", () => stop());
       upstream.on("close", (code, reason) => {
+        clearDrain();
         if (socket.readyState === WebSocket.OPEN)
           socket.close(closeCode(code), reason.toString().slice(0, 80));
       });
@@ -570,11 +601,21 @@ export async function installComputerRoutes(
         send({ type: "error", message: "The terminal could not be opened." });
         socket.close(1011);
       });
+      let exitTerminate: ReturnType<typeof setTimeout> | undefined;
       child.on("exit", () => {
         send({ type: "exit" });
         socket.close(1000, "Terminal ended");
+        exitTerminate = setTimeout(() => {
+          exitTerminate = undefined;
+          if (socket.readyState !== WebSocket.CLOSED) socket.terminate();
+        }, 1_000);
+        exitTerminate.unref?.();
       });
       socket.on("close", () => {
+        if (exitTerminate) {
+          clearTimeout(exitTerminate);
+          exitTerminate = undefined;
+        }
         child.stdin.end();
         audit(req, "detach", ticket.session, user);
       });

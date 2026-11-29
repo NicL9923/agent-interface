@@ -382,28 +382,33 @@ export function installConversationRoutes(
   });
   // Change notices for one conversation, so open chats refetch instead of polling. Sign-in
   // and assistant access are the conversation read's own hooks; each notice rechecks the session.
-  const watchers = new Map<string, Set<() => void>>();
+  const watchers = new Map<string, Set<(immediate?: boolean) => void>>();
   // The app's own conversation writes notify at once, before Hermes reports their effect.
-  const conversationWrites = new Set(
+  const urgentConversationWrites = new Set(
     [
-      "messages",
-      "steer",
-      "talk/ask",
-      "stop",
       "requests/:approvalId",
       "approvals/:approvalId",
+      "confirmations/:confirmationId",
       "secure-requests/:requestId",
       "computer-handoffs/:requestId",
       "terminal-requests/:requestId",
       "connection-requests/:requestId",
     ].map((path) => `POST /api/bots/:id/${path}`),
   );
+  const conversationWrites = new Set([
+    ...["messages", "steer", "talk/ask", "stop"].map((path) => `POST /api/bots/:id/${path}`),
+    ...urgentConversationWrites,
+  ]);
   app.addHook("onResponse", async (req, reply) => {
-    if (reply.statusCode >= 400 || !conversationWrites.has(`${req.method} ${routePattern(req)}`))
-      return;
+    const key = `${req.method} ${routePattern(req)}`;
+    if (reply.statusCode >= 400 || !conversationWrites.has(key)) return;
     const botId = (req.params as { id?: string }).id;
     if (!botId) return;
-    for (const changed of watchers.get(botId) ?? []) changed();
+    const immediate = urgentConversationWrites.has(key);
+    for (const changed of watchers.get(botId) ?? []) changed(immediate);
+  });
+  const unwatchConfirmations = store.confirmations.onChange((confirmation) => {
+    for (const changed of watchers.get(confirmation.botId) ?? []) changed(true);
   });
   // Opt-in queue notices (`?queue=1`) per assistant, notified only on committed `bot_queue`
   // mutations so unrelated conversation writes and tool-call version bumps stay silent.
@@ -432,6 +437,7 @@ export function installConversationRoutes(
       });
   });
   app.addHook("onClose", async () => {
+    unwatchConfirmations();
     unwatchDrafts();
     unwatchQueue();
   });
@@ -483,19 +489,26 @@ export function installConversationRoutes(
           version?: string;
         }
       | undefined;
-    // A streamed reply changes on every token. Notices go at most once a second.
-    const changed = () => {
-      pending ??= setTimeout(
-        () => {
-          pending = undefined;
-          last = Date.now();
-          // A client drops the live reply it holds on this notice, so the next one goes whole. A turn
-          // stream's client keeps it: versions, not this notice, say which read it belongs with.
-          if (!turns) sent = undefined;
-          stream?.send("data: change\n\n");
-        },
-        Math.max(0, last + 1000 - Date.now()),
-      );
+    const sendChange = () => {
+      pending = undefined;
+      last = Date.now();
+      // A client drops the live reply it holds on this notice, so the next one goes whole. A turn
+      // stream's client keeps it: versions, not this notice, say which read it belongs with.
+      if (!turns) sent = undefined;
+      stream?.send("data: change\n\n");
+    };
+    // A streamed reply changes on every token. Ordinary notices go at most once a second;
+    // interactive approvals, confirmations, and questions bypass the throttle so cards appear
+    // and settle immediately.
+    const changed = (immediate = false) => {
+      if (immediate) {
+        clearTimeout(pending);
+        clearTimeout(held?.timer);
+        held = undefined;
+        sendChange();
+        return;
+      }
+      pending ??= setTimeout(sendChange, Math.max(0, last + 1000 - Date.now()));
     };
     // A turn stream's notice for a change its turn event carries whole waits here for that event: the newest such change,
     // and the notice sent after TURN_HOLD_MS if no turn event has reached it. The event makes a reread for the
@@ -598,7 +611,7 @@ export function installConversationRoutes(
     const holds = turns && !!runtime.turn && !!runtime.followTurns;
     // The server's own turn read has landed, and the next tick answers it.
     let restoredRead = false;
-    const notice = (kind?: "inflight", turnVersion?: string) => {
+    const notice = (kind?: "inflight" | "urgent", turnVersion?: string) => {
       if (!optedIn || kind !== "inflight") {
         const hadPendingLive = livePending !== undefined;
         clearTimeout(livePending);
@@ -629,7 +642,9 @@ export function installConversationRoutes(
             seen = -1;
           }
         }
-        if (holds && turnVersion) {
+        if (kind === "urgent") {
+          changed(true);
+        } else if (holds && turnVersion) {
           if (!flushedVersion || (compareVersions(flushedVersion, turnVersion) ?? -1) < 0)
             hold(turnVersion);
         } else changed();

@@ -11,7 +11,9 @@
     --ink: #282c27;
     --muted: #586157;
     --message-meta: #5f685e;
-    --font-mono: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+    --font-mono:
+      "JetBrainsMono Nerd Font", "JetBrainsMono Nerd Font Mono", "JetBrains Mono", ui-monospace,
+      "SFMono-Regular", Menlo, Consolas, monospace;
     --line: #d9ded2;
     --accent: #246f59;
     --accent-soft: #dce9df;

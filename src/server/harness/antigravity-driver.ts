@@ -30,6 +30,12 @@ import { promisify } from "node:util";
 import { reasoningLevels, type ModelProvider } from "../../shared/types.js";
 import { createCrossUserStagingDir, otherHarnessUser } from "./process-spawn.js";
 import { AcpRpcError, AcpStdio, acpRecord, deferred } from "./acp-stdio.js";
+import {
+  parseAntigravityResetAt,
+  recordAntigravityQuotaHit,
+  watchAntigravityPromptOutcome,
+  type AntigravityTurnFailure,
+} from "./antigravity-outcome.js";
 import { checkVendorKey, reasoningInfo } from "./driver.js";
 import type {
   HarnessAttachment,
@@ -54,7 +60,7 @@ const DEFAULT_LOG_POLL_INTERVAL_MS = 500;
 const MAX_LOG_CHUNK_BYTES = 64 * 1024;
 const INLINE_ERROR_BANNER = /^⚠\uFE0F?\s+(.+)$/s;
 const INLINE_ERROR_DETAIL =
-  /^(?:RESOURCE_EXHAUSTED|UNAVAILABLE|INTERNAL|DEADLINE_EXCEEDED|PERMISSION_DENIED|UNAUTHENTICATED|FAILED_PRECONDITION|ABORTED|INVALID_ARGUMENT|DATA_LOSS|OVERLOADED|RATE_LIMIT(?:_EXCEEDED)?)\b|\(code\s+(?:4\d\d|5\d\d)\)|\bHTTP\s+(?:4\d\d|5\d\d)\b|\b(?:resource has been exhausted|check quota|quota exceeded|rate limit(?:ed)?|too many requests)\b/i;
+  /^(?:RESOURCE_EXHAUSTED|QUOTA_EXHAUSTED|UNAVAILABLE|INTERNAL|DEADLINE_EXCEEDED|PERMISSION_DENIED|UNAUTHENTICATED|FAILED_PRECONDITION|ABORTED|INVALID_ARGUMENT|DATA_LOSS|OVERLOADED|RATE_LIMIT(?:_EXCEEDED)?)\b|\(code\s+(?:4\d\d|5\d\d)\)|\bHTTP\s+(?:4\d\d|5\d\d)\b|\b(?:resource has been exhausted|check quota|quota exceeded|quota exhausted|reached your .*quota|usage limit|rate limit(?:ed)?|too many requests)\b/i;
 const RETRY_QUOTA_LINE =
   /Run:\s+attempt\s+(\d+)\s+failed\s+\(.*(?:ResourceExhausted|RESOURCE_EXHAUSTED|HTTP\s+429|code\s+429).*?\),\s*retrying\s+in\b/i;
 const MINIMUM_VERSION = [1, 5, 0] as const;
@@ -243,9 +249,24 @@ async function setupSession(
     ? { _meta: { antigravity: { systemPrompt: { append: spec.systemPrompt!.trim() } } } }
     : {};
   const baseParams: AcpObject = { cwd: spec.cwd, mcpServers, ...meta };
-  const result = spec.resumeSessionId
-    ? await client.request("session/load", { ...baseParams, sessionId: spec.resumeSessionId })
-    : await client.request("session/new", baseParams);
+  let result: unknown;
+  if (spec.resumeSessionId) {
+    // Prefer session/resume (agy 1.5+), falling back to session/load when the runtime lacks it.
+    try {
+      result = await client.request("session/resume", {
+        ...baseParams,
+        sessionId: spec.resumeSessionId,
+      });
+    } catch (error) {
+      if (!unsupportedOption(error)) throw error;
+      result = await client.request("session/load", {
+        ...baseParams,
+        sessionId: spec.resumeSessionId,
+      });
+    }
+  } else {
+    result = await client.request("session/new", baseParams);
+  }
   return { setup: acpRecord(result) ?? {}, systemPromptApplied: appendPrompt };
 }
 
@@ -264,18 +285,39 @@ async function configureSession(
   const effort = spec.reasoning?.trim();
 
   if (model && model !== currentModel) {
-    try {
-      await client.request("session/set_model", { sessionId, modelId: model });
-    } catch (error) {
-      if (!modelOption || !unsupportedOption(error)) throw error;
-      const response = acpRecord(
-        await client.request("session/set_config_option", {
-          sessionId,
-          configId: modelOption.id,
-          value: model,
-        }),
-      );
-      if (Array.isArray(response?.configOptions)) options = records(response.configOptions);
+    const listedModels = advertisedValues(modelOption?.options)
+      .map((option) => asString(option.value))
+      .filter((value): value is string => Boolean(value));
+    const isLegacyFamily =
+      !listedModels.includes(model) &&
+      listedModels.some((family) => model.startsWith(`${family}-`));
+    if (modelOption && isLegacyFamily) {
+      try {
+        const response = acpRecord(
+          await client.request("session/set_config_option", {
+            sessionId,
+            configId: modelOption.id,
+            value: model,
+          }),
+        );
+        if (Array.isArray(response?.configOptions)) options = records(response.configOptions);
+      } catch (error) {
+        if (!unsupportedOption(error)) throw error;
+      }
+    } else {
+      try {
+        await client.request("session/set_model", { sessionId, modelId: model });
+      } catch (error) {
+        if (!modelOption || !unsupportedOption(error)) throw error;
+        const response = acpRecord(
+          await client.request("session/set_config_option", {
+            sessionId,
+            configId: modelOption.id,
+            value: model,
+          }),
+        );
+        if (Array.isArray(response?.configOptions)) options = records(response.configOptions);
+      }
     }
   }
 
@@ -325,6 +367,7 @@ interface ActiveTurn {
   logOffset: number;
   logRemainder: string;
   rateLimitRetries: number;
+  checkOutcome?: (stopReason: string | undefined) => Promise<AntigravityTurnFailure | undefined>;
 }
 
 type ReplyToQuestion = (answers?: Record<string, string>) => void;
@@ -432,6 +475,7 @@ class AntigravitySession implements HarnessSession {
     private readonly logFile?: string,
     private readonly maxRateLimitRetries = DEFAULT_MAX_RATE_LIMIT_RETRIES,
     private readonly logPollIntervalMs = DEFAULT_LOG_POLL_INTERVAL_MS,
+    private readonly profileDir?: string,
   ) {
     this.systemPrompt = systemPrompt?.trim() ? systemPrompt.trim() : undefined;
     void client.closed.then(({ reason, unexpected }) => {
@@ -474,8 +518,11 @@ class AntigravitySession implements HarnessSession {
     this.emit({ type: "turn.started", turnId: turn.id });
     let attachments: AcpObject[];
     let initialLogOffset = 0;
+    let checkOutcome:
+      | ((stopReason: string | undefined) => Promise<AntigravityTurnFailure | undefined>)
+      | undefined;
     try {
-      [attachments, initialLogOffset] = await Promise.all([
+      [attachments, initialLogOffset, checkOutcome] = await Promise.all([
         Promise.all((input.attachments ?? []).map(attachmentBlock)),
         this.logFile
           ? open(
@@ -492,6 +539,7 @@ class AntigravitySession implements HarnessSession {
               })
               .catch(() => 0)
           : Promise.resolve(0),
+        watchAntigravityPromptOutcome(this.profileDir, this.providerSessionId),
       ]);
     } catch (error) {
       this.failTurn(turn, error, true);
@@ -499,6 +547,7 @@ class AntigravitySession implements HarnessSession {
     }
     if (this.turn !== turn || this.closing || this.closedEvent) return;
     turn.logOffset = initialLogOffset;
+    turn.checkOutcome = checkOutcome;
 
     const prompt = [{ type: "text", text: input.text }, ...attachments];
     if (this.systemPrompt) prompt.unshift({ type: "text", text: this.systemPrompt });
@@ -528,7 +577,7 @@ class AntigravitySession implements HarnessSession {
     turn.cancelling = true;
     this.stopLogWatch(turn);
     if (!turn.sent) {
-      this.completeTurn(turn, { stopReason: "cancelled" });
+      await this.completeTurn(turn, { stopReason: "cancelled" });
       return;
     }
     const cancel = this.client.notify("session/cancel", { sessionId: this.providerSessionId });
@@ -782,7 +831,7 @@ class AntigravitySession implements HarnessSession {
     }
   }
 
-  private completeTurn(turn: ActiveTurn, result?: AcpObject) {
+  private async completeTurn(turn: ActiveTurn, result?: AcpObject) {
     if (this.turn !== turn) return;
     const reason = asString(result?.stopReason);
     this.emitUsage(turn.id, result?.usage ?? acpRecord(result?._meta)?.usage);
@@ -803,12 +852,46 @@ class AntigravitySession implements HarnessSession {
           stopReason: "interrupted",
         });
         break;
+      case "refusal":
       case "end_turn":
       case "max_tokens":
       case "max_turn_requests": {
+        const outcome = await turn.checkOutcome?.(reason).catch(() => undefined);
+        if (this.turn !== turn) return;
+        if (outcome) {
+          if (outcome.kind === "usage_limit" && this.profileDir) {
+            recordAntigravityQuotaHit(this.profileDir, {
+              resetAt: outcome.resetAt,
+              message: outcome.message,
+            });
+          }
+          this.failTurn(turn, outcome.message, outcome.recoverable);
+          if (outcome.brokenSession) {
+            void this.client.close().catch(() => undefined);
+          }
+          return;
+        }
+        if (reason === "refusal") {
+          const resetAt = parseAntigravityResetAt(turn.pendingText || turn.text.join(""));
+          const message = "You have reached your Antigravity quota for this period.";
+          if (this.profileDir) {
+            recordAntigravityQuotaHit(this.profileDir, { resetAt, message });
+          }
+          this.failTurn(turn, message, true);
+          return;
+        }
         if (!turn.streamed && turn.pendingText) {
           const inlineError = extractAntigravityInlineError(turn.pendingText);
           if (inlineError) {
+            const resetAt = parseAntigravityResetAt(inlineError);
+            if (
+              this.profileDir &&
+              /\b(?:RESOURCE_EXHAUSTED|QUOTA_EXHAUSTED|429|quota|usage limit|rate limit)/i.test(
+                inlineError,
+              )
+            ) {
+              recordAntigravityQuotaHit(this.profileDir, { resetAt, message: inlineError });
+            }
             this.failTurn(turn, inlineError, true);
             return;
           }
@@ -875,7 +958,7 @@ export function createAntigravityDriver(options: AntigravityDriverOptions = {}):
   const buildEnv = (
     sessionEnv?: Record<string, string>,
     unsetEnv?: readonly string[],
-  ): { env: NodeJS.ProcessEnv; apiKey?: string } => {
+  ): { env: NodeJS.ProcessEnv; apiKey?: string; profileDir: string } => {
     const merged: NodeJS.ProcessEnv = { ...process.env, ...options.env };
     const unset = new Set(unsetEnv);
     const clean: NodeJS.ProcessEnv = {};
@@ -883,13 +966,15 @@ export function createAntigravityDriver(options: AntigravityDriverOptions = {}):
       if (!REMOVED_ENV_KEYS.has(key.toUpperCase()) && !unset.has(key)) clean[key] = value;
     }
     const apiKey = sessionEnv?.GEMINI_API_KEY?.trim() || undefined;
+    const profileDir = sessionEnv?.GEMINI_HOME?.trim() || geminiDir;
     return {
       apiKey,
+      profileDir,
       env: {
         ...clean,
         ...sessionEnv,
         ...(apiKey ? { GEMINI_API_KEY: apiKey } : {}),
-        GEMINI_HOME: geminiDir,
+        GEMINI_HOME: profileDir,
         AGY_ACP_FORCE_FILE_STORAGE: "1",
         AGY_CLI_DISABLE_AUTO_UPDATE: "1",
         PYTHONUNBUFFERED: "1",
@@ -899,18 +984,23 @@ export function createAntigravityDriver(options: AntigravityDriverOptions = {}):
     };
   };
 
-  const acpArgs = (fullPermissions: boolean, logFile?: string, includeGeminiDir = true) => [
+  const acpArgs = (
+    fullPermissions: boolean,
+    logFile?: string,
+    includeGeminiDir = true,
+    dir = geminiDir,
+  ) => [
     ...prefixArgs,
     "acp",
-    ...(includeGeminiDir ? ["--gemini-dir", geminiDir] : []),
+    ...(includeGeminiDir ? ["--gemini-dir", dir] : []),
     "--app-data-dir",
     "antigravity-acp",
     ...(logFile ? ["--log-file", logFile] : []),
     ...(fullPermissions ? ["--dangerously-skip-permissions"] : []),
   ];
 
-  const ensureProfileDir = () => {
-    mkdirSync(join(geminiDir, "antigravity-acp"), { recursive: true, mode: 0o700 });
+  const ensureProfileDir = (dir = geminiDir) => {
+    mkdirSync(join(dir, "antigravity-acp"), { recursive: true, mode: 0o700 });
   };
 
   return {
@@ -965,12 +1055,12 @@ export function createAntigravityDriver(options: AntigravityDriverOptions = {}):
       const pending = pendingModels.get(key);
       if (pending) return pending;
       const listing = (async (): Promise<ModelProvider[]> => {
-        ensureProfileDir();
         const scratch = await mkdtemp(join(tmpdir(), "wildbots-agy-models-"));
-        const { env, apiKey } = buildEnv(ctx?.env, ctx?.unsetEnv);
+        const { env, apiKey, profileDir } = buildEnv(ctx?.env, ctx?.unsetEnv);
+        ensureProfileDir(profileDir);
         const client = new AcpStdio({
           command,
-          args: acpArgs(false),
+          args: acpArgs(false, undefined, true, profileDir),
           cwd: scratch,
           env,
           requestTimeoutMs: options.requestTimeoutMs ?? 30_000,
@@ -1041,10 +1131,10 @@ export function createAntigravityDriver(options: AntigravityDriverOptions = {}):
       if (otherUser && !options.allowUserSwitch) {
         throw new Error(`Antigravity must be launched by the session's OS user: ${spec.osUser}`);
       }
-      if (!otherUser) ensureProfileDir();
       const mcpServers = (spec.mcpServers ?? []).map(mcpServer);
       let env: NodeJS.ProcessEnv;
       let apiKey: string | undefined;
+      let profileDir: string | undefined;
       if (otherUser) {
         // Cross-user spawns must never inherit ambient server environment variables.
         apiKey = spec.env?.GEMINI_API_KEY?.trim() || undefined;
@@ -1056,7 +1146,8 @@ export function createAntigravityDriver(options: AntigravityDriverOptions = {}):
           PYTHONUNBUFFERED: "1",
         };
       } else {
-        ({ env, apiKey } = buildEnv(spec.env, spec.unsetEnv));
+        ({ env, apiKey, profileDir } = buildEnv(spec.env, spec.unsetEnv));
+        ensureProfileDir(profileDir);
       }
       // Service-owned 0o700 staging dir outside spec.cwd with a targeted ACL for otherUser.
       const sessionTempDir = otherUser
@@ -1068,7 +1159,7 @@ export function createAntigravityDriver(options: AntigravityDriverOptions = {}):
       let session: AntigravitySession | undefined;
       const client = new AcpStdio({
         command,
-        args: acpArgs(spec.fullPermissions, logFile, !otherUser),
+        args: acpArgs(spec.fullPermissions, logFile, !otherUser, profileDir ?? geminiDir),
         cwd: spec.cwd,
         env,
         ...(otherUser ? { osUser: otherUser, headlessFileStorage: !apiKey } : {}),
@@ -1104,6 +1195,7 @@ export function createAntigravityDriver(options: AntigravityDriverOptions = {}):
           logFile,
           options.maxRateLimitRetries ?? DEFAULT_MAX_RATE_LIMIT_RETRIES,
           options.logPollIntervalMs ?? DEFAULT_LOG_POLL_INTERVAL_MS,
+          profileDir,
         );
         return session;
       } catch (error) {

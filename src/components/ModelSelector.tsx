@@ -1,5 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { request } from "../client-api";
+import { getCachedModelCatalog, modelCatalogKey, setCachedModelCatalog } from "../app/model-cache";
 import type { NativeHarnessKind } from "../shared/harness";
 import { formatModelSlugName } from "../shared/model-name";
 import type { ModelCatalog, ModelChoice, ModelProvider } from "../shared/types";
@@ -92,12 +93,27 @@ export function ModelSelector({
 }) {
   const labelId = useId();
   const listRef = useRef<HTMLDivElement>(null);
-  const [catalog, setCatalog] = useState<ModelCatalog>();
+  const queryParams = useMemo(
+    () => ({
+      botId: profile || undefined,
+      ...(scope ? { scope } : {}),
+      ...(harness ? { harness } : {}),
+      ...(credentialId ? { credentialId } : {}),
+      ...(shared !== undefined ? { shared: (shared ? "1" : "0") as "1" | "0" } : {}),
+    }),
+    [profile, scope, harness, credentialId, shared],
+  );
+  const cacheKey = modelCatalogKey(queryParams);
+  const [catalog, setCatalog] = useState<ModelCatalog | undefined>(() =>
+    getCachedModelCatalog(cacheKey),
+  );
   const [error, setError] = useState("");
   const [retry, setRetry] = useState(0);
   const [manualRefresh, setManualRefresh] = useState(0);
   const lastRefreshPairRef = useRef(`${refreshToken}:0`);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(() => !getCachedModelCatalog(cacheKey));
+  const [refreshing, setRefreshing] = useState(false);
+  const [explicitRefresh, setExplicitRefresh] = useState(false);
   const [search, setSearch] = useState("");
   const [activeProvider, setActiveProvider] = useState<string>("all");
   const [favorites, setFavorites] = useState(initialFavorites);
@@ -115,11 +131,25 @@ export function ModelSelector({
 
   useEffect(() => {
     const controller = new AbortController();
-    setLoading(true);
-    setError("");
+    const cached = getCachedModelCatalog(cacheKey);
     const refreshPair = `${refreshToken}:${manualRefresh}`;
     const forceRefresh = refreshPair !== lastRefreshPairRef.current;
     lastRefreshPairRef.current = refreshPair;
+    if (cached && !forceRefresh) {
+      setCatalog(cached);
+      onCatalogRef.current?.(cached);
+      setLoading(false);
+      setRefreshing(true);
+      setExplicitRefresh(false);
+    } else if (!cached) {
+      setCatalog(undefined);
+      setLoading(true);
+      setExplicitRefresh(forceRefresh);
+    } else {
+      setRefreshing(true);
+      setExplicitRefresh(true);
+    }
+    setError("");
     const query: {
       botId?: string;
       scope?: "bot" | "all";
@@ -128,11 +158,7 @@ export function ModelSelector({
       shared?: "1" | "0";
       refresh?: "1";
     } = {
-      botId: profile || undefined,
-      ...(scope ? { scope } : {}),
-      ...(harness ? { harness } : {}),
-      ...(credentialId ? { credentialId } : {}),
-      ...(shared !== undefined ? { shared: shared ? "1" : "0" } : {}),
+      ...queryParams,
       ...(forceRefresh ? { refresh: "1" } : {}),
     };
     void request("GET /models", {
@@ -143,17 +169,22 @@ export function ModelSelector({
         if (controller.signal.aborted) return;
         if (!Array.isArray(result.providers))
           throw new Error("The server returned an unreadable model catalog.");
+        setCachedModelCatalog(cacheKey, result);
         setCatalog(result);
         onCatalogRef.current?.(result);
       })
       .catch((e: Error) => {
-        if (!controller.signal.aborted) setError(e.message);
+        if (!controller.signal.aborted && (!cached || forceRefresh)) setError(e.message);
       })
       .finally(() => {
-        if (!controller.signal.aborted) setLoading(false);
+        if (!controller.signal.aborted) {
+          setLoading(false);
+          setRefreshing(false);
+          setExplicitRefresh(false);
+        }
       });
     return () => controller.abort();
-  }, [profile, scope, harness, credentialId, shared, retry, refreshToken, manualRefresh]);
+  }, [cacheKey, queryParams, retry, refreshToken, manualRefresh]);
 
   const effectiveHarness = value.harness || currentHarness || catalog?.harness;
   const sameChoice = (left: ModelChoice, right: ModelChoice) => {
@@ -237,12 +268,13 @@ export function ModelSelector({
         ? "No models match your search."
         : "No connected models were reported. Connect Codex, Claude, or another provider, then retry."
       : "";
-  const statusMessage = loading
-    ? "Loading models…"
-    : error
-      ? ""
-      : emptyMessage ||
-        `${resultCount} ${resultCount === 1 ? "model" : "models"} ${query ? "match your search" : "available"}.`;
+  const statusMessage =
+    loading || (refreshing && explicitRefresh)
+      ? "Loading models…"
+      : error
+        ? ""
+        : emptyMessage ||
+          `${resultCount} ${resultCount === 1 ? "model" : "models"} ${query ? "match your search" : "available"}.`;
 
   const toggleFavorite = async (choice: ModelChoice) => {
     if (savingFavorite) return;
@@ -384,12 +416,12 @@ export function ModelSelector({
             className="model-refresh"
             aria-label="Refresh models"
             title="Refresh models"
-            disabled={loading}
+            disabled={loading || refreshing}
             onClick={() => {
               setManualRefresh((n) => n + 1);
             }}
           >
-            <Icon name="refresh" size={18} className={loading ? "spin" : undefined} />
+            <Icon name="refresh" size={18} className={loading || refreshing ? "spin" : undefined} />
           </Button>
         )}
       </div>

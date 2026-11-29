@@ -14,6 +14,12 @@ import type {
   ServiceTier,
 } from "../shared/types";
 import { harnessLabel } from "../app/harness";
+import {
+  getCachedInferenceSettings,
+  prefetchInferenceSettings,
+  prefetchModelCatalog,
+  setCachedInferenceSettings,
+} from "../app/model-cache";
 import { ProviderConnectDialog } from "../app/panels";
 import { Icon } from "./Icon";
 import { ModelChipFace, modelChipTitle } from "./ModelChip";
@@ -75,7 +81,9 @@ export function ChatModelPicker({
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [settings, setSettings] = useState<InferenceSettings>();
+  const [settings, setSettings] = useState<InferenceSettings | undefined>(() =>
+    getCachedInferenceSettings(bot.id),
+  );
   const [settingsError, setSettingsError] = useState("");
   const [settingsBusy, setSettingsBusy] = useState(false);
   const [settingsErrorScope, setSettingsErrorScope] = useState("Conversation settings");
@@ -119,25 +127,44 @@ export function ChatModelPicker({
     setConfirm(null);
     setConnectHarness(null);
     setSettingsBusy(false);
+    setSettings(getCachedInferenceSettings(bot.id));
   }, [bot.id]);
   useEffect(() => {
     if (blocked) {
       setOpen(false);
       setConfirm(null);
+      return;
     }
-  }, [blocked]);
+    // Warm both catalogs immediately on load so opening the picker renders instantly.
+    const controller = new AbortController();
+    void prefetchModelCatalog({ botId: bot.id, scope: "all" })
+      .then((value) => {
+        if (!controller.signal.aborted) setCatalog(value);
+      })
+      .catch(() => {});
+    void prefetchInferenceSettings(bot.id)
+      .then((value) => {
+        if (!controller.signal.aborted) setSettings(value);
+      })
+      .catch(() => {});
+    return () => controller.abort();
+  }, [blocked, bot.id]);
   useEffect(() => {
     setError("");
     if (!open) return;
     const controller = new AbortController();
-    setSettings(undefined);
+    const cached = getCachedInferenceSettings(bot.id);
+    if (cached) setSettings(cached);
     setSettingsError("");
     void request("GET /bots/:id/inference", { params: { id: bot.id }, signal: controller.signal })
       .then((value) => {
-        if (!controller.signal.aborted) setSettings(value);
+        if (!controller.signal.aborted) {
+          setCachedInferenceSettings(bot.id, value);
+          setSettings(value);
+        }
       })
       .catch((cause) => {
-        if (!controller.signal.aborted) setSettingsError((cause as Error).message);
+        if (!controller.signal.aborted && !cached) setSettingsError((cause as Error).message);
       });
     return () => controller.abort();
   }, [open, bot.id]);
@@ -153,6 +180,7 @@ export function ChatModelPicker({
         params: { id: target },
         body: update,
       });
+      setCachedInferenceSettings(target, value);
       if (current.current === target) setSettings(value);
     } catch (cause) {
       if (current.current === target) setSettingsError((cause as Error).message);
@@ -312,44 +340,16 @@ export function ChatModelPicker({
               <Icon name="close" size={20} />
             </Button>
           </header>
-          <div className="model-selection-heading">
-            <p>
-              {bot.shared
-                ? "Shared assistant. Changes for everyone."
-                : "Applies to this assistant."}
-            </p>
-          </div>
-          <p role="status" className={busy ? "model-save-status muted" : "sr-only"}>
-            {busy ? "Saving model…" : ""}
-          </p>
-          <ModelSelector
-            inline
-            scope="all"
-            value={{
-              provider: bot.provider || "",
-              model: bot.model,
-              ...(bot.harness ? { harness: bot.harness } : {}),
-            }}
-            profile={bot.id}
-            currentHarness={bot.harness}
-            crossHarnessDisabled={turnActive}
-            refreshToken={refreshToken}
-            favorites={bootstrap.preferences.modelFavorites || []}
-            disabled={busy || settingsBusy}
-            onChange={(choice) => void save(choice)}
-            onFavoritesSaved={onSaved}
-            onCatalog={setCatalog}
-            onConnectProvider={(targetHarness) => setConnectHarness(targetHarness)}
-          />
-          {error && (
-            <FormMessage ref={modelError} tabIndex={-1} className="model-update-error" tone="error">
-              <strong>Model change</strong>
-              <span>{error}</span>
-            </FormMessage>
-          )}
           {showInferenceBody && (
             <div className="inference-controls" aria-busy={settingsBusy}>
-              <p className="inference-scope">This conversation</p>
+              <div className="inference-controls-head">
+                <p className="inference-scope">This conversation</p>
+                {settingsBusy && (
+                  <span role="status" className="muted">
+                    <Icon name="spinner" className="spin" size={14} /> Saving…
+                  </span>
+                )}
+              </div>
               {settings ? (
                 <>
                   {showReasoning &&
@@ -426,11 +426,6 @@ export function ChatModelPicker({
                   </span>
                 )
               )}
-              {settingsBusy && (
-                <span role="status">
-                  <Icon name="spinner" className="spin" size={14} /> Saving…
-                </span>
-              )}
               {settingsError && !settings && (
                 <FormMessage
                   ref={inferenceError}
@@ -442,6 +437,41 @@ export function ChatModelPicker({
                 </FormMessage>
               )}
             </div>
+          )}
+          <div className="model-selection-heading">
+            <p>
+              {bot.shared
+                ? "Shared assistant. Changes for everyone."
+                : "Applies to this assistant."}
+            </p>
+          </div>
+          <p role="status" className={busy ? "model-save-status muted" : "sr-only"}>
+            {busy ? "Saving model…" : ""}
+          </p>
+          <ModelSelector
+            inline
+            scope="all"
+            value={{
+              provider: bot.provider || "",
+              model: bot.model,
+              ...(bot.harness ? { harness: bot.harness } : {}),
+            }}
+            profile={bot.id}
+            currentHarness={bot.harness}
+            crossHarnessDisabled={turnActive}
+            refreshToken={refreshToken}
+            favorites={bootstrap.preferences.modelFavorites || []}
+            disabled={busy || settingsBusy}
+            onChange={(choice) => void save(choice)}
+            onFavoritesSaved={onSaved}
+            onCatalog={setCatalog}
+            onConnectProvider={(targetHarness) => setConnectHarness(targetHarness)}
+          />
+          {error && (
+            <FormMessage ref={modelError} tabIndex={-1} className="model-update-error" tone="error">
+              <strong>Model change</strong>
+              <span>{error}</span>
+            </FormMessage>
           )}
         </PopoverContent>
         {confirm && (

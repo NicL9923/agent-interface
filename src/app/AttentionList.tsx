@@ -20,6 +20,7 @@ export function AttentionList({
   assistantName,
   disconnected,
   report,
+  onDone,
 }: {
   conversation: Conversation | null | undefined;
   botId: string;
@@ -28,6 +29,7 @@ export function AttentionList({
   assistantName?: string;
   disconnected: boolean;
   report: (message: string) => void;
+  onDone?: () => void;
 }) {
   const settled = useSettledRequests(botId);
   const listed = new Set(conversation?.attention?.map((request) => request.id));
@@ -90,6 +92,7 @@ export function AttentionList({
             disconnected={disconnected}
             botId={botId}
             report={report}
+            onDone={onDone}
           />
         ),
       )}

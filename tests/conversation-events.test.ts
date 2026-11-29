@@ -1537,4 +1537,41 @@ describe("roster compatibility and household events", () => {
     s.rosterChanged();
     await events.until(() => events.done);
   });
+
+  it("notifies open chat streams immediately on action confirmation creation and decision without throttling", async () => {
+    const s = await setup();
+    const events = await stream(`${s.base}/api/bots/shared/events?inflight=3`, s.cookie);
+    await events.until(() => events.text.includes("retry"));
+
+    // Fire an ordinary change first to arm the 1-second throttle window.
+    s.change("shared");
+    await pass(0);
+    expect(events.notices()).toBe(1);
+
+    // Creating a pending confirmation bypasses the 1-second throttle immediately.
+    const created = s.store.confirmations.createPending({
+      botId: "shared",
+      kind: "send_email",
+      title: "Send update email",
+      summary: "Send the weekly summary to the household.",
+    });
+    await pass(0);
+    expect(events.notices()).toBe(2);
+
+    // Deciding the confirmation also notifies immediately.
+    const decided = await fetch(`${s.base}/api/bots/shared/confirmations/${created.id}`, {
+      method: "POST",
+      headers: {
+        cookie: s.cookie,
+        origin,
+        "x-csrf-token": s.csrfToken,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ decision: "approved" }),
+    });
+    expect(decided.status).toBe(200);
+    await pass(0);
+    expect(events.notices()).toBeGreaterThanOrEqual(3);
+    await events.close();
+  });
 });

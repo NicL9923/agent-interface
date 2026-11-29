@@ -61,7 +61,6 @@ private final class NativeMockServer: FakeHost, @unchecked Sendable {
     private var heldOnce: Set<String> = []
     private var fileOwners: [String: [String]] = [:]
     private var readAnchor = "message-one"
-    private var upgradeResponseStatus = 200
     private var etags = false
     private var forcedNotModified = 0
     private var notModifiedCount = 0
@@ -99,7 +98,6 @@ private final class NativeMockServer: FakeHost, @unchecked Sendable {
     func hideBot() { lock.withLock { botHidden = true } }
     /// Answers the next reads as if an assistant turned private while they ran.
     func answerAssistantsChanged(times: Int) { lock.withLock { assistantsChanged = times } }
-    func setUpgradeResponseStatus(_ status: Int) { lock.withLock { upgradeResponseStatus = status } }
     func hold(_ path: String) { _ = lock.withLock { heldPaths.insert(path) } }
     /// Answers the held request with a server error, without acting on it.
     /// Answers every draft save with a server error, without acting on it.
@@ -441,10 +439,6 @@ private final class NativeMockServer: FakeHost, @unchecked Sendable {
             let failure = lock.withLock { (status: logoutStatus, code: logoutCode) }
             status = failure.status
             if status != 200 { data = Self.errorBody("Sign in required", code: failure.code) }
-        }
-        else if path.hasPrefix("/api/hermes/upgrade") {
-            status = lock.withLock { upgradeResponseStatus }
-            data = status == 200 ? Self.json(["available": true, "phase": "ready", "current": ["revision": "current"], "candidate": ["revision": "candidate"], "message": "Update checked", "checks": [["id": "compatibility", "label": "Compatibility", "status": "passed"]], "canCheck": true, "canInstall": true, "canRetry": true, "canCancel": false, "canRestartService": true, "operationId": "failed-update", "busyBots": []]) : Self.json(["error": "Synthetic update failure"])
         }
         let validation = lock.withLock { () -> (etag: String, notModified: Bool)? in
             guard etags, request.httpMethod == "GET", status == 200 else { return nil }

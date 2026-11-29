@@ -28,11 +28,13 @@ export function AttentionCard({
   request,
   botId,
   report,
+  onDone,
   disconnected = false,
 }: {
   request: AttentionRequest;
   botId: string;
   report: (message: string) => void;
+  onDone?: () => void;
   disconnected?: boolean;
 }) {
   // Hermes's recommended option starts chosen for a single-choice question, so one tap or Enter sends it.
@@ -140,6 +142,7 @@ export function AttentionCard({
             })
               .then(() => {
                 setSettled(true);
+                onDone?.();
                 reactAvatar(botId, "cheer");
               })
               .catch((error) => report(error.message))

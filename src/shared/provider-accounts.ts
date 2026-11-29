@@ -29,6 +29,19 @@ export interface ProviderAccount {
   canManage: boolean;
 }
 
+export type ProviderUpdateState = "idle" | "running" | "succeeded" | "failed";
+
+export interface ProviderUpdateInfo {
+  latestVersion?: string;
+  updateAvailable: boolean;
+  canUpdate: boolean;
+  state: ProviderUpdateState;
+  message?: string;
+  startedAt?: string;
+  finishedAt?: string;
+  manualCommand?: string;
+}
+
 export interface ProviderMethodInfo {
   harness: NativeHarnessKind;
   displayName: string;
@@ -43,6 +56,13 @@ export interface ProviderMethodInfo {
   /** True when the host's default CLI home (~/.codex, ~/.claude, etc.) is already signed in. */
   hostLoginDetected?: boolean;
   hostLoginLabel?: string;
+  /** CLI release check and in-app update capability/status. */
+  update?: ProviderUpdateInfo;
+}
+
+export interface ProviderUpdateResult {
+  method: ProviderMethodInfo;
+  message: string;
 }
 
 export interface ProviderAccountsOverview {

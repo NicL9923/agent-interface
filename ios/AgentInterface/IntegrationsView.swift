@@ -45,7 +45,6 @@ struct IntegrationConnection: Codable, Equatable, Identifiable {
     botIds.isEmpty ? "This assistant" : botIds.map { name($0) ?? $0 }.joined(separator: ", ")
   }
   var recommendsConnect: Bool { ["not_connected", "unsupported", "expired", "missing_permission"].contains(status) }
-  var recommendsCheck: Bool { ["configured", "unavailable"].contains(status) }
   var statusTint: Color {
     if status == "connected" { return Palette.accent }
     if ["expired", "missing_permission", "unavailable"].contains(status) { return Palette.attention }
@@ -54,7 +53,7 @@ struct IntegrationConnection: Codable, Equatable, Identifiable {
   var statusLabel: String {
     switch status {
     case "connected": "Connected"
-    case "configured": "Configured · not checked"
+    case "configured": "Configured"
     case "expired": "Expired"
     case "missing_permission": "Permission needed"
     case "unavailable": "Unavailable"
@@ -334,21 +333,14 @@ struct IntegrationsView: View {
           }
         }.font(.footnote)
       }
-      ForEach(connection.recommendsCheck ? ["check", "connect"] : ["connect", "check"], id: \.self) { operation in
-        if operation == "connect" && connection.actions.connect {
-          let connectButton = Button(["not_connected", "unsupported"].contains(connection.status) ? "Connect" : "Reconnect") {
-            fields = Dictionary(uniqueKeysWithValues: connection.setup.compactMap { field in field.defaultValue.map { (field.key, $0) } })
-            editingScope = (connection.scope == "household" && catalog?.allowsHousehold != true) ? "bot" : (connection.scope ?? "bot")
-            if connection.setup.isEmpty { Task { await operate(connection, "connect") } } else { editing = connection }
-          }.disabled(busy || !canManage || flow?.status == "pending")
-          if connection.recommendsConnect { connectButton.buttonStyle(.accentProminent) }
-          else { connectButton }
-        }
-        if operation == "check" && connection.actions.check {
-          let checkButton = Button("Check connection") { Task { await operate(connection, "check") } }.disabled(busy)
-          if connection.recommendsCheck { checkButton.buttonStyle(.accentProminent) }
-          else { checkButton }
-        }
+      if connection.actions.connect {
+        let connectButton = Button(["not_connected", "unsupported"].contains(connection.status) ? "Connect" : "Reconnect") {
+          fields = Dictionary(uniqueKeysWithValues: connection.setup.compactMap { field in field.defaultValue.map { (field.key, $0) } })
+          editingScope = (connection.scope == "household" && catalog?.allowsHousehold != true) ? "bot" : (connection.scope ?? "bot")
+          if connection.setup.isEmpty { Task { await operate(connection, "connect") } } else { editing = connection }
+        }.disabled(busy || !canManage || flow?.status == "pending")
+        if connection.recommendsConnect { connectButton.buttonStyle(.accentProminent) }
+        else { connectButton }
       }
       if connection.actions.disconnect {
         Button("Disconnect", role: .destructive) { disconnecting = connection; showDisconnect = true }

@@ -6,12 +6,13 @@ import {
 } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync } from "node:fs";
-import { hostname, userInfo } from "node:os";
+import { hostname } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import type { Config } from "./config.js";
 import { httpError } from "./http-error.js";
+import { resolvePosixUser } from "./posix-user.js";
 
 const execFileAsync = promisify(execFile);
 const host = fileURLToPath(
@@ -70,7 +71,7 @@ export class SystemTerminal {
   }
 
   constructor(private readonly config: Config["computerTerminal"]) {
-    this.target = `${userInfo().username}@${hostname()}${config ? ` · ${config.cwd}` : ""}`;
+    this.target = `${resolvePosixUser().username}@${hostname()}${config ? ` · ${config.cwd}` : ""}`;
     this.dependencies = Boolean(
       config &&
       existsSync(host) &&

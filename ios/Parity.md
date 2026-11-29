@@ -7,9 +7,8 @@ ledger remains the repository's single source for tested code-state hashes.
 
 > **Hermes is retired.** The server now owns assistants, transcripts, memory, routines and
 > group rooms through its native harness runtime. Rows below that name Hermes record what
-> the app did and was tested against at that date, not the current platform. The
-> "Hermes updates" row describes a settings entry with no server route behind it today; it is
-> dead UI awaiting removal, not a supported feature.
+> the app did and was tested against at that date, not the current platform. The legacy
+> "Hermes updates" screen and its unused models have been removed.
 
 The October 16 parity update aligns home, account Settings, conversation turns,
 the composer, model selection, artifacts and Today with the web client. Device
