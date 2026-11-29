@@ -168,7 +168,7 @@ import XCTest
     retry.tapWhenReady()
     let refused = app.staticTexts["retryRefused"]
     XCTAssertTrue(refused.waitForExistence(timeout: 10))
-    XCTAssertEqual(refused.label, "Hermes didn't take the retry. The gate service is offline.")
+    XCTAssertEqual(refused.label, "The server didn't take the retry. The gate service is offline.")
     XCTAssertTrue(retry.waitForDisappearance(), "A refused retry stays refused")
     XCTAssertEqual(composer.value as? String, "My note", "Nothing changes the draft by itself")
     try capture(app, "retry-refused")

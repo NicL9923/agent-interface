@@ -30,7 +30,7 @@ extension AppStore {
   func householdConnectionLost(offline: Bool) -> Bool { offline || (!householdConnected && !sessionExpired) }
   /// Why a new assistant cannot be created now, or nil when it can.
   var assistantSetupBlock: String? {
-    if !householdConnected { return "Assistant setup is unavailable while Hermes is disconnected." }
+    if !householdConnected { return "Assistant setup is unavailable while the server is disconnected." }
     return supports(.botConfiguration) ? nil : reason(.botConfiguration)
   }
 }
@@ -174,14 +174,14 @@ struct HermesConnectionPanel: View {
         }.buttonStyle(.accentProminent).controlSize(.large).disabled(busy).accessibilityIdentifier("reconnectNow")
       }
       details
-    }.frame(maxWidth: 520).frame(maxWidth: .infinity).accessibilityElement(children: .contain).accessibilityLabel("Hermes connection")
+    }.frame(maxWidth: 520).frame(maxWidth: .infinity).accessibilityElement(children: .contain).accessibilityLabel("Server connection")
       .accessibilityIdentifier("connectionPanel")
   }
   private var steps: some View {
     VStack(alignment: .leading, spacing: 12) {
       step("✓", "You're signed in", "Your household account is ready.")
-      step("2", "Connect the app to Hermes", "Guided setup checks the address, access and compatibility before saving.")
-      step("3", "Pick up with your assistants", "Their existing conversations stay in Hermes.")
+      step("2", "Connect the app to the server", "Guided setup checks the address, access and compatibility before saving.")
+      step("3", "Pick up with your assistants", "Their existing conversations stay on the server.")
     }.frame(maxWidth: .infinity, alignment: .leading)
   }
   private func step(_ mark: String, _ title: String, _ detail: String) -> some View {
@@ -197,7 +197,7 @@ struct HermesConnectionPanel: View {
   private var details: some View {
     DisclosureGroup(copy.setup ? "Set up this installation" : "Connection details") {
       VStack(alignment: .leading, spacing: 8) {
-        if let address = connection?.address { Text("Hermes address: \(address)").textSelection(.enabled) }
+        if let address = connection?.address { Text("Server address: \(address)").textSelection(.enabled) }
         if let detail = connection?.detail, !detail.isEmpty { Text(detail) }
         if let last = connection?.lastConnectedAt, !When.format(last).isEmpty { Text("Last connected \(When.format(last, inline: true)).") }
         if copy.setup { setupCommand }
@@ -252,5 +252,5 @@ struct HomeEmptyDetail: View {
 
 enum HomeCopy {
   static let emptyTitle = "Welcome home"
-  static let emptySubtitle = "Your assistants will appear here when Hermes is connected."
+  static let emptySubtitle = "Your assistants will appear here when the server is connected."
 }

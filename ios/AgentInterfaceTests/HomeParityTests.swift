@@ -77,7 +77,7 @@ import XCTest
     XCTAssertEqual(WelcomeCopy.signInDetail, "Sign in to return to your household conversations.")
     XCTAssertEqual(WelcomeCopy.checkingSignIn, "Checking sign-in…")
     XCTAssertEqual(HomeCopy.emptyTitle, "Welcome home")
-    XCTAssertEqual(HomeCopy.emptySubtitle, "Your assistants will appear here when Hermes is connected.")
+    XCTAssertEqual(HomeCopy.emptySubtitle, "Your assistants will appear here when the server is connected.")
   }
   // MARK: Home sections and following, from the assistant card
   private func sections(_ pairs: (String, [String])...) -> Preferences {
@@ -128,7 +128,7 @@ import XCTest
   }
   @MainActor func testBlockedAssistantSetupAlwaysSaysWhy() throws {
     XCTAssertNil(try store().assistantSetupBlock)
-    XCTAssertEqual(try store(connected: false).assistantSetupBlock, "Assistant setup is unavailable while Hermes is disconnected.")
+    XCTAssertEqual(try store(connected: false).assistantSetupBlock, "Assistant setup is unavailable while the server is disconnected.")
     XCTAssertEqual(try store(setup: false).assistantSetupBlock, "Hermes is too old for assistant setup.")
   }
   @MainActor func testOneMinuteClockUpdatesEveryLabelAtOnce() {

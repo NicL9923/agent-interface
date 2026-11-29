@@ -2,9 +2,9 @@
 
 ## Status (November 23, 2026)
 
-Waves 1–4 establish Bun 1.4.5, TypeScript, Effect 4, and SQLite as the WildBots
+Waves 1–4 establish Bun (pinned in `.bun-version`), TypeScript, Effect 4, and SQLite as the WildBots
 server stack. The app owns its transcript and uses `node:sqlite` with FTS5 for
-search. The [Bun hosting procedure](Hosting.md#running-wildbots-on-bun-145)
+search. The [Bun hosting procedure](Hosting.md#the-pinned-bun)
 covers the server bundle, service configuration, and rollback.
 
 Four harness drivers adapt MIT-licensed code from [T3 Code](https://github.com/pingdotgg/t3code).

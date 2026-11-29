@@ -10,7 +10,7 @@ This repository evolved through three distinct chapters:
 
 1. **Household client for Hermes.** WildBots started as `agent-interface`, a web and native SwiftUI iOS client sitting in front of a shared upstream Hermes installation. That first chapter built the household experience: Google sign-in with an allowlist, personal vs. shared assistant privacy boundaries, Main Assistant and quiet check-ins, durable send receipts, offline service-worker caching, drawn animated avatars, Web Push and APNs/Live Activities, group chats, encrypted logins, and a shared VPS desktop + system terminal.
 2. **Multi-harness & ACP wrapper.** Rather than staying tied to a single upstream agent daemon, we introduced a unified `HarnessDriver` architecture (`src/server/harness/`) that wraps modern CLI/protocol agents directly: **Antigravity** (ACP stdio JSON-RPC), **Codex** (app-server JSON-RPC), **Claude Code** (stream-json), **Grok**, and **Pi** (including automatic OpenRouter fallback). At the same time, we moved transcripts, message queues, persistent memory, skills, routines, group chat coordination, and AES-256-GCM encrypted secrets into WildBots' own SQLite database, exposed to every harness through a localhost **WildBots MCP** server (`src/server/mcp/wildbots-mcp.ts`).
-3. **Native platform & Hermes retirement.** Once every household assistant, transcript, memory, routine, group room, and vault login was migrated to SQLite, we retired Hermes completely — removing the Hermes gateway client, Python add-on, upgrade runner, and migration scaffolding (~101,000 lines deleted), switching production to Bun 1.4.5, and wiring the remaining platform capabilities directly into `HarnessRuntime`:
+3. **Native platform & Hermes retirement.** Once every household assistant, transcript, memory, routine, group room, and vault login was migrated to SQLite, we retired Hermes completely — removing the Hermes gateway client, Python add-on, upgrade runner, and migration scaffolding (~101,000 lines deleted), switching production to Bun (pinned in `.bun-version`), and wiring the remaining platform capabilities directly into `HarnessRuntime`:
    - **Native Shared Computer:** `Xtigervnc` + Chrome/Chromium DevTools Protocol (CDP) supervised directly by the server with a zero-dependency TCP-to-WebSocket RFB bridge (`/api/computer/desktop/ws`), human takeover / release control, and browser automation MCP tools.
    - **Vault-Safe Browser Sign-In:** Encrypted website logins (`bot_secrets` with AES-256-GCM) usable via `vault_list_logins`, `vault_login_fill`, and `vault_totp_fill` MCP tools — verifying exact origin match inside the browser page before filling, never exposing plaintext passwords or TOTP seeds to models or logs.
    - **Native Integrations & Custom MCP Manager:** Per-assistant API keys and custom HTTP MCP servers (`none` or encrypted `bearer` auth) managed through `/api/integrations*` and attached automatically to each assistant's harness sessions.
@@ -88,7 +88,7 @@ Web Push notifications switch an open window directly to the chat without reload
 
 ## Run locally
 
-Use Node 24.22+ (or 26.13+) and pnpm (`.node-version` selects the tested Node 24 LTS release; `packageManager` pins pnpm), or Bun 1.4.5+ for the bundled production server.
+Use Node 24.22+ (or 26.13+) and pnpm (`.node-version` selects the tested Node 24 LTS release; `packageManager` pins pnpm), or the Bun in `.bun-version` for the bundled production server.
 
 ```sh
 pnpm install --frozen-lockfile

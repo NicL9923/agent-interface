@@ -165,7 +165,7 @@ struct StatusDock: View {
         if !offline && !chatOnly {
           DisclosureGroup(copy.setup ? "Set up this installation" : "Connection details") {
             VStack(alignment: .leading, spacing: 8) {
-              if let address = connection?.address { Text("Hermes address: \(address)").textSelection(.enabled) }
+              if let address = connection?.address { Text("Server address: \(address)").textSelection(.enabled) }
               if let detail = connection?.detail, !detail.isEmpty { Text(detail) }
               if let last = connection?.lastConnectedAt, !When.format(last).isEmpty { Text("Last connected \(When.format(last, inline: true)).") }
               if copy.setup {

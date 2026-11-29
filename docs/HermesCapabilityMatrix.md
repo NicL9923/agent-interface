@@ -254,7 +254,7 @@ enabled state through `hermes_cli.plugins._get_enabled_plugins` and
 `_get_disabled_plugins`, the readers Hermes's own loader uses; those private names
 are checked against Hermes 0.15.2 source only, and their absence fails closed. An
 older Hermes without the module reports live voice as unavailable. See
-[Hosting](Hosting.md#live-voice-plugin).
+[Hosting](Hosting.md#live-talk-and-voice).
 
 A spoken Talk request that starts a new turn passes `voice_turn: true` to native
 `prompt.submit`, which Hermes `ed1afb082e` stores for the turn

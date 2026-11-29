@@ -239,10 +239,10 @@ struct RoutineRunCard: View, Equatable {
       }.font(.caption).foregroundStyle(Palette.messageMetadata)
         .accessibilityElement(children: .combine).accessibilityIdentifier("routineRunStatus")
       if run.status == .failed, let failure = run.error { Text(failure).font(.footnote).foregroundStyle(Palette.danger) }
-      if run.deliveryFailed { Text("Hermes couldn't deliver this output where the routine sends it.").font(.footnote).foregroundStyle(Palette.muted) }
+      if run.deliveryFailed { Text("The server couldn't deliver this output where the routine sends it.").font(.footnote).foregroundStyle(Palette.muted) }
       if let error { Text(error).font(.footnote).foregroundStyle(Palette.danger) }
       else if let output {
-        if output.previewOnly { Text("Hermes saved a preview of this script run. The full output stays in its cron output files.").font(.footnote).foregroundStyle(Palette.muted) }
+        if output.previewOnly { Text("The server saved a preview of this script run. The full output stays in its cron output files.").font(.footnote).foregroundStyle(Palette.muted) }
         if output.messages.isEmpty { Text("No output was saved for this run.").font(.footnote).foregroundStyle(Palette.muted) }
         ForEach(output.messages) { message in
           MarkdownView(text: message.text)

@@ -82,7 +82,7 @@ import XCTest
       id: "d", name: "message_agent", arguments: "not json", status: "running")))
     XCTAssertEqual(sending.target, "another assistant")
     XCTAssertEqual(sending.summary, "Sending message…")
-    XCTAssertEqual(sending.response, "Waiting for Hermes to report delivery.")
+    XCTAssertEqual(sending.response, "Waiting for the server to report delivery.")
 
     let failed = AgentHandoff(message: Message(id: "e", role: "assistant", text: "", toolCall: ToolCall(
       id: "f", name: "message_agent", status: "failed", error: "Unknown assistant")))
@@ -156,8 +156,8 @@ import XCTest
     XCTAssertEqual(ToolActivityView.status("failed", connected: true), "Failed")
     XCTAssertEqual(ToolActivityView.status("completed", connected: false), "Completed")
     let running = ToolCall(id: "c", name: "search", status: "running")
-    XCTAssertEqual(ToolActivityView.waiting(running, result: nil, connected: true), "Waiting for the result from Hermes.")
-    XCTAssertEqual(ToolActivityView.waiting(running, result: nil, connected: false), "The current tool status will be checked when Hermes reconnects.")
+    XCTAssertEqual(ToolActivityView.waiting(running, result: nil, connected: true), "Waiting for the result from the server.")
+    XCTAssertEqual(ToolActivityView.waiting(running, result: nil, connected: false), "The current tool status will be checked when the server reconnects.")
     XCTAssertNil(ToolActivityView.waiting(running, result: "partial", connected: true))
     XCTAssertNil(ToolActivityView.waiting(ToolCall(id: "d", name: "search", status: "completed"), result: nil, connected: true))
   }

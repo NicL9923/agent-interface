@@ -136,7 +136,7 @@ struct DiscoveryView: View {
       if busy { ProgressView() }
       if let page {
         Section {
-          Text("Read from Hermes. This view does not change the assistant's active conversation.").font(.footnote).foregroundStyle(Palette.muted)
+          Text("Read from the server. This view does not change the assistant's active conversation.").font(.footnote).foregroundStyle(Palette.muted)
           Button(pinned.contains(bookmark(page)) ? "Saved" : "Save conversation") {
             savePointer(SavedPointer(botId: page.botId, kind: "session", sessionId: page.sessionId, title: knownConversationTitle(page.botId, page.sessionId)))
           }.buttonStyle(.bordered).tint(Palette.messageMetadata).controlSize(.regular).frame(minHeight: 44).disabled(busy || pinned.contains(bookmark(page)))
@@ -445,7 +445,7 @@ struct DiscoveryView: View {
       }
       guard historyRequest == request, scope == store.scope else { return }
       let messageId = result.targetMessageId ?? requestedMessage
-      if let messageId,!result.messages.contains(where:{$0.id==messageId}) { throw APIError(message:"The saved reply is unavailable. Its original history changed in Hermes.",status:404) }
+      if let messageId,!result.messages.contains(where:{$0.id==messageId}) { throw APIError(message:"The saved reply is unavailable. Its original history changed on the server.",status:404) }
       savedMessage=messageId;pageTitle=title;page=result;if messageId != nil { scrollRequest=UUID() }
     }
   }
@@ -521,7 +521,7 @@ struct ActionReceiptView:View {
   var body:some View {
     DisclosureGroup("\(label) · \(call.name)") {
       Text("Outcome reported by the tool. Review its result to confirm what changed.").font(.caption).foregroundStyle(Palette.muted)
-      ToolOutputView(text: call.error ?? call.result ?? "Hermes did not report an outcome.", label: "Result from \(call.name)").font(.footnote)
+      ToolOutputView(text: call.error ?? call.result ?? "No outcome was reported.", label: "Result from \(call.name)").font(.footnote)
       ForEach(["url", "html_url", "web_url", "link"], id: \.self) { key in
         if let value = result[key] as? String, let url = URL(string: value), ["https", "http"].contains(url.scheme?.lowercased() ?? "") {
           Link("Open reported result", destination: url)
