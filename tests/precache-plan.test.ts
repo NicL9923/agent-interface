@@ -95,6 +95,19 @@ describe("service worker precache plan", () => {
     expect([...install, ...warm].filter((file) => onDemand.includes(file))).toEqual([]);
   });
 
+  it("caches self-hosted fonts on first use instead of eagerly precaching them", () => {
+    const withFonts = [
+      ...files,
+      "fonts/PlusJakartaSans-Variable.woff2",
+      "fonts/JetBrainsMono-Variable.woff2",
+    ];
+    const { onDemand, install, warm } = precachePlan(manifest, withFonts);
+    expect(onDemand).toContain("fonts/PlusJakartaSans-Variable.woff2");
+    expect(onDemand).toContain("fonts/JetBrainsMono-Variable.woff2");
+    expect([...install, ...warm]).not.toContain("fonts/PlusJakartaSans-Variable.woff2");
+    expect([...install, ...warm]).not.toContain("fonts/JetBrainsMono-Variable.woff2");
+  });
+
   it("leaves voice previews to the network, so no visit downloads them unasked", () => {
     const { network } = precachePlan(manifest, files);
     expect(network).toEqual(["voice-previews/cedar.m4a", "voice-previews/marin.m4a"]);

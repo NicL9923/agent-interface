@@ -2,6 +2,10 @@
 // by the path it resolved, which is outside the project when node_modules is a symlink (`../../shared/node_modules/...`,
 // or an absolute path), so the match is on the directory name, not on the manifest key's start.
 const onDemandSources = /(?:^|[\\/])node_modules[\\/]@(?:novnc|xterm)[\\/]/;
+// Self-hosted webfonts (Plus Jakarta Sans for non-Apple UI, JetBrains Mono fallback for code):
+// keep out of eager install so devices that resolve native/local fonts never download them,
+// while still caching them on first use for devices that do.
+const onDemandPublic = /^fonts\//;
 // Voice previews in assistant settings: 300 KB of audio that few visits play. Media elements fetch
 // with Range requests, which a cached full response would answer wrongly in Safari, so the worker
 // leaves them to the network.
@@ -81,10 +85,11 @@ export function precachePlan(manifest, files) {
     ),
   );
   const cached = files.filter((file) => !networkOnly.test(file));
+  const isOnDemand = (file) => adminOnly.has(file) || onDemandPublic.test(file);
   return {
-    install: cached.filter((file) => !lazy.has(file) && !adminOnly.has(file)),
-    warm: cached.filter((file) => lazy.has(file)),
-    onDemand: cached.filter((file) => adminOnly.has(file)),
+    install: cached.filter((file) => !lazy.has(file) && !isOnDemand(file)),
+    warm: cached.filter((file) => lazy.has(file) && !onDemandPublic.test(file)),
+    onDemand: cached.filter(isOnDemand),
     network: files.filter((file) => networkOnly.test(file)),
   };
 }
