@@ -1,17 +1,10 @@
-import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { constants, lstatSync, mkdirSync, realpathSync } from "node:fs";
-import { lstat, open, rm } from "node:fs/promises";
-import { basename, dirname, join, resolve } from "node:path";
-import { Readable } from "node:stream";
-import { promisify } from "node:util";
 import {
   Conflict,
   InvalidInput,
   NotFound,
   assistantNameMessage,
   assistantNotFoundMessage,
-  fileNotFoundMessage,
   interruptionPendingMessage,
   nothingToStopMessage,
   runChangedMessage,
@@ -24,7 +17,6 @@ import {
   type ManagedBotRecord,
   type NativeHarnessKind,
 } from "../../shared/harness.js";
-import { HISTORY_PAGE_TURNS, MAX_HISTORY_TURNS } from "../../shared/history.js";
 import type { QueueItem } from "../../shared/queue.js";
 import {
   type Activity,
@@ -32,20 +24,9 @@ import {
   type Bot,
   type BotInput,
   type Capability,
-  type ConversationOptions,
   type DelegationPolicies,
-  type FileRef,
   type Inflight,
   type HarnessOption,
-  type InferenceOptions,
-  type InferenceSettings,
-  type InferenceSettingsUpdate,
-  type ModelInfo,
-  type ModelOptionsRequest,
-  type ModelProvider,
-  type ModelProviderConnection,
-  type ReasoningLevel,
-  type ServiceTier,
   type Message,
   type RealtimeSessionInput,
   type Routine,
@@ -56,12 +37,9 @@ import {
   type ToolCall,
   type TurnWatcher,
   botIdFor,
-  reasoningLevels,
-  serviceTiers,
 } from "../../shared/types.js";
 import type { TalkSession, TalkVoice, VoiceAudio, VoiceTranscript } from "../../shared/voice.js";
 import type { HarnessFallbackConfig } from "../config.js";
-import { MAX_ATTACHMENTS, MAX_UPLOAD_BYTES, UPLOAD_MIME_TYPES } from "../../shared/uploads.js";
 import type { RoutineOutput, RoutineResult } from "../../shared/collaboration.js";
 import type { RoutineRunStatus } from "../../shared/routine-runs.js";
 import { assertCredentialPolicy } from "../credential-policy.js";
@@ -69,11 +47,9 @@ import {
   resolveCredentialEnv as resolveSharedCredentialEnv,
   type CredentialEnv,
 } from "../credential-env.js";
-import { PROVIDER_METHODS, VENDOR_KEY_ENVIRONMENT } from "../provider-methods.js";
-import { formatModelSlugName } from "../model-names.js";
-import type { FileSigner, RegisteredFile } from "../file-signer.js";
-import { httpError } from "../http-error.js";
-import { firstRoutineTime } from "../native-routine-schedule.js";
+import { VENDOR_KEY_ENVIRONMENT } from "../provider-methods.js";
+import type { FileSigner } from "../file-signer.js";
+import { firstRoutineTime, validateQuietHours } from "../native-routine-schedule.js";
 import {
   pruningDue,
   runLearningReview,
@@ -83,19 +59,17 @@ import {
 import { NativeScheduler } from "../scheduler.js";
 import type { Store } from "../store.js";
 import type { NativeRoutine, NativeRoutineRun } from "../store-native-routines.js";
-import type { TranscriptMessage } from "../store-transcripts.js";
 import {
   HARNESS_DRIVER_IDS,
   materializeMcpServers,
-  type HarnessAuthContext,
   type HarnessDriver,
   type HarnessDriverId,
   type HarnessEvent,
   type HarnessMcpServerSpec,
-  type HarnessProbeResult,
-  type HarnessTurnInput,
   normalizeHarnessId,
 } from "./driver.js";
+import { readConversationHistory } from "./conversation-history.js";
+import { createModelCatalog, DEFAULT_PROBE_TTL_MS } from "./model-catalog.js";
 import type { NativeComputerService } from "./native-computer.js";
 import { createNativeAutomationHandler } from "./native-automation.js";
 import { createNativeExperienceHandler, parseNativeSchedule } from "./native-experience.js";
@@ -107,7 +81,8 @@ import {
   type LoginInputOutcome,
 } from "./native-vault.js";
 import type { SecretInputOutcome } from "../mcp/wildbots-mcp.js";
-import { otherHarnessUser } from "./process-spawn.js";
+import { filterHarnessEnv, otherHarnessUser } from "./process-spawn.js";
+import { runRoutineScript } from "./routine-script.js";
 import {
   DEFAULT_IDLE_SESSION_TTL_MS,
   DEFAULT_MAX_IDLE_SESSIONS,
@@ -123,13 +98,13 @@ import {
   updateCheckpointSummary,
   type DynamicContextSnapshot,
 } from "./session-context.js";
+import { createWorkspaceFileStore } from "./workspace-files.js";
 
 const runtimeId = "harness";
 const eventPrefix = `${runtimeId}:`;
 const eventId = (runId: string) =>
   runId.startsWith(eventPrefix) ? runId : `${eventPrefix}${runId}`;
 const missingBot = () => new NotFound(assistantNotFoundMessage, "assistant_not_found");
-const missingFile = () => new NotFound(fileNotFoundMessage, "file_not_found");
 const unsupported = () => new Conflict("This harness does not support that action.");
 const requestNotPending = () =>
   new Conflict("This question is no longer pending.", "request_not_pending");
@@ -138,14 +113,6 @@ const now = () => new Date().toISOString();
 const supported = (value: boolean) => ({ supported: value });
 const userMessageId = (item: { id: string }) => `harness-user-${item.id}`;
 const validBotId = (id: string) => /^[a-z0-9_-]+$/.test(id) && !/\s/.test(id);
-const extensions: Record<(typeof UPLOAD_MIME_TYPES)[number], string> = {
-  "image/png": "png",
-  "image/jpeg": "jpg",
-  "image/webp": "webp",
-  "image/gif": "gif",
-  "application/pdf": "pdf",
-  "text/plain": "txt",
-};
 const vendorEnvironment = VENDOR_KEY_ENVIRONMENT;
 
 type Watch = NonNullable<Runtime["watch"]>;
@@ -158,6 +125,7 @@ type ActiveTurn = {
   item: QueueItem;
   runId: string;
   promptSeq: number;
+  lastWrittenSeq: number;
   after: string | null;
   messages: Message[];
   reply: Message;
@@ -250,62 +218,6 @@ export interface HarnessRuntimeOptions {
   sharedOsUser?: string;
 }
 
-function directory(path: string, mode = 0o700) {
-  try {
-    mkdirSync(path, { mode });
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-  }
-  const stat = lstatSync(path);
-  if (!stat.isDirectory()) throw new Error("Invalid harness workspace directory.");
-  return stat;
-}
-
-const runFile = promisify(execFile);
-async function allowUser(path: string, user: string, permissions: string) {
-  // The server owns the directory or file. Grant only this Unix account access, without
-  // exposing uploads or workspaces to the other bot accounts.
-  await runFile("/usr/bin/setfacl", ["-m", `u:${user}:${permissions}`, "--", path], {
-    env: { PATH: "/usr/bin:/bin" },
-  });
-}
-
-/** Node's and Bun's file handles keep the checked inode open even if the pathname changes. */
-async function openRegular(path: string) {
-  try {
-    const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-    try {
-      const stat = await file.stat();
-      if (stat.isFile() && stat.nlink === 1) return { file, stat };
-    } catch (error) {
-      await file.close();
-      throw error;
-    }
-    await file.close();
-  } catch (error) {
-    if (
-      !["ENOENT", "ENOTDIR", "ELOOP", "EACCES"].includes(
-        (error as NodeJS.ErrnoException).code ?? "",
-      )
-    )
-      throw error;
-  }
-  throw missingFile();
-}
-
-const publicMessage = ({
-  seq: _seq,
-  updatedAt: _updatedAt,
-  sourceRuntime: _source,
-  sourceRowId: _row,
-  ...message
-}: TranscriptMessage): Message => message;
-
-const DEFAULT_PROBE_TTL_MS = 30_000;
-/** How long one harness may take to list models in the all-harness picker before it shows as loading. */
-const MODEL_LIST_DEADLINE_MS = 4_000;
-/** A manual refresh drops one account's cached catalog at most this often. */
-const MODEL_REFRESH_THROTTLE_MS = 15_000;
 const DEFAULT_GROUP_SESSION_IDLE_TTL_MS = 2 * 60_000;
 const DEFAULT_FALLBACK_COOLDOWN_MS = 5 * 60_000;
 const QUOTA_OR_RATE_LIMIT_ERROR =
@@ -338,7 +250,7 @@ export function createHarnessRuntime({
   idleSessionTtlMs = DEFAULT_IDLE_SESSION_TTL_MS,
   maxIdleSessions = DEFAULT_MAX_IDLE_SESSIONS,
   groupSessionIdleTtlMs = DEFAULT_GROUP_SESSION_IDLE_TTL_MS,
-  grantAcl = allowUser,
+  grantAcl,
   startScheduler = false,
   backgroundMaintenance = startScheduler,
   fallback,
@@ -347,20 +259,11 @@ export function createHarnessRuntime({
   computer,
   sharedOsUser,
 }: HarnessRuntimeOptions) {
-  const root = resolve(workspaceRoot);
-  mkdirSync(root, { recursive: true, mode: 0o700 });
-  const workspace = realpathSync(root);
-  const workspaces = join(workspace, "workspaces");
-  const uploads = join(workspace, "uploads");
-  // Isolated CLI sign-ins, one private directory per provider account, never inside a workspace.
-  const authRoot = join(workspace, "auth");
-  directory(workspaces);
-  directory(uploads);
-  directory(authRoot);
-
-  const maintenanceAbort = new AbortController();
-  const maintenanceRunning = new Set<string>();
-  const maintenanceTasks = new Set<Promise<void>>();
+  /** At most one background maintenance run per bot; deleteBot and close abort and await it. */
+  const maintenanceTasks = new Map<
+    string,
+    { controller: AbortController; promise: Promise<void> }
+  >();
 
   const coordinator = new HarnessSessionCoordinator<ActiveTurn>(
     store.transcripts,
@@ -386,14 +289,10 @@ export function createHarnessRuntime({
   const rosterWatchers = new Set<() => void>();
   const deleting = new Set<string>();
   const preparations = new Map<string, Set<Promise<void>>>();
-  const grantedCwdAcls = new Map<string, string>();
-  const botCwdAclKeys = new Map<string, Set<string>>();
   const primaryCooldownUntil = new Map<string, number>();
   const bootId = randomUUID();
   let closed = false;
   let closing: Promise<void> | undefined;
-  let cachedProbes: { at: number; options: HarnessOption[] } | undefined;
-  let pendingProbes: Promise<HarnessOption[]> | undefined;
 
   function trackPreparation<T>(botId: string, work: Promise<T>): Promise<T> {
     const pending = preparations.get(botId) ?? new Set<Promise<void>>();
@@ -434,6 +333,34 @@ export function createHarnessRuntime({
     if (closed) throw new Conflict("The harness runtime is closed.", "closed");
   };
 
+  function effectiveOsUserFor(
+    bot: Pick<ManagedBotRecord, "ownerOsUser" | "shared">,
+  ): string | undefined {
+    if (!bot.shared && sharedOsUser) {
+      if (!bot.ownerOsUser || bot.ownerOsUser === sharedOsUser) {
+        throw new Conflict(
+          "Personal assistants require a dedicated owner Unix account while Unix user isolation is enabled.",
+        );
+      }
+      return bot.ownerOsUser;
+    }
+    return bot.ownerOsUser || (bot.shared && sharedOsUser ? sharedOsUser : undefined);
+  }
+
+  const workspaceFiles = createWorkspaceFileStore({
+    workspaceRoot,
+    files,
+    grantAcl,
+    getBot,
+    requireBot,
+    effectiveOsUserFor,
+    isDeleting: (botId) => deleting.has(botId),
+    isClosed: () => closed,
+    assertOpen,
+    trackPreparation,
+  });
+  const { authRoot, cwdFor, normalizedFiles, driverInput } = workspaceFiles;
+
   function changed(botId: string, kind?: "inflight", turnVersion?: string) {
     for (const listener of watching.get(botId) ?? []) listener(kind, turnVersion);
   }
@@ -459,39 +386,6 @@ export function createHarnessRuntime({
     const generation = store.queue.bumpVersion(botId);
     changed(botId, undefined, turn ? `${bootId}:0:${generation}` : undefined);
     if (turn) notifyTurnFollowers(botId);
-  }
-
-  async function probe(driver: HarnessDriver): Promise<HarnessProbeResult> {
-    try {
-      return await driver.probe();
-    } catch {
-      return { available: false, reason: "The harness probe failed." };
-    }
-  }
-
-  function clearProbeCache() {
-    cachedProbes = undefined;
-    pendingProbes = undefined;
-  }
-
-  function probeAll(): Promise<HarnessOption[]> {
-    if (probeTtlMs > 0 && cachedProbes && clock() - cachedProbes.at < probeTtlMs) {
-      return Promise.resolve(cachedProbes.options);
-    }
-    pendingProbes ??= Promise.all(
-      registered.map(async (driver): Promise<HarnessOption> => {
-        const { available, reason } = await probe(driver);
-        return { id: driver.id, available, reason };
-      }),
-    )
-      .then((options) => {
-        if (!closed && probeTtlMs > 0) cachedProbes = { at: clock(), options };
-        return options;
-      })
-      .finally(() => {
-        pendingProbes = undefined;
-      });
-    return pendingProbes;
   }
 
   function credentialFor(bot: ManagedBotRecord) {
@@ -572,224 +466,21 @@ export function createHarnessRuntime({
     return undefined;
   }
 
-  /** What each listing taught about a model, so names and inference options answer without a spawn. */
-  const knownModels = new Map<string, ModelInfo>();
-  const modelKey = (harness: string, model: string) => `${harness}\0${model}`;
-  const lastRefresh = new Map<string, number>();
-
-  function authContext(
-    credential: CredentialRecord | undefined,
-    harness: NativeHarnessKind,
-  ): HarnessAuthContext | undefined {
-    if (!credential) return undefined;
-    const { env, unset } = resolveCredentialEnv(credential, harness);
-    return { cacheKey: credential.id, env, unsetEnv: unset };
-  }
-
-  function isOtherMemberPersonal(
-    credential: CredentialRecord | undefined,
-    viewerId: string | undefined,
-  ): boolean {
-    return Boolean(credential?.ownerId && viewerId && credential.ownerId !== viewerId);
-  }
-
-  function connectionFor(
-    harness: NativeHarnessKind,
-    credential: CredentialRecord | undefined,
-    authenticated: boolean,
-    viewerId?: string,
-  ): ModelProviderConnection {
-    if (!credential)
-      return {
-        state: "needs_account",
-        sources: [...PROVIDER_METHODS[harness].sources],
-      };
-    const redactOwner = isOtherMemberPersonal(credential, viewerId);
-    return {
-      state: authenticated ? "connected" : "signed_out",
-      ...(redactOwner
-        ? {}
-        : {
-            accountId: credential.id,
-            accountLabel: credential.accountLabel ?? credential.label,
-          }),
-    };
-  }
-
-  /** One harness's catalog for one account, tagged with the harness and connection state. */
-  async function catalogFor(
-    driver: HarnessDriver,
-    credential: CredentialRecord | undefined,
-    refresh = false,
-    viewerId?: string,
-  ): Promise<ModelProvider[]> {
-    const harness: NativeHarnessKind = driver.id;
-    let ctx: HarnessAuthContext | undefined;
-    try {
-      ctx = authContext(credential, harness);
-    } catch (error) {
-      const redactOwner = isOtherMemberPersonal(credential, viewerId);
-      return [
-        {
-          id: driver.id,
-          name: driver.displayName,
-          harness,
-          authenticated: false,
-          connection: {
-            state: "unavailable",
-            ...(redactOwner
-              ? {}
-              : {
-                  accountId: credential?.id,
-                  accountLabel: credential?.accountLabel ?? credential?.label,
-                }),
-            reason: errorText(error) ?? "This account is unavailable.",
-          },
-          models: [],
-        },
-      ];
-    }
-    const key = ctx?.cacheKey ?? "";
-    if (refresh && driver.invalidateModels) {
-      const at = lastRefresh.get(`${harness}\0${key}`);
-      if (at === undefined || clock() - at >= MODEL_REFRESH_THROTTLE_MS) {
-        lastRefresh.set(`${harness}\0${key}`, clock());
-        driver.invalidateModels(ctx?.cacheKey);
-      }
-    }
-    const providers = await driver.listModels(ctx);
-    return providers.map((provider) => {
-      for (const model of provider.models) knownModels.set(modelKey(harness, model.id), model);
-      // Without an account the host default login answered, so its models are a preview only.
-      const preview = !credential;
-      return {
-        ...provider,
-        harness,
-        authenticated: preview ? false : provider.authenticated,
-        connection: connectionFor(harness, credential, provider.authenticated, viewerId),
-        models: preview
-          ? provider.models.map((model) => ({ ...model, available: false }))
-          : provider.models,
-      };
-    });
-  }
-
-  function withDeadline<T>(work: Promise<T>, ms: number, timeout: () => T): Promise<T> {
-    let timer: NodeJS.Timeout | undefined;
-    return Promise.race([
-      work,
-      new Promise<T>((resolve) => {
-        timer = setTimeout(() => resolve(timeout()), ms);
-        timer.unref?.();
-      }),
-    ]).finally(() => clearTimeout(timer));
-  }
-
-  function unavailableSection(driver: HarnessDriver, reason: string): ModelProvider {
-    return {
-      id: driver.id,
-      name: driver.displayName,
-      harness: driver.id,
-      authenticated: false,
-      connection: { state: "unavailable", reason },
-      models: [],
-    };
-  }
-
-  /** Every registered harness for one person or assistant, each bounded so one slow CLI cannot stall the menu. */
-  async function allCatalogs(
-    target: { ownerId: string; shared: boolean },
-    refresh: boolean,
-    current?: Pick<ManagedBotRecord, "harness" | "credentialId">,
-    viewerId?: string,
-  ): Promise<ModelProvider[]> {
-    const probes = new Map((await probeAll()).map((option) => [option.id, option]));
-    const sections = await Promise.allSettled(
-      registered.map(async (driver) => {
-        const probed = probes.get(driver.id);
-        if (probed && !probed.available)
-          return [
-            unavailableSection(driver, probed.reason ?? `${driver.displayName} is unavailable.`),
-          ];
-        // The assistant's own harness shows the account it runs on, not whichever would be picked.
-        const credential = pickCredential(
-          { harness: driver.id, ...target },
-          current?.harness === driver.id ? current.credentialId : undefined,
-        );
-        return withDeadline(
-          catalogFor(driver, credential, refresh, viewerId).catch((error: unknown) => [
-            unavailableSection(
-              driver,
-              errorText(error) ?? `${driver.displayName} did not list its models.`,
-            ),
-          ]),
-          MODEL_LIST_DEADLINE_MS,
-          () => [
-            {
-              ...unavailableSection(
-                driver,
-                `${driver.displayName} is still loading its models. Try again in a moment.`,
-              ),
-              connection: {
-                ...connectionFor(driver.id, credential, false, viewerId),
-                state: "unavailable" as const,
-                reason: `${driver.displayName} is still loading its models. Try again in a moment.`,
-              },
-            },
-          ],
-        );
-      }),
-    );
-    return sections.flatMap((section) => (section.status === "fulfilled" ? section.value : []));
-  }
-
-  /** Options for one harness and model: the catalog's metadata, else the driver's capabilities. */
-  function inferenceOptionsFor(bot: Pick<ManagedBotRecord, "harness" | "model">): InferenceOptions {
-    const driver = drivers[bot.harness];
-    const info = knownModels.get(modelKey(bot.harness, bot.model));
-    const reasoning: ReasoningLevel[] =
-      info?.reasoning?.levels ??
-      (driver?.capabilities.supportsReasoning ? [...reasoningLevels] : []);
-    const speed: ServiceTier[] =
-      info?.speeds?.tiers ?? (driver?.capabilities.supportsSpeed ? ["normal", "fast"] : ["normal"]);
-    return {
-      reasoning,
-      speed,
-      ...(info?.reasoning?.default ? { defaultReasoning: info.reasoning.default } : {}),
-      ...(info?.speeds?.default ? { defaultSpeed: info.speeds.default } : {}),
-    };
-  }
-
-  /**
-   * Keeps stored reasoning and speed inside what a newly chosen model supports, when its catalog
-   * is known. An unknown model keeps the stored values; the driver drops what it cannot serve.
-   */
-  function clampInference(
-    target: Pick<ManagedBotRecord, "harness" | "model">,
-    current: { reasoning: string; speed: string },
-    changed: boolean,
-  ): { reasoning: string; speed: string } {
-    const info = knownModels.get(modelKey(target.harness, target.model));
-    if (!changed || !info) return current;
-    const levels = info.reasoning?.levels;
-    const reasoning =
-      !levels || levels.includes(current.reasoning as ReasoningLevel)
-        ? current.reasoning
-        : (info.reasoning?.default ??
-          (levels.includes("medium") ? "medium" : levels[0]) ??
-          current.reasoning);
-    const tiers = info.speeds?.tiers ?? ["normal"];
-    const speed = tiers.includes(current.speed as ServiceTier)
-      ? current.speed
-      : (info.speeds?.default ?? "normal");
-    return { reasoning, speed };
-  }
-
-  function modelNameFor(bot: Pick<ManagedBotRecord, "harness" | "model">) {
-    return (
-      knownModels.get(modelKey(bot.harness, bot.model))?.name ?? formatModelSlugName(bot.model)
-    );
-  }
+  const modelCatalog = createModelCatalog({
+    store,
+    drivers,
+    registered,
+    probeTtlMs,
+    now: clock,
+    isClosed: () => closed,
+    assertOpen,
+    requireBot,
+    requireDriver,
+    pickCredential,
+    resolveCredentialEnv,
+    rosterChanged,
+  });
+  const { probeAll, clearProbeCache, modelNameFor, clampInference } = modelCatalog;
 
   const primaryCooldownKey = (bot: ManagedBotRecord) =>
     `${bot.id}\0${bot.harness}\0${bot.credentialId ?? ""}\0${bot.model}`;
@@ -813,20 +504,6 @@ export function createHarnessRuntime({
 
   function clearPrimaryCooldown(bot: ManagedBotRecord) {
     primaryCooldownUntil.delete(primaryCooldownKey(bot));
-  }
-
-  function effectiveOsUserFor(
-    bot: Pick<ManagedBotRecord, "ownerOsUser" | "shared">,
-  ): string | undefined {
-    if (!bot.shared && sharedOsUser) {
-      if (!bot.ownerOsUser || bot.ownerOsUser === sharedOsUser) {
-        throw new Conflict(
-          "Personal assistants require a dedicated owner Unix account while Unix user isolation is enabled.",
-        );
-      }
-      return bot.ownerOsUser;
-    }
-    return bot.ownerOsUser || (bot.shared && sharedOsUser ? sharedOsUser : undefined);
   }
 
   function resolveFallback(bot: ManagedBotRecord): ResolvedTarget | undefined {
@@ -906,99 +583,6 @@ export function createHarnessRuntime({
         requiredOsUser ?? (credential?.kind === "subscription" ? credential.osUser : undefined),
       isFallback: true,
     };
-  }
-
-  const attachmentDirectory = (bot: Pick<ManagedBotRecord, "id">) => join(uploads, bot.id);
-  const attachmentName =
-    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.(png|jpg|webp|gif|pdf|txt)$/;
-  function ownsFile(file: RegisteredFile, bot: ManagedBotRecord): boolean {
-    return (
-      file.kind === "upload" &&
-      file.botId === bot.id &&
-      dirname(file.path) === attachmentDirectory(bot) &&
-      attachmentName.test(basename(file.path))
-    );
-  }
-
-  function verifiedFile(id: string, bot?: ManagedBotRecord) {
-    const file = files.fileValue(id);
-    const owner = bot ?? getBot(file.botId);
-    if (!owner || !ownsFile(file, owner)) throw missingFile();
-    return file;
-  }
-
-  function normalizedFiles(bot: ManagedBotRecord, supplied: FileRef[]) {
-    if (supplied.length > MAX_ATTACHMENTS) throw new InvalidInput("Too many message attachments.");
-    return supplied.map(({ id }) => {
-      const { name, mime } = verifiedFile(id, bot);
-      return { id, name, mime, url: `/api/files/${encodeURIComponent(id)}` };
-    });
-  }
-
-  async function grantTraversal(path: string, user: string, parent: string) {
-    await grantAcl(workspace, user, "--x");
-    await grantAcl(parent, user, "--x");
-    await grantAcl(path, user, "--x");
-  }
-
-  async function cwdFor(bot: ManagedBotRecord) {
-    // A changed Unix account gets its own workspace. It cannot inherit the previous owner's files.
-    const parent = join(workspaces, bot.id);
-    const parentStat = directory(parent);
-    const effectiveUser = effectiveOsUserFor(bot);
-    const cwd = join(parent, effectiveUser ? `owner-${effectiveUser}` : "server");
-    const cwdStat = directory(cwd);
-    const user = otherHarnessUser(effectiveUser);
-    if (user) {
-      const slot = `${cwd}\0${user}`;
-      const fingerprint = `${parentStat.dev}:${parentStat.ino}\0${cwdStat.dev}:${cwdStat.ino}`;
-      if (grantedCwdAcls.get(slot) !== fingerprint) {
-        await grantTraversal(parent, user, workspaces);
-        await grantAcl(cwd, user, "rwx");
-        if (!deleting.has(bot.id) && !closed) {
-          grantedCwdAcls.set(slot, fingerprint);
-          const keys = botCwdAclKeys.get(bot.id) ?? new Set<string>();
-          keys.add(slot);
-          botCwdAclKeys.set(bot.id, keys);
-        }
-      }
-    }
-    return cwd;
-  }
-
-  async function driverInput(
-    bot: ManagedBotRecord,
-    input: {
-      text: string;
-      files: FileRef[];
-      senderName: string;
-    },
-    runId: string,
-  ): Promise<HarnessTurnInput> {
-    const user = otherHarnessUser(effectiveOsUserFor(bot));
-    const attachments = await Promise.all(
-      input.files.map(async ({ id }) => {
-        const { path, name, mime } = verifiedFile(id, bot);
-        const { file, stat } = await openAttachment(path);
-        await file.close();
-        if (stat.size > MAX_UPLOAD_BYTES)
-          throw new InvalidInput("Attachment is too large.", "file_too_large");
-        if (user) {
-          await grantTraversal(attachmentDirectory(bot), user, uploads);
-          await grantAcl(path, user, "r--");
-        }
-        return { id, path, name, mime };
-      }),
-    );
-    return { turnId: runId, text: input.text, attachments, senderName: input.senderName };
-  }
-
-  async function openAttachment(path: string) {
-    // Unlike a workspace, an attachment directory is never writable by the harness.
-    for (const parent of [uploads, dirname(path)]) {
-      if (!(await lstat(parent).catch(() => undefined))?.isDirectory()) throw missingFile();
-    }
-    return openRegular(path);
   }
 
   const active = (botId: string) => coordinator.active(botId);
@@ -1183,8 +767,8 @@ export function createHarnessRuntime({
     return text ? store.secrets.redactForBot(botId, text) : text;
   }
 
-  function append(botId: string, rows: Message[]) {
-    if (!rows.length) return;
+  function append(botId: string, rows: Message[]): number | undefined {
+    if (!rows.length) return undefined;
     const redacted = rows.map((row) => ({
       ...row,
       text: redactText(botId, row.text),
@@ -1207,6 +791,12 @@ export function createHarnessRuntime({
         : {}),
     }));
     store.transcripts.appendMessages(botId, redacted, runtimeId);
+    return store.transcripts.messageSeq(botId, rows.at(-1)!.id);
+  }
+
+  function appendForTurn(turn: ActiveTurn, rows: Message[]) {
+    const seq = append(turn.bot.id, rows);
+    if (seq !== undefined && seq > turn.lastWrittenSeq) turn.lastWrittenSeq = seq;
   }
 
   function finish(turn: ActiveTurn, kind: Outcome, reason?: string, crashed = false) {
@@ -1235,14 +825,30 @@ export function createHarnessRuntime({
           error: "Tool execution ended before it reported a result.",
         }),
       );
-    append(botId, [...unfinishedTools, ...(reply.text || reply.reasoning ? [reply] : [])]);
-    if (kind === "completed" && !turn.fallbackAttempted) {
-      const latestSeq = store.transcripts.listPage(botId, { limit: 1 }).newestSeq ?? turn.promptSeq;
+    appendForTurn(turn, [...unfinishedTools, ...(reply.text || reply.reasoning ? [reply] : [])]);
+    if (kind === "completed") {
+      // Only a completed turn proves the live session took in this turn's memory, task, and
+      // missed-message deltas. A failed or interrupted one leaves them to be sent again.
+      // The watermark stops below the first row that landed mid-turn from outside the turn,
+      // such as a routine delivery, so the next turn still replays it; this turn's own rows
+      // above the watermark are skipped by run ID instead.
+      // A fallback session advances in memory only and is never persisted for resume.
+      const outOfBand = store.db
+        .prepare(
+          `SELECT MIN(seq) AS seq FROM transcript_messages
+           WHERE bot_id=? AND seq>? AND seq<? AND (run_id IS NULL OR run_id!=?)`,
+        )
+        .get(botId, turn.promptSeq, turn.lastWrittenSeq, turn.runId) as { seq: number | null };
+      const hasMidTurnOutOfBand = outOfBand.seq !== null;
+      const syncedSeq = hasMidTurnOutOfBand
+        ? Math.min(turn.lastWrittenSeq, outOfBand.seq! - 1)
+        : turn.lastWrittenSeq;
       coordinator.markSynced(botId, {
-        lastSeq: latestSeq,
+        lastSeq: syncedSeq,
         memoryHash: turn.syncedSnapshot?.memoryHash,
         tasksHash: turn.syncedSnapshot?.tasksHash,
-        persist: true,
+        ...(hasMidTurnOutOfBand ? { runId: turn.runId } : { clearSeenRunIds: true }),
+        persist: !turn.fallbackAttempted,
       });
     }
     // Write the outcome before settling the queue. Startup can finish a queue row whose
@@ -1414,7 +1020,7 @@ export function createHarnessRuntime({
         const previous = turn.messages.findIndex(({ id }) => id === message.id);
         if (previous < 0) turn.messages.push(message);
         else turn.messages[previous] = message;
-        append(botId, [message]);
+        appendForTurn(turn, [message]);
         structural(botId, turn);
         return;
       }
@@ -1571,7 +1177,7 @@ export function createHarnessRuntime({
     botId: string,
     { forceFlush = false }: { forceFlush?: boolean } = {},
   ) {
-    if (closed || deleting.has(botId) || maintenanceRunning.has(botId)) return;
+    if (closed || deleting.has(botId) || maintenanceTasks.has(botId)) return;
     const bot = getBot(botId);
     if (!bot || !driverFor(bot)) return;
 
@@ -1588,15 +1194,18 @@ export function createHarnessRuntime({
     const shouldPrune = pruningDue(memorySettings, clock()) && activeMemoryCount > 1;
     if (!shouldCheckpointAndLearn && !shouldPrune) return;
 
-    maintenanceRunning.add(botId);
-    const work = (async () => {
+    const controller = new AbortController();
+    // Registered before the work starts, so a run that returns synchronously still deregisters.
+    const task = { controller, promise: Promise.resolve() };
+    maintenanceTasks.set(botId, task);
+    task.promise = (async () => {
       try {
         const currentBot = getBot(botId);
-        if (!currentBot || closed || deleting.has(botId)) return;
+        if (!currentBot || closed || deleting.has(botId) || controller.signal.aborted) return;
         const invokeModel: InvokeModel = (prompt) =>
-          runOneShotPrompt(currentBot, "maintenance", prompt, maintenanceAbort.signal);
+          runOneShotPrompt(currentBot, "maintenance", prompt, controller.signal);
 
-        if (shouldCheckpointAndLearn && !maintenanceAbort.signal.aborted) {
+        if (shouldCheckpointAndLearn && !controller.signal.aborted) {
           const lines = transcriptLinesSince(store.transcripts, botId, afterSeq);
           if (lines.length >= 2) {
             await runLearningReview(
@@ -1607,7 +1216,7 @@ export function createHarnessRuntime({
               invokeModel,
             ).catch(() => undefined);
           }
-          if (!maintenanceAbort.signal.aborted && !closed && !deleting.has(botId)) {
+          if (!controller.signal.aborted && !closed && !deleting.has(botId)) {
             await updateCheckpointSummary({
               botId,
               transcripts: store.transcripts,
@@ -1619,19 +1228,15 @@ export function createHarnessRuntime({
           }
         }
 
-        if (shouldPrune && !maintenanceAbort.signal.aborted && !closed && !deleting.has(botId)) {
+        if (shouldPrune && !controller.signal.aborted && !closed && !deleting.has(botId)) {
           await runPruningConsolidation(store.memory, botId, invokeModel, { now: clock() }).catch(
             () => undefined,
           );
         }
       } finally {
-        maintenanceRunning.delete(botId);
+        if (maintenanceTasks.get(botId) === task) maintenanceTasks.delete(botId);
       }
     })();
-    maintenanceTasks.add(work);
-    void work.finally(() => {
-      maintenanceTasks.delete(work);
-    });
   }
 
   const parseRoutineSchedule = parseNativeSchedule;
@@ -1687,24 +1292,6 @@ export function createHarnessRuntime({
     };
   }
 
-  async function runRoutineScript(
-    command: string,
-    cwd: string,
-    signal: AbortSignal,
-  ): Promise<string> {
-    const parts = command.trim().split(/\s+/).filter(Boolean);
-    if (!parts.length) throw new Error("Routine script command is empty.");
-    const { stdout, stderr } = await runFile(parts[0]!, parts.slice(1), {
-      cwd,
-      signal,
-      maxBuffer: 2 * 1024 * 1024,
-    });
-    return [stdout, stderr]
-      .map((part) => part.trim())
-      .filter(Boolean)
-      .join("\n\n");
-  }
-
   async function executeOneShotOn(
     bot: ManagedBotRecord,
     sessionKeyPrefix: string,
@@ -1718,7 +1305,9 @@ export function createHarnessRuntime({
     const rawMcpServers = target.driver.capabilities.supportsMcp
       ? await prepareMcpServersFor(bot)
       : undefined;
-    const { mcpServers, revoke: revokeMcp } = materializeMcpServers(rawMcpServers, sessionKey);
+    const { mcpServers, revoke: revokeMcp } = materializeMcpServers(rawMcpServers, sessionKey, {
+      scheduled: true,
+    });
     let session;
     try {
       session = await target.driver.openSession({
@@ -1858,6 +1447,7 @@ export function createHarnessRuntime({
         (current, event) => {
           current?.onEvent?.(event);
         },
+        { scheduled: true },
       );
       if (!session) throw new Error("Group harness session closed before starting the turn.");
       if (signal.aborted) {
@@ -2170,6 +1760,7 @@ export function createHarnessRuntime({
         : undefined;
       if (closed || active(bot.id) !== turn || turn.stopping) return;
       const promptParts = promptPartsFor(bot);
+      const isBotHandoff = turn.item.senderId.startsWith("bot:");
       const session = await coordinator.open(
         bot.id,
         turn,
@@ -2195,6 +1786,7 @@ export function createHarnessRuntime({
             memoryHash: promptParts.dynamic.memoryHash,
             tasksHash: promptParts.dynamic.tasksHash,
           },
+          scheduled: isBotHandoff,
         },
       );
       if (!session || closed || active(bot.id) !== turn || turn.stopping) return;
@@ -2202,9 +1794,22 @@ export function createHarnessRuntime({
       turn.resumedSession = liveInfo?.mode === "resumed";
       turn.syncedSnapshot = promptParts.dynamic;
       if (liveInfo && (liveInfo.mode === "reused" || liveInfo.mode === "resumed")) {
+        const missedTranscripts = liveInfo.seenRunIds.size
+          ? {
+              listPage: (id: string, opts: { limit: number; beforeSeq?: number }) => {
+                const page = store.transcripts.listPage(id, opts);
+                return {
+                  ...page,
+                  messages: page.messages.filter(
+                    (message) => !message.runId || !liveInfo.seenRunIds.has(message.runId),
+                  ),
+                };
+              },
+            }
+          : store.transcripts;
         const missedMessages =
           liveInfo.mode === "resumed" || turn.promptSeq > liveInfo.lastSeq + 1
-            ? listMissedMessages(store.transcripts, bot.id, liveInfo.lastSeq, turn.promptSeq)
+            ? listMissedMessages(missedTranscripts, bot.id, liveInfo.lastSeq, turn.promptSeq)
             : [];
         const deltaPrefix = buildTurnDeltaPrefix({
           previousMemoryHash: liveInfo.syncedMemoryHash,
@@ -2213,11 +1818,6 @@ export function createHarnessRuntime({
           missedMessages,
         });
         if (deltaPrefix) input.text = `${deltaPrefix}${input.text}`;
-        coordinator.markSynced(bot.id, {
-          lastSeq: turn.promptSeq,
-          memoryHash: promptParts.dynamic.memoryHash,
-          tasksHash: promptParts.dynamic.tasksHash,
-        });
       }
       turn.sessionId = session.id;
       frame(turn, "start");
@@ -2270,7 +1870,7 @@ export function createHarnessRuntime({
       createdAt: new Date(item.createdAt).toISOString(),
     };
     const after = store.transcripts.listPage(botId, { limit: 1 }).messages[0]?.id ?? null;
-    append(botId, [prompt]);
+    const promptSeq = append(botId, [prompt])!;
     store.transcripts.markCanonicalLocal(botId);
     if (!isBotHandoff) store.participate(runId, item.senderId);
     const startedAt = now();
@@ -2280,7 +1880,8 @@ export function createHarnessRuntime({
       item,
       runId,
       after,
-      promptSeq: store.transcripts.messageSeq(botId, prompt.id)!,
+      promptSeq,
+      lastWrittenSeq: promptSeq,
       messages: [prompt],
       reply: { id: `${runId}-inflight`, runId, role: "assistant", text: "", createdAt: startedAt },
       rawText: "",
@@ -2369,71 +1970,6 @@ export function createHarnessRuntime({
     if (found?.receipt.status === "accepted" || found?.receipt.status === "interrupted")
       return found.receipt;
     return undefined;
-  }
-
-  function history(botId: string, options: ConversationOptions) {
-    if (options.history === false) return { messages: [] };
-    const window = options.window;
-    if (!window) {
-      const count = store.transcripts.syncState(botId)?.messageCount ?? 0;
-      return {
-        messages: count
-          ? store.transcripts.listPage(botId, { limit: count }).messages.map(publicMessage)
-          : [],
-      };
-    }
-
-    const boundary = window.before ?? window.start;
-    const seq = boundary === undefined ? undefined : store.transcripts.messageSeq(botId, boundary);
-    let remaining = Math.min(MAX_HISTORY_TURNS, Math.max(0, window.turns ?? HISTORY_PAGE_TURNS));
-    if (window.start && seq === undefined) remaining = Math.max(HISTORY_PAGE_TURNS, remaining);
-    if (window.start && seq !== undefined && window.turns === undefined) remaining = 0;
-    let from = window.start ? seq : undefined;
-    let before = seq;
-    while (remaining > 0) {
-      const page = store.transcripts.listPage(botId, { limit: 128, beforeSeq: before });
-      for (const row of page.messages.reverse()) {
-        from = row.seq;
-        if (row.role === "user" && !row.steered && --remaining === 0) break;
-      }
-      if (!page.hasMore) break;
-      before = page.oldestSeq ?? undefined;
-    }
-    const upper = window.before && seq !== undefined ? seq : Number.MAX_SAFE_INTEGER;
-    const lower = from ?? upper;
-    const { count } = store.db
-      .prepare(
-        "SELECT count(*) AS count FROM transcript_messages WHERE bot_id=? AND seq>=? AND seq<?",
-      )
-      .get(botId, lower, upper) as { count: number };
-    const messages = count
-      ? store.transcripts
-          .listPage(botId, { limit: count, beforeSeq: upper })
-          .messages.map(publicMessage)
-      : [];
-    const earlier = (
-      store.db
-        .prepare("SELECT count(*) AS count FROM transcript_messages WHERE bot_id=? AND seq<?")
-        .get(botId, lower) as { count: number }
-    ).count;
-    const context = (
-      store.db
-        .prepare(
-          "SELECT message_id AS id, role, files_json AS files FROM transcript_messages WHERE bot_id=? AND seq<? AND files_json IS NOT NULL ORDER BY seq",
-        )
-        .all(botId, lower) as { id: string; role: Message["role"]; files: string }[]
-    ).flatMap(({ id, role, files }) => {
-      const refs = JSON.parse(files) as FileRef[] | null;
-      return refs?.length ? [{ id, role, text: "", files: refs }] : [];
-    });
-    return {
-      messages,
-      window: {
-        earlier,
-        context,
-        ...(window.before && seq !== undefined && { before: window.before }),
-      },
-    };
   }
 
   function checkedVersion(botId: string, expected?: string | number): number | undefined {
@@ -2690,20 +2226,17 @@ export function createHarnessRuntime({
           current.stopping = true;
           finish(current, "interrupted");
         }
+        // Maintenance writes memory and checkpoint rows. Stop it before those rows are deleted.
+        const maintenance = maintenanceTasks.get(id);
+        maintenance?.controller.abort();
         await Promise.all([
           coordinator.closeBot(id),
           groupCoordinator.closeMatching((key) => key.endsWith(`:${id}`)),
+          maintenance?.promise.catch(() => undefined),
         ]);
         const pending = preparations.get(id);
         if (pending) await Promise.all([...pending]);
-        const aclKeys = botCwdAclKeys.get(id);
-        if (aclKeys) {
-          for (const key of aclKeys) grantedCwdAcls.delete(key);
-          botCwdAclKeys.delete(id);
-        }
-        // Reused bot IDs must not reopen an old file, queue, or transcript.
-        await rm(join(workspaces, id), { recursive: true, force: true });
-        await rm(join(uploads, id), { recursive: true, force: true });
+        await workspaceFiles.removeBotFiles(id);
         store.forgetBot(id);
         store.managedBots.deleteManagedBot(id);
         rosterChanged();
@@ -2714,7 +2247,7 @@ export function createHarnessRuntime({
     async conversation(botId, options = {}) {
       const bot = requireBot(botId);
       const current = options.window?.before === undefined ? active(botId) : undefined;
-      const result = history(botId, options);
+      const result = readConversationHistory(store, botId, options);
       const sessionId =
         options.window?.before === undefined
           ? current
@@ -2863,7 +2396,7 @@ export function createHarnessRuntime({
           sender: { id: input.senderId, name },
           createdAt: now(),
         };
-        append(bot.id, [message]);
+        appendForTurn(current, [message]);
         current.messages.push(message);
         store.participate(current.runId, input.senderId);
         structural(bot.id, current);
@@ -3011,6 +2544,7 @@ export function createHarnessRuntime({
                   memoryHash: promptParts.dynamic.memoryHash,
                   tasksHash: promptParts.dynamic.tasksHash,
                 },
+                scheduled: false,
               },
             );
           } catch {
@@ -3048,180 +2582,11 @@ export function createHarnessRuntime({
         events: rows.map(({ value }) => JSON.parse(value) as RuntimeEvent),
       };
     },
-    async upload(botId, { name, mime, data }) {
-      assertOpen();
-      const bot = requireBot(botId);
-      if (
-        !name.trim() ||
-        name.length > 255 ||
-        Array.from(name).some((char) => char.charCodeAt(0) < 32 || char === "\u007f")
-      )
-        throw new InvalidInput("Invalid attachment name.");
-      if (!Object.hasOwn(extensions, mime)) throw new InvalidInput("Unsupported attachment type.");
-      if (data.length > MAX_UPLOAD_BYTES)
-        throw new InvalidInput("Attachment is too large.", "file_too_large");
-      return trackPreparation(
-        botId,
-        (async () => {
-          const parent = attachmentDirectory(bot);
-          directory(parent);
-          const path = join(
-            parent,
-            `${randomUUID()}.${extensions[mime as keyof typeof extensions]}`,
-          );
-          const file = await open(path, "wx", 0o600);
-          try {
-            await file.writeFile(data);
-          } catch (error) {
-            await rm(path, { force: true });
-            throw error;
-          } finally {
-            await file.close();
-          }
-          if (!getBot(botId)) throw missingBot();
-          return {
-            ...files.signFile({ path, name, mime, botId, kind: "upload", version: 1 }),
-            size: data.length,
-          };
-        })(),
-      );
-    },
-    fileBotId(id) {
-      try {
-        return verifiedFile(id).botId;
-      } catch (error) {
-        if (error instanceof NotFound) return undefined;
-        throw error;
-      }
-    },
-    async download(id: string, maxBytes: number, botId?: string) {
-      if (!Number.isSafeInteger(maxBytes) || maxBytes < 0)
-        throw new InvalidInput("Invalid download size limit.");
-      const owner = botId === undefined ? undefined : getBot(botId);
-      if (botId !== undefined && !owner) throw missingFile();
-      const { path, name, mime } = verifiedFile(id, owner);
-      const { file, stat } = await openAttachment(path);
-      if (stat.size > maxBytes) {
-        await file.close();
-        throw httpError(413, "This attachment exceeds the download size limit.", {
-          code: "file_too_large",
-        });
-      }
-      if (stat.size === 0) {
-        await file.close();
-        return {
-          name,
-          mime,
-          size: 0,
-          body: new ReadableStream<Uint8Array>({ start: (controller) => controller.close() }),
-        };
-      }
-      const body = Readable.toWeb(
-        file.createReadStream({ end: stat.size - 1 }),
-      ) as unknown as ReadableStream<Uint8Array>;
-      return { name, mime, size: stat.size, body };
-    },
-    async modelOptions(botId, options: ModelOptionsRequest = {}) {
-      const bot = botId === undefined ? undefined : requireBot(botId);
-      const refresh = options.refresh === true;
-      const viewerId = options.userId;
-      const target = {
-        ownerId: bot
-          ? bot.shared
-            ? (options.userId ?? bot.ownerId)
-            : bot.ownerId
-          : (options.userId ?? ""),
-        shared: options.shared ?? (bot ? bot.shared : false),
-      };
-      if (options.scope === "all") {
-        return {
-          providers: await allCatalogs(target, refresh, bot, viewerId),
-          provider: bot?.provider ?? "",
-          model: bot?.model ?? "",
-          ...(bot ? { harness: bot.harness } : {}),
-          ...(bot?.credentialId ? { credentialId: bot.credentialId } : {}),
-        };
-      }
-      if (options.harness !== undefined || options.credentialId !== undefined) {
-        // A harness the assistant may switch to, as BotSettings or Create Assistant shows it.
-        const driverId = normalizeHarnessId(options.harness ?? bot?.harness);
-        const driver = driverId && drivers[driverId];
-        if (!driverId || !driver) throw new InvalidInput("Choose a registered native harness.");
-        let credential: CredentialRecord | undefined;
-        if (options.credentialId !== undefined) {
-          credential = pickCredential({ harness: driverId, ...target }, options.credentialId);
-          if (credential?.id !== options.credentialId)
-            throw new InvalidInput("Choose a provider account that supports this harness.");
-        } else credential = pickCredential({ harness: driverId, ...target }, bot?.credentialId);
-        const same = bot?.harness === driverId;
-        const redactOwner = isOtherMemberPersonal(credential, viewerId);
-        return {
-          providers: await catalogFor(driver, credential, refresh, viewerId),
-          provider: same ? bot.provider : "",
-          model: same ? bot.model : "",
-          harness: driverId,
-          ...(credential && !redactOwner ? { credentialId: credential.id } : {}),
-        };
-      }
-      if (bot) {
-        const credential = bot.credentialId
-          ? store.managedBots.getCredential(bot.credentialId)
-          : undefined;
-        const redactOwner = isOtherMemberPersonal(credential, viewerId);
-        return {
-          providers: await catalogFor(requireDriver(bot), credential, refresh, viewerId),
-          provider: bot.provider,
-          model: bot.model,
-          harness: bot.harness,
-          ...(credential && !redactOwner ? { credentialId: credential.id } : {}),
-        };
-      }
-      const catalogues = await Promise.allSettled(registered.map((driver) => driver.listModels()));
-      const providers = catalogues.flatMap((catalogue) =>
-        catalogue.status === "fulfilled" ? catalogue.value : [],
-      );
-      return { providers, provider: "", model: "" };
-    },
-    async inferenceSettings(botId: string, update?: InferenceSettingsUpdate) {
-      const bot = requireBot(botId);
-      const { capabilities } = requireDriver(bot);
-      if (!knownModels.has(modelKey(bot.harness, bot.model))) {
-        // One bounded catalog read teaches this model's options; a slow CLI falls back to capabilities.
-        const credential = bot.credentialId
-          ? store.managedBots.getCredential(bot.credentialId)
-          : undefined;
-        await withDeadline(
-          catalogFor(requireDriver(bot), credential).catch(() => []),
-          MODEL_LIST_DEADLINE_MS,
-          () => [],
-        );
-      }
-      const options = inferenceOptionsFor(bot);
-      const settings: InferenceSettings = {
-        reasoning: reasoningLevels.find((level) => level === bot.reasoning) ?? "none",
-        speed: serviceTiers.find((tier) => tier === bot.speed) ?? "normal",
-        options,
-      };
-      if (!update) return settings;
-      assertOpen();
-      if (
-        (update.reasoning !== undefined && !capabilities.supportsReasoning) ||
-        (update.speed !== undefined && !capabilities.supportsSpeed)
-      )
-        throw unsupported();
-      const name = modelNameFor(bot);
-      if (update.reasoning !== undefined && !options.reasoning.includes(update.reasoning))
-        throw new Conflict(`${name} does not support ${update.reasoning} reasoning.`);
-      if (update.speed !== undefined && !options.speed.includes(update.speed))
-        throw new Conflict(`${name} does not support ${update.speed} speed.`);
-      const next = {
-        reasoning: update.reasoning ?? settings.reasoning,
-        speed: update.speed ?? settings.speed,
-      };
-      store.managedBots.upsertManagedBot({ ...bot, ...next, updatedAt: Date.now() });
-      rosterChanged();
-      return { ...next, options };
-    },
+    upload: workspaceFiles.upload,
+    fileBotId: workspaceFiles.fileBotId,
+    download: workspaceFiles.download,
+    modelOptions: modelCatalog.modelOptions,
+    inferenceSettings: modelCatalog.inferenceSettings,
     async approve() {
       throw unsupported();
     },
@@ -3305,11 +2670,15 @@ export function createHarnessRuntime({
       const roomIds =
         input.roomIds !== undefined ? [...new Set(input.roomIds)] : routineRoomsFor(existing);
       const deliverToGroupId = roomIds[0] ?? null;
+      // The group-delivery policy depends on the assistant's credential, not on which room, so
+      // checking the first room covers every room.
       store.nativeRoutines.assertRoutineGroupDeliveryAllowed({ botId: bot.id, deliverToGroupId });
       const nextTimezone = input.timezone?.trim() || existing.timezone;
       const nextModel = input.model !== undefined ? input.model : existing.modelOverride;
       const nextQuietHours =
         input.quietHours !== undefined ? input.quietHours : existing.quietHours;
+      // Create validates quiet hours in the store; an update writes them directly.
+      if (input.quietHours) validateQuietHours(input.quietHours);
       const nextMissedPolicy =
         input.missedPolicy !== undefined && input.missedPolicy !== null
           ? input.missedPolicy
@@ -3499,7 +2868,7 @@ export function createHarnessRuntime({
     close() {
       return (closing ??= (async () => {
         closed = true;
-        maintenanceAbort.abort();
+        for (const { controller } of maintenanceTasks.values()) controller.abort();
         clearProbeCache();
         nativeVault.close();
         nativeGroups.close();
@@ -3511,7 +2880,7 @@ export function createHarnessRuntime({
           scheduler?.stop(),
           coordinator.close(),
           groupCoordinator.close(),
-          ...maintenanceTasks,
+          ...[...maintenanceTasks.values()].map(({ promise }) => promise),
           ...[...preparations.values()].flatMap((pending) => [...pending]),
         ]);
         const driverResults = await Promise.allSettled(
@@ -3522,8 +2891,7 @@ export function createHarnessRuntime({
         turnFollowers.clear();
         turnWatchers.clear();
         rosterWatchers.clear();
-        grantedCwdAcls.clear();
-        botCwdAclKeys.clear();
+        workspaceFiles.clearAclCache();
         const failures = [...results, ...driverResults].flatMap((result) =>
           result.status === "rejected" ? [result.reason] : [],
         );
@@ -3592,7 +2960,16 @@ export function createHarnessRuntime({
       const cwd = await cwdFor(bot);
       let scriptOutput = "";
       if (routine.scriptCommand) {
-        scriptOutput = await runRoutineScript(routine.scriptCommand, cwd, signal);
+        // The script runs as the assistant's Unix account with only its integration environment.
+        const output = await runRoutineScript({
+          command: routine.scriptCommand,
+          cwd,
+          osUser: effectiveOsUserFor(bot),
+          env: filterHarnessEnv(mergedEnvFor(bot, undefined)),
+          signal,
+          redact: (text) => redactText(bot.id, text),
+        });
+        scriptOutput = redactText(bot.id, output);
         if (!routine.prompt.trim()) return scriptOutput;
       }
       const promptText = scriptOutput
@@ -3601,7 +2978,7 @@ export function createHarnessRuntime({
       return runRoutinePrompt(routine, promptText, signal);
     },
     onDeliver: async (routine, run, outputText) => {
-      const trimmed = outputText.trim();
+      const trimmed = redactText(routine.botId, outputText).trim();
       if (!trimmed || /^[\p{P}\s`]*\[SILENT\][\p{P}\s`]*$/iu.test(trimmed)) return false;
       const at = new Date().toISOString();
       const text = `[Cron delivery: ${routine.name}]\n\n${trimmed}`;
