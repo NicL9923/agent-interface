@@ -590,6 +590,19 @@ describe("Phase 4: recall memory MCP tools & automated memory consolidation", ()
     expect(hits[0]!.snippet).not.toContain("super-secret-pin-9911");
     expect(hits[0]!.snippet).not.toContain("another bot");
 
+    // A query for part of a hyphenated secret must not let match highlighting split it before redaction.
+    const partial = await provider.callTool(
+      ctx,
+      "conversation_search",
+      { query: "super", limit: 5 },
+      signal,
+    );
+    const partialContent = partial.content[0]!;
+    if (partialContent.type !== "text") throw new Error("Expected text content");
+    expect(partialContent.text).toContain("[REDACTED]");
+    expect(partialContent.text).not.toContain("9911");
+    expect(partialContent.text).not.toMatch(/\[super\]/);
+
     const readResult = await provider.callTool(
       ctx,
       "conversation_read",

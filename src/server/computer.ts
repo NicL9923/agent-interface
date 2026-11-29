@@ -65,7 +65,7 @@ export async function installComputerRoutes(
   config: Config,
   store: Store,
   runtime: Runtime,
-  maintenance: () => boolean,
+  maintenance: () => boolean = () => false,
   terminals: Terminals = new SystemTerminal(config.computerTerminal),
 ) {
   const tickets = new Map<string, Attachment>();
@@ -204,10 +204,14 @@ export async function installComputerRoutes(
           "The shared desktop is disconnected. The system terminal is independent of that connection.";
       }
     }
-    // Hermes names the acting assistant by its profile, the assistant's ID. The desktop itself
-    // is one household screen, so a private assistant at work can still be watched there.
-    if (native.control?.kind === "bot" && !visibleTo(store, native.control.name, signedIn(req).id))
-      native = { ...native, control: { kind: "bot" } };
+    // The desktop itself is one household screen, so a private assistant at work can still be
+    // watched there. `control.name` is a display name, so access is checked by `botId`; a missing
+    // ID fails closed, and a hidden assistant's ID and name never reach other members.
+    if (native.control?.kind === "bot") {
+      const { botId } = native.control;
+      if (!botId || !visibleTo(store, botId, signedIn(req).id))
+        native = { ...native, control: { kind: "bot" } };
+    }
     const denied = shellDenial(req);
     if (denied) return { ...native, terminal: { available: false, target: "", reason: denied } };
     const available = await terminals.isAvailable();

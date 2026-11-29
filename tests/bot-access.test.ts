@@ -119,7 +119,7 @@ function runtimeDouble(calls: string[]) {
       running: true,
       browserReady: true,
       label: "Household computer",
-      control: { kind: "bot", name: secret },
+      control: { kind: "bot", botId: secret, name: secretName },
       terminal: { available: false, target: "" },
     }),
     integrationRequest: async (input: { profile: string }) => ({
