@@ -438,7 +438,7 @@ export function RoutineManager({
           key={`schedule-${editing || "new"}`}
           botId={botId}
           schedule={form.schedule}
-          autoPreview
+          autoPreview={previewedSchedule !== form.schedule && !!form.schedule.trim()}
           onReady={setPreviewedSchedule}
         />
         {advanced && (

@@ -147,9 +147,12 @@ export function BehaviorFields({
   const [accounts, setAccounts] = useState<ProviderAccount[]>([]);
   const harnessChanged = Boolean(form.harness && savedHarness && form.harness !== savedHarness);
   const isNative = asksForNativeHarness(form.harness);
+  const nativeAccountsAvailable =
+    isNative &&
+    Boolean(bootstrap.harnesses?.some((entry) => entry.id === form.harness && entry.available));
 
   useEffect(() => {
-    if (!isNative) {
+    if (!nativeAccountsAvailable) {
       setAccounts([]);
       return;
     }
@@ -164,7 +167,7 @@ export function BehaviorFields({
         if (!controller.signal.aborted) setAccounts([]);
       });
     return () => controller.abort();
-  }, [isNative, refreshToken, externalRefreshToken]);
+  }, [nativeAccountsAvailable, refreshToken, externalRefreshToken]);
 
   const matchingAccounts = isNative
     ? accounts.filter((account) => account.harnesses.includes(form.harness as NativeHarnessKind))
