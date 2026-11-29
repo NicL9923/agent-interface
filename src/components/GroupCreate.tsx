@@ -203,6 +203,21 @@ export function GroupCreate({
           <button type="button" onClick={onClose}>
             {saved ? "Not now" : "Cancel"}
           </button>
+          {saved && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => {
+                localStorage.removeItem(createKey);
+                setName(saved.name);
+                setMembers(saved.botIds);
+                setSaved(null);
+                action.setError("");
+              }}
+            >
+              Discard saved request
+            </button>
+          )}
           <button
             type="submit"
             className="primary"

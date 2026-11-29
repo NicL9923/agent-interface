@@ -5,7 +5,8 @@ import { request } from "./client-api";
 import type { GroupCatalog, GroupRoom } from "./shared/collaboration";
 import { AvatarTrio, SignIn } from "./components/SignIn";
 import { useDeviceNotifications } from "./components/use-device-notifications";
-import { mainBot } from "./shared/main-assistant";
+import { botCapability } from "./app/harness";
+import { pinnedShortcutBots } from "./app/palette";
 import {
   hasDestination,
   initialPanel,
@@ -380,9 +381,9 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
       !session.everConnected ||
       (!offline && !appUnavailable && !!boot && needsSetup(boot.connection)),
   );
-  // Today, Find and a group chat are not the assistant's chat. Its own failed reads are no news there
+  // Today, Outputs, Find and a group chat are not the assistant's chat. Its own failed reads are no news there
   // and its draft is not on screen.
-  const inChat = view !== "find" && view !== "group" && view !== "today";
+  const inChat = view === "conversation";
   // The open chat's reads fail. While the app and Hermes answer, that chat alone shows it. The loss is
   // that chat's, and is timed only while the chat is on screen, which on a phone it is not behind the
   // home list: opening another chat or Today leaves it behind, which is not its end, and coming back
@@ -707,8 +708,16 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
   const closeOverlay = useCallback(() => setOverlay(null), []);
   // Search from the palette opens Search & saved with the words already searched.
   const [findQuery, setFindQuery] = useState<{ text: string; id: number }>();
+  const [findTabRequest, setFindTabRequest] = useState<{
+    tab: "search" | "saved" | "automations";
+    id: number;
+  }>();
   const searchMessages = useStableCallback((text: string) => {
     setFindQuery((previous) => ({ text, id: (previous?.id ?? 0) + 1 }));
+    showView("find");
+  });
+  const openDiscoveryTab = useStableCallback((tab: "saved" | "automations") => {
+    setFindTabRequest((previous) => ({ tab, id: (previous?.id ?? 0) + 1 }));
     showView("find");
   });
   const setTheme = useStableCallback(
@@ -730,7 +739,10 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
     selectBot(id);
   });
   const goTo = (destination: Destination) => {
-    if ("view" in destination) return showView(destination.view);
+    if ("view" in destination) {
+      if (destination.view === "group") return selectRoom(destination.roomId);
+      return showView(destination.view);
+    }
     if (destination.messageId) return openMessage(destination.botId, destination.messageId);
     selectBot(destination.botId);
     if (destination.routineId)
@@ -820,9 +832,14 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
     }
     stop(stopQuestion.run);
   };
-  const prompts = useOwnPrompts(ownConversation?.messages, userId);
+  const liveBot = boot?.bots.find((bot) => bot.id === botId);
+  const prompts = useOwnPrompts(ownConversation?.messages, userId, {
+    ownRows,
+    privateAssistant: liveBot ? !liveBot.shared : false,
+  });
   const decisions =
     (ownConversation?.attention?.length ?? 0) +
+    (ownConversation?.confirmations?.length ?? 0) +
     (ownConversation?.approvals.filter((approval) => approval.status === "pending").length ?? 0);
   const checkingConnection = session.checkingConnection;
   const hasDraft =
@@ -884,7 +901,6 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
   // Today, Find, a group chat and a chat with no assistant have no composer, so the same connection item
   // shows at the top of the view instead. A chat with no assistant shows its own full panel once the
   // connection is lost, so there it adds only the live-updates notice.
-  const liveBot = boot?.bots.find((bot) => bot.id === botId);
   const viewDock = useMemo(
     () =>
       inChat && liveBot
@@ -897,7 +913,8 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
     !!liveBot &&
     view === "conversation" &&
     !connectionLost &&
-    !!boot?.capabilities.stop.supported &&
+    !!boot &&
+    botCapability(boot, liveBot, "stop").supported &&
     ["thinking", "working", "waiting", "blocked"].includes(liveState ?? "idle");
   useShortcuts({
     palette: () => {
@@ -906,13 +923,7 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
     },
     pinned: ({ digit }) => {
       if (!boot) return false;
-      const main = mainBot(boot.preferences, boot.bots);
-      const pinned = [
-        ...(main && boot.preferences.favorites.includes(main.id) ? [main] : []),
-        ...boot.preferences.favorites
-          .map((id) => boot.bots.find((item) => item.id === id))
-          .filter((item): item is Bot => !!item && item !== main),
-      ];
+      const pinned = pinnedShortcutBots(boot.preferences, boot.bots);
       const bot = pinned[digit! - 1];
       if (!bot) return false;
       setOverlay(null);
@@ -1170,7 +1181,12 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
               key={boot.user.id}
               bootstrap={boot}
               search={findQuery}
+              tabRequest={findTabRequest}
               onOpenMessage={openMessage}
+              onOpenBotDetails={(id) => openPanel({ kind: "details", botId: id })}
+              onEditBotRoutines={(bot) =>
+                openPanel({ kind: "settings", bot, initialTab: "routines" })
+              }
               onRoutine={(id, routineId, resultId) =>
                 setPanel({ kind: "routine", botId: id, routineId, resultId })
               }
@@ -1185,6 +1201,11 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
               canSend={catalog?.canSend ?? false}
               reason={catalog?.reason}
               onChanged={reloadGroups}
+              onArchived={() => {
+                reloadGroups();
+                setRoomId("");
+                showView("today");
+              }}
             />
           </Loading>
         ) : view === "outputs" ? (
@@ -1207,6 +1228,8 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
                 selectBot(id);
                 if (routineId) setPanel({ kind: "routine", botId: id, routineId });
               }}
+              onOpenMessage={openMessage}
+              onOpenBotMemory={(bot) => openPanel({ kind: "settings", bot, initialTab: "memory" })}
               onOutputs={() => showView("outputs")}
               onBrainDump={openBrainDump}
             />
@@ -1302,9 +1325,15 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
         <Loading>
           <BotSettings
             bot={panel.bot}
+            initialTab={panel.initialTab}
             bootstrap={boot}
             onClose={() => sheetClosed("settings")}
             closer={panelClose}
+            onOpenDetails={
+              panel.bot !== "new"
+                ? () => setPanel({ kind: "details", botId: (panel.bot as Bot).id })
+                : undefined
+            }
             onDeleted={(id) => {
               deleted.current = id;
             }}
@@ -1403,6 +1432,10 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
             signOutOnDeviceOnly={!canChangeAccounts()}
             onComputer={() => open({ kind: "computer" })}
             onIntegrations={() => open({ kind: "integrations", botId: botId || boot.bots[0]?.id })}
+            onChooseMain={() => {
+              closePanels("preferences");
+              setChoosingMain(true);
+            }}
             onShortcuts={showShortcuts}
           />
         </Loading>
@@ -1432,7 +1465,16 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
                 }}
               />
             </Loading>
-          ) : null;
+          ) : (
+            <Loading>
+              <MainAssistantPicker
+                boot={boot}
+                onChoose={setMain}
+                onMakePersonal={(bot) => setPanel({ kind: "settings", bot })}
+                onClose={() => closePanels("braindump")}
+              />
+            </Loading>
+          );
         })()}
       {panel?.kind === "channel-create" &&
         (() => {
@@ -1495,6 +1537,16 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
             onAsk={askMain}
             onBrainDump={openBrainDump}
             onNewChannel={openChannelCreate}
+            onComputer={() => open({ kind: "computer" })}
+            onIntegrations={() => open({ kind: "integrations", botId: botId || boot.bots[0]?.id })}
+            onChooseMain={() => {
+              setPanel(null);
+              setChoosingMain(true);
+            }}
+            onOpenDiscoveryTab={(tab) => {
+              setPanel(null);
+              openDiscoveryTab(tab);
+            }}
           />
         </Loading>
       )}

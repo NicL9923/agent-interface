@@ -138,7 +138,11 @@ export async function composeServerRuntime({
       return macs.invoke(request);
     },
   };
-  const computer = createNativeComputerService(config.computerDesktop);
+  let onHandoffChanged: ((botId: string) => void) | undefined;
+  const computer = createNativeComputerService(config.computerDesktop, {
+    botName: (botId) => store.managedBots.getManagedBot(botId)?.name || botId,
+    onHandoffChanged: (botId) => onHandoffChanged?.(botId),
+  });
   let deliverMessage:
     | ((input: { sourceBotId: string; targetBotId: string; message: string }) => Promise<void>)
     | undefined;
@@ -182,7 +186,23 @@ export async function composeServerRuntime({
         return requestCode({ botId: context.botId, site, hint }, signal);
       },
     }),
-    ...(computer.enabled ? [createComputerMcpTools({ backend: computer.backend })] : []),
+    ...(computer.enabled
+      ? [
+          createComputerMcpTools({
+            backend: computer.backend,
+            onHandoffRequest: (ctx, card, signal) =>
+              computer.requestHandoff(
+                {
+                  botId: ctx.botId,
+                  sessionId: ctx.sessionKey ?? ctx.botId,
+                  reason: card.reason,
+                  whatToDo: card.whatToDo,
+                },
+                signal,
+              ),
+          }),
+        ]
+      : []),
   ];
   const mcp = await createWildbotsMcpServer({
     store,
@@ -243,6 +263,7 @@ export async function composeServerRuntime({
     requestSecret = server.harnessRuntime.requestSecret;
     requestLogin = server.harnessRuntime.requestLogin;
     requestCode = server.harnessRuntime.requestCode;
+    onHandoffChanged = (botId) => server.harnessRuntime.notifyHandoffChanged(botId);
     return {
       runtime: server.runtime,
       probeHarnesses: server.probeHarnesses,

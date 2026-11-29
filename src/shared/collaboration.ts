@@ -157,12 +157,26 @@ export type GroupRequest =
       notes: string;
       routing: GroupRouting;
       leadMemberId: string;
+    }
+  | {
+      operation: "update";
+      roomId: string;
+      requestId: string;
+      name?: string;
+      members?: GroupMember[];
+      maxRounds?: number;
+    }
+  | {
+      operation: "archive";
+      roomId: string;
+      requestId: string;
     };
 export type GroupResponse =
   | GroupCatalog
   | GroupState
   | GroupPage
   | { room: GroupRoom }
+  | { archived: true }
   | { accepted?: boolean; cancelled?: number; approved?: boolean; event?: GroupEvent }
   | { context: GroupContext; event: GroupEvent };
 

@@ -65,6 +65,18 @@ const login = z
     scope: itemScope.optional(),
   })
   .strict();
+const loginUpdate = z
+  .object({
+    label: z.string().trim().min(1).max(200).optional(),
+    origin: login.shape.origin.optional(),
+    identifierType: z.enum(["email", "phone", "username"]).optional(),
+    identifier: z.string().trim().min(1).max(1000).optional(),
+    password: text.optional(),
+    otpSecret: z.string().trim().max(4000).optional(),
+    clearOtp: z.boolean().optional(),
+    scope: itemScope.optional(),
+  })
+  .strict();
 const secretInput = z
   .object({
     name: secretName,
@@ -136,6 +148,17 @@ export async function installVaultRoutes(
     return request(signedIn(req).id, {
       operation: "add_login",
       profile: botId(req),
+      login: body,
+      actor: signedIn(req).id,
+      ...(options.canManageHousehold ? { canManageHousehold: canManageHousehold(req) } : {}),
+    });
+  });
+  apiRoute(app, "PATCH /bots/:id/vault/logins/:itemId", { body: loginUpdate }, (req, body) => {
+    assertHouseholdWrite(req, body.scope);
+    return request(signedIn(req).id, {
+      operation: "update_login",
+      profile: botId(req),
+      itemId: z.object({ itemId: id }).passthrough().parse(req.params).itemId,
       login: body,
       actor: signedIn(req).id,
       ...(options.canManageHousehold ? { canManageHousehold: canManageHousehold(req) } : {}),

@@ -10,11 +10,17 @@ struct VaultLogin: Codable, Identifiable {
   var identifierType: String
   var hasOtp: Bool
   var backend: String
+  var scope: String? = nil
   var canRemove: Bool
 }
 extension VaultLogin {
   /// Where the login lives, worded like the web panel.
-  var backendLabel: String { backend == "local" ? "WildBots vault" : backend == "onepassword" ? "1Password" : "Bitwarden" }
+  var backendLabel: String {
+    let base = backend == "local" ? "WildBots vault" : backend == "onepassword" ? "1Password" : backend == "headnet" ? "Headnet vault" : "Bitwarden"
+    if scope == "household" { return "\(base) · Household" }
+    if scope == "owner" { return "\(base) · Personal" }
+    return base
+  }
 }
 struct VaultSource: Codable, Identifiable {
   var name: String
@@ -26,10 +32,13 @@ struct VaultSource: Codable, Identifiable {
   var canToggle: Bool
   var canUnlock: Bool
   var canLock: Bool
+  var detail: String? = nil
   var id: String { name }
   var statusText: String {
+    if let detail, !detail.isEmpty { return detail }
     if !installed { return "CLI is not installed" }
     if name == "local" { return "Available to this assistant" }
+    if name == "headnet" { return "Read-only remote vault" }
     if !enabled { return "Disabled" }
     return unlocked ? "Unlocked for this profile" : "Locked"
   }
@@ -38,8 +47,16 @@ struct VaultSecret: Codable, Identifiable {
   var name: String
   var createdAt: String
   var updatedAt: String
+  var scope: String? = nil
+  var backend: String? = nil
   var canRemove: Bool
   var id: String { name }
+  var sourceLabel: String {
+    let base = backend == "headnet" ? "Headnet vault" : "WildBots vault"
+    if scope == "household" { return "\(base) · Household" }
+    if scope == "owner" { return "\(base) · Personal" }
+    return base
+  }
 }
 struct ProfileVault: Codable {
   var botId: String
@@ -47,6 +64,7 @@ struct ProfileVault: Codable {
   var scope: String
   var owner: String
   var notice: String
+  var canManageHousehold: Bool? = nil
   var items: [VaultLogin]
   var secrets: [VaultSecret]?
   var sources: [VaultSource]
@@ -60,10 +78,21 @@ struct AddVaultLogin: Encodable {
   var identifier: String
   var password: String
   var otpSecret: String? = nil
+  var scope: String? = nil
+}
+struct UpdateVaultLogin: Encodable {
+  var label: String? = nil
+  var origin: String? = nil
+  var identifierType: String? = nil
+  var identifier: String? = nil
+  var password: String? = nil
+  var otpSecret: String? = nil
+  var scope: String? = nil
 }
 struct AddVaultSecret: Encodable {
   var name: String
   var value: String
+  var scope: String? = nil
 }
 struct SecureRequest: Codable, Equatable {
   var epoch: String
@@ -168,16 +197,22 @@ extension APIClient {
     do { let _: AddedVaultLogin = try await write("/bots/\(Self.component(botId))/vault/logins", login) }
     catch { throw VaultSafety.error(error) }
   }
-  func removeVaultLogin(botId: String, itemId: String) async throws {
-    do { let _: RemovedVaultLogin = try decodeVault(await data(path: "/api/bots/\(Self.component(botId))/vault/logins/\(Self.component(itemId))", method: "DELETE")) }
+  func updateVaultLogin(botId: String, itemId: String, update: UpdateVaultLogin) async throws {
+    do { let _: AddedVaultLogin = try await write("/bots/\(Self.component(botId))/vault/logins/\(Self.component(itemId))", update, method: "PATCH") }
+    catch { throw VaultSafety.error(error) }
+  }
+  func removeVaultLogin(botId: String, itemId: String, scope: String? = nil) async throws {
+    let query = (scope != nil && scope != "bot") ? "?scope=\(Self.component(scope!))" : ""
+    do { let _: RemovedVaultLogin = try decodeVault(await data(path: "/api/bots/\(Self.component(botId))/vault/logins/\(Self.component(itemId))\(query)", method: "DELETE")) }
     catch { throw VaultSafety.error(error) }
   }
   func addVaultSecret(botId: String, secret: AddVaultSecret) async throws {
     do { let _: AddedVaultSecret = try await write("/bots/\(Self.component(botId))/vault/secrets", secret) }
     catch { throw VaultSafety.error(error) }
   }
-  func removeVaultSecret(botId: String, name: String) async throws {
-    do { let _: RemovedVaultLogin = try decodeVault(await data(path: "/api/bots/\(Self.component(botId))/vault/secrets/\(Self.component(name))", method: "DELETE")) }
+  func removeVaultSecret(botId: String, name: String, scope: String? = nil) async throws {
+    let query = (scope != nil && scope != "bot") ? "?scope=\(Self.component(scope!))" : ""
+    do { let _: RemovedVaultLogin = try decodeVault(await data(path: "/api/bots/\(Self.component(botId))/vault/secrets/\(Self.component(name))\(query)", method: "DELETE")) }
     catch { throw VaultSafety.error(error) }
   }
   func setVaultSource(botId: String, source: String, enabled: Bool) async throws {
@@ -209,6 +244,7 @@ struct VaultView: View {
   @State private var error: String?
   @State private var notice: String?
   @State private var adding = false
+  @State private var editingLogin: VaultLogin?
   @State private var addingSecret = false
   @State private var removing: VaultLogin?
   @State private var showRemove = false
@@ -267,8 +303,14 @@ struct VaultView: View {
               Text(login.backendLabel).font(.caption).foregroundStyle(.secondary)
               if login.hasOtp { Text("Includes a saved authenticator secret.").font(.caption).foregroundStyle(.secondary) }
               if login.canRemove {
-                Button("Remove login", role: .destructive) { removing = login; showRemove = true }
-                  .accessibilityIdentifier("vault.remove.\(login.id)")
+                HStack(spacing: 16) {
+                  if login.backend == "local" {
+                    Button("Edit") { editingLogin = login }
+                      .accessibilityIdentifier("vault.edit.\(login.id)")
+                  }
+                  Button("Remove login", role: .destructive) { removing = login; showRemove = true }
+                    .accessibilityIdentifier("vault.remove.\(login.id)")
+                }
               }
             }.padding(.vertical, 5).buttonStyle(.borderless)
           }
@@ -280,7 +322,7 @@ struct VaultView: View {
           ForEach(secrets) { secret in
             VStack(alignment: .leading, spacing: 6) {
               Text(secret.name).font(.headline.monospaced()).textSelection(.enabled)
-              Text("WildBots vault").font(.caption).foregroundStyle(.secondary)
+              Text(secret.sourceLabel).font(.caption).foregroundStyle(.secondary)
               if secret.canRemove {
                 Button("Remove secret", role: .destructive) { removingSecret = secret; showRemoveSecret = true }
                   .accessibilityIdentifier("vault.removeSecret.\(secret.name)")
@@ -320,21 +362,41 @@ struct VaultView: View {
         await refresh()
       }
       .confirmationDialog("Remove \(removing?.label ?? "this login") from WildBots? This assistant will lose access to it.", isPresented: $showRemove, titleVisibility: .visible) {
-        Button("Remove login", role: .destructive) { if let item = removing { run(success: "Login removed from WildBots.") { api, id in try await api.removeVaultLogin(botId: id, itemId: item.id) } } }
+        Button("Remove login", role: .destructive) { if let item = removing { run(success: "Login removed from WildBots.") { api, id in try await api.removeVaultLogin(botId: id, itemId: item.id, scope: item.scope) } } }
       }
       .confirmationDialog("Remove secret \(removingSecret?.name ?? "this secret") from WildBots? This assistant will lose access to it.", isPresented: $showRemoveSecret, titleVisibility: .visible) {
-        Button("Remove secret", role: .destructive) { if let secret = removingSecret { run(success: "Secret removed from WildBots.") { api, id in try await api.removeVaultSecret(botId: id, name: secret.name) } } }
+        Button("Remove secret", role: .destructive) { if let secret = removingSecret { run(success: "Secret removed from WildBots.") { api, id in try await api.removeVaultSecret(botId: id, name: secret.name, scope: secret.scope) } } }
+      }
+      .sheet(item: $editingLogin, onDismiss: { Task { await refresh() } }) { login in
+        if let api = store.api {
+          EditVaultLoginView(api: api, botId: profileBot, identity: identity, login: login, onSaved: { notice = "Login updated in WildBots." },
+            onUncertain: { uncertain = true; error = VaultSafety.unconfirmedChange }).appStore(store)
+        }
       }
       .sheet(isPresented: $adding, onDismiss: { Task { await refresh() } }) {
         if let api = store.api {
-          AddVaultLoginView(api: api, botId: profileBot, identity: identity, onSaved: { notice = "Login saved in WildBots." },
-            onUncertain: { uncertain = true; error = VaultSafety.unconfirmedChange }).appStore(store)
+          AddVaultLoginView(
+            api: api,
+            botId: profileBot,
+            identity: identity,
+            isPersonal: store.bootstrap?.bots.first { $0.id == profileBot }?.shared == false,
+            canManageHousehold: catalog?.canManageHousehold != false,
+            onSaved: { notice = "Login saved in WildBots." },
+            onUncertain: { uncertain = true; error = VaultSafety.unconfirmedChange }
+          ).appStore(store)
         }
       }
       .sheet(isPresented: $addingSecret, onDismiss: { Task { await refresh() } }) {
         if let api = store.api {
-          AddVaultSecretView(api: api, botId: profileBot, identity: identity, onSaved: { notice = "Secret saved in WildBots." },
-            onUncertain: { uncertain = true; error = VaultSafety.unconfirmedChange }).appStore(store)
+          AddVaultSecretView(
+            api: api,
+            botId: profileBot,
+            identity: identity,
+            isPersonal: store.bootstrap?.bots.first { $0.id == profileBot }?.shared == false,
+            canManageHousehold: catalog?.canManageHousehold != false,
+            onSaved: { notice = "Secret saved in WildBots." },
+            onUncertain: { uncertain = true; error = VaultSafety.unconfirmedChange }
+          ).appStore(store)
         }
       }
       .sheet(item: $unlocking, onDismiss: { unlockPassword = "" }) { source in
@@ -354,7 +416,7 @@ struct VaultView: View {
         }
       }
   }
-  private func clear() { generation = UUID(); unlockPassword = ""; unlocking = nil; adding = false; addingSecret = false; busy = false }
+  private func clear() { generation = UUID(); unlockPassword = ""; unlocking = nil; adding = false; editingLogin = nil; addingSecret = false; busy = false }
   private func authenticateVault() async {
     guard !biometricBusy else { return }
     biometricBusy = true
@@ -421,6 +483,8 @@ private struct AddVaultLoginView: View {
   let api: APIClient
   let botId: String
   let identity: String
+  var isPersonal: Bool = false
+  var canManageHousehold: Bool = true
   var onSaved: () -> Void
   var onUncertain: () -> Void
   @Environment(AppStore.self) private var store
@@ -432,6 +496,7 @@ private struct AddVaultLoginView: View {
   @State private var identifier = ""
   @State private var password = ""
   @State private var otpSecret = ""
+  @State private var scope = "bot"
   @State private var busy = false
   @State private var error: String?
   @State private var uncertain = false
@@ -450,6 +515,11 @@ private struct AddVaultLoginView: View {
           TextField("Username, email or phone", text: $identifier).textInputAutocapitalization(.never).autocorrectionDisabled().accessibilityIdentifier("vault.loginIdentifier")
           SecureField("Password", text: $password).textInputAutocapitalization(.never).autocorrectionDisabled().privacySensitive().accessibilityIdentifier("vault.loginPassword")
           SecureField("Authenticator secret (optional)", text: $otpSecret).textInputAutocapitalization(.never).autocorrectionDisabled().privacySensitive().accessibilityIdentifier("vault.loginOtpSecret")
+          Picker("Scope", selection: $scope) {
+            Text("This assistant only").tag("bot")
+            if isPersonal { Text("My personal assistants").tag("owner") }
+            if canManageHousehold { Text("Household (all assistants)").tag("household") }
+          }
         } footer: { Text("Saved in this assistant's encrypted WildBots vault. The identifier is visible metadata; passwords and authenticator secrets stay outside chat.") }
         if let error { Section { Text(error).foregroundStyle(.red) } }
         if uncertain { Section { Text("Close this form and refresh saved logins to review the result before adding again.").font(.footnote) } }
@@ -471,7 +541,8 @@ private struct AddVaultLoginView: View {
       identifierType: identifierType,
       identifier: identifier.trimmingCharacters(in: .whitespacesAndNewlines),
       password: password,
-      otpSecret: trimmedOtp.isEmpty ? nil : trimmedOtp
+      otpSecret: trimmedOtp.isEmpty ? nil : trimmedOtp,
+      scope: scope == "bot" ? nil : scope
     )
     password = ""; otpSecret = ""; identifier = ""; busy = true; error = nil
     let current = generation
@@ -491,10 +562,104 @@ private struct AddVaultLoginView: View {
   }
 }
 
+private struct EditVaultLoginView: View {
+  let api: APIClient
+  let botId: String
+  let identity: String
+  let login: VaultLogin
+  var onSaved: () -> Void
+  var onUncertain: () -> Void
+  @Environment(AppStore.self) private var store
+  @Environment(\.dismiss) private var dismiss
+  @Environment(\.scenePhase) private var scenePhase
+  @State private var label: String
+  @State private var origin: String
+  @State private var identifierType: String
+  @State private var identifier: String
+  @State private var password = ""
+  @State private var otpSecret = ""
+  @State private var clearOtp = false
+  @State private var busy = false
+  @State private var error: String?
+  @State private var uncertain = false
+  @State private var generation = UUID()
+  init(api: APIClient, botId: String, identity: String, login: VaultLogin, onSaved: @escaping () -> Void, onUncertain: @escaping () -> Void) {
+    self.api = api
+    self.botId = botId
+    self.identity = identity
+    self.login = login
+    self.onSaved = onSaved
+    self.onUncertain = onUncertain
+    _label = State(initialValue: login.label)
+    _origin = State(initialValue: login.origin)
+    _identifierType = State(initialValue: login.identifierType)
+    _identifier = State(initialValue: login.identifier)
+  }
+  var body: some View {
+    NavigationStack {
+      Form {
+        Section {
+          TextField("Login name", text: $label)
+          TextField("https://site.example", text: $origin).keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
+          if !origin.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !VaultSafety.validOrigin(origin) {
+            Text(VaultSafety.invalidOriginMessage).font(.caption).foregroundStyle(.red)
+          }
+          Picker("Identifier type", selection: $identifierType) { Text("Email").tag("email"); Text("Username").tag("username"); Text("Phone").tag("phone") }
+          TextField("Username, email or phone", text: $identifier).textInputAutocapitalization(.never).autocorrectionDisabled()
+          SecureField("New password (leave blank to keep)", text: $password).textInputAutocapitalization(.never).autocorrectionDisabled().privacySensitive()
+          SecureField("New authenticator secret (optional)", text: $otpSecret).textInputAutocapitalization(.never).autocorrectionDisabled().privacySensitive().disabled(clearOtp)
+          if login.hasOtp {
+            Toggle("Remove saved authenticator secret", isOn: $clearOtp)
+              .onChange(of: clearOtp) { _, on in if on { otpSecret = "" } }
+          }
+        }
+        if let error { Section { Text(error).foregroundStyle(.red) } }
+        Button("Update login") { save() }
+          .disabled(busy || uncertain || !store.connected || label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !VaultSafety.validOrigin(origin) || identifier.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+      }.navigationTitle("Edit \(login.label)").navigationBarTitleDisplayMode(.inline)
+        .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { clear(); dismiss() } } }
+        .onChange(of: scenePhase) { _, phase in if phase != .active { clear(); dismiss() } }
+        .onChange(of: store.scope) { _, _ in clear(); dismiss() }
+        .onDisappear { clear() }
+    }
+  }
+  private func clear() { password = ""; otpSecret = ""; generation = UUID() }
+  private func save() {
+    guard !busy, !uncertain, store.api === api else { return }
+    let trimmedOtp = otpSecret.trimmingCharacters(in: .whitespacesAndNewlines)
+    let update = UpdateVaultLogin(
+      label: label.trimmingCharacters(in: .whitespacesAndNewlines),
+      origin: origin.trimmingCharacters(in: .whitespacesAndNewlines),
+      identifierType: identifierType,
+      identifier: identifier.trimmingCharacters(in: .whitespacesAndNewlines),
+      password: password.isEmpty ? nil : password,
+      otpSecret: clearOtp ? "" : (trimmedOtp.isEmpty ? nil : trimmedOtp),
+      scope: login.scope == "bot" ? nil : login.scope
+    )
+    password = ""; otpSecret = ""; busy = true; error = nil
+    let current = generation
+    Task {
+      defer { if current == generation { busy = false } }
+      do {
+        try await api.updateVaultLogin(botId: botId, itemId: login.id, update: update)
+        guard current == generation, store.api === api, identity == (store.scope ?? "") + "|" + botId else { return }
+        onSaved(); dismiss()
+      } catch {
+        guard current == generation, store.api === api, identity == (store.scope ?? "") + "|" + botId else { return }
+        uncertain = VaultSafety.uncertain(error)
+        if uncertain { onUncertain() }
+        self.error = error is CancellationError ? "Could not confirm the result from WildBots. Review saved logins before trying again." : VaultSafety.error(error).localizedDescription
+      }
+    }
+  }
+}
+
 private struct AddVaultSecretView: View {
   let api: APIClient
   let botId: String
   let identity: String
+  var isPersonal: Bool = false
+  var canManageHousehold: Bool = true
   var onSaved: () -> Void
   var onUncertain: () -> Void
   @Environment(AppStore.self) private var store
@@ -502,6 +667,7 @@ private struct AddVaultSecretView: View {
   @Environment(\.scenePhase) private var scenePhase
   @State private var name = ""
   @State private var value = ""
+  @State private var scope = "bot"
   @State private var busy = false
   @State private var error: String?
   @State private var uncertain = false
@@ -515,6 +681,11 @@ private struct AddVaultSecretView: View {
             Text(VaultSafety.invalidSecretNameMessage).font(.caption).foregroundStyle(.red).accessibilityIdentifier("vault.secretNameError")
           }
           SecureField("Secret value", text: $value).textInputAutocapitalization(.never).autocorrectionDisabled().privacySensitive().accessibilityIdentifier("vault.secretValue")
+          Picker("Scope", selection: $scope) {
+            Text("This assistant only").tag("bot")
+            if isPersonal { Text("My personal assistants").tag("owner") }
+            if canManageHousehold { Text("Household (all assistants)").tag("household") }
+          }
         } footer: { Text("Encrypted in this assistant's WildBots vault and available to its tools by name. Saving an existing name replaces its value.") }
         if let error { Section { Text(error).foregroundStyle(.red) } }
         if uncertain { Section { Text("Close this form and refresh saved secrets to review the result before adding again.").font(.footnote) } }
@@ -529,7 +700,11 @@ private struct AddVaultSecretView: View {
   private func clear() { value = ""; generation = UUID() }
   private func save() {
     guard !busy, !uncertain, store.api === api else { return }
-    let secret = AddVaultSecret(name: name.trimmingCharacters(in: .whitespacesAndNewlines), value: value)
+    let secret = AddVaultSecret(
+      name: name.trimmingCharacters(in: .whitespacesAndNewlines),
+      value: value,
+      scope: scope == "bot" ? nil : scope
+    )
     value = ""; busy = true; error = nil
     let current = generation
     Task {
@@ -685,7 +860,7 @@ struct SecureAttentionView: View {
     if !cancel && secure.method == "vault.unlock_prompt" && BiometricGate.shared.isEnabled(for: currentScope) {
       Task {
         let outcome = await BiometricGate.shared.verify(
-          reason: "Confirm unlocking \(secure.displayName ?? "your password source") in Hermes.",
+          reason: "Confirm unlocking \(secure.displayName ?? "your password source") in WildBots.",
           scope: currentScope,
           requireFresh: true
         )

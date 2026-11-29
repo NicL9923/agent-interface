@@ -120,11 +120,31 @@ export function installBootstrapRoutes(
           })
         : Promise.resolve(undefined),
     ]);
+    const preferences = preferencesFor(user.id);
+    const visibleById = new Map(read.bots.map((bot) => [bot.id, bot]));
+    const channels = preferences.mainBotId
+      ? store.channels.listForOwner(user.id, preferences.mainBotId).flatMap((record) => {
+          const bot = visibleById.get(record.botId);
+          if (!bot) return [];
+          return [
+            {
+              botId: record.botId,
+              parentBotId: record.parentBotId,
+              ownerId: record.ownerId,
+              topic: record.topic,
+              name: bot.name,
+              description: bot.description ?? "",
+              createdAt: new Date(record.createdAt).toISOString(),
+            },
+          ];
+        })
+      : [];
     return {
       user,
       household: store.users().filter((member) => allowedIdentity(config, member)),
-      preferences: preferencesFor(user.id),
+      preferences,
       ...read,
+      ...(channels.length ? { channels } : {}),
       csrfToken: req.csrfToken,
       formKey: store.formKey(user.id),
       vapidPublicKey: config.vapidPublicKey || undefined,

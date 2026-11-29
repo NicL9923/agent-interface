@@ -14,6 +14,8 @@ import { QueuePanel } from "../components/QueuePanel";
 import { TalkPanel } from "../components/TalkPanel";
 import { useTalk } from "./use-talk";
 import { request } from "../client-api";
+import { MAX_MESSAGE_TEXT } from "../shared/api";
+import { botCapability } from "./harness";
 import { MAX_ATTACHMENTS, namePastedFile, pastedFiles, UPLOAD_ACCEPT } from "../shared/uploads";
 import { HEIC_ACCEPT, prepareAttachment } from "../image-upload";
 import { AttachmentTray, DropOverlay } from "./AttachmentTray";
@@ -73,9 +75,10 @@ export function useStopResponse(botId: string, report: (message: string) => void
 export function useOwnPrompts(
   messages: readonly Message[] | undefined,
   userId: string | undefined,
+  options?: { ownRows?: ReadonlySet<string>; privateAssistant?: boolean },
 ) {
   const kept = useRef<string[]>([]);
-  const next = ownPrompts(messages, userId ?? "");
+  const next = ownPrompts(messages, userId ?? "", options);
   if (
     next.length !== kept.current.length ||
     next.some((text, index) => text !== kept.current[index])
@@ -316,11 +319,24 @@ export const Composer = memo(function Composer({
   const talk = useTalk(botId, selected.name);
   const talking = talk.status !== "idle";
   // An older server reports no liveVoice; its absence hides Talk entirely.
-  const liveVoice = boot.capabilities.liveVoice as
+  const liveVoice = botCapability(boot, selected, "liveVoice") as
     | Bootstrap["capabilities"]["liveVoice"]
     | undefined;
-  // An in-flight send keeps its spinning Send button even if the draft is cleared meanwhile.
-  const stopVisible = active && !sending && !draft.text.trim() && !draft.attachments.length;
+  const chatCap = botCapability(boot, selected, "chat");
+  const uploadsCap = botCapability(boot, selected, "uploads");
+  const generatedFilesCap = botCapability(boot, selected, "generatedFiles");
+  const steeringCap = botCapability(boot, selected, "steering");
+  const queueCap = botCapability(boot, selected, "queueManagement");
+  const stopCap = botCapability(boot, selected, "stop");
+  const idempotencyCap = botCapability(boot, selected, "idempotency");
+  const canSendWhileActive = steeringCap.supported || queueCap.supported;
+  const queueOnlyActive = active && !steeringCap.supported && queueCap.supported;
+  const textTooLong = draft.text.length > MAX_MESSAGE_TEXT;
+  const overLimitBy = draft.text.length - MAX_MESSAGE_TEXT;
+  // Keep Stop available whenever a turn is active (even with a non-empty draft), alongside Send when content is present.
+  const hasContent = Boolean(draft.text.trim() || draft.attachments.length);
+  const stopOnly = active && !sending && !hasContent;
+  const showStopAlongsideSend = active && !sending && hasContent;
   // The transcript shows a message on its way, so the composer reads empty until Hermes answers.
   // The draft itself keeps the message until then, and is read-only so it stays the sent copy.
   const handedOff = sendingDraft(draft, pending, sending);
@@ -328,8 +344,8 @@ export const Composer = memo(function Composer({
   const input = useComposerInput(shown.text, botId, voiceState);
   const fileInput = useRef<HTMLInputElement>(null);
   const slots = MAX_ATTACHMENTS - draft.attachments.length - uploads.length;
-  const attachUnavailable = !boot.capabilities.uploads.supported
-    ? boot.capabilities.uploads.reason || "Uploads are unavailable right now."
+  const attachUnavailable = !uploadsCap.supported
+    ? uploadsCap.reason || "Uploads are unavailable right now."
     : !draftReady || draft.botId !== botId
       ? "Your draft is still loading."
       : sending
@@ -346,9 +362,12 @@ export const Composer = memo(function Composer({
   // send everywhere. See enter-key.ts.
   const enterSends = useEnterSends();
   const [attachNotice, setAttachNotice] = useState<string[]>([]);
-  const addFiles = (files: File[]) => {
-    if (!files.length) return;
-    if (attachUnavailable) return setAttachNotice([attachUnavailable]);
+  const addFiles = (files: File[]): number => {
+    if (!files.length) return 0;
+    if (attachUnavailable) {
+      setAttachNotice([attachUnavailable]);
+      return 0;
+    }
     const problems: string[] = [];
     const accepted: File[] = [];
     for (const file of files) {
@@ -362,7 +381,9 @@ export const Composer = memo(function Composer({
       );
     setAttachNotice(problems);
     dismissRefusals();
-    upload(accepted.slice(0, slots), botId);
+    const toUpload = accepted.slice(0, slots);
+    if (toUpload.length) upload(toUpload, botId);
+    return toUpload.length;
   };
   const attachProblems = [
     ...attachNotice,
@@ -472,8 +493,8 @@ export const Composer = memo(function Composer({
               <>
                 <button
                   type="button"
-                  disabled={sending || !boot.capabilities.idempotency.supported}
-                  title={boot.capabilities.idempotency.reason}
+                  disabled={sending || connectionLost || !idempotencyCap.supported}
+                  title={connectionReason || idempotencyCap.reason}
                   onClick={retry}
                 >
                   Retry this saved message
@@ -543,12 +564,12 @@ export const Composer = memo(function Composer({
         )}
       <StatusDock items={notices} />
       <TalkPanel talk={talk} name={selected.name} />
-      <QueuePanel boot={boot} bot={selected} active={active} />
+      <QueuePanel boot={boot} bot={selected} active={active} disabled={connectionLost} />
       <form
         className="composer"
         onSubmit={(event) => {
           event.preventDefault();
-          void send();
+          if (!textTooLong) void send();
         }}
       >
         <div className="composer-extras">
@@ -574,13 +595,17 @@ export const Composer = memo(function Composer({
             </div>
           )}
           <p id="composer-paste-status" className="composer-status" role="status">
-            {status}
+            {textTooLong
+              ? `Message is ${overLimitBy.toLocaleString("en-US")} characters over the ${MAX_MESSAGE_TEXT.toLocaleString("en-US")}-character limit.`
+              : draft.text.length >= MAX_MESSAGE_TEXT - 5_000
+                ? `${(MAX_MESSAGE_TEXT - draft.text.length).toLocaleString("en-US")} characters remaining.`
+                : status}
           </p>
           <AttachmentTray
             attachments={shown.attachments}
             uploads={uploads}
             previews={previews}
-            canOpen={boot.capabilities.generatedFiles.supported}
+            canOpen={generatedFilesCap.supported}
             onRemove={(id) =>
               setDraft((previous) => ({
                 ...previous,
@@ -637,11 +662,13 @@ export const Composer = memo(function Composer({
               : (waiting ??
                 (declinedStep
                   ? `Tell ${selected.name} what to do instead`
-                  : active
-                    ? "Guide…"
-                    : "Message…"))
+                  : queueOnlyActive
+                    ? "Queue for next turn…"
+                    : active
+                      ? "Guide…"
+                      : "Message…"))
           }
-          aria-describedby={status ? "composer-paste-status" : undefined}
+          aria-describedby={status || textTooLong ? "composer-paste-status" : undefined}
           // Read-only rather than disabled, so focus stays here for the next message.
           readOnly={handedOff}
           onChange={(event) => {
@@ -662,13 +689,21 @@ export const Composer = memo(function Composer({
               return;
             }
             // A very long paste travels as a text file; when files cannot attach now, it inserts as before.
-            const pasted = largePasteFile(event.clipboardData?.getData("text/plain") ?? "");
+            const existingNames = [
+              ...shown.attachments.map((file) => file.name),
+              ...uploads.map((item) => item.file.name),
+            ];
+            const pasted = largePasteFile(
+              event.clipboardData?.getData("text/plain") ?? "",
+              existingNames,
+            );
             if (!pasted || attachUnavailable) return;
             event.preventDefault();
-            addFiles([pasted]);
-            setStatus(
-              `Your paste was long, so it is attached as ${pasted.name} (${formatBytes(pasted.size)}).`,
-            );
+            if (addFiles([pasted]) > 0) {
+              setStatus(
+                `Your paste was long, so it is attached as ${pasted.name} (${formatBytes(pasted.size)}).`,
+              );
+            }
           }}
           onKeyDown={(event) => {
             // Keys an input method is using, including the Enter that confirms a word, are its own.
@@ -711,9 +746,10 @@ export const Composer = memo(function Composer({
                   sending ||
                   uploading ||
                   connectionLost ||
-                  !boot.capabilities.chat.supported ||
+                  textTooLong ||
+                  !chatCap.supported ||
                   (state === "interrupted" && !reviewed) ||
-                  (active && !boot.capabilities.steering.supported)
+                  (active && !canSendWhileActive)
                 ) &&
                 (draft.text.trim() || draft.attachments.length)
               )
@@ -732,14 +768,9 @@ export const Composer = memo(function Composer({
           name={selected.name}
           key={`${boot.user.id}:${botId}`}
           botId={botId}
-          disabled={
-            !draftReady ||
-            draft.botId !== botId ||
-            pending !== null ||
-            sending ||
-            connectionLost ||
-            talking
-          }
+          disabled={!draftReady || draft.botId !== botId || pending !== null || sending || talking}
+          connectionLost={connectionLost}
+          draftKey={`${shown.text.length}:${sending}`}
           extra={
             liveVoice && (
               <button
@@ -777,14 +808,31 @@ export const Composer = memo(function Composer({
             }))
           }
         />
-        {stopVisible ? (
+        {showStopAlongsideSend && (
+          <button
+            type="button"
+            className="send-button secondary-stop"
+            aria-label="Stop response"
+            onMouseDown={keepFocus}
+            disabled={stopping || connectionLost || !stopCap.supported}
+            title={stopCap.reason || connectionReason || "Stop response"}
+            onClick={onStop}
+          >
+            <Icon
+              name={stopping ? "spinner" : "stop"}
+              className={stopping ? "spin" : undefined}
+              size={19}
+            />
+          </button>
+        )}
+        {stopOnly ? (
           <button
             type="button"
             className="send-button"
             aria-label="Stop response"
             onMouseDown={keepFocus}
-            disabled={stopping || connectionLost || !boot.capabilities.stop.supported}
-            title={boot.capabilities.stop.reason || connectionReason || "Stop response"}
+            disabled={stopping || connectionLost || !stopCap.supported}
+            title={stopCap.reason || connectionReason || "Stop response"}
             onClick={onStop}
           >
             <Icon
@@ -796,18 +844,25 @@ export const Composer = memo(function Composer({
         ) : (
           <button
             className="send-button"
-            aria-label={active ? "Send guidance" : "Send message"}
+            aria-label={
+              queueOnlyActive ? "Queue message" : active ? "Send guidance" : "Send message"
+            }
             onMouseDown={keepFocus}
             aria-busy={submitting}
-            title={sendReason}
+            title={
+              textTooLong
+                ? `Message exceeds ${MAX_MESSAGE_TEXT.toLocaleString("en-US")} characters.`
+                : sendReason
+            }
             disabled={
               !draftReady ||
               pending !== null ||
               sending ||
               uploading ||
               connectionLost ||
-              !boot.capabilities.chat.supported ||
-              (active && !boot.capabilities.steering.supported) ||
+              textTooLong ||
+              !chatCap.supported ||
+              (active && !canSendWhileActive) ||
               (state === "interrupted" && !reviewed) ||
               (!draft.text.trim() && !draft.attachments.length)
             }

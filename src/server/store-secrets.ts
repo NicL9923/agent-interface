@@ -265,6 +265,17 @@ export class SecretRepository {
     }
   }
 
+  hasHeadnetVault(): boolean {
+    return Boolean(this.headnetVault);
+  }
+
+  async listHeadnetScopeSecrets(scope: SecretScope, signal?: AbortSignal): Promise<string[]> {
+    if (!this.headnetVault) return [];
+    signal?.throwIfAborted();
+    const names = await this.headnetVault.listSecrets(scope);
+    return names.filter((name) => !isReservedSecretName(name));
+  }
+
   async listSecrets(bot: SecretBotContext, signal?: AbortSignal): Promise<string[]> {
     const names = new Set<string>();
     for (const scope of visibleScopes(bot)) {

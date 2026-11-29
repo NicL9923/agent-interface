@@ -156,6 +156,7 @@ export function useTalk(botId: string, name: string): Talk {
   const end = useCallback(
     (why = "") => {
       release();
+      setError("");
       setNotice(why);
     },
     [release],
@@ -170,9 +171,9 @@ export function useTalk(botId: string, name: string): Talk {
 
   const start = useCallback(async () => {
     if (parts.current.live) return;
-    if (!navigator.mediaDevices?.getUserMedia || typeof RTCPeerConnection === "undefined") {
+    if (!navigator.mediaDevices?.getUserMedia) {
       setError(
-        "Talk needs a browser with microphone and WebRTC support over a secure connection. You can still type or record.",
+        "Talk needs a browser with microphone support over a secure connection. You can still type or record.",
       );
       return;
     }
@@ -187,6 +188,15 @@ export function useTalk(botId: string, name: string): Talk {
     setStatus("connecting");
     const current = parts.current;
     current.live = true;
+    // Create AudioContext synchronously inside the click gesture so Safari/iOS won't suspend Grok Voice audio.
+    if (typeof AudioContext !== "undefined") {
+      try {
+        current.audioContext = new AudioContext({ sampleRate: PCM_SAMPLE_RATE });
+        void current.audioContext.resume().catch(() => {});
+      } catch {
+        /* Fallback to creating on socket open if unsupported. */
+      }
+    }
     try {
       try {
         current.stream = await navigator.mediaDevices.getUserMedia({
@@ -265,7 +275,7 @@ export function useTalk(botId: string, name: string): Talk {
           if (stale()) return;
           if (session.sessionUpdateJson) socket.send(session.sessionUpdateJson);
           else if (session.sessionUpdate) socket.send(JSON.stringify(session.sessionUpdate));
-          const ctx = (current.audioContext = new AudioContext({ sampleRate: PCM_SAMPLE_RATE }));
+          const ctx = (current.audioContext ??= new AudioContext({ sampleRate: PCM_SAMPLE_RATE }));
           void ctx.resume().catch(() => {});
           const source = (current.sourceNode = ctx.createMediaStreamSource(current.stream!));
           const processor = (current.processor = ctx.createScriptProcessor(2048, 1, 1));
@@ -290,7 +300,11 @@ export function useTalk(botId: string, name: string): Talk {
               delta?: unknown;
               [key: string]: unknown;
             };
-            if (parsed.type === "input_audio_buffer.speech_started") stopPlayback();
+            if (parsed.type === "input_audio_buffer.speech_started") {
+              stopPlayback();
+              setError("");
+            }
+            if (parsed.type === "response.done") setError("");
             if (
               (parsed.type === "response.output_audio.delta" ||
                 parsed.type === "response.audio.delta") &&
@@ -326,6 +340,12 @@ export function useTalk(botId: string, name: string): Talk {
         socket.onclose = () => {
           if (!stale()) fail("The Grok Voice connection closed. Start Talk again.");
         };
+        return;
+      }
+      if (typeof RTCPeerConnection === "undefined") {
+        fail(
+          "Talk needs a browser with WebRTC support over a secure connection. You can still type or record.",
+        );
         return;
       }
       const pc = (current.pc = new RTCPeerConnection());

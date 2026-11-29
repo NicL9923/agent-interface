@@ -24,6 +24,7 @@ export interface CreateTaskInput {
   title: string;
   notes?: string;
   status?: BotTaskStatus;
+  notify?: boolean;
 }
 
 export interface UpdateTaskInput {
@@ -32,6 +33,7 @@ export interface UpdateTaskInput {
   status?: TaskStatus;
   summary?: string | null;
   feedback?: string;
+  notify?: boolean;
 }
 
 export interface TaskListResponse {

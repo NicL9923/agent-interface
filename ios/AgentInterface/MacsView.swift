@@ -24,6 +24,17 @@ struct MacDeviceList: Codable, Equatable {
   }
 }
 
+struct MacDeviceState: Codable, Equatable {
+  var paused: Bool?
+  var screenLocked: Bool?
+}
+
+struct MacDevicePermissions: Codable, Equatable {
+  var folderCount: Int
+  var grantedBots: [String]
+  var screenPermission: String?
+}
+
 struct MacDevice: Codable, Equatable, Identifiable {
   var id: String
   var name: String
@@ -33,14 +44,41 @@ struct MacDevice: Codable, Equatable, Identifiable {
   var createdAt: String?
   var lastSeenAt: String?
   var online: Bool
+  var state: MacDeviceState? = nil
+  var permissions: MacDevicePermissions? = nil
 
-  /// "Online", or when the Mac last connected. A Mac that never connected says so.
+  /// "Online", paused/locked detail, or when the Mac last connected. A Mac that never connected says so.
   func status(now: Date = Date()) -> String {
-    if online { return "Online" }
+    if online && state?.paused == true { return "Online · assistants paused" }
+    if online { return state?.screenLocked == true ? "Online · screen locked" : "Online" }
     guard let seen = lastSeenAt.flatMap(ServerDate.parse) else { return "Never connected" }
     let formatter = RelativeDateTimeFormatter()
     formatter.unitsStyle = .full
     return "Last seen " + formatter.localizedString(for: seen, relativeTo: now)
+  }
+
+  var detailsLine: String? {
+    let parts = [
+      model,
+      osVersion.map { "macOS \($0)" },
+      appVersion.map { "v\($0)" },
+    ].compactMap { $0 }.filter { !$0.isEmpty }
+    return parts.isEmpty ? nil : parts.joined(separator: " · ")
+  }
+
+  var permissionsLine: String? {
+    guard let permissions else { return nil }
+    var parts: [String] = []
+    if permissions.folderCount > 0 {
+      parts.append(permissions.folderCount == 1 ? "1 shared folder" : "\(permissions.folderCount) shared folders")
+    }
+    if !permissions.grantedBots.isEmpty {
+      parts.append("Allowed: \(permissions.grantedBots.joined(separator: ", "))")
+    }
+    if let screen = permissions.screenPermission, !screen.isEmpty {
+      parts.append("Screen: \(screen)")
+    }
+    return parts.isEmpty ? nil : parts.joined(separator: " · ")
   }
 }
 
@@ -62,6 +100,12 @@ struct MacsView: View {
             VStack(alignment: .leading, spacing: 4) {
               Text(mac.name)
               Text(mac.status()).font(.caption).foregroundStyle(mac.online ? Palette.accent : Palette.muted)
+              if let details = mac.detailsLine {
+                Text(details).font(.caption2).foregroundStyle(Palette.muted)
+              }
+              if let perms = mac.permissionsLine {
+                Text(perms).font(.caption2).foregroundStyle(Palette.muted)
+              }
             }
             Spacer(minLength: 8)
             Button("Revoke", role: .destructive) { revoking = mac }.buttonStyle(.borderless)
@@ -74,6 +118,13 @@ struct MacsView: View {
       if let error { Section { ErrorBanner(message: error, dismiss: { self.error = nil }) } }
     }
     .householdListBackground().navigationTitle("Macs").navigationBarTitleDisplayMode(.inline)
+    .toolbar {
+      ToolbarItem(placement: .topBarTrailing) {
+        Button { Task { await reload() } } label: { Image(systemName: "arrow.clockwise") }
+          .accessibilityLabel("Refresh Macs")
+          .disabled(busy || store.sessionExpired)
+      }
+    }
     .disabled(busy || store.sessionExpired)
     .refreshable { await reload() }
     .confirmationDialog(

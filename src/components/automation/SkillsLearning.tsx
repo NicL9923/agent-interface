@@ -1,9 +1,11 @@
-import { Fragment, useId, useRef, useState, type ReactNode } from "react";
+import { Fragment, useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { request } from "../../client-api";
 import { useAction } from "../../app/use-action";
 import type { SkillContent, SkillDiff } from "../../shared/automation";
+import type { MemoryOverview, WireRevision } from "../../shared/memory";
 import { Button } from "../ui/button";
 import { SettingsConfirmation } from "../SettingsConfirmation";
+import { When } from "../When";
 import { fire } from "../../app/fire";
 import { Status, useAutomation } from "./use-automation";
 import "../automation.css";
@@ -34,6 +36,237 @@ function SkillDiffPreview({ text, id }: { text: string; id: string }) {
         })}
       </code>
     </pre>
+  );
+}
+
+function NativeLearningSection({ botId }: { botId: string }) {
+  const [overview, setOverview] = useState<MemoryOverview | null>(null);
+  const [revisions, setRevisions] = useState<WireRevision[] | null>(null);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [expandedProposal, setExpandedProposal] = useState<string | null>(null);
+  const action = useAction();
+
+  const loadOverview = useCallback(
+    async (signal?: AbortSignal) => {
+      try {
+        const result = await request("GET /bots/:id/learning", { params: { id: botId }, signal });
+        if (!signal?.aborted && result && typeof result === "object" && "settings" in result) {
+          setOverview(result);
+        }
+      } catch {
+        // Older backends or tests without /learning stay quiet here.
+      }
+    },
+    [botId],
+  );
+
+  const loadRevisions = useCallback(async () => {
+    try {
+      const result = await request("GET /bots/:id/learning/revisions", { params: { id: botId } });
+      if (result && Array.isArray(result.revisions)) setRevisions(result.revisions);
+    } catch (cause) {
+      action.setError((cause as Error).message);
+    }
+  }, [botId, action]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void loadOverview(controller.signal);
+    return () => controller.abort();
+  }, [loadOverview]);
+
+  useEffect(() => {
+    if (historyOpen && revisions === null) void loadRevisions();
+  }, [historyOpen, revisions, loadRevisions]);
+
+  if (!overview) return null;
+
+  const updateSettings = (patch: { autoApply?: boolean; sharePersonalMemory?: boolean }) =>
+    void action.run(
+      async () => {
+        const updated = await request("PUT /bots/:id/learning/settings", {
+          params: { id: botId },
+          body: {
+            autoApply: patch.autoApply ?? overview.settings.autoApply,
+            ...(patch.sharePersonalMemory !== undefined
+              ? { sharePersonalMemory: patch.sharePersonalMemory }
+              : overview.settings.sharePersonalMemory !== undefined
+                ? { sharePersonalMemory: overview.settings.sharePersonalMemory }
+                : {}),
+          },
+        });
+        setOverview((prev) => (prev ? { ...prev, settings: updated } : prev));
+      },
+      { success: "Learning settings saved." },
+    );
+
+  const decideProposal = (revisionId: string, decision: "approve" | "reject") =>
+    void action.run(
+      async () => {
+        if (decision === "approve") {
+          await request("POST /bots/:id/learning/proposals/:revisionId/approve", {
+            params: { id: botId, revisionId },
+          });
+        } else {
+          await request("POST /bots/:id/learning/proposals/:revisionId/reject", {
+            params: { id: botId, revisionId },
+          });
+        }
+        await loadOverview();
+        if (historyOpen) await loadRevisions();
+      },
+      {
+        success: decision === "approve" ? "Approved learned change." : "Rejected learned change.",
+      },
+    );
+
+  const undoRevision = (revisionId: string) =>
+    void action.run(
+      async () => {
+        await request("POST /bots/:id/learning/revisions/:revisionId/undo", {
+          params: { id: botId, revisionId },
+        });
+        await loadOverview();
+        await loadRevisions();
+      },
+      { success: "Reverted revision." },
+    );
+
+  return (
+    <section className="automation-section automation-native-learning">
+      <h3>Memory &amp; skill learning</h3>
+      {action.error && (
+        <p className="form-error" role="alert">
+          {action.error}
+        </p>
+      )}
+      {action.notice && (
+        <p className="muted" role="status">
+          {action.notice}
+        </p>
+      )}
+      <label className="automation-check">
+        <input
+          type="checkbox"
+          checked={overview.settings.autoApply}
+          disabled={action.busy}
+          onChange={(event) => updateSettings({ autoApply: event.target.checked })}
+        />
+        Auto-apply learned memory and skill updates
+      </label>
+      <p className="muted">
+        When off, new facts and skills this assistant proposes wait for your review here and in
+        Today.
+      </p>
+      {overview.settings.sharePersonalMemory !== undefined && (
+        <>
+          <label className="automation-check">
+            <input
+              type="checkbox"
+              checked={overview.settings.sharePersonalMemory}
+              disabled={action.busy}
+              onChange={(event) => updateSettings({ sharePersonalMemory: event.target.checked })}
+            />
+            Share personal facts across my personal assistants
+          </label>
+          <p className="muted">
+            Allows your other personal assistants to read active facts this assistant learns about
+            you.
+          </p>
+        </>
+      )}
+      {overview.pending.length > 0 && (
+        <div className="automation-section">
+          <h4>Pending memory &amp; skill proposals ({overview.pending.length})</h4>
+          {overview.pending.map((proposal) => {
+            const expanded = expandedProposal === proposal.id;
+            return (
+              <article className="automation-item" key={proposal.id}>
+                <h5>
+                  {proposal.target === "skill" ? "Skill" : "Memory"}: {proposal.name} (
+                  {proposal.action})
+                </h5>
+                {proposal.reason && <p className="muted">{proposal.reason}</p>}
+                <div className="actions">
+                  <Button
+                    type="button"
+                    aria-expanded={expanded}
+                    onClick={() => setExpandedProposal(expanded ? null : proposal.id)}
+                  >
+                    {expanded ? "Hide change" : "Preview change"}
+                  </Button>
+                  <Button
+                    type="button"
+                    className="primary"
+                    disabled={action.busy}
+                    onClick={() => decideProposal(proposal.id, "approve")}
+                  >
+                    Approve
+                  </Button>
+                  <Button
+                    type="button"
+                    className="danger"
+                    disabled={action.busy}
+                    onClick={() => decideProposal(proposal.id, "reject")}
+                  >
+                    Reject
+                  </Button>
+                </div>
+                {expanded && (
+                  <pre className="automation-code">
+                    {proposal.previous?.text ? `- ${proposal.previous.text}\n` : ""}
+                    {proposal.next.text ? `+ ${proposal.next.text}` : "(retire)"}
+                  </pre>
+                )}
+              </article>
+            );
+          })}
+        </div>
+      )}
+      <details
+        open={historyOpen}
+        onToggle={(event) => setHistoryOpen(event.currentTarget.open)}
+        className="automation-history"
+      >
+        <summary>Revision history &amp; undo</summary>
+        {historyOpen &&
+          (revisions === null ? (
+            <p className="muted" role="status">
+              Loading revision history…
+            </p>
+          ) : revisions.length === 0 ? (
+            <p className="muted">No memory or skill revisions recorded yet.</p>
+          ) : (
+            <div className="automation-history-list">
+              {revisions.slice(0, 20).map((rev) => (
+                <article className="automation-item" key={rev.id}>
+                  <div>
+                    <strong>
+                      {rev.target === "skill" ? "Skill" : "Memory"} · {rev.name} ({rev.action})
+                    </strong>{" "}
+                    <span className="muted">
+                      {rev.status} · <When value={rev.createdAt} inline />
+                    </span>
+                  </div>
+                  {rev.reason && <p className="muted">{rev.reason}</p>}
+                  {rev.status === "applied" && !rev.undoneBy && (
+                    <div className="actions">
+                      <Button
+                        type="button"
+                        disabled={action.busy}
+                        onClick={() => undoRevision(rev.id)}
+                      >
+                        Undo
+                      </Button>
+                    </div>
+                  )}
+                  {rev.undoneBy && <p className="muted">Undone</p>}
+                </article>
+              ))}
+            </div>
+          ))}
+      </details>
+    </section>
   );
 }
 
@@ -73,9 +306,10 @@ export function LearningPanel({ botId, advanced = true }: { botId: string; advan
     <div className="automation-panel automation-learning">
       <h2>Learning</h2>
       <p className="muted">
-        Review changes the assistant wants to make to its skills. Skills themselves are under
-        Behavior.
+        Review changes the assistant wants to make to its memory and skills. Skills themselves are
+        under Behavior.
       </p>
+      <NativeLearningSection botId={botId} />
       <Status control={control} />
       {readError && (
         <p className="form-error" role="alert">

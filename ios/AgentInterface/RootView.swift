@@ -358,7 +358,7 @@ struct ConnectionView: View {
             if let error = store.error { ErrorBanner(message: error, dismiss: { store.dismissError() }) }
           }
           Spacer(minLength: 32)
-          Text("Your self-hoster keeps provider keys and the Hermes connection on the server, not on this device.")
+          Text("Your self-hoster keeps provider keys and assistant connections on the server, not on this device.")
             .font(.footnote).foregroundStyle(Palette.muted).multilineTextAlignment(.center)
         }.padding(.horizontal, 28).padding(.vertical, 16).frame(maxWidth: 440)
           .frame(maxWidth: .infinity, minHeight: proxy.size.height)

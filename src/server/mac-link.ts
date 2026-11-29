@@ -563,6 +563,18 @@ export function installMacLink(app: FastifyInstance, config: Config, store: Stor
       available: true,
       devices: store.macs.linked(user.id).map((mac) => {
         const state = broker.state(mac.id);
+        const grantedBots = state
+          ? [
+              ...new Set(
+                state.grants
+                  .map(
+                    (grant) =>
+                      store.managedBots.getManagedBot(grant.assistantId)?.name || grant.assistantId,
+                  )
+                  .filter(Boolean),
+              ),
+            ]
+          : [];
         return {
           id: mac.id,
           name: mac.name,
@@ -573,6 +585,15 @@ export function installMacLink(app: FastifyInstance, config: Config, store: Stor
           lastSeenAt: mac.lastSeenAt ? new Date(mac.lastSeenAt).toISOString() : null,
           online: Boolean(state),
           state: state ? { paused: state.paused, screenLocked: state.screenLocked } : null,
+          ...(state
+            ? {
+                permissions: {
+                  folderCount: state.folders.length,
+                  grantedBots,
+                  screenPermission: state.screenPermission,
+                },
+              }
+            : {}),
         };
       }),
     };

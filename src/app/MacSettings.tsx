@@ -14,6 +14,31 @@ export function macStatus(mac: LinkedMac, now = Date.now()) {
     : "Never connected";
 }
 
+function macDetails(mac: LinkedMac): string {
+  const parts = [
+    mac.model,
+    mac.osVersion ? `macOS ${mac.osVersion}` : null,
+    mac.appVersion ? `v${mac.appVersion}` : null,
+  ].filter(Boolean);
+  return parts.join(" · ");
+}
+
+function macPermissionsSummary(mac: LinkedMac): string {
+  const perms = mac.permissions;
+  if (!perms) return "";
+  const parts: string[] = [];
+  if (perms.folderCount > 0) {
+    parts.push(perms.folderCount === 1 ? "1 shared folder" : `${perms.folderCount} shared folders`);
+  }
+  if (perms.grantedBots.length > 0) {
+    parts.push(`Allowed: ${perms.grantedBots.join(", ")}`);
+  }
+  if (perms.screenPermission) {
+    parts.push(`Screen: ${perms.screenPermission}`);
+  }
+  return parts.join(" · ");
+}
+
 /**
  * The person's Macs linked with WildBots for Mac, each with Revoke. Hidden while the server has
  * Mac links turned off, and while the list cannot be read: Settings stays usable either way.
@@ -22,17 +47,29 @@ export function MacSettings() {
   const [macs, setMacs] = useState<LinkedMac[] | null>(null);
   const [revoking, setRevoking] = useState<LinkedMac | null>(null);
   const [busy, setBusy] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState("");
-  const load = useCallback(async () => {
+  const load = useCallback(async (explicit = false) => {
+    if (explicit) {
+      setRefreshing(true);
+      setError("");
+    }
     try {
       const listed = await request("GET /mac/devices");
       setMacs(listed.available ? listed.devices : null);
-    } catch {
+    } catch (failure) {
       setMacs((current) => current);
+      if (explicit) {
+        setError(
+          failure instanceof Error ? failure.message : "Could not refresh linked Macs. Try again.",
+        );
+      }
+    } finally {
+      if (explicit) setRefreshing(false);
     }
   }, []);
   useEffect(() => {
-    void load();
+    void load(false);
   }, [load]);
   if (!macs) return null;
   const revoke = async (mac: LinkedMac) => {
@@ -47,14 +84,24 @@ export function MacSettings() {
         failure instanceof Error ? failure.message : "The Mac could not be unlinked. Try again.",
       );
       setRevoking(null);
-      void load();
+      void load(false);
     } finally {
       setBusy(false);
     }
   };
   return (
     <>
-      <h3 className="settings-heading">Macs</h3>
+      <div className="settings-heading-row">
+        <h3 className="settings-heading">Macs</h3>
+        <Button
+          type="button"
+          className="ghost compact"
+          disabled={refreshing || busy}
+          onClick={() => void load(true)}
+        >
+          {refreshing ? "Refreshing…" : "Refresh"}
+        </Button>
+      </div>
       <div className="settings-group" role="group" aria-label="Linked Macs">
         {macs.length === 0 ? (
           <div className="settings-row">
@@ -66,22 +113,28 @@ export function MacSettings() {
             </span>
           </div>
         ) : (
-          macs.map((mac) => (
-            <div className="settings-row" key={mac.id}>
-              <span className="row-text">
-                <span className="row-label">{mac.name}</span>
-                <small>{macStatus(mac)}</small>
-              </span>
-              <Button
-                type="button"
-                className="danger"
-                id={`revoke-${mac.id}`}
-                onClick={() => setRevoking(mac)}
-              >
-                Revoke
-              </Button>
-            </div>
-          ))
+          macs.map((mac) => {
+            const details = macDetails(mac);
+            const permissions = macPermissionsSummary(mac);
+            return (
+              <div className="settings-row" key={mac.id}>
+                <span className="row-text">
+                  <span className="row-label">{mac.name}</span>
+                  <small>{macStatus(mac)}</small>
+                  {details && <small>{details}</small>}
+                  {permissions && <small>{permissions}</small>}
+                </span>
+                <Button
+                  type="button"
+                  className="danger"
+                  id={`revoke-${mac.id}`}
+                  onClick={() => setRevoking(mac)}
+                >
+                  Revoke
+                </Button>
+              </div>
+            );
+          })
         )}
       </div>
       {error && (

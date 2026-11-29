@@ -6,7 +6,7 @@ import { memberNames } from "./home-rooms";
 import { Avatar, stateLabels } from "../components/Avatar";
 import { Icon, type IconName } from "../components/Icon";
 import { Dialog } from "../components/ui/dialog";
-import { rankItems, step, type PaletteItem } from "./palette";
+import { pinnedShortcutBots, rankItems, step, type PaletteItem } from "./palette";
 import { formatCombo, shortcuts } from "./shortcuts";
 import { isUnread, type ReadThrough } from "./unread";
 import type { View } from "./view";
@@ -65,6 +65,10 @@ export function CommandPalette({
   onAsk,
   onBrainDump,
   onNewChannel,
+  onComputer,
+  onIntegrations,
+  onChooseMain,
+  onOpenDiscoveryTab,
 }: {
   boot: Bootstrap;
   botId: string;
@@ -81,7 +85,11 @@ export function CommandPalette({
   onView: (view: View) => void;
   onSearch: (query: string) => void;
   onSettings: (
-    destination?: { kind: "following" } | { kind: "section"; id: string } | { kind: "signout" },
+    destination?:
+      | { kind: "following" }
+      | { kind: "accounts" }
+      | { kind: "section"; id: string }
+      | { kind: "signout" },
   ) => void;
   onNewBot: () => void;
   onTheme: (theme: Preferences["theme"]) => void;
@@ -93,13 +101,24 @@ export function CommandPalette({
   onAsk?: (botId: string, text: string) => void;
   onBrainDump?: () => void;
   onNewChannel?: () => void;
+  onComputer?: () => void;
+  onIntegrations?: () => void;
+  onChooseMain?: () => void;
+  onOpenDiscoveryTab?: (tab: "saved" | "automations") => void;
 }) {
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
   const listId = useId();
   const input = useRef<HTMLInputElement>(null);
   const list = useRef<HTMLDivElement>(null);
-  const pins = boot.preferences.favorites;
+  const shortcutOrder = useMemo(
+    () => pinnedShortcutBots(boot.preferences, boot.bots).map((bot) => bot.id),
+    [boot.preferences, boot.bots],
+  );
+  const channelMap = useMemo(
+    () => new Map((boot.channels ?? []).map((ch) => [ch.botId, ch])),
+    [boot.channels],
+  );
   const main = mainBot(boot.preferences, boot.bots);
   const commands = useMemo<Command[]>(() => {
     const icon = (name: IconName) => (
@@ -111,12 +130,16 @@ export function CommandPalette({
       const activity: ActivityState = connectionLost ? "disconnected" : bot.activity;
       const working = !connectionLost && activity !== "idle" && activity !== "done";
       const unread = isUnread(bot, shownBotId, readThrough);
-      const pin = pins.indexOf(bot.id);
+      const pin = shortcutOrder.indexOf(bot.id);
+      const channel = channelMap.get(bot.id);
       return {
         id: `bot:${bot.id}`,
-        group: "Assistants",
-        label: bot.name,
-        keywords: bot.description ? [bot.description] : undefined,
+        group: channel ? "Channels" : "Assistants",
+        label: channel ? `#${channel.topic}` : bot.name,
+        keywords: [
+          ...(bot.description ? [bot.description] : []),
+          ...(channel ? ["channel", "topic", bot.name] : []),
+        ],
         icon: (
           <span className="palette-avatar">
             <Avatar
@@ -137,7 +160,9 @@ export function CommandPalette({
               ? "Open now"
               : bot === main
                 ? "Main assistant"
-                : undefined,
+                : channel
+                  ? "Topic channel"
+                  : undefined,
         hint:
           pin >= 0 && pin < 9
             ? formatCombo({ ...shortcuts.pinned, key: String(pin + 1) })
@@ -186,6 +211,62 @@ export function CommandPalette({
         icon: icon("search"),
         run: () => onView("find"),
       },
+      ...(onOpenDiscoveryTab
+        ? [
+            {
+              id: "view:saved",
+              group: "Go to",
+              label: "Saved items",
+              keywords: ["bookmarks", "pins", "saved"],
+              icon: icon("bookmark"),
+              run: () => onOpenDiscoveryTab("saved"),
+            },
+            {
+              id: "view:automations",
+              group: "Go to",
+              label: "Automations",
+              keywords: ["routines", "schedules", "cron"],
+              icon: icon("sparkle"),
+              run: () => onOpenDiscoveryTab("automations"),
+            },
+          ]
+        : []),
+      ...(onComputer
+        ? [
+            {
+              id: "action:computer",
+              group: "Actions",
+              label: "Household computer",
+              keywords: ["desktop", "browser", "terminal", "vnc", "shared computer"],
+              icon: icon("computer"),
+              run: onComputer,
+            },
+          ]
+        : []),
+      ...(onIntegrations
+        ? [
+            {
+              id: "action:integrations",
+              group: "Actions",
+              label: "Integrations & MCP",
+              keywords: ["mcp", "api keys", "connections", "oauth", "google", "github"],
+              icon: icon("plug"),
+              run: onIntegrations,
+            },
+          ]
+        : []),
+      ...(onChooseMain
+        ? [
+            {
+              id: "action:choose-main",
+              group: "Actions",
+              label: main ? "Change main assistant" : "Choose main assistant",
+              keywords: ["main", "primary", "default", "check-ins", "morning brief"],
+              icon: icon("star"),
+              run: onChooseMain,
+            },
+          ]
+        : []),
       ...(main && onBrainDump
         ? [
             {
@@ -269,6 +350,14 @@ export function CommandPalette({
         run: onShortcuts,
       },
       {
+        id: "settings:accounts",
+        group: "Settings",
+        label: "Model accounts",
+        keywords: ["codex", "claude", "provider", "subscription", "api key"],
+        icon: icon("gear"),
+        run: () => onSettings({ kind: "accounts" }),
+      },
+      {
         id: "settings:following",
         group: "Settings",
         label: "Following",
@@ -329,7 +418,8 @@ export function CommandPalette({
     shownBotId,
     readThrough,
     connectionLost,
-    pins,
+    shortcutOrder,
+    channelMap,
     query,
     onSelectBot,
     onView,
@@ -344,6 +434,10 @@ export function CommandPalette({
     onAsk,
     onBrainDump,
     onNewChannel,
+    onComputer,
+    onIntegrations,
+    onChooseMain,
+    onOpenDiscoveryTab,
   ]);
   const searching = !!query.trim();
   const results = useMemo(() => rankItems(query, commands), [query, commands]);

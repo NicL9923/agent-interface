@@ -1030,6 +1030,44 @@ export function createHarnessRuntime({
     return routine.deliverToGroupId ? [routine.deliverToGroupId] : [];
   }
 
+  const ROUTINE_META_PREFIX = "native_routine_meta:";
+  type RoutineExtraMeta = {
+    provider?: string | null;
+    skills?: string[];
+    contextFrom?: string[] | null;
+  };
+
+  function routineMetaFor(routineId: string): RoutineExtraMeta {
+    const row = store.db
+      .prepare("SELECT value FROM metadata WHERE key=?")
+      .get(`${ROUTINE_META_PREFIX}${routineId}`) as { value: string } | undefined;
+    if (!row) return {};
+    try {
+      const parsed = JSON.parse(row.value) as RoutineExtraMeta;
+      return parsed && typeof parsed === "object" ? parsed : {};
+    } catch {
+      return {};
+    }
+  }
+
+  function writeRoutineMeta(routineId: string, meta: RoutineExtraMeta) {
+    const key = `${ROUTINE_META_PREFIX}${routineId}`;
+    const cleaned: RoutineExtraMeta = {
+      ...(meta.provider ? { provider: meta.provider } : {}),
+      ...(meta.skills?.length ? { skills: [...new Set(meta.skills)] } : {}),
+      ...(meta.contextFrom?.length ? { contextFrom: [...new Set(meta.contextFrom)] } : {}),
+    };
+    if (!Object.keys(cleaned).length) {
+      store.db.prepare("DELETE FROM metadata WHERE key=?").run(key);
+      return;
+    }
+    store.db
+      .prepare(
+        "INSERT INTO metadata(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+      )
+      .run(key, JSON.stringify(cleaned));
+  }
+
   function writeRoutineRooms(routineId: string, roomIds: string[]) {
     const key = `${ROUTINE_ROOMS_PREFIX}${routineId}`;
     if (!roomIds.length) {
@@ -1390,6 +1428,14 @@ export function createHarnessRuntime({
         "- Before executing any irreversible external side effect (sending an email or message, deleting external data, publishing publicly, making a payment, or modifying external records), call `action_confirm` with the exact target and fields and wait for approval.",
       ].join("\n"),
     );
+    const openTasks = store.tasks.listForBots([bot.id], { status: "open", limit: 15 });
+    if (openTasks.length) {
+      const taskLines = openTasks.map((task) => {
+        const detail = [task.summary, task.notes].filter((part) => part?.trim()).join(" — ");
+        return `- [${task.status}] \`${task.id}\` ${task.title}${detail ? `: ${detail.slice(0, 240)}` : ""}`;
+      });
+      sections.push(`# Open tasks\n${taskLines.join("\n")}`);
+    }
     const policy = delegationPolicies[bot.id];
     if (policy && (policy.main || policy.personal.length || policy.shared.length)) {
       const lines: string[] = ["# Household assistants"];
@@ -1442,6 +1488,7 @@ export function createHarnessRuntime({
 
   function toRoutine(routine: NativeRoutine): Routine {
     const roomIds = routineRoomsFor(routine);
+    const meta = routineMetaFor(routine.id);
     const deliver = [
       `bot-chat:${routine.botId}`,
       ...roomIds.map((roomId) => `room:${roomId}`),
@@ -1453,6 +1500,13 @@ export function createHarnessRuntime({
       prompt: routine.prompt,
       schedule: formatRoutineSchedule(routine),
       enabled: routine.enabled,
+      model: routine.modelOverride,
+      provider: meta.provider ?? null,
+      ...(meta.skills?.length ? { skills: meta.skills } : {}),
+      ...(meta.contextFrom?.length ? { contextFrom: meta.contextFrom } : {}),
+      timezone: routine.timezone,
+      quietHours: routine.quietHours,
+      missedPolicy: routine.missedPolicy,
       script: routine.scriptCommand,
       noAgent: routine.scriptCommand !== null && !routine.prompt.trim(),
       roomIds,
@@ -1570,8 +1624,9 @@ export function createHarnessRuntime({
     promptText: string,
     signal: AbortSignal,
     modelOverride?: string | null,
+    providerOverride?: string | null,
   ): Promise<string> {
-    if (!modelOverride && isPrimaryInCooldown(bot)) {
+    if (!modelOverride && !providerOverride && isPrimaryInCooldown(bot)) {
       const target = resolveFallback(bot);
       if (target) return executeOneShotOn(bot, sessionKeyPrefix, promptText, signal, target);
     }
@@ -1581,16 +1636,16 @@ export function createHarnessRuntime({
       const result = await executeOneShotOn(bot, sessionKeyPrefix, promptText, signal, {
         driver,
         model: modelOverride ?? bot.model,
-        provider: bot.provider || undefined,
+        provider: providerOverride ?? (bot.provider || undefined),
         env,
         unset,
         osUser: effectiveOsUserFor(bot),
       });
-      if (!modelOverride) clearPrimaryCooldown(bot);
+      if (!modelOverride && !providerOverride) clearPrimaryCooldown(bot);
       return result;
     } catch (error) {
       if (signal.aborted) throw error;
-      if (!modelOverride) notePrimaryFailure(bot, errorText(error));
+      if (!modelOverride && !providerOverride) notePrimaryFailure(bot, errorText(error));
       const target = resolveFallback(bot);
       if (!target) throw error;
       return executeOneShotOn(bot, sessionKeyPrefix, promptText, signal, target);
@@ -1744,12 +1799,35 @@ export function createHarnessRuntime({
     signal: AbortSignal,
   ): Promise<string> {
     const bot = requireBot(routine.botId);
+    const meta = routineMetaFor(routine.id);
+    const sections: string[] = [];
+    if (meta.skills?.length) {
+      sections.push(`Use these skills for this routine if applicable: ${meta.skills.join(", ")}.`);
+    }
+    if (meta.contextFrom?.length) {
+      const snippets: string[] = [];
+      for (const ref of meta.contextFrom) {
+        const targetRoutineId = ref === "self" ? routine.id : ref;
+        const latest = store.nativeRoutines
+          .listRuns(targetRoutineId)
+          .slice(0, 3)
+          .find((run) => run.outputText?.trim());
+        if (latest?.outputText) {
+          snippets.push(
+            `Previous run (${ref === "self" ? routine.name : targetRoutineId}):\n${latest.outputText.slice(0, 2000)}`,
+          );
+        }
+      }
+      if (snippets.length) sections.push(snippets.join("\n\n"));
+    }
+    sections.push(promptText);
     return runOneShotPrompt(
       bot,
       `routine-${routine.id}`,
-      promptText,
+      sections.join("\n\n"),
       signal,
       routine.modelOverride,
+      meta.provider ?? null,
     );
   }
 
@@ -2449,12 +2527,14 @@ export function createHarnessRuntime({
         options.window?.before === undefined ? activity(bot) : { state: "idle" as const };
       const securePending =
         options.window?.before === undefined ? nativeVault.listPending(botId) : [];
+      const handoffPending =
+        options.window?.before === undefined && computer ? computer.listHandoffs(botId) : [];
       const questionPending = current
         ? [...current.questions.values()].map(({ request }) => request)
         : [];
       const attention =
-        questionPending.length || securePending.length
-          ? [...questionPending, ...securePending]
+        questionPending.length || securePending.length || handoffPending.length
+          ? [...questionPending, ...securePending, ...handoffPending]
           : current
             ? []
             : undefined;
@@ -2497,6 +2577,7 @@ export function createHarnessRuntime({
       const expectedVersion = checkedVersion(bot.id, input.conversationVersion);
       const botId = bot.id;
       nativeVault.cancelPending(botId, { actor: input.senderId });
+      computer?.cancelHandoffs(botId, "user_replied_in_chat");
       store.queue.enqueue({
         botId,
         requestId: input.requestId,
@@ -2559,6 +2640,7 @@ export function createHarnessRuntime({
       const files = normalizedFiles(bot, input.attachments);
       checkedVersion(bot.id, input.conversationVersion);
       nativeVault.cancelPending(bot.id, { actor: input.senderId });
+      computer?.cancelHandoffs(bot.id, "user_replied_in_chat");
       const name = senderName(input.senderId);
       if (!store.submission(input.requestId)) store.intent(recordedInput(input));
       const send = session.steer.bind(session);
@@ -2980,9 +3062,9 @@ export function createHarnessRuntime({
       const schedule = parseRoutineSchedule(input.schedule);
       const prompt = input.noAgent ? "" : (input.prompt ?? "");
       const scriptCommand = input.script?.trim() || null;
-      if (!prompt.trim() && !scriptCommand)
+      if (!prompt.trim() && !scriptCommand && !input.skills?.length)
         throw new InvalidInput("Enter a routine prompt or script command.");
-      const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+      const defaultTimezone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
       const timestamp = Date.now();
       if (id === undefined) {
         const roomIds = [...new Set(input.roomIds ?? [])];
@@ -2992,42 +3074,61 @@ export function createHarnessRuntime({
             name: input.name.trim(),
             kind: schedule.kind,
             scheduleExpr: schedule.expression,
-            timezone,
+            timezone: input.timezone?.trim() || defaultTimezone,
             prompt,
             scriptCommand,
             modelOverride: input.model ?? null,
             enabled: input.enabled,
+            missedPolicy: input.missedPolicy ?? "skip",
+            quietHours: input.quietHours ?? null,
             deliverToGroupId: roomIds[0] ?? null,
           },
           timestamp,
         );
         writeRoutineRooms(created.id, roomIds);
+        writeRoutineMeta(created.id, {
+          provider: input.provider ?? null,
+          skills: input.skills,
+          contextFrom: input.contextFrom ?? null,
+        });
         return toRoutine(created);
       }
       const existing = store.nativeRoutines.get(id);
       if (!existing || existing.botId !== bot.id) throw new NotFound("Routine not found.");
+      const prevMeta = routineMetaFor(id);
       const roomIds =
         input.roomIds !== undefined ? [...new Set(input.roomIds)] : routineRoomsFor(existing);
       const deliverToGroupId = roomIds[0] ?? null;
       store.nativeRoutines.assertRoutineGroupDeliveryAllowed({ botId: bot.id, deliverToGroupId });
+      const nextTimezone = input.timezone?.trim() || existing.timezone;
+      const nextModel = input.model !== undefined ? input.model : existing.modelOverride;
+      const nextQuietHours =
+        input.quietHours !== undefined ? input.quietHours : existing.quietHours;
+      const nextMissedPolicy =
+        input.missedPolicy !== undefined && input.missedPolicy !== null
+          ? input.missedPolicy
+          : existing.missedPolicy;
       const next = input.enabled
-        ? firstRoutineTime(schedule.kind, schedule.expression, existing.timezone, timestamp)
+        ? firstRoutineTime(schedule.kind, schedule.expression, nextTimezone, timestamp)
         : null;
       store.db
         .prepare(
           `UPDATE native_routines
-           SET name=?, kind=?, schedule_expr=?, prompt=?, script_command=?, model_override=?,
-               enabled=?, deliver_to_group_id=?, next_run_at=?, updated_at=?
+           SET name=?, kind=?, schedule_expr=?, timezone=?, prompt=?, script_command=?, model_override=?,
+               enabled=?, missed_policy=?, quiet_hours_json=?, deliver_to_group_id=?, next_run_at=?, updated_at=?
            WHERE id=? AND bot_id=?`,
         )
         .run(
           input.name.trim(),
           schedule.kind,
           schedule.expression,
+          nextTimezone,
           prompt,
           scriptCommand,
-          input.model ?? null,
+          nextModel,
           Number(input.enabled),
+          nextMissedPolicy,
+          nextQuietHours ? JSON.stringify(nextQuietHours) : null,
           deliverToGroupId,
           next,
           timestamp,
@@ -3035,6 +3136,11 @@ export function createHarnessRuntime({
           bot.id,
         );
       writeRoutineRooms(id, roomIds);
+      writeRoutineMeta(id, {
+        provider: input.provider !== undefined ? input.provider : prevMeta.provider,
+        skills: input.skills !== undefined ? input.skills : prevMeta.skills,
+        contextFrom: input.contextFrom !== undefined ? input.contextFrom : prevMeta.contextFrom,
+      });
       return toRoutine(store.nativeRoutines.get(id)!);
     },
     async deleteRoutine(id, botId) {
@@ -3045,6 +3151,7 @@ export function createHarnessRuntime({
       scheduler?.stopRun(id);
       store.db.prepare("DELETE FROM native_routines WHERE id=? AND bot_id=?").run(id, bot.id);
       writeRoutineRooms(id, []);
+      writeRoutineMeta(id, {});
     },
     async setRoutineEnabled(botId, routineId, enabled) {
       assertOpen();
@@ -3177,6 +3284,12 @@ export function createHarnessRuntime({
           },
         }
       : {}),
+    notifyHandoffChanged(botId: string) {
+      if (!closed) {
+        structural(botId);
+        rosterChanged();
+      }
+    },
     close() {
       return (closing ??= (async () => {
         closed = true;
@@ -3230,6 +3343,7 @@ export function createHarnessRuntime({
       input: { botId: string; site?: string; hint?: string },
       signal: AbortSignal,
     ): Promise<CodeInputOutcome>;
+    notifyHandoffChanged(botId: string): void;
   };
 
   const nativeExperience = createNativeExperienceHandler({
@@ -3285,7 +3399,20 @@ export function createHarnessRuntime({
       const text = `[Cron delivery: ${routine.name}]\n\n${trimmed}`;
       store.transcripts.appendMessages(
         routine.botId,
-        [{ id: `routine-run-${run.id}`, role: "assistant", text, createdAt: at }],
+        [
+          {
+            id: `routine-run-${run.id}`,
+            role: "assistant",
+            text,
+            createdAt: at,
+            origin: {
+              kind: "scheduled",
+              visibility: "conversation",
+              name: routine.name,
+              title: routine.name,
+            },
+          },
+        ],
         runtimeId,
       );
       structural(routine.botId);

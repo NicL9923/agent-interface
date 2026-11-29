@@ -75,6 +75,7 @@ export function IntegrationList({
   const disconnectButtons = useRef(new Map<string, HTMLButtonElement>());
   const keepConnected = useRef<HTMLButtonElement>(null);
   const refreshButton = useRef<HTMLButtonElement>(null);
+  const setupFormRef = useRef<HTMLFormElement>(null);
   const returnToDisconnect = useRef<string | null>(null);
   const disconnectPromptId = useId();
   const [flowService, setFlowService] = useState("");
@@ -120,6 +121,12 @@ export function IntegrationList({
   const copyCode = useAction();
   const { reset: resetCopyCode } = copyCode;
   const { busy } = action;
+  const canManageHousehold = catalog?.canManageHousehold ?? catalog?.canManage ?? false;
+  useEffect(() => {
+    if (!editing) return;
+    setupFormRef.current?.scrollIntoView?.({ block: "nearest", behavior: "smooth" });
+    setupFormRef.current?.querySelector<HTMLElement>("input, select")?.focus();
+  }, [editing]);
   useEffect(() => {
     if (busy || loading) return;
     if (disconnect) {
@@ -352,6 +359,7 @@ export function IntegrationList({
       )}
       {editing && (
         <form
+          ref={setupFormRef}
           className="integration-setup"
           onSubmit={(e) => {
             e.preventDefault();
@@ -378,7 +386,9 @@ export function IntegrationList({
               >
                 <option value="bot">This assistant only</option>
                 {allowOwnerScope && <option value="owner">My personal assistants</option>}
-                <option value="household">Household (all assistants)</option>
+                {canManageHousehold && (
+                  <option value="household">Household (all assistants)</option>
+                )}
               </NativeSelect>
             </label>
           )}
@@ -552,7 +562,11 @@ export function IntegrationList({
                                       onClick={() => {
                                         if (item.setup.length) {
                                           setEditing(item);
-                                          setEditingScope(item.scope ?? "bot");
+                                          setEditingScope(
+                                            item.scope === "household" && !canManageHousehold
+                                              ? "bot"
+                                              : (item.scope ?? "bot"),
+                                          );
                                           setFields(
                                             Object.fromEntries(
                                               item.setup
@@ -588,7 +602,11 @@ export function IntegrationList({
                                 if (node) disconnectButtons.current.set(item.id, node);
                                 else disconnectButtons.current.delete(item.id);
                               }}
-                              disabled={busy || !catalog!.canManage}
+                              disabled={
+                                busy ||
+                                !catalog!.canManage ||
+                                (item.scope === "household" && !canManageHousehold)
+                              }
                               onClick={() => {
                                 returnToDisconnect.current = item.id;
                                 setDisconnect(item.id);
@@ -676,7 +694,9 @@ export function IntegrationList({
                 >
                   <option value="bot">This assistant only</option>
                   {allowOwnerScope && <option value="owner">My personal assistants</option>}
-                  <option value="household">Household (all assistants)</option>
+                  {canManageHousehold && (
+                    <option value="household">Household (all assistants)</option>
+                  )}
                 </NativeSelect>
               </label>
               <label>

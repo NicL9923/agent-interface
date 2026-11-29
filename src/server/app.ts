@@ -161,6 +161,10 @@ export async function createApp(
     origin: config.origin,
     canManage: canManageIntegrations,
     visible: (botId, userId) => visibleTo(store, botId, userId),
+    isPersonalOwned: (botId, userId) => {
+      const pres = store.presentation(botId);
+      return pres.shared === false && pres.ownerId === userId;
+    },
   });
   installProviderAccountRoutes(app, {
     service: options.providerAccounts,
@@ -172,13 +176,17 @@ export async function createApp(
   await installExperienceRoutes(app, runtime, store, roster);
   await installAutomationRoutes(app, runtime, store, () => false, canManageIntegrations);
   await installDiscoveryRoutes(app, runtime, store, roster);
-  await installAccountUsageRoutes(app, runtime, store);
+  await installAccountUsageRoutes(app, runtime, store, {
+    providerAccounts: options.providerAccounts,
+  });
   const collaboration = await installCollaborationRoutes(app, runtime, store, roster);
   const groups = new GroupWatch(runtime);
   app.addHook("onResponse", async (req, reply) => {
     if (req.method === "GET" || req.method === "HEAD" || reply.statusCode >= 400) return;
     const roomId = (req.params as { roomId?: string } | undefined)?.roomId;
-    if (roomId && routePattern(req).startsWith("/api/groups/:roomId/")) groups.notify(roomId);
+    const pattern = routePattern(req);
+    if (roomId && (pattern === "/api/groups/:roomId" || pattern.startsWith("/api/groups/:roomId/")))
+      groups.notify(roomId);
   });
   const catalogs = collaboration.catalogRead && new GroupCatalogWatch(collaboration.catalogRead);
   await installVaultRoutes(app, runtime, { canManageHousehold: canManageIntegrations });

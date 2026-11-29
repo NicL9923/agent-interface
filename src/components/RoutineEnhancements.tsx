@@ -17,10 +17,12 @@ function runTime(instant: string, timezone: string) {
 export function RoutineSchedulePreview({
   botId,
   schedule,
+  autoPreview = false,
   onReady,
 }: {
   botId: string;
   schedule: string;
+  autoPreview?: boolean;
   onReady?: (schedule: string) => void;
 }) {
   const [preview, setPreview] = useState<RoutinePreview | null>(null);
@@ -28,24 +30,35 @@ export function RoutineSchedulePreview({
   const [error, setError] = useState("");
   const current = useRef({ botId, schedule });
   current.current = { botId, schedule };
+  const onReadyRef = useRef(onReady);
+  onReadyRef.current = onReady;
   const [requested, setRequested] = useState("");
-  async function load() {
-    const input = { botId, schedule };
+  const load = useStableCallback(async (targetSchedule: string = schedule) => {
+    const trimmed = targetSchedule.trim();
+    if (!trimmed) return;
+    const input = { botId, schedule: targetSchedule };
     setBusy(true);
     setError("");
-    setRequested(schedule);
+    setRequested(targetSchedule);
     try {
       const result = await request("POST /routines/preview", { body: input });
       if (current.current.botId !== input.botId || current.current.schedule !== input.schedule)
         return;
       setPreview(result);
-      onReady?.(input.schedule);
+      onReadyRef.current?.(input.schedule);
     } catch (e) {
       if (current.current.schedule === input.schedule) setError((e as Error).message);
     } finally {
       setBusy(false);
     }
-  }
+  });
+  useEffect(() => {
+    if (!autoPreview || !schedule.trim()) return;
+    const timer = setTimeout(() => {
+      void load(schedule);
+    }, 450);
+    return () => clearTimeout(timer);
+  }, [autoPreview, botId, schedule, load]);
   const visible = preview && requested === schedule && preview.botId === botId;
   return (
     <div className="routine-preview-control">

@@ -1,3 +1,6 @@
+import type { Bot, Preferences } from "../shared/types";
+import { mainBot } from "../shared/main-assistant";
+
 /** Command palette ranking, kept free of React so its order is easy to test. */
 export type PaletteItem = {
   id: string;
@@ -72,4 +75,18 @@ export function step(index: number, delta: number, count: number) {
   if (count <= 0) return -1;
   if (index < 0) return delta > 0 ? 0 : count - 1;
   return (index + delta + count) % count;
+}
+
+/** Exact order of assistants bound to Cmd/Ctrl+1..9, shared by App shortcuts and Command Palette hints. */
+export function pinnedShortcutBots(
+  preferences: Pick<Preferences, "mainBotId" | "favorites">,
+  bots: readonly Bot[],
+): Bot[] {
+  const main = mainBot(preferences, [...bots]);
+  return [
+    ...(main && preferences.favorites.includes(main.id) ? [main] : []),
+    ...preferences.favorites
+      .map((id) => bots.find((item) => item.id === id))
+      .filter((item): item is Bot => !!item && item !== main),
+  ];
 }

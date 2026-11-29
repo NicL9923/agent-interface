@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { apiRoute } from "./api-route.js";
@@ -5,6 +6,7 @@ import { signedIn } from "./auth.js";
 import { visibleBots } from "./bot-access.js";
 import { mapLimit } from "./concurrency.js";
 import { httpError } from "./http-error.js";
+import type { ProviderAccountsService } from "./provider-accounts.js";
 import type { Store } from "./store.js";
 import type { Runtime } from "../shared/types.js";
 import type { ExperienceResult } from "../shared/experience.js";
@@ -90,8 +92,14 @@ export async function installAccountUsageRoutes(
   app: FastifyInstance,
   runtime: Runtime,
   store: Store,
-  now = () => Date.now(),
+  nowOrOptions:
+    | (() => number)
+    | { now?: () => number; providerAccounts?: ProviderAccountsService } = () => Date.now(),
 ) {
+  const now =
+    typeof nowOrOptions === "function" ? nowOrOptions : (nowOrOptions.now ?? (() => Date.now()));
+  const providerAccounts =
+    typeof nowOrOptions === "function" ? undefined : nowOrOptions.providerAccounts;
   const lists = new Kept<Listed[]>(now);
   const snapshots = new Kept<AccountSnapshot>(now);
   // Keyed by the account, so a reset through one sign-in also waits for one through another.
@@ -236,6 +244,82 @@ export async function installAccountUsageRoutes(
           used(b) - used(a) ||
           a.provider.localeCompare(b.provider),
       );
+    if (!accounts.length && providerAccounts) {
+      const userId = signedIn(req).id;
+      const bots = await visibleBots(runtime, store, userId);
+      const visibleIds = new Set(bots.map((bot) => bot.id));
+      const overview = await providerAccounts.listOverview({
+        userId,
+        canManageHousehold: false,
+      });
+      const nowIso = new Date(now()).toISOString();
+      const cutoff7d = now() - 7 * 86_400_000;
+      const cutoff30d = now() - 30 * 86_400_000;
+      const countTurns = (botIds: string[], since: number) => {
+        if (!botIds.length) return 0;
+        const placeholders = botIds.map(() => "?").join(",");
+        const row = store.db
+          .prepare(
+            `SELECT count(DISTINCT COALESCE(run_id, message_id)) AS turns
+             FROM transcript_messages
+             WHERE bot_id IN (${placeholders}) AND role='assistant' AND updated_at>=?`,
+          )
+          .get(...botIds, since) as { turns: number };
+        return row.turns;
+      };
+      const harnessProvider = (harness: string) =>
+        harness === "codex"
+          ? "openai-codex"
+          : harness === "claude-code"
+            ? "anthropic"
+            : harness === "grok"
+              ? "xai"
+              : harness === "antigravity"
+                ? "google"
+                : harness;
+      const nativeAccounts: UsageAccount[] = overview.accounts.map((acc) => {
+        const assignedBotIds = store.managedBots
+          .listManagedBots()
+          .filter(
+            (bot) =>
+              bot.archivedAt == null &&
+              visibleIds.has(bot.id) &&
+              (bot.credentialId === acc.id ||
+                (!bot.credentialId && acc.harnesses.includes(bot.harness))),
+          )
+          .map((bot) => bot.id);
+        const turns7d = countTurns(assignedBotIds, cutoff7d);
+        const turns30d = countTurns(assignedBotIds, cutoff30d);
+        const sourceLabel =
+          acc.source === "cli_login"
+            ? "CLI sign-in"
+            : acc.source === "stored_key"
+              ? "API key"
+              : "Host environment";
+        const details = [
+          `${sourceLabel} · ${acc.scope === "household" ? "Household" : "Personal"}`,
+          `${turns7d} turn${turns7d === 1 ? "" : "s"} in 7 days · ${turns30d} in 30 days`,
+          ...(acc.detail ? [acc.detail] : []),
+        ];
+        return {
+          key: createHash("sha256").update(`native:${acc.id}`).digest("hex").slice(0, 32),
+          provider: harnessProvider(acc.harnesses[0] ?? acc.vendor),
+          plan: acc.label,
+          title: acc.label,
+          fetchedAt: acc.checkedAt ?? nowIso,
+          windows: [],
+          details,
+          unavailableReason:
+            acc.state === "connected"
+              ? null
+              : acc.detail || `Account status: ${acc.state.replace(/_/g, " ")}.`,
+          bankedResets: 0,
+          botIds: assignedBotIds,
+          fallbackOnly: false,
+        };
+      });
+      return { accounts: nativeAccounts, unavailableBots };
+    }
     return { accounts, unavailableBots };
   });
 

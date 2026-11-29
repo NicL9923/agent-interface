@@ -5,6 +5,7 @@ import {
   loadDiscoveryPanel,
   loadGroupCreate,
   loadGroupRoomView,
+  loadOutputsPanel,
   loadPreferencesDialog,
   loadTodayPanel,
   loadUsagePanel,
@@ -73,6 +74,7 @@ export function prefetchChunk(loader: Loader): void {
 }
 
 export const preloadToday = () => prefetchChunk(loadTodayPanel);
+export const preloadOutputs = () => prefetchChunk(loadOutputsPanel);
 export const preloadDiscovery = () => prefetchChunk(loadDiscoveryPanel);
 export const preloadBotDetails = () => prefetchChunk(loadBotDetails);
 export const preloadBotSettings = () => prefetchChunk(loadBotSettings);

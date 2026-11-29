@@ -246,7 +246,7 @@ export function QuoteSelection({
   const tools = useContext(TranscriptTools);
   const [place, setPlace] = useState<{ text: string; top: number; left: number } | null>(null);
   useEffect(() => {
-    const measure = () => {
+    const measure = (fromScroll: boolean) => {
       const selection = document.getSelection();
       const box = frame.current;
       if (!selection || selection.isCollapsed || !selection.rangeCount || !box)
@@ -266,6 +266,8 @@ export function QuoteSelection({
         return setPlace(null);
       const rect = selection.getRangeAt(0).getBoundingClientRect(),
         outer = box.getBoundingClientRect();
+      // When scrolling, hide the floating button once the selected text leaves the visible frame.
+      if (fromScroll && (rect.bottom < outer.top || rect.top > outer.bottom)) return setPlace(null);
       // Touch keeps the system's own menu above a selection, so the button goes below it there.
       const below = matchMedia("(pointer: coarse)").matches;
       const top = (below ? rect.bottom + 8 : rect.top - 44) - outer.top;
@@ -273,14 +275,16 @@ export function QuoteSelection({
         Math.max(8, rect.left + rect.width / 2 - outer.left - 40),
         outer.width - 96,
       );
-      setPlace({ text, top: Math.max(4, top), left });
+      setPlace({ text, top: Math.min(Math.max(4, top), Math.max(4, outer.height - 40)), left });
     };
+    const onSelectionChange = () => measure(false);
+    const onScroll = () => measure(true);
     const view = scroll.current;
-    document.addEventListener("selectionchange", measure);
-    view?.addEventListener("scroll", measure, { passive: true });
+    document.addEventListener("selectionchange", onSelectionChange);
+    view?.addEventListener("scroll", onScroll, { passive: true });
     return () => {
-      document.removeEventListener("selectionchange", measure);
-      view?.removeEventListener("scroll", measure);
+      document.removeEventListener("selectionchange", onSelectionChange);
+      view?.removeEventListener("scroll", onScroll);
     };
   }, [frame, scroll]);
   if (!tools || !place) return null;

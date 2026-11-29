@@ -20,7 +20,7 @@ import { httpError } from "./http-error.js";
 import { serialDelivery } from "./routine-delivery.js";
 import { id } from "./schemas.js";
 import type { Store } from "./store.js";
-import { assertNoMarker, assertNotManaged, isManagedCheckIn } from "./main-assistant.js";
+import { assertNoMarker, assertNotManaged, managedRoutineKind } from "./main-assistant.js";
 
 /** Listing, creating, changing and deleting routines. Running, pausing and trials live in experience.ts. */
 export function installRoutineRoutes(
@@ -55,11 +55,14 @@ export function installRoutineRoutes(
       userId,
       all
         .filter((r) => visibleTo(store, r.botId, userId))
-        .map((r) => ({
-          ...r,
-          recipientIds: store.getRoutineRecipients(r.botId, r.id),
-          ...(isManagedCheckIn(store, r) ? { managed: "check-in" as const } : {}),
-        })),
+        .map((r) => {
+          const managed = managedRoutineKind(store, r);
+          return {
+            ...r,
+            recipientIds: store.getRoutineRecipients(r.botId, r.id),
+            ...(managed ? { managed } : {}),
+          };
+        }),
     );
   });
   const routineSchema = z.object({
@@ -77,6 +80,15 @@ export function installRoutineRoutes(
     script: z.string().trim().max(2000).nullable().optional(),
     noAgent: z.boolean().optional(),
     contextFrom: z.array(z.string().trim().min(1).max(200)).max(100).nullable().optional(),
+    timezone: z.string().trim().min(1).max(100).nullable().optional(),
+    quietHours: z
+      .object({
+        start: z.string().regex(/^\d{2}:\d{2}$/),
+        end: z.string().regex(/^\d{2}:\d{2}$/),
+      })
+      .nullable()
+      .optional(),
+    missedPolicy: z.enum(["skip", "run_once"]).nullable().optional(),
   });
   const saveRoutine = async (
     userId: string,

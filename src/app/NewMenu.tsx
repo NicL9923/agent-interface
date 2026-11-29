@@ -14,18 +14,21 @@ export function NewMenu({
   disabled = false,
   onNewBot,
   onNewGroup,
+  onNewChannel,
 }: {
   canGroup: boolean;
   groupHint?: string;
   disabled?: boolean;
   onNewBot: () => void;
   onNewGroup: () => void;
+  onNewChannel?: () => void;
 }) {
   const { open, setOpen, wrap, trigger, menuId, keys, choose } = useMenu();
+  const hasMenu = canGroup || !!onNewChannel;
   useEffect(() => {
-    if (!canGroup) setOpen(false);
-  }, [canGroup, setOpen]);
-  if (!canGroup)
+    if (!hasMenu) setOpen(false);
+  }, [hasMenu, setOpen]);
+  if (!hasMenu)
     return (
       <Button
         className="home-round"
@@ -45,6 +48,7 @@ export function NewMenu({
         aria-haspopup="menu"
         aria-expanded={open}
         aria-controls={open ? menuId : undefined}
+        disabled={disabled}
         onClick={() => setOpen((value) => !value)}
       >
         <Icon name="plus" />
@@ -55,16 +59,26 @@ export function NewMenu({
             <Icon name="plus" size={16} />
             New assistant
           </button>
-          <button
-            type="button"
-            role="menuitem"
-            disabled={!!groupHint}
-            onClick={() => choose(onNewGroup)}
-          >
-            <Icon name="groups" size={16} />
-            New group chat
-          </button>
-          {groupHint && <small role="note">{groupHint}</small>}
+          {onNewChannel && (
+            <button type="button" role="menuitem" onClick={() => choose(onNewChannel)}>
+              <Icon name="sparkle" size={16} />
+              New topic channel
+            </button>
+          )}
+          {canGroup && (
+            <>
+              <button
+                type="button"
+                role="menuitem"
+                disabled={!!groupHint}
+                onClick={() => choose(onNewGroup)}
+              >
+                <Icon name="groups" size={16} />
+                New group chat
+              </button>
+              {groupHint && <small role="note">{groupHint}</small>}
+            </>
+          )}
         </div>
       )}
     </span>

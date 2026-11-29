@@ -1,32 +1,67 @@
 import { routeUrl } from "../shared/api";
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { pollWhileVisible, request } from "../client-api";
 import { useAction } from "../app/use-action";
 import { useResource } from "../app/use-resource";
-import { AttentionCard } from "../app/AttentionCard";
 import { FormMessage } from "./ui/form-message";
+import { ActionConfirmationCard } from "./ActionConfirmationCard";
 import { Avatar, stateLabels } from "./Avatar";
-import { EmailDraftCard } from "./EmailDraftCard";
 import { Icon } from "./Icon";
 import { When } from "./When";
+
+const LazyMessageMarkdown = lazy(() =>
+  import("./MessageMarkdown").then((mod) => ({ default: mod.MessageMarkdown })),
+);
+const LazyEmailDraftCard = lazy(() =>
+  import("./EmailDraftCard").then((mod) => ({ default: mod.EmailDraftCard })),
+);
+const LazyAttentionCard = lazy(() =>
+  import("../app/AttentionCard").then((mod) => ({ default: mod.AttentionCard })),
+);
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import { NativeSelect } from "./ui/native-select";
 import { eventHeadline } from "../shared/event-copy";
-import { CONFIRMATION_KIND_LABELS, type ActionConfirmation } from "../shared/confirmations";
 import { mainBot } from "../shared/main-assistant";
-import { eventGoogleCalendarUrl } from "../shared/reply-cards";
+import { eventCalendarFile, eventGoogleCalendarUrl } from "../shared/reply-cards";
 import { TASK_STATUS_LABELS, type NativeTask } from "../shared/tasks";
-import type { Bootstrap } from "../shared/types";
+import type { Bootstrap, Bot } from "../shared/types";
 import type { TodayItem, TodayLearningProposal } from "../shared/experience";
 import "./experience.css";
 
+function downloadEventIcs(title: string, content: string) {
+  const blob = new Blob([content], { type: "text/calendar;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = `${
+    title
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .slice(0, 40) || "event"
+  }.ics`;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 function attentionCopy(item: TodayItem) {
   if (item.error)
-    return { title: item.error, reason: "Disconnected", action: "Reconnect", failed: true };
+    return {
+      title: item.error,
+      reason: "Disconnected",
+      action: "Reconnect",
+      failed: true,
+      inlineClarify: false,
+    };
   const approval = item.approvals.find((value) => value.status === "pending");
   if (approval)
-    return { title: approval.title, reason: "Approval", action: "Review", failed: false };
+    return {
+      title: approval.title,
+      reason: "Approval",
+      action: "Review",
+      failed: false,
+      inlineClarify: false,
+    };
   const question = item.attention[0];
   if (question)
     return {
@@ -45,6 +80,7 @@ function attentionCopy(item: TodayItem) {
                   : "Needs your help",
       action: question.kind === "clarify" ? "Answer" : "Review",
       failed: false,
+      inlineClarify: question.kind === "clarify",
     };
   const failed = item.activity.state === "failed" || item.activity.state === "interrupted";
   return {
@@ -52,106 +88,29 @@ function attentionCopy(item: TodayItem) {
     reason: stateLabels[item.activity.state],
     action: failed ? "View error" : "Review",
     failed,
+    inlineClarify: false,
   };
 }
 
 /** How soon Today asks again while an assistant's read had not finished when the server answered. */
 export const TODAY_RECHECK_MS = 2_000;
 
-function ConfirmationTriageCard({
-  item,
-  onDone,
-  onOpen,
-  onError,
-}: {
-  item: ActionConfirmation;
-  onDone: () => void;
-  onOpen: (botId: string) => void;
-  onError: (message: string) => void;
-}) {
-  const [busy, setBusy] = useState(false);
-  const [note, setNote] = useState("");
-  async function decide(decision: "approved" | "declined") {
-    if (busy) return;
-    setBusy(true);
-    onError("");
-    try {
-      await request("POST /bots/:id/confirmations/:confirmationId", {
-        params: { id: item.botId, confirmationId: item.id },
-        body: { decision, ...(note.trim() ? { note: note.trim() } : {}) },
-      });
-      onDone();
-    } catch (err) {
-      onError(err instanceof Error ? err.message : "Could not save decision.");
-    } finally {
-      setBusy(false);
-    }
-  }
-  return (
-    <article className="today-triage-card">
-      <div className="today-triage-top">
-        <span className="today-pill attention">{CONFIRMATION_KIND_LABELS[item.kind]}</span>
-        <small>{item.botName || item.botId}</small>
-      </div>
-      <strong>{item.title}</strong>
-      <p className="today-triage-summary">{item.summary}</p>
-      {(item.target || item.fields.length > 0) && (
-        <dl className="today-triage-fields">
-          {item.target && (
-            <div>
-              <dt>Target</dt>
-              <dd>{item.target}</dd>
-            </div>
-          )}
-          {(() => {
-            const seen = new Map<string, number>();
-            return item.fields.map((field) => {
-              const base = `${field.label}\0${field.value}`;
-              const count = (seen.get(base) ?? 0) + 1;
-              seen.set(base, count);
-              return (
-                <div key={count === 1 ? base : `${base}#${count}`}>
-                  <dt>{field.label}</dt>
-                  <dd>{field.value}</dd>
-                </div>
-              );
-            });
-          })()}
-        </dl>
-      )}
-      <div className="today-triage-controls">
-        <Input
-          value={note}
-          placeholder="Optional note…"
-          disabled={busy}
-          onChange={(event) => setNote(event.target.value)}
-        />
-        <div className="today-triage-buttons">
-          <Button className="primary" disabled={busy} onClick={() => void decide("approved")}>
-            Approve
-          </Button>
-          <Button disabled={busy} onClick={() => void decide("declined")}>
-            Decline
-          </Button>
-          <Button disabled={busy} onClick={() => onOpen(item.botId)}>
-            Open chat
-          </Button>
-        </div>
-      </div>
-    </article>
-  );
-}
-
 function LearningProposalCard({
   item,
   onDone,
+  onOpenMemory,
   onError,
 }: {
   item: TodayLearningProposal;
   onDone: () => void;
+  onOpenMemory?: () => void;
   onError: (message: string) => void;
 }) {
   const [busy, setBusy] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+  const fullText = item.revision.next.text;
+  const previousText = item.revision.previous?.text ?? "";
+  const needsExpand = fullText.length > 260 || Boolean(previousText);
   async function decide(action: "approve" | "reject") {
     if (busy) return;
     setBusy(true);
@@ -182,7 +141,17 @@ function LearningProposalCard({
       </div>
       <strong>{item.revision.next.title || item.revision.name}</strong>
       {item.revision.reason && <p className="today-triage-summary">{item.revision.reason}</p>}
-      <p className="today-triage-preview">{item.revision.next.text.slice(0, 260)}</p>
+      {expanded && previousText && (
+        <div className="today-proposal-diff">
+          <small className="muted">Previous:</small>
+          <p className="today-triage-preview preserve-lines">{previousText}</p>
+          <small className="muted">Proposed:</small>
+        </div>
+      )}
+      <p className="today-triage-preview preserve-lines">
+        {expanded ? fullText : fullText.slice(0, 260)}
+        {!expanded && fullText.length > 260 ? "…" : ""}
+      </p>
       <div className="today-triage-buttons">
         <Button className="primary" disabled={busy} onClick={() => void decide("approve")}>
           Approve
@@ -190,6 +159,16 @@ function LearningProposalCard({
         <Button disabled={busy} onClick={() => void decide("reject")}>
           Reject
         </Button>
+        {needsExpand && (
+          <Button disabled={busy} onClick={() => setExpanded((value) => !value)}>
+            {expanded ? "Show less" : previousText ? "View diff" : "Read full"}
+          </Button>
+        )}
+        {onOpenMemory && (
+          <Button disabled={busy} onClick={onOpenMemory}>
+            Memory settings
+          </Button>
+        )}
       </div>
     </article>
   );
@@ -203,14 +182,23 @@ function TaskCard({
 }: {
   task: NativeTask;
   onDone: () => void;
-  onOpen: (botId: string) => void;
+  onOpen: (botId: string, messageId?: string) => void;
   onError: (message: string) => void;
 }) {
   const [busy, setBusy] = useState(false);
   const [askingChanges, setAskingChanges] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [editTitle, setEditTitle] = useState(task.title);
+  const [editNotes, setEditNotes] = useState(task.notes);
   const [feedback, setFeedback] = useState("");
 
-  async function update(patch: { status: NativeTask["status"]; feedback?: string }) {
+  async function update(patch: {
+    title?: string;
+    notes?: string;
+    status?: NativeTask["status"];
+    feedback?: string;
+    notify?: boolean;
+  }) {
     if (busy) return;
     setBusy(true);
     onError("");
@@ -220,6 +208,7 @@ function TaskCard({
         body: patch,
       });
       setAskingChanges(false);
+      setEditing(false);
       setFeedback("");
       onDone();
     } catch (err) {
@@ -228,6 +217,22 @@ function TaskCard({
       setBusy(false);
     }
   }
+
+  async function remove() {
+    if (busy) return;
+    setBusy(true);
+    onError("");
+    try {
+      await request("DELETE /tasks/:id", { params: { id: task.id } });
+      onDone();
+    } catch (err) {
+      onError(err instanceof Error ? err.message : "Could not delete task.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const canReply = task.status === "ready_for_review" || task.status === "needs_input";
 
   return (
     <article className={`today-triage-card today-task-card status-${task.status}`}>
@@ -239,49 +244,121 @@ function TaskCard({
           {task.botName || task.botId} · <When value={task.updatedAt} inline />
         </small>
       </div>
-      <strong>{task.title}</strong>
-      {task.summary && <p className="today-triage-summary">{task.summary}</p>}
-      {!task.summary && task.notes && <p className="today-triage-summary">{task.notes}</p>}
-      {askingChanges && (
-        <div className="today-triage-controls">
+      {editing ? (
+        <form
+          className="today-triage-controls"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (!editTitle.trim()) return;
+            void update({ title: editTitle.trim(), notes: editNotes });
+          }}
+        >
           <Input
-            placeholder="What needs changes?"
-            value={feedback}
+            aria-label="Task title"
+            value={editTitle}
+            maxLength={200}
             disabled={busy}
-            onChange={(event) => setFeedback(event.target.value)}
+            onChange={(event) => setEditTitle(event.target.value)}
+          />
+          <Input
+            aria-label="Task notes"
+            placeholder="Notes (optional)"
+            value={editNotes}
+            disabled={busy}
+            onChange={(event) => setEditNotes(event.target.value)}
           />
           <div className="today-triage-buttons">
-            <Button
-              className="primary"
-              disabled={busy || !feedback.trim()}
-              onClick={() => void update({ status: "working", feedback: feedback.trim() })}
-            >
-              Send back
+            <Button type="submit" className="primary" disabled={busy || !editTitle.trim()}>
+              Save
             </Button>
-            <Button disabled={busy} onClick={() => setAskingChanges(false)}>
+            <Button
+              type="button"
+              disabled={busy}
+              onClick={() => {
+                setEditTitle(task.title);
+                setEditNotes(task.notes);
+                setEditing(false);
+              }}
+            >
               Cancel
             </Button>
           </div>
-        </div>
-      )}
-      {!askingChanges && (
-        <div className="today-triage-buttons">
-          <Button
-            className={task.status === "ready_for_review" ? "primary" : undefined}
-            disabled={busy}
-            onClick={() => void update({ status: "done" })}
-          >
-            <Icon name="check" size={15} /> Mark done
-          </Button>
-          {task.status === "ready_for_review" && (
-            <Button disabled={busy} onClick={() => setAskingChanges(true)}>
-              Request changes
-            </Button>
+        </form>
+      ) : (
+        <>
+          <strong>{task.title}</strong>
+          {task.summary && <p className="today-triage-summary">{task.summary}</p>}
+          {task.notes && <p className="today-triage-summary muted preserve-lines">{task.notes}</p>}
+          {askingChanges && (
+            <div className="today-triage-controls">
+              <Input
+                placeholder={
+                  task.status === "needs_input" ? "Reply to continue…" : "What needs changes?"
+                }
+                value={feedback}
+                disabled={busy}
+                onChange={(event) => setFeedback(event.target.value)}
+              />
+              <div className="today-triage-buttons">
+                <Button
+                  className="primary"
+                  disabled={busy || !feedback.trim()}
+                  onClick={() =>
+                    void update({
+                      status: "working",
+                      feedback: feedback.trim(),
+                      notify: true,
+                    })
+                  }
+                >
+                  {task.status === "needs_input" ? "Send reply" : "Send back"}
+                </Button>
+                <Button disabled={busy} onClick={() => setAskingChanges(false)}>
+                  Cancel
+                </Button>
+              </div>
+            </div>
           )}
-          <Button disabled={busy} onClick={() => onOpen(task.botId)}>
-            Open chat
-          </Button>
-        </div>
+          {!askingChanges && (
+            <div className="today-triage-buttons">
+              {task.status !== "done" && (
+                <Button
+                  className={task.status === "ready_for_review" ? "primary" : undefined}
+                  disabled={busy}
+                  onClick={() => void update({ status: "done" })}
+                >
+                  <Icon name="check" size={15} /> Mark done
+                </Button>
+              )}
+              {canReply && (
+                <Button disabled={busy} onClick={() => setAskingChanges(true)}>
+                  {task.status === "needs_input" ? "Reply" : "Request changes"}
+                </Button>
+              )}
+              <Button
+                disabled={busy}
+                onClick={() => onOpen(task.botId, task.sourceMessageId ?? undefined)}
+              >
+                Open chat
+              </Button>
+              {task.status !== "done" && (
+                <Button
+                  disabled={busy}
+                  onClick={() => {
+                    setEditTitle(task.title);
+                    setEditNotes(task.notes);
+                    setEditing(true);
+                  }}
+                >
+                  Edit
+                </Button>
+              )}
+              <Button disabled={busy} onClick={() => void remove()}>
+                Delete
+              </Button>
+            </div>
+          )}
+        </>
       )}
     </article>
   );
@@ -290,11 +367,15 @@ function TaskCard({
 export function TodayPanel({
   bootstrap,
   onOpen,
+  onOpenMessage,
+  onOpenBotMemory,
   onOutputs,
   onBrainDump,
 }: {
   bootstrap: Bootstrap;
   onOpen: (botId: string, routineId?: string) => void;
+  onOpenMessage?: (botId: string, messageId: string) => void;
+  onOpenBotMemory?: (bot: Bot) => void;
   onOutputs?: () => void;
   onBrainDump?: () => void;
 }) {
@@ -303,12 +384,25 @@ export function TodayPanel({
   const [triageError, setTriageError] = useState("");
   const [expandedQuestion, setExpandedQuestion] = useState<string | null>(null);
   const [addingTask, setAddingTask] = useState(false);
+  const [showCompleted, setShowCompleted] = useState(false);
+  const completedTasksResource = useResource(
+    showCompleted ? routeUrl("GET /tasks", {}, { status: "done" }) : null,
+    {
+      load: (_, signal) => request("GET /tasks", { query: { status: "done" }, signal }),
+      deps: [checkedAt],
+    },
+  );
+  const completedTasks = completedTasksResource.data?.tasks ?? [];
   const [taskTitle, setTaskTitle] = useState("");
   const [taskNotes, setTaskNotes] = useState("");
   const [taskBotId, setTaskBotId] = useState(
     () => bootstrap.preferences.mainBotId || bootstrap.bots[0]?.id || "",
   );
   const [creatingTask, setCreatingTask] = useState(false);
+  const openAt = (botId: string, messageId?: string) => {
+    if (messageId && onOpenMessage) onOpenMessage(botId, messageId);
+    else onOpen(botId);
+  };
   const today = useResource(routeUrl("GET /today", {}), {
     load: (_, signal) => request("GET /today", { query: { pending: "1" }, signal }),
     deps: [bootstrap.user.id],
@@ -332,7 +426,11 @@ export function TodayPanel({
       item.attention.length ||
       ["blocked", "interrupted", "failed"].includes(item.activity.state),
   );
-  const totalNeedsYou = attention.length + confirmations.length + learningProposals.length;
+  const actionableTasks = tasks.filter(
+    (task) => task.status === "ready_for_review" || task.status === "needs_input",
+  );
+  const totalNeedsYou =
+    attention.length + confirmations.length + learningProposals.length + actionableTasks.length;
   const active = items.filter(
     (item) => !item.error && ["thinking", "working", "waiting"].includes(item.activity.state),
   );
@@ -379,6 +477,7 @@ export function TodayPanel({
           botId: target,
           title: taskTitle.trim(),
           ...(taskNotes.trim() ? { notes: taskNotes.trim() } : {}),
+          notify: true,
         },
       });
       setTaskTitle("");
@@ -466,7 +565,10 @@ export function TodayPanel({
               <section className="today-section today-brief" aria-labelledby="today-brief-title">
                 <div className="today-section-heading">
                   <h3 id="today-brief-title">Morning brief</h3>
-                  <button type="button" onClick={() => onOpen(morningBrief.botId)}>
+                  <button
+                    type="button"
+                    onClick={() => openAt(morningBrief.botId, morningBrief.messageId)}
+                  >
                     Open {morningBrief.botName}
                   </button>
                 </div>
@@ -477,34 +579,37 @@ export function TodayPanel({
                       <When value={morningBrief.createdAt} inline />
                     </small>
                   </div>
-                  <p className="today-brief-body">
-                    {morningBrief.text.replace(/```agent-ui[\s\S]*?```/g, "").trim()}
-                  </p>
-                  {morningBrief.cards
-                    .filter((card) => card.type === "email")
-                    .map((card) => (
-                      <div className="today-inline-draft" key={card.id}>
-                        <EmailDraftCard card={card} />
-                      </div>
-                    ))}
+                  <div className="today-brief-body">
+                    <Suspense fallback={<p className="today-brief-body">{morningBrief.text}</p>}>
+                      <LazyMessageMarkdown
+                        text={morningBrief.text}
+                        botId={morningBrief.botId}
+                        messageId={morningBrief.messageId}
+                        userId={bootstrap.user.id}
+                        inlineUi
+                      />
+                    </Suspense>
+                  </div>
                 </article>
               </section>
             )}
 
-            {!!totalNeedsYou && (
+            {!!(attention.length + confirmations.length + learningProposals.length) && (
               <section
                 className="today-section today-attention"
                 aria-labelledby="today-attention-title"
               >
                 <h3 id="today-attention-title">
-                  Needs your attention <span>{totalNeedsYou}</span>
+                  Needs your attention{" "}
+                  <span>{attention.length + confirmations.length + learningProposals.length}</span>
                 </h3>
                 {confirmations.length > 0 && (
                   <div className="today-triage-stack">
                     {confirmations.map((item) => (
-                      <ConfirmationTriageCard
+                      <ActionConfirmationCard
                         key={item.id}
                         item={item}
+                        showBotName
                         onDone={() => void today.reload()}
                         onOpen={(id) => onOpen(id)}
                         onError={setTriageError}
@@ -516,7 +621,9 @@ export function TodayPanel({
                   <div className="today-attention-list">
                     {attention.map((item) => {
                       const copy = attentionCopy(item);
-                      const clarify = item.attention.find((req) => req.kind === "clarify");
+                      const clarify = copy.inlineClarify
+                        ? item.attention.find((req) => req.kind === "clarify")
+                        : undefined;
                       const isExpanded =
                         clarify && expandedQuestion === `${item.botId}:${clarify.id}`;
                       return (
@@ -550,14 +657,16 @@ export function TodayPanel({
                           </button>
                           {isExpanded && clarify && (
                             <div className="today-inline-question">
-                              <AttentionCard
-                                request={clarify}
-                                botId={item.botId}
-                                report={(message) => {
-                                  setTriageError(message);
-                                  if (!message) void today.reload();
-                                }}
-                              />
+                              <Suspense fallback={<p className="muted">Loading question…</p>}>
+                                <LazyAttentionCard
+                                  request={clarify}
+                                  botId={item.botId}
+                                  report={(message) => {
+                                    setTriageError(message);
+                                    if (!message) void today.reload();
+                                  }}
+                                />
+                              </Suspense>
                               <div className="today-inline-question-footer">
                                 <Button onClick={() => onOpen(item.botId)}>
                                   Open {item.botName}
@@ -572,14 +681,22 @@ export function TodayPanel({
                 )}
                 {learningProposals.length > 0 && (
                   <div className="today-triage-stack">
-                    {learningProposals.map((item) => (
-                      <LearningProposalCard
-                        key={`${item.botId}:${item.revision.id}`}
-                        item={item}
-                        onDone={() => void today.reload()}
-                        onError={setTriageError}
-                      />
-                    ))}
+                    {learningProposals.map((item) => {
+                      const targetBot = bot(item.botId);
+                      return (
+                        <LearningProposalCard
+                          key={`${item.botId}:${item.revision.id}`}
+                          item={item}
+                          onDone={() => void today.reload()}
+                          onOpenMemory={
+                            targetBot && onOpenBotMemory
+                              ? () => onOpenBotMemory(targetBot)
+                              : undefined
+                          }
+                          onError={setTriageError}
+                        />
+                      );
+                    })}
                   </div>
                 )}
               </section>
@@ -591,11 +708,16 @@ export function TodayPanel({
                   <h3 id="today-tasks-title">
                     Tasks {tasks.length > 0 && <span>{tasks.length}</span>}
                   </h3>
-                  {bootstrap.bots.length > 0 && (
-                    <button type="button" onClick={() => setAddingTask((open) => !open)}>
-                      {addingTask ? "Cancel" : "+ New task"}
+                  <div className="today-status-actions">
+                    <button type="button" onClick={() => setShowCompleted((visible) => !visible)}>
+                      {showCompleted ? "Hide completed" : "Completed"}
                     </button>
-                  )}
+                    {bootstrap.bots.length > 0 && (
+                      <button type="button" onClick={() => setAddingTask((open) => !open)}>
+                        {addingTask ? "Cancel" : "+ New task"}
+                      </button>
+                    )}
+                  </div>
                 </div>
                 {addingTask && (
                   <form className="today-task-form" onSubmit={(event) => void submitNewTask(event)}>
@@ -639,7 +761,7 @@ export function TodayPanel({
                         key={task.id}
                         task={task}
                         onDone={() => void today.reload()}
-                        onOpen={(id) => onOpen(id)}
+                        onOpen={(id, messageId) => openAt(id, messageId)}
                         onError={setTriageError}
                       />
                     ))}
@@ -649,6 +771,23 @@ export function TodayPanel({
                   <p className="today-empty">
                     No open tasks. Assistants add background tasks here for your sign-off.
                   </p>
+                )}
+                {showCompleted && (
+                  <div className="today-triage-stack">
+                    {completedTasks.length ? (
+                      completedTasks.map((task) => (
+                        <TaskCard
+                          key={task.id}
+                          task={task}
+                          onDone={() => void today.reload()}
+                          onOpen={(id, messageId) => openAt(id, messageId)}
+                          onError={setTriageError}
+                        />
+                      ))
+                    ) : (
+                      <p className="today-empty">No completed tasks yet.</p>
+                    )}
+                  </div>
                 )}
               </section>
             )}
@@ -671,12 +810,14 @@ export function TodayPanel({
                         <small>{entry.botName}</small>
                       </div>
                       {entry.card.type === "email" ? (
-                        <EmailDraftCard card={entry.card} />
+                        <Suspense fallback={<p className="muted">Loading draft…</p>}>
+                          <LazyEmailDraftCard card={entry.card} />
+                        </Suspense>
                       ) : (
                         <div className="today-event-draft">
                           <strong>{entry.card.title}</strong>
                           <p className="muted">
-                            {entry.card.start}
+                            <When value={entry.card.start} relative={false} inline />
                             {entry.card.location ? ` · ${entry.card.location}` : ""}
                           </p>
                           <div className="today-triage-buttons">
@@ -688,7 +829,19 @@ export function TodayPanel({
                             >
                               Open in Calendar
                             </a>
-                            <Button onClick={() => onOpen(entry.botId)}>Open chat</Button>
+                            <Button
+                              onClick={() =>
+                                downloadEventIcs(
+                                  entry.card.title,
+                                  eventCalendarFile(entry.card as never),
+                                )
+                              }
+                            >
+                              Download ICS
+                            </Button>
+                            <Button onClick={() => openAt(entry.botId, entry.messageId)}>
+                              Open chat
+                            </Button>
                           </div>
                         </div>
                       )}

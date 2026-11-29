@@ -1185,6 +1185,20 @@
     gap: 6px;
     font-size: 0.875rem;
   }
+  .today-proposal-diff {
+    margin: 0;
+    padding: 8px 10px;
+    border-radius: 10px;
+    background: var(--surface);
+    font-size: 0.8125rem;
+    line-height: 1.5;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+  .memory-filter input {
+    width: 100%;
+    margin-top: 8px;
+  }
   @media (max-width: 720px) {
     .outputs-grid,
     .today-task-form-row {

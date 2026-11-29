@@ -74,6 +74,12 @@ struct NotificationOnboardingCard: View {
 /// The Settings switch for this device, with the web's states: checking, busy, error and retry.
 struct DeviceNotificationSettings: View {
   @Environment(AppStore.self) private var store
+  @State private var testing = false
+  @State private var testResult: String?
+  @State private var testError: String?
+  private var testBotId: String? {
+    store.bootstrap?.preferences.mainBotId ?? store.bootstrap?.bots.first?.id
+  }
   var body: some View {
     let state = store.deviceNotifications
     VStack(alignment: .leading, spacing: 8) {
@@ -93,6 +99,16 @@ struct DeviceNotificationSettings: View {
           Text(state.message)
         }.font(.footnote).foregroundStyle(Palette.attention)
       } else { Text(state.message).font(.footnote).foregroundStyle(Palette.muted) }
+      if state.enabled, let botId = testBotId {
+        Button(testing ? "Sending test…" : "Send test notification") {
+          Task { await sendTest(botId: botId) }
+        }
+        .font(.footnote)
+        .disabled(state.busy || testing || store.sessionExpired)
+        .accessibilityIdentifier("sendTestNotification")
+        if let testResult { Text(testResult).font(.caption).foregroundStyle(Palette.accent) }
+        if let testError { ErrorBanner(message: testError, dismiss: { self.testError = nil }) }
+      }
       if state.busy { Text("Updating notifications…").font(.footnote).accessibilityIdentifier("notificationsBusy") }
       if let error = state.error {
         ErrorBanner(message: error)
@@ -101,5 +117,18 @@ struct DeviceNotificationSettings: View {
       }
       if state.blockedInSettings, let url = URL(string: UIApplication.openSettingsURLString) { Link("Open iOS Settings", destination: url) }
     }.buttonStyle(.borderless)
+  }
+  private func sendTest(botId: String) async {
+    guard let api = store.api, !testing else { return }
+    testing = true; testResult = nil; testError = nil
+    defer { testing = false }
+    struct PushTestBody: Encodable { var botId: String }
+    struct PushTestResult: Decodable { var detail: String? }
+    do {
+      let result: PushTestResult = try await api.write("/native/push/test", PushTestBody(botId: botId))
+      testResult = result.detail ?? "Test notification sent."
+    } catch {
+      testError = error.localizedDescription
+    }
   }
 }

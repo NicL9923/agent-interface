@@ -89,6 +89,7 @@ function MemoryEditor({
   document,
   botId,
   busy,
+  filter = "",
   notice,
   onSaved,
   onDirty,
@@ -98,6 +99,7 @@ function MemoryEditor({
   document: MemoryDocument;
   botId: string;
   busy: boolean;
+  filter?: string;
   notice?: string;
   onSaved: (target: string, memory: ProfileMemory) => void;
   onDirty: (target: string, dirty: boolean) => void;
@@ -221,75 +223,83 @@ function MemoryEditor({
           Nothing saved here yet. Add a fact you want this profile to remember.
         </p>
       )}
-      {entries.map((entry, index) => (
-        <div className="memory-entry" key={entry.id || `new-${index}`}>
-          <label>
-            {document.target === "user" ? "Profile fact" : "Assistant note"} {index + 1}
-            <MemoryText
-              value={entry.text}
-              readOnly={locked}
-              aria-label={`${document.target === "user" ? "Profile fact" : "Assistant note"} ${index + 1}`}
-              aria-describedby={`${countId}${over ? ` ${limitId}` : ""}`}
-              onChange={(event) =>
-                edit(
-                  entries.map((item, i) =>
-                    i === index ? { ...item, text: event.target.value } : item,
-                  ),
-                )
-              }
-            />
-          </label>
-          {entry.id && forget === entry.id ? (
-            <div className="memory-forget" role="group" aria-label="Confirm forgetting this entry">
-              <p>Forget this entry from the profile?</p>
-              <div className="actions">
-                <button
-                  type="button"
-                  className="danger"
-                  disabled={locked || changed}
-                  onClick={() =>
-                    void mutate(() =>
-                      request("DELETE /bots/:id/memory/:target", {
-                        params,
-                        body: { revision: document.revision, entryId: entry.id },
-                      }),
-                    )
-                  }
-                >
-                  Forget entry
-                </button>
-                <button
-                  type="button"
-                  ref={keepRef}
-                  disabled={saving}
-                  onClick={() => {
-                    setForget(null);
-                    restoreHeading();
-                  }}
-                >
-                  Keep it
-                </button>
-              </div>
-            </div>
-          ) : (
-            <button
-              type="button"
-              className="memory-entry-action"
-              aria-describedby={changed && !locked && entry.id ? dirtyHintId : undefined}
-              disabled={locked || (!!entry.id && changed)}
-              onClick={() => {
-                if (entry.id) setForget(entry.id);
-                else {
-                  edit(entries.filter((_, i) => i !== index));
-                  restoreHeading();
+      {entries.map((entry, index) => {
+        const needle = filter.trim().toLowerCase();
+        if (needle && entry.id && !entry.text.toLowerCase().includes(needle)) return null;
+        return (
+          <div className="memory-entry" key={entry.id || `new-${index}`}>
+            <label>
+              {document.target === "user" ? "Profile fact" : "Assistant note"} {index + 1}
+              <MemoryText
+                value={entry.text}
+                readOnly={locked}
+                aria-label={`${document.target === "user" ? "Profile fact" : "Assistant note"} ${index + 1}`}
+                aria-describedby={`${countId}${over ? ` ${limitId}` : ""}`}
+                onChange={(event) =>
+                  edit(
+                    entries.map((item, i) =>
+                      i === index ? { ...item, text: event.target.value } : item,
+                    ),
+                  )
                 }
-              }}
-            >
-              {entry.id ? "Forget..." : "Remove new entry"}
-            </button>
-          )}
-        </div>
-      ))}
+              />
+            </label>
+            {entry.id && forget === entry.id ? (
+              <div
+                className="memory-forget"
+                role="group"
+                aria-label="Confirm forgetting this entry"
+              >
+                <p>Forget this entry from the profile?</p>
+                <div className="actions">
+                  <button
+                    type="button"
+                    className="danger"
+                    disabled={locked || changed}
+                    onClick={() =>
+                      void mutate(() =>
+                        request("DELETE /bots/:id/memory/:target", {
+                          params,
+                          body: { revision: document.revision, entryId: entry.id },
+                        }),
+                      )
+                    }
+                  >
+                    Forget entry
+                  </button>
+                  <button
+                    type="button"
+                    ref={keepRef}
+                    disabled={saving}
+                    onClick={() => {
+                      setForget(null);
+                      restoreHeading();
+                    }}
+                  >
+                    Keep it
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <button
+                type="button"
+                className="memory-entry-action"
+                aria-describedby={changed && !locked && entry.id ? dirtyHintId : undefined}
+                disabled={locked || (!!entry.id && changed)}
+                onClick={() => {
+                  if (entry.id) setForget(entry.id);
+                  else {
+                    edit(entries.filter((_, i) => i !== index));
+                    restoreHeading();
+                  }
+                }}
+              >
+                {entry.id ? "Forget..." : "Remove new entry"}
+              </button>
+            )}
+          </div>
+        );
+      })}
       {size !== undefined && over && (
         <p className="memory-limit" id={limitId}>
           This document is {(size - document.charLimit).toLocaleString()} characters over the limit.
@@ -374,6 +384,7 @@ export function MemoryPanel({
   const [saving, setSaving] = useState<Record<string, boolean>>({});
   const [saveGenerations, setSaveGenerations] = useState<Record<string, number>>({});
   const [notices, setNotices] = useState<Record<string, string>>({});
+  const [filter, setFilter] = useState("");
   const [confirmReload, setConfirmReload] = useState(false);
   const reloadButton = useRef<HTMLButtonElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
@@ -455,6 +466,17 @@ export function MemoryPanel({
           <strong>Assistant: {memory.profile}</strong>
           <p>Changes apply at the next safe turn boundary. Chat history stays unchanged.</p>
           <p>Anyone with access to this assistant can reach its memory.</p>
+          {memory.documents.some((doc) => doc.entries.length > 0) && (
+            <label className="memory-filter">
+              <span className="sr-only">Filter memories</span>
+              <input
+                type="search"
+                value={filter}
+                onChange={(event) => setFilter(event.target.value)}
+                placeholder="Filter saved facts and notes…"
+              />
+            </label>
+          )}
         </div>
       )}
       {loading && <p role="status">Loading profile memory...</p>}
@@ -482,6 +504,7 @@ export function MemoryPanel({
           document={document}
           botId={botId}
           busy={loading}
+          filter={filter}
           notice={notices[document.target]}
           onSaved={saved}
           onDirty={reportDirty}

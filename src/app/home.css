@@ -1242,4 +1242,39 @@
     letter-spacing: 0.04em;
     color: var(--muted);
   }
+  .home-channels {
+    margin: 6px 0 0 12px;
+    padding-left: 10px;
+    border-left: 1px solid var(--line);
+    display: grid;
+    gap: 2px;
+  }
+  .home-channels .channel-row {
+    min-height: 40px;
+    padding: 6px 8px;
+  }
+  .channel-hash {
+    display: inline-grid;
+    place-items: center;
+    width: 24px;
+    height: 24px;
+    border-radius: 8px;
+    background: var(--accent-soft);
+    color: var(--accent);
+    font-weight: 700;
+    font-size: 0.875rem;
+    flex-shrink: 0;
+  }
+  .settings-heading-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .notification-test-row {
+    display: grid;
+    gap: 6px;
+    justify-items: start;
+    margin-top: 8px;
+  }
 }

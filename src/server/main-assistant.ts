@@ -53,6 +53,9 @@ const markerPattern =
   /^\[WildBots check-in for member ([^\]\s]+) on ([^\]\s,]+), ([A-Za-z0-9_-]+)\]/;
 /** Anything that looks like a check-in marker, signed or not. */
 const markerPrefix = /^\s*\[WildBots check-in\b/i;
+const briefMarkerPattern =
+  /^\[WildBots morning brief for member ([^\]\s]+) on ([^\]\s,]+), ([A-Za-z0-9_-]+)\]/;
+const briefMarkerPrefix = /^\s*\[WildBots morning brief\b/i;
 /** The member a job is a genuine check-in for: its marker names this job's assistant and its signature verifies. */
 export function signedCheckInMember(
   store: Store,
@@ -60,6 +63,17 @@ export function signedCheckInMember(
 ): string | undefined {
   const match = markerPattern.exec(job.prompt ?? "");
   // The signature covers this job's own assistant, so a marker copied from another assistant's job fails it.
+  if (!match) return undefined;
+  return timingSafeEqualText(match[3], store.accounts.checkInSignature(job.botId, match[1]))
+    ? match[1]
+    : undefined;
+}
+/** The member a job is a genuine morning brief for. */
+export function signedMorningBriefMember(
+  store: Store,
+  job: Pick<Routine, "botId" | "prompt">,
+): string | undefined {
+  const match = briefMarkerPattern.exec(job.prompt ?? "");
   if (!match) return undefined;
   return timingSafeEqualText(match[3], store.accounts.checkInSignature(job.botId, match[1]))
     ? match[1]
@@ -147,21 +161,49 @@ export function isManagedCheckIn(store: Store, routine: Pick<Routine, "botId" | 
     !!signedCheckInMember(store, routine)
   );
 }
+/** Whether a routine is someone's managed morning brief, which only its own controls change. */
+export function isManagedMorningBrief(
+  store: Store,
+  routine: Pick<Routine, "botId" | "id" | "prompt">,
+) {
+  return (
+    store.checkIns
+      .currentBriefs()
+      .some((job) => job.botId === routine.botId && job.jobId === routine.id) ||
+    !!signedMorningBriefMember(store, routine)
+  );
+}
+/** Which built-in WildBots feature owns this routine, if any. */
+export function managedRoutineKind(
+  store: Store,
+  routine: Pick<Routine, "botId" | "id" | "prompt">,
+): "check-in" | "morning-brief" | undefined {
+  if (isManagedCheckIn(store, routine)) return "check-in";
+  if (isManagedMorningBrief(store, routine)) return "morning-brief";
+  return undefined;
+}
 export function assertNotManaged(
   store: Store,
   routine: Pick<Routine, "botId" | "id" | "prompt">,
   botName = "its assistant",
 ) {
-  if (isManagedCheckIn(store, routine))
+  const managed = managedRoutineKind(store, routine);
+  if (managed === "check-in")
     throw httpError(
       409,
       `These are check-ins. Change or turn them off from ${botName}'s details.`,
       { code: "check_in_managed" },
     );
+  if (managed === "morning-brief")
+    throw httpError(
+      409,
+      `This is your morning brief. Change or turn it off from ${botName}'s details.`,
+      { code: "morning_brief_managed" },
+    );
 }
-/** Nobody writes a check-in's marker into a routine of their own, which would make it look managed. */
+/** Nobody writes a check-in's or morning brief's marker into a routine of their own. */
 export function assertNoMarker(prompt: string) {
-  if (markerPrefix.test(prompt))
+  if (markerPrefix.test(prompt) || briefMarkerPrefix.test(prompt))
     throw httpError(400, "Routine instructions can't start with a WildBots check-in marker.", {
       code: "check_in_marker",
     });
@@ -459,6 +501,34 @@ export class MainAssistants {
         failed(userId, error);
       }
     }
+    // Reconcile managed morning brief routines so orphaned briefs are removed when a main assistant changes or is shared.
+    const trackedBriefs = this.store.checkIns.currentBriefs();
+    for (const row of trackedBriefs) {
+      if (!jobs.some((job) => same(job, row)))
+        this.store.checkIns.removedBrief(row.botId, row.jobId);
+    }
+    for (const job of jobs) {
+      const briefOwner =
+        trackedBriefs.find((row) => same(job, row))?.userId ??
+        signedMorningBriefMember(this.store, job);
+      if (!briefOwner) continue;
+      const pref = this.store.preferences(briefOwner);
+      const bot = bots.find((row) => row.id === job.botId);
+      const shouldKeep =
+        !!bot &&
+        mainEligible(bot, briefOwner) &&
+        pref.mainBotId === job.botId &&
+        pref.morningBrief?.enabled === true;
+      if (!shouldKeep) {
+        try {
+          await this.runtime.deleteRoutine(job.id, job.botId);
+          this.store.checkIns.removedBrief(job.botId, job.id);
+        } catch (error) {
+          remaining.add(job.botId);
+          failed(briefOwner, error);
+        }
+      }
+    }
     this.checkInBots = remaining;
     this.inventoried = true;
   }
@@ -738,6 +808,7 @@ export async function endCheckInsBeforeSharing(
         ...value,
         mainBotId: undefined,
         checkIns: value.checkIns && { ...value.checkIns, enabled: false },
+        morningBrief: value.morningBrief && { ...value.morningBrief, enabled: false },
       });
     return true;
   });

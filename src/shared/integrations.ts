@@ -49,6 +49,8 @@ export interface IntegrationConnection {
 export interface IntegrationCatalog {
   profile: string;
   canManage: boolean;
+  /** Whether the viewer can modify household-scoped integrations (admin only). */
+  canManageHousehold?: boolean;
   connections: IntegrationConnection[];
 }
 export interface IntegrationFlow {

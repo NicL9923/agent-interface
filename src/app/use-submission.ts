@@ -146,6 +146,28 @@ export function useSubmission({
     };
   }, [pending, userId, botId, sending, identityEpoch, clearSent, refused]);
   /** `onStart` hears the request once it is on its way, such as to anchor the view to it. */
+  const settleResult = (request: Pending, ownerId: string, result: SubmissionReceipt) => {
+    if (activeBotRef.current === request.botId) setReceipt(result);
+    if (notTaken(result)) {
+      refused(ownerId, request);
+      if (activeBotRef.current === request.botId) setPending(null);
+      localRemove(submissionKey(ownerId, request.botId));
+    } else if (result.status === "accepted") {
+      clearSavedDraft(ownerId, request);
+      clearSent(ownerId, request);
+      if (activeBotRef.current === request.botId) setPending(null);
+      localRemove(submissionKey(ownerId, request.botId));
+    }
+  };
+  const settleError = (request: Pending, ownerId: string, e: unknown) => {
+    if (e instanceof ApiError && e.status < 500) {
+      refused(ownerId, request);
+      if (activeBotRef.current === request.botId) setPending(null);
+      localRemove(submissionKey(ownerId, request.botId));
+    }
+    if (activeBotRef.current === request.botId)
+      setError(e instanceof Error ? e.message : String(e));
+  };
   const send = async (onStart?: (request: Pending) => void) => {
     if (
       !userId ||
@@ -179,45 +201,31 @@ export function useSubmission({
         body: request,
       });
       if (epoch !== identityEpoch.current) return;
-      if (activeBotRef.current === request.botId) setReceipt(result);
-      if (notTaken(result)) {
-        refused(userId, request);
-        if (activeBotRef.current === request.botId) setPending(null);
-        localRemove(submissionKey(userId, request.botId));
-      } else if (result.status === "accepted") {
-        clearSavedDraft(userId, request);
-        clearSent(userId, request);
-        if (activeBotRef.current === request.botId) setPending(null);
-        localRemove(submissionKey(userId, request.botId));
-      }
+      settleResult(request, userId, result);
     } catch (e) {
       if (epoch !== identityEpoch.current) return;
-      if (e instanceof ApiError && e.status < 500) {
-        refused(userId, request);
-        if (activeBotRef.current === request.botId) setPending(null);
-        localRemove(submissionKey(userId, request.botId));
-      }
-      if (activeBotRef.current === request.botId) setError((e as Error).message);
+      settleError(request, userId, e);
     } finally {
       if (epoch === identityEpoch.current) finish(request);
     }
   };
   const retry = () => {
-    if (!pending || sending) return;
+    if (!pending || sending || !userId || connectionLost) return;
     const request = pending;
     const epoch = identityEpoch.current;
-    const requestBot = pending.botId;
-    const current = () => epoch === identityEpoch.current && activeBotRef.current === requestBot;
+    const ownerId = userId;
     start(request);
     void apiRequest("POST /bots/:id/messages", {
-      params: { id: pending.botId },
-      body: { ...pending, reviewedUncertain: true },
+      params: { id: request.botId },
+      body: { ...request, reviewedUncertain: true },
     })
       .then((result) => {
-        if (current()) setReceipt(result);
+        if (epoch !== identityEpoch.current) return;
+        settleResult(request, ownerId, result);
       })
       .catch((e) => {
-        if (current()) setError(e.message);
+        if (epoch !== identityEpoch.current) return;
+        settleError(request, ownerId, e);
       })
       .finally(() => {
         if (epoch === identityEpoch.current) finish(request);

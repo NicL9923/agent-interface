@@ -54,6 +54,7 @@ import type {
   AddVaultSecret,
   ProfileVault,
   SecureRequestAnswer,
+  UpdateVaultLogin,
   VaultItemScope,
   VaultResponse,
 } from "./vault.js";
@@ -282,6 +283,9 @@ export type RoutineSave = Pick<Routine, "botId" | "name" | "prompt" | "schedule"
       | "script"
       | "noAgent"
       | "contextFrom"
+      | "timezone"
+      | "quietHours"
+      | "missedPolicy"
     >
   >;
 type WorkInput<O extends AutomationRequest["operation"]> = Omit<
@@ -647,6 +651,13 @@ export interface ApiRoutes {
     body: { requestId: string; purpose: string; notes: string; leadMemberId: string | null };
     response: Record<string, unknown>;
   };
+  "PATCH /groups/:roomId": {
+    body: { requestId: string; name?: string; botIds?: string[]; maxRounds?: number };
+    response: { room: GroupRoom };
+  };
+  "DELETE /groups/:roomId": {
+    response: { archived: true };
+  };
   "POST /groups/:roomId/approve": {
     body: {
       taskId: string;
@@ -661,6 +672,7 @@ export interface ApiRoutes {
   // --- Vault & secure requests ---
   "GET /bots/:id/vault": { response: ProfileVault };
   "POST /bots/:id/vault/logins": { body: AddVaultLogin; response: VaultResponse };
+  "PATCH /bots/:id/vault/logins/:itemId": { body: UpdateVaultLogin; response: VaultResponse };
   "DELETE /bots/:id/vault/logins/:itemId": {
     query: { scope?: VaultItemScope };
     response: VaultResponse;

@@ -1026,6 +1026,16 @@ const runtime = {
             payload: {},
           },
         };
+      case "update":
+        return {
+          room: {
+            ...groupState.room,
+            ...(input.name ? { name: input.name } : {}),
+            ...(input.members ? { members: input.members } : {}),
+          },
+        };
+      case "archive":
+        return { archived: true };
     }
   },
   vaultRequest: async (input) => {
@@ -1034,6 +1044,8 @@ const runtime = {
         return vault;
       case "add_login":
         return { id: "login-new" };
+      case "update_login":
+        return { id: input.itemId };
       case "remove_login":
         return { removed: true };
       case "add_secret":

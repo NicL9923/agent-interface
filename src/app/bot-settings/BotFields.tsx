@@ -1,12 +1,14 @@
-import { Suspense, useRef, useState } from "react";
+import { Suspense, useEffect, useRef, useState } from "react";
 import { Button } from "../../components/ui/button";
 import { Input } from "../../components/ui/input";
 import { Textarea } from "../../components/ui/textarea";
 import { Icon } from "../../components/Icon";
 import { ModelSelector } from "../../components/ModelSelector";
 import { SettingsConfirmation } from "../../components/SettingsConfirmation";
+import { request } from "../../client-api";
 import { interactiveReplyInstructions } from "../../shared/reply-cards";
-import type { NativeHarnessKind } from "../../shared/harness";
+import { asksForNativeHarness, type NativeHarnessKind } from "../../shared/harness";
+import type { ProviderAccount } from "../../shared/provider-accounts";
 import { NativeSelect } from "../../components/ui/native-select";
 import type { Bootstrap, Bot, ModelCatalog } from "../../shared/types";
 import { ProviderConnectDialog } from "../panels";
@@ -120,6 +122,7 @@ export function BehaviorFields({
   busy,
   profile,
   savedHarness,
+  existingCredential,
   bootstrap,
   refreshToken: externalRefreshToken = 0,
   onModelChange,
@@ -131,6 +134,7 @@ export function BehaviorFields({
   profile: string | undefined;
   /** The harness the assistant runs on now; undefined while creating one. */
   savedHarness: string | undefined;
+  existingCredential?: Bot["credential"];
   bootstrap: Bootstrap;
   /** Increment from parent (e.g. after inline credential_required recovery) to refresh the catalog. */
   refreshToken?: number;
@@ -140,7 +144,37 @@ export function BehaviorFields({
   const [connectHarness, setConnectHarness] = useState<NativeHarnessKind | null>(null);
   const [refreshToken, setRefreshToken] = useState(0);
   const [catalog, setCatalog] = useState<ModelCatalog>();
+  const [accounts, setAccounts] = useState<ProviderAccount[]>([]);
   const harnessChanged = Boolean(form.harness && savedHarness && form.harness !== savedHarness);
+  const isNative = asksForNativeHarness(form.harness);
+  const nativeAccountsAvailable =
+    isNative &&
+    Boolean(bootstrap.harnesses?.some((entry) => entry.id === form.harness && entry.available));
+
+  useEffect(() => {
+    if (!nativeAccountsAvailable) {
+      setAccounts([]);
+      return;
+    }
+    const controller = new AbortController();
+    void request("GET /provider-accounts", { signal: controller.signal })
+      .then((overview) => {
+        if (!controller.signal.aborted && Array.isArray(overview?.accounts)) {
+          setAccounts(overview.accounts);
+        }
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setAccounts([]);
+      });
+    return () => controller.abort();
+  }, [nativeAccountsAvailable, refreshToken, externalRefreshToken]);
+
+  const matchingAccounts = isNative
+    ? accounts.filter((account) => account.harnesses.includes(form.harness as NativeHarnessKind))
+    : [];
+  const selectedAccount =
+    matchingAccounts.find((account) => account.id === form.credentialId) ??
+    (existingCredential && existingCredential.id === form.credentialId ? existingCredential : null);
 
   return (
     <>
@@ -247,6 +281,43 @@ export function BehaviorFields({
         onFavoritesSaved={onFavoritesSaved}
         onConnectProvider={(targetHarness) => setConnectHarness(targetHarness)}
       />
+      {isNative && (matchingAccounts.length > 0 || existingCredential) && (
+        <div className="harness-setting">
+          <label htmlFor="assistant-model-account">
+            <span id="assistant-model-account-label">Model account</span>
+            <NativeSelect
+              id="assistant-model-account"
+              aria-labelledby="assistant-model-account-label"
+              value={form.credentialId ?? ""}
+              disabled={busy || !bootstrap.capabilities.botConfiguration.supported}
+              onChange={(event) => {
+                setForm({ ...form, credentialId: event.target.value || undefined });
+                onModelChange();
+              }}
+            >
+              <option value="">Default available account</option>
+              {existingCredential &&
+                !matchingAccounts.some((account) => account.id === existingCredential.id) && (
+                  <option value={existingCredential.id}>
+                    {existingCredential.label} ({existingCredential.state.replace("_", " ")})
+                  </option>
+                )}
+              {matchingAccounts.map((account) => (
+                <option key={account.id} value={account.id}>
+                  {account.label}
+                  {account.scope === "household" ? " · Household" : " · Personal"}
+                  {account.state !== "connected" ? ` (${account.state.replace("_", " ")})` : ""}
+                </option>
+              ))}
+            </NativeSelect>
+          </label>
+          <p className="muted">
+            {selectedAccount
+              ? `Using ${selectedAccount.label} (${selectedAccount.state.replace("_", " ")}).`
+              : "Choose which connected account runs turns for this assistant."}
+          </p>
+        </div>
+      )}
       {connectHarness && (
         <Suspense fallback={null}>
           <ProviderConnectDialog

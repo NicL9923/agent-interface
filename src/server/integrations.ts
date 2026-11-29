@@ -24,6 +24,8 @@ export async function installIntegrationsRoutes(
     origin: string;
     canManage: (req: FastifyRequest) => boolean;
     visible?: (botId: string, userId: string) => boolean;
+    /** Returns true when the signed-in user owns this personal assistant, allowing non-household writes. */
+    isPersonalOwned?: (botId: string, userId: string) => boolean;
   },
 ) {
   const request = async (input: IntegrationRequest) => {
@@ -31,7 +33,22 @@ export async function installIntegrationsRoutes(
       throw httpError(409, "Integrations are unavailable on this runtime.");
     return runtime.integrationRequest(input);
   };
-  const manage = (req: FastifyRequest) => {
+  const canManageProfile = (
+    req: FastifyRequest,
+    botId: string,
+    requestedScope?: "bot" | "owner" | "household",
+  ) => {
+    if (options.canManage(req)) return true;
+    if (requestedScope === "household") return false;
+    const userId = req.user ? signedIn(req).id : undefined;
+    return Boolean(userId && options.isPersonalOwned?.(botId, userId));
+  };
+  const manage = (
+    req: FastifyRequest,
+    botId?: string,
+    requestedScope?: "bot" | "owner" | "household",
+  ) => {
+    if (botId && canManageProfile(req, botId, requestedScope)) return;
     if (!options.canManage(req))
       throw httpError(
         403,
@@ -62,16 +79,20 @@ export async function installIntegrationsRoutes(
     return result;
   };
   apiRoute(app, "GET /integrations", {}, async (req) => {
+    const selectedProfile = z.object({ profile }).strict().parse(req.query).profile;
     const catalog = filterVisibility(
       (await request({
         operation: "list",
-        profile: z.object({ profile }).strict().parse(req.query).profile,
+        profile: selectedProfile,
       })) as IntegrationCatalog,
       req,
     );
+    const householdAdmin = options.canManage(req);
+    const personalAllowed = canManageProfile(req, selectedProfile, "bot");
     return {
       ...catalog,
-      canManage: options.canManage(req),
+      canManage: householdAdmin || personalAllowed,
+      ...(personalAllowed && !householdAdmin ? { canManageHousehold: false } : {}),
     };
   });
   const idParam = z.object({ id: z.string().regex(/^[A-Za-z0-9_:.-]{1,200}$/) });
@@ -80,7 +101,7 @@ export async function installIntegrationsRoutes(
     req: FastifyRequest,
     input: z.output<typeof body>,
   ) => {
-    if (operation !== "check") manage(req);
+    if (operation !== "check") manage(req, input.profile, input.scope);
     const id = idParam.parse(req.params).id;
     const redirectUri = id.startsWith("mcp:")
       ? `${options.origin}/integrations/mcp/callback`
@@ -124,7 +145,6 @@ export async function installIntegrationsRoutes(
     app,
     "POST /integrations/mcp",
     {
-      before: async (req) => manage(req),
       body: z
         .object({
           profile,
@@ -137,8 +157,9 @@ export async function installIntegrationsRoutes(
         })
         .strict(),
     },
-    async (req, { profile: selected, ...mcp }) =>
-      filterVisibility(
+    async (req, { profile: selected, ...mcp }) => {
+      manage(req, selected, mcp.scope);
+      return filterVisibility(
         await request({
           operation: "add_mcp",
           profile: selected,
@@ -147,22 +168,25 @@ export async function installIntegrationsRoutes(
           redirectUri: `${options.origin}/integrations/mcp/callback`,
         }),
         req,
-      ) as IntegrationConnection | IntegrationFlow | IntegrationCatalog | { ok: true },
+      ) as IntegrationConnection | IntegrationFlow | IntegrationCatalog | { ok: true };
+    },
   );
   apiRoute(app, "GET /integrations/flows/:flowId", {}, async (req) => {
-    manage(req);
+    const selectedProfile = z.object({ profile }).strict().parse(req.query).profile;
+    manage(req, selectedProfile, "bot");
     return request({
       operation: "flow",
-      profile: z.object({ profile }).strict().parse(req.query).profile,
+      profile: selectedProfile,
       flowId: z.object({ flowId: z.string().regex(/^[A-Za-z0-9_-]{20,128}$/) }).parse(req.params)
         .flowId,
     }) as Promise<IntegrationFlow>;
   });
   apiRoute(app, "DELETE /integrations/flows/:flowId", {}, async (req) => {
-    manage(req);
+    const selectedProfile = z.object({ profile }).strict().parse(req.query).profile;
+    manage(req, selectedProfile, "bot");
     return request({
       operation: "cancel",
-      profile: z.object({ profile }).strict().parse(req.query).profile,
+      profile: selectedProfile,
       flowId: z.object({ flowId: z.string().regex(/^[A-Za-z0-9_-]{20,128}$/) }).parse(req.params)
         .flowId,
     }) as Promise<IntegrationFlow>;
@@ -171,16 +195,17 @@ export async function installIntegrationsRoutes(
     app,
     "POST /integrations/flows/:flowId/callback",
     {
-      before: async (req) => manage(req),
       body: z.object({ profile, callbackUrl: z.string().url().max(20000) }).strict(),
     },
-    async (req, input) =>
-      request({
+    async (req, input) => {
+      manage(req, input.profile, "bot");
+      return request({
         operation: "callback",
         ...input,
         flowId: z.object({ flowId: z.string().regex(/^[A-Za-z0-9_-]{20,128}$/) }).parse(req.params)
           .flowId,
-      }) as Promise<IntegrationFlow>,
+      }) as Promise<IntegrationFlow>;
+    },
   );
   // Continue or Not now on an assistant's request to set up a connection. Bot access already
   // checked this person sees the assistant. Continue is refused until the catalog reads as set up.

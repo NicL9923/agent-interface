@@ -3,6 +3,7 @@ import type {
   Bot,
   BotInput,
   Capability,
+  CapabilityKey,
   HarnessId,
   HarnessOption,
 } from "../shared/types";
@@ -59,8 +60,8 @@ export function defaultHarness(boot: Pick<Bootstrap, "harnesses">) {
 /** A capability for one bot: its own value when its harness differs from the bootstrap's runtime. */
 export function botCapability(
   boot: Pick<Bootstrap, "capabilities">,
-  bot: Pick<Bot, "capabilities">,
-  key: "queueManagement",
-): Capability | undefined {
-  return bot.capabilities?.[key] ?? boot.capabilities[key];
+  bot: Pick<Bot, "capabilities"> | undefined,
+  key: CapabilityKey,
+): Capability {
+  return bot?.capabilities?.[key] ?? boot.capabilities?.[key] ?? { supported: false };
 }

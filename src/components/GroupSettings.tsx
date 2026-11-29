@@ -11,6 +11,7 @@ import {
   type GroupContext,
   type GroupMember,
 } from "../shared/collaboration";
+import type { Bot } from "../shared/types";
 import "./collaboration.css";
 
 /** Hermes counts shared notes in UTF-8 bytes once trimmed. */
@@ -19,29 +20,39 @@ export function notesBytes(notes: string) {
 }
 
 /**
- * A group chat's purpose, shared notes and lead. Anyone who can open the room may change them, as anyone
- * may message it. Hermes gives them to every assistant from the next message on.
+ * A group chat's name, members, turn limit, purpose, shared notes, lead, and archive action.
  */
 export function GroupSettings({
   roomId,
   name,
   members,
+  availableBots,
+  maxRounds: initialMaxRounds = 4,
   context,
   writable,
   onClose,
   onSaved,
+  onArchived,
 }: {
   roomId: string;
   name: string;
   members: GroupMember[];
+  availableBots?: Bot[];
+  maxRounds?: number;
   context: GroupContext;
   writable: boolean;
   onClose: () => void;
   onSaved: () => void;
+  onArchived?: () => void;
 }) {
   const titleId = useId();
   const action = useAction();
   const { busy, error } = action;
+  const [roomName, setRoomName] = useState(name);
+  const initialMemberIds = members.map((member) => member.profile);
+  const [memberIds, setMemberIds] = useState<string[]>(initialMemberIds);
+  const [maxRounds, setMaxRounds] = useState(initialMaxRounds);
+  const [confirmArchive, setConfirmArchive] = useState(false);
   const [purpose, setPurpose] = useState(context.purpose);
   const [notes, setNotes] = useState(context.notes);
   // A lead who has left the room is no choice at all.
@@ -51,20 +62,71 @@ export function GroupSettings({
       ? context.lead_member_id
       : "",
   );
+  const choosableBots = (availableBots ?? []).filter(
+    (bot) => !["all", "everyone"].includes(bot.id.toLowerCase()),
+  );
+  const effectiveMembers = availableBots
+    ? memberIds.map((id) => {
+        const existing = members.find((member) => member.profile === id);
+        if (existing) return existing;
+        const bot = choosableBots.find((item) => item.id === id);
+        return {
+          member_id: id,
+          profile: id,
+          handle: id,
+          display_name: bot?.name || id,
+        };
+      })
+    : members;
   const over = notesBytes(notes) - GROUP_NOTES_MAX_BYTES;
+  const roomMetaChanged =
+    roomName.trim() !== name.trim() ||
+    maxRounds !== initialMaxRounds ||
+    (availableBots &&
+      JSON.stringify([...memberIds].sort()) !== JSON.stringify([...initialMemberIds].sort()));
+  const hasPersonalMember = (availableBots ?? []).some(
+    (bot) => memberIds.includes(bot.id) && !bot.shared && bot.ownerId,
+  );
   const save = () =>
     action.run(async () => {
+      if (roomMetaChanged) {
+        await request("PATCH /groups/:roomId", {
+          params: { roomId },
+          body: {
+            requestId: crypto.randomUUID(),
+            ...(roomName.trim() !== name.trim() ? { name: roomName.trim() } : {}),
+            ...(availableBots &&
+            JSON.stringify([...memberIds].sort()) !== JSON.stringify([...initialMemberIds].sort())
+              ? { botIds: memberIds }
+              : {}),
+            ...(maxRounds !== initialMaxRounds ? { maxRounds } : {}),
+          },
+        });
+      }
+      const nextLead = lead && memberIds.includes(lead) ? lead : null;
       await request("POST /groups/:roomId/context", {
         params: { roomId },
         body: {
           requestId: crypto.randomUUID(),
           purpose,
           notes,
-          leadMemberId: lead || null,
+          leadMemberId: nextLead,
         },
       });
       onSaved();
     });
+  const archive = () =>
+    action.run(async () => {
+      await request("DELETE /groups/:roomId", { params: { roomId } });
+      onArchived?.();
+    });
+  const toggleMember = (id: string) => {
+    setMemberIds((current) => {
+      if (current.includes(id)) return current.filter((item) => item !== id);
+      if (current.length >= 6) return current;
+      return [...current, id];
+    });
+  };
   return (
     <Dialog
       className="settings-sheet group-create-sheet"
@@ -87,7 +149,9 @@ export function GroupSettings({
         }}
       >
         {error && <FormMessage tone="error">{error}</FormMessage>}
-        <p className="muted">Every assistant in {name} reads these from the next message on.</p>
+        <p className="muted">
+          Every assistant in {roomName || name} reads these from the next message on.
+        </p>
         <label>
           Purpose
           <input
@@ -123,7 +187,7 @@ export function GroupSettings({
             onChange={(event) => setLead(event.target.value)}
           >
             <option value="">No lead, every assistant answers</option>
-            {members.map((member) => (
+            {effectiveMembers.map((member) => (
               <option key={member.member_id} value={member.member_id}>
                 {member.display_name || member.profile}
               </option>
@@ -134,14 +198,94 @@ export function GroupSettings({
           A lead picks who answers a message that names no one. Messages with an @mention always
           reach the assistants named.
         </p>
+        <label>
+          Group name
+          <input
+            value={roomName}
+            maxLength={100}
+            placeholder="Group name"
+            disabled={busy || !writable}
+            onChange={(event) => setRoomName(event.target.value)}
+          />
+        </label>
+        <label>
+          Max turns per message
+          <select
+            value={String(maxRounds)}
+            disabled={busy || !writable}
+            onChange={(event) => setMaxRounds(Number(event.target.value))}
+          >
+            {[1, 2, 3, 4, 6, 8, 10, 12].map((count) => (
+              <option key={count} value={count}>
+                {count} {count === 1 ? "turn" : "turns"}
+              </option>
+            ))}
+          </select>
+        </label>
+        {choosableBots.length >= 2 && (
+          <fieldset className="group-members-field" disabled={busy || !writable}>
+            <legend>Assistants ({memberIds.length} of 2–6)</legend>
+            {choosableBots.map((bot) => (
+              <label key={bot.id} className="group-member-option">
+                <input
+                  type="checkbox"
+                  checked={memberIds.includes(bot.id)}
+                  disabled={!memberIds.includes(bot.id) && memberIds.length >= 6}
+                  onChange={() => toggleMember(bot.id)}
+                />
+                <span>{bot.name}</span>
+              </label>
+            ))}
+            {hasPersonalMember && (
+              <p className="muted">
+                Only you will see this group because it includes your personal assistant.
+              </p>
+            )}
+          </fieldset>
+        )}
         {!writable && (
           <p className="capability-note">Reconnect to WildBots to change these settings.</p>
         )}
         <div className="actions">
+          {onArchived &&
+            (confirmArchive ? (
+              <>
+                <button
+                  type="button"
+                  className="danger"
+                  disabled={busy || !writable}
+                  onClick={() => void archive()}
+                >
+                  Confirm archive
+                </button>
+                <button type="button" disabled={busy} onClick={() => setConfirmArchive(false)}>
+                  Keep group
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                className="danger"
+                disabled={busy || !writable}
+                onClick={() => setConfirmArchive(true)}
+              >
+                Archive group
+              </button>
+            ))}
           <button type="button" onClick={onClose}>
             Cancel
           </button>
-          <button type="submit" className="primary" disabled={busy || !writable || over > 0}>
+          <button
+            type="submit"
+            className="primary"
+            disabled={
+              busy ||
+              !writable ||
+              over > 0 ||
+              !roomName.trim() ||
+              (choosableBots.length >= 2 && memberIds.length < 2)
+            }
+          >
             {busy ? "Saving…" : "Save settings"}
           </button>
         </div>

@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { addAbortListener } from "node:events";
-import { Conflict, InvalidInput } from "../../shared/errors.js";
+import { Conflict, InvalidInput, NotFound } from "../../shared/errors.js";
 import type { ManagedBotRecord } from "../../shared/harness.js";
 import type { AttentionRequest } from "../../shared/types.js";
 import type {
@@ -322,6 +322,7 @@ export function createNativeVaultService({
         const secrets: VaultSecret[] = [];
         const seenLogins = new Set<string>();
         const seenSecrets = new Set<string>();
+        const sources: VaultSource[] = [{ ...LOCAL_SOURCE }];
         for (const scope of scopesForBot(bot)) {
           const canRemove = scope.kind === "household" ? allowHouseholdWrite : true;
           const allRows = store.secrets.listScopeSecrets(scope);
@@ -344,6 +345,48 @@ export function createNativeVaultService({
             }
           }
         }
+        if (store.secrets.hasHeadnetVault()) {
+          let headnetHealthy = true;
+          let headnetDetail = "Managed read-only remote vault connected.";
+          let headnetCount = 0;
+          try {
+            for (const scope of scopesForBot(bot)) {
+              const remoteNames = await store.secrets.listHeadnetScopeSecrets(scope);
+              for (const name of remoteNames) {
+                if (seenSecrets.has(name)) continue;
+                seenSecrets.add(name);
+                headnetCount += 1;
+                const nowIso = new Date().toISOString();
+                secrets.push({
+                  name,
+                  createdAt: nowIso,
+                  updatedAt: nowIso,
+                  scope: scope.kind,
+                  backend: "headnet",
+                  canRemove: false,
+                });
+              }
+            }
+            headnetDetail = headnetCount
+              ? `Connected (${headnetCount} managed secret${headnetCount === 1 ? "" : "s"} available).`
+              : "Connected (no remote secrets in this assistant's scopes).";
+          } catch {
+            headnetHealthy = false;
+            headnetDetail = "Headnet Vault could not be reached right now.";
+          }
+          sources.push({
+            name: "headnet",
+            displayName: "Headnet Vault",
+            enabled: true,
+            needsUnlock: false,
+            unlocked: headnetHealthy,
+            installed: true,
+            canToggle: false,
+            canUnlock: false,
+            canLock: false,
+            detail: headnetDetail,
+          });
+        }
         return {
           botId: bot.id,
           profile: bot.id,
@@ -356,7 +399,7 @@ export function createNativeVaultService({
             : {}),
           items,
           secrets,
-          sources: [{ ...LOCAL_SOURCE }],
+          sources,
         } satisfies ProfileVault;
       }
       case "add_login": {
@@ -366,6 +409,72 @@ export function createNativeVaultService({
           canManageHousehold: input.canManageHousehold,
         });
         return { id: saved.id };
+      }
+      case "update_login": {
+        if (!/^[A-Za-z0-9_-]{1,200}$/.test(input.itemId))
+          throw new InvalidInput("Invalid login identifier.");
+        const key = `${LOGIN_PREFIX}${input.itemId}`;
+        const allowHouseholdWrite = input.canManageHousehold !== false;
+        const candidateScopes = input.login.scope
+          ? [resolveWriteScope(bot, input.login.scope, allowHouseholdWrite)]
+          : scopesForBot(bot);
+        let foundScope: SecretScope | undefined;
+        let existing: StoredLogin | undefined;
+        for (const scope of candidateScopes) {
+          const row = store.secrets.listScopeSecrets(scope).find((entry) => entry.name === key);
+          if (!row) continue;
+          if (scope.kind === "household" && !allowHouseholdWrite) {
+            throw httpError(
+              403,
+              "Only a household integration administrator can change household vault entries.",
+            );
+          }
+          try {
+            existing = JSON.parse(row.value) as StoredLogin;
+            foundScope = scope;
+            break;
+          } catch {
+            /* Ignore malformed login row. */
+          }
+        }
+        if (!foundScope || !existing) throw new NotFound("Saved login not found.");
+        const label = input.login.label !== undefined ? input.login.label.trim() : existing.label;
+        const identifier =
+          input.login.identifier !== undefined
+            ? input.login.identifier.trim()
+            : existing.identifier;
+        const identifierType = input.login.identifierType ?? existing.identifierType;
+        if (!label || !identifier) throw new InvalidInput("Enter a label and sign-in identifier.");
+        if (!IDENTIFIER_TYPES.has(identifierType))
+          throw new InvalidInput("Choose email, phone, or username.");
+        const origin =
+          input.login.origin !== undefined
+            ? normalizeVaultOrigin(input.login.origin)
+            : existing.origin;
+        const password = input.login.password ?? existing.password;
+        const otpSecret = input.login.clearOtp
+          ? undefined
+          : input.login.otpSecret !== undefined
+            ? input.login.otpSecret.trim() || undefined
+            : existing.otpSecret;
+        const nextPayload: StoredLogin = {
+          ...existing,
+          label,
+          origin,
+          identifierType,
+          identifier,
+          password,
+          allowedOrigins: [origin],
+        };
+        if (otpSecret) nextPayload.otpSecret = otpSecret;
+        else delete nextPayload.otpSecret;
+        store.secrets.setSecret(
+          foundScope,
+          key,
+          JSON.stringify(nextPayload),
+          input.actor?.trim() || "vault",
+        );
+        return { id: existing.id };
       }
       case "remove_login": {
         if (!/^[A-Za-z0-9_-]{1,200}$/.test(input.itemId))

@@ -8,13 +8,17 @@ export type TerminalOpening = { at: number; command?: string };
 export type Panel =
   | {
       kind: "preferences";
-      destination?: { kind: "following" } | { kind: "section"; id: string } | { kind: "signout" };
+      destination?:
+        | { kind: "following" }
+        | { kind: "accounts" }
+        | { kind: "section"; id: string }
+        | { kind: "signout" };
     }
   | { kind: "usage" }
   | { kind: "integrations"; botId?: string }
   /** take asks the desktop to take control once it connects; each request is a new number. */
   | { kind: "computer"; tab?: "desktop" | "terminal"; take?: number; terminal?: TerminalOpening }
-  | { kind: "settings"; bot: Bot | "new" }
+  | { kind: "settings"; bot: Bot | "new"; initialTab?: string }
   | { kind: "details"; botId: string; newSection?: boolean }
   | { kind: "routine"; botId: string; routineId: string; resultId?: string }
   | { kind: "braindump" }
@@ -75,6 +79,14 @@ export function useUrlSync(
     else url.searchParams.delete("room");
     if (routineId !== null) url.searchParams.set("routine", routineId);
     else url.searchParams.delete("routine");
+    // Strip one-shot deep-link triggers once handled so reloading doesn't re-open dialogs.
+    if (panel?.kind !== "braindump") url.searchParams.delete("braindump");
+    if (panel?.kind !== "computer") {
+      url.searchParams.delete("computer");
+      url.searchParams.delete("computerTab");
+    }
+    if (view !== "find") url.searchParams.delete("tab");
+    if (view !== "outputs") url.searchParams.delete("kind");
     if (botId && userId) url.searchParams.set("bot", botId);
     // Replaces, never pushes: switching chats stays one history entry. The entry's state is kept (see history-nav.ts).
     history.replaceState(history.state, "", url);

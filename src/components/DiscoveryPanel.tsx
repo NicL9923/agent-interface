@@ -4,7 +4,8 @@ import { ApiError, request } from "../client-api";
 import { useAction } from "../app/use-action";
 import { useStableCallback } from "../app/use-stable-callback";
 import { FormMessage } from "./ui/form-message";
-import type { Bootstrap, Message } from "../shared/types";
+import { NativeSelect } from "./ui/native-select";
+import type { Bootstrap, Bot, Message } from "../shared/types";
 import type {
   AutomationOverview,
   HistoryPage,
@@ -34,18 +35,31 @@ export const SEARCH_DEBOUNCE_MS = 300,
 export function DiscoveryPanel({
   bootstrap,
   search,
+  tabRequest,
   onRoutine,
   onOpenMessage,
+  onOpenBotDetails,
+  onEditBotRoutines,
 }: {
   bootstrap: Bootstrap;
   /** Words to search for at once, as from the command palette. A new id searches again. */
   search?: { text: string; id: number };
+  tabRequest?: { tab: "search" | "saved" | "automations"; id: number };
   onRoutine: (botId: string, routineId: string, resultId?: string) => void;
   /** Opens the live conversation at a message, for hits in an assistant's current session. */
   onOpenMessage?: (botId: string, messageId: string) => void;
+  onOpenBotDetails?: (botId: string) => void;
+  onEditBotRoutines?: (bot: Bot) => void;
 }) {
-  const [tab, setTab] = useState<"search" | "saved" | "automations">("search");
+  const [tab, setTab] = useState<"search" | "saved" | "automations">(() => {
+    const params = new URLSearchParams(location.search);
+    if (params.get("view") !== "find") return "search";
+    const param = params.get("tab");
+    return param === "saved" || param === "automations" ? param : "search";
+  });
   const [query, setQuery] = useState("");
+  const [botFilter, setBotFilter] = useState("");
+  const [usageDays, setUsageDays] = useState<7 | 30 | 90>(30);
   const [hits, setHits] = useState<SearchHit[]>([]);
   const [saved, setSaved] = useState<SavedItem[]>([]);
   const [overview, setOverview] = useState<AutomationOverview | null>(null);
@@ -73,18 +87,33 @@ export function DiscoveryPanel({
     setPage(null);
     setTab(next);
   });
+  useEffect(() => {
+    const url = new URL(location.href);
+    if (url.searchParams.get("view") !== "find") return;
+    if (tab === "search") url.searchParams.delete("tab");
+    else url.searchParams.set("tab", tab);
+    window.history.replaceState(window.history.state, "", url);
+  }, [tab]);
+  const lastTabRequestId = useRef<number | undefined>(undefined);
+  useEffect(() => {
+    if (!tabRequest || tabRequest.id === lastTabRequestId.current) return;
+    lastTabRequestId.current = tabRequest.id;
+    changeTab(tabRequest.tab);
+  }, [tabRequest, changeTab]);
   // Each search outdates the ones before it, so a slow answer for older words never replaces newer results.
   const searchSeq = useRef(0);
   const searched = useRef("");
   const [searching, setSearching] = useState(false);
   const [searchError, setSearchError] = useState("");
-  const find = useStableCallback(async (text: string) => {
+  const find = useStableCallback(async (text: string, filterBot: string = botFilter) => {
     const seq = ++searchSeq.current;
-    searched.current = text.trim();
+    searched.current = `${text.trim()}\0${filterBot}`;
     setSearching(true);
     setSearchError("");
     try {
-      const result = await request("GET /search", { query: { q: text.trim() } });
+      const result = await request("GET /search", {
+        query: { q: text.trim(), ...(filterBot ? { botId: filterBot } : {}) },
+      });
       if (seq !== searchSeq.current) return;
       setHits(result.hits);
       setNotice(
@@ -103,7 +132,8 @@ export function DiscoveryPanel({
   useEffect(() => {
     if (tab !== "search") return;
     const text = query.trim();
-    if (text === searched.current) return;
+    const key = `${text}\0${botFilter}`;
+    if (key === searched.current) return;
     if (text.length < SEARCH_MIN_CHARS) {
       searchSeq.current++;
       searched.current = "";
@@ -116,10 +146,10 @@ export function DiscoveryPanel({
     }
     // Enter may already have searched these words meanwhile.
     const timer = setTimeout(() => {
-      if (text !== searched.current) void find(text);
+      if (key !== searched.current) void find(text, botFilter);
     }, SEARCH_DEBOUNCE_MS);
     return () => clearTimeout(timer);
-  }, [query, tab, find, setNotice]);
+  }, [query, botFilter, tab, find, setNotice]);
   // A pointer user opens search to type. On touch, focusing would cover the page with the keyboard.
   useEffect(() => {
     if (window.matchMedia?.("(pointer: fine)").matches) searchInput.current?.focus();
@@ -132,9 +162,10 @@ export function DiscoveryPanel({
     setQuery(search.text);
     if (search.text.trim()) void find(search.text);
   }, [search, changeTab, find]);
-  const live = (hit: SearchHit) =>
+  const live = (hit: { botId: string; sessionId?: string; messageId?: string }) =>
     !!onOpenMessage &&
     !!hit.messageId &&
+    !!hit.sessionId &&
     bootstrap.bots.find((bot) => bot.id === hit.botId)?.sessionId === hit.sessionId;
   useEffect(() => {
     setPage(null);
@@ -153,11 +184,14 @@ export function DiscoveryPanel({
         }
       }
       if (tab === "automations") {
-        const value = await request("GET /automations");
+        const value = await request(
+          "GET /automations",
+          usageDays === 30 ? undefined : { query: { days: usageDays } },
+        );
         if (current()) setOverview(value);
       }
     });
-  }, [tab, bootstrap.user.id, run]);
+  }, [tab, usageDays, bootstrap.user.id, run]);
   async function history(
     botId: string,
     sessionId: string,
@@ -437,6 +471,20 @@ export function DiscoveryPanel({
                     </button>
                   )}
                 </div>
+                {bootstrap.bots.length > 1 && (
+                  <NativeSelect
+                    aria-label="Filter search by assistant"
+                    value={botFilter}
+                    onChange={(event) => setBotFilter(event.target.value)}
+                  >
+                    <option value="">All assistants</option>
+                    {bootstrap.bots.map((bot) => (
+                      <option key={bot.id} value={bot.id}>
+                        {bot.name}
+                      </option>
+                    ))}
+                  </NativeSelect>
+                )}
                 <button disabled={busy || !query.trim()}>Search</button>
               </form>
               <p className="sr-only" role="status">
@@ -450,10 +498,10 @@ export function DiscoveryPanel({
                 Searches answers, attachment names and routine previews across your assistants.
               </p>
               <div className="discovery-results" aria-busy={searching}>
-                {hits.map((hit) => (
+                {hits.map((hit, hitIndex) => (
                   <button
                     className="today-row"
-                    key={`${hit.botId}:${hit.sessionId}`}
+                    key={`${hit.botId}:${hit.sessionId}:${hit.messageId ?? hit.resultId ?? hitIndex}`}
                     onClick={() =>
                       hit.routineId
                         ? onRoutine(hit.botId, hit.routineId, hit.resultId)
@@ -527,14 +575,16 @@ export function DiscoveryPanel({
                     className="today-row"
                     onClick={() =>
                       item.kind === "session"
-                        ? void history(
-                            item.botId,
-                            item.sessionId!,
-                            item.offset || 0,
-                            item.messageId,
-                            false,
-                            item.title,
-                          )
+                        ? live(item)
+                          ? onOpenMessage!(item.botId, item.messageId!)
+                          : void history(
+                              item.botId,
+                              item.sessionId!,
+                              item.offset || 0,
+                              item.messageId,
+                              false,
+                              item.title,
+                            )
                         : onRoutine(item.botId, item.routineId!, item.resultId)
                     }
                   >
@@ -660,25 +710,68 @@ export function DiscoveryPanel({
                         Stop run
                       </button>
                     )}
-                    {row.managed === "check-in" ? (
-                      <small className="muted">
-                        Check-ins. Change them in {name(row.botId)}'s details.
-                      </small>
+                    {row.managed ? (
+                      <span className="muted">
+                        {row.managed === "morning-brief" ? "Morning brief." : "Check-ins."}{" "}
+                        {onOpenBotDetails ? (
+                          <button type="button" onClick={() => onOpenBotDetails(row.botId)}>
+                            Open {name(row.botId)}'s details
+                          </button>
+                        ) : (
+                          `Change them in ${name(row.botId)}'s details.`
+                        )}
+                      </span>
                     ) : (
-                      <button
-                        disabled={busy}
-                        onClick={() =>
-                          void run(async () => {
-                            await request("PATCH /routines/:id/state", {
-                              params: { id: row.id },
-                              body: { enabled: !row.enabled },
-                            });
-                            setOverview(await request("GET /automations"));
-                          })
-                        }
-                      >
-                        {row.enabled ? "Pause" : "Resume"}
-                      </button>
+                      <>
+                        {!row.running && (
+                          <button
+                            disabled={busy}
+                            onClick={() =>
+                              void run(async () => {
+                                await request("POST /routines/:id/run", {
+                                  params: { id: row.id },
+                                  body: { requestId: crypto.randomUUID() },
+                                });
+                                setNotice(`Started ${row.name}.`);
+                                setOverview(
+                                  await request("GET /automations", {
+                                    query: { days: usageDays },
+                                  }),
+                                );
+                              })
+                            }
+                          >
+                            Run now
+                          </button>
+                        )}
+                        <button
+                          disabled={busy}
+                          onClick={() =>
+                            void run(async () => {
+                              await request("PATCH /routines/:id/state", {
+                                params: { id: row.id },
+                                body: { enabled: !row.enabled },
+                              });
+                              setOverview(
+                                await request("GET /automations", {
+                                  query: { days: usageDays },
+                                }),
+                              );
+                            })
+                          }
+                        >
+                          {row.enabled ? "Pause" : "Resume"}
+                        </button>
+                        {onEditBotRoutines &&
+                          (() => {
+                            const targetBot = bootstrap.bots.find((bot) => bot.id === row.botId);
+                            return targetBot ? (
+                              <button type="button" onClick={() => onEditBotRoutines(targetBot)}>
+                                Edit
+                              </button>
+                            ) : null;
+                          })()}
+                      </>
                     )}
                   </div>
                 </article>
@@ -688,7 +781,18 @@ export function DiscoveryPanel({
                   No routines yet. Create one in assistant settings.
                 </p>
               )}
-              <h3>Usage over 30 days</h3>
+              <div className="today-section-heading">
+                <h3>Usage over {usageDays} days</h3>
+                <NativeSelect
+                  aria-label="Usage timeframe"
+                  value={String(usageDays)}
+                  onChange={(event) => setUsageDays(Number(event.target.value) as 7 | 30 | 90)}
+                >
+                  <option value="7">Last 7 days</option>
+                  <option value="30">Last 30 days</option>
+                  <option value="90">Last 90 days</option>
+                </NativeSelect>
+              </div>
               <p className="muted discovery-hint">
                 Recorded main-session usage. Estimates and provider invoices may differ. Auxiliary
                 calls are not included.

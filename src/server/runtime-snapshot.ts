@@ -157,7 +157,7 @@ export function installSnapshotInvalidation(app: FastifyInstance, snapshot: Runt
     if (
       !["GET", "HEAD", "OPTIONS"].includes(req.method) &&
       (changesRoster(path) ||
-        /^\/api\/(hermes|integrations|routines|push\/actions)(\/|$)/.test(path))
+        /^\/api\/(hermes|integrations|routines|channels|push\/actions)(\/|$)/.test(path))
     )
       snapshot.invalidate();
     return payload;

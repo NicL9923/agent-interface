@@ -13,9 +13,9 @@ export function openComputer(take = false) {
   window.dispatchEvent(new CustomEvent("wildbots:computer", { detail: { take } }));
 }
 
-/** Tools that act on the household computer, as src/hermes/computer.py brackets them. */
+/** Tools that act on the household computer (native MCP `computer_*`/`browser_*` or legacy `computer_use`). */
 export const usesComputer = (name?: string) =>
-  !!name && (name === "computer_use" || name.startsWith("browser_"));
+  !!name && /(?:^|[:/._-])(?:computer|browser)_/i.test(name);
 
 /**
  * An assistant asks a person to take over the household computer. Take over opens the computer

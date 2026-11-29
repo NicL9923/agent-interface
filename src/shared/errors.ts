@@ -64,6 +64,7 @@ export type ErrorCode =
   | "main_activation_failed"
   | "main_clear_pending"
   | "morning_brief_time"
+  | "morning_brief_managed"
   | "already_decided"
   | "human_signoff_required"
   // --- End main assistant ---

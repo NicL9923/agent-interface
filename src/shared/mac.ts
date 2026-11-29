@@ -10,6 +10,12 @@ export interface LinkedMac {
   online: boolean;
   /** Only while online. */
   state: { paused: boolean; screenLocked: boolean } | null;
+  /** Sanitized summary of granted folders and screen permission on this Mac. */
+  permissions?: {
+    folderCount: number;
+    grantedBots: string[];
+    screenPermission: string | null;
+  };
 }
 /** The signed-in person's Macs. Unavailable when the server has no Mac link key. */
 export type LinkedMacs =

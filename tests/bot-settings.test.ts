@@ -1059,11 +1059,11 @@ describe("MCP servers in Access", () => {
     expect(container.querySelector('.catalog-editor[aria-label="Skills"]')).not.toBeNull();
   });
 
-  it("is hidden in Simple presentation, which still sends saved servers unchanged", async () => {
+  it("shows configured servers in Simple presentation and sends saved servers unchanged", async () => {
     await remount({
       bot: { ...bot, availableMcpServers: ["calendar"], enabledMcpServers: ["calendar"] },
     });
-    expect(container.textContent).not.toContain("MCP servers");
+    expect(container.textContent).toContain("MCP servers");
     await editInstructions();
     await click("Save changes");
     expect(write).toHaveBeenCalledWith(

@@ -110,21 +110,26 @@ export function installDeliverableRoutes(
     if (query.botId && !selected.length)
       throw httpError(404, notFound.error, { code: notFound.code });
     const redact = await redactAgents(store, roster, userId);
-    const all: DeliverableItem[] = [];
-    for (const bot of selected) {
-      let messages: Message[] = store.transcripts.listPage(bot.id, { limit: 120 }).messages;
-      if (!messages.length) {
-        try {
-          const conv = await runtime.conversation(bot.id, { window: { turns: 40 } });
-          messages = [...(conv.window?.context ?? []), ...conv.messages];
-        } catch {
-          messages = [];
+    const perBot = await Promise.all(
+      selected.map(async (bot) => {
+        let messages: Message[] = store.transcripts.listPage(bot.id, { limit: 120 }).messages;
+        if (!messages.length) {
+          try {
+            const conv = await runtime.conversation(bot.id, { window: { turns: 40 } });
+            messages = [...(conv.window?.context ?? []), ...conv.messages];
+          } catch {
+            messages = [];
+          }
         }
-      }
-      const redacted = messages.map(redact.message);
-      all.push(...extractDeliverables(bot.id, bot.name, redacted));
-    }
+        return extractDeliverables(bot.id, bot.name, messages.map(redact.message));
+      }),
+    );
+    const all: DeliverableItem[] = perBot.flat();
     const needle = query.q?.trim().toLowerCase() ?? "";
+    const timeOf = (value: string | null | undefined) => {
+      const parsed = value ? Date.parse(value) : NaN;
+      return Number.isFinite(parsed) ? parsed : 0;
+    };
     const filtered = all
       .filter((item) => {
         if (query.kind && query.kind !== "all" && item.kind !== query.kind) return false;
@@ -135,7 +140,7 @@ export function installDeliverableRoutes(
           item.botName.toLowerCase().includes(needle)
         );
       })
-      .sort((a, b) => Date.parse(b.createdAt ?? "") - Date.parse(a.createdAt ?? ""))
+      .sort((a, b) => timeOf(b.createdAt) - timeOf(a.createdAt))
       .slice(0, query.limit ?? 80);
     return { items: filtered };
   });

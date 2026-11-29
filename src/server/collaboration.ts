@@ -9,6 +9,7 @@ import {
   GROUP_PURPOSE_MAX,
   type GroupCatalog,
   type GroupEvent,
+  type GroupMember,
   type GroupPage,
   type GroupRequest,
   type GroupRoom,
@@ -655,6 +656,65 @@ export async function installCollaborationRoutes(
       }) as Promise<Record<string, unknown>>;
     },
   );
+  apiRoute(
+    app,
+    "PATCH /groups/:roomId",
+    {
+      body: z
+        .object({
+          requestId: uuid,
+          name: z.string().trim().min(1).max(100).optional(),
+          botIds: z
+            .array(id)
+            .min(2)
+            .max(6)
+            .refine((ids) => new Set(ids).size === ids.length)
+            .optional(),
+          maxRounds: z.number().int().min(1).max(12).optional(),
+        })
+        .strict(),
+    },
+    async (req, body) => {
+      const { roomId } = z.object({ roomId: id }).parse(req.params);
+      const userId = signedIn(req).id;
+      await room(userId, roomId);
+      let members: GroupMember[] | undefined;
+      if (body.botIds) {
+        const allowed = await bots(userId);
+        const chosen = body.botIds.map((botId) => {
+          const bot = allowed.find((entry) => entry.id === botId);
+          if (!bot) throw httpError(404, "Assistant not found");
+          return bot;
+        });
+        members = chosen.map((bot) => ({
+          member_id: bot.id,
+          profile: bot.id,
+          handle: bot.id,
+          display_name: bot.name,
+        }));
+      }
+      const requestId = `update:${createHash("sha256")
+        .update(JSON.stringify([userId, body.requestId]))
+        .digest("hex")}`;
+      return request({
+        operation: "update",
+        roomId,
+        requestId,
+        ...(body.name !== undefined ? { name: body.name } : {}),
+        ...(members !== undefined ? { members } : {}),
+        ...(body.maxRounds !== undefined ? { maxRounds: body.maxRounds } : {}),
+      }) as Promise<{ room: GroupRoom }>;
+    },
+  );
+  apiRoute(app, "DELETE /groups/:roomId", {}, async (req) => {
+    const { roomId } = z.object({ roomId: id }).parse(req.params);
+    const userId = signedIn(req).id;
+    await room(userId, roomId);
+    const requestId = `archive:${createHash("sha256")
+      .update(JSON.stringify([userId, roomId]))
+      .digest("hex")}`;
+    return request({ operation: "archive", roomId, requestId }) as Promise<{ archived: true }>;
+  });
   apiRoute(
     app,
     "POST /groups/:roomId/approve",

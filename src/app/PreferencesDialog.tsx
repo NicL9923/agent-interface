@@ -59,6 +59,7 @@ export function PreferencesDialog({
   signOutOnDeviceOnly = false,
   onComputer,
   onIntegrations,
+  onChooseMain,
   onShortcuts,
   closer,
 }: {
@@ -81,6 +82,7 @@ export function PreferencesDialog({
   signOutOnDeviceOnly?: boolean;
   onComputer: () => void;
   onIntegrations?: () => void;
+  onChooseMain?: () => void;
   onShortcuts: () => void;
   /** Where this sheet offers its own close to the app. See close-request.ts. */
   closer?: RefObject<SheetClose | null>;
@@ -263,6 +265,17 @@ export function PreferencesDialog({
                   onClick={onIntegrations}
                 />
               )}
+              {onChooseMain && (
+                <NavRow
+                  icon="star"
+                  label="Main assistant"
+                  detail={
+                    bots.find((bot) => bot.id === prefs.mainBotId)?.name ||
+                    "Choose a personal assistant for check-ins and morning brief"
+                  }
+                  onClick={onChooseMain}
+                />
+              )}
             </div>
 
             <MacSettings />
@@ -350,7 +363,11 @@ export function PreferencesDialog({
             <h3 className="settings-heading">Notifications</h3>
             <div className="settings-group">
               <div className="settings-row settings-notifications">
-                <NotificationSettings notifications={notifications} title="This device" />
+                <NotificationSettings
+                  notifications={notifications}
+                  title="This device"
+                  testBotId={prefs.mainBotId || bots[0]?.id}
+                />
               </div>
             </div>
             <h3 className="settings-heading">Notifications on all your devices</h3>
