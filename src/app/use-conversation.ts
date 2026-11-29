@@ -628,7 +628,13 @@ export function useConversation(
         stream.suspend();
       }
     };
+    // An offline device holds no stream, so no zombie socket waits out its watchdog.
+    const offline = () => {
+      flushDelta();
+      stream.suspend();
+    };
     window.addEventListener("online", revive);
+    window.addEventListener("offline", offline);
     window.addEventListener("agent-interface:reconnect", revive);
     document.addEventListener("visibilitychange", hide);
     return () => {
@@ -641,6 +647,7 @@ export function useConversation(
       stopPolling();
       stream.close();
       window.removeEventListener("online", revive);
+      window.removeEventListener("offline", offline);
       window.removeEventListener("agent-interface:reconnect", revive);
       document.removeEventListener("visibilitychange", hide);
     };

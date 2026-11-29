@@ -480,8 +480,13 @@ export function changeStream(
       return;
     }
     revived = false;
-    // A live connection stays. One still waiting to prove itself would be replaced by an equally new one.
-    if (source) return;
+    // A connection that proved itself stays, and so does an unproven one younger than the forced gap, so
+    // repeated signals coalesce. An older unproven one may be a zombie from a network handoff or a
+    // half-open socket a manual retry found, so it is torn down and replaced.
+    if (source) {
+      if (recovered || Date.now() - openedAt < FORCED_GAP_MS) return;
+      drop();
+    }
     if (!forcedNext) {
       failures = 0;
       retryAt = 0;
@@ -557,8 +562,9 @@ export function changeStream(
         }
         if (applied) return;
         onChange();
-        drop();
-        open();
+        // Counts as a failure, so a server that keeps sending growth this caller cannot apply is
+        // retried with backoff instead of in a tight reload loop.
+        fail();
       });
     on("roster", () => {
       alive();

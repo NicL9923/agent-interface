@@ -540,33 +540,55 @@ export function signOutFinished() {
 }
 
 let told: string | null | undefined;
+// The account this tab last meant the worker to know, re-sent when a new worker takes control.
+let wanted: string | null | undefined;
+let watchingControl = false;
 let telling = Promise.resolve();
 const workerContainer = () =>
   typeof navigator === "undefined" ? undefined : navigator.serviceWorker;
-/** Posts `message` to the active worker after everything this tab posted before it, so the worker hears them in the order this tab said them. */
+/**
+ * Posts `message` to the active worker after everything this tab posted before it, so the worker hears
+ * them in the order this tab said them. Resolves whether an active worker received it: false when there
+ * is no registration or active worker yet (the first install), or a newer account record replaced it.
+ */
 function post(message: object, ports: MessagePort[] = [], accountRecord?: string) {
   const container = workerContainer();
-  if (!container) return;
-  telling = telling
+  if (!container) return Promise.resolve(false);
+  const delivery = telling
     .then(() => container.getRegistration())
     .then((registration) => {
       // Another tab may settle a newer account while this worker lookup waits.
-      if (accountRecord !== undefined && accountRecord !== stored()) return;
-      registration?.active?.postMessage(message, ports);
+      if (accountRecord !== undefined && accountRecord !== stored()) return false;
+      const active = registration?.active;
+      if (!active) return false;
+      active.postMessage(message, ports);
+      return true;
     })
-    .catch(() => {});
+    .catch(() => false);
+  telling = delivery.then(() => {});
+  return delivery;
 }
 /**
  * Tells the service worker which account it may show notifications for, or none. It keeps that where
  * it can read it after the browser stops and restarts it, and drops a push, or refuses a notification's
  * action, for any other account (see scripts/service-worker.js). Each tab tells it in order, once per
- * generation for each account it names, so a bootstrap on every focus does not repeat it.
+ * generation for each account it names, so a bootstrap on every focus does not repeat it. A word no
+ * active worker received is not counted as told: the next bootstrap, or a worker taking control, sends it again.
  * Cleanup can force a fresh word after replacing the record a queued word belongs to.
  */
 function tellWorker(user: string | null, force = false) {
+  wanted = user;
+  const container = workerContainer();
+  if (!watchingControl && container?.addEventListener) {
+    watchingControl = true;
+    container.addEventListener("controllerchange", () => {
+      if (wanted !== undefined) tellWorker(wanted, true);
+    });
+  }
   if (!force && told === user) return;
-  told = user;
-  post({ type: "ACCOUNT", user }, [], stored());
+  void post({ type: "ACCOUNT", user }, [], stored()).then((delivered) => {
+    if (delivered && wanted === user) told = user;
+  });
 }
 /**
  * Posts a message the worker handles in order with this tab's account words, such as the app badge
@@ -575,7 +597,7 @@ function tellWorker(user: string | null, force = false) {
  */
 export function tellWorkerInOrder(message: object, ports: MessagePort[] = []) {
   if (!workerContainer()?.controller) return false;
-  post(message, ports);
+  void post(message, ports);
   return true;
 }
 
