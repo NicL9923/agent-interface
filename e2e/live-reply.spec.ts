@@ -109,7 +109,7 @@ test.describe("a live reply's caret", () => {
     },
   ] as const;
   for (const { name, text, word, side } of cases)
-    test(`sits at the logical end of ${name}`, async ({ page, browserName }) => {
+    test(`sits at the logical end of ${name}`, async ({ page }) => {
       const row = await echo(page, text);
       const { caret, graphemes, all } = await measure(page, word);
       // Wider than the row, since the caret after text flush with its left edge sits just outside it.
@@ -131,9 +131,8 @@ test.describe("a live reply's caret", () => {
       if (side === "left") near(Math.min(...graphemes.map((item) => item.left)), caret.right);
       else {
         const end = Math.max(...graphemes.map((item) => item.right));
-        // WebKit’s font leaves less than the 4 px caret reach in this space, so the caret clears the line instead.
+        // Fonts with a narrow space (Plus Jakarta Sans, WebKit's fallback) leave less than the 4 px caret reach here, so the caret clears the line instead.
         const tightGap =
-          browserName === "webkit" &&
           name === "Arabic followed by a number" &&
           all.some(
             (item) =>
