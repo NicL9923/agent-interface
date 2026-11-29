@@ -306,7 +306,7 @@ final class SettingsParityTests: XCTestCase {
     XCTAssertEqual(ModelPickerRules.effectiveFilter(active: "codex:openai", providers: [codex, claude]), "codex:openai")
     XCTAssertEqual(ModelPickerRules.effectiveFilter(active: "antigravity:google", providers: [codex, claude]), "all")
   }
-  func testModelCatalogAndInferenceCacheClearsExplicitly() {
+  @MainActor func testModelCatalogAndInferenceCacheClearsExplicitly() {
     let store = AppStore()
     let catalog = ModelCatalog(providers: [
       ModelProviderInfo(id: "openai", name: "OpenAI", aliases: nil, harness: "codex", authenticated: true, connection: nil, warning: nil, models: [
