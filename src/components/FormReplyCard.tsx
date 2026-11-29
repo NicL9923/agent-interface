@@ -141,9 +141,9 @@ export function nextRecord(stored: Saved | null, next: Saved, change: Change = {
   const { elsewhere: _, ...known } = stored;
   return { ...known, answers: next.answers };
 }
-const refused = "Hermes didn't take your answers.";
+const refused = "WildBots didn't take your answers.";
 const unconfirmed =
-  "Hermes hasn't confirmed your answers yet. They're being checked and won't be sent twice.";
+  "WildBots hasn't confirmed your answers yet. They're being checked and won't be sent twice.";
 /**
  * Attempts checked on open. Each attempt past the first exists only because Hermes refused the one
  * before, so a real form never comes near this. Stopping here is still safe: Send uses this
@@ -433,7 +433,7 @@ export function FormReplyCard({
       <>
         {card.description && <p className="preserve-lines">{card.description}</p>}
         <p role="status">
-          Hermes restarted while it had {elsewhere ? "answers to this form" : "your answers"}, so
+          WildBots restarted while it had {elsewhere ? "answers to this form" : "your answers"}, so
           they may or may not have arrived. Check the conversation above.
         </p>
         <div className="actions">

@@ -111,9 +111,9 @@ export function AdvancedRoutineFields({
             />
           </label>
           <p className="muted">
-            An existing file inside this assistant's Hermes scripts directory. With the agent, its
-            output becomes context. Script-only execution skips the model, but delivery to Bot Chat
-            starts a separate model turn. Shell commands are not supported.
+            An existing file inside this assistant's scripts directory. With the agent, its output
+            becomes context. Script-only execution skips the model, but delivery to Bot Chat starts
+            a separate model turn. Shell commands are not supported.
           </p>
           <fieldset disabled={value.noAgent === true}>
             <legend>Agent settings</legend>
@@ -230,8 +230,8 @@ export function AdvancedRoutineFields({
                   ))}
                   {value.enabledToolsets.length === 0 && (
                     <p role="status">
-                      No tools allowed. Existing zero-tool settings are preserved, but Hermes cannot
-                      save a new empty selection here. Select a toolset or use profile tools.
+                      No tools allowed. Existing zero-tool settings are preserved, but WildBots
+                      cannot save a new empty selection here. Select a toolset or use profile tools.
                     </p>
                   )}
                 </>

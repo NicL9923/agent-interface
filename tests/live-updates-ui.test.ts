@@ -153,7 +153,7 @@ const stream = (match: (url: string) => boolean) =>
   [...FakeEventSource.streams].filter((item) => match(item.url)).at(-1)!;
 const household = () => stream((url) => url.startsWith("/api/events?ping"));
 const chat = () => stream((url) => url.includes("/bots/"));
-const panels = () => [...container.querySelectorAll('section[aria-label="Hermes connection"]')];
+const panels = () => [...container.querySelectorAll('section[aria-label="Assistant connection"]')];
 const notice = () => panels().map((panel) => panel.querySelector("h2")?.textContent);
 const reads = (match: (path: string) => boolean) =>
   vi.mocked(api).mock.calls.filter(([path]) => match(String(path))).length;
@@ -244,9 +244,12 @@ describe("live updates and the connection notice", () => {
 
   it("says offline in the same single notice when the device is offline too", async () => {
     await live();
+    const open = chat();
     await goOffline();
-    await act(async () => chat().drop());
-    await pinging(25_000, chat());
+    // The offline event closes the chat's stream instead of leaving it to wait out its watchdog.
+    expect(open.readyState).toBe(FakeEventSource.CLOSED);
+    expect(chat()).toBeUndefined();
+    await advance(25_000);
     expect(notice()).toEqual(["You're offline"]);
   });
 
@@ -424,7 +427,7 @@ describe("live updates and the connection notice", () => {
       back.emit("ping", "10");
     });
     await pinging(7_000, back);
-    expect(notice()).toEqual(["Hermes isn't answering"]);
+    expect(notice()).toEqual(["Your assistants aren't answering"]);
     await advance(100);
     // One roster notice proves the stream and brings a bootstrap that finds Hermes connected.
     boot = healthy;
@@ -645,7 +648,7 @@ describe("the connection live region", () => {
       .filter((region) => !region.closest('[inert], [aria-hidden="true"]'))
       .filter(
         (region) =>
-          region.closest('[aria-label="Hermes connection"]') ||
+          region.closest('[aria-label="Assistant connection"]') ||
           /offline|reconnect|connection|live updates/i.test(region.textContent ?? ""),
       );
   const views = {

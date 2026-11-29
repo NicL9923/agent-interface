@@ -7,6 +7,7 @@ import {
   MAX_CHECKED_REPLY,
   MessageMarkdown,
   ReplyMarkdown,
+  openableHref,
   StreamingMarkdown,
   blocksAgree,
   bubbleRuns,
@@ -1057,5 +1058,34 @@ describe("which blocks parse again", () => {
     ["connection", { unavailable: true }],
   ] as const)("parses a block again when its %s changes", (_what, change) => {
     expect(sameBlock(block, { ...block, ...change })).toBe(false);
+  });
+});
+
+describe("openableHref file paths", () => {
+  it.each(["/api/files/abc", "/api/files/dir/report.pdf?sig=1", "/api/files/a%20b.txt"])(
+    "opens %s",
+    (href) => expect(openableHref(href)).toBe(true),
+  );
+
+  it.each([
+    "/api/files/../../api/bootstrap",
+    "/api/files/..",
+    "/api/files/%2e%2e/bootstrap",
+    "/api/files/%2E%2E/%2e%2e/api/bootstrap",
+    "/api/files/.%2e/x",
+    "/api/files/a%2f..%2fb",
+    "/api/files/a%5c..%5cb",
+    "/api/files/..\\..\\api/bootstrap",
+    "/api/files/",
+    "/api/bootstrap",
+  ])("rejects traversal %s", (href) => expect(openableHref(href)).toBe(false));
+});
+
+describe("markdown anchors", () => {
+  it("keeps in-page anchors in the same tab", async () => {
+    await render("[top](#section) [site](https://example.test)");
+    const [anchor, external] = [...container.querySelectorAll("a")];
+    expect(anchor.getAttribute("target")).toBeNull();
+    expect(external.getAttribute("target")).toBe("_blank");
   });
 });

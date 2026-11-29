@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   changeStream,
+  FORCED_GAP_MS,
   LATE_TIMER_MS,
   MAX_RETRY_MS,
   retryDelay,
@@ -430,7 +431,7 @@ describe("the stream watchdog", () => {
     expect(opened()).toBe(before + 2);
   });
 
-  it("reconnects a stream whose growth notice it cannot apply, without counting a failure", () => {
+  it("reloads and backs off a stream whose growth notice it cannot apply, instead of reconnecting in a tight loop", () => {
     const onChange = vi.fn();
     const stream = changeStream(
       "/bots/shared/events?inflight=3",
@@ -445,8 +446,37 @@ describe("the stream watchdog", () => {
     first.connect();
     first.emit("inflight-delta", "{}");
     expect(first.readyState).toBe(FakeEventSource.CLOSED);
-    expect(opened()).toBe(2);
     expect(onChange).toHaveBeenCalledTimes(2);
+    // Not at once: it waits out the first retry delay.
+    expect(opened()).toBe(1);
+    vi.advanceTimersByTime(1_499);
+    expect(opened()).toBe(1);
+    vi.advanceTimersByTime(1);
+    expect(opened()).toBe(2);
+    // A second refusal right after reconnecting waits longer.
+    live().connect();
+    live().emit("inflight-delta", "{}");
+    vi.advanceTimersByTime(1_500);
+    expect(opened()).toBe(2);
+    vi.advanceTimersByTime(1_500);
+    expect(opened()).toBe(3);
+  });
+
+  it("replaces an unproven connection older than the forced gap on reconnect, and keeps a proven one", () => {
+    const { stream } = start();
+    const zombie = live();
+    vi.advanceTimersByTime(FORCED_GAP_MS + 1);
+    stream.reconnect();
+    expect(zombie.readyState).toBe(FakeEventSource.CLOSED);
+    expect(opened()).toBe(2);
+    live().connect();
+    vi.advanceTimersByTime(6_000);
+    live().emit("ping", "10");
+    vi.advanceTimersByTime(FORCED_GAP_MS + 1);
+    const proven = live();
+    stream.reconnect();
+    expect(proven.readyState).not.toBe(FakeEventSource.CLOSED);
+    expect(opened()).toBe(2);
   });
 
   it.each(["close", "suspend"] as const)(

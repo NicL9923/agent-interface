@@ -126,7 +126,7 @@ export function ApprovalCard({
         setAttempt(undefined);
         report(
           error.code === "hermes_maintenance"
-            ? "Hermes is being updated. Try your decision again when the update finishes."
+            ? "The assistant runtime is being updated. Try your decision again when the update finishes."
             : error.message,
         );
       } else {
@@ -273,19 +273,19 @@ export function ApprovalCard({
       )}
       {scoped && patterns.length > 0 && (offered("session") || offered("always")) && !attempt && (
         <p className="approval-scope-note">
-          Allowing for longer than once covers every command Hermes flags as {quoted(patterns)}, not
-          only this one.
+          Allowing for longer than once covers every command WildBots flags as {quoted(patterns)},
+          not only this one.
         </p>
       )}
       {!supported && (
         <p className="approval-unavailable">
           {unavailableReason ||
-            "This Hermes connection does not support approval decisions. Open the official Hermes interface to answer."}
+            "This connection does not support approval decisions here. Answer in the assistant's own interface."}
         </p>
       )}
       {disconnected && !attempt && supported && (
         <p className="decision-status" role="status">
-          Reconnect to Hermes to answer.
+          Reconnect to answer.
         </p>
       )}
       {attempt && (
@@ -296,7 +296,7 @@ export function ApprovalCard({
               ? grantedText(attempt.scope, assistantName, scoped)
               : attempt.state === "closed"
                 ? "This request is no longer available to answer. Its status will update with the conversation."
-                : `Hermes hasn't confirmed your ${attempt.decision === "approved" ? "approval" : "decline"}. It may still go through, so the other choices stay off. After reconnecting, you can send the same decision again.`}
+                : `WildBots hasn't confirmed your ${attempt.decision === "approved" ? "approval" : "decline"}. It may still go through, so the other choices stay off. After reconnecting, you can send the same decision again.`}
         </p>
       )}
       {confirming && (
@@ -346,7 +346,7 @@ function AlwaysAllowConfirm({
         <p>
           {patterns.length ? (
             <>
-              From now on, {name} can run any command Hermes flags as {quoted(patterns)} without
+              From now on, {name} can run any command WildBots flags as {quoted(patterns)} without
               asking, in every conversation. That includes commands other than this one:
             </>
           ) : (

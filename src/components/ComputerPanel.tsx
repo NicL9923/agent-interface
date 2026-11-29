@@ -5,7 +5,7 @@ import type { CSSProperties } from "react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type RFB from "@novnc/novnc";
 import type { Terminal } from "@xterm/xterm";
-import { ApiError, request, write } from "../client-api";
+import { ApiError, pollWhileVisible, request, write } from "../client-api";
 import { isChunkFailure, useRaise } from "../app/chunk-failure";
 import { terminalCommandPattern, type ComputerStatus } from "../shared/computer";
 import { desktopKeys, keysymsFor, limitPaste, pasteLimit } from "../lib/desktop-keys";
@@ -25,6 +25,13 @@ import "./computer.css";
 type Connection = "connecting" | "connected" | "reconnecting" | "ended" | "failed";
 type Tab = "desktop" | "terminal";
 const RETRY_DELAY = 2500;
+/** A connection that keeps failing backs off to this, so a long outage is not hammered every 2.5 seconds. */
+const MAX_RETRY_DELAY = 30_000;
+/** The status poll's interval while the computer answers, and its ceiling while it does not. */
+const STATUS_POLL_MS = 3000;
+const MAX_STATUS_BACKOFF_MS = 30_000;
+/** A hidden tab or an offline device cannot use a connection, so nothing retries until it can. */
+const unavailable = () => document.visibilityState === "hidden" || navigator.onLine === false;
 
 const socketUrl = computerSocketUrl;
 function failure(cause: unknown, fallback: string) {
@@ -61,6 +68,7 @@ function useReconnecting(
     onReauthenticate,
     onRetry,
     canRetry,
+    pauseWhileHidden,
   }: {
     /** Shown when a failed attempt has no better message. */
     fallback: string;
@@ -70,6 +78,8 @@ function useReconnecting(
     onRetry?: () => void;
     /** False once the caller ended the session on purpose. */
     canRetry?: () => boolean;
+    /** Disconnects while the page is hidden and connects again when it shows, as a live view should. */
+    pauseWhileHidden?: boolean;
   },
 ) {
   const [connection, setConnection] = useState<Connection>("connecting");
@@ -77,9 +87,36 @@ function useReconnecting(
   const [attempt, setAttempt] = useState(0);
   const raise = useRaise();
   const cancelConnection = useRef<() => void>(() => {});
+  // Consecutive failed attempts, for the retry's backoff, and whether a retry waits for the page to be usable.
+  const failures = useRef(0);
+  const waiting = useRef(false);
+  const [away, setAway] = useState(
+    () => !!pauseWhileHidden && document.visibilityState === "hidden",
+  );
   const latest = useRef({ connect, onReauthenticate, onRetry, canRetry, raise });
   latest.current = { connect, onReauthenticate, onRetry, canRetry, raise };
   useEffect(() => {
+    const changed = () => {
+      if (pauseWhileHidden) setAway(document.visibilityState === "hidden");
+      if (waiting.current && !unavailable()) {
+        waiting.current = false;
+        setAttempt((value) => value + 1);
+      }
+    };
+    document.addEventListener("visibilitychange", changed);
+    window.addEventListener("online", changed);
+    return () => {
+      document.removeEventListener("visibilitychange", changed);
+      window.removeEventListener("online", changed);
+    };
+  }, [pauseWhileHidden]);
+  useEffect(() => {
+    // A hidden page holds no live view; the effect's cleanup already closed the one it had.
+    if (away) {
+      latest.current.onRetry?.();
+      setConnection("reconnecting");
+      return;
+    }
     const controller = new AbortController();
     const teardowns: Array<() => void> = [];
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -91,6 +128,7 @@ function useReconnecting(
       signal: controller.signal,
       connected: () => {
         if (controller.signal.aborted) return;
+        failures.current = 0;
         setConnection("connected");
         setError("");
       },
@@ -100,10 +138,13 @@ function useReconnecting(
         setError(message);
         setConnection("reconnecting");
         clearTimeout(timer);
+        const delay = Math.min(RETRY_DELAY * 2 ** failures.current++, MAX_RETRY_DELAY);
         timer = setTimeout(() => {
-          if (!controller.signal.aborted && latest.current.canRetry?.() !== false)
-            setAttempt((value) => value + 1);
-        }, RETRY_DELAY);
+          if (controller.signal.aborted || latest.current.canRetry?.() === false) return;
+          // Hidden or offline: wait for the page to show or the network to return instead of retrying blind.
+          if (unavailable()) waiting.current = true;
+          else setAttempt((value) => value + 1);
+        }, delay);
       },
       onCleanup: (teardown) => {
         teardowns.push(teardown);
@@ -133,8 +174,12 @@ function useReconnecting(
       clearTimeout(timer);
       for (const teardown of teardowns) teardown();
     };
-  }, [attempt, fallback]);
-  const reconnect = useCallback(() => setAttempt((value) => value + 1), []);
+  }, [attempt, fallback, away]);
+  const reconnect = useCallback(() => {
+    failures.current = 0;
+    waiting.current = false;
+    setAttempt((value) => value + 1);
+  }, []);
   const stop = useCallback(() => cancelConnection.current(), []);
   return { connection, setConnection, error, setError, reconnect, stop };
 }
@@ -194,35 +239,42 @@ export function ComputerPanel({
     if (!open) return;
     const controller = new AbortController();
     let loading = false;
-    const refresh = async () => {
+    // Consecutive failures stretch the poll, so an unreachable computer is asked less often, not every 3 seconds.
+    let failed = 0,
+      notBefore = 0;
+    const refresh = async (force = false) => {
       if (loading || navigator.onLine === false) return;
+      if (!force && Date.now() < notBefore) return;
       loading = true;
       try {
         const next = await request("GET /computer", { signal: controller.signal });
         if (controller.signal.aborted) return;
+        failed = 0;
+        notBefore = 0;
         setStatus(next);
         setStatusError("");
       } catch {
-        if (!controller.signal.aborted)
+        if (!controller.signal.aborted) {
+          notBefore = Date.now() + Math.min(STATUS_POLL_MS * 2 ** failed++, MAX_STATUS_BACKOFF_MS);
           setStatusError("Can't reach the shared computer. We'll keep trying.");
+        }
       } finally {
         loading = false;
       }
     };
-    void refresh();
-    const interval = setInterval(() => void refresh(), 3000);
+    void refresh(true);
+    // Polls only while the page shows, and reads at once when it shows again.
+    const stopPolling = pollWhileVisible(() => void refresh(), STATUS_POLL_MS);
     const wake = () => {
-      if (document.visibilityState !== "hidden") void refresh();
+      if (document.visibilityState !== "hidden") void refresh(true);
     };
     window.addEventListener("online", wake);
     window.addEventListener("focus", wake);
-    document.addEventListener("visibilitychange", wake);
     return () => {
       controller.abort();
-      clearInterval(interval);
+      stopPolling();
       window.removeEventListener("online", wake);
       window.removeEventListener("focus", wake);
-      document.removeEventListener("visibilitychange", wake);
     };
   }, [open]);
 
@@ -495,6 +547,8 @@ function DesktopView({
       let client: RFB | null = null;
       onCleanup(() => {
         attachmentEpoch.current++;
+        // A control request the old attachment sent no longer decides anything for the new one.
+        setSubmitting(false);
         rfb.current = null;
         client?.disconnect();
       });
@@ -556,8 +610,10 @@ function DesktopView({
     {
       fallback: "Can't connect to the desktop. We'll keep trying.",
       // Local input stops at once, before the next attempt has a chance to start.
+      pauseWhileHidden: true,
       onRetry: () => {
         attachmentEpoch.current++;
+        setSubmitting(false);
         setControlling(false);
         if (rfb.current) rfb.current.viewOnly = true;
       },
@@ -651,7 +707,8 @@ function DesktopView({
           failure(cause, "Couldn't confirm control. You are watching. Try Take over again."),
         );
     } finally {
-      setSubmitting(false);
+      // A newer attachment already reset it, and may have a request of its own under way.
+      if (epoch === attachmentEpoch.current) setSubmitting(false);
     }
   };
 

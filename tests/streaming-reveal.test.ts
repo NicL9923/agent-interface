@@ -401,4 +401,47 @@ describe("where the caret goes", () => {
       bounds.mockRestore();
     }
   });
+
+  // Each word on the caret's line costs a DOM range, 30 times a second while a reply streams. Left to
+  // right text can have no glyph past its end, so only the last two graphemes are measured.
+  it.each([
+    ["left-to-right text", "alpha beta gamma delta epsilon zeta eta theta", 2],
+    ["text with an Arabic word", "alpha beta مرحبا gamma delta epsilon", undefined],
+  ] as const)("measures %s without a range per word", async (_name, text, expected) => {
+    let measured = 0;
+    const offsetParent = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetParent")!;
+    const rects = Object.getOwnPropertyDescriptor(Range.prototype, "getClientRects");
+    Object.defineProperty(HTMLElement.prototype, "offsetParent", {
+      configurable: true,
+      get(this: HTMLElement) {
+        return this.parentElement;
+      },
+    });
+    Object.defineProperty(Range.prototype, "getClientRects", {
+      configurable: true,
+      value(this: Range) {
+        measured++;
+        const left = this.startOffset * 10;
+        return [
+          {
+            left,
+            right: this.endOffset * 10,
+            top: 0,
+            bottom: 16,
+            width: 10,
+            height: 16,
+          } as DOMRect,
+        ];
+      },
+    });
+    try {
+      await show(text);
+      if (expected !== undefined) expect(measured).toBe(expected);
+      else expect(measured).toBeGreaterThan(2);
+    } finally {
+      Object.defineProperty(HTMLElement.prototype, "offsetParent", offsetParent);
+      if (rects) Object.defineProperty(Range.prototype, "getClientRects", rects);
+      else Reflect.deleteProperty(Range.prototype, "getClientRects");
+    }
+  });
 });

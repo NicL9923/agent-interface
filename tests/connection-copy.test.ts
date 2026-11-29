@@ -44,7 +44,9 @@ describe("what the connection notice says", () => {
   it("says one line with no reason until a loss lasts, then names what is down", () => {
     for (const state of [hermes, app, chat])
       expect(connectionCopy({ ...state, hasDraft: true })).toEqual({ title: "Reconnecting…" });
-    expect(connectionCopy({ ...hermes, lasting: true }).title).toBe("Hermes isn't answering");
+    expect(connectionCopy({ ...hermes, lasting: true }).title).toBe(
+      "Your assistants aren't answering",
+    );
     expect(connectionCopy({ ...app, lasting: true }).title).toBe("Can't reach the app");
     expect(connectionCopy({ ...chat, lasting: true }).title).toBe("Can't refresh this chat");
   });
@@ -52,7 +54,7 @@ describe("what the connection notice says", () => {
   it("calls a server that just started connecting, not reconnecting", () => {
     expect(connectionCopy({ connection: down("connecting") })).toEqual({ title: "Connecting…" });
     expect(connectionCopy({ connection: down("connecting"), lasting: true }).title).toBe(
-      "Connecting to Hermes",
+      "Connecting to your assistants",
     );
     // The app being unreachable says nothing about Hermes, whatever the last answer said of it.
     expect(connectionCopy({ connection: down("connecting"), appUnavailable: true }).title).toBe(
@@ -75,14 +77,14 @@ describe("what the connection notice says", () => {
   it("asks for setup at once, without waiting for the loss to last", () => {
     const copy = connectionCopy({ connection: down("unauthorized") });
     expect(copy.setup).toBe(true);
-    expect(copy.title).toBe("Hermes didn't accept the connection");
+    expect(copy.title).toBe("The assistant runtime didn't accept the connection");
   });
 
   it("treats a code it does not know, or none, as Hermes not answering", () => {
     for (const code of ["something_new", undefined]) {
       expect(needsSetup(down(code))).toBe(false);
       expect(connectionCopy({ connection: down(code), lasting: true }).title).toBe(
-        "Hermes isn't answering",
+        "Your assistants aren't answering",
       );
     }
   });

@@ -178,23 +178,47 @@ function CodeBlock({
 
 /**
  * Whether a reply's link can open from this app. An assistant often links a file by its path on
- * the Hermes computer, such as /home/…/notes.md, which here would only open this app again.
+ * the assistant's computer, such as /home/…/notes.md, which here would only open this app again.
  */
 export function openableHref(href: string | undefined): href is string {
   if (!href) return false;
   // Web addresses, including protocol-relative ones, and in-page anchors.
   if (/^(?:https?:|mailto:|tel:|\/\/|#)/i.test(href)) return true;
   // This app's own destinations, such as /?view=today, and its signed files.
-  return href === "/" || /^\/?[?#]/.test(href) || href.startsWith("/api/files/");
+  return href === "/" || /^\/?[?#]/.test(href) || isSignedFilePath(href);
+}
+
+const FILE_BASE = "https://app.invalid";
+/** Whether `href` resolves, after dot-segment and percent-decoding, to a path under /api/files/. */
+function isSignedFilePath(href: string) {
+  if (!href.startsWith("/api/files/")) return false;
+  let url: URL;
+  try {
+    url = new URL(href, FILE_BASE);
+  } catch {
+    return false;
+  }
+  if (url.origin !== FILE_BASE || !url.pathname.startsWith("/api/files/")) return false;
+  const rest = url.pathname.slice("/api/files/".length);
+  if (!rest) return false;
+  // A percent-escaped dot segment or separator could be reinterpreted downstream, so reject it.
+  if (/%2e|%2f|%5c/i.test(rest)) return false;
+  return !rest.split("/").some((segment) => segment === "." || segment === "..");
 }
 const localFile = "On the assistant's computer. Ask it to share the file to open it here.";
 
 const components: Components = {
   a({ children, href, title }) {
     return openableHref(href) ? (
-      <a href={href} title={title} target="_blank" rel="noopener noreferrer">
-        {children}
-      </a>
+      href.startsWith("#") ? (
+        <a href={href} title={title}>
+          {children}
+        </a>
+      ) : (
+        <a href={href} title={title} target="_blank" rel="noopener noreferrer">
+          {children}
+        </a>
+      )
     ) : href ? (
       <span className="markdown-local-file" title={localFile}>
         {children}
@@ -766,6 +790,9 @@ export function clearEnd(
   return { x: Math.max(last.right, ...line.map((glyph) => glyph.right)), side: "right" };
 }
 
+/** Any letter of a script written right to left, or a bidirectional control, anywhere in a string. */
+const hasRightToLeft =
+  /[\p{Script=Hebrew}\p{Script=Arabic}\p{Script=Syriac}\p{Script=Thaana}\p{Script=Nko}\p{Script=Samaritan}\p{Script=Mandaic}\p{Script=Adlam}\u200e\u200f\u202a-\u202e\u2066-\u2069]/u;
 const space = /\s/;
 /**
  * The boxes of the words on the last grapheme's line, other than that grapheme, read back from `before`
@@ -831,10 +858,13 @@ function textEnd(
   const previous = start > 0 ? measure(node, graphemeCut(node.data, start - 1), start) : undefined;
   const direction = node.parentElement ? getComputedStyle(node.parentElement).direction : "ltr";
   const logical = logicalEndSide(node.data.slice(start, end), last, previous, direction);
+  // Text that runs only left to right has no glyph that can take the caret's room past its end, so the
+  // per-word ranges that look for one are skipped, which a reply streaming at 30 frames a second feels.
+  const leftToRight = direction === "ltr" && !hasRightToLeft.test(box.textContent ?? "");
   const { x, side } = clearEnd(
     last,
     logical,
-    lineGlyphs(walker, node, start, last),
+    leftToRight ? [] : lineGlyphs(walker, node, start, last),
     direction,
     reach,
   );
@@ -885,7 +915,11 @@ function placeCaret(caret: HTMLElement) {
   const y = (end ? end.top : area.top) - base.top - parent.clientTop + parent.scrollTop;
   caret.style.transform = `translate(${x}px, ${y}px)`;
   caret.style.height = end ? `${end.height}px` : "";
+  // The reply's size this placement saw, so a resize report for the same size is not placed again.
+  const size = box.getBoundingClientRect();
+  placedSize.set(caret, { inline: size.width, block: size.height });
 }
+const placedSize = new WeakMap<HTMLElement, { inline: number; block: number }>();
 function StreamingCaret({ text }: { text: string }) {
   const caret = useRef<HTMLSpanElement>(null);
   useLayoutEffect(() => {
@@ -906,7 +940,14 @@ function StreamingCaret({ text }: { text: string }) {
     };
     box.addEventListener("scroll", scrolled, { capture: true, passive: true });
     // A narrower window or a late image moves the text without changing it.
-    const stopResize = observeResize(box, () => placeCaret(element));
+    // The text's own growth resizes the box too, and the layout effect above already placed the caret for it.
+    const stopResize = observeResize(box, (entry) => {
+      const size = entry?.borderBoxSize?.[0];
+      const placed = placedSize.get(element);
+      if (size && placed && size.inlineSize === placed.inline && size.blockSize === placed.block)
+        return;
+      placeCaret(element);
+    });
     return () => {
       box.removeEventListener("scroll", scrolled, { capture: true });
       cancelAnimationFrame(frame);

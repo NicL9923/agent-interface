@@ -57,7 +57,7 @@ export function CatalogEditor({
                 <span>
                   <strong>{item.name}</strong>
                   {description && <small>{description}</small>}
-                  {required && <small>Required by Hermes</small>}
+                  {required && <small>Required by WildBots</small>}
                 </span>
               </label>
               {more}
@@ -66,7 +66,7 @@ export function CatalogEditor({
         })}
       </div>
       {ready && supported && !items.length && (
-        <p className="muted">No {kind} were reported by Hermes.</p>
+        <p className="muted">No {kind} were reported by the assistant.</p>
       )}
     </section>
   );
