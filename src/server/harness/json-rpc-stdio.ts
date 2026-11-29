@@ -3,7 +3,12 @@
  * See the MIT license notice in codex-driver.ts.
  */
 import { spawn, type SpawnOptionsWithoutStdio } from "node:child_process";
-import { filterHarnessEnv, otherHarnessUser, spawnHarnessProcess } from "./process-spawn.js";
+import {
+  HARNESS_PROCESS_GRACE_MS,
+  filterHarnessEnv,
+  otherHarnessUser,
+  spawnHarnessProcess,
+} from "./process-spawn.js";
 
 export type JsonRpcId = string | number;
 
@@ -53,6 +58,7 @@ interface PendingRequest {
 const MAX_LINE_BYTES = 128 * 1024 * 1024;
 const STDERR_TAIL_BYTES = 8 * 1024;
 const EXIT_GRACE_MS = 250;
+const CLOSE_PROCESS_TIMEOUT_MS = EXIT_GRACE_MS + HARNESS_PROCESS_GRACE_MS * 2 + 1_000;
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -130,8 +136,13 @@ export function openJsonRpcStdio(options: StdioOptions) {
     // EOF lets the peer flush its state. Escalate if it or a descendant keeps the pipes open.
     child.stdin.end();
     if (closeProcess) {
-      terminateTimer = setTimeout(() => void closeProcess?.(), EXIT_GRACE_MS);
-      finishTimer = setTimeout(finish, 3 * EXIT_GRACE_MS);
+      const close = closeProcess;
+      terminateTimer = setTimeout(() => {
+        void close()
+          .catch(() => undefined)
+          .finally(() => finish());
+      }, EXIT_GRACE_MS);
+      finishTimer = setTimeout(finish, CLOSE_PROCESS_TIMEOUT_MS);
       return;
     }
     terminateTimer = setTimeout(() => signalProcess("SIGTERM"), EXIT_GRACE_MS);
