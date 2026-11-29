@@ -98,24 +98,30 @@ when the script exits, whatever the outcome.
 
 ## The systemd service
 
-The unit runs the pinned Bun against the built bundle. A drop-in at
+The unit runs the Bun that the live release pins, against its built bundle, through
+[`scripts/bun-launch.sh`](../scripts/bun-launch.sh). The launcher reads the release's own
+`.bun-version` and runs `APP_BASE/runtime/bun-vX.Y.Z/bun`, so moving `current` (a deploy or a
+rollback) also moves the service to that release's Bun. A drop-in at
 `~/.config/systemd/user/agent-interface.service.d/30-bun.conf`, with `APP_BASE` replaced by the
-absolute application directory and `X.Y.Z` by the pinned version:
+absolute application directory:
 
 ```ini
 [Service]
 WorkingDirectory=APP_BASE/current
 EnvironmentFile=APP_BASE/shared/app.env
-ExecStartPre=/usr/bin/env node scripts/bun-service-check.mjs APP_BASE/runtime/bun-vX.Y.Z/bun
+ExecStartPre=/bin/sh scripts/bun-launch.sh check
 ExecStart=
-ExecStart=APP_BASE/runtime/bun-vX.Y.Z/bun run --no-env-file --no-install dist/server/index.js
+ExecStart=/bin/sh scripts/bun-launch.sh run
 ```
 
 `--no-env-file` disables Bun's automatic dotenv loading, including `.env.local`. systemd
 supplies production settings from `shared/app.env`. Keep a release-local `.env` out of the
 working directory because the app still reads that filename explicitly. `--no-install`
-disables Bun's automatic dependency installation. When the pin changes, update the two
-paths, run `systemctl --user daemon-reload`, and deploy. [Bun environment variables](https://bun.com/docs/runtime/environment-variables)
+disables Bun's automatic dependency installation. Keep each pinned Bun installed while a
+release that pins it may still be rolled back to. A host whose drop-in still names a Bun
+path directly should switch to the launcher only once both the live and the previous
+release carry `scripts/bun-launch.sh`, then run `systemctl --user daemon-reload`.
+[Bun environment variables](https://bun.com/docs/runtime/environment-variables)
 
 Put the runtime settings in `shared/app.env`:
 

@@ -1,6 +1,6 @@
 /** Tests for scripts/deploy.ts using temp directories and fake executables on PATH. */
 
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import {
   chmodSync,
   existsSync,
@@ -236,6 +236,44 @@ fi
     expect(result.stderr).toContain("rolling back");
     expect(realpathSync(join(remoteRoot, "current"))).toBe(realpathSync(prevRelease));
     expect(restartCount()).toBe(2);
+  });
+
+  it("refuses to run while another deploy holds the host lock, leaving the live release alone", () => {
+    const env = installFakes('{"ok":true}');
+    // Another deploy holds the lock for the length of this one.
+    const holder = spawn("flock", [join(remoteRoot, "deploy.lock"), "sleep", "30"], {
+      stdio: "ignore",
+    });
+    try {
+      const lock = join(remoteRoot, "deploy.lock");
+      const waitHeld =
+        'for _ in $(seq 50); do flock -n "$1" true || exit 0; sleep 0.1; done; exit 1';
+      execFileSync("bash", ["-c", waitHeld, "_", lock]);
+      const result = spawnSync(TSX_BIN, deployArgs(), { env, encoding: "utf8" });
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain("Another deploy is running on this host");
+      expect(realpathSync(join(remoteRoot, "current"))).toBe(realpathSync(prevRelease));
+      expect(readdirSync(join(remoteRoot, "releases"))).toEqual(["release-prev"]);
+      expect(readdirSync(join(remoteRoot, "staging"))).toEqual([]);
+      expect(existsSync(logFile) ? restartCount() : 0).toBe(0);
+    } finally {
+      holder.kill();
+    }
+  });
+
+  it("gives two deploys of the same commit separate releases", () => {
+    const env = installFakes('{"ok":true}');
+    for (let i = 0; i < 2; i++) {
+      const result = spawnSync(TSX_BIN, deployArgs(), { env, encoding: "utf8" });
+      expect(result.status, result.stdout + result.stderr).toBe(0);
+    }
+    const made = readdirSync(join(remoteRoot, "releases")).filter(
+      (name) => name !== "release-prev",
+    );
+    expect(new Set(made).size).toBe(2);
+    expect(made.map((name) => join(remoteRoot, "releases", name))).toContain(
+      readlinkSync(join(remoteRoot, "current")),
+    );
   });
 
   it("rejects --keep-releases below two", () => {

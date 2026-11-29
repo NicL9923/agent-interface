@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import type { BrowserPageBridge } from "../src/server/harness/native-computer.js";
 import { ComputerLeaseLock } from "../src/server/mcp/computer-tools.js";
-import { createVaultMcpTools } from "../src/server/mcp/vault-tools.js";
+import { createVaultMcpTools, generateTotpCode } from "../src/server/mcp/vault-tools.js";
 import { SecretRepository } from "../src/server/store-secrets.js";
 import { Store } from "../src/server/store.js";
 import { Conflict } from "../src/shared/errors.js";
@@ -34,6 +34,8 @@ function fixture(
   const secrets = new SecretRepository(store);
   secrets.setSecret({ kind: "bot", id: "bot" }, "login:bank", JSON.stringify(login), "alice");
   const events: string[] = [];
+  const codes: string[] = [];
+  let clock = Date.UTC(2026, 10, 29, 12, 0, 10);
   const gate = deferred();
   let holdFill = false;
   const browserBridge: BrowserPageBridge = {
@@ -44,7 +46,8 @@ function fixture(
       events.push("login:end");
       return { origin: login.origin, filledUsername: true, filledPassword: true, submitted: false };
     },
-    async fillTotpField() {
+    async fillTotpField(input) {
+      codes.push(input.code);
       events.push("totp:start");
       if (holdFill) await gate.promise;
       events.push("totp:end");
@@ -61,9 +64,14 @@ function fixture(
       if (!session) throw new Conflict("This assistant's session is no longer available.");
     },
     onRequestCode: options.onRequestCode,
+    now: () => clock,
   });
   return {
     tools,
+    secrets,
+    codes,
+    advance: (ms: number) => (clock += ms),
+    clock: () => clock,
     lock,
     events,
     gate,
@@ -100,6 +108,39 @@ describe("vault browser tools", () => {
     expect(f.events).toEqual([]);
     handoff.resolve();
     await held;
+  });
+
+  it.each(["vault_login_fill", "vault_totp_fill"])(
+    "%s re-reads the login once the computer is free, so a login deleted while it waited is not filled",
+    async (tool) => {
+      const f = fixture();
+      const busy = deferred();
+      const other = f.lock.run(() => busy.promise);
+      const fill = f.tools.callTool(ctx, tool, { login_id: "bank" });
+      await Promise.resolve();
+      f.secrets.deleteSecret({ kind: "bot", id: "bot" }, "login:bank");
+      busy.resolve();
+      await other;
+      expect(await fill).toMatchObject({ isError: true });
+      expect(JSON.stringify(await fill)).toContain("login_not_found");
+      expect(f.events).toEqual([]);
+    },
+  );
+
+  it("makes the authenticator code when the computer is free, not when the fill was queued", async () => {
+    const f = fixture();
+    const busy = deferred();
+    const other = f.lock.run(() => busy.promise);
+    const fill = f.tools.callTool(ctx, "vault_totp_fill", { login_id: "bank" });
+    await Promise.resolve();
+    const queuedAt = f.clock();
+    // The other computer action outlasts the 30-second step the queued fill started in.
+    f.advance(45_000);
+    busy.resolve();
+    await other;
+    expect((await fill).isError).toBeUndefined();
+    expect(f.codes).toEqual([generateTotpCode(login.otpSecret, f.clock())]);
+    expect(f.codes[0]).not.toBe(generateTotpCode(login.otpSecret, queuedAt));
   });
 
   it("does not enter a code a person supplied after the assistant's session ended", async () => {

@@ -217,6 +217,7 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
           contextWindow: live.contextWindow ?? null,
           syncedMemoryHash: live.syncedMemoryHash,
           syncedTasksHash: live.syncedTasksHash,
+          seenRunIds: [...live.seenRunIds],
           updatedAt: this.now(),
         });
       }
@@ -301,6 +302,7 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
         opened.syncedMemoryHash,
         opened.syncedTasksHash,
         opened.lastSeq,
+        opened.seenRunIds,
         opened.contextTokens,
         opened.contextWindow,
         opened.revokeMcp,
@@ -387,6 +389,7 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
         opened.syncedMemoryHash,
         opened.syncedTasksHash,
         opened.lastSeq,
+        opened.seenRunIds,
         opened.contextTokens,
         opened.contextWindow,
         opened.revokeMcp,
@@ -509,6 +512,7 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
     syncedMemoryHash: string;
     syncedTasksHash: string;
     lastSeq: number;
+    seenRunIds: string[];
     contextTokens?: number;
     contextWindow?: number;
   }> {
@@ -543,6 +547,7 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
           syncedMemoryHash: stored.syncedMemoryHash,
           syncedTasksHash: stored.syncedTasksHash,
           lastSeq: stored.lastSeq,
+          seenRunIds: stored.seenRunIds ?? [],
           contextTokens: stored.contextTokens ?? undefined,
           contextWindow: stored.contextWindow ?? undefined,
         };
@@ -579,6 +584,7 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
         syncedMemoryHash: dynamicHashes?.memoryHash ?? "",
         syncedTasksHash: dynamicHashes?.tasksHash ?? "",
         lastSeq: beforeSeq ?? fallbackLastSeq ?? 0,
+        seenRunIds: [],
       };
     } catch (error) {
       revokeMcp();
@@ -612,6 +618,7 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
     syncedMemoryHash: string,
     syncedTasksHash: string,
     lastSeq: number,
+    seenRunIds: readonly string[],
     contextTokens: number | undefined,
     contextWindow: number | undefined,
     cleanup: () => void,
@@ -628,7 +635,7 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
       syncedMemoryHash,
       syncedTasksHash,
       lastSeq,
-      seenRunIds: new Set(),
+      seenRunIds: new Set(seenRunIds),
       preRotationFlushed: false,
       unsubscribe: () => {},
       cleanup,

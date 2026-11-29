@@ -540,8 +540,10 @@ export function signOutFinished() {
 }
 
 let told: string | null | undefined;
-// The account this tab last meant the worker to know, re-sent when a new worker takes control.
-let wanted: string | null | undefined;
+// The account this tab last meant the worker to know, with the record that named it. A new worker
+// taking control hears it again only while that record is still the one in storage: once another tab
+// replaces it, the word belongs to an account that may have left, and that tab tells the worker itself.
+let wanted: { user: string | null; record: string | null } | undefined;
 let watchingControl = false;
 let telling = Promise.resolve();
 const workerContainer = () =>
@@ -577,17 +579,18 @@ function post(message: object, ports: MessagePort[] = [], accountRecord?: string
  * Cleanup can force a fresh word after replacing the record a queued word belongs to.
  */
 function tellWorker(user: string | null, force = false) {
-  wanted = user;
+  const word = { user, record: stored() };
+  wanted = word;
   const container = workerContainer();
   if (!watchingControl && container?.addEventListener) {
     watchingControl = true;
     container.addEventListener("controllerchange", () => {
-      if (wanted !== undefined) tellWorker(wanted, true);
+      if (wanted && wanted.record === stored()) tellWorker(wanted.user, true);
     });
   }
   if (!force && told === user) return;
-  void post({ type: "ACCOUNT", user }, [], stored()).then((delivered) => {
-    if (delivered && wanted === user) told = user;
+  void post({ type: "ACCOUNT", user }, [], word.record).then((delivered) => {
+    if (delivered && wanted === word) told = user;
   });
 }
 /**

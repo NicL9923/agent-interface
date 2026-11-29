@@ -611,6 +611,8 @@ export class StoreDatabase {
     addColumn(this.db, "bot_credentials", "last_state", "TEXT");
     addColumn(this.db, "bot_credentials", "last_detail", "TEXT");
     addColumn(this.db, "bot_credentials", "checked_at", "INTEGER");
+    // Rollback-safe: older releases neither read nor write it.
+    addColumn(this.db, "bot_harness_sessions", "seen_run_ids", "TEXT NOT NULL DEFAULT '[]'");
     this.db.exec(
       "INSERT INTO notification_ingestion(event_id) SELECT id FROM notification_events e WHERE NOT EXISTS(SELECT 1 FROM notification_ingestion i WHERE i.event_id=e.id) ORDER BY e.rowid",
     );

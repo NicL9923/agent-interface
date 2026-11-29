@@ -204,6 +204,10 @@ export function createVaultMcpTools({
     return items;
   }
 
+  const originsOf = (login: { origin: string; allowedOrigins?: string[] }) => [
+    ...new Set([login.origin, ...(login.allowedOrigins ?? [])]),
+  ];
+
   return {
     listTools: () => definitions,
     async callTool(ctx, name, args, signal) {
@@ -237,26 +241,33 @@ export function createVaultMcpTools({
               "login_not_found",
               "Saved login not found in this assistant's vault.",
             );
-          const expectedOrigins = [...new Set([login.origin, ...(login.allowedOrigins ?? [])])];
-          const { password } = login;
-          const filled = await lock.run(
-            (lease) =>
-              browserBridge.fillLoginFields(
-                {
-                  expectedOrigins,
-                  identifier: login.identifier,
-                  password,
-                  submit: parsed.data.submit ?? false,
-                },
-                lease,
-              ),
-            signal,
-          );
+          // Read the login again once the computer is ours: a fill that waited behind another
+          // action must use the login as it is now, and not one deleted or changed meanwhile.
+          const outcome = await lock.run(async (lease) => {
+            const current = loadLogins(ctx).find((item) => item.id === parsed.data.login_id);
+            if (!current?.password) return undefined;
+            const filled = await browserBridge.fillLoginFields(
+              {
+                expectedOrigins: originsOf(current),
+                identifier: current.identifier,
+                password: current.password,
+                submit: parsed.data.submit ?? false,
+              },
+              lease,
+            );
+            return { current, filled };
+          }, signal);
+          if (!outcome)
+            return toolFailure(
+              "login_not_found",
+              "Saved login not found in this assistant's vault.",
+            );
+          const { current, filled } = outcome;
           return toolResult({
             ok: true,
             value: {
-              loginId: login.id,
-              label: login.label,
+              loginId: current.id,
+              label: current.label,
               origin: filled.origin,
               filledUsername: filled.filledUsername,
               filledPassword: filled.filledPassword,
@@ -279,25 +290,32 @@ export function createVaultMcpTools({
             );
           if (!login.otpSecret?.trim())
             return toolFailure("no_otp", "This saved login does not have an authenticator secret.");
-          const expectedOrigins = [...new Set([login.origin, ...(login.allowedOrigins ?? [])])];
-          const code = generateTotpCode(login.otpSecret, now());
-          const filled = await lock.run(
-            (lease) =>
-              browserBridge.fillTotpField(
-                {
-                  expectedOrigins,
-                  code,
-                  submit: parsed.data.submit ?? false,
-                },
-                lease,
-              ),
-            signal,
-          );
+          // The login is read again and the code made only once the computer is ours, so a fill
+          // that waited its turn neither uses a deleted login nor types a code that has expired.
+          const outcome = await lock.run(async (lease) => {
+            const current = loadLogins(ctx).find((item) => item.id === parsed.data.login_id);
+            if (!current) return { missing: "login_not_found" as const };
+            if (!current.otpSecret?.trim()) return { missing: "no_otp" as const };
+            const filled = await browserBridge.fillTotpField(
+              {
+                expectedOrigins: originsOf(current),
+                code: generateTotpCode(current.otpSecret, now()),
+                submit: parsed.data.submit ?? false,
+              },
+              lease,
+            );
+            return { current, filled };
+          }, signal);
+          if ("missing" in outcome)
+            return outcome.missing === "no_otp"
+              ? toolFailure("no_otp", "This saved login does not have an authenticator secret.")
+              : toolFailure("login_not_found", "Saved login not found in this assistant's vault.");
+          const { current, filled } = outcome;
           return toolResult({
             ok: true,
             value: {
-              loginId: login.id,
-              label: login.label,
+              loginId: current.id,
+              label: current.label,
               origin: filled.origin,
               filledCode: filled.filledCode,
               submitted: filled.submitted,

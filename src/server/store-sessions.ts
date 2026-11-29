@@ -11,6 +11,8 @@ export interface PersistedHarnessSession {
   contextWindow: number | null;
   syncedMemoryHash: string;
   syncedTasksHash: string;
+  /** Turns whose rows sit above `lastSeq` that the session already took part in (see LiveSessionInfo). */
+  seenRunIds?: string[];
   updatedAt: number;
 }
 
@@ -32,6 +34,7 @@ type PersistedSessionRow = {
   context_window: number | null;
   synced_memory_hash: string;
   synced_tasks_hash: string;
+  seen_run_ids?: string | null;
   updated_at: number;
 };
 
@@ -54,8 +57,18 @@ function toSession(row: PersistedSessionRow): PersistedHarnessSession {
     contextWindow: row.context_window,
     syncedMemoryHash: row.synced_memory_hash,
     syncedTasksHash: row.synced_tasks_hash,
+    seenRunIds: parseRunIds(row.seen_run_ids),
     updatedAt: row.updated_at,
   };
+}
+
+function parseRunIds(text: string | null | undefined): string[] {
+  try {
+    const value: unknown = JSON.parse(text || "[]");
+    return Array.isArray(value) ? value.filter((id): id is string => typeof id === "string") : [];
+  } catch {
+    return [];
+  }
 }
 
 function toSummary(row: SummaryRow): SessionCheckpointSummary {
@@ -94,8 +107,9 @@ export class SessionStateRepository {
       .prepare(
         `INSERT INTO bot_harness_sessions(
           bot_id, harness, model, provider_session_id, base_fingerprint,
-          last_seq, context_tokens, context_window, synced_memory_hash, synced_tasks_hash, updated_at
-        ) VALUES(?,?,?,?,?,?,?,?,?,?,?)
+          last_seq, context_tokens, context_window, synced_memory_hash, synced_tasks_hash,
+          seen_run_ids, updated_at
+        ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
         ON CONFLICT(bot_id) DO UPDATE SET
           harness=excluded.harness,
           model=excluded.model,
@@ -106,6 +120,7 @@ export class SessionStateRepository {
           context_window=excluded.context_window,
           synced_memory_hash=excluded.synced_memory_hash,
           synced_tasks_hash=excluded.synced_tasks_hash,
+          seen_run_ids=excluded.seen_run_ids,
           updated_at=excluded.updated_at`,
       )
       .run(
@@ -119,6 +134,7 @@ export class SessionStateRepository {
         input.contextWindow,
         input.syncedMemoryHash,
         input.syncedTasksHash,
+        JSON.stringify(input.seenRunIds ?? []),
         updatedAt,
       );
     return { ...input, updatedAt };

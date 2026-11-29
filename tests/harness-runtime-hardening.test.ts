@@ -733,6 +733,55 @@ describe("persistent session continuity", () => {
     s1.emit({ type: "turn.completed", turnId: r4.runId!, text: "Welcome!" });
   });
 
+  it("keeps skipping the turn's own reply after a restart resumes the provider session", async () => {
+    const { store, files, dir, codex, runtime } = createEnv();
+    const bot = await createBot(runtime);
+    const r1 = await runtime.submit(submitReq(bot.id, "req-res-1", "Check barn"));
+    await vi.waitFor(() => expect(codex.opened[0]?.turns).toHaveLength(1));
+    const s1 = codex.opened[0]!;
+    store.transcripts.appendMessages(
+      bot.id,
+      [
+        {
+          id: "routine-run-resume-1",
+          role: "assistant",
+          text: "[Cron delivery: Freeze Alert]\n\nPipe heater tripped at 26F.",
+          origin: {
+            kind: "scheduled",
+            visibility: "conversation",
+            name: "Freeze Alert",
+            title: "Freeze Alert",
+          },
+        },
+      ],
+      "harness",
+    );
+    s1.emit({ type: "turn.completed", turnId: r1.runId!, text: "Barn doors are latched." });
+    await vi.waitFor(async () =>
+      expect((await runtime.conversation(bot.id)).activity.state).toBe("idle"),
+    );
+    await runtime.close();
+
+    // The server restarts: a new runtime over the same database resumes the stored provider session.
+    const codex2 = new MockDriver("codex");
+    const restarted = createHarnessRuntime({
+      store,
+      drivers: { codex: codex2, "claude-code": new MockDriver("claude-code") },
+      workspaceRoot: dir,
+      files,
+      backgroundMaintenance: false,
+      idleSessionTtlMs: 60_000,
+    });
+    cleanups.push(() => restarted.close().catch(() => {}));
+    const r2 = await restarted.submit(submitReq(bot.id, "req-res-2", "Any alerts?"));
+    await vi.waitFor(() => expect(codex2.opened[0]?.turns).toHaveLength(1));
+    const resumed = codex2.opened[0]!;
+    expect(resumed.spec.resumeSessionId).toBe(s1.providerSessionId);
+    expect(resumed.turns[0]!.text).toContain("Pipe heater tripped at 26F.");
+    expect(resumed.turns[0]!.text).not.toContain("Barn doors are latched.");
+    resumed.emit({ type: "turn.completed", turnId: r2.runId!, text: "Yes." });
+  });
+
   it("replays routine deliveries that land mid-turn without replaying the turn's own reply", async () => {
     const { store, codex, runtime } = createEnv();
     const bot = await createBot(runtime);
@@ -945,6 +994,63 @@ describe("persistent session continuity", () => {
 });
 
 describe("deleting an assistant", () => {
+  it("does not start maintenance whose session was still opening when the assistant was deleted", async () => {
+    const { store, codex, runtime } = createEnv({ backgroundMaintenance: true });
+    const bot = await createBot(runtime, { name: "Alpha" });
+    store.transcripts.appendMessages(
+      bot.id,
+      [
+        { id: `${bot.id}-m1`, role: "user", text: "Remember our barn schedule." },
+        { id: `${bot.id}-m2`, role: "assistant", text: "Noted barn schedule." },
+      ],
+      "harness",
+    );
+    let maintSession: MockSession | undefined;
+    let releaseOpen!: () => void;
+    const openGate = new Promise<void>((resolve) => {
+      releaseOpen = resolve;
+    });
+    let openingMaint!: () => void;
+    const maintOpening = new Promise<void>((resolve) => {
+      openingMaint = resolve;
+    });
+    codex.onOpen = async (spec) => {
+      const session = new MockSession(spec.sessionKey, spec);
+      if (spec.sessionKey.startsWith("maintenance-")) {
+        maintSession = session;
+        openingMaint();
+        await openGate;
+      }
+      return session;
+    };
+    const r1 = await runtime.submit(submitReq(bot.id, "req-open-1", "Check context"));
+    await vi.waitFor(() => {
+      const chat = codex.opened.find(
+        (s) => s.spec.botId === bot.id && !s.spec.sessionKey.startsWith("maintenance-"),
+      );
+      expect(chat?.turns).toHaveLength(1);
+    });
+    const chat = codex.opened.find(
+      (s) => s.spec.botId === bot.id && !s.spec.sessionKey.startsWith("maintenance-"),
+    )!;
+    chat.emit({
+      type: "usage.reported",
+      turnId: r1.runId!,
+      contextTokens: 70_000,
+      contextWindow: 100_000,
+    });
+    await maintOpening;
+
+    const deleting = runtime.deleteBot(bot.id);
+    // The provider finishes opening only after the delete aborted maintenance.
+    await Promise.resolve();
+    releaseOpen();
+    await deleting;
+    expect(maintSession!.turns, "maintenance must not start a turn after the delete").toEqual([]);
+    expect(maintSession!.closed).toBe(true);
+    expect(store.managedBots.getManagedBot(bot.id)).toBeUndefined();
+  });
+
   it("stops and awaits that assistant's background maintenance only", async () => {
     const { store, codex, runtime } = createEnv({ backgroundMaintenance: true });
     const botA = await createBot(runtime, { name: "Alpha" });

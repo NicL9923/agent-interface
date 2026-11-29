@@ -1305,6 +1305,8 @@ export function createHarnessRuntime({
     const rawMcpServers = target.driver.capabilities.supportsMcp
       ? await prepareMcpServersFor(bot)
       : undefined;
+    // A cancel (such as deleting the assistant) that lands before the session opens must not open one.
+    signal.throwIfAborted();
     const { mcpServers, revoke: revokeMcp } = materializeMcpServers(rawMcpServers, sessionKey, {
       scheduled: true,
     });
@@ -1330,6 +1332,8 @@ export function createHarnessRuntime({
       throw error;
     }
     try {
+      // The abort listener below cannot hear an abort that landed while the session was opening.
+      signal.throwIfAborted();
       let text = "";
       let finished = false;
       let failure: string | undefined;

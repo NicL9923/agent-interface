@@ -2,6 +2,7 @@
 /** Deploy WildBots to a Linux host with atomic release swap and automatic rollback. */
 
 import { execFileSync, spawnSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -60,6 +61,15 @@ SERVICE=${qSvc}
 HEALTH_URL=${qUrl}
 SKIP_BACKUP=${backupFlag}
 KEEP=${options.keepReleases}
+
+# One deploy or rollback at a time per host: two runs that overlap could otherwise prune, roll back
+# or delete the release the other one just made live. The lock ends with this shell.
+exec 9>"$ROOT/deploy.lock"
+if ! flock -n 9; then
+  echo "Another deploy is running on this host; nothing was changed. Try again when it finishes." >&2
+  rm -f "$TARBALL"
+  exit 1
+fi
 
 SWAPPED=0
 cleanup() {
@@ -204,7 +214,8 @@ export function main(argv = process.argv.slice(2)): number {
     .toISOString()
     .replace(/[-:]/g, "")
     .replace(/\.\d+Z$/, "Z");
-  const releaseName = `release-${short}-${stamp}`;
+  // The random part keeps two deploys of one commit in the same second from sharing a directory or archive.
+  const releaseName = `release-${short}-${stamp}-${randomBytes(3).toString("hex")}`;
   // Staged under the app's own folder, in a directory only its owner can enter, not world-visible /tmp.
   const stagingRemote = `${values["remote-root"]}/staging`;
   const tarballRemote = `${stagingRemote}/wildbots-${releaseName}.tar.gz`;
