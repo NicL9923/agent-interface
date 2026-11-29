@@ -55,11 +55,29 @@ enum EventCopy {
 struct TodayMorningBrief: Decodable {
   var botId: String; var botName: String; var messageId: String; var text: String; var createdAt: String
 }
-struct TodayActionConfirmation: Decodable, Identifiable {
-  var id: String; var botId: String; var title: String; var description: String; var details: String?; var status: String
+struct ConfirmationField: Decodable, Equatable {
+  var label: String
+  var value: String
 }
-struct TodayNativeTask: Decodable, Identifiable {
-  var id: String; var title: String; var notes: String?; var summary: String?; var status: String; var assignedBotId: String?
+struct TodayActionConfirmation: Decodable, Identifiable, Equatable {
+  var id: String
+  var botId: String
+  var botName: String? = nil
+  var kind: String? = nil
+  var title: String
+  var summary: String
+  var target: String? = nil
+  var fields: [ConfirmationField]? = nil
+  var status: String
+}
+struct TodayNativeTask: Decodable, Identifiable, Equatable {
+  var id: String
+  var botId: String
+  var botName: String? = nil
+  var title: String
+  var notes: String? = nil
+  var summary: String? = nil
+  var status: String
 }
 struct TodayLearningRevisionState: Decodable {
   var text: String
@@ -163,17 +181,32 @@ struct TodayView: View {
           Section {
             ForEach(confirmations) { confirmation in
               VStack(alignment: .leading, spacing: 8) {
+                if let botName = confirmation.botName, !botName.isEmpty {
+                  Text(botName).font(.caption.weight(.medium)).foregroundStyle(Palette.muted)
+                }
                 Text(confirmation.title).font(.headline)
-                Text(confirmation.description).font(.subheadline).foregroundStyle(.secondary)
-                if let details = confirmation.details, !details.isEmpty {
-                  Text(details).font(.caption).foregroundStyle(Palette.muted)
+                if !confirmation.summary.isEmpty {
+                  Text(confirmation.summary).font(.subheadline).foregroundStyle(.secondary)
+                }
+                if let target = confirmation.target, !target.isEmpty {
+                  Text(target).font(.caption).foregroundStyle(Palette.muted)
+                }
+                if let fields = confirmation.fields, !fields.isEmpty {
+                  VStack(alignment: .leading, spacing: 4) {
+                    ForEach(Array(fields.enumerated()), id: \.offset) { _, field in
+                      HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Text("\(field.label):").font(.caption.weight(.semibold)).foregroundStyle(Palette.muted)
+                        Text(field.value).font(.caption).foregroundStyle(.primary)
+                      }
+                    }
+                  }
                 }
                 HStack(spacing: 12) {
                   Button("Approve") {
-                    Task { await decideConfirmation(confirmation.id, decision: "approve") }
+                    Task { await decideConfirmation(botId: confirmation.botId, id: confirmation.id, decision: "approved") }
                   }.buttonStyle(.accentProminent).disabled(busy)
                   Button("Decline", role: .destructive) {
-                    Task { await decideConfirmation(confirmation.id, decision: "decline") }
+                    Task { await decideConfirmation(botId: confirmation.botId, id: confirmation.id, decision: "declined") }
                   }.buttonStyle(.bordered).disabled(busy)
                 }
               }.padding(.vertical, 4).buttonStyle(.borderless)
@@ -228,10 +261,8 @@ struct TodayView: View {
                   Button("Mark done") {
                     Task { await completeTask(task.id) }
                   }.buttonStyle(.bordered).disabled(busy)
-                  if let botId = task.assignedBotId {
-                    Button("Open \(botName(botId))") { open(botId) }
-                      .font(.footnote).tint(Palette.accent)
-                  }
+                  Button("Open \(task.botName ?? botName(task.botId))") { open(task.botId) }
+                    .font(.footnote).tint(Palette.accent)
                 }
               }.padding(.vertical, 4).buttonStyle(.borderless)
             }
@@ -368,10 +399,9 @@ struct TodayView: View {
       if marked != nil { await load() }
     }
   }
-  private func decideConfirmation(_ id: String, decision: String) async {
-    struct Body: Encodable { var decision: String }
-    let ok: EmptyResponse? = await store.run(busy: $busy, error: $error) {
-      try await $0.api.write("/confirmations/\(APIClient.component(id))/decide", Body(decision: decision))
+  private func decideConfirmation(botId: String, id: String, decision: String) async {
+    let ok: Void? = await store.run(busy: $busy, error: $error) {
+      try await $0.api.decideConfirmation(botId: botId, id: id, decision: decision)
     }
     if ok != nil { applied = nil; await load(manual: true) }
   }
@@ -396,6 +426,13 @@ struct TodayView: View {
 extension APIClient {
   func markTodaySeen(_ snapshot: TodayOverview) async throws {
     let _: [String: Bool] = try await write("/today/seen", ["seenAt": snapshot.generatedAt, "frontier": snapshot.frontier], method: "PUT")
+  }
+  func decideConfirmation(botId: String, id: String, decision: String) async throws {
+    struct Body: Encodable { var decision: String }
+    let _: EmptyResponse = try await write(
+      "/bots/\(APIClient.component(botId))/confirmations/\(APIClient.component(id))",
+      Body(decision: decision)
+    )
   }
 }
 

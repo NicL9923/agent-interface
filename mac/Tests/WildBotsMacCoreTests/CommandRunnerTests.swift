@@ -8,7 +8,7 @@ final class CommandRunnerTests: XCTestCase {
   override func setUpWithError() throws { box = try Sandbox() }
 
   func run(_ command: String, timeout: TimeInterval = 30, runner: CommandRunner = CommandRunner(), policy: String? = nil,
-    cancel: CancellationFlag = CancellationFlag()) throws -> CommandOutput
+    cancel: CancellationFlag = CancellationFlag(), cwd: String? = nil, cwdDescriptor: Int32? = nil) throws -> CommandOutput
   {
     let temp = box.tempRoot + "/" + UUID().uuidString
     mkdir(temp, 0o700)
@@ -18,7 +18,31 @@ final class CommandRunnerTests: XCTestCase {
     var env = box.environment.commandEnvironment(tempDir: temp)
     env["G"] = box.granted
     return try runner.run(
-      command: command, cwd: box.granted, policy: policy ?? generated, environment: env, timeout: timeout, cancel: cancel)
+      command: command, cwd: cwd ?? box.granted, policy: policy ?? generated, environment: env, timeout: timeout, cancel: cancel,
+      cwdDescriptor: cwdDescriptor)
+  }
+
+  /// The command starts in the directory the caller opened and checked, not wherever the path
+  /// names by the time the child starts.
+  func testStartsInTheOpenDirectoryNotThePathName() throws {
+    let verified = box.granted + "/verified"
+    try FileManager.default.createDirectory(atPath: verified, withIntermediateDirectories: true)
+    let fd = open(verified, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+    XCTAssertGreaterThanOrEqual(fd, 0)
+    defer { close(fd) }
+    let output = try run("pwd -P", cwd: box.outside, cwdDescriptor: fd)
+    XCTAssertEqual(output.exitCode, 0, output.stderr)
+    XCTAssertEqual(output.stdout.trimmingCharacters(in: .whitespacesAndNewlines), verified)
+  }
+
+  func testAPolicyThatPassedIsNotProbedAgainAndAFailedOneIsNotRemembered() throws {
+    let runner = CommandRunner()
+    let good = "(version 1)(allow default)"
+    try runner.checkSandbox(policy: good, template: "shape")
+    // The same shape is accepted without a probe, so a changed per-command value costs nothing.
+    XCTAssertNoThrow(try runner.checkSandbox(policy: "(this is not a policy", template: "shape"))
+    assertActionError(.sandboxUnavailable) { try runner.checkSandbox(policy: "(this is not a policy", template: "other") }
+    assertActionError(.sandboxUnavailable) { try runner.checkSandbox(policy: "(this is not a policy", template: "other") }
   }
 
   func pidIsAlive(_ path: String) -> Bool {

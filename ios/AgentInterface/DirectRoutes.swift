@@ -217,7 +217,7 @@ extension APIClient {
     // A network change or another sign-in while this runs makes its answers stale.
     let generation = routeGeneration
     do {
-      let response: DirectRoutesResponse = try await get("/native/routes")
+      let response: DirectRoutesResponse = try await get("/native/routes", primaryOriginOnly: true)
       directRoutes = response.routes
     } catch let error as APIError where error.status == 404 {
       // A server from before direct routes.

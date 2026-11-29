@@ -1172,9 +1172,9 @@ import XCTest
       revealFormControl(required, in: form, app: app)
       XCTAssertTrue(required.waitForExistence(timeout: 5)); XCTAssertFalse(required.isEnabled)
       XCTAssertEqual(required.value as? String, "1")
-      let caption = app.staticTexts["Required by Hermes"]
+      let caption = app.staticTexts["Required"]
       revealFormControl(caption, in: form, app: app)
-      XCTAssertEqual(app.staticTexts.matching(NSPredicate(format: "label == %@", "Required by Hermes")).count, 1)
+      XCTAssertEqual(app.staticTexts.matching(NSPredicate(format: "label == %@", "Required")).count, 1)
       try capture(name + "-skills")
       if name == "models-loaded" {
         let packing = app.switches.matching(NSPredicate(format: "label BEGINSWITH %@", "packing-list")).firstMatch
@@ -1384,7 +1384,7 @@ import XCTest
       if name == "models-errors" { app.terminate(); continue }
       let skillsForm = settings("Skills")
       if name == "models-empty" {
-        let emptySkills = app.staticTexts["No skills were reported by Hermes."]
+        let emptySkills = app.staticTexts["No skills were reported by the server."]
         reveal(emptySkills, in: skillsForm); XCTAssertTrue(emptySkills.waitForExistence(timeout: 5)); try capture(name + "-skills")
       } else {
         let required = app.switches.matching(NSPredicate(format: "label BEGINSWITH %@", "weekly-plan")).firstMatch

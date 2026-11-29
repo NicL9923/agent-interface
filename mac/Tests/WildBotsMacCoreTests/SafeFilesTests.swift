@@ -45,6 +45,16 @@ final class SafeFilesTests: XCTestCase {
     }
   }
 
+  /// Default APFS ignores case, so `~/DEV/x` is the granted `~/dev/x`, not outside it.
+  func testAFolderNamedInOtherLettersIsStillInsideItOnACaseInsensitiveVolume() throws {
+    let folder = try box.folder()
+    try XCTSkipIf(folder.caseSensitive, "This volume is case-sensitive, where DEV is another folder.")
+    let (chosen, resolved) = try PathResolver.resolve(box.home + "/DEV/x.txt", folders: [folder], home: box.home)
+    XCTAssertTrue(chosen === folder)
+    XCTAssertEqual(resolved.relative.last, "x.txt")
+    XCTAssertEqual(resolved.folder, box.granted, "the folder keeps its granted spelling")
+  }
+
   /// With overlapping folders an assistant that can write the outer one can swap a folder above
   /// the inner one for a link. Neither the handle granted earlier nor a rebuilt one may follow it.
   func testAFolderAboveAGrantedFolderSwappedForALinkIsRefused() throws {

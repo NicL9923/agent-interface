@@ -294,7 +294,7 @@ final class ConnectionCopyTests: XCTestCase {
       XCTAssertEqual(copy, ConnectionCopy(title: "Reconnecting…"))
     }
     XCTAssertEqual(ConnectionCopy.of(connection: down("unreachable"), lasting: true),
-      ConnectionCopy(title: "Hermes isn't answering", detail: "Messages can't be sent until it's back. We'll keep trying."))
+      ConnectionCopy(title: "The server isn't answering", detail: "Messages can't be sent until it's back. We'll keep trying."))
     XCTAssertEqual(ConnectionCopy.of(connection: down("unreachable"), appUnavailable: true, lasting: true),
       ConnectionCopy(title: "Can't reach the app", detail: "We'll keep trying."))
     XCTAssertEqual(ConnectionCopy.of(connection: up, chatOnly: true, lasting: true),
@@ -303,7 +303,7 @@ final class ConnectionCopyTests: XCTestCase {
 
   func testCallsAServerThatJustStartedConnectingNotReconnecting() {
     XCTAssertEqual(ConnectionCopy.of(connection: down("connecting")), ConnectionCopy(title: "Connecting…"))
-    XCTAssertEqual(ConnectionCopy.of(connection: down("connecting"), lasting: true).title, "Connecting to Hermes")
+    XCTAssertEqual(ConnectionCopy.of(connection: down("connecting"), lasting: true).title, "Connecting to the server")
     // The app being unreachable says nothing about Hermes, whatever the last answer said of it.
     XCTAssertEqual(ConnectionCopy.of(connection: down("connecting"), appUnavailable: true).title, "Reconnecting…")
   }
@@ -321,13 +321,13 @@ final class ConnectionCopyTests: XCTestCase {
   func testAsksForSetupAtOnceWithoutWaitingForTheLossToLast() {
     let copy = ConnectionCopy.of(connection: down("unauthorized"))
     XCTAssertTrue(copy.setup)
-    XCTAssertEqual(copy.title, "Hermes didn't accept the connection")
+    XCTAssertEqual(copy.title, "The server didn't accept the connection")
   }
 
   func testTreatsACodeItDoesNotKnowOrNoneAsHermesNotAnswering() {
     for code in ["something_new", "reconnecting", nil] {
       XCTAssertFalse(ConnectionCopy.needsSetup(down(code)))
-      XCTAssertEqual(ConnectionCopy.of(connection: down(code), lasting: true).title, "Hermes isn't answering", code ?? "no code")
+      XCTAssertEqual(ConnectionCopy.of(connection: down(code), lasting: true).title, "The server isn't answering", code ?? "no code")
     }
   }
 
@@ -342,7 +342,7 @@ final class ConnectionCopyTests: XCTestCase {
   func testSpeaksTheTitleAsASentenceAndAddsNoPeriodAfterAnEllipsis() {
     XCTAssertEqual(ConnectionCopy(title: "Reconnecting…").spoken, "Reconnecting…")
     XCTAssertEqual(ConnectionCopy(title: "Can't reach the app", detail: "We'll keep trying.").spoken, "Can't reach the app. We'll keep trying.")
-    XCTAssertEqual(ConnectionCopy(title: "Hermes is reachable. One step remains.", detail: "More.").spoken, "Hermes is reachable. One step remains. More.")
+    XCTAssertEqual(ConnectionCopy(title: "The server needs one more step", detail: "More.").spoken, "The server needs one more step More.")
   }
 }
 
@@ -445,7 +445,7 @@ final class ConnectionCopyTests: XCTestCase {
   func testASetupProblemShowsAtOnceAndOtherHermesLossesWait() async throws {
     let setup = try store(connection: #"{"connected":false,"code":"unauthorized"}"#)
     XCTAssertTrue(setup.appOutage.shown)
-    XCTAssertEqual(setup.connectionCopy(hasDraft: false).title, "Hermes didn't accept the connection")
+    XCTAssertEqual(setup.connectionCopy(hasDraft: false).title, "The server didn't accept the connection")
     let unreachable = try store(connection: #"{"connected":false,"code":"unreachable"}"#)
     XCTAssertFalse(unreachable.appOutage.shown); XCTAssertTrue(unreachable.appOutage.pending)
   }

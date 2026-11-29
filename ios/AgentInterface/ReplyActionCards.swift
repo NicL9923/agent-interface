@@ -590,8 +590,8 @@ struct FormReplyCardView: View {
   /// The assistant this form belongs to, kept from when it opened: a send can finish after the
   /// person has opened another assistant, and must still save under this one.
   @State private var bot: String?
-  private static let refused = "Hermes didn't take your answers."
-  private static let unconfirmed = "Hermes hasn't confirmed your answers yet. They're being checked and won't be sent twice."
+  private static let refused = "The server didn't take your answers."
+  private static let unconfirmed = "The server hasn't confirmed your answers yet. They're being checked and won't be sent twice."
   /// Attempts checked on open; each one past the first exists only because Hermes refused the one before.
   private static let lookupLimit = 100
 
@@ -632,7 +632,7 @@ struct FormReplyCardView: View {
         }
         Label("Sent", systemImage: "checkmark").font(.subheadline.weight(.semibold)).foregroundStyle(Palette.accent).accessibilityIdentifier("formSent.\(card.id)")
       case .interrupted:
-        Text("Hermes restarted while it had \(elsewhere ? "answers to this form" : "your answers"), so they may or may not have arrived. Check the conversation above.")
+        Text("The server restarted while it had \(elsewhere ? "answers to this form" : "your answers"), so they may or may not have arrived. Check the conversation above.")
           .font(.subheadline)
         Button("They didn't arrive. Edit and send again") { sendAgain() }.buttonStyle(.bordered).disabled(!connected)
       default:

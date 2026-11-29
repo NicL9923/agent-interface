@@ -61,6 +61,17 @@ HEALTH_URL=${qUrl}
 SKIP_BACKUP=${backupFlag}
 KEEP=${options.keepReleases}
 
+SWAPPED=0
+cleanup() {
+  status=$?
+  rm -f "$TARBALL"
+  # A release that failed before it went live leaves nothing behind.
+  if [ "$status" -ne 0 ] && [ "$SWAPPED" = "0" ] && [ -n "$REL_NAME" ]; then
+    rm -rf "$REL_DIR"
+  fi
+}
+trap cleanup EXIT
+
 mkdir -p "$ROOT/releases" "$REL_DIR"
 PREV=""
 if [ -L "$ROOT/current" ]; then
@@ -71,9 +82,25 @@ tar -xzf "$TARBALL" -C "$REL_DIR"
 rm -f "$TARBALL"
 
 cd "$REL_DIR"
+# One pin for CI and production: the release's own .bun-version picks the Bun that builds and
+# checks it, falling back to whichever Bun is on PATH.
+BUN_VERSION="$(tr -d '[:space:]' < .bun-version)"
+BUN_BIN="$ROOT/runtime/bun-v$BUN_VERSION/bun"
+if [ ! -x "$BUN_BIN" ]; then
+  BUN_BIN="$(command -v bun || true)"
+fi
+if [ -z "$BUN_BIN" ]; then
+  echo "Bun $BUN_VERSION was not found under $ROOT/runtime or on PATH." >&2
+  exit 1
+fi
+PATH="$(dirname "$BUN_BIN"):$PATH"
+
 pnpm install --frozen-lockfile
 pnpm run build
 pnpm run build:server:bun
+# The same check systemd runs before start, so a wrong Bun or a missing bundle fails here, before
+# the release goes live.
+node scripts/bun-service-check.mjs "$BUN_BIN"
 
 if [ -n "$PREV" ] && [ -d "$PREV/dist/client/assets" ]; then
   node -e 'console.log(JSON.stringify({ assets: process.argv[1] }))' "$PREV/dist/client/assets" > "$REL_DIR/dist/previous-release.json"
@@ -83,34 +110,43 @@ if [ "$SKIP_BACKUP" = "0" ] && [ -n "$PREV" ] && [ -f "$PREV/.agents/tools/backu
   (set -a; source "$ROOT/shared/app.env"; set +a; if [ -n "\${APP_DATABASE:-}" ] && [ -n "\${APP_BACKUP_DIR:-}" ]; then node "$PREV/.agents/tools/backup-app.mjs" "$APP_DATABASE" "$APP_BACKUP_DIR"; fi) || echo "Warning: pre-deploy backup returned non-zero; continuing." >&2
 fi
 
+wait_healthy() {
+  for _ in $(seq 1 "$1"); do
+    BODY="$(curl -fsS --max-time 2 "$HEALTH_URL" 2>/dev/null || true)"
+    if printf '%s' "$BODY" | grep -q '"ok":true'; then
+      echo "Health check passed: $BODY"
+      return 0
+    fi
+    sleep 1
+  done
+  return 1
+}
+
 rollback() {
-  echo "Deploy verification failed; rolling back to $PREV" >&2
-  if [ -n "$PREV" ] && [ -d "$PREV" ]; then
-    ln -sfn "$PREV" "$ROOT/current.rollback"
-    mv -Tf "$ROOT/current.rollback" "$ROOT/current"
-    systemctl --user restart "$SERVICE"
+  echo "Deploy failed; rolling back to \${PREV:-nothing}" >&2
+  if [ -z "$PREV" ] || [ ! -d "$PREV" ]; then
+    echo "There is no previous release to roll back to." >&2
+    exit 1
+  fi
+  ln -sfn "$PREV" "$ROOT/current.rollback"
+  mv -Tf "$ROOT/current.rollback" "$ROOT/current"
+  if ! systemctl --user restart "$SERVICE"; then
+    echo "Rollback restart failed; $SERVICE may be down." >&2
+    exit 2
+  fi
+  if ! wait_healthy 30; then
+    echo "Rolled back to $PREV, but it did not pass its health check; $SERVICE may be down." >&2
+    exit 2
   fi
   exit 1
 }
 
+SWAPPED=1
 ln -sfn "$REL_DIR" "$ROOT/current.next"
 mv -Tf "$ROOT/current.next" "$ROOT/current"
-systemctl --user restart "$SERVICE"
+systemctl --user restart "$SERVICE" || rollback
 
-OK=0
-for _ in $(seq 1 30); do
-  BODY="$(curl -fsS --max-time 2 "$HEALTH_URL" 2>/dev/null || true)"
-  if printf '%s' "$BODY" | grep -q '"ok":true'; then
-    OK=1
-    echo "Health check passed: $BODY"
-    break
-  fi
-  sleep 1
-done
-
-if [ "$OK" != "1" ]; then
-  rollback
-fi
+wait_healthy 30 || rollback
 
 # Prune old releases, always keeping current, previous, and the newest KEEP releases.
 node - "$ROOT/releases" "$REL_DIR" "$PREV" "$KEEP" <<'NODE'
@@ -169,7 +205,9 @@ export function main(argv = process.argv.slice(2)): number {
     .replace(/[-:]/g, "")
     .replace(/\.\d+Z$/, "Z");
   const releaseName = `release-${short}-${stamp}`;
-  const tarballRemote = `/tmp/wildbots-${releaseName}.tar.gz`;
+  // Staged under the app's own folder, in a directory only its owner can enter, not world-visible /tmp.
+  const stagingRemote = `${values["remote-root"]}/staging`;
+  const tarballRemote = `${stagingRemote}/wildbots-${releaseName}.tar.gz`;
 
   if (values["dry-run"]) {
     console.log(
@@ -182,6 +220,9 @@ export function main(argv = process.argv.slice(2)): number {
   try {
     const tarballLocal = join(tmp, `${releaseName}.tar.gz`);
     createArchive(sha, repo, tarballLocal);
+    execFileSync("ssh", [values.host, `umask 077 && mkdir -p -m 700 ${shQuote(stagingRemote)}`], {
+      stdio: "inherit",
+    });
     execFileSync("scp", ["-q", tarballLocal, `${values.host}:${tarballRemote}`], {
       stdio: "inherit",
     });

@@ -131,7 +131,7 @@ struct ConnectionRequestView: View {
         // An automatic continue the server refuses waits for the person instead of showing an error.
         autoSent = false
         if !automatic { error = failure.message }
-      } catch { autoSent = false; self.error = "Couldn't reach Hermes. Try \(decision == ConnectionDecision.connected ? "Continue" : "Not now") again." }
+      } catch { autoSent = false; self.error = "Couldn't reach the server. Try \(decision == ConnectionDecision.connected ? "Continue" : "Not now") again." }
     }
   }
 }

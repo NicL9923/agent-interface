@@ -168,7 +168,7 @@ struct ConversationTurnView: View, Equatable {
       if advanced { ToolActivityView(message: message) } else { ActionReceiptView(call: call) }
     } else {
       DisclosureGroup(activityTitle(message)) {
-        ToolOutputView(text: message.text.isEmpty ? "No result was exposed by Hermes." : message.text)
+        ToolOutputView(text: message.text.isEmpty ? "The tool exposed no result." : message.text)
           .font(.footnote)
       }
     }
@@ -590,9 +590,9 @@ enum RetryTurn {
     return [hex.prefix(8), hex.dropFirst(8).prefix(4), hex.dropFirst(12).prefix(4), hex.dropFirst(16).prefix(4), hex.dropFirst(20)]
       .map(String.init).joined(separator: "-")
   }
-  static let refusedNotice = "Hermes didn't take the retry."
+  static let refusedNotice = "The server didn't take the retry."
   static let checkingNotice = "Checking whether the retry arrived…"
-  static let unconfirmedNotice = "Hermes hasn't confirmed the retry yet. It's being checked and won't be sent again. If it never arrives, send the message again from the message box."
+  static let unconfirmedNotice = "The server hasn't confirmed the retry yet. It's being checked and won't be sent again. If it never arrives, send the message again from the message box."
 }
 
 private struct DisclosureIdentifierKey: EnvironmentKey { static let defaultValue: String? = nil }

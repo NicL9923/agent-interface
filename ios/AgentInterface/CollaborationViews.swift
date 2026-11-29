@@ -27,7 +27,7 @@ struct RoutineResultsView: View {
   var body: some View {
     List {
       Section {
-        Text("Recent runs saved by Hermes, including scheduled runs and trials.").foregroundStyle(.secondary)
+        Text("Recent runs saved by the server, including scheduled runs and trials.").foregroundStyle(.secondary)
         Button("Refresh results") { revision += 1 }.disabled(busy)
         if busy { ProgressView("Loading routine history…") }
         if let error { ErrorBanner(message: error) }
@@ -42,7 +42,7 @@ struct RoutineResultsView: View {
       if let output {
         Section("Output") {
           Button("Save output") { Task { await saveOutput() } }
-          if output.previewOnly { Text("Hermes exposes a preview for this script run. Full output is available in the native cron output files.").font(.footnote).foregroundStyle(.secondary) }
+          if output.previewOnly { Text("The server exposes a preview for this script run. Full output is available in the native cron output files.").font(.footnote).foregroundStyle(.secondary) }
           if output.messages.isEmpty { Text("No assistant output was saved for this run.") }
           ForEach(output.messages) { message in
             MarkdownView(text: message.text)
@@ -234,7 +234,7 @@ struct GroupCreateView: View {
   var body: some View {
     Form {
       if let error { ErrorBanner(message: error) }
-      if let pending { Text("\(pending.name) · \(pending.botIds.count) assistants. The saved request will be checked with Hermes.") }
+      if let pending { Text("\(pending.name) · \(pending.botIds.count) assistants. The saved request will be checked with the server.") }
       else {
         TextField("Group name", text: Binding(get: { name }, set: { name = GroupLimits.clip($0, to: GroupLimits.name) }))
         if botIds.count >= 2 && OnDeviceIntelligence.isAvailable {
@@ -306,7 +306,7 @@ extension AppStore {
     await run(busy: busy, error: error, household: true, failure: { $0.localizedDescription + " The message may have arrived. Retry the same saved message to check, without sending a duplicate." }) {
       UserDefaults.standard.set(try JSONEncoder().encode(input), forKey: key); saved(input)
       let receipt: GroupAccepted = try await $0.api.write(path + "/messages", input)
-      guard receipt.accepted else { throw NSError(domain: "Group chat", code: 1, userInfo: [NSLocalizedDescriptionKey: "Hermes did not confirm this message."]) }
+      guard receipt.accepted else { throw NSError(domain: "Group chat", code: 1, userInfo: [NSLocalizedDescriptionKey: "The server did not confirm this message."]) }
       return receipt
     }
   }
@@ -393,7 +393,7 @@ struct GroupConversationView: View {
               HStack(spacing: 8) { assistantAvatar(action.member_id); Text("\(requester(action)) requests approval").font(.subheadline.bold()) }
               Text(action.approval?.description ?? action.approval?.command ?? "An assistant needs approval")
               HStack { Button("Allow once") { Task { await decide(action, "once") } }; Button("Deny") { Task { await decide(action, "deny") } } }.buttonStyle(.bordered).disabled(busy || !canSend || !store.householdReachable)
-            } else { Text("The last turn from \(requester(action)) is unconfirmed. Open this group in Hermes to review it before retrying.").font(.footnote) }
+            } else { Text("The last turn from \(requester(action)) is unconfirmed. Open this group again to review it before retrying.").font(.footnote) }
           }
         }
       }
@@ -735,8 +735,8 @@ enum GroupRows {
   }
   /// Why a group cannot be made right now, or nil when one can.
   static func creationHint(_ catalog: GroupCatalog?, connected: Bool) -> String? {
-    if catalog?.canSend != true { return catalog?.reason ?? "The Hermes group coordinator must be running to make a group chat." }
-    return connected ? nil : "Reconnect to Hermes to make a group chat."
+    if catalog?.canSend != true { return catalog?.reason ?? "The group coordinator must be running to make a group chat." }
+    return connected ? nil : "Reconnect to the server to make a group chat."
   }
 }
 
@@ -817,7 +817,7 @@ struct PendingGroupRow: View {
           .frame(width: 52, height: 52).background(Palette.accentSoft, in: Circle()).accessibilityHidden(true)
         VStack(alignment: .leading, spacing: 5) {
           Text("Finish creating group").font(.body.weight(.semibold)).foregroundStyle(Palette.accent)
-          Text("\(request.name) · \(request.botIds.count) assistants. The saved request will be checked with Hermes.")
+          Text("\(request.name) · \(request.botIds.count) assistants. The saved request will be checked with the server.")
             .font(.subheadline).foregroundStyle(.secondary).lineLimit(3)
         }.frame(maxWidth: .infinity, alignment: .leading)
       }.padding(.horizontal, 10).padding(.vertical, 12).contentShape(Rectangle())

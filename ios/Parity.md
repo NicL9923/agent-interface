@@ -5,6 +5,12 @@ The native implementation uses the web client's settled scope in
 means the native control and authenticated request path exist. The validation
 ledger remains the repository's single source for tested code-state hashes.
 
+> **Hermes is retired.** The server now owns assistants, transcripts, memory, routines and
+> group rooms through its native harness runtime. Rows below that name Hermes record what
+> the app did and was tested against at that date, not the current platform. The
+> "Hermes updates" row describes a settings entry with no server route behind it today; it is
+> dead UI awaiting removal, not a supported feature.
+
 The October 16 parity update aligns home, account Settings, conversation turns,
 the composer, model selection, artifacts and Today with the web client. Device
 permissions use iOS. The October 17 follow-up matches the web's composer and
@@ -204,6 +210,21 @@ camera photos are named "Photo HH.MM.SS" rather than the web's "Pasted image".
 Native copy says "Allow it in
 iOS Settings" where the web names the browser.
 
+## Known gaps against the web client
+
+These web features have a server route and no native screen yet. They are not covered by
+the parity rows above, so a claim of full parity excludes them:
+
+| Area            | Web                                                                                                          | iOS today                                                                                                                                             |
+| --------------- | ------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Deliverables    | Outputs panel over `GET /api/deliverables`, the files and results assistants produced, grouped by assistant. | None. Files still open from the conversation that produced them.                                                                                      |
+| Topic channels  | Create (`POST /api/channels`) and list (`GET /api/channels`) topic channels under the main assistant.        | None. Channels created on the web appear as assistants in the roster, but iOS cannot create one or show its topic and parent assistant.               |
+| Task management | Create, edit, reopen and delete tasks (`POST`, `PATCH`, `DELETE /api/tasks`).                                | Today lists open tasks, marks one done (`PATCH /api/tasks/:id`) and opens its assistant. Creating, editing, reopening and deleting are not available. |
+
+Today's pending action confirmations (`GET /api/today`, decided through
+`POST /api/bots/:botId/confirmations/:confirmationId`) are native and share the server's
+field names; `ExperienceTests` decodes a realistic payload to keep them aligned.
+
 ## External acceptance
 
 These checks require an installed signed build or configured external services:
@@ -232,7 +253,7 @@ These checks require an installed signed build or configured external services:
 - On a physical iOS 26/27 device, exercise interactive **Stop**, **Decline**, and **Refresh** buttons on Medium/Large Assistants widgets, **Check on assistants** and **Open Today** Control Center controls, **Run routine once** and opt-in **Send message to assistant** Shortcuts, Core Spotlight results (assistants, groups, routines, saved references) clearing on sign-out, and Home Screen Quick Actions.
 - On an Apple Intelligence-capable physical device, verify on-device `FoundationModels` dictation cleanup, suggested titles for saved references and new group chats, and Share extension snippet summarization; and verify opt-in `AlarmKit` escalation triggers a real system alarm only when enabled in Settings and on the specific assistant or routine.
 
-XCTest fixture UI results, server transport tests, real Hermes probes, and
+XCTest fixture UI results, server transport tests, real server probes, and
 physical APNs delivery are different evidence classes. None substitutes for the
 others.
 

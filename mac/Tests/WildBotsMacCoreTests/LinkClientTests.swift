@@ -14,6 +14,18 @@ final class FakeSocket: LinkSocket, @unchecked Sendable {
   private var holdNext = false
   private var releasedHold = false
   var pingSucceeds = true
+  /// When set, every ping and send throws, as a socket the network dropped does.
+  var failsIO: Bool {
+    get { lock.withLock { _failsIO } }
+    set { lock.withLock { _failsIO = newValue } }
+  }
+  private var _failsIO = false
+  /// When set, only sends throw.
+  var sendsFail: Bool {
+    get { lock.withLock { _sendsFail } }
+    set { lock.withLock { _sendsFail = newValue } }
+  }
+  private var _sendsFail = false
 
   /// The next send goes out and then does not return until `releaseHold()`, like a send whose
   /// completion arrives late, so a test can stop and restart the client in between.
@@ -32,7 +44,7 @@ final class FakeSocket: LinkSocket, @unchecked Sendable {
 
   func send(_ text: String) async throws {
     let hold = try lock.withLock { () -> Bool in
-      if _closedByClient != nil { throw LinkClosed(code: nil) }
+      if _closedByClient != nil || _failsIO || _sendsFail { throw LinkClosed(code: nil) }
       _sent.append(text)
       defer { holdNext = false }
       return holdNext
@@ -63,6 +75,7 @@ final class FakeSocket: LinkSocket, @unchecked Sendable {
   }
 
   func ping() async throws {
+    if failsIO { throw LinkClosed(code: nil) }
     if !pingSucceeds { try await Task.sleep(nanoseconds: 3_600_000_000_000) }
   }
 
@@ -345,6 +358,38 @@ final class LinkClientTests: XCTestCase {
     await link.start()
     try await waitUntil { connector.sockets.count == 2 }
     XCTAssertEqual(connector.sockets[0].closedByClient, LinkCloseCode.heartbeatTimeout)
+    await link.stop()
+  }
+
+  func testAPingThatFailsToSendClosesTheSocketAtOnce() async throws {
+    let connector = FakeConnector()
+    var timing = LinkClient.Timing()
+    timing.heartbeatInterval = 0.05
+    timing.heartbeatTimeout = 60
+    timing.backoffScale = 0.001
+    let link = try client(connector, timing: timing)
+    await link.start()
+    try await waitUntil { connector.sockets.count == 1 }
+    connector.sockets[0].failsIO = true
+    try await waitUntil { connector.sockets.count == 2 }
+    XCTAssertEqual(connector.sockets[0].closedByClient, LinkCloseCode.sendFailed)
+    await link.stop()
+  }
+
+  func testAResultThatFailsToSendClosesTheSocketAndStaysForTheNextHello() async throws {
+    let shots = HeldScreenshots()
+    let connector = FakeConnector()
+    let link = try client(connector, screenshots: shots)
+    await link.start()
+    try await waitUntil { connector.sockets.count == 1 }
+    let first = connector.sockets[0]
+    first.push(Self.screenshotInvoke)
+    try await waitUntil { shots.count == 1 }
+    first.sendsFail = true
+    shots.release()
+    try await waitUntil { connector.sockets.count == 2 && connector.sockets[1].sent.count == 2 }
+    XCTAssertEqual(first.closedByClient, LinkCloseCode.sendFailed)
+    XCTAssertEqual(types(connector.sockets[1]), ["hello", "result"])
     await link.stop()
   }
 

@@ -26,7 +26,9 @@ refuse a request early, but it can never allow more than the Mac allows.
    - **Also when unattended**: allow the above in scheduled and messaging runs, when
      nobody is in a WildBots chat with the assistant.
      Nothing is allowed until you allow it.
-5. In WildBots, open the assistant's settings and turn on the **WildBots Mac** tools.
+5. Nothing else to turn on in WildBots: once the server has its link key, each personal
+   assistant gets the `mac_*` tools (`mac_list`, `mac_run`, `mac_read_file`,
+   `mac_write_file`, `mac_list_dir`, `mac_screenshot`) and sees only its owner's Macs.
 
 Only your own personal assistants can use your Mac. Shared assistants, other
 members' assistants and personal assistants without a recorded owner are refused.
@@ -69,16 +71,20 @@ Settings.
   `xcrun` shims write a cache outside the sandbox. A timeout, or the command
   finishing, ends its whole process group. A command that cannot be sandboxed does
   not run.
-- **Unattended** is a separate switch per assistant. Hermes marks scheduled runs,
-  and the Mac refuses them unless that switch is on.
+- **Unattended** is a separate switch per assistant. The server marks every call that
+  does not come from an attended WildBots chat as scheduled, and the Mac refuses those
+  unless that switch is on.
 
 Limits worth knowing:
 
-- Hermes runs every household profile as one Unix account on the server. A process
-  there that reads the link key can claim to be any assistant. The Mac still only
-  serves your personal assistants' grants, and its activity log and unattended
-  notifications show every action, but the assistant name is not proof of which
-  agent asked. See [Shared computer](SharedComputer.md) for the same boundary.
+- Assistants run in the server's native harness runtime, under one Unix account unless
+  per-owner isolation is on (see [Hosting](Hosting.md#per-owner--shared-unix-user-isolation-opt-in)).
+  A process on the server host that reads the link key can call the loopback endpoint
+  below as any assistant. Assistants' own tool calls take their identity from the MCP
+  session, not from arguments. The Mac still only serves your personal assistants' grants,
+  and its activity log and unattended notifications show every action, but the assistant
+  name is not proof of which agent asked. See [Shared computer](SharedComputer.md) for the
+  same boundary.
 - Anything an assistant can read it can send elsewhere, through its own replies or
   the network. Grant narrow folders.
 - A command can leave behind a script, Git hook or build step in your folder that
@@ -88,17 +94,16 @@ Limits worth knowing:
 
 ## Server setup
 
-The app server and the Hermes add-on share a dedicated link key. It is different
-from the Hermes service key and grants only Mac actions.
+The app server needs one dedicated link key. It grants only Mac actions.
 
 1. Generate 32 random bytes encoded as unpadded base64url (43 characters).
-2. Add `MAC_LINK_KEY=<key>` to the app's private environment.
-3. Add `HERMES_AGENT_INTERFACE_MAC_LINK_KEY=<key>` and
-   `HERMES_AGENT_INTERFACE_APP_URL=http://127.0.0.1:<app port>` to the private
-   environment that both the Hermes dashboard and gateway units load, such as
-   `shared/computer.env`.
-4. Restart both. Without the key the server reports Mac links as unavailable and
-   the Hermes tools do not appear.
+2. Add `MAC_LINK_KEY=<key>` to the app's private environment (`shared/app.env`).
+3. Restart the service. Without the key the server reports Mac links as unavailable and
+   the `mac_*` tools do not appear.
+
+The assistants' tools call the link broker inside the server and do not use the key. The
+key also guards the loopback endpoint described under
+[Server loopback endpoint](#server-loopback-endpoint).
 
 ## Protocol, version 1
 
@@ -188,14 +193,14 @@ Mac refuses argument names an action does not take, and a result too large for a
 `in_progress`, `uncertain`, `permission_needed`, `screen_locked`,
 `invalid_arguments`, `sandbox_unavailable`, `failed`.
 
-### Hermes to the app server
+### Server loopback endpoint
 
-The add-on calls `POST /api/agent-link/mac` on the app's loopback address with
+`POST /api/agent-link/mac` accepts a request from another process on the same host, on the app's loopback address, with
 `Authorization: Bearer <MAC_LINK_KEY>`. The server accepts only a loopback peer
 with no `Origin`, `Cookie`, `Forwarded` or `X-Forwarded-*` header, and compares the
 key in constant time. The body is
 `{"invocationId":"…","assistantId":"patch","scheduled":false,"device":"…"?,"action":"…","args":{…}}`.
-`assistantId` is the profile of the running Hermes session, never a model argument.
+`assistantId` is the assistant making the request.
 `action` is `list` or one of the actions above.
 
 The response is `200 {"ok":true,"value":…}` or `200 {"ok":false,"error":{"code","message",…}}`.

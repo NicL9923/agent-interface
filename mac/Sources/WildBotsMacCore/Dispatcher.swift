@@ -364,12 +364,19 @@ public final class Dispatcher: @unchecked Sendable {
     }
     let (folder, resolved) = try PathResolver.resolve(cwd ?? first.path, folders: snapshot.folders, home: environment.home)
     try folder.verify()
-    // Walk the folder's descriptor to prove the working folder holds no symbolic link.
+    // Walk the folder's descriptor to prove the working folder holds no symbolic link, and keep
+    // the descriptor it ends on: the command starts in that directory by `fchdir`, not by path.
+    let cwdFd: Int32
     if let name = resolved.relative.last {
       let parent = try SafeFiles.openParent(folder, resolved)
       defer { close(parent) }
-      close(try SafeFiles.openDirectory(parent, name, display: resolved.absolute))
+      cwdFd = try SafeFiles.openDirectory(parent, name, display: resolved.absolute)
+    } else {
+      cwdFd = dup(folder.fd)
+      guard cwdFd >= 0 else { throw ActionError(.failed, "The working folder could not be opened.") }
+      _ = fcntl(cwdFd, F_SETFD, FD_CLOEXEC)
     }
+    defer { close(cwdFd) }
     let tempDir = environment.tempRoot + "/" + UUID().uuidString
     guard mkdir(tempDir, 0o700) == 0 else {
       throw ActionError(.failed, "The command's temporary folder could not be created.")
@@ -381,7 +388,8 @@ public final class Dispatcher: @unchecked Sendable {
         appDataDir: environment.appDataDir, developerDir: environment.developerDir))
     let output = try runner.run(
       command: command, cwd: resolved.absolute, policy: policy, environment: environment.commandEnvironment(tempDir: tempDir),
-      timeout: TimeInterval(timeout), cancel: cancel)
+      timeout: TimeInterval(timeout), cancel: cancel, cwdDescriptor: cwdFd,
+      policyTemplate: policy.replacingOccurrences(of: tempDir, with: "<command-temp>"))
     if output.cancelled {
       return .failure(ActionError(.paused, "The command was stopped because assistants were paused or this Mac was unlinked."))
     }

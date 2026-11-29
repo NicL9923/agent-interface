@@ -296,7 +296,7 @@ struct ComputerView: View {
       Link(destination: url) { Label("Open in Safari", systemImage: "safari") }.accessibilityIdentifier("computerSafari")
     }
     Button { terminalShown = true } label: { Label("Terminal", systemImage: "terminal") }.accessibilityIdentifier("computerTerminal")
-      .accessibilityHint("Opens the system terminal on the Hermes host")
+      .accessibilityHint("Opens the system terminal on the server")
   }
   /// The desktop's status every few seconds while this screen is open, as the web panel polls.
   private func watchStatus() async {

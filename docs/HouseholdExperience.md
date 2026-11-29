@@ -230,9 +230,8 @@ chat or the page, after five quiet minutes, after 30 minutes, and in a phone's
 browser when the page goes to the background. The voice knows only this
 assistant's name and description.
 
-Talk needs the WildBots voice plugin enabled in Hermes and the launch profile
-signed in to ChatGPT; see [Hosting](Hosting.md#live-voice-plugin). When it is
-unavailable, Talk shows why. A denied microphone, a signed-out ChatGPT account
+Talk needs `OPENAI_API_KEY` (or `XAI_API_KEY` for Grok voices) on the server; see [Hosting](Hosting.md#live-talk-and-voice). When it is
+unavailable, Talk shows why. A denied microphone, a rejected API key
 and a lost connection each have their own message. Each person can start Talk
 once every five seconds and 20 times an hour.
 

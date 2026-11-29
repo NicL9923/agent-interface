@@ -1,3 +1,4 @@
+import CryptoKit
 import Darwin
 import Foundation
 
@@ -54,6 +55,18 @@ public final class CancellationFlag: @unchecked Sendable {
   }
 }
 
+/// Policies `sandbox-exec` has already compiled in this process, by hash, so each command does not
+/// pay for a probe process. A policy that failed is never remembered.
+final class ValidatedPolicies: @unchecked Sendable {
+  private let lock = NSLock()
+  private var hashes: Set<String> = []
+  static func key(sandboxExec: String, policy: String) -> String {
+    SHA256.hash(data: Data((sandboxExec + "\u{0}" + policy).utf8)).map { String(format: "%02x", $0) }.joined()
+  }
+  func contains(_ key: String) -> Bool { lock.withLock { hashes.contains(key) } }
+  func insert(_ key: String) { lock.withLock { _ = hashes.insert(key) } }
+}
+
 /// Runs one shell command under `sandbox-exec`, fail-closed: a missing `sandbox-exec` or a
 /// profile it rejects means the command does not run.
 public struct CommandRunner: Sendable {
@@ -61,10 +74,15 @@ public struct CommandRunner: Sendable {
   public var shell = "/bin/zsh"
   /// How long a process group gets after SIGTERM before SIGKILL.
   public var killGrace: TimeInterval = 2
+  private let validated = ValidatedPolicies()
   public init(sandboxExec: String = "/usr/bin/sandbox-exec") { self.sandboxExec = sandboxExec }
 
   /// Confirms `sandbox-exec` exists and compiles `policy` by running `/usr/bin/true` under it.
-  public func checkSandbox(policy: String) throws {
+  /// A policy that passed once is not probed again. `template` names the policy's shape when only a
+  /// per-command value (such as the temporary folder) differs between otherwise equal policies.
+  public func checkSandbox(policy: String, template: String? = nil) throws {
+    let key = ValidatedPolicies.key(sandboxExec: sandboxExec, policy: template ?? policy)
+    if validated.contains(key), FileManager.default.isExecutableFile(atPath: sandboxExec) { return }
     guard FileManager.default.isExecutableFile(atPath: sandboxExec) else {
       throw ActionError(.sandboxUnavailable, "\(sandboxExec) is missing, so commands cannot be confined and do not run.")
     }
@@ -75,22 +93,27 @@ public struct CommandRunner: Sendable {
       let reason = probe.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
       throw ActionError(.sandboxUnavailable, "The command sandbox could not start\(reason.isEmpty ? "" : ": \(reason)"). The command did not run.")
     }
+    validated.insert(key)
   }
 
+  /// `cwdDescriptor`, when given, is an open directory the child starts in (`fchdir`), so the
+  /// folder the caller verified is the one the command runs in even if its path is swapped for a
+  /// link afterwards. The caller keeps ownership and closes it after this returns.
   public func run(
     command: String, cwd: String, policy: String, environment: [String: String], timeout: TimeInterval,
-    cancel: CancellationFlag
+    cancel: CancellationFlag, cwdDescriptor: Int32? = nil, policyTemplate: String? = nil
   ) throws -> CommandOutput {
-    try checkSandbox(policy: policy)
+    try checkSandbox(policy: policy, template: policyTemplate)
     return try spawnAndWait(
       arguments: [sandboxExec, "-p", policy, shell, "-f", "-c", command], environment: environment, cwd: cwd,
-      timeout: timeout, cancel: cancel)
+      timeout: timeout, cancel: cancel, cwdDescriptor: cwdDescriptor)
   }
 
   /// Spawns `arguments` in a new process group with only stdin, stdout and stderr inherited,
   /// keeps each stream's last 64 KiB, and ends the whole group on timeout, cancel or exit.
   func spawnAndWait(
-    arguments: [String], environment: [String: String], cwd: String, timeout: TimeInterval, cancel: CancellationFlag
+    arguments: [String], environment: [String: String], cwd: String, timeout: TimeInterval, cancel: CancellationFlag,
+    cwdDescriptor: Int32? = nil
   ) throws -> CommandOutput {
     let started = Date()
     var outPipe: [Int32] = [0, 0]
@@ -107,7 +130,11 @@ public struct CommandRunner: Sendable {
     posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", O_RDONLY, 0)
     posix_spawn_file_actions_adddup2(&actions, outPipe[1], 1)
     posix_spawn_file_actions_adddup2(&actions, errPipe[1], 2)
-    posix_spawn_file_actions_addchdir_np(&actions, cwd)
+    if let cwdDescriptor {
+      posix_spawn_file_actions_addfchdir_np(&actions, cwdDescriptor)
+    } else {
+      posix_spawn_file_actions_addchdir_np(&actions, cwd)
+    }
 
     var attributes: posix_spawnattr_t?
     posix_spawnattr_init(&attributes)

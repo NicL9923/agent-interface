@@ -117,7 +117,7 @@ import XCTest
     selectSettingsTab(app, "Tools")
     XCTAssertTrue(app.buttons["Retry loading tools"].waitForExistence(timeout: 10))
     XCTAssertFalse(app.buttons["saveChanges"].isEnabled)
-    XCTAssertFalse(app.staticTexts["No tools were reported by Hermes."].exists)
+    XCTAssertFalse(app.staticTexts["No tools were reported by the server."].exists)
   }
   func testShapeChoicesFromEachGroupSaveAndRemainSelected() {
     let app = app()
