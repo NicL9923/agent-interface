@@ -203,6 +203,24 @@ private typealias Check = @MainActor (Data) throws -> Void
     "preferences": check(Preferences.self) {
       XCTAssertEqual($0.presentation, "advanced"); XCTAssertEqual($0.startPage, "today"); XCTAssertEqual($0.notifications?.quietStart, "22:00")
     },
+    "provider-accounts": check(ProviderAccountsOverview.self) {
+      XCTAssertTrue($0.canManageHousehold)
+      XCTAssertEqual($0.accounts.first?.id, "cred-codex-1")
+      XCTAssertEqual($0.accounts.first?.useHostHome, true)
+      XCTAssertEqual($0.methods.map(\.harness), ["codex", "claude-code"])
+      XCTAssertEqual($0.methods.first?.cliVersion, "0.119.0")
+      XCTAssertEqual($0.methods.first?.update?.latestVersion, "0.120.0")
+      XCTAssertEqual($0.methods.first?.update?.updateAvailable, true)
+      XCTAssertEqual($0.methods.first?.update?.canUpdate, true)
+      XCTAssertEqual($0.methods.last?.update?.updateAvailable, false)
+    },
+    "provider-update": check(ProviderUpdateResult.self) {
+      XCTAssertEqual($0.message, "Updated Codex to v0.120.0.")
+      XCTAssertEqual($0.method.harness, "codex")
+      XCTAssertEqual($0.method.cliVersion, "0.120.0")
+      XCTAssertEqual($0.method.update?.state, "succeeded")
+      XCTAssertEqual($0.method.update?.updateAvailable, false)
+    },
     "native-routes": check(DirectRoutesResponse.self) {
       XCTAssertEqual($0.routes.map(\.kind), [.lan, .tailnet])
       XCTAssertEqual($0.routes.first?.url, URL(string: "https://127.0.0.1:3443"))

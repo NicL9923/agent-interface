@@ -298,6 +298,58 @@ final class SettingsParityTests: XCTestCase {
     XCTAssertTrue(ModelPickerRules.starDisabled(saving: true, favoriteCount: 3, isFavorite: true))
     XCTAssertTrue(ModelPickerRules.starDisabled(saving: false, favoriteCount: 100, isFavorite: false))
     XCTAssertFalse(ModelPickerRules.starDisabled(saving: false, favoriteCount: 100, isFavorite: true), "A full list can still remove a favorite")
+    XCTAssertFalse(ModelPickerRules.showFilterPills(providerCount: 1, query: ""))
+    XCTAssertTrue(ModelPickerRules.showFilterPills(providerCount: 2, query: ""))
+    XCTAssertFalse(ModelPickerRules.showFilterPills(providerCount: 2, query: "sonnet"))
+    let codex = ModelProviderInfo(id: "openai", name: "OpenAI", aliases: nil, harness: "codex", authenticated: true, connection: nil, warning: nil, models: [])
+    let claude = ModelProviderInfo(id: "anthropic", name: "Anthropic", aliases: nil, harness: "claude-code", authenticated: true, connection: nil, warning: nil, models: [])
+    XCTAssertEqual(ModelPickerRules.effectiveFilter(active: "codex:openai", providers: [codex, claude]), "codex:openai")
+    XCTAssertEqual(ModelPickerRules.effectiveFilter(active: "antigravity:google", providers: [codex, claude]), "all")
+  }
+  func testModelCatalogAndInferenceCacheClearsExplicitly() {
+    let store = AppStore()
+    let catalog = ModelCatalog(providers: [
+      ModelProviderInfo(id: "openai", name: "OpenAI", aliases: nil, harness: "codex", authenticated: true, connection: nil, warning: nil, models: [
+        ModelInfo(id: "gpt-5", name: "GPT-5", available: true),
+      ]),
+    ])
+    let inference = InferenceSettings(reasoning: "high", speed: "fast")
+    store.setCachedModelCatalog(catalog, botId: "ranch", scopeAll: true)
+    store.setCachedInferenceSettings(inference, botId: "ranch")
+    XCTAssertEqual(store.cachedModelCatalog(botId: "ranch", scopeAll: true)?.providers.first?.id, "openai")
+    XCTAssertNil(store.cachedModelCatalog(botId: "other", scopeAll: true))
+    XCTAssertEqual(store.cachedInferenceSettings(botId: "ranch"), inference)
+    store.clearModelCache()
+    XCTAssertNil(store.cachedModelCatalog(botId: "ranch", scopeAll: true))
+    XCTAssertNil(store.cachedInferenceSettings(botId: "ranch"))
+  }
+  func testProviderCliUpdateRulesMatchWebPanel() {
+    let updatable = ProviderMethodInfo(
+      harness: "codex", displayName: "Codex", vendor: "openai", cliAvailable: true, cliVersion: "0.119.0",
+      sources: ["cli_login"], update: ProviderUpdateInfo(latestVersion: "0.120.0", updateAvailable: true, canUpdate: true, state: "idle")
+    )
+    let upToDate = ProviderMethodInfo(
+      harness: "claude-code", displayName: "Claude Code", vendor: "anthropic", cliAvailable: true, cliVersion: "2.1.50",
+      sources: ["cli_login"], update: ProviderUpdateInfo(latestVersion: "2.1.50", updateAvailable: false, canUpdate: false, state: "idle")
+    )
+    let installedNoCheck = ProviderMethodInfo(
+      harness: "pi", displayName: "Pi", vendor: "openai", cliAvailable: true, cliVersion: "1.0.0", sources: ["stored_key"]
+    )
+    let missing = ProviderMethodInfo(
+      harness: "grok", displayName: "Grok", vendor: "xai", cliAvailable: false, cliReason: "Not installed", sources: ["stored_key"]
+    )
+    XCTAssertTrue(ProviderUpdateRules.canUpdate(method: updatable, canManageHousehold: true))
+    XCTAssertFalse(ProviderUpdateRules.canUpdate(method: updatable, canManageHousehold: false))
+    XCTAssertEqual(ProviderUpdateRules.subtitle(for: updatable), "Update available: v0.120.0")
+    XCTAssertEqual(ProviderUpdateRules.updateButtonLabel(for: updatable, updating: false), "Update to v0.120.0")
+    XCTAssertEqual(ProviderUpdateRules.updateButtonLabel(for: updatable, updating: true), "Updating…")
+    XCTAssertEqual(ProviderUpdateRules.statusBadge(for: updatable), .init(label: "v0.120.0 available", tone: .update))
+    XCTAssertEqual(ProviderUpdateRules.subtitle(for: upToDate), "Up to date")
+    XCTAssertEqual(ProviderUpdateRules.statusBadge(for: upToDate), .init(label: "Up to date", tone: .connected))
+    XCTAssertEqual(ProviderUpdateRules.subtitle(for: installedNoCheck), "Installed")
+    XCTAssertEqual(ProviderUpdateRules.statusBadge(for: installedNoCheck), .init(label: "Ready", tone: .connected))
+    XCTAssertEqual(ProviderUpdateRules.subtitle(for: missing), "Not installed")
+    XCTAssertEqual(ProviderUpdateRules.statusBadge(for: missing), .init(label: "Unavailable", tone: .unavailable))
   }
 
   // MARK: Integrations

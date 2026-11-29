@@ -182,6 +182,12 @@ struct ConversationView: View {
     .onChange(of: findQuery) { _, _ in findTarget = nil }
     .onChange(of: store.chatErrorBanner) { _, shown in announceBanner(shown) }
     .task(id: "\(findOpen):\(findQuery)") { await searchHistory() }
+    .task(id: "\(bot.id):\(modelShown):\(store.connected):\(store.scope ?? "")") {
+      guard modelShown, store.connected, !store.sessionExpired, store.supports(.botConfiguration) else { return }
+      async let catalog: Void = store.prefetchModelCatalog(botId: bot.id, scopeAll: true)
+      async let inference: Void = store.prefetchInferenceSettings(botId: bot.id)
+      _ = await (catalog, inference)
+    }
     // Handoff to another device, and the assistant on screen for Siri.
     .userActivity(ChatHandoff.activityType, isActive: store.api != nil && !store.sessionExpired) { activity in
       ChatHandoff.describe(activity, bot: bot, server: store.api?.baseURL)

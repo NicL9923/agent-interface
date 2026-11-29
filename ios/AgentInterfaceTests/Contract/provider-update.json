@@ -1,0 +1,25 @@
+{
+  "request": "POST /api/provider-accounts/providers/codex/update",
+  "response": {
+    "method": {
+      "harness": "codex",
+      "displayName": "Codex",
+      "vendor": "openai",
+      "cliAvailable": true,
+      "cliVersion": "0.120.0",
+      "sources": ["cli_login", "stored_key", "host_env"],
+      "defaultEnvVar": "OPENAI_API_KEY",
+      "hostLoginDetected": true,
+      "hostLoginLabel": "one@localhost.invalid",
+      "update": {
+        "latestVersion": "0.120.0",
+        "updateAvailable": false,
+        "canUpdate": false,
+        "state": "succeeded",
+        "startedAt": "2026-10-01T12:00:00.000Z",
+        "finishedAt": "2026-10-01T12:00:00.000Z"
+      }
+    },
+    "message": "Updated Codex to v0.120.0."
+  }
+}

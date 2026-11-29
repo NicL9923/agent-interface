@@ -51,6 +51,7 @@ final class AppStore: NSObject, ASWebAuthenticationPresentationContextProviding 
     groupCatalog = nil
     accountUsage = nil
     accountUsageReadAt = nil
+    clearModelCache()
     // Only a loaded account replaces it; launching, before the account loads, leaves it alone.
     if let next { UserDefaults.standard.set(next, forKey: DeviceDefaults.signedInScope) }
     additions = savedAdditions()
@@ -240,6 +241,11 @@ final class AppStore: NSObject, ASWebAuthenticationPresentationContextProviding 
   @ObservationIgnored var accountUsageGeneration = 0
   /// When `accountUsage` was last read, for refreshing it once it is a minute old.
   @ObservationIgnored var accountUsageReadAt: Date?
+  /// In-memory model catalog and inference caches, mirroring web `src/app/model-cache.ts` so the picker opens immediately.
+  @ObservationIgnored var modelCatalogCache: [String: ModelCatalog] = [:]
+  @ObservationIgnored var modelCatalogInflight: [String: Task<ModelCatalog, Error>] = [:]
+  @ObservationIgnored var inferenceSettingsCache: [String: InferenceSettings] = [:]
+  @ObservationIgnored var inferenceSettingsInflight: [String: Task<InferenceSettings, Error>] = [:]
   /// The account scope whose household stream has sent a `groups` notice: that server pushes catalog changes.
   var groupNoticeScope: String?
   @ObservationIgnored var groupLoadId = UUID()

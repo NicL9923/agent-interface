@@ -11,6 +11,17 @@
   (macOS-only lockfile regeneration must not drop Linux binaries).
 - See `docs/Dependencies.md` for tool choices and `README.md` for validation.
 
+# Web and iOS parity
+
+- Always maintain feature parity between the web client (`src/`) and the native iOS client
+  (`ios/AgentInterface/`). Any user-facing feature, setting, API integration, or UX improvement
+  added on web must be implemented on iOS in the same PR (and vice versa), including matching
+  contract fixtures (`tests/native-contract.test.ts` and `ios/AgentInterfaceTests/Contract/*.json`)
+  and native unit/UI tests, unless explicitly scoped to one platform.
+- When an iOS change is meant to ship, bump `CURRENT_PROJECT_VERSION` in
+  `ios/tools/generate-project.mjs`, regenerate `ios/AgentInterface.xcodeproj`, and run the Mac
+  mini validation suite before archiving/publishing to TestFlight.
+
 # Repo-specific testing rules
 
 - Server tests run the real Fastify app with the in-memory store and a fake runtime that

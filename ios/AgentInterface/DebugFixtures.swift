@@ -471,6 +471,7 @@
     nonisolated(unsafe) static var preferencesFailures = ProcessInfo.processInfo.environment["AGENT_INTERFACE_UI_PREFERENCES_FAILURE"] == "1" ? 1 : 0
     nonisolated(unsafe) static var inference: [String: Any] = ["reasoning": "medium", "speed": "normal"]
     nonisolated(unsafe) static var ranchModel = (provider: "openrouter", model: "configured-model")
+    nonisolated(unsafe) static var providerCliUpdated = false
     /// Fixed, so opening the unread chat reads it until a newer reply arrives.
     static let personalReplyAt = ISO8601DateFormatter().string(from: Date().addingTimeInterval(-600))
     // Immutable JSON, read only by requests while FixtureProtocol.lock is held.
@@ -1372,11 +1373,114 @@
         bot.removeValue(forKey: "confirmModel")
         Self.createdBots.append(bot)
         object = bot
+      } else if path == "/api/provider-accounts" {
+        let codexVersion = Self.providerCliUpdated ? "0.120.0" : "0.119.0"
+        let codexUpdate: [String: Any] = [
+          "latestVersion": "0.120.0",
+          "updateAvailable": !Self.providerCliUpdated,
+          "canUpdate": !Self.providerCliUpdated,
+          "state": Self.providerCliUpdated ? "succeeded" : "idle",
+        ]
+        let claudeUpdate: [String: Any] = [
+          "latestVersion": "2.1.50",
+          "updateAvailable": false,
+          "canUpdate": false,
+          "state": "idle",
+        ]
+        object = [
+          "canManageHousehold": true,
+          "accounts": [
+            [
+              "id": "fixture-codex",
+              "label": "Household Codex",
+              "vendor": "openai",
+              "harnesses": ["codex"],
+              "source": "cli_login",
+              "useHostHome": true,
+              "scope": "household",
+              "mine": true,
+              "state": "connected",
+              "accountLabel": "test@localhost.invalid",
+              "usedBy": 1,
+              "canManage": true,
+            ],
+          ],
+          "methods": [
+            [
+              "harness": "codex",
+              "displayName": "Codex",
+              "vendor": "openai",
+              "cliAvailable": true,
+              "cliVersion": codexVersion,
+              "sources": ["cli_login", "stored_key"],
+              "hostLoginDetected": true,
+              "hostLoginLabel": "test@localhost.invalid",
+              "update": codexUpdate,
+            ],
+            [
+              "harness": "claude-code",
+              "displayName": "Claude Code",
+              "vendor": "anthropic",
+              "cliAvailable": true,
+              "cliVersion": "2.1.50",
+              "sources": ["cli_login", "stored_key"],
+              "update": claudeUpdate,
+            ],
+          ],
+        ]
+      } else if path == "/api/provider-accounts/providers/codex/update", method == "POST" {
+        Self.providerCliUpdated = true
+        object = [
+          "message": "Updated Codex to v0.120.0.",
+          "method": [
+            "harness": "codex",
+            "displayName": "Codex",
+            "vendor": "openai",
+            "cliAvailable": true,
+            "cliVersion": "0.120.0",
+            "sources": ["cli_login", "stored_key"],
+            "hostLoginDetected": true,
+            "hostLoginLabel": "test@localhost.invalid",
+            "update": [
+              "latestVersion": "0.120.0",
+              "updateAvailable": false,
+              "canUpdate": false,
+              "state": "succeeded",
+            ],
+          ],
+        ]
       } else if path == "/api/models" {
-        if Self.designFixture?["failModels"] as? Bool == true, Self.designFailures.insert("models").inserted {
+        let isRefresh = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems?.contains(where: { $0.name == "refresh" && $0.value == "1" }) == true
+        if Self.designFixture?["failModels"] as? Bool == true, !isRefresh {
           status = 503; object = ["error": Self.designFixture?["catalogError"] ?? "Models could not be loaded."]
         } else if let catalog = Self.designFixture?["catalog"] as? [String: Any] {
           object = catalog
+        } else if ProcessInfo.processInfo.environment["AGENT_INTERFACE_UI_MULTI_PROVIDER"] == "1" {
+          object = [
+            "provider": "openrouter",
+            "model": Self.ranchModel.model,
+            "providers": [
+              [
+                "id": "openrouter",
+                "name": "OpenRouter",
+                "harness": "codex",
+                "authenticated": true,
+                "models": [
+                  ["id": "configured-model", "name": "Configured model", "available": true],
+                  ["id": "fixture-fast", "name": "Fixture fast model", "available": true],
+                ],
+              ],
+              [
+                "id": "anthropic",
+                "name": "Anthropic",
+                "harness": "claude-code",
+                "authenticated": true,
+                "models": [
+                  ["id": "claude-sonnet", "name": "Claude Sonnet", "available": true],
+                ],
+              ],
+            ],
+          ]
         } else {
           object = ["provider": "openrouter", "model": Self.ranchModel.model, "providers": [
           ["id": "openrouter", "name": "OpenRouter", "authenticated": true, "models": [
