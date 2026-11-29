@@ -10,6 +10,10 @@ public final class FolderHandle: @unchecked Sendable {
   public let path: String
   let components: [String]
   let fd: Int32
+  /// Whether the folder's volume tells `Docs` from `docs`. Default APFS does not, so a request
+  /// that names the folder in other letters is still inside it; the read stays case-sensitive only
+  /// where the volume is.
+  let caseSensitive: Bool
   private let device: dev_t
   private let inode: ino_t
 
@@ -29,6 +33,8 @@ public final class FolderHandle: @unchecked Sendable {
     var info = stat()
     fstat(descriptor, &info)
     fd = descriptor
+    // 1 for a case-sensitive volume; 0, or a failed query, is treated as case-insensitive.
+    caseSensitive = fpathconf(descriptor, _PC_CASE_SENSITIVE) == 1
     device = info.st_dev
     inode = info.st_ino
   }
@@ -47,6 +53,12 @@ public final class FolderHandle: @unchecked Sendable {
   }
 
   struct FolderOpenRefusal: Error { var reason: String }
+
+  /// Whether `requested` (absolute components) names this folder or something below it.
+  func contains(_ requested: [String]) -> Bool {
+    guard requested.count >= components.count else { return false }
+    return zip(components, requested).allSatisfy { caseSensitive ? $0 == $1 : $0.lowercased() == $1.lowercased() }
+  }
 
   /// Walks `components` from `/` with `openat` and `O_NOFOLLOW | O_DIRECTORY` on every step.
   static func openWithoutLinks(_ components: [String]) throws -> Int32 {
@@ -109,9 +121,7 @@ public enum PathResolver {
     if let pattern = ProtectedPaths.match(components) {
       throw ActionError(.protectedPath, "\(ActionError.quoted(pattern.joined(separator: "/"))) is protected and never shared with assistants.")
     }
-    let containing = folders.filter {
-      components.count >= $0.components.count && Array(components.prefix($0.components.count)) == $0.components
-    }
+    let containing = folders.filter { $0.contains(components) }
     guard let folder = containing.max(by: { $0.components.count < $1.components.count }) else {
       throw ActionError(.outsideFolders, "\(ActionError.quoted("/" + components.joined(separator: "/"))) is outside the folders shared on this Mac.")
     }

@@ -29,6 +29,8 @@ public enum LinkCloseCode {
   public static let replaced = 4409
   /// Used by this app when it drops a silent socket.
   static let heartbeatTimeout = 4000
+  /// Used by this app when a send fails, so the socket is replaced and the journal resends.
+  static let sendFailed = 4001
 }
 
 public struct LinkClosed: Error, Equatable {
@@ -336,10 +338,20 @@ public actor LinkClient {
       try? journal.acknowledge(id: id)
       return
     }
-    try? await socket.send(LinkCodec.result(id: id, outcome: outcome))
+    do {
+      try await socket.send(LinkCodec.result(id: id, outcome: outcome))
+    } catch {
+      // A socket that cannot send is dead or going away. Close it so the loop reconnects; the
+      // result stays unacknowledged in the journal and goes out again after the next hello.
+      if !(error is CancellationError) { socket.close(code: LinkCloseCode.sendFailed) }
+    }
   }
 
   private func heartbeat(_ socket: LinkSocket, generation: Int) async -> Int? {
+    // Pings are tracked so none outlives this socket's session, and one still waiting when the
+    // next is due is replaced; the heartbeat timeout below is what ends a silent socket.
+    var pings: [Task<Void, Never>] = []
+    defer { pings.forEach { $0.cancel() } }
     while !Task.isCancelled {
       try? await Task.sleep(nanoseconds: UInt64(timing.heartbeatInterval * 1_000_000_000))
       if Task.isCancelled { return nil }
@@ -347,9 +359,18 @@ public actor LinkClient {
         socket.close(code: LinkCloseCode.heartbeatTimeout)
         return nil
       }
-      Task {
-        if (try? await socket.ping()) != nil { self.touch(generation: generation) }
-      }
+      pings.forEach { $0.cancel() }
+      pings = [
+        Task {
+          do {
+            try await socket.ping()
+            self.touch(generation: generation)
+          } catch {
+            // A ping that cannot be sent means the socket is gone; a cancelled one was replaced.
+            if !(error is CancellationError), !Task.isCancelled { socket.close(code: LinkCloseCode.sendFailed) }
+          }
+        }
+      ]
     }
     return nil
   }
