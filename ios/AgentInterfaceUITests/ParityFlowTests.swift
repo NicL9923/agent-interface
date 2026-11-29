@@ -428,9 +428,18 @@ import UIKit
     let app = XCUIApplication()
     app.launchEnvironment["AGENT_INTERFACE_UI_FIXTURE"] = "1"
     app.launchEnvironment["AGENT_INTERFACE_UI_RESET"] = "1"
+    app.launchEnvironment["AGENT_INTERFACE_UI_HOME"] = "1"
     app.launchEnvironment["AGENT_INTERFACE_UI_SCOPE"] = UUID().uuidString.lowercased()
     app.launchEnvironment["AGENT_INTERFACE_UI_MULTI_PROVIDER"] = "1"
     app.launch()
+    XCTAssertTrue(app.buttons["openSettings"].waitForExistence(timeout: 10))
+    app.openSettingsFromProfileMenu()
+    let advanced = app.switches["advancedDetails"]
+    XCTAssertTrue(advanced.waitForExistence(timeout: 5))
+    advanced.tapWhenReady()
+    XCTAssertTrue(advanced.wait(until: "value == %@", "1"))
+    closeSettings(app)
+    app.buttons["bot.ranch"].tapWhenReady()
     XCTAssertTrue(app.buttons["chatModel"].waitForExistence(timeout: 10))
     app.buttons["chatModel"].tapWhenReady()
     XCTAssertTrue(app.textFields["modelSearch"].waitForExistence(timeout: 10))
