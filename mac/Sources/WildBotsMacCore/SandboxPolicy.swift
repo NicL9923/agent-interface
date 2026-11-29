@@ -48,9 +48,6 @@ public enum SandboxPolicy {
       "(allow network-inbound (local ip))",
       "(allow network-bind (local ip))",
       "(allow network-outbound (literal \"/private/var/run/mDNSResponder\"))",
-      "; TLS: Apple's curl asks the trust evaluation agent about chains whose root is not in",
-      "; /etc/ssl/cert.pem, such as newer roots; without it those HTTPS requests fail with error 60.",
-      "(allow mach-lookup (global-name \"com.apple.TrustEvaluationAgent\"))",
       "",
       "; Developer tools: read and execute, never write.",
     ]

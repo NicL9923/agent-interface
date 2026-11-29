@@ -28,10 +28,6 @@ applies the last matching rule, so the denies at the end win.
   socket for DNS. Codex's full-network mode allows all `network-outbound`, which includes Unix
   domain sockets; WildBots does not, so a command cannot reach ssh-agent, Docker or other local
   daemons.
-- **TLS trust:** the `com.apple.TrustEvaluationAgent` Mach service. Apple's `/usr/bin/curl`
-  asks it to verify certificate chains whose root is missing from `/etc/ssl/cert.pem`. Without
-  it, HTTPS to sites on newer roots (example.com moved to SSL.com's 2022 ECC root) fails with
-  curl error 60, while sites on older roots still work.
 - **Developer tools, read and execute only:** `/opt/homebrew`, `/usr/local`, `/Library/Developer`,
   `/Library/Frameworks`, `/System/Library`, `/System/Cryptexes`, `/Applications/Xcode*.app`, the
   active developer directory, and in the home folder `.cargo`, `.rustup`, `.nvm`, `.pyenv`,
