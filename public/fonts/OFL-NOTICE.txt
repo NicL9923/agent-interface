@@ -1,0 +1,9 @@
+Self-hosted variable web fonts (Latin subsets) licensed under the SIL Open Font License, Version 1.1 (https://openfontlicense.org):
+
+- PlusJakartaSans-Variable.woff2
+  Copyright 2020 The Plus Jakarta Sans Project Authors (https://github.com/tokotype/PlusJakartaSans)
+  Source: @fontsource-variable/plus-jakarta-sans@5.3.0
+
+- JetBrainsMono-Variable.woff2
+  Copyright 2020 The JetBrains Mono Project Authors (https://github.com/JetBrains/JetBrainsMono)
+  Source: @fontsource-variable/jetbrains-mono@5.3.0
