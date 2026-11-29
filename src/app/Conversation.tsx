@@ -651,12 +651,14 @@ export const Conversation = memo(function Conversation({
                   assistantName={selected?.name}
                   disconnected={connectionLost}
                   report={setError}
+                  onDone={history.refresh}
                 />
                 {(conversation?.confirmations ?? []).map((item) => (
                   <ActionConfirmationCard
                     key={`${boot.user.id}:${botId}:confirm:${item.id}`}
                     item={item}
                     disabled={connectionLost}
+                    onDone={history.refresh}
                     onError={setError}
                   />
                 ))}
@@ -671,6 +673,7 @@ export const Conversation = memo(function Conversation({
                     supported={approvalsCap.supported}
                     unavailableReason={approvalsCap.reason}
                     report={setError}
+                    onDone={history.refresh}
                     leaving={leavingSince !== undefined}
                   />
                 ))}

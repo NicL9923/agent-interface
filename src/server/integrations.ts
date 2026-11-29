@@ -79,11 +79,15 @@ export async function installIntegrationsRoutes(
     return result;
   };
   apiRoute(app, "GET /integrations", {}, async (req) => {
-    const selectedProfile = z.object({ profile }).strict().parse(req.query).profile;
+    const { profile: selectedProfile, refresh } = z
+      .object({ profile, refresh: z.literal("1").optional() })
+      .strict()
+      .parse(req.query);
     const catalog = filterVisibility(
       (await request({
         operation: "list",
         profile: selectedProfile,
+        ...(refresh === "1" ? { refresh: true } : {}),
       })) as IntegrationCatalog,
       req,
     );

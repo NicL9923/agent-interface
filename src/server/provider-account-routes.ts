@@ -50,7 +50,13 @@ export function installProviderAccountRoutes(
     return options.service;
   };
 
-  apiRoute(app, "GET /provider-accounts", {}, async (req) => service().listOverview(actor(req)));
+  apiRoute(app, "GET /provider-accounts", {}, async (req) => {
+    const { refresh } = z
+      .object({ refresh: z.literal("1").optional() })
+      .strict()
+      .parse(req.query);
+    return service().listOverview(actor(req), { refresh: refresh === "1" });
+  });
   apiRoute(app, "POST /provider-accounts", { body: createBody }, async (req, body) =>
     service().createAccount(actor(req), body),
   );
@@ -70,6 +76,10 @@ export function installProviderAccountRoutes(
   apiRoute(app, "POST /provider-accounts/:id/sign-out", {}, async (req) =>
     service().signOut(actor(req), accountId.parse(req.params).id),
   );
+  apiRoute(app, "POST /provider-accounts/providers/:harness/update", {}, async (req) => {
+    const { harness } = z.object({ harness: z.enum(NATIVE_HARNESS_KINDS) }).parse(req.params);
+    return service().updateProvider(actor(req), harness);
+  });
   apiRoute(app, "GET /provider-accounts/flows/:flowId", {}, async (req) =>
     service().getFlow(actor(req), flowId.parse(req.params).flowId),
   );

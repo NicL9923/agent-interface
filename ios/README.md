@@ -66,8 +66,6 @@ with the chosen look and a retry. Portraits are added after creation. In Setting
 **Following N assistants** opens one list of assistants to follow, and **Home
 sections** lists each section with its count. Tap a section to rename it, choose its
 assistants or delete it. An assistant belongs to one section, so choosing it moves it.
-Settings and Hermes updates show when the running and offered Hermes revisions were
-released, with the short commit hash as a detail.
 
 A conversation's header shows only the back button and the assistant's live avatar
 and name. Tap it for the assistant's card: Find in loaded messages, Pin, Artifacts

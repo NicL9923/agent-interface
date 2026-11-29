@@ -2,6 +2,7 @@
 import { act, createElement } from "react";
 import type { Root } from "react-dom/client";
 import { beforeEach, expect, it, vi } from "vitest";
+import { clearModelCache } from "../src/app/model-cache";
 import { ModelSelector } from "../src/components/ModelSelector";
 import { api, write } from "../src/client-api";
 import type { ModelCatalog } from "../src/shared/types";
@@ -37,6 +38,7 @@ let root: Root;
 const onChange = vi.fn(),
   onFavoritesSaved = vi.fn();
 beforeEach(() => {
+  clearModelCache();
   vi.clearAllMocks();
   vi.mocked(api).mockReset().mockResolvedValue(catalog);
   vi.mocked(write).mockReset();

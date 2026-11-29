@@ -7,6 +7,11 @@ import { visibleBots } from "./bot-access.js";
 import { mapLimit } from "./concurrency.js";
 import { httpError } from "./http-error.js";
 import type { ProviderAccountsService } from "./provider-accounts.js";
+import {
+  probeNativeAccountUsage,
+  type ProviderUsageAccountTarget,
+  type ProviderUsageProbeResult,
+} from "./provider-usage.js";
 import type { Store } from "./store.js";
 import type { Runtime } from "../shared/types.js";
 import type { ExperienceResult } from "../shared/experience.js";
@@ -94,12 +99,22 @@ export async function installAccountUsageRoutes(
   store: Store,
   nowOrOptions:
     | (() => number)
-    | { now?: () => number; providerAccounts?: ProviderAccountsService } = () => Date.now(),
+    | {
+        now?: () => number;
+        providerAccounts?: ProviderAccountsService;
+        probeNativeUsage?: (
+          target: ProviderUsageAccountTarget,
+        ) => Promise<ProviderUsageProbeResult>;
+      } = () => Date.now(),
 ) {
   const now =
     typeof nowOrOptions === "function" ? nowOrOptions : (nowOrOptions.now ?? (() => Date.now()));
   const providerAccounts =
     typeof nowOrOptions === "function" ? undefined : nowOrOptions.providerAccounts;
+  const probeNative =
+    typeof nowOrOptions === "function"
+      ? probeNativeAccountUsage
+      : (nowOrOptions.probeNativeUsage ?? probeNativeAccountUsage);
   const lists = new Kept<Listed[]>(now);
   const snapshots = new Kept<AccountSnapshot>(now);
   // Keyed by the account, so a reset through one sign-in also waits for one through another.
@@ -248,10 +263,8 @@ export async function installAccountUsageRoutes(
       const userId = signedIn(req).id;
       const bots = await visibleBots(runtime, store, userId);
       const visibleIds = new Set(bots.map((bot) => bot.id));
-      const overview = await providerAccounts.listOverview({
-        userId,
-        canManageHousehold: false,
-      });
+      const actor = { userId, canManageHousehold: false };
+      const overview = await providerAccounts.listOverview(actor, { autoCheck: false });
       const nowIso = new Date(now()).toISOString();
       const cutoff7d = now() - 7 * 86_400_000;
       const cutoff30d = now() - 30 * 86_400_000;
@@ -267,7 +280,7 @@ export async function installAccountUsageRoutes(
           .get(...botIds, since) as { turns: number };
         return row.turns;
       };
-      const harnessProvider = (harness: string) =>
+      const harnessProvider = (harness: string, vendor: string) =>
         harness === "codex"
           ? "openai-codex"
           : harness === "claude-code"
@@ -276,10 +289,12 @@ export async function installAccountUsageRoutes(
               ? "xai"
               : harness === "antigravity"
                 ? "antigravity"
-                : harness;
-      const nativeAccounts: UsageAccount[] = overview.accounts.map((acc) => {
-        const assignedBotIds = store.managedBots
-          .listManagedBots()
+                : vendor === "openrouter"
+                  ? "openrouter"
+                  : harness;
+      const managedBots = store.managedBots.listManagedBots();
+      const nativeAccounts: UsageAccount[] = await mapLimit(overview.accounts, 4, async (acc) => {
+        const assignedBotIds = managedBots
           .filter(
             (bot) =>
               bot.archivedAt == null &&
@@ -296,28 +311,62 @@ export async function installAccountUsageRoutes(
             : acc.source === "stored_key"
               ? "API key"
               : "Host environment";
+        const key = createHash("sha256").update(`native:${acc.id}`).digest("hex").slice(0, 32);
+        const provider = harnessProvider(acc.harnesses[0] ?? acc.vendor, acc.vendor);
+        const target =
+          acc.state === "connected"
+            ? providerAccounts.resolveUsageTarget(actor, acc.id)
+            : undefined;
+        const liveSnapshot = target
+          ? await snapshots.get(
+              `native:${acc.id}`,
+              maxAge,
+              async (): Promise<AccountSnapshot> => {
+                const probed = await probeNative(target).catch((): ProviderUsageProbeResult => ({
+                  windows: [],
+                  transient: true,
+                }));
+                return {
+                  key,
+                  provider,
+                  plan: probed.plan ?? null,
+                  title: acc.label,
+                  fetchedAt: new Date(now()).toISOString(),
+                  windows: probed.windows,
+                  details: probed.details ?? [],
+                  unavailableReason: probed.unavailableReason ?? null,
+                  bankedResets: probed.bankedResets ?? 0,
+                  identity: null,
+                  transient: probed.transient,
+                };
+              },
+              (value) => (value.transient ? USAGE_REFRESH_MS : USAGE_KEPT_MS),
+            )
+          : undefined;
         const details = [
           `${sourceLabel} · ${acc.scope === "household" ? "Household" : "Personal"}`,
           `${turns7d} turn${turns7d === 1 ? "" : "s"} in 7 days · ${turns30d} in 30 days`,
+          ...(liveSnapshot?.details ?? []),
           ...(acc.detail ? [acc.detail] : []),
         ];
         return {
-          key: createHash("sha256").update(`native:${acc.id}`).digest("hex").slice(0, 32),
-          provider: harnessProvider(acc.harnesses[0] ?? acc.vendor),
-          plan: acc.label,
+          key,
+          provider,
+          plan: liveSnapshot?.plan ?? acc.label,
           title: acc.label,
-          fetchedAt: acc.checkedAt ?? nowIso,
-          windows: [],
+          fetchedAt: liveSnapshot?.fetchedAt ?? acc.checkedAt ?? nowIso,
+          windows: liveSnapshot?.windows ?? [],
           details,
           unavailableReason:
-            acc.state === "connected"
-              ? null
-              : acc.detail || `Account status: ${acc.state.replace(/_/g, " ")}.`,
-          bankedResets: 0,
+            acc.state !== "connected"
+              ? acc.detail || `Account status: ${acc.state.replace(/_/g, " ")}.`
+              : (liveSnapshot?.unavailableReason ?? null),
+          bankedResets: liveSnapshot?.bankedResets ?? 0,
           botIds: assignedBotIds,
           fallbackOnly: false,
         };
       });
+      nativeAccounts.sort((a, b) => used(b) - used(a) || a.provider.localeCompare(b.provider));
       return { accounts: nativeAccounts, unavailableBots };
     }
     return { accounts, unavailableBots };

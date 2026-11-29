@@ -36,6 +36,7 @@ export function ApprovalCard({
   supported,
   unavailableReason,
   report,
+  onDone,
   leaving = false,
 }: {
   approval: Approval;
@@ -46,6 +47,7 @@ export function ApprovalCard({
   supported: boolean;
   unavailableReason?: string;
   report: (message: string) => void;
+  onDone?: () => void;
   /** Hermes no longer lists it; the card folds away for a moment before it goes. */
   leaving?: boolean;
 }) {
@@ -105,6 +107,7 @@ export function ApprovalCard({
       const sent: ApprovalAttempt = { ...next, state: "sent" };
       saved.save(sent);
       setAttempt(sent);
+      onDone?.();
       reactAvatar(botId, value === "approved" ? "cheer" : "nod");
       if (value === "denied") {
         rememberDecline(botId, approval.id);

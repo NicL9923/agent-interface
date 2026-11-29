@@ -14,8 +14,11 @@ import type {
   ProviderAccountsOverview,
   ProviderLoginFlow,
   ProviderMethodInfo,
+  ProviderUpdateResult,
   UpdateProviderAccountInput,
 } from "../shared/provider-accounts.js";
+import type { ProviderUsageAccountTarget } from "./provider-usage.js";
+import type { ProviderUpdater } from "./provider-updates.js";
 import {
   accountAuthRoot,
   BILLING_FLIP_ENVIRONMENT,
@@ -55,6 +58,8 @@ export interface ProviderAccountsOptions {
   probeTtlMs?: number;
   /** Bound on each probe or host-login check in the overview. Default 4 seconds. */
   probeTimeoutMs?: number;
+  /** Optional CLI version checker and updater (enabled in the live server). */
+  updater?: ProviderUpdater;
   /** Called after an account's auth changes, so cached catalogs and warm sessions refresh. */
   onChanged?: (credential: CredentialRecord) => void;
 }
@@ -117,6 +122,7 @@ export function createProviderAccounts({
   flowTtlMs = DEFAULT_FLOW_TTL_MS,
   probeTtlMs = DEFAULT_PROBE_TTL_MS,
   probeTimeoutMs = DEFAULT_PROBE_TIMEOUT_MS,
+  updater,
   onChanged,
 }: ProviderAccountsOptions) {
   const authRoot = join(resolve(workspaceRoot), "auth");
@@ -124,6 +130,7 @@ export function createProviderAccounts({
   const starting = new Set<string>();
   const probes = new Map<string, { at: number; value: Promise<HarnessProbeResult> }>();
   const hostLogins = new Map<string, { at: number; value: Promise<HarnessAuthStatus> }>();
+  const accountChecks = new Map<string, { at: number; value: Promise<HarnessAuthStatus> }>();
   const registered = HARNESS_DRIVER_IDS.flatMap((id) => (drivers[id] ? [drivers[id]] : []));
 
   const harnessOf = (credential: CredentialRecord): NativeHarnessKind =>
@@ -250,9 +257,14 @@ export function createProviderAccounts({
   async function methodFor(
     driver: HarnessDriver,
     includeHostLogin: boolean,
+    refresh = false,
   ): Promise<ProviderMethodInfo> {
     const harness: NativeHarnessKind = driver.id;
     const method = PROVIDER_METHODS[harness];
+    if (refresh) {
+      probes.delete(harness);
+      hostLogins.delete(harness);
+    }
     const probed = await withDeadline(
       cached(probes, harness, () => driver.probe()).catch((): HarnessProbeResult => ({
         available: false,
@@ -265,12 +277,12 @@ export function createProviderAccounts({
       }),
     );
     // The host's own CLI login is only surfaced to household admins, checked with host API keys stripped.
-    const hostStatus =
+    const [hostStatus, update] = await Promise.all([
       includeHostLogin &&
       probed.available &&
       method.sources.includes("cli_login") &&
       driver.auth?.status
-        ? await withDeadline(
+        ? withDeadline(
             cached(hostLogins, harness, () =>
               driver.auth!.status!({
                 unsetEnv: [...(BILLING_FLIP_ENVIRONMENT[harness] ?? [])],
@@ -279,7 +291,15 @@ export function createProviderAccounts({
             probeTimeoutMs,
             (): HarnessAuthStatus => ({ state: "unavailable" }),
           )
-        : undefined;
+        : Promise.resolve(undefined),
+      updater
+        ? withDeadline(
+            updater.inspect(harness, probed.version, { refresh }).catch(() => undefined),
+            probeTimeoutMs,
+            () => undefined,
+          )
+        : Promise.resolve(undefined),
+    ]);
     return {
       harness,
       displayName: driver.displayName,
@@ -297,6 +317,7 @@ export function createProviderAccounts({
               : {}),
           }
         : {}),
+      ...(update ? { update } : {}),
     };
   }
 
@@ -472,19 +493,93 @@ export function createProviderAccounts({
   // --- Public operations -----------------------------------------------------------------------
 
   return {
-    async listOverview(actor: ProviderAccountActor): Promise<ProviderAccountsOverview> {
-      const accounts = store.managedBots
+    async listOverview(
+      actor: ProviderAccountActor,
+      options: { refresh?: boolean; autoCheck?: boolean } = {},
+    ): Promise<ProviderAccountsOverview> {
+      const refresh = options.refresh === true;
+      const autoCheck = options.autoCheck !== false;
+      const visibleCredentials = store.managedBots
         .listCredentials()
-        .filter((credential) => visible(credential, actor))
-        .map((credential) => toAccount(credential, actor));
+        .filter((credential) => visible(credential, actor));
+      const checkedCredentials = autoCheck
+        ? await Promise.all(
+            visibleCredentials.map(async (credential) => {
+              // Skip if checked recently unless an explicit refresh was requested.
+              const fresh =
+                !refresh &&
+                credential.checkedAt !== undefined &&
+                now() - credential.checkedAt < probeTtlMs;
+              if (fresh) return credential;
+              if (refresh) accountChecks.delete(credential.id);
+              const status = await withDeadline(
+                cached(accountChecks, credential.id, () => check(credential)).catch(
+                  (): HarnessAuthStatus | undefined => undefined,
+                ),
+                probeTimeoutMs,
+                () => undefined,
+              );
+              return status ? record(credential, status) : credential;
+            }),
+          )
+        : visibleCredentials;
+      const accounts = checkedCredentials.map((credential) => toAccount(credential, actor));
       const methods = await Promise.all(
-        registered.map((driver) => methodFor(driver, actor.canManageHousehold)),
+        registered.map((driver) => methodFor(driver, actor.canManageHousehold, refresh)),
       );
       return {
         accounts,
         methods,
         canManageHousehold: actor.canManageHousehold,
       };
+    },
+
+    async updateProvider(
+      actor: ProviderAccountActor,
+      harnessInput: string,
+    ): Promise<ProviderUpdateResult> {
+      if (!actor.canManageHousehold) {
+        throw forbidden("Only a household admin can update provider CLIs.");
+      }
+      const harness = normalizeHarnessId(harnessInput);
+      const driver = harness && drivers[harness];
+      if (!harness || !driver) throw new NotFound("Provider not found.");
+      if (!updater) {
+        throw new Conflict("Provider updates are unavailable on this runtime.");
+      }
+      const before = await driver.probe().catch((): HarnessProbeResult => ({ available: false }));
+      const outcome = await updater.update(harness, before.version);
+      probes.delete(harness);
+      hostLogins.delete(harness);
+      driver.invalidateModels?.();
+      const method = await methodFor(driver, actor.canManageHousehold, true);
+      return { method, message: outcome.message };
+    },
+
+    resolveUsageTarget(
+      actor: ProviderAccountActor,
+      id: string,
+    ): ProviderUsageAccountTarget | undefined {
+      const credential = store.managedBots.getCredential(id);
+      if (!credential || !visible(credential, actor)) return undefined;
+      const harness = harnessOf(credential);
+      const source = credentialSourceOf(credential);
+      try {
+        const ctx = authContext(credential);
+        return {
+          harness,
+          vendor: credential.vendor,
+          source,
+          env: ctx.env,
+          unsetEnv: ctx.unsetEnv,
+        };
+      } catch {
+        return {
+          harness,
+          vendor: credential.vendor,
+          source,
+        };
+      }
     },
 
     async createAccount(

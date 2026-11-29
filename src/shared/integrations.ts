@@ -95,6 +95,8 @@ export interface IntegrationRequest {
   canManageHousehold?: boolean;
   callbackUrl?: string;
   redirectUri?: string;
+  /** Forces fresh connection checks instead of reusing recently cached check results. */
+  refresh?: boolean;
 }
 
 /** The add-on's native ask method. src/hermes/integrations.py CONNECTION_REQUEST must match; tests check. */

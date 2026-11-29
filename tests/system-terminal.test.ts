@@ -71,10 +71,10 @@ it(
       throw new Error("The independent tmux supervisor did not start");
     };
 
-    const attach = () => {
+    const attach = (envOverride?: NodeJS.ProcessEnv) => {
       const proc = spawn("bun", baseArgs, {
         stdio: ["pipe", "pipe", "pipe"],
-        env: {
+        env: envOverride ?? {
           ...process.env,
           HERMES_TOKEN: "PRIVATE_SERVICE_FIXTURE",
           OPENAI_API_KEY: "PRIVATE_PROVIDER_FIXTURE",
@@ -152,12 +152,15 @@ it(
       first.kill("SIGKILL");
       await new Promise((r) => first.once("exit", r));
 
-      const second = attach();
+      // Re-attach with USER and SHELL stripped (matching SystemTerminal.attach in production)
+      // to verify Bun's os.userInfo() "unknown" fallback never breaks shell launch.
+      const second = attach({ PATH: process.env.PATH, LANG: process.env.LANG });
       send(second, {
         type: "input",
-        data: `printf '\\nPERSIST=%s\\n' "$COMPUTER_PERSISTED"\n`,
+        data: `printf '\\nPERSIST=%s SHELL=%s\\n' "$COMPUTER_PERSISTED" "$SHELL"\n`,
       });
-      await waitOutput(second, "PERSIST=shared-🌵");
+      const secondOut = await waitOutput(second, "PERSIST=shared-🌵 SHELL=/");
+      expect(secondOut).not.toContain("SHELL=unknown");
 
       send(second, { type: "input", data: "sleep 30\n" });
       await new Promise((r) => setTimeout(r, 200));

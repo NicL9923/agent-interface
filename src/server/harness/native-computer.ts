@@ -300,6 +300,14 @@ export class TcpRfbBridge extends EventEmitter {
     return this.socket.writableLength;
   }
 
+  pause() {
+    if (this.readyState !== WebSocket.CLOSED && !this.socket.destroyed) this.socket.pause();
+  }
+
+  resume() {
+    if (this.readyState !== WebSocket.CLOSED && !this.socket.destroyed) this.socket.resume();
+  }
+
   send(data: RawData, _options?: { binary?: boolean }) {
     if (this.readyState !== WebSocket.OPEN) return;
     if (Buffer.isBuffer(data)) this.socket.write(data);

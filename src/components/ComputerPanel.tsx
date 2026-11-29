@@ -701,6 +701,7 @@ function DesktopView({
       const taken = action === "take" && next.control.kind === "human" && !!next.control.mine;
       setControlling(taken);
       client.viewOnly = !taken;
+      if (taken) client.focus();
     } catch (cause) {
       if (epoch === attachmentEpoch.current)
         setError(

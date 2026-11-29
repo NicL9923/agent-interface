@@ -221,7 +221,7 @@ export interface HarnessRuntimeOptions {
 const DEFAULT_GROUP_SESSION_IDLE_TTL_MS = 2 * 60_000;
 const DEFAULT_FALLBACK_COOLDOWN_MS = 5 * 60_000;
 const QUOTA_OR_RATE_LIMIT_ERROR =
-  /\b(?:RESOURCE_EXHAUSTED|429|quota(?:\s+exceeded|\s+exhausted|\s+limit)?|check quota|rate[_\s-]?limit(?:ed|s)?|too many requests)\b/i;
+  /\b(?:RESOURCE_EXHAUSTED|QUOTA_EXHAUSTED|429|quota(?:\s+for\s+this\s+period|\s+exceeded|\s+exhausted|\s+limit)?|usage\s+limit|check quota|rate[_\s-]?limit(?:ed|s)?|too many requests)\b/i;
 
 function isQuotaOrRateLimitError(message: string | undefined): boolean {
   return Boolean(message && QUOTA_OR_RATE_LIMIT_ERROR.test(message));
@@ -361,7 +361,7 @@ export function createHarnessRuntime({
   });
   const { authRoot, cwdFor, normalizedFiles, driverInput } = workspaceFiles;
 
-  function changed(botId: string, kind?: "inflight", turnVersion?: string) {
+  function changed(botId: string, kind?: "inflight" | "urgent", turnVersion?: string) {
     for (const listener of watching.get(botId) ?? []) listener(kind, turnVersion);
   }
 
@@ -382,9 +382,9 @@ export function createHarnessRuntime({
     for (const restored of turnFollowers.get(botId) ?? []) restored();
   }
 
-  function structural(botId: string, turn?: ActiveTurn) {
+  function structural(botId: string, turn?: ActiveTurn, urgent = false) {
     const generation = store.queue.bumpVersion(botId);
-    changed(botId, undefined, turn ? `${bootId}:0:${generation}` : undefined);
+    changed(botId, urgent ? "urgent" : undefined, turn ? `${bootId}:0:${generation}` : undefined);
     if (turn) notifyTurnFollowers(botId);
   }
 
@@ -1058,8 +1058,8 @@ export function createHarnessRuntime({
           },
         });
         turn.activity.state = "waiting";
-        // Question cards require a conversation refetch even if the stream supports live turn rows.
-        structural(botId);
+        // Question cards require an immediate conversation refetch even if the stream supports live turn rows.
+        structural(botId, undefined, true);
         rosterChanged();
         return;
       }
@@ -2454,7 +2454,7 @@ export function createHarnessRuntime({
       } finally {
         pending.answering = false;
       }
-      structural(botId);
+      structural(botId, undefined, true);
       rosterChanged();
       if (current.terminal) terminal(current, current.terminal);
     },

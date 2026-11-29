@@ -2,9 +2,9 @@
 /** A bounded PTY attachment to an app-owned tmux server. Detach preserves the shell. */
 
 import { spawnSync } from "node:child_process";
-import { userInfo } from "node:os";
 import { isAbsolute } from "node:path";
 import { parseArgs } from "node:util";
+import { resolvePosixUser } from "./posix-user.js";
 
 declare const Bun: {
   spawn: (
@@ -37,13 +37,13 @@ interface BunTerminal {
 }
 
 function shellEnvironment(): Record<string, string> {
-  const account = userInfo();
+  const account = resolvePosixUser();
   // Never let service/provider credentials enter a human shell or the tmux server.
   return {
     HOME: account.homedir,
     USER: account.username,
     LOGNAME: account.username,
-    SHELL: account.shell || "/bin/bash",
+    SHELL: account.shell,
     PATH: process.env.PATH || "/usr/local/bin:/usr/bin:/bin",
     LANG: process.env.LANG || "C.UTF-8",
     TERM: "xterm-256color",

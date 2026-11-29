@@ -104,6 +104,7 @@ import type {
   ProviderAccount,
   ProviderAccountsOverview,
   ProviderLoginFlow,
+  ProviderUpdateResult,
   UpdateProviderAccountInput,
 } from "./provider-accounts.js";
 import type {
@@ -429,7 +430,10 @@ export interface ApiRoutes {
     };
     response: ModelCatalog;
   };
-  "GET /provider-accounts": { response: ProviderAccountsOverview };
+  "GET /provider-accounts": {
+    query: { refresh?: "1" };
+    response: ProviderAccountsOverview;
+  };
   "POST /provider-accounts": {
     body: CreateProviderAccountInput;
     response: { account: ProviderAccount; flow?: ProviderLoginFlow };
@@ -442,6 +446,7 @@ export interface ApiRoutes {
   "POST /provider-accounts/:id/check": { response: ProviderAccount };
   "POST /provider-accounts/:id/sign-in": { response: ProviderLoginFlow };
   "POST /provider-accounts/:id/sign-out": { response: ProviderAccount };
+  "POST /provider-accounts/providers/:harness/update": { response: ProviderUpdateResult };
   "GET /provider-accounts/flows/:flowId": { response: ProviderLoginFlow };
   "DELETE /provider-accounts/flows/:flowId": { response: ProviderLoginFlow };
   "POST /client-errors": { body: ClientErrorReport; response: Ok };
@@ -595,7 +600,10 @@ export interface ApiRoutes {
   };
 
   // --- Integrations ---
-  "GET /integrations": { query: { profile: string }; response: IntegrationCatalog };
+  "GET /integrations": {
+    query: { profile: string; refresh?: "1" };
+    response: IntegrationCatalog;
+  };
   "POST /integrations/:id/check": {
     body: { profile: string; fields?: Record<string, string>; scope?: IntegrationScope };
     response: IntegrationConnection | IntegrationFlow | IntegrationCatalog | Ok;

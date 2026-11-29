@@ -4,6 +4,7 @@ import { routeUrl } from "../shared/api";
 import type { NativeHarnessKind } from "../shared/harness";
 import type { ProviderAccount, ProviderAccountsOverview } from "../shared/provider-accounts";
 import { harnessLabel } from "../app/harness";
+import { clearModelCache } from "../app/model-cache";
 import { useResource } from "../app/use-resource";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
@@ -34,15 +35,16 @@ export function ProviderAccountsPanel({ onChanged }: { onChanged?: () => void })
   const resource = useResource<ProviderAccountsOverview>(routeUrl("GET /provider-accounts", {}), {
     load: (_, signal) => request("GET /provider-accounts", { signal }),
   });
-  const { data, loading, reload } = resource;
+  const { data, loading, reload, setData } = resource;
   const [connectTarget, setConnectTarget] = useState<{
     harness?: NativeHarnessKind;
     account?: ProviderAccount;
   } | null>(null);
   const [busyAction, setBusyAction] = useState<{
     id: string;
-    kind: "check" | "sign_out" | "rotate" | "rename" | "remove";
+    kind: "sign_out" | "rotate" | "rename" | "remove" | "update";
   } | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [rotatingId, setRotatingId] = useState("");
@@ -56,14 +58,29 @@ export function ProviderAccountsPanel({ onChanged }: { onChanged?: () => void })
     if (removingId) confirmRemoveRef.current?.focus();
   }, [removingId]);
 
-  const refresh = async () => {
+  const refresh = async (force = false) => {
+    clearModelCache();
+    if (force) {
+      setRefreshing(true);
+      setError("");
+      try {
+        const next = await request("GET /provider-accounts", { query: { refresh: "1" } });
+        setData(next);
+        onChanged?.();
+      } catch (cause) {
+        setError((cause as Error).message);
+      } finally {
+        setRefreshing(false);
+      }
+      return;
+    }
     await reload();
     onChanged?.();
   };
 
   const runAction = async (
     id: string,
-    kind: "check" | "sign_out" | "rotate" | "rename" | "remove",
+    kind: "sign_out" | "rotate" | "rename" | "remove" | "update",
     fn: () => Promise<void>,
     success?: string,
   ) => {
@@ -74,6 +91,34 @@ export function ProviderAccountsPanel({ onChanged }: { onChanged?: () => void })
       await fn();
       if (success) setNotice(success);
       await refresh();
+    } catch (cause) {
+      setError((cause as Error).message);
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const updateProviderCli = async (harness: NativeHarnessKind, displayName: string) => {
+    setBusyAction({ id: `cli:${harness}`, kind: "update" });
+    setError("");
+    setNotice("");
+    try {
+      const result = await request("POST /provider-accounts/providers/:harness/update", {
+        params: { harness },
+      });
+      setNotice(result.message || `Updated ${displayName}.`);
+      clearModelCache();
+      setData((current) =>
+        current
+          ? {
+              ...current,
+              methods: current.methods.map((item) =>
+                item.harness === harness ? result.method : item,
+              ),
+            }
+          : current,
+      );
+      onChanged?.();
     } catch (cause) {
       setError((cause as Error).message);
     } finally {
@@ -176,19 +221,6 @@ export function ProviderAccountsPanel({ onChanged }: { onChanged?: () => void })
           </div>
         ) : (
           <div className="provider-account-actions">
-            <Button
-              type="button"
-              disabled={busy}
-              onClick={() =>
-                void runAction(account.id, "check", async () => {
-                  await request("POST /provider-accounts/:id/check", {
-                    params: { id: account.id },
-                  });
-                })
-              }
-            >
-              {busyKind === "check" ? "Checking…" : "Check"}
-            </Button>
             {account.canManage &&
               account.source === "cli_login" &&
               account.state !== "connected" && (
@@ -309,10 +341,20 @@ export function ProviderAccountsPanel({ onChanged }: { onChanged?: () => void })
 
   return (
     <div className="provider-accounts-panel">
-      <p className="muted">
-        Connect Codex, Claude Code, and other model providers using CLI sign-ins or encrypted API
-        keys.
-      </p>
+      <div className="provider-toolbar">
+        <p className="muted">
+          Connect Codex, Claude Code, and other model providers using CLI sign-ins or encrypted API
+          keys.
+        </p>
+        <Button
+          type="button"
+          disabled={loading || refreshing || busyAction !== null}
+          onClick={() => void refresh(true)}
+        >
+          <Icon name="refresh" size={16} className={refreshing ? "spin" : undefined} />
+          {refreshing ? "Refreshing…" : "Refresh"}
+        </Button>
+      </div>
       {(error || resource.error) && (
         <FormMessage tone="error">{error || resource.error}</FormMessage>
       )}
@@ -362,6 +404,83 @@ export function ProviderAccountsPanel({ onChanged }: { onChanged?: () => void })
               <Icon name="plus" size={16} /> Connect another provider
             </Button>
           </div>
+          {methods.length > 0 && (
+            <section className="provider-cli-section" aria-label="Provider CLIs">
+              <h3 className="settings-heading">Provider CLIs</h3>
+              <div className="provider-cli-list">
+                {methods.map((method) => {
+                  const update = method.update;
+                  const updating =
+                    busyAction?.id === `cli:${method.harness}` || update?.state === "running";
+                  const canUpdate = Boolean(
+                    data.canManageHousehold &&
+                    method.cliAvailable &&
+                    update?.updateAvailable &&
+                    update.canUpdate,
+                  );
+                  return (
+                    <div className="provider-cli-row" key={method.harness}>
+                      <div className="provider-cli-info">
+                        <div className="provider-account-title">
+                          <ProviderIcon
+                            provider={method.vendor}
+                            harness={method.harness}
+                            size={18}
+                          />
+                          <strong>{method.displayName}</strong>
+                          {method.cliVersion && (
+                            <span className="provider-cli-version">v{method.cliVersion}</span>
+                          )}
+                        </div>
+                        <small className="muted">
+                          {!method.cliAvailable
+                            ? method.cliReason || "CLI not installed on this host."
+                            : update?.updateAvailable && update.latestVersion
+                              ? `Update available: v${update.latestVersion}`
+                              : update?.latestVersion
+                                ? "Up to date"
+                                : "Installed"}
+                        </small>
+                      </div>
+                      <div className="provider-cli-actions">
+                        {canUpdate && (
+                          <Button
+                            type="button"
+                            className="primary"
+                            disabled={updating || busyAction !== null}
+                            onClick={() =>
+                              void updateProviderCli(method.harness, method.displayName)
+                            }
+                          >
+                            {updating
+                              ? "Updating…"
+                              : update?.latestVersion
+                                ? `Update to v${update.latestVersion}`
+                                : "Update"}
+                          </Button>
+                        )}
+                        {!canUpdate && update?.updateAvailable && update.latestVersion && (
+                          <span className="provider-state-pill" data-state="update">
+                            v{update.latestVersion} available
+                          </span>
+                        )}
+                        {!update?.updateAvailable && method.cliAvailable && (
+                          <span className="provider-state-pill" data-state="connected">
+                            {update?.latestVersion ? "Up to date" : "Ready"}
+                          </span>
+                        )}
+                        {!method.cliAvailable && (
+                          <span className="provider-state-pill" data-state="unavailable">
+                            Unavailable
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          )}
           {personal.length > 0 && (
             <section className="provider-account-list" aria-label="Your accounts">
               <h3 className="settings-heading">Yours</h3>

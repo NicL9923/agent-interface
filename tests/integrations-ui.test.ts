@@ -70,21 +70,20 @@ describe("integration connections", () => {
   it("retires the refresh-first warning once a refresh someone asked for succeeds", async () => {
     vi.mocked(write).mockRejectedValueOnce(new ApiError("upstream detail", 502));
     await render();
-    await click("Check connection");
-    expect(container.textContent).toContain("Refresh status or try the check again");
-    await click("Refresh status");
-    expect(container.textContent).not.toContain("Refresh status or try the check again");
+    await click("Reconnect");
+    expect(container.textContent).toContain("Refresh status before trying again");
+    await click("Refresh");
+    expect(container.textContent).not.toContain("Refresh status before trying again");
+    expect(api).toHaveBeenCalledWith("/integrations?profile=bot&refresh=1");
   });
-  it("distinguishes configured credentials from checked access and checks the selected profile", async () => {
+  it("shows configured credentials without an explicit Check button and refreshes via Refresh", async () => {
     await render();
-    expect(container.textContent).toContain("Configured · not checked");
+    expect(container.textContent).toContain("Configured");
     expect(container.textContent).toContain("0 connected");
     expect(container.textContent).toContain("Ranch hand");
-    expect(container.textContent).toContain("Not checked yet");
-    await click("Check connection");
-    expect(write).toHaveBeenCalledExactlyOnceWith("/integrations/workspace/check", {
-      profile: "bot",
-    });
+    expect(container.textContent).not.toContain("Check connection");
+    await click("Refresh");
+    expect(api).toHaveBeenCalledWith("/integrations?profile=bot&refresh=1");
   });
   it("retains pending sign-in after reopening, polls approval, and never replays connection", async () => {
     sessionStorage.setItem("integration-flow:bot", "oauth");
@@ -147,14 +146,15 @@ describe("integration connections", () => {
     expect(write).toHaveBeenCalledExactlyOnceWith("/integrations/workspace/disconnect", {
       profile: "bot",
     });
-    expect(document.activeElement).toBe(button("Refresh status"));
+    expect(document.activeElement).toBe(button("Refresh"));
   });
   it("does not offer connection mutations to a member without management access", async () => {
     catalog.canManage = false;
     await render();
     expect(button("Reconnect").disabled).toBe(true);
     expect(button("Disconnect").disabled).toBe(true);
-    expect(button("Check connection").disabled).toBe(false);
+    expect(button("Refresh").disabled).toBe(false);
+    expect(container.textContent).not.toContain("Check connection");
     expect(container.textContent).not.toContain("Add custom MCP connection");
   });
   it("preserves setup input on failure and clears secret fields after a successful connection", async () => {
@@ -275,8 +275,8 @@ it("names a new device-code flow and copies only its displayed code with honest 
 });
 
 it.each([
-  ["configured", "Check connection", "check"],
-  ["unavailable", "Check connection", "check"],
+  ["configured", "Reconnect", "connect"],
+  ["unavailable", "Reconnect", "connect"],
   ["expired", "Reconnect", "connect"],
   ["not_connected", "Connect", "connect"],
 ] as const)(
