@@ -189,7 +189,9 @@ const cardText = (limit: number) =>
     .overwrite((value) => value.trim().replace(/\s+/g, " "))
     .min(1)
     .max(limit)
-    .regex(terminalCommandPattern, "Use visible characters.");
+    // Validate visible characters at runtime rather than advertising a JS-only \uXXXX regex
+    // pattern in JSON Schema, which RE2/Go JSON Schema validators reject.
+    .refine((value) => terminalCommandPattern.test(value), "Use visible characters.");
 const handoffSchema = z.strictObject({ reason: cardText(200), what_to_do: cardText(300) });
 const handoffDefinition = toolDefinition(
   handoffName,
