@@ -178,23 +178,47 @@ function CodeBlock({
 
 /**
  * Whether a reply's link can open from this app. An assistant often links a file by its path on
- * the Hermes computer, such as /home/…/notes.md, which here would only open this app again.
+ * the assistant's computer, such as /home/…/notes.md, which here would only open this app again.
  */
 export function openableHref(href: string | undefined): href is string {
   if (!href) return false;
   // Web addresses, including protocol-relative ones, and in-page anchors.
   if (/^(?:https?:|mailto:|tel:|\/\/|#)/i.test(href)) return true;
   // This app's own destinations, such as /?view=today, and its signed files.
-  return href === "/" || /^\/?[?#]/.test(href) || href.startsWith("/api/files/");
+  return href === "/" || /^\/?[?#]/.test(href) || isSignedFilePath(href);
+}
+
+const FILE_BASE = "https://app.invalid";
+/** Whether `href` resolves, after dot-segment and percent-decoding, to a path under /api/files/. */
+function isSignedFilePath(href: string) {
+  if (!href.startsWith("/api/files/")) return false;
+  let url: URL;
+  try {
+    url = new URL(href, FILE_BASE);
+  } catch {
+    return false;
+  }
+  if (url.origin !== FILE_BASE || !url.pathname.startsWith("/api/files/")) return false;
+  const rest = url.pathname.slice("/api/files/".length);
+  if (!rest) return false;
+  // A percent-escaped dot segment or separator could be reinterpreted downstream, so reject it.
+  if (/%2e|%2f|%5c/i.test(rest)) return false;
+  return !rest.split("/").some((segment) => segment === "." || segment === "..");
 }
 const localFile = "On the assistant's computer. Ask it to share the file to open it here.";
 
 const components: Components = {
   a({ children, href, title }) {
     return openableHref(href) ? (
-      <a href={href} title={title} target="_blank" rel="noopener noreferrer">
-        {children}
-      </a>
+      href.startsWith("#") ? (
+        <a href={href} title={title}>
+          {children}
+        </a>
+      ) : (
+        <a href={href} title={title} target="_blank" rel="noopener noreferrer">
+          {children}
+        </a>
+      )
     ) : href ? (
       <span className="markdown-local-file" title={localFile}>
         {children}
