@@ -1,4 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
+import { Cause, Effect, Exit, Fiber, Scope } from "effect";
+import { fromPromise, makeManagedScope, type ManagedScope } from "../effect-support.js";
 import type { Store } from "../store.js";
 import {
   materializeMcpServers,
@@ -70,6 +72,7 @@ export interface HarnessSessionCoordinatorOptions {
 
 type LiveSession<T> = {
   session: HarnessSession;
+  scope: Scope.Closeable;
   harness: HarnessDriverId;
   model: string;
   fingerprint: string;
@@ -80,8 +83,6 @@ type LiveSession<T> = {
   lastSeq: number;
   seenRunIds: Set<string>;
   preRotationFlushed: boolean;
-  unsubscribe: () => void;
-  cleanup: () => void;
   onEvent: (turn: T | undefined, event: HarnessEvent) => void;
   idleSince?: number;
   contextTokens?: number;
@@ -124,7 +125,8 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
   private readonly reapIntervalMs?: number;
   private readonly sessions?: Store["sessions"];
   private readonly onPreRotationFlush?: HarnessSessionCoordinatorOptions["onPreRotationFlush"];
-  private reapTimer?: NodeJS.Timeout;
+  private readonly scope: ManagedScope = makeManagedScope();
+  private reaperFiber?: Fiber.Fiber<void, never>;
   private closed = false;
 
   constructor(
@@ -286,14 +288,14 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
       });
 
       if (slot.active !== turn || slot.epoch !== epoch || this.closed) {
-        opened.revokeMcp();
-        await opened.session.close().catch(() => {});
+        await Effect.runPromise(Scope.close(opened.scope, Exit.void)).catch(() => {});
         return;
       }
       const entry = this.attachSession(
         botId,
         slot,
         opened.session,
+        opened.scope,
         driver.id,
         spec.model,
         fingerprint,
@@ -304,7 +306,6 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
         opened.seenRunIds,
         opened.contextTokens,
         opened.contextWindow,
-        opened.revokeMcp,
         onEvent,
       );
       return slot.live === entry && slot.active === turn ? opened.session : undefined;
@@ -373,14 +374,14 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
       });
 
       if (slot.epoch !== epoch || this.closed) {
-        opened.revokeMcp();
-        await opened.session.close().catch(() => {});
+        await Effect.runPromise(Scope.close(opened.scope, Exit.void)).catch(() => {});
         return;
       }
       const entry = this.attachSession(
         botId,
         slot,
         opened.session,
+        opened.scope,
         driver.id,
         spec.model,
         fingerprint,
@@ -391,7 +392,6 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
         opened.seenRunIds,
         opened.contextTokens,
         opened.contextWindow,
-        opened.revokeMcp,
         onEvent,
         // A turn that reserved the slot while this opened reuses it. Its prompt is newer than the
         // handoff, so the session is not idle.
@@ -417,15 +417,21 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
   async reapIdle(): Promise<void> {
     if (this.idleTtlMs <= 0) return;
     const now = this.now();
-    const disposals: Promise<void>[] = [];
+    const expired: [string, Slot<T>][] = [];
     for (const [botId, slot] of [...this.slots.entries()]) {
       if (slot.active || slot.opening || slot.closing || !slot.live) continue;
       if (slot.live.idleSince === undefined) continue;
-      if (now - slot.live.idleSince >= this.idleTtlMs) {
-        disposals.push(this.dispose(botId, slot).catch(() => {}));
-      }
+      if (now - slot.live.idleSince >= this.idleTtlMs) expired.push([botId, slot]);
     }
-    if (disposals.length) await Promise.allSettled(disposals);
+    if (expired.length) {
+      await Effect.runPromise(
+        Effect.forEach(
+          expired,
+          ([botId, slot]) => Effect.exit(fromPromise(() => this.dispose(botId, slot))),
+          { concurrency: "unbounded" },
+        ),
+      );
+    }
     this.scheduleReaper();
   }
 
@@ -451,9 +457,13 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
   async closeMatching(predicate: (slotKey: string) => boolean) {
     const matching = [...this.slots.keys()].filter(predicate);
     if (!matching.length) return;
-    const results = await Promise.allSettled(matching.map((key) => this.closeBot(key)));
-    const failures = results.flatMap((result) =>
-      result.status === "rejected" ? [result.reason] : [],
+    const exits = await Effect.runPromise(
+      Effect.forEach(matching, (key) => Effect.exit(fromPromise(() => this.closeBot(key))), {
+        concurrency: "unbounded",
+      }),
+    );
+    const failures = exits.flatMap((exit) =>
+      Exit.isFailure(exit) ? [Cause.squash(exit.cause)] : [],
     );
     if (failures.length) throw new AggregateError(failures, "Harness session teardown failed.");
   }
@@ -461,15 +471,17 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
   /** Graceful shutdown: closes live processes while keeping persisted session IDs intact for restart resume. */
   async close() {
     this.closed = true;
-    if (this.reapTimer) {
-      clearTimeout(this.reapTimer);
-      this.reapTimer = undefined;
-    }
-    const results = await Promise.allSettled(
-      [...this.slots.keys()].map((id) => this.shutdownSlot(id)),
+    this.reaperFiber = undefined;
+    await this.scope.close();
+    const exits = await Effect.runPromise(
+      Effect.forEach(
+        [...this.slots.keys()],
+        (id) => Effect.exit(fromPromise(() => this.shutdownSlot(id))),
+        { concurrency: "unbounded" },
+      ),
     );
-    const failures = results.flatMap((result) =>
-      result.status === "rejected" ? [result.reason] : [],
+    const failures = exits.flatMap((exit) =>
+      Exit.isFailure(exit) ? [Cause.squash(exit.cause)] : [],
     );
     if (failures.length) throw new AggregateError(failures, "Harness session teardown failed.");
   }
@@ -506,7 +518,7 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
     scheduled: boolean;
   }): Promise<{
     session: HarnessSession;
-    revokeMcp: () => void;
+    scope: Scope.Closeable;
     mode: "fresh" | "resumed";
     syncedMemoryHash: string;
     syncedTasksHash: string;
@@ -515,6 +527,40 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
     contextTokens?: number;
     contextWindow?: number;
   }> {
+    const acquireScopedSession = async (
+      openSpec: HarnessSessionSpec,
+      revokeMcp: () => void,
+    ): Promise<{ session: HarnessSession; scope: Scope.Closeable }> => {
+      const sessionScope = Scope.makeUnsafe("sequential");
+      try {
+        const session = await Effect.runPromise(
+          Scope.provide(
+            Effect.gen(function* () {
+              // Acquire session first so its close() finalizer runs LAST in LIFO teardown,
+              // after event unsubscription and MCP bearer-token revocation.
+              const acquired = yield* Effect.acquireRelease(
+                fromPromise(() => driver.openSession(openSpec)).pipe(
+                  Effect.onError(() => Effect.sync(() => revokeMcp())),
+                ),
+                (s) =>
+                  Effect.tryPromise({
+                    try: () => s.close(),
+                    catch: (error) => error,
+                  }).pipe(Effect.orDie),
+              );
+              yield* Effect.addFinalizer(() => Effect.sync(() => revokeMcp()));
+              return acquired;
+            }),
+            sessionScope,
+          ),
+        );
+        return { session, scope: sessionScope };
+      } catch (error) {
+        await Effect.runPromise(Scope.close(sessionScope, Exit.void)).catch(() => {});
+        throw error;
+      }
+    };
+
     const stored =
       allowResume && driver.capabilities.resumable ? this.sessions?.getSession(botId) : undefined;
     const canResume = Boolean(
@@ -533,15 +579,18 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
         { scheduled },
       );
       try {
-        const session = await driver.openSession({
-          ...spec,
-          resumeSessionId: stored.providerSessionId,
-          mcpServers,
-          sessionKey: resumeSessionKey,
-        });
+        const { session, scope } = await acquireScopedSession(
+          {
+            ...spec,
+            resumeSessionId: stored.providerSessionId,
+            mcpServers,
+            sessionKey: resumeSessionKey,
+          },
+          revokeMcp,
+        );
         return {
           session,
-          revokeMcp,
+          scope,
           mode: "resumed",
           syncedMemoryHash: stored.syncedMemoryHash,
           syncedTasksHash: stored.syncedTasksHash,
@@ -552,7 +601,6 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
         };
       } catch {
         // Stale, expired, or pruned provider session: clean up and fall back seamlessly to a fresh session.
-        revokeMcp();
         this.sessions?.clearSession(botId);
       }
     } else if (stored) {
@@ -569,26 +617,24 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
     const { mcpServers, revoke: revokeMcp } = materializeMcpServers(spec.mcpServers, sessionKey, {
       scheduled,
     });
-    try {
-      const session = await driver.openSession({
+    const { session, scope } = await acquireScopedSession(
+      {
         ...spec,
         mcpServers,
         systemPrompt,
         sessionKey,
-      });
-      return {
-        session,
-        revokeMcp,
-        mode: "fresh",
-        syncedMemoryHash: dynamicHashes?.memoryHash ?? "",
-        syncedTasksHash: dynamicHashes?.tasksHash ?? "",
-        lastSeq: beforeSeq ?? fallbackLastSeq ?? 0,
-        seenRunIds: [],
-      };
-    } catch (error) {
-      revokeMcp();
-      throw error;
-    }
+      },
+      revokeMcp,
+    );
+    return {
+      session,
+      scope,
+      mode: "fresh",
+      syncedMemoryHash: dynamicHashes?.memoryHash ?? "",
+      syncedTasksHash: dynamicHashes?.tasksHash ?? "",
+      lastSeq: beforeSeq ?? fallbackLastSeq ?? 0,
+      seenRunIds: [],
+    };
   }
 
   private isUsageOverBudget(
@@ -610,6 +656,7 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
     botId: string,
     slot: Slot<T>,
     session: HarnessSession,
+    scope: Scope.Closeable,
     harness: HarnessDriverId,
     model: string,
     fingerprint: string,
@@ -620,12 +667,12 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
     seenRunIds: readonly string[],
     contextTokens: number | undefined,
     contextWindow: number | undefined,
-    cleanup: () => void,
     onEvent: (turn: T | undefined, event: HarnessEvent) => void,
     idleSince?: number,
   ): LiveSession<T> {
     const entry: LiveSession<T> = {
       session,
+      scope,
       harness,
       model,
       fingerprint,
@@ -636,15 +683,13 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
       lastSeq,
       seenRunIds: new Set(seenRunIds),
       preRotationFlushed: false,
-      unsubscribe: () => {},
-      cleanup,
       onEvent,
       idleSince,
       contextTokens,
       contextWindow,
     };
     slot.live = entry;
-    entry.unsubscribe = session.events((event) => {
+    const unsubscribe = session.events((event) => {
       if (slot.live !== entry) return;
       const active = slot.active;
       if (event.type === "session.closed") {
@@ -693,7 +738,16 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
         entry.onEvent(active, event);
       }
     });
-    if (slot.live !== entry) entry.unsubscribe();
+    if (slot.live !== entry) {
+      unsubscribe();
+    } else {
+      Effect.runSync(
+        Scope.addFinalizer(
+          scope,
+          Effect.sync(() => unsubscribe()),
+        ),
+      );
+    }
     return entry;
   }
 
@@ -715,9 +769,10 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
   }
 
   private scheduleReaper() {
-    if (this.reapTimer) {
-      clearTimeout(this.reapTimer);
-      this.reapTimer = undefined;
+    if (this.reaperFiber) {
+      const previous = this.reaperFiber;
+      this.reaperFiber = undefined;
+      Effect.runFork(Fiber.interrupt(previous));
     }
     if (this.closed || this.idleTtlMs <= 0) return;
     let earliestExpiry: number | undefined;
@@ -733,13 +788,15 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
       this.reapIntervalMs !== undefined && this.reapIntervalMs > 0
         ? Math.min(remaining, this.reapIntervalMs)
         : remaining;
-    this.reapTimer = setTimeout(
-      () => {
-        this.reapTimer = undefined;
-        void this.reapIdle().catch(() => {});
-      },
+    const fiber = this.scope.delay(
       Math.min(delay, 2_147_483_647),
-    ).unref();
+      fromPromise(() => this.reapIdle()),
+      { unref: true, onError: () => {} },
+    );
+    this.reaperFiber = fiber;
+    fiber.addObserver(() => {
+      if (this.reaperFiber === fiber) this.reaperFiber = undefined;
+    });
   }
 
   private dispose(botId: string, slot: Slot<T>): Promise<void> {
@@ -747,17 +804,11 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
     const live = slot.live;
     if (!live) return Promise.resolve();
     slot.live = undefined;
-    const closing = Promise.resolve()
-      .then(() => {
-        live.unsubscribe();
-        live.cleanup();
-        return live.session.close();
-      })
-      .finally(() => {
-        slot.closing = undefined;
-        this.prune(botId, slot);
-        this.scheduleReaper();
-      });
+    const closing = Effect.runPromise(Scope.close(live.scope, Exit.void)).finally(() => {
+      slot.closing = undefined;
+      this.prune(botId, slot);
+      this.scheduleReaper();
+    });
     slot.closing = closing;
     return closing;
   }

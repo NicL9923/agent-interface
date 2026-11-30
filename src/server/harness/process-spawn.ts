@@ -1,9 +1,15 @@
-import { execFile, spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import {
+  execFile,
+  spawn,
+  type ChildProcess,
+  type ChildProcessWithoutNullStreams,
+} from "node:child_process";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
+import { Effect, Option, type Scope } from "effect";
+import { sleepUnref, withTimeout } from "../effect-support.js";
 
 const runFile = promisify(execFile);
 const TRUSTED_INTERNAL_ENV_KEYS = new Set(["WILDBOTS_PI_MCP_CONFIG", "WILDBOTS_PI_APPROVAL"]);
@@ -192,6 +198,108 @@ export interface HarnessProcessOptions {
   headlessFileStorage?: boolean;
 }
 
+export interface TerminateProcessOptions {
+  /** How long to wait after SIGTERM before escalating to SIGKILL. Defaults to `HARNESS_PROCESS_GRACE_MS`. */
+  graceMs?: number;
+  /** Maximum time to wait for exit after SIGKILL. Defaults to 1000 ms. */
+  killWaitMs?: number;
+  /** When true, signals the detached process group (`-pid`) rather than only `proc`. */
+  processGroup?: boolean;
+}
+
+function awaitProcessExit(proc: ChildProcess): Effect.Effect<void> {
+  if (proc.exitCode !== null || proc.signalCode !== null) return Effect.void;
+  return Effect.callback<void>((resume) => {
+    const done = () => {
+      proc.off("exit", done);
+      proc.off("error", done);
+      resume(Effect.void);
+    };
+    proc.once("exit", done);
+    proc.once("error", done);
+    return Effect.sync(() => {
+      proc.off("exit", done);
+      proc.off("error", done);
+    });
+  });
+}
+
+/**
+ * Effectful child-process teardown with graceful SIGTERM -> bounded grace -> SIGKILL escalation.
+ * Suitable as an `Effect.acquireRelease` release finalizer.
+ */
+export function terminateChildProcessEffect(
+  proc: ChildProcess | undefined,
+  options: TerminateProcessOptions = {},
+): Effect.Effect<void> {
+  const { graceMs: termGraceMs = graceMs, killWaitMs = 1_000, processGroup = false } = options;
+  if (!proc || proc.pid === undefined) return Effect.void;
+  const pid = proc.pid;
+
+  return Effect.gen(function* () {
+    const exitEffect = awaitProcessExit(proc);
+    if (processGroup) {
+      if (signalGroup(pid, "SIGTERM")) {
+        // The group can outlive its leader, including when the leader just exited on TERM.
+        const deadline = Date.now() + termGraceMs;
+        while (Date.now() < deadline && signalGroup(pid, 0)) {
+          yield* sleepUnref(25);
+        }
+        signalGroup(pid, "SIGKILL");
+      }
+      yield* withTimeout(exitEffect, killWaitMs, { unref: true });
+      return;
+    }
+
+    if (proc.exitCode !== null || proc.signalCode !== null) return;
+    try {
+      proc.kill("SIGTERM");
+    } catch {
+      return;
+    }
+    const exited = yield* withTimeout(exitEffect, termGraceMs, { unref: true });
+    if (Option.isNone(exited) && proc.exitCode === null && proc.signalCode === null) {
+      try {
+        proc.kill("SIGKILL");
+      } catch {
+        return;
+      }
+      yield* withTimeout(exitEffect, killWaitMs, { unref: true });
+    }
+  });
+}
+
+/**
+ * Acquires a child process inside an Effect `Scope`, guaranteeing SIGTERM -> SIGKILL teardown
+ * whenever the scope closes or the owning fiber is interrupted.
+ */
+export function acquireProcess<P extends ChildProcess>(
+  spawnFn: () => P,
+  options?: TerminateProcessOptions,
+): Effect.Effect<P, unknown, Scope.Scope> {
+  return Effect.acquireRelease(Effect.try({ try: spawnFn, catch: (error) => error }), (proc) =>
+    terminateChildProcessEffect(proc, options),
+  );
+}
+
+/**
+ * Effect-scoped version of `spawnHarnessProcess`: guarantees full process-group or cross-user
+ * supervisor teardown when the owning `Scope` closes.
+ */
+export function acquireHarnessProcess(
+  command: string,
+  args: readonly string[],
+  options: HarnessProcessOptions,
+): Effect.Effect<ChildProcessWithoutNullStreams, unknown, Scope.Scope> {
+  return Effect.acquireRelease(
+    Effect.try({
+      try: () => spawnHarnessProcess(command, args, options),
+      catch: (error) => error,
+    }),
+    ({ close }) => Effect.promise(() => close().catch(() => {})),
+  ).pipe(Effect.map(({ child }) => child));
+}
+
 export function spawnHarnessProcess(
   command: string,
   args: readonly string[],
@@ -252,25 +360,29 @@ export function spawnHarnessProcess(
   });
   let closing: Promise<void> | undefined;
 
-  async function teardown() {
+  const teardownEffect = Effect.gen(function* () {
     const pid = child.pid;
     if (pid === undefined) return;
     if (otherUser) {
       if (exited || !child.kill("SIGTERM")) return;
-      const finished = await Promise.race([
-        exit.then(() => true),
-        delay(graceMs * 2, false, { ref: false }),
-      ]);
-      if (!finished) child.kill("SIGKILL");
+      const finished = yield* withTimeout(
+        Effect.promise(() => exit),
+        graceMs * 2,
+        {
+          unref: true,
+        },
+      );
+      if (Option.isNone(finished)) child.kill("SIGKILL");
     } else if (signalGroup(pid, "SIGTERM")) {
       // The group can outlive its leader, including when the leader just exited on TERM.
       const deadline = Date.now() + graceMs;
-      while (Date.now() < deadline && signalGroup(pid, 0)) await delay(25);
+      while (Date.now() < deadline && signalGroup(pid, 0)) yield* sleepUnref(25);
       signalGroup(pid, "SIGKILL");
     }
-    await exit;
-  }
-  const close = () => (closing ??= teardown());
+    yield* Effect.promise(() => exit);
+  });
+
+  const close = () => (closing ??= Effect.runPromise(teardownEffect));
   if (!otherUser) child.once("exit", () => void close().catch(() => {}));
   return { child, close };
 }
