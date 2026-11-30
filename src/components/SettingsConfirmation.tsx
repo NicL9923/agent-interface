@@ -29,7 +29,7 @@ export function SettingsConfirmation({
     detailId = useId();
   return (
     <Dialog
-      className={`confirm-dialog settings-confirmation ${className}`}
+      className={`confirm-dialog settings-confirmation max-h-[calc(100dvh-32px)] overflow-auto [&_.actions]:flex-wrap [&_.actions>button]:min-h-[44px] [&_.actions>button]:flex-[1_1_9rem] [&_h2]:[overflow-wrap:anywhere] [&_p]:leading-[1.55] [&_p]:[overflow-wrap:anywhere] ${className}`}
       role="alertdialog"
       aria-labelledby={titleId}
       aria-describedby={detailId}

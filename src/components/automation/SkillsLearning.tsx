@@ -4,7 +4,6 @@ import { useAction } from "../../app/use-action";
 import type { MemoryOverview, WireRevision } from "../../shared/memory";
 import { Button } from "../ui/button";
 import { When } from "../When";
-import "../automation.css";
 
 /** Review learned memory and skill updates via `/api/bots/:id/learning*`. */
 export function LearningPanel({ botId }: { botId: string }) {
@@ -106,16 +105,21 @@ export function LearningPanel({ botId }: { botId: string }) {
       { success: "Reverted revision." },
     );
 
+  const checkLabel =
+    "automation-check m-0 flex min-h-[44px] flex-row items-start gap-2.5 py-2 text-base leading-normal [&_input]:mt-0.5 [&_input]:h-5 [&_input]:w-5 [&_input]:flex-none [&_input]:accent-brand";
+  const codeBlock =
+    "automation-code my-3 max-h-[420px] overflow-y-auto whitespace-pre-wrap rounded-[10px] border border-line bg-raised p-3 font-mono text-[0.8125rem] leading-[1.6] [overflow-wrap:anywhere] [&>code]:[font:inherit]";
   return (
-    <div className="automation-panel automation-learning">
-      <h2>Learning</h2>
-      <p className="muted">
+    <div className="automation-panel automation-learning min-w-0 [&>.form-notice]:my-3 [&>.form-notice]:text-sm [&>.form-notice]:leading-[1.6]">
+      <h2 className="m-0 mb-1.5 text-[1.375rem] leading-[1.35]">Learning</h2>
+      <p className="muted m-0 mb-4 text-sm leading-[1.6]">
         Review changes the assistant wants to make to its memory and skills. Skills themselves are
         under Behavior.
       </p>
-      <div className="automation-toolbar">
+      <div className="automation-toolbar flex flex-wrap items-center justify-between gap-3">
         <span className="muted">Managed by WildBots</span>
         <Button
+          className="aria-disabled:transform-none aria-disabled:cursor-not-allowed aria-disabled:bg-transparent aria-disabled:opacity-[0.42] aria-disabled:hover:bg-transparent"
           aria-disabled={loading || action.busy || undefined}
           onClick={() => {
             if (!loading && !action.busy) void loadOverview();
@@ -136,9 +140,9 @@ export function LearningPanel({ botId }: { botId: string }) {
       )}
       {!overview && loading && <p role="status">Loading learning status...</p>}
       {overview && (
-        <section className="automation-section automation-native-learning">
-          <h3>Memory &amp; skill learning</h3>
-          <label className="automation-check">
+        <section className="automation-section automation-native-learning mt-3 border-t border-line py-[18px] phone:[&_button]:min-h-[44px] [&>p]:mt-2 [&>p]:mb-0 [&>p]:text-sm [&>p]:leading-[1.6]">
+          <h3 className="m-0 mb-3 text-[1.0625rem] leading-[1.4]">Memory &amp; skill learning</h3>
+          <label className={checkLabel}>
             <input
               type="checkbox"
               checked={overview.settings.autoApply}
@@ -153,7 +157,7 @@ export function LearningPanel({ botId }: { botId: string }) {
           </p>
           {overview.settings.sharePersonalMemory !== undefined && (
             <>
-              <label className="automation-check">
+              <label className={checkLabel}>
                 <input
                   type="checkbox"
                   checked={overview.settings.sharePersonalMemory}
@@ -171,18 +175,23 @@ export function LearningPanel({ botId }: { botId: string }) {
             </>
           )}
           {overview.pending.length > 0 && (
-            <div className="automation-section">
-              <h4>Pending memory &amp; skill proposals ({overview.pending.length})</h4>
+            <div className="automation-section mt-3 border-t border-line py-[18px]">
+              <h4 className="m-0 mb-2">
+                Pending memory &amp; skill proposals ({overview.pending.length})
+              </h4>
               {overview.pending.map((proposal) => {
                 const expanded = expandedProposal === proposal.id;
                 return (
-                  <article className="automation-item" key={proposal.id}>
-                    <h5>
+                  <article
+                    className="automation-item border-b border-line py-3 [overflow-wrap:anywhere] last:border-b-0 [&>p]:mt-1.5 [&>p]:mb-3 [&>p]:whitespace-pre-wrap [&>p]:text-sm [&>p]:leading-normal [&>p.muted]:mt-0"
+                    key={proposal.id}
+                  >
+                    <h5 className="mb-1 text-base leading-normal font-semibold">
                       {proposal.target === "skill" ? "Skill" : "Memory"}: {proposal.name} (
                       {proposal.action})
                     </h5>
                     {proposal.reason && <p className="muted">{proposal.reason}</p>}
-                    <div className="actions">
+                    <div className="actions mt-0 flex flex-wrap items-end gap-2.5">
                       <Button
                         type="button"
                         aria-expanded={expanded}
@@ -208,7 +217,7 @@ export function LearningPanel({ botId }: { botId: string }) {
                       </Button>
                     </div>
                     {expanded && (
-                      <pre className="automation-code">
+                      <pre className={codeBlock}>
                         {proposal.previous?.text ? `- ${proposal.previous.text}\n` : ""}
                         {proposal.next.text ? `+ ${proposal.next.text}` : "(retire)"}
                       </pre>
@@ -234,7 +243,10 @@ export function LearningPanel({ botId }: { botId: string }) {
               ) : (
                 <div className="automation-history-list">
                   {revisions.slice(0, 20).map((rev) => (
-                    <article className="automation-item" key={rev.id}>
+                    <article
+                      className="automation-item border-b border-line py-3 [overflow-wrap:anywhere] last:border-b-0 [&>p]:mt-1.5 [&>p]:mb-3 [&>p]:whitespace-pre-wrap [&>p]:text-sm [&>p]:leading-normal [&>p.muted]:mt-0"
+                      key={rev.id}
+                    >
                       <div>
                         <strong>
                           {rev.target === "skill" ? "Skill" : "Memory"} · {rev.name} ({rev.action})
@@ -245,7 +257,7 @@ export function LearningPanel({ botId }: { botId: string }) {
                       </div>
                       {rev.reason && <p className="muted">{rev.reason}</p>}
                       {rev.status === "applied" && !rev.undoneBy && (
-                        <div className="actions">
+                        <div className="actions mt-0 flex flex-wrap items-end gap-2.5">
                           <Button
                             type="button"
                             disabled={action.busy}
@@ -311,7 +323,11 @@ export function SkillReader({
             {open ? "Hide skill" : "Read skill"}
           </Button>
         </div>
-        {open && <pre className="automation-code">{skill.bodyMarkdown}</pre>}
+        {open && (
+          <pre className="automation-code max-h-[420px] overflow-y-auto whitespace-pre-wrap rounded-[10px] border border-line bg-raised p-3.5 text-xs [overflow-wrap:anywhere]">
+            {skill.bodyMarkdown}
+          </pre>
+        )}
       </div>
     );
   };

@@ -416,7 +416,7 @@ export const Composer = memo(function Composer({
           ) : (
             <span>Checking whether your last message arrived…</span>
           )}
-          <span className="notice-actions">
+          <span className="notice-actions flex flex-wrap justify-end gap-1.5">
             {confirmDiscard ? (
               <>
                 <button
@@ -488,7 +488,7 @@ export const Composer = memo(function Composer({
       id: "interrupted",
       kind: "interrupted",
       node: (
-        <label className="interruption-review">
+        <label className="interruption-review flex flex-row items-start text-xs leading-[1.4] text-muted-text">
           <input
             type="checkbox"
             checked={reviewed}
@@ -516,9 +516,12 @@ export const Composer = memo(function Composer({
           if (!textTooLong) void send();
         }}
       >
-        <div className="composer-extras">
+        <div className="composer-extras min-h-0 min-w-0 self-stretch overflow-y-auto overscroll-contain [grid-area:extras] has-[>:not(:empty)]:px-2 has-[>:not(:empty)]:py-1">
           {!!attachProblems.length && (
-            <div className="attachment-notice" role="alert">
+            <div
+              className="attachment-notice m-0 mb-3 flex items-start gap-2 rounded-[10px] bg-[color-mix(in_srgb,var(--danger)_9%,var(--raised))] py-[9px] pr-1.5 pl-3 text-xs leading-[1.45] text-danger [&>.icon]:mt-0.5 [&>.icon]:shrink-0 [&>div]:min-w-0 [&>div]:flex-1 [&>div]:[overflow-wrap:anywhere] [&_p]:m-0 [&_p+p]:mt-1 [&_.icon-button]:h-7 [&_.icon-button]:w-7 [&_.icon-button]:shrink-0 [&_.icon-button]:border-0 [&_.icon-button]:p-1 [&_.icon-button]:text-inherit [&_.icon-button:hover:enabled]:text-ink"
+              role="alert"
+            >
               <Icon name="alert" size={15} />
               <div>
                 {attachProblems.map((problem) => (
@@ -538,7 +541,11 @@ export const Composer = memo(function Composer({
               </button>
             </div>
           )}
-          <p id="composer-paste-status" className="composer-status" role="status">
+          <p
+            id="composer-paste-status"
+            className="composer-status m-0 text-xs text-muted-text not-empty:mb-2"
+            role="status"
+          >
             {textTooLong
               ? `Message is ${overLimitBy.toLocaleString("en-US")} characters over the ${MAX_MESSAGE_TEXT.toLocaleString("en-US")}-character limit.`
               : draft.text.length >= MAX_MESSAGE_TEXT - 5_000
@@ -561,12 +568,12 @@ export const Composer = memo(function Composer({
             onRetry={retryUpload}
           />
         </div>
-        <div className="composer-tools">
+        <div className="composer-tools flex items-center gap-1 justify-self-start [grid-area:lead] [&_.tool-label]:hidden">
           {/* A real button opens a hidden picker. An invisible file input overlay
               won iOS touch adjustment for taps meant for the model button beside it. */}
           <button
             type="button"
-            className="composer-tool"
+            className="composer-tool flex min-h-[44px] min-w-[44px] items-center gap-1.5 border-0 p-2 text-xs text-muted-text hover:enabled:bg-accent-soft hover:enabled:text-ink aria-expanded:bg-accent-soft aria-expanded:text-ink phone:justify-center"
             aria-label="Attach images, PDFs, or text"
             title={
               attachUnavailable ||
@@ -710,7 +717,7 @@ export const Composer = memo(function Composer({
             liveVoice && (
               <button
                 type="button"
-                className="talk-start"
+                className="talk-start aria-pressed:!text-brand"
                 aria-label={`Talk live with ${selected.name}`}
                 aria-pressed={talking}
                 disabled={(connectionLost && !talking) || voiceState !== "idle"}
@@ -746,7 +753,7 @@ export const Composer = memo(function Composer({
         {showStopAlongsideSend && (
           <button
             type="button"
-            className="send-button secondary-stop"
+            className="send-button secondary-stop grid h-[44px] w-[44px] shrink-0 place-items-center rounded-full border-0 bg-brand p-0 text-surface [grid-area:send] hover:enabled:bg-brand hover:enabled:brightness-110 disabled:bg-line disabled:text-muted-text disabled:opacity-100"
             aria-label="Stop response"
             onMouseDown={keepFocus}
             disabled={stopping || connectionLost || !stopCap.supported}
@@ -763,7 +770,7 @@ export const Composer = memo(function Composer({
         {stopOnly ? (
           <button
             type="button"
-            className="send-button"
+            className="send-button grid h-[44px] w-[44px] shrink-0 place-items-center rounded-full border-0 bg-brand p-0 text-surface [grid-area:send] hover:enabled:bg-brand hover:enabled:brightness-110 disabled:bg-line disabled:text-muted-text disabled:opacity-100"
             aria-label="Stop response"
             onMouseDown={keepFocus}
             disabled={stopping || connectionLost || !stopCap.supported}
@@ -778,7 +785,7 @@ export const Composer = memo(function Composer({
           </button>
         ) : (
           <button
-            className="send-button"
+            className="send-button grid h-[44px] w-[44px] shrink-0 place-items-center rounded-full border-0 bg-brand p-0 text-surface [grid-area:send] hover:enabled:bg-brand hover:enabled:brightness-110 disabled:bg-line disabled:text-muted-text disabled:opacity-100"
             aria-label={
               queueOnlyActive ? "Queue message" : active ? "Send guidance" : "Send message"
             }

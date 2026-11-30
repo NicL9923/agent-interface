@@ -61,12 +61,12 @@ export function MessageMeta({
   return (
     <>
       <div
-        className={`message-meta message-meta-${own ? "own" : "reply"}`}
+        className={`message-meta mt-0.5 flex min-h-8 flex-wrap items-center gap-1.5 text-[0.6875rem] text-message-meta [&_time]:text-[0.6875rem] message-meta-${own ? "own flex-row-reverse" : "reply [&>.message-actions:first-child]:-ml-[7px]"}${pending ? " invisible" : ""}`}
         inert={pending || undefined}
         aria-hidden={pending || undefined}
       >
         {delivery ? (
-          <span className="message-delivery">
+          <span className="message-delivery text-[0.6875rem] font-normal">
             {delivery === "sending" ? "Sending…" : "Not confirmed yet"}
           </span>
         ) : (
@@ -75,7 +75,10 @@ export function MessageMeta({
         {actions && <MessageActions message={message} />}
       </div>
       {speechError && (
-        <p className="speech-error" role="alert">
+        <p
+          className="speech-error mt-0 mb-1 text-xs text-danger [overflow-wrap:anywhere]"
+          role="alert"
+        >
           {speechError}
         </p>
       )}
@@ -145,15 +148,17 @@ function MessageActions({ message }: { message: Message }) {
         : spoken === "ready"
           ? "Play audio"
           : "Listen to reply";
+  const replyActionClass =
+    "reply-action inline-grid h-8 w-8 place-items-center rounded-lg border-0 p-0 text-muted-text hover:enabled:bg-rail hover:enabled:text-ink coarse:h-[44px] coarse:w-[44px]";
   return (
     <div
-      className="message-actions"
+      className="message-actions flex gap-0.5 fine:opacity-0 fine:transition-opacity fine:duration-120 motion-reduce:transition-none [.message:hover_&]:fine:opacity-100 fine:focus-within:opacity-100"
       role="group"
       aria-label={reply ? "Reply actions" : "Message actions"}
     >
       <button
         type="button"
-        className="reply-action"
+        className={replyActionClass}
         onClick={() => void copy()}
         aria-label={copied ? "Copied" : `Copy ${noun}`}
         title={`Copy ${noun}`}
@@ -165,7 +170,7 @@ function MessageActions({ message }: { message: Message }) {
           {/* Preparing can be cancelled too, so the button never dead-ends while audio loads. */}
           <button
             type="button"
-            className="reply-action"
+            className={replyActionClass}
             data-speech={spoken}
             onClick={() => tools.speech.toggle(message)}
             disabled={tools.unavailable && !spoken}
@@ -187,7 +192,7 @@ function MessageActions({ message }: { message: Message }) {
           {canShare() && (
             <button
               type="button"
-              className="reply-action"
+              className={replyActionClass}
               onClick={() => void share()}
               aria-label="Share reply"
               title="Share reply"
@@ -197,7 +202,7 @@ function MessageActions({ message }: { message: Message }) {
           )}
           <button
             type="button"
-            className="reply-action"
+            className={replyActionClass}
             onClick={keep}
             disabled={save.busy || saved || unsaved}
             aria-label={saved ? "Reply saved" : save.busy ? "Saving reply" : "Save reply"}
@@ -219,7 +224,7 @@ function MessageActions({ message }: { message: Message }) {
           </button>
           <button
             type="button"
-            className="reply-action"
+            className={replyActionClass}
             onClick={() => tools.quote(message.text)}
             aria-label="Quote in reply"
             title="Quote in reply"
@@ -291,7 +296,7 @@ export function QuoteSelection({
   return (
     <button
       type="button"
-      className="quote-selection"
+      className="quote-selection absolute z-[3] inline-flex min-h-9 items-center gap-1.5 rounded-full border-ink bg-ink px-3 py-1.5 text-[0.8125rem] font-semibold text-surface shadow-[0_6px_22px_rgb(0_0_0/18%)] hover:enabled:bg-ink hover:enabled:opacity-90 coarse:min-h-[44px] phone:z-[5]"
       style={{ top: place.top, left: place.left }}
       onPointerDown={(event) => event.preventDefault()}
       onClick={() => {

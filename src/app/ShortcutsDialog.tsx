@@ -4,7 +4,6 @@ import { Button } from "../components/ui/button";
 import { Dialog } from "../components/ui/dialog";
 import { formatCombo, shortcuts, type ShortcutId } from "./shortcuts";
 import { useEnterSends } from "./enter-key";
-import "./shell.css";
 
 const order: ShortcutId[] = ["palette", "pinned", "find", "stop", "undo", "help"];
 /** What Enter does depends on the device's pointers. See enter-key.ts. */
@@ -25,9 +24,12 @@ export function ShortcutsDialog({ onClose }: { onClose: () => void }) {
   const titleId = useId();
   const enterSends = useEnterSends();
   const row = ([keys, label]: [string, string]) => (
-    <div className="shortcut-row" key={label}>
-      <dt>{label}</dt>
-      <dd>
+    <div
+      className="shortcut-row flex min-h-[46px] items-center justify-between gap-4 border-b border-line px-4 py-2 last:border-b-0"
+      key={label}
+    >
+      <dt className="text-sm">{label}</dt>
+      <dd className="m-0 shrink-0">
         <kbd>{keys}</kbd>
       </dd>
     </div>
@@ -45,20 +47,26 @@ export function ShortcutsDialog({ onClose }: { onClose: () => void }) {
         </Button>
         <h2 id={titleId}>Keyboard shortcuts</h2>
       </header>
-      <div className="sheet-body">
-        <h3 className="shortcut-heading">Anywhere</h3>
-        <dl className="shortcut-list">
+      <div className="sheet-body pb-5">
+        <h3 className="shortcut-heading mx-4 mt-1 mb-2 text-[0.8125rem] font-medium text-muted-text">
+          Anywhere
+        </h3>
+        <dl className="shortcut-list m-0 mb-5 overflow-hidden rounded-[18px] bg-raised">
           {order.map((id) => row([formatCombo(shortcuts[id]), shortcuts[id].label]))}
         </dl>
-        <h3 className="shortcut-heading">In the composer</h3>
+        <h3 className="shortcut-heading mx-4 mt-1 mb-2 text-[0.8125rem] font-medium text-muted-text">
+          In the composer
+        </h3>
         {!enterSends && (
-          <p className="shortcut-note">
+          <p className="shortcut-note mx-4 mt-0 mb-2.5 text-[0.8125rem] leading-[1.45] text-muted-text">
             On this touch screen, Return starts a new line and the Send button sends. A keyboard
             without a trackpad does the same, so send from it with Ctrl+Enter or ⌘Enter. With a
             mouse or trackpad, Enter sends.
           </p>
         )}
-        <dl className="shortcut-list">{composerKeys(enterSends).map(row)}</dl>
+        <dl className="shortcut-list m-0 mb-5 overflow-hidden rounded-[18px] bg-raised">
+          {composerKeys(enterSends).map(row)}
+        </dl>
       </div>
     </Dialog>
   );

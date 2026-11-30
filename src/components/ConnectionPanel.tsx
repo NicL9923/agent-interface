@@ -40,7 +40,7 @@ export function SetupCommand() {
   const [copied, setCopied] = useState(false);
   const [failed, setFailed] = useState(false);
   return (
-    <div className="setup-command">
+    <div className="setup-command my-3.5 flex flex-wrap items-center gap-3 rounded-[10px] bg-rail p-3 [&_button]:text-xs [&_code]:flex-1 [&_code]:text-sm [&_code]:whitespace-nowrap [&_code]:text-ink [&_span]:basis-full [&_span]:text-xs">
       <code>pnpm run setup</code>
       <button
         type="button"
@@ -149,7 +149,7 @@ export function ConnectionPanel({
     </button>
   );
   const help = (
-    <details className="connection-help">
+    <details className="connection-help text-xs text-muted-text [overflow-wrap:anywhere] [&_p]:my-2.5 [&_summary]:cursor-pointer [&_summary]:py-2">
       <summary>{copy.setup ? "Set up this installation" : "Connection details"}</summary>
       {connection.address && (
         <p>
@@ -182,14 +182,17 @@ export function ConnectionPanel({
     // are the runtime's, so they stay out of a notice about the network, live updates or one chat.
     const explained = !!copy.detail;
     return (
-      <section className="connection-panel compact" aria-label="Assistant connection">
-        <div className="connection-line">
+      <section
+        className="connection-panel compact max-h-[38dvh] shrink-0 overflow-auto rounded-none border-0 border-b border-line bg-raised px-[30px] py-[15px] phone:px-[18px] phone:py-3 [&_.connection-help]:mt-1 [&_.connection-help]:mr-0 [&_.connection-help]:mb-0 [&_.connection-help]:ml-[27px] [&_.connection-help_p]:my-1.5 [&_.connection-help_summary]:py-1 [&_button]:shrink-0 [&_button]:px-3 [&_button]:py-1.5 [&_button]:text-xs [&_h2]:m-0 [&_h2]:text-[0.8125rem] [&_h2]:leading-[1.4] [&_p]:mt-px [&_p]:mb-0 [&_p]:text-xs [&_p]:leading-[1.45] [&_p]:text-muted-text"
+        aria-label="Assistant connection"
+      >
+        <div className="connection-line flex items-center gap-2.5 [&>.icon]:shrink-0 [&>.icon]:text-muted-text">
           <Icon
             name={offline ? "offline" : copy.setup ? "alert" : "spinner"}
             size={17}
             className={offline || copy.setup ? undefined : "spin"}
           />
-          <div className="connection-copy">
+          <div className="connection-copy min-w-0 flex-1">
             <h2>{copy.title}</h2>
             {copy.detail && <p>{copy.detail}</p>}
           </div>
@@ -200,14 +203,17 @@ export function ConnectionPanel({
     );
   }
   return (
-    <section className="connection-panel setup" aria-label="Assistant connection">
+    <section
+      className="connection-panel setup mx-auto my-[clamp(12px,5vh,50px)] max-w-[610px] rounded-[18px] border border-line bg-raised p-[26px] phone:m-0 phone:p-[22px] [&>.avatar-wrap]:mb-7 [&_h2]:text-2xl [&_h2]:leading-[1.2] phone:[&_h2]:text-[1.4375rem] [&_p]:text-sm [&_p]:text-muted-text"
+      aria-label="Assistant connection"
+    >
       <Avatar size={84} state="disconnected" offline={offline} />
       <div className="connection-copy">
         <p className="eyebrow">Your household workspace</p>
         <h2>{copy.title}</h2>
         <p>{copy.detail}</p>
         {copy.setup && (
-          <ol className="setup-steps">
+          <ol className="setup-steps my-[26px] list-none p-0 [&_li]:my-5 [&_li]:flex [&_li]:items-start [&_li]:gap-[13px] [&_li>span]:grid [&_li>span]:h-[27px] [&_li>span]:w-[27px] [&_li>span]:shrink-0 [&_li>span]:place-items-center [&_li>span]:rounded-full [&_li>span]:bg-accent-soft [&_li>span]:text-xs [&_li>span]:text-brand [&_small]:mt-1 [&_small]:block [&_small]:text-xs [&_small]:leading-[1.5] [&_small]:text-muted-text [&_strong]:block [&_strong]:text-sm [&_strong]:font-semibold">
             <li>
               <span aria-hidden="true">✓</span>
               <div>
@@ -233,7 +239,9 @@ export function ConnectionPanel({
             </li>
           </ol>
         )}
-        {action && <div className="connection-actions">{action}</div>}
+        {action && (
+          <div className="connection-actions mt-[18px] mb-3 flex flex-wrap gap-2.5">{action}</div>
+        )}
         {help}
       </div>
     </section>

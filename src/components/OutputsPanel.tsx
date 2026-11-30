@@ -12,7 +12,6 @@ import { Button } from "./ui/button";
 import { FormMessage } from "./ui/form-message";
 import { Input } from "./ui/input";
 import { NativeSelect } from "./ui/native-select";
-import "./experience.css";
 
 const FILTERS: { value: "all" | DeliverableKind; label: string }[] = [
   { value: "all", label: "All outputs" },
@@ -104,10 +103,14 @@ export function OutputsPanel({
   const filtered = kind !== "all" || Boolean(botId) || Boolean(query.trim());
 
   return (
-    <div className="today-panel outputs-panel">
-      <div className="outputs-content">
-        <div className="outputs-toolbar">
-          <div className="outputs-filter-pills" role="tablist" aria-label="Output type">
+    <div className="today-panel outputs-panel min-h-0 flex-1 overflow-y-auto px-8 pt-6 pb-12 phone:px-4 phone:pt-5 phone:pb-9">
+      <div className="outputs-content mx-auto grid w-full max-w-[1040px] gap-4">
+        <div className="outputs-toolbar flex flex-wrap items-center justify-between gap-3">
+          <div
+            className="outputs-filter-pills flex flex-wrap gap-1.5"
+            role="tablist"
+            aria-label="Output type"
+          >
             {FILTERS.map((filter) => (
               <Button
                 key={filter.value}
@@ -120,7 +123,7 @@ export function OutputsPanel({
               </Button>
             ))}
           </div>
-          <div className="outputs-controls">
+          <div className="outputs-controls flex flex-wrap items-center gap-2">
             <label htmlFor={searchId} className="sr-only">
               Search outputs
             </label>
@@ -155,12 +158,12 @@ export function OutputsPanel({
 
         {error && <FormMessage tone="error">{error}</FormMessage>}
         {loading && !items.length && (
-          <p className="today-empty" role="status">
+          <p className="today-empty my-4 text-sm leading-[1.6] text-muted-text" role="status">
             Loading outputs…
           </p>
         )}
         {!loading && !items.length && !error && (
-          <div className="today-empty">
+          <div className="today-empty my-4 text-sm leading-[1.6] text-muted-text">
             <p>
               {filtered
                 ? "No outputs match the current filters."
@@ -182,13 +185,13 @@ export function OutputsPanel({
         )}
 
         {items.length > 0 && (
-          <div className="outputs-grid">
-            <ul className="outputs-list" aria-label="Deliverables">
+          <div className="outputs-grid grid items-start gap-4 [grid-template-columns:minmax(220px,300px)_1fr] max-[720px]:grid-cols-1">
+            <ul className="outputs-list m-0 grid list-none gap-1.5 p-0" aria-label="Deliverables">
               {items.map((item) => (
                 <li key={item.id}>
                   <button
                     type="button"
-                    className={`outputs-item${selected?.id === item.id ? " selected" : ""}`}
+                    className={`outputs-item grid w-full gap-1 rounded-xl border px-3 py-2.5 text-left [&_small]:text-xs [&_small]:text-muted-text [&_strong]:text-[0.9375rem] [&_strong]:[overflow-wrap:anywhere] ${selected?.id === item.id ? "selected border-brand bg-accent-soft" : "border-line bg-raised"}`}
                     onClick={() => setSelectedId(item.id)}
                   >
                     <strong>{item.title}</strong>
@@ -207,8 +210,11 @@ export function OutputsPanel({
             </ul>
 
             {selected && (
-              <section className="outputs-preview" aria-label={selected.title}>
-                <header className="outputs-preview-header">
+              <section
+                className="outputs-preview grid gap-3 rounded-2xl border border-line bg-raised p-4"
+                aria-label={selected.title}
+              >
+                <header className="outputs-preview-header flex items-start justify-between gap-3 [&_h2]:mt-0.5 [&_h2]:mb-0 [&_h2]:text-lg">
                   <div>
                     <p className="eyebrow">
                       {selected.botName} · {kindLabel(selected)}
@@ -246,7 +252,7 @@ export function OutputsPanel({
                       </p>
                     )}
                     {selected.card.description && <p>{selected.card.description}</p>}
-                    <div className="outputs-card-actions">
+                    <div className="outputs-card-actions mt-2 flex flex-wrap gap-2">
                       <a
                         className="button"
                         href={eventGoogleCalendarUrl(selected.card)}
@@ -285,7 +291,7 @@ export function OutputsPanel({
                       <img
                         src={`/api/files/${encodeURIComponent(selected.file.id)}`}
                         alt={selected.file.name}
-                        className="outputs-file-image"
+                        className="outputs-file-image max-w-full rounded-[10px]"
                       />
                     )}
                     <p className="muted">

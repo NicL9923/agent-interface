@@ -7,7 +7,6 @@ import { messageOrigin } from "../shared/message-origin";
 import { Avatar } from "./Avatar";
 import { When } from "./When";
 import { Icon } from "./Icon";
-import "./collaboration.css";
 
 export function isAgentExchange(message: Message) {
   return messageOrigin(message)?.kind === "agent";
@@ -110,22 +109,25 @@ function ExchangeRoute({ sender, receiver }: { sender: Participant; receiver: Pa
         />
       </span>
     ) : (
-      <span className="agent-exchange-unknown" aria-hidden="true">
+      <span
+        className="agent-exchange-unknown inline-grid h-7 w-7 flex-none place-items-center rounded-full border border-line text-muted-text"
+        aria-hidden="true"
+      >
         <Icon name="robot" size={18} />
       </span>
     );
   return (
     <span
-      className="agent-exchange-route"
+      className="agent-exchange-route inline-flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0 [overflow-wrap:anywhere] [&_.avatar-wrap]:flex-none [&_strong]:min-w-0"
       role="group"
       aria-label={`${sender.name} to ${receiver.name}`}
     >
-      <span className="agent-exchange-person">
+      <span className="agent-exchange-person inline-flex min-w-0 max-w-full items-center gap-1.5 [&>[aria-hidden]]:inline-flex [&>[aria-hidden]]:flex-none [&>[aria-hidden]]:justify-center">
         {face(sender)}
         <strong>{sender.name}</strong>
       </span>
       <span aria-hidden="true"> → </span>
-      <span className="agent-exchange-person">
+      <span className="agent-exchange-person inline-flex min-w-0 max-w-full items-center gap-1.5 [&>[aria-hidden]]:inline-flex [&>[aria-hidden]]:flex-none [&>[aria-hidden]]:justify-center">
         {face(receiver)}
         <strong>{receiver.name}</strong>
       </span>
@@ -170,18 +172,22 @@ export function AgentExchangeGroup({
   const failed = messages.filter((message) => message.toolCall?.status === "failed").length;
   const sending = messages.some((message) => message.toolCall?.status === "running");
   return (
-    <details className="agent-exchange-group">
-      <summary>
-        <span className="agent-exchange-routes">
+    <details className="agent-exchange-group min-w-0 rounded-xl border border-line px-3 py-1 [.conversation-turn>&]:mb-7">
+      <summary className="min-h-[44px] cursor-pointer py-2 text-[0.8125rem] [overflow-wrap:anywhere] focus-visible:rounded focus-visible:outline-2 focus-visible:outline-brand focus-visible:outline-offset-[3px] [&>.danger]:ms-2 [&>.muted]:ms-2">
+        <span className="agent-exchange-routes inline-flex flex-col gap-2 align-middle">
           {unique.map(({ key, route }) => (
             <ExchangeRoute key={key} {...route} />
           ))}
         </span>
-        <span className="agent-exchange-count">{messages.length} bot messages</span>
+        <span className="agent-exchange-count ms-2 inline-block text-muted-text">
+          {messages.length} bot messages
+        </span>
         {failed > 0 && <span className="danger">{failed} failed</span>}
         {sending && <span className="muted">Sending…</span>}
       </summary>
-      <div className="agent-exchange-messages">{children}</div>
+      <div className="agent-exchange-messages flex flex-col gap-3 py-2 [&>.message]:m-0">
+        {children}
+      </div>
     </details>
   );
 }
@@ -195,7 +201,7 @@ export function AgentExchange({ message, recipient }: { message: Message; recipi
   );
   const open = partner && (
     <Button
-      className="agent-exchange-open"
+      className="agent-exchange-open min-h-9"
       onClick={() =>
         window.dispatchEvent(new CustomEvent(OPEN_CHAT_EVENT, { detail: { botId: partner.id } }))
       }
@@ -204,8 +210,8 @@ export function AgentExchange({ message, recipient }: { message: Message; recipi
     </Button>
   );
   return (
-    <div className="agent-exchange">
-      <div className="agent-exchange-label">
+    <div className="agent-exchange min-w-0 rounded-r-xl border-s-2 border-s-line bg-surface px-4 py-3 [&_pre]:whitespace-pre-wrap [&_pre]:text-[0.8rem] [&_pre]:[overflow-wrap:anywhere]">
+      <div className="agent-exchange-label mb-2 flex flex-wrap items-center gap-x-3 gap-y-2 text-[0.8125rem]">
         <ExchangeRoute sender={sender} receiver={receiver} />
         <span className="muted">Bot message</span>
       </div>
@@ -231,7 +237,7 @@ export function AgentExchange({ message, recipient }: { message: Message; recipi
           </details>
         </>
       )}
-      <div className="agent-exchange-footer">
+      <div className="agent-exchange-footer mt-2 flex flex-wrap items-center gap-x-3 gap-y-2 text-xs text-muted-text empty:hidden">
         {open}
         {message.createdAt && <When value={message.createdAt} />}
       </div>

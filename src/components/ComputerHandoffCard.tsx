@@ -6,7 +6,6 @@ import { attentionAnchor } from "../app/transcript-logic";
 import { Icon } from "./Icon";
 import { FormMessage } from "./ui/form-message";
 import { SettledReceipt } from "./SecureRequestCard";
-import "./handoff.css";
 
 /** Opens the computer view, taking control in the same step when `take` is set. App.tsx listens. */
 export function openComputer(take = false) {
@@ -99,42 +98,48 @@ export function ComputerHandoffCard({
     }
   }
   if (accepted) return <SettledReceipt requestId={requestId} text={accepted} />;
+  const stateClass =
+    "handoff-state mt-3 mb-0 rounded-[10px] bg-rail px-3 py-2.5 text-sm leading-normal";
   return (
     <article
-      className="approval-card computer-handoff"
+      className="approval-card computer-handoff mb-6 rounded-xl border border-line border-l-4 border-l-attention bg-raised p-[22px] phone:p-4 phone:[&_button]:min-h-[44px] [&_.actions_button]:inline-flex [&_.actions_button]:items-center [&_.actions_button]:justify-center [&_.actions_button]:gap-[7px] [&_h2]:text-lg [&_small]:text-[0.6875rem] [&_small]:leading-[1.5] [&_small]:text-muted-text"
       data-request-id={requestId}
       {...attentionAnchor("computer", requestId)}
     >
-      <p className="eyebrow">
+      <p className="eyebrow flex items-center gap-1.5">
         <Icon name="computer" size={16} />
         Household computer
       </p>
       <h2>{name} needs you on the computer</h2>
-      <dl className="handoff-ask">
-        <dt>Why</dt>
-        <dd>{handoff.reason}</dd>
-        <dt>What to do</dt>
-        <dd>{handoff.whatToDo}</dd>
+      <dl className="handoff-ask mt-3 mb-0 grid grid-cols-[max-content_minmax(0,1fr)] gap-x-4 gap-y-[0.35rem] coarse:grid-cols-1 phone:grid-cols-1">
+        <dt className="text-muted-text">Why</dt>
+        <dd className="m-0 [overflow-wrap:anywhere] coarse:mb-[0.4rem] phone:mb-[0.4rem]">
+          {handoff.reason}
+        </dd>
+        <dt className="text-muted-text">What to do</dt>
+        <dd className="m-0 [overflow-wrap:anywhere] coarse:mb-[0.4rem] phone:mb-[0.4rem]">
+          {handoff.whatToDo}
+        </dd>
       </dl>
-      <p className="muted handoff-source">
+      <p className="muted handoff-source mt-2.5 mb-0 text-sm leading-normal">
         In {name}'s words. {name} pauses its computer actions while you have control.
       </p>
       {mine ? (
-        <p className="handoff-state" role="status">
+        <p className={stateClass} role="status">
           You have control. Press Hand back in the computer view when you're done, and {name} will
           continue.
         </p>
       ) : elsewhere ? (
-        <p className="handoff-state" role="status">
+        <p className={stateClass} role="status">
           {control?.name || "Another household member"} has control right now. Take over is
           available after they hand back.
         </p>
       ) : unavailable ? (
-        <p className="handoff-state" role="status">
+        <p className={stateClass} role="status">
           {status?.reason || "The household computer isn't running right now."}
         </p>
       ) : null}
-      <div className="actions">
+      <div className="actions mt-4 flex flex-wrap gap-2.5 [&_button]:min-h-[44px]">
         <button
           type="button"
           className="primary with-progress"
@@ -156,7 +161,7 @@ export function ComputerHandoffCard({
           </button>
         )}
       </div>
-      <p className="muted secure-reply-hint">
+      <p className="muted secure-reply-hint mt-2.5 mb-0 text-sm leading-normal">
         Or send a message instead. That cancels this request so {name} can read it.
       </p>
       {error && <FormMessage tone="error">{error}</FormMessage>}

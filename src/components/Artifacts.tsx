@@ -15,7 +15,7 @@ import {
 } from "../shared/artifacts";
 import type { Bot, Conversation, FileRef } from "../shared/types";
 import { Icon } from "./Icon";
-import "./artifacts.css";
+import { cn } from "../lib/utils";
 
 const kinds: { value: FileKind | "all"; label: string }[] = [
   { value: "all", label: "All types" },
@@ -97,7 +97,10 @@ export function ArtifactsButton({
         <span className="artifacts-button-icon">
           <Icon name="file" />
           {!!count && (
-            <span className="artifacts-count" aria-hidden="true">
+            <span
+              className="artifacts-count text-[0.625rem] leading-[1.2] text-brand"
+              aria-hidden="true"
+            >
               {count}
             </span>
           )}
@@ -208,24 +211,27 @@ function ArtifactsView({
   }, [focused]);
   return (
     <Dialog
-      className="artifacts-dialog"
+      className="artifacts-dialog @container right-[max(32px,env(safe-area-inset-right))] left-[max(32px,env(safe-area-inset-left))] h-[min(760px,calc(100dvh-64px))] max-h-none w-[min(1100px,calc(100vw-max(32px,env(safe-area-inset-left))-max(32px,env(safe-area-inset-right))))] max-w-none overflow-hidden rounded-[18px] border border-line bg-surface p-0 text-ink open:flex open:flex-col phone:right-0 phone:left-0 phone:m-0 phone:h-dvh phone:max-h-dvh phone:w-full phone:rounded-none phone:border-0 phone:[padding-top:env(safe-area-inset-top)] phone:[padding-bottom:env(safe-area-inset-bottom)] [@media(max-height:520px)_and_(width>620px)]:top-[max(12px,env(safe-area-inset-top))] [@media(max-height:520px)_and_(width>620px)]:right-[max(12px,env(safe-area-inset-right))] [@media(max-height:520px)_and_(width>620px)]:bottom-[max(12px,env(safe-area-inset-bottom))] [@media(max-height:520px)_and_(width>620px)]:left-[max(12px,env(safe-area-inset-left))] [@media(max-height:520px)_and_(width>620px)]:h-[calc(100dvh-max(12px,env(safe-area-inset-top))-max(12px,env(safe-area-inset-bottom)))] [@media(max-height:520px)_and_(width>620px)]:w-[calc(100vw-max(12px,env(safe-area-inset-left))-max(12px,env(safe-area-inset-right)))]"
       aria-labelledby={titleId}
       initialFocus={focused}
       onCancel={onClose}
       onClose={onClose}
     >
-      <header className="artifacts-header">
-        <div>
-          <p className="eyebrow">{bot.name}</p>
-          <h2 id={titleId}>
-            Artifacts <span>{artifacts.length}</span>
+      <header className="artifacts-header flex shrink-0 items-center justify-between gap-4 px-[26px] pt-[22px] pb-4 phone:[padding:18px_max(18px,env(safe-area-inset-right))_16px_max(18px,env(safe-area-inset-left))] [@media(max-height:520px)_and_(width>620px)]:px-[18px] [@media(max-height:520px)_and_(width>620px)]:py-3">
+        <div className="min-w-0">
+          <p className="eyebrow m-0 mb-1.5 [overflow-wrap:anywhere] [@media(max-height:520px)_and_(width>620px)]:hidden">
+            {bot.name}
+          </p>
+          <h2 id={titleId} className="m-0 text-2xl">
+            Artifacts{" "}
+            <span className="ml-[5px] text-sm font-normal text-muted-text">{artifacts.length}</span>
           </h2>
         </div>
         <Button className="icon-button" aria-label="Close artifacts" onClick={onClose}>
           <Icon name="close" />
         </Button>
       </header>
-      <div className="artifacts-toolbar">
+      <div className="artifacts-toolbar grid shrink-0 grid-cols-[minmax(0,1fr)_minmax(130px,200px)] gap-3.5 border-b border-line px-[26px] pb-5 phone:grid-cols-[minmax(0,1fr)_minmax(110px,0.65fr)] phone:gap-2.5 phone:pr-[max(18px,env(safe-area-inset-right))] phone:pb-4 phone:pl-[max(18px,env(safe-area-inset-left))] [@media(max-height:520px)_and_(width>620px)]:px-[18px] [@media(max-height:520px)_and_(width>620px)]:pb-3 @max-[24rem]:grid-cols-[minmax(0,1fr)] [&_input]:mt-1.5 [&_input]:w-full [&_input]:min-w-0 [&_label]:m-0 [&_label]:min-w-0 [&_label]:text-sm [&_select]:mt-1.5 [&_select]:w-full [&_select]:min-w-0">
         <label htmlFor={searchId}>
           Search files
           <Input
@@ -251,31 +257,43 @@ function ArtifactsView({
         </label>
       </div>
       {unavailable && (
-        <p className="artifacts-notice" role="status">
+        <p
+          className="artifacts-notice m-0 shrink-0 border-b border-line px-[26px] py-3 text-sm leading-normal text-attention phone:py-2.5 phone:pr-[max(18px,env(safe-area-inset-right))] phone:pl-[max(18px,env(safe-area-inset-left))]"
+          role="status"
+        >
           {artifacts.length
             ? "The connection is unavailable. These are the last reported files; opening one may need a reconnect."
             : "Files are unavailable until your assistant reconnects."}
         </p>
       )}
       {earlier && (
-        <p className="artifacts-notice" role="status">
+        <p
+          className="artifacts-notice m-0 shrink-0 border-b border-line px-[26px] py-3 text-sm leading-normal text-attention phone:py-2.5 phone:pr-[max(18px,env(safe-area-inset-right))] phone:pl-[max(18px,env(safe-area-inset-left))]"
+          role="status"
+        >
           {earlier === "loading"
             ? "Loading files from earlier in the conversation…"
             : "Files from earlier in the conversation could not be loaded. Close and reopen this list to try again."}
         </p>
       )}
       {reloading ? (
-        <div className="artifacts-empty" role="status">
+        <div
+          className="artifacts-empty m-auto min-h-0 max-w-[460px] overflow-auto px-6 py-8 text-center"
+          role="status"
+        >
           Artifacts are unavailable while this conversation reloads.
         </div>
       ) : !artifacts.length ? (
-        <div className="artifacts-empty">
+        <div className="artifacts-empty m-auto min-h-0 max-w-[460px] overflow-auto px-6 py-8 text-center [&>.icon]:mx-auto [&>.icon]:mb-5 [&>.icon]:text-muted-text [&_h3]:m-0 [&_h3]:mb-3 [&_h3]:text-lg [&_p]:text-sm [&_p]:leading-[1.6] [&_p]:text-muted-text">
           <Icon name="file" size={36} />
           <h3>No artifacts yet</h3>
           <p>Generated outputs and files shared in this conversation will appear here.</p>
         </div>
       ) : !filtered.length ? (
-        <div className="artifacts-empty" role="status">
+        <div
+          className="artifacts-empty m-auto min-h-0 max-w-[460px] overflow-auto px-6 py-8 text-center [&_h3]:m-0 [&_h3]:mb-3 [&_h3]:text-lg [&_p]:text-sm [&_p]:leading-[1.6] [&_p]:text-muted-text"
+          role="status"
+        >
           <h3>No matching files</h3>
           <p>Try another filename or file type.</p>
           <Button
@@ -288,26 +306,43 @@ function ArtifactsView({
           </Button>
         </div>
       ) : (
-        <div className="artifacts-browser">
-          <nav className="artifacts-list" aria-label="Conversation files" ref={list}>
-            {filtered.map((artifact) => (
-              <Button
-                key={artifact.file.id}
-                data-file-id={artifact.file.id}
-                className={`artifact-item ${selected?.file.id === artifact.file.id ? "selected" : ""}`}
-                aria-current={selected?.file.id === artifact.file.id ? "true" : undefined}
-                onClick={() => setSelectedId(artifact.file.id)}
-              >
-                <Icon name="file" size={19} />
-                <span>
-                  <strong>{artifact.file.name}</strong>
-                  <small>
-                    {artifact.source}
-                    {fileSize(artifact.file.size) && ` · ${fileSize(artifact.file.size)}`}
-                  </small>
-                </span>
-              </Button>
-            ))}
+        <div className="artifacts-browser grid min-h-0 flex-1 grid-cols-[minmax(220px,0.85fr)_minmax(0,1.5fr)] phone:grid-cols-[minmax(0,1fr)] phone:grid-rows-[minmax(0,1fr)_minmax(0,1.5fr)]">
+          <nav
+            className="artifacts-list overflow-auto border-r border-line p-3 phone:border-r-0 phone:border-b phone:p-2"
+            aria-label="Conversation files"
+            ref={list}
+          >
+            {filtered.map((artifact) => {
+              const isSelected = selected?.file.id === artifact.file.id;
+              return (
+                <Button
+                  key={artifact.file.id}
+                  data-file-id={artifact.file.id}
+                  className={cn(
+                    "artifact-item flex min-h-16 w-full items-start gap-2.5 border-transparent p-3 text-left phone:min-h-[58px] phone:p-2.5 [&_.icon]:mt-0.5 [&_.icon]:text-muted-text",
+                    isSelected && "selected border-accent-soft bg-accent-soft",
+                  )}
+                  aria-current={isSelected ? "true" : undefined}
+                  onClick={() => setSelectedId(artifact.file.id)}
+                >
+                  <Icon name="file" size={19} />
+                  <span className="min-w-0">
+                    <strong className="block text-base leading-[1.45] font-medium [overflow-wrap:anywhere]">
+                      {artifact.file.name}
+                    </strong>
+                    <small
+                      className={cn(
+                        "mt-[5px] block text-sm text-muted-text",
+                        isSelected && "text-message-meta",
+                      )}
+                    >
+                      {artifact.source}
+                      {fileSize(artifact.file.size) && ` · ${fileSize(artifact.file.size)}`}
+                    </small>
+                  </span>
+                </Button>
+              );
+            })}
           </nav>
           {selected && (
             <ArtifactDetail
@@ -325,16 +360,21 @@ function ArtifactDetail({ artifact }: { artifact: Artifact }) {
   const { file, source } = artifact;
   const url = managedFileUrl(file);
   const external = url ? undefined : sourceUrl(file);
+  const linkClass =
+    "inline-flex min-h-[44px] items-center gap-[7px] rounded-[10px] border border-line px-3 py-2.5 text-sm text-ink no-underline hover:bg-accent-soft";
   return (
-    <section className="artifact-detail" aria-label={`Preview of ${file.name}`}>
-      <header>
-        <h3>{file.name}</h3>
-        <p>
+    <section
+      className="artifact-detail flex min-h-0 min-w-0 flex-col overflow-auto"
+      aria-label={`Preview of ${file.name}`}
+    >
+      <header className="shrink-0 px-6 pt-[22px] pb-3 phone:pt-[18px] phone:pr-[max(18px,env(safe-area-inset-right))] phone:pb-2 phone:pl-[max(18px,env(safe-area-inset-left))]">
+        <h3 className="m-0 text-base [overflow-wrap:anywhere]">{file.name}</h3>
+        <p className="mt-2 mb-0 text-sm leading-normal text-muted-text [overflow-wrap:anywhere]">
           {source} · {typeNames[fileKind(file)]}
           {fileSize(file.size) && ` · ${fileSize(file.size)}`}
         </p>
       </header>
-      <div className="artifact-preview">
+      <div className="artifact-preview flex min-h-[100px] flex-[1_0_auto] flex-col items-center justify-center gap-3 px-6 py-3 has-[.artifact-text-preview]:justify-start phone:pr-[max(18px,env(safe-area-inset-right))] phone:pl-[max(18px,env(safe-area-inset-left))] [&>audio]:w-full [&>audio]:max-w-[440px] [&>img]:block [&>img]:max-h-[360px] [&>img]:max-w-full [&>img]:rounded-lg [&>img]:object-contain phone:[&>img]:max-h-[240px] [&>video]:block [&>video]:max-h-[360px] [&>video]:max-w-full [&>video]:rounded-lg [&>video]:object-contain phone:[&>video]:max-h-[240px] [&_p]:text-sm [&_p]:leading-[1.6] [&_p]:text-muted-text [&_p]:[overflow-wrap:anywhere]">
         {!url ? (
           <p>
             {external
@@ -345,19 +385,19 @@ function ArtifactDetail({ artifact }: { artifact: Artifact }) {
           <FilePreview file={file} url={url} />
         )}
       </div>
-      <div className="artifact-actions">
+      <div className="artifact-actions flex shrink-0 flex-wrap gap-2.5 px-6 pt-4 pb-[22px] phone:pt-3 phone:pr-[max(18px,env(safe-area-inset-right))] phone:pb-[18px] phone:pl-[max(18px,env(safe-area-inset-left))]">
         {url && (
           <>
-            <a href={url} download={file.name}>
+            <a className={linkClass} href={url} download={file.name}>
               <Icon name="download" size={17} /> Download
             </a>
-            <a href={url} target="_blank" rel="noopener noreferrer">
+            <a className={linkClass} href={url} target="_blank" rel="noopener noreferrer">
               <Icon name="external" size={17} /> Open file
             </a>
           </>
         )}
         {external && (
-          <a href={external} target="_blank" rel="noopener noreferrer">
+          <a className={linkClass} href={external} target="_blank" rel="noopener noreferrer">
             <Icon name="external" size={17} /> Open source
           </a>
         )}
@@ -384,14 +424,14 @@ function FilePreview({ file, url }: { file: FileRef; url: string }) {
   if (kind === "text") return <TextPreview file={file} url={url} />;
   if (kind === "document")
     return (
-      <div className="artifact-placeholder">
+      <div className="artifact-placeholder max-w-[340px] text-center [&>.icon]:mx-auto [&>.icon]:mb-4 [&>.icon]:text-muted-text">
         <Icon name="file" size={48} />
         <p>Open this PDF in a new tab to view the document, or download a copy.</p>
       </div>
     );
   if (kind === "other")
     return (
-      <div className="artifact-placeholder">
+      <div className="artifact-placeholder max-w-[340px] text-center [&>.icon]:mx-auto [&>.icon]:mb-4 [&>.icon]:text-muted-text">
         <Icon name="file" size={48} />
         <p>A preview is not available for this file type. Download it to use it in another app.</p>
       </div>
@@ -399,12 +439,12 @@ function FilePreview({ file, url }: { file: FileRef; url: string }) {
   return (
     <>
       {loading && (
-        <p className="artifact-preview-status" role="status">
+        <p className="artifact-preview-status m-0 !text-sm" role="status">
           Loading preview…
         </p>
       )}
       {failed ? (
-        <div className="artifact-preview-error" role="alert">
+        <div className="artifact-preview-error w-full [&_p]:!text-danger" role="alert">
           <p>
             We couldn’t load this preview. The file may be unavailable or your connection may have
             changed.
@@ -517,19 +557,22 @@ function TextPreview({ file, url }: { file: FileRef; url: string }) {
       cause instanceof Error ? cause.message : "The preview could not be loaded.",
   });
   return preview.error ? (
-    <div className="artifact-preview-error" role="alert">
+    <div className="artifact-preview-error w-full [&_p]:!text-danger" role="alert">
       <p>{preview.error}</p>
       <Button onClick={() => void preview.reload()}>Retry preview</Button>
     </div>
   ) : !preview.data ? (
     <p role="status">Loading preview…</p>
   ) : (
-    <div className="artifact-text-preview">
-      <pre aria-label={`Contents of ${file.name}`}>
+    <div className="artifact-text-preview w-full self-stretch">
+      <pre
+        aria-label={`Contents of ${file.name}`}
+        className="m-0 max-h-[400px] overflow-auto whitespace-pre-wrap rounded-[10px] bg-rail p-4 font-mono text-sm leading-[1.6] [overflow-wrap:anywhere]"
+      >
         {preview.data.text || "This file is empty."}
       </pre>
       {preview.data.truncated && (
-        <p className="artifact-preview-status">
+        <p className="artifact-preview-status m-0 !text-sm">
           Showing the first 256 KB. Download the file to read the rest.
         </p>
       )}

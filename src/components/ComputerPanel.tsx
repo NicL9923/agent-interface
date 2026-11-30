@@ -19,8 +19,8 @@ import { useAction } from "../app/use-action";
 import { useResource } from "../app/use-resource";
 import { Icon } from "./Icon";
 import type { AuthConfig } from "./SignIn";
+import { cn } from "../lib/utils";
 import "@xterm/xterm/css/xterm.css";
-import "./computer.css";
 
 type Connection = "connecting" | "connected" | "reconnecting" | "ended" | "failed";
 type Tab = "desktop" | "terminal";
@@ -313,29 +313,41 @@ export function ComputerPanel({
         document.querySelector<HTMLElement>(".bot-rail:not([inert]) [aria-label='Settings']") ??
         document.querySelector<HTMLElement>("[aria-label='Back to assistants']")
       }
-      className="computer-panel"
+      className="computer-panel h-[min(840px,calc(100dvh-40px))] max-h-none w-[min(1180px,calc(100vw-40px))] max-w-none overflow-hidden rounded-[22px] border border-line bg-raised p-0 text-ink shadow-[0_24px_90px_#14201940] backdrop:bg-[#101a1480] backdrop:backdrop-blur-[3px] open:flex open:flex-col phone:inset-0 phone:m-0 phone:h-dvh phone:w-full phone:overflow-y-auto phone:rounded-none phone:border-0 [&_.icon-button]:min-h-[44px] [&_.icon-button]:min-w-[44px]"
       aria-labelledby="computer-title"
       onCancel={(event) => {
         event.preventDefault();
         onClose();
       }}
     >
-      <header>
-        <div>
-          <p className="eyebrow">Shared workspace</p>
-          <h2 id="computer-title">Computer</h2>
-          <p className="computer-subtitle">Shared desktop. Your persistent shell.</p>
+      <header className="flex shrink-0 items-start justify-between gap-4 px-[26px] pt-6 pb-[18px] phone:gap-2 phone:px-4 phone:pt-[max(16px,env(safe-area-inset-top))] phone:pb-3.5">
+        <div className="min-w-0">
+          <p className="eyebrow m-0">Shared workspace</p>
+          <h2
+            id="computer-title"
+            className="mt-[3px] mb-[7px] text-[1.4375rem] phone:text-[1.3125rem]"
+          >
+            Computer
+          </h2>
+          <p className="computer-subtitle m-0 text-[0.8125rem] text-muted-text phone:text-xs phone:leading-normal">
+            Shared desktop. Your persistent shell.
+          </p>
         </div>
         <Button className="icon-button" aria-label="Close computer" onClick={onClose}>
           <Icon name="close" />
         </Button>
       </header>
-      <div className="computer-tabs" role="tablist" aria-label="Computer views">
+      <div
+        className="computer-tabs flex shrink-0 items-center gap-1 border-b border-line px-5 phone:px-2.5"
+        role="tablist"
+        aria-label="Computer views"
+      >
         {(["desktop", "terminal"] as const).map((value) => (
           <Button
             key={value}
             id={`computer-tab-${value}`}
             role="tab"
+            className="flex min-h-12 items-center gap-2 rounded-none border-0 border-b-2 border-b-transparent px-3.5 py-3 text-[0.8125rem] aria-selected:border-b-brand aria-selected:text-brand"
             aria-selected={tab === value}
             aria-controls={`computer-${value}`}
             tabIndex={tab === value ? 0 : -1}
@@ -359,16 +371,22 @@ export function ComputerPanel({
             {value === "desktop" ? "Desktop" : "Terminal"}
           </Button>
         ))}
-        <span className="computer-host">{status?.label || "WildBots host"}</span>
+        <span className="computer-host ml-auto pl-3.5 text-right text-xs text-muted-text [overflow-wrap:anywhere] phone:max-w-[38%] phone:text-[0.6875rem]">
+          {status?.label || "WildBots host"}
+        </span>
       </div>
       {statusError && (
-        <p role="status" className="computer-notice">
+        <p
+          role="status"
+          className="computer-notice m-0 shrink-0 bg-rail px-6 py-2.5 text-xs leading-normal text-attention [overflow-wrap:anywhere] phone:px-3.5"
+        >
           {statusError}
         </p>
       )}
       <section
         id="computer-desktop"
         role="tabpanel"
+        className="flex min-h-0 flex-1 flex-col [&[hidden]]:hidden"
         aria-labelledby="computer-tab-desktop"
         hidden={tab !== "desktop"}
       >
@@ -390,6 +408,7 @@ export function ComputerPanel({
       <section
         id="computer-terminal"
         role="tabpanel"
+        className="flex min-h-0 flex-1 flex-col [&[hidden]]:hidden"
         aria-labelledby="computer-tab-terminal"
         hidden={tab !== "terminal"}
       >
@@ -431,12 +450,15 @@ function Unavailable({
   detail: string;
 }) {
   return (
-    <div className="computer-unavailable" role="status">
-      <span className="computer-empty-icon">
+    <div
+      className="computer-unavailable m-auto max-w-[480px] px-6 py-9 text-center [overflow-wrap:anywhere]"
+      role="status"
+    >
+      <span className="computer-empty-icon mb-2 inline-grid h-[70px] w-[70px] place-items-center rounded-[20px] bg-accent-soft text-brand">
         <Icon name={icon} size={34} />
       </span>
-      <h3>{title}</h3>
-      <p>{detail}</p>
+      <h3 className="mt-[18px] mb-2.5 text-xl font-semibold">{title}</h3>
+      <p className="text-[0.8125rem] leading-[1.7] text-muted-text">{detail}</p>
     </div>
   );
 }
@@ -477,8 +499,8 @@ function ConfirmIdentity({ onConfirmed }: { onConfirmed: () => void }) {
   const error = auth.error || confirming.error || google.error;
 
   return (
-    <div className="computer-unavailable computer-confirm">
-      <span className="computer-empty-icon">
+    <div className="computer-unavailable computer-confirm m-auto flex max-w-[480px] flex-col items-center gap-3 px-6 py-9 text-center [overflow-wrap:anywhere] [&_h3]:m-0 [&_h3]:text-xl [&_h3]:font-semibold [&_p]:m-0 [&_p]:text-[0.8125rem] [&_p]:leading-[1.7] [&_p]:text-muted-text">
+      <span className="computer-empty-icon mb-0 inline-grid h-[70px] w-[70px] place-items-center rounded-[20px] bg-accent-soft text-brand">
         <Icon name="terminal" size={34} />
       </span>
       <h3>Confirm it's you</h3>
@@ -486,7 +508,11 @@ function ConfirmIdentity({ onConfirmed }: { onConfirmed: () => void }) {
         The terminal is a real shell on the WildBots host. Sign in again to open it. This lasts 2
         hours.
       </p>
-      <div ref={button} className="computer-google" aria-busy={googleLoading || busy} />
+      <div
+        ref={button}
+        className="computer-google min-h-0 max-w-full"
+        aria-busy={googleLoading || busy}
+      />
       {!config && !error && <p role="status">Checking sign-in…</p>}
       {googleLoading && <p role="status">Loading Google sign-in…</p>}
       {busy && <p role="status">Confirming…</p>}
@@ -496,7 +522,7 @@ function ConfirmIdentity({ onConfirmed }: { onConfirmed: () => void }) {
         </Button>
       )}
       {error && (
-        <div className="computer-confirm-error">
+        <div className="computer-confirm-error flex flex-col items-center gap-2.5 [&_p]:!text-attention">
           <p role="alert">{error}</p>
           <Button
             onClick={() => {
@@ -731,14 +757,22 @@ function DesktopView({
         ? "Take over to use it here."
         : "Take over to use the mouse and keyboard.";
   return (
-    <div className="computer-view">
-      <div className="computer-toolbar">
-        <div className="computer-ownership" role="status">
-          <span className={`computer-state-dot ${connection === "connected" ? "ready" : ""}`} />
+    <div className="computer-view flex min-h-0 flex-1 flex-col">
+      <div className="computer-toolbar flex shrink-0 items-center justify-between gap-4 px-6 py-[15px] phone:gap-2 phone:px-3.5 phone:py-3 [&>button]:min-h-[44px] [&>button]:shrink-0 [&>button]:text-[0.8125rem] phone:[&>button]:px-2.5 phone:[&>button]:text-xs">
+        <div
+          className="computer-ownership grid min-w-0 grid-cols-[8px_minmax(0,1fr)] items-center gap-x-[9px] gap-y-[5px] text-[0.8125rem] phone:text-xs [&>span:not(.computer-state-dot)]:col-start-2 [&>span:not(.computer-state-dot)]:text-xs [&>span:not(.computer-state-dot)]:text-muted-text [&>span:not(.computer-state-dot)]:[overflow-wrap:anywhere] [&_strong]:font-semibold [&_strong]:[overflow-wrap:anywhere]"
+          role="status"
+        >
+          <span
+            className={cn(
+              "computer-state-dot h-[7px] w-[7px] rounded-full bg-muted-text",
+              connection === "connected" && "ready bg-brand",
+            )}
+          />
           <strong>{ownerLabel(status, controlling)}</strong>
           <span>{hint}</span>
         </div>
-        <div className="computer-control-actions">
+        <div className="computer-control-actions flex shrink-0 gap-1.5 [&>button]:min-h-[44px] [&>button]:shrink-0 [&>button]:text-[0.8125rem] phone:[&>button]:px-2.5 phone:[&>button]:text-xs">
           {touchScreen && (
             <Button
               className="icon-button"
@@ -771,28 +805,40 @@ function DesktopView({
         </div>
       </div>
       {(error || status.reason) && (
-        <p className="computer-notice" role="status">
+        <p
+          className="computer-notice m-0 shrink-0 bg-rail px-6 py-2.5 text-xs leading-normal text-attention [overflow-wrap:anywhere] phone:px-3.5"
+          role="status"
+        >
           {error || status.reason}
         </p>
       )}
       {note && !error && (
-        <p className="computer-notice is-info" role="status">
+        <p
+          className="computer-notice is-info m-0 shrink-0 bg-rail px-6 py-2.5 text-xs leading-normal text-muted-text [overflow-wrap:anywhere] phone:px-3.5"
+          role="status"
+        >
           {note}
         </p>
       )}
       <div
-        className={`computer-screen-wrap desktop-stage${controlling ? " is-controlling" : ""}`}
+        className={cn(
+          "computer-screen-wrap desktop-stage relative mx-[18px] flex min-h-[100px] flex-1 overflow-hidden rounded-xl bg-[#151c18] phone:mx-2 phone:max-h-[60dvh] phone:min-h-0 phone:flex-none phone:rounded-lg phone:[aspect-ratio:var(--desktop-aspect,1.6)]",
+          controlling && "is-controlling outline-2 outline-brand outline-offset-2",
+        )}
         style={{ "--desktop-aspect": aspect } as CSSProperties}
       >
         <div
-          className="computer-screen"
+          className="computer-screen min-h-0 min-w-0 flex-1"
           ref={screen}
           aria-label={
             controlling ? "Shared desktop. You have control." : "Shared desktop. Watching."
           }
         />
         {connection !== "connected" && (
-          <div className="computer-connection-overlay" role="status">
+          <div
+            className="computer-connection-overlay absolute inset-0 flex flex-col items-center justify-center gap-[15px] bg-[#151c18] p-6 text-center text-sm text-[#a6b4a7] [&_button]:border-[#3a483d] [&_button]:text-[#f1efdf] [&_button:hover]:bg-[#2a4435] [&_strong]:font-medium"
+            role="status"
+          >
             <Icon name="computer" size={30} />
             <strong>
               {connection === "failed"
@@ -805,7 +851,7 @@ function DesktopView({
           </div>
         )}
       </div>
-      <div className="terminal-tools">
+      <div className="terminal-tools flex shrink-0 flex-wrap items-center gap-2 px-5 pt-3 pb-4 phone:gap-1.5 phone:px-3 phone:pt-2.5 phone:pb-[max(12px,env(safe-area-inset-bottom))] [&_button]:min-h-10 [&_button]:px-3 [&_button]:py-2 [&_button]:text-xs phone:[&_button]:min-h-[44px] [&_[aria-expanded='true']]:border-brand [&_[aria-expanded='true']]:bg-accent-soft [&_[aria-expanded='true']]:text-brand [&_[aria-pressed='true']]:border-brand [&_[aria-pressed='true']]:bg-accent-soft [&_[aria-pressed='true']]:text-brand">
         <Button
           disabled={!controlling}
           aria-expanded={textOpen}
@@ -831,7 +877,11 @@ function DesktopView({
         </Button>
       </div>
       {touchScreen && (
-        <div className="terminal-tools desktop-touch-tools" role="group" aria-label="Touch">
+        <div
+          className="terminal-tools desktop-touch-tools flex shrink-0 flex-wrap items-center gap-2 px-5 pt-0 pb-4 phone:gap-1.5 phone:px-3 phone:pb-[max(12px,env(safe-area-inset-bottom))] [&_button]:inline-flex [&_button]:min-h-10 [&_button]:items-center [&_button]:gap-1.5 [&_button]:px-3 [&_button]:py-2 [&_button]:text-xs phone:[&_button]:min-h-[44px] [&_[aria-pressed='true']]:border-brand [&_[aria-pressed='true']]:bg-accent-soft [&_[aria-pressed='true']]:text-brand"
+          role="group"
+          aria-label="Touch"
+        >
           <Button aria-pressed={trackpad} onClick={() => setTrackpad((value) => !value)}>
             <Icon name="trackpad" size={18} />
             Trackpad
@@ -843,7 +893,7 @@ function DesktopView({
       {textOpen && (
         <form
           id="desktop-text"
-          className="terminal-paste"
+          className="terminal-paste mx-5 mb-4 shrink-0 phone:mx-3 phone:mb-[max(12px,env(safe-area-inset-bottom))] [&>label]:mb-1.5 [&>label]:text-xs [&_button]:min-h-[44px] [&_button]:shrink-0 [&_button]:text-xs [&_small]:text-xs [&_small]:text-muted-text phone:[&_textarea]:max-h-[100px] [&_.actions]:mt-2 [&_.actions]:justify-between [&_.actions]:gap-3 phone:[&_.actions]:flex-wrap phone:[&_.actions]:justify-end phone:[&_.actions_small]:basis-full"
           onSubmit={(event) => {
             event.preventDefault();
             if (!controlling || connection !== "connected") return;
@@ -874,7 +924,7 @@ function DesktopView({
           </div>
         </form>
       )}
-      <p className="computer-footnote">
+      <p className="computer-footnote mx-6 mt-3 mb-4 shrink-0 text-xs text-muted-text phone:mx-3.5 phone:mb-[max(14px,env(safe-area-inset-bottom))] phone:leading-normal">
         The desktop and browser logins stay on the server when you close this panel.
       </p>
       {touchScreen && <ComputerHelp open={helpOpen} onClose={() => setHelpOpen(false)} />}
@@ -1056,10 +1106,18 @@ function TerminalView({
   };
 
   return (
-    <div className="computer-view">
-      <div className="computer-toolbar">
-        <div className="computer-ownership" role="status">
-          <span className={`computer-state-dot ${connected ? "ready" : ""}`} />
+    <div className="computer-view flex min-h-0 flex-1 flex-col">
+      <div className="computer-toolbar flex shrink-0 items-center justify-between gap-4 px-6 py-[15px] phone:gap-2 phone:px-3.5 phone:py-3 [&>button]:min-h-[44px] [&>button]:shrink-0 [&>button]:text-[0.8125rem] phone:[&>button]:px-2.5 phone:[&>button]:text-xs">
+        <div
+          className="computer-ownership grid min-w-0 grid-cols-[8px_minmax(0,1fr)] items-center gap-x-[9px] gap-y-[5px] text-[0.8125rem] phone:text-xs [&>span:not(.computer-state-dot)]:col-start-2 [&>span:not(.computer-state-dot)]:text-xs [&>span:not(.computer-state-dot)]:text-muted-text [&>span:not(.computer-state-dot)]:[overflow-wrap:anywhere] [&_strong]:font-semibold [&_strong]:[overflow-wrap:anywhere]"
+          role="status"
+        >
+          <span
+            className={cn(
+              "computer-state-dot h-[7px] w-[7px] rounded-full bg-muted-text",
+              connected && "ready bg-brand",
+            )}
+          />
           <strong>
             {connection === "ended"
               ? "Shell ended"
@@ -1082,7 +1140,10 @@ function TerminalView({
         </Button>
       </div>
       {confirmEnd && (
-        <div className="computer-end-confirmation" role="alert">
+        <div
+          className="computer-end-confirmation flex shrink-0 flex-wrap items-center gap-2 bg-rail px-6 py-2.5 text-xs phone:px-3.5 phone:py-3 [&>span]:min-w-[180px] [&>span]:flex-1 phone:[&>span]:min-w-0 phone:[&>span]:basis-full [&_button]:min-h-[44px] [&_button]:text-xs phone:[&_button]:flex-1"
+          role="alert"
+        >
           <span>End this shell? Running commands will stop.</span>
           <Button disabled={ending} onClick={() => setConfirmEnd(false)}>
             Keep shell
@@ -1093,14 +1154,24 @@ function TerminalView({
         </div>
       )}
       {error && (
-        <p className="computer-notice" role="status">
+        <p
+          className="computer-notice m-0 shrink-0 bg-rail px-6 py-2.5 text-xs leading-normal text-attention [overflow-wrap:anywhere] phone:px-3.5"
+          role="status"
+        >
           {error}
         </p>
       )}
-      <div className="computer-screen-wrap terminal-wrap">
-        <div ref={surface} className="computer-terminal" aria-label="System terminal" />
+      <div className="computer-screen-wrap terminal-wrap relative mx-[18px] flex min-h-[100px] flex-1 overflow-hidden rounded-xl bg-[#151c18] pt-3 pr-2.5 pb-2 pl-3.5 [color-scheme:dark] phone:mx-2 phone:rounded-lg phone:pt-2.5 phone:pr-1.5 phone:pb-1.5 phone:pl-2">
+        <div
+          ref={surface}
+          className="computer-terminal h-full min-h-0 w-full [&_.xterm]:h-full [&_.xterm-viewport]:bg-[#151c18]"
+          aria-label="System terminal"
+        />
         {connection !== "connected" && (
-          <div className="computer-connection-overlay" role="status">
+          <div
+            className="computer-connection-overlay absolute inset-0 flex flex-col items-center justify-center gap-[15px] bg-[#151c18] p-6 text-center text-sm text-[#a6b4a7] [&_button]:border-[#3a483d] [&_button]:text-[#f1efdf] [&_button:hover]:bg-[#2a4435] [&_strong]:font-medium"
+            role="status"
+          >
             <Icon name="terminal" size={30} />
             <strong>
               {connection === "ended"
@@ -1125,7 +1196,11 @@ function TerminalView({
         )}
       </div>
       {offered && (
-        <div className="terminal-offer" role="group" aria-label="Assistant's command">
+        <div
+          className="terminal-offer mx-5 mt-3 grid shrink-0 gap-1.5 rounded-[10px] border border-line px-3 py-2.5 [&_button]:min-h-[44px] [&_button]:text-xs [&_code]:font-mono [&_code]:text-[0.8125rem] [&_code]:[overflow-wrap:anywhere] [&_small]:text-xs [&_small]:text-muted-text [&_.actions]:flex [&_.actions]:justify-end [&_.actions]:gap-2"
+          role="group"
+          aria-label="Assistant's command"
+        >
           <code>{offered.command}</code>
           <small>
             Check the terminal is at a prompt first. Pasting doesn't run it; you press Enter.
@@ -1138,7 +1213,7 @@ function TerminalView({
           </div>
         </div>
       )}
-      <div className="terminal-tools">
+      <div className="terminal-tools flex shrink-0 flex-wrap items-center gap-2 px-5 pt-3 pb-4 phone:gap-1.5 phone:px-3 phone:pt-2.5 phone:pb-[max(12px,env(safe-area-inset-bottom))] [&_button]:min-h-10 [&_button]:px-3 [&_button]:py-2 [&_button]:text-xs phone:[&_button]:min-h-[44px] [&_[aria-expanded='true']]:border-brand [&_[aria-expanded='true']]:bg-accent-soft [&_[aria-expanded='true']]:text-brand">
         <Button disabled={!connected} onClick={() => terminal.current?.focus()}>
           Keyboard
         </Button>
@@ -1161,7 +1236,7 @@ function TerminalView({
       {pasteOpen && (
         <form
           id="terminal-paste"
-          className="terminal-paste"
+          className="terminal-paste mx-5 mb-4 shrink-0 phone:mx-3 phone:mb-[max(12px,env(safe-area-inset-bottom))] [&>label]:mb-1.5 [&>label]:text-xs [&_button]:min-h-[44px] [&_button]:shrink-0 [&_button]:text-xs [&_small]:text-xs [&_small]:text-muted-text phone:[&_textarea]:max-h-[100px] [&_.actions]:mt-2 [&_.actions]:justify-between [&_.actions]:gap-3 phone:[&_.actions]:flex-wrap phone:[&_.actions]:justify-end phone:[&_.actions_small]:basis-full"
           onSubmit={(event) => {
             event.preventDefault();
             if (!connected || !pasteText) return;

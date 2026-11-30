@@ -13,8 +13,8 @@ type ContentProps = ComponentProps<typeof Menu.Popup> & {
 export function ContextMenuContent({ container, positionerProps, ...props }: ContentProps) {
   const inherited = useOverlayContainer();
   return (
-    <Menu.Portal className="tw:relative tw:z-30" container={container ?? inherited ?? undefined}>
-      <Menu.Positioner className="tw:z-30" positionMethod="fixed" {...positionerProps}>
+    <Menu.Portal className="relative z-30" container={container ?? inherited ?? undefined}>
+      <Menu.Positioner className="z-30" positionMethod="fixed" {...positionerProps}>
         <Menu.Popup data-slot="menu-content" {...props} />
       </Menu.Positioner>
     </Menu.Portal>
@@ -45,9 +45,9 @@ export function ContextMenuSubmenuTrigger(props: ComponentProps<typeof Menu.Subm
 export function ContextMenuSubmenuContent({ container, positionerProps, ...props }: ContentProps) {
   const inherited = useOverlayContainer();
   return (
-    <Menu.Portal className="tw:relative tw:z-30" container={container ?? inherited ?? undefined}>
+    <Menu.Portal className="relative z-30" container={container ?? inherited ?? undefined}>
       <Menu.Positioner
-        className="tw:z-30"
+        className="z-30"
         positionMethod="fixed"
         side="inline-end"
         align="start"

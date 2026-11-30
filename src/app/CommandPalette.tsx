@@ -12,7 +12,7 @@ import { isUnread, type ReadThrough } from "./unread";
 import type { View } from "./view";
 import { mainBot } from "../shared/main-assistant";
 import { imeKey } from "./ime";
-import "./shell.css";
+import { cn } from "../lib/utils";
 
 type Command = PaletteItem & {
   icon: ReactNode;
@@ -122,7 +122,7 @@ export function CommandPalette({
   const main = mainBot(boot.preferences, boot.bots);
   const commands = useMemo<Command[]>(() => {
     const icon = (name: IconName) => (
-      <span className="palette-icon">
+      <span className="palette-icon relative grid h-[30px] w-[30px] shrink-0 place-items-center text-brand">
         <Icon name={name} size={18} />
       </span>
     );
@@ -141,7 +141,7 @@ export function CommandPalette({
           ...(channel ? ["channel", "topic", bot.name] : []),
         ],
         icon: (
-          <span className="palette-avatar">
+          <span className="palette-avatar relative grid h-[30px] w-[30px] shrink-0 place-items-center text-brand">
             <Avatar
               avatar={bot.avatar}
               state={activity === "done" ? "idle" : activity}
@@ -149,7 +149,9 @@ export function CommandPalette({
               name={bot.name}
               reducedMotion
             />
-            {unread && <span className="unread-mark" />}
+            {unread && (
+              <span className="unread-mark absolute top-[-1px] right-[-1px] h-2.5 w-2.5 rounded-full border-2 border-surface bg-brand" />
+            )}
           </span>
         ),
         detail: working
@@ -467,7 +469,10 @@ export function CommandPalette({
         id={optionId(command)}
         role="option"
         aria-selected={index === active}
-        className={`palette-option${index === active ? " active" : ""}`}
+        className={cn(
+          "palette-option flex min-h-[44px] cursor-pointer items-center gap-3 rounded-[10px] px-2.5 py-1.5 phone:min-h-[52px] phone:[&_kbd]:hidden",
+          index === active && "active bg-accent-soft",
+        )}
         onPointerMove={() => {
           if (index !== active) setActive(index);
         }}
@@ -475,12 +480,16 @@ export function CommandPalette({
         onClick={() => choose(command)}
       >
         {command.icon}
-        <span className="palette-copy">
-          <span className="palette-label">{label}</span>
+        <span className="palette-copy grid min-w-0 flex-1 [&_small]:text-xs [&_small]:text-muted-text">
+          <span className="palette-label truncate text-sm">{label}</span>
           {command.detail && <small>{command.detail}</small>}
         </span>
-        {searching && !command.trailing && <small className="palette-group">{command.group}</small>}
-        {command.checked && <Icon name="check" size={16} className="palette-check" />}
+        {searching && !command.trailing && (
+          <small className="palette-group shrink-0 text-[0.6875rem] text-muted-text">
+            {command.group}
+          </small>
+        )}
+        {command.checked && <Icon name="check" size={16} className="palette-check text-brand" />}
         {command.checked && <span className="sr-only">, current</span>}
         {command.hint && <kbd aria-hidden="true">{command.hint}</kbd>}
       </div>
@@ -500,7 +509,7 @@ export function CommandPalette({
       );
   return (
     <Dialog
-      className="command-palette"
+      className="command-palette mx-auto mt-[12vh] mb-auto max-h-[min(560px,76dvh)] w-[min(600px,calc(100vw-32px))] overflow-hidden rounded-[18px] border border-line bg-surface p-0 text-ink backdrop:bg-[#101a1466] backdrop:backdrop-blur-[2px] open:flex open:flex-col motion-reduce:open:animate-none phone:inset-x-0 phone:top-auto phone:bottom-0 phone:m-0 phone:max-h-[calc(100dvh-max(24px,env(safe-area-inset-top)))] phone:w-full phone:max-w-none phone:rounded-t-[24px] phone:rounded-b-none phone:border-b-0 phone:[padding-bottom:env(safe-area-inset-bottom)]"
       aria-label="Command palette"
       initialFocus={() => input.current}
       onCancel={onClose}
@@ -509,10 +518,11 @@ export function CommandPalette({
         if (event.target === event.currentTarget) onClose();
       }}
     >
-      <div className="palette-search">
+      <div className="palette-search flex items-center gap-2.5 border-b border-line px-4 py-3 text-muted-text">
         <Icon name="search" size={18} />
         <input
           ref={input}
+          className="flex-1 border-0 bg-transparent px-0 py-1.5 [font-size:max(16px,1rem)] focus-visible:outline-none"
           role="combobox"
           aria-expanded="true"
           aria-controls={listId}
@@ -547,11 +557,17 @@ export function CommandPalette({
             }
           }}
         />
-        <kbd className="palette-escape" aria-hidden="true">
+        <kbd className="palette-escape phone:hidden" aria-hidden="true">
           Esc
         </kbd>
       </div>
-      <div ref={list} id={listId} role="listbox" aria-label="Results" className="palette-list">
+      <div
+        ref={list}
+        id={listId}
+        role="listbox"
+        aria-label="Results"
+        className="palette-list min-h-0 flex-1 overflow-y-auto overscroll-contain p-1.5"
+      >
         {/* Keyed by starting command too: a name that ever repeats must not leave a stale group behind when filtering starts. */}
         {groups
           ? groups.map((group) => (
@@ -560,7 +576,10 @@ export function CommandPalette({
                 role="group"
                 aria-label={group.name}
               >
-                <div className="palette-heading" aria-hidden="true">
+                <div
+                  className="palette-heading px-2.5 pt-2.5 pb-1 text-[0.6875rem] font-semibold tracking-[0.6px] text-muted-text uppercase"
+                  aria-hidden="true"
+                >
                   {group.name}
                 </div>
                 {group.items.map((command, offset) => option(command, group.startIndex + offset))}
@@ -576,7 +595,10 @@ export function CommandPalette({
             })()
           : ""}
       </p>
-      <footer className="palette-footer" aria-hidden="true">
+      <footer
+        className="palette-footer flex gap-4 border-t border-line px-4 py-2 text-[0.6875rem] text-muted-text phone:hidden [&_kbd]:mr-[3px]"
+        aria-hidden="true"
+      >
         <span>
           <kbd>↑</kbd>
           <kbd>↓</kbd> move

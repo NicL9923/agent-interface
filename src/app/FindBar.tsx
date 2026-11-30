@@ -152,7 +152,7 @@ export function FindBar({
           : "No matches";
   return (
     <div
-      className="find-bar"
+      className="find-bar absolute top-2.5 right-[max(16px,calc((100%-760px)/2))] z-[3] flex w-[min(420px,calc(100%-32px))] items-center gap-1 rounded-xl border border-line bg-raised py-1 pr-1 pl-3 text-muted-text shadow-[0_8px_26px_rgb(0_0_0/12%)] focus-within:border-brand phone:right-2 phone:left-2 phone:z-[5] phone:w-auto"
       role="search"
       onKeyDown={(event) => {
         if (event.key === "Escape" && !imeKey(event.nativeEvent)) {
@@ -165,6 +165,7 @@ export function FindBar({
       <input
         ref={input}
         type="search"
+        className="min-w-0 flex-1 border-0 bg-transparent px-1 py-2 text-ink focus-visible:outline-none [&::-webkit-search-cancel-button]:appearance-none"
         aria-label="Find in chat"
         placeholder="Find in chat"
         value={query}
@@ -181,12 +182,12 @@ export function FindBar({
           go(event.shiftKey ? 1 : -1);
         }}
       />
-      <span className="find-count" role="status">
+      <span className="find-count shrink-0 text-xs whitespace-nowrap tabular-nums" role="status">
         {status}
       </span>
       <button
         type="button"
-        className="icon-button"
+        className="icon-button h-[34px] w-[34px] rounded-lg coarse:h-[44px] coarse:w-[44px]"
         aria-label="Older match"
         title="Older match (Enter)"
         disabled={!matches.length}
@@ -196,7 +197,7 @@ export function FindBar({
       </button>
       <button
         type="button"
-        className="icon-button"
+        className="icon-button h-[34px] w-[34px] rounded-lg coarse:h-[44px] coarse:w-[44px]"
         aria-label="Newer match"
         title="Newer match (Shift+Enter)"
         disabled={!matches.length}
@@ -206,7 +207,7 @@ export function FindBar({
       </button>
       <button
         type="button"
-        className="icon-button"
+        className="icon-button h-[34px] w-[34px] rounded-lg coarse:h-[44px] coarse:w-[44px]"
         aria-label="Close find"
         title="Close (Escape)"
         onClick={onClose}

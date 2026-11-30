@@ -1213,7 +1213,7 @@ describe("progress lines", () => {
     };
     await render();
     const rows = [...container.querySelectorAll(".conversation-turn > *")].map(
-      (node) => node.getAttribute("data-message-id") ?? node.className,
+      (node) => node.getAttribute("data-message-id") ?? node.classList[0],
     );
     // The progress line comes first, then the folded work, then the answer.
     expect(rows).toEqual(["q", "n", "turn-work", "a"]);
@@ -1242,7 +1242,7 @@ describe("progress lines", () => {
     };
     await render();
     const rows = [...container.querySelectorAll(".conversation-turn > *")].map(
-      (node) => node.getAttribute("data-message-id") ?? node.className,
+      (node) => node.getAttribute("data-message-id") ?? node.classList[0],
     );
     expect(rows).toEqual(["q", "n", "turn-work"]);
   });
@@ -1260,7 +1260,7 @@ describe("progress lines", () => {
     };
     await render();
     const rows = [...container.querySelectorAll(".conversation-turn > *")].map(
-      (node) => node.getAttribute("data-message-id") ?? node.className,
+      (node) => node.getAttribute("data-message-id") ?? node.classList[0],
     );
     expect(rows).toEqual(["q", "n1", "n2", "turn-work", "a"]);
   });
@@ -1276,7 +1276,7 @@ describe("progress lines", () => {
     };
     await render();
     const rows = [...container.querySelectorAll(".conversation-turn > *")].map(
-      (node) => node.getAttribute("data-message-id") ?? node.className,
+      (node) => node.getAttribute("data-message-id") ?? node.classList[0],
     );
     expect(rows).toEqual(["q", "n", "turn-work", "a"]);
   });

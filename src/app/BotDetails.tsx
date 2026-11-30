@@ -10,7 +10,6 @@ import { Input } from "../components/ui/input";
 import { NativeSelect } from "../components/ui/native-select";
 import { When } from "../components/When";
 import { formatCombo, shortcuts } from "./shortcuts";
-import "./shell.css";
 import {
   addSection,
   checkSectionName,
@@ -22,7 +21,6 @@ import {
 } from "./preferences-editing";
 import type { SavedConversation } from "./storage";
 import type { EditPreferences } from "./use-preference-edits";
-import "./home.css";
 import { FormMessage } from "../components/ui/form-message";
 import { SaveRefusal, type Refusal } from "./SaveRefusal";
 import {
@@ -131,7 +129,7 @@ export function BotDetails({
   };
   return (
     <Dialog
-      className="settings-sheet bot-details"
+      className="settings-sheet bot-details phone:inset-x-2 phone:top-auto phone:bottom-0 phone:max-h-[calc(100dvh-max(10px,env(safe-area-inset-top)))] phone:[padding-bottom:env(safe-area-inset-bottom)] [&_.row-text_small]:text-sm [&_.row-text_small]:leading-[1.5] [&_.section-add]:pt-1.5 [&_.sheet-body]:pb-2 [&_.sheet-body]:[container-type:inline-size] [&_.sheet-header]:min-h-14"
       aria-labelledby={titleId}
       initialFocus={startNewSection ? "[aria-label='New section name']" : `#${CSS.escape(titleId)}`}
       onCancel={onClose}
@@ -143,7 +141,7 @@ export function BotDetails({
         </Button>
       </header>
       <div className="sheet-body">
-        <div className="bot-details-hero">
+        <div className="bot-details-hero grid justify-items-center gap-1.5 px-3 pt-0 pb-[22px] text-center [&_.avatar-wrap]:mb-2.5 [&_h2]:m-0 [&_h2]:text-2xl [&_h2]:outline-none [&_h2]:[overflow-wrap:anywhere] [&_p]:m-0 [&_p]:text-sm [&_p]:text-muted-text [&_p]:[overflow-wrap:anywhere]">
           <Avatar
             avatar={bot.avatar}
             state={avatarState === "done" ? "idle" : avatarState}
@@ -154,10 +152,18 @@ export function BotDetails({
           <h2 id={titleId} tabIndex={-1}>
             {bot.name}
           </h2>
-          {bot.description && <p className="bot-details-description">{bot.description}</p>}
+          {bot.description && (
+            <p className="bot-details-description mt-1.5 text-[0.9375rem] leading-[1.55] text-ink">
+              {bot.description}
+            </p>
+          )}
           <p>{sharing(bot)}</p>
         </div>
-        <div className="bot-details-actions" role="group" aria-label="Quick actions">
+        <div
+          className="bot-details-actions mb-[22px] grid auto-cols-[minmax(0,1fr)] grid-flow-col gap-2.5 @max-[20rem]:grid-flow-row @max-[20rem]:grid-cols-2 [&>button]:relative [&>button]:flex [&>button]:h-auto [&>button]:min-h-[72px] [&>button]:w-auto [&>button]:flex-col [&>button]:items-center [&>button]:gap-1.5 [&>button]:rounded-2xl [&>button]:border-0 [&>button]:bg-raised [&>button]:px-2 [&>button]:pt-3 [&>button]:pb-2.5 [&>button]:text-sm [&>button]:text-ink [&>button.on]:text-brand [&>button:hover:enabled]:bg-accent-soft [&_.artifacts-button-icon]:relative [&_.artifacts-button-icon]:inline-flex [&_.artifacts-button-icon]:h-[1.625rem] [&_.artifacts-button-icon]:items-center [&_.artifacts-count]:absolute [&_.artifacts-count]:top-0 [&_.artifacts-count]:left-[calc(100%+0.125rem)] [&_.artifacts-count]:min-w-[1.125rem] [&_.artifacts-count]:rounded-full [&_.artifacts-count]:bg-brand [&_.artifacts-count]:px-[0.3125rem] [&_.artifacts-count]:py-[0.0625rem] [&_.artifacts-count]:text-xs [&_.artifacts-count]:font-[650] [&_.artifacts-count]:text-surface [&_.icon]:h-[1.625rem] [&_.icon]:w-5 [&_.icon]:text-brand"
+          role="group"
+          aria-label="Quick actions"
+        >
           {!isMain && (
             <Button
               className={`bot-details-action${pinned ? " on" : ""}`}
@@ -205,7 +211,7 @@ export function BotDetails({
             Settings
           </Button>
         </div>
-        <dl className="settings-group bot-details-facts">
+        <dl className="settings-group bot-details-facts m-0 mb-[22px] [&_.settings-row]:grid [&_.settings-row]:min-h-12 [&_.settings-row]:items-start [&_.settings-row]:gap-1.5 [&_.settings-row]:border-b [&_.settings-row]:border-line [&_.settings-row:last-child]:border-b-0 [&_dt]:text-sm [&_dt]:font-semibold [&_dd]:m-0 [&_dd]:grid [&_dd]:min-w-0 [&_dd]:justify-items-start [&_dd]:gap-1 [&_dd]:text-start [&_dd]:text-sm [&_dd]:leading-[1.55] [&_dd]:text-muted-text [&_dd]:[overflow-wrap:anywhere] [&_dd_small]:max-w-full [&_dd_small]:text-sm [&_dd_small]:leading-[1.55] [&_.bot-activity]:!flex [&_.bot-activity]:items-center [&_.bot-activity]:gap-1.5 [&_.bot-activity]:!text-brand [&_.bot-activity]:before:mr-0 [&_.bot-activity.state-failed]:!text-danger [&_.bot-activity.state-blocked]:!text-attention [&_.bot-activity.state-waiting]:!text-muted-text [&_.bot-activity.state-interrupted]:!text-muted-text">
           <div className="settings-row">
             <dt className="row-label">Model</dt>
             <dd>

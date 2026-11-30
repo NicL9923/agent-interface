@@ -43,17 +43,21 @@ export function ActionConfirmationCard({
 
   return (
     <article
-      className="today-triage-card decision-card action-confirmation-card"
+      className="today-triage-card decision-card action-confirmation-card grid gap-3 rounded-2xl border border-line bg-raised px-4 py-3.5 text-base [&>.eyebrow]:text-[0.6875rem] [&>.eyebrow]:tracking-[0.06em] [&>h2]:m-0 [&>p]:m-0 [&_.actions]:mt-1 [&_.actions]:mb-0 [&_.actions_button]:min-h-[44px] [&_small]:text-sm [&_small]:leading-[1.5] [&_small]:text-muted-text"
       aria-label={item.title}
     >
-      <div className="today-triage-top">
-        <span className="today-pill attention">{CONFIRMATION_KIND_LABELS[item.kind]}</span>
+      <div className="today-triage-top flex items-center justify-between gap-2 text-[0.8125rem] text-muted-text">
+        <span className="today-pill attention inline-flex items-center rounded-full bg-[color-mix(in_srgb,var(--attention)_16%,transparent)] px-[9px] py-0.5 text-xs font-semibold text-attention">
+          {CONFIRMATION_KIND_LABELS[item.kind]}
+        </span>
         {showBotName && <small>{item.botName || item.botId}</small>}
       </div>
       <strong>{item.title}</strong>
-      <p className="today-triage-summary">{item.summary}</p>
+      <p className="today-triage-summary m-0 text-sm leading-[1.55] whitespace-pre-wrap [overflow-wrap:anywhere]">
+        {item.summary}
+      </p>
       {(item.target || item.fields.length > 0) && (
-        <dl className="today-triage-fields">
+        <dl className="today-triage-fields m-0 grid gap-1.5 rounded-[10px] bg-surface px-2.5 py-2 text-[0.8125rem] [&>div]:grid [&>div]:grid-cols-[minmax(76px,auto)_1fr] [&>div]:gap-2 [&_dd]:m-0 [&_dd]:[overflow-wrap:anywhere] [&_dt]:font-semibold [&_dt]:text-muted-text">
           {item.target && (
             <div>
               <dt>Target</dt>
@@ -81,14 +85,14 @@ export function ActionConfirmationCard({
           {settled === "approved" ? "Approved. Continuing…" : "Declined."}
         </p>
       ) : (
-        <div className="today-triage-controls">
+        <div className="today-triage-controls grid gap-2">
           <Input
             value={note}
             placeholder="Optional note…"
             disabled={busy || disabled}
             onChange={(event) => setNote(event.target.value)}
           />
-          <div className="today-triage-buttons">
+          <div className="today-triage-buttons flex flex-wrap items-center gap-2">
             <Button
               className="primary"
               disabled={busy || disabled}

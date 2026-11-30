@@ -1,5 +1,5 @@
 import { useId, useRef } from "react";
-import "./segmented.css";
+import { cn } from "../../lib/utils";
 
 export type SegmentOption<T extends string> = {
   value: T;
@@ -28,6 +28,7 @@ export function Segmented<T extends string>({
   const labelId = useId();
   const group = useRef<HTMLDivElement>(null);
   const index = options.findIndex((option) => option.value === value);
+  const many = options.length > 4;
   const choose = (next: number) => {
     const option = options[next];
     if (!option || busy) return;
@@ -35,13 +36,17 @@ export function Segmented<T extends string>({
     if (option.value !== value) onChange(option.value);
   };
   return (
-    <div className="segmented-field">
-      <span className="segmented-label" id={labelId}>
+    <div className="segmented-field @container grid min-w-0 gap-1.5">
+      <span className="segmented-label text-sm text-muted-text" id={labelId}>
         {label}
       </span>
       <div
         ref={group}
-        className={`segmented${options.length > 4 ? " segmented-many" : ""}`}
+        className={cn(
+          "segmented flex gap-0.5 overflow-x-auto rounded-[11px] bg-accent-soft p-[3px] [scrollbar-width:none] @max-[16rem]:grid @max-[16rem]:grid-cols-1 @max-[16rem]:overflow-visible",
+          many &&
+            "segmented-many @max-[34rem]:grid @max-[34rem]:grid-cols-4 @max-[34rem]:overflow-visible @max-[16rem]:grid-cols-2",
+        )}
         role="radiogroup"
         aria-labelledby={labelId}
         aria-busy={busy || undefined}
@@ -73,6 +78,11 @@ export function Segmented<T extends string>({
             title={option.name}
             aria-disabled={busy || undefined}
             tabIndex={position === (index < 0 ? 0 : index) ? 0 : -1}
+            className={cn(
+              "min-h-[2.75rem] flex-auto min-w-max whitespace-nowrap rounded-lg border-0 bg-transparent px-[0.375rem] py-[0.25rem] text-sm text-ink transition-[background,box-shadow] duration-120 ease-out hover:enabled:bg-[color-mix(in_srgb,var(--raised)_55%,transparent)] focus-visible:-outline-offset-2 aria-checked:bg-raised aria-checked:font-semibold aria-checked:text-brand aria-checked:shadow-[0_1px_3px_#0002] motion-reduce:transition-none",
+              many && "@max-[34rem]:min-w-0",
+              busy && "cursor-progress",
+            )}
             onClick={() => choose(position)}
           >
             {option.label}

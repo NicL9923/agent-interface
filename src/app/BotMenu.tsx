@@ -26,6 +26,9 @@ export type BotMenuProps = {
   children: ReactElement;
 };
 
+const BOT_MENU_CLASS =
+  "bot-menu z-20 min-w-[200px] rounded-[14px] border border-line bg-raised p-1.5 focus-visible:outline-2 focus-visible:outline-brand focus-visible:outline-offset-2 [&_[data-highlighted]]:bg-accent-soft [&_[data-highlighted]]:text-brand [&_[data-popup-open]]:bg-accent-soft [&_[data-popup-open]]:text-brand [&_[data-slot='menu-separator']]:mx-2 [&_[data-slot='menu-separator']]:my-1.5 [&_[data-slot='menu-separator']]:h-px [&_[data-slot='menu-separator']]:bg-line [&_.menu-check]:inline-grid [&_.menu-check]:w-4 [&_.menu-check]:place-items-center [&_.menu-check]:font-[650] [&_.menu-check]:text-brand [&_button]:flex [&_button]:min-h-[44px] [&_button]:w-full [&_button]:items-center [&_button]:gap-2.5 [&_button]:rounded-[10px] [&_button]:border-0 [&_button]:px-3 [&_button]:py-2.5 [&_button]:text-left [&_button]:text-sm";
+
 /** The assistant's context menu, rendered directly with Base UI ContextMenu. */
 export function BotMenu({
   bot,
@@ -72,7 +75,7 @@ export function BotMenu({
         }}
       />
       <ContextMenuContent
-        className="bot-menu"
+        className={BOT_MENU_CLASS}
         aria-label={bot.name}
         finalFocus={trigger}
         positionerProps={{ collisionPadding: 12, ...(keyboardAnchor ? { anchor: trigger } : {}) }}
@@ -87,9 +90,9 @@ export function BotMenu({
               <ContextMenuSubmenuTrigger>
                 <Icon name="folder" size={16} />
                 Move to section
-                <Icon name="chevron" size={14} className="bot-menu-more" />
+                <Icon name="chevron" size={14} className="bot-menu-more ml-auto text-muted-text" />
               </ContextMenuSubmenuTrigger>
-              <ContextMenuSubmenuContent className="bot-menu" aria-label="Home section">
+              <ContextMenuSubmenuContent className={BOT_MENU_CLASS} aria-label="Home section">
                 <ContextMenuRadioGroup
                   value={current}
                   onValueChange={(value) => onMove(value ? String(value) : null)}
