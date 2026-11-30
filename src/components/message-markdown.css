@@ -44,6 +44,9 @@
     background: var(--reply-bubble);
     line-height: 1.6;
   }
+  .group-bubbles .group-message.own .reply-bubbles > .reply-bubble {
+    max-width: min(100%, max(86%, 16em), 560px);
+  }
   /* Forced colors draws the transparent border by itself; increased contrast needs a color. */
   @media (prefers-contrast: more) {
     .reply-bubble {

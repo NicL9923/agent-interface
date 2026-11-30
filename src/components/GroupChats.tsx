@@ -404,7 +404,7 @@ export function GroupRoomView({
   return (
     <div
       className={cn(
-        "group-panel min-h-[calc(44px+var(--group-chrome)+48px+var(--group-notes,0px))] flex-1 overflow-auto [container-type:size] [--group-chrome:76px] [padding:24px_clamp(16px,4vw,48px)] has-[.group-composer>.group-thread]:[--group-chrome:150px] phone:p-4 [&_.approval-card_.actions]:mb-0 [&_button:not(.send-button)]:px-3 [&_button:not(.send-button)]:py-[7px] [&_button:not(.send-button)]:text-[0.8125rem] [&>section]:max-w-[860px]",
+        "group-panel min-h-[calc(44px+var(--group-chrome)+48px+var(--group-notes,0px))] flex-1 overflow-auto [container-type:size] [--group-chrome:76px] [padding:24px_clamp(16px,4vw,48px)] has-[.group-composer>.group-thread]:[--group-chrome:150px] phone:p-[16px] [&_.approval-card_.actions]:mb-0 [&_button:not(.send-button)]:px-3 [&_button:not(.send-button)]:py-[7px] [&_button:not(.send-button)]:text-[0.8125rem] [&>section]:max-w-[860px]",
         bubbles && "group-bubbles",
       )}
       ref={panel}
@@ -493,8 +493,8 @@ export function GroupRoomView({
                 return (
                   <article
                     className={cn(
-                      "group-message rounded-lg border-b border-line px-3 py-4",
-                      bubbles && "border-b-0 py-2.5",
+                      "group-message rounded-lg border-b border-line px-[12px] py-[16px]",
+                      bubbles && "border-b-0 py-[10px]",
                       own && "own",
                       own && (!bubbles || selected) && "bg-user",
                       own && bubbles && !selected && "bg-none",
@@ -502,7 +502,7 @@ export function GroupRoomView({
                         "selected bg-accent-soft shadow-[inset_3px_0_var(--accent)] outline-1 outline-brand",
                       own &&
                         bubbles &&
-                        "[&_.reply-bubbles]:items-end [&_.reply-bubbles>.reply-bubble]:max-w-[min(100%,max(86%,16em),560px)] [&_.reply-bubbles>.reply-bubble]:rounded-[18px] [&_.reply-bubbles>.reply-bubble]:bg-user [&_.reply-bubbles>.reply-bubble:not(:first-child)]:rounded-se-lg [&_.reply-bubbles>.reply-bubble:not(:last-child)]:rounded-ee-lg [&_.reply-bubbles>.reply-bubble:last-child]:rounded-ee-[4px] [.conversation-panel[data-own-bubble='solid']_&_.reply-bubble]:[--accent:#fff] [.conversation-panel[data-own-bubble='solid']_&_.reply-bubble]:bg-[var(--solid-fill)] [.conversation-panel[data-own-bubble='solid']_&_.reply-bubble]:text-white [.conversation-panel[data-own-bubble='solid']_&_.reply-bubble_:not(pre)>code]:bg-black/22 [.conversation-panel[data-own-bubble='solid']_&_.reply-bubble_blockquote]:border-l-[color-mix(in_srgb,#fff_75%,transparent)] [.conversation-panel[data-own-bubble='solid']_&_.reply-bubble_blockquote]:text-inherit",
+                        "[&_.reply-bubbles]:items-end [&_.reply-bubbles>.reply-bubble]:rounded-[18px] [&_.reply-bubbles>.reply-bubble]:bg-user [&_.reply-bubbles>.reply-bubble:not(:first-child)]:rounded-se-lg [&_.reply-bubbles>.reply-bubble:not(:last-child)]:rounded-ee-lg [&_.reply-bubbles>.reply-bubble:last-child]:rounded-ee-[4px] [.conversation-panel[data-own-bubble='solid']_&_.reply-bubble]:[--accent:#fff] [.conversation-panel[data-own-bubble='solid']_&_.reply-bubble]:bg-[var(--solid-fill)] [.conversation-panel[data-own-bubble='solid']_&_.reply-bubble]:text-white [.conversation-panel[data-own-bubble='solid']_&_.reply-bubble_:not(pre)>code]:bg-black/22 [.conversation-panel[data-own-bubble='solid']_&_.reply-bubble_blockquote]:border-l-[color-mix(in_srgb,#fff_75%,transparent)] [.conversation-panel[data-own-bubble='solid']_&_.reply-bubble_blockquote]:text-inherit",
                     )}
                     key={event.event_id}
                   >

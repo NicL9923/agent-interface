@@ -951,7 +951,7 @@ const TurnView = memo(function TurnView({
     const files = message.files?.map((file) => <FileLink file={file} key={file.id} />);
     const article = (
       <article
-        className={`message message-${message.role} m-0 mb-7 max-w-full py-1 data-[found]:rounded-xl data-[found]:motion-safe:animate-[message-found_2.4s_ease-out] data-[found]:motion-reduce:outline-3 data-[found]:motion-reduce:outline-brand data-[found]:motion-reduce:outline-offset-4${message.role === "user" ? " mb-3.5 ml-[max(0px,10%)] transition-opacity duration-240 has-[>.message-bubble]:ml-0 [&:has(>.message-bubble)>.message-attribution]:justify-end" : ""}${message.role === "system" ? " border-l-2 border-line pl-3.5 text-xs text-muted-text" : ""}${progress ? " message-interim mb-2 text-message-meta [&_.message-markdown]:text-[0.9375rem] [&_.message-markdown]:leading-[1.6] [&_.message-markdown_a]:text-inherit" : ""}${continued ? " message-continued -mt-4" : ""}${delivery ? ` message-outgoing message-${delivery} origin-bottom-right${delivery === "sending" ? " opacity-[0.66]" : ""}` : ""}`}
+        className={`message message-${message.role} m-0 mb-7 max-w-full py-1 data-[found]:rounded-xl data-[found]:motion-safe:animate-[message-found_2.4s_ease-out] data-[found]:motion-reduce:outline-3 data-[found]:motion-reduce:outline-brand data-[found]:motion-reduce:outline-offset-4${message.role === "user" ? " mb-3.5 ml-[max(0px,10%)] transition-opacity duration-240 has-[>.message-bubble]:ml-0 [&:has(>.message-bubble)>.message-attribution]:justify-end" : ""}${message.role === "system" ? " border-l-2 border-line pl-3.5 text-xs text-muted-text" : ""}${progress ? " message-interim mb-2 text-message-meta [&_.message-markdown]:text-[0.9375rem] [&_.message-markdown]:leading-[1.6] [&_.message-markdown_a]:text-inherit" : ""}${continued ? " message-continued -mt-4" : ""}${delivery ? ` message-outgoing message-${delivery} origin-bottom-right` : ""}`}
         key={rowKey(message)}
         data-message-id={message.id}
         aria-busy={delivery === "sending" || undefined}
@@ -976,7 +976,7 @@ const TurnView = memo(function TurnView({
         ) : (
           message.role !== "tool" &&
           (own ? (
-            <div className="message-bubble ms-auto w-fit max-w-[min(86%,560px)] rounded-[18px_18px_4px_18px] border border-transparent bg-user px-[19px] py-3.5 high-contrast:border-message-meta forced-colors:border-[CanvasText]">
+            <div className="message-bubble ms-auto w-fit max-w-[min(86%,560px)] rounded-[18px_18px_4px_18px] border border-transparent bg-user px-[19px] py-3.5 high-contrast:border-message-meta forced-colors:border-[CanvasText] [.conversation-panel[data-tint][data-own-bubble='solid']_&]:[--accent:#fff] [.conversation-panel[data-tint][data-own-bubble='solid']_&]:bg-[var(--solid-fill)] [.conversation-panel[data-tint][data-own-bubble='solid']_&]:text-white [.conversation-panel[data-tint][data-own-bubble='solid']_&_.file-link]:border-white/50">
               <div className="message-text text-base leading-[1.7] whitespace-pre-wrap [overflow-wrap:anywhere]">
                 {message.text}
               </div>
