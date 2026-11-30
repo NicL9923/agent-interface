@@ -21,8 +21,7 @@ import {
 
 describe("CSS font sizes", () => {
   // Font sizes are rem so the browser's text-size setting reaches the whole UI. A glyph sized to a
-  // fixed px box may stay px with a `/* px: reason */` comment on the same line. The avatar specimen
-  // is a standalone design page, not part of the app.
+  // fixed px box may stay px with a `/* px: reason */` comment on the same line.
   const cssFiles = (dir: string): string[] =>
     readdirSync(dir, { withFileTypes: true }).flatMap((entry) =>
       entry.isDirectory()
@@ -33,20 +32,18 @@ describe("CSS font sizes", () => {
     );
 
   it("sizes text in rem, not px, so it follows the browser text-size setting", () => {
-    const offenders = cssFiles("src")
-      .filter((file) => !file.endsWith("avatar-specimen.css"))
-      .flatMap((file) =>
-        readFileSync(file, "utf8")
-          .split("\n")
-          .flatMap((line, index) => {
-            if (line.includes("/* px:")) return [];
-            const sizes = [...line.matchAll(/\bfont(?:-size)?:[^;}]*/g)].map((match) => match[0]);
-            // Inputs keep a 16px floor so iOS Safari does not zoom into them.
-            return sizes.some((size) => /\d(?:\.\d+)?px/.test(size.replace("max(16px, 1rem)", "")))
-              ? [`${file}:${index + 1}: ${line.trim()}`]
-              : [];
-          }),
-      );
+    const offenders = cssFiles("src").flatMap((file) =>
+      readFileSync(file, "utf8")
+        .split("\n")
+        .flatMap((line, index) => {
+          if (line.includes("/* px:")) return [];
+          const sizes = [...line.matchAll(/\bfont(?:-size)?:[^;}]*/g)].map((match) => match[0]);
+          // Inputs keep a 16px floor so iOS Safari does not zoom into them.
+          return sizes.some((size) => /\d(?:\.\d+)?px/.test(size.replace("max(16px, 1rem)", "")))
+            ? [`${file}:${index + 1}: ${line.trim()}`]
+            : [];
+        }),
+    );
     expect(offenders).toEqual([]);
   });
 });
@@ -196,7 +193,6 @@ describe("CSS keyframes", () => {
 // A cascade layer's rank is set where its name first appears. Component stylesheets open `@layer components`, and the
 // build links several of them ahead of the stylesheet that holds src/ui.css, so no import order can put ui.css's
 // statement first. index.html ranks the layers itself, ahead of everything that loads a stylesheet.
-// e2e/stylesheet-order.spec.ts reads the same thing from the built page.
 describe("the cascade layer order", () => {
   const statement = /@layer\s+([\w\s,]+);/;
   const page = readFileSync("index.html", "utf8");

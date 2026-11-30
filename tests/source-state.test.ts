@@ -33,7 +33,6 @@ describe("source-state.mjs", () => {
     mkdirSync(join(repo, ".agents", "tools"), { recursive: true });
     copyFileSync(SOURCE_TOOL, join(repo, ".agents", "tools", "source-state.mjs"));
     write(join(repo, "src", "app.ts"), "export {};\n");
-    write(join(repo, "docs", "ValidationLedger.md"), "# Validation ledger\n");
   });
 
   afterEach(() => {
@@ -51,18 +50,9 @@ describe("source-state.mjs", () => {
     return [match![1], match![2]];
   }
 
-  it("excludes docs/ValidationLedger.md and docs/ledger/ from the fingerprint", () => {
-    const before = fingerprint();
-    write(join(repo, "docs", "ValidationLedger.md"), "# Validation ledger\n\n## More\n");
-    write(join(repo, "docs", "ledger", "20261021T190417Z-app-release-f257cc09.md"), "# Entry\n");
-    write(join(repo, "docs", "ledger", "README.md"), "# Entries\n");
-    execFileSync("git", ["add", "docs/ledger"], { cwd: repo, env: GIT_ENV });
-    expect(fingerprint()).toEqual(before);
-  });
-
-  it("changes when source or non-ledger docs change and supports prefix filtering", () => {
+  it("changes when tracked or untracked files change and supports prefix filtering", () => {
     const [before, count] = fingerprint();
-    write(join(repo, "docs", "ledgers.md"), "not the ledger directory\n");
+    write(join(repo, "docs", "notes.md"), "added doc\n");
     const [afterDoc, countAfterDoc] = fingerprint();
     expect(countAfterDoc).toBe(String(Number(count) + 1));
     expect(afterDoc).not.toBe(before);

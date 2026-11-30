@@ -65,7 +65,7 @@ const notificationCapabilities = [
   "com.apple.developer.usernotifications.communication",
 ];
 // Universal links and Handoff. `setup` enables the capability; the profile then allows any domain and
-// the signed app names the household's, from WILDBOTS_LINK_DOMAIN in ios/tools/generate-project.py.
+// the signed app names the household's, from WILDBOTS_LINK_DOMAIN in ios/tools/generate-project.mjs.
 const associatedDomains = "com.apple.developer.associated-domains";
 const keychains = () =>
   run("security", ["list-keychains", "-d", "user"])

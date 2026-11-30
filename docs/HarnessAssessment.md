@@ -1,8 +1,7 @@
 # Should this app own its agent runtime?
 
-Assessment requested September 30, 2026. It was a recommendation; on November 12 Nicolas
-decided to replace Hermes by wrapping agent harnesses, and [RuntimePlan.md](RuntimePlan.md)
-is the plan. Hermes remains the runtime until that plan retires it.
+Assessment requested September 30, 2026. It was a historical recommendation; on November 12 Nicolas
+decided to replace Hermes by wrapping agent harnesses directly, and Hermes has since been retired.
 
 ## Recommendation
 
@@ -163,5 +162,4 @@ adding responsibility for divergent internals. For this product, a small runtime
 behind the existing contract is the more useful replacement experiment.
 
 Live subscription entitlement, memory quality, unattended timers and compressed
-history still require acceptance. The existing
-[capability matrix](HermesCapabilityMatrix.md) states what has actually been proved.
+history still require verification against live providers.

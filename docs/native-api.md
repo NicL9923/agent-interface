@@ -1,6 +1,6 @@
 # Native iOS connection and authentication
 
-The iOS app connects to the self-hosted Agent Interface application origin. Hermes
+The iOS app connects to the self-hosted Agent Interface application origin. Runtime
 connection details, provider authentication, and APNs signing keys remain on that
 server. The server requires HTTPS outside loopback development. The native app
 keeps its application session in the Keychain.
@@ -63,39 +63,30 @@ only for that code. An expired or replayed native sign-in flow or handoff code
 returns the same code. Other 401s keep the session, such as terminal step-up
 with `code: "reauthentication_required"`.
 
-When Hermes rejects this server's own credential, the server returns 502 with
-`code: "hermes_unauthorized"` and a message to show. It never forwards a Hermes
-401 or 403. The person is still signed in; the self-hoster must update the
-server's Hermes token.
-
 A 4xx is a refusal: `error` is a sentence to show, and some carry a `code` to
-act on. A 5xx is a failure in Hermes or the server, and unless
-the route says otherwise its `error` in production is the generic "The Hermes
-operation could not be completed". These refusals come from the runtime or
-guard it:
+act on. A 5xx is a runtime or server failure, and unless
+the route says otherwise its `error` in production is a generic failure message.
+These refusals come from the runtime or guard it:
 
 - 400 `assistant_name_invalid` from `POST /api/bots` when the name has no letter
   or number, such as a name of only emoji, so it makes no assistant ID.
 - 404 `assistant_not_found` when an assistant was deleted while the request ran.
 - 404 `file_not_found` for a file ID this server did not issue or no longer
-  accepts, such as an earlier ID after the Hermes token changed. Reload the chat
-  for current file links.
+  accepts. Reload the chat for current file links.
 - 409 `request_not_pending` from an approval or question answer that someone
   already answered, here or elsewhere, or that expired. Drop the card and refresh.
-- 409 without a code when a routine, an avatar or a delivery setting changed in
-  Hermes, or Hermes refused a routine. The message says what to do.
+- 409 without a code when a routine, an avatar or a delivery setting changed
+  concurrently, or the runtime refused a routine. The message says what to do.
 
 File identifiers are opaque: never parse or build one. Every read names a file with the same
-identifier. Since November 14, 2026 they start with `v2.`, so a file seen before then now has a
-second identifier; the earlier one keeps working while the server holds the Hermes token that
-signed it. An identifier this server did not sign, or one for an unsafe path, returns 404 with
+identifier. An identifier this server did not sign, or one for an unsafe path, returns 404 with
 `"code": "file_not_found"` and `"error": "That file is no longer available."`.
 
-`GET /api/files/:id` streams the file. It sends `Content-Length` only when Hermes
-reports one for an uncompressed body, and the cap counts decoded bytes. A file over 100 MB returns 502 with `code: "file_too_large"` and a message
-to show. If Hermes understated the length, the transfer stops at the cap instead,
+`GET /api/files/:id` streams the file. It sends `Content-Length` when known
+for an uncompressed body, and the cap counts decoded bytes. A file over 100 MB returns 502 with `code: "file_too_large"` and a message
+to show. If the underlying source understated the length, the transfer stops at the cap instead,
 so treat a truncated body as a failed download. An ID the server no longer accepts
-returns 404 with `code: "file_not_found"`, without asking Hermes.
+returns 404 with `code: "file_not_found"`.
 
 `GET /api/bots/:id/conversation` without a query returns the whole history and
 every file. With `turns` or `start`, it returns that window, `earlier` messages
@@ -118,33 +109,28 @@ seconds after, naming the interval in seconds. The web client opts in and treats
 seconds without any event as a dead connection. Without the parameter, or with any
 other value, pings are `data: ping` every 25 seconds, as before, so the iOS app and
 older clients see the same stream.
-Conversation reads carry a `Server-Timing` header that splits the time between the
-Hermes read, the add-on's phases and this server. It is diagnostic only and never part
-of the body or its ETag. A read that opened Hermes for history also carries `addon-cache`, whose
-description holds counts rather than durations: `decorated=1` when the decorated history
-answered, `pieces` and `reused` for a projection, how often the shared budget has
-`emptied` that chat's projection memo, the budget's `fill` percentage, and on the first
-open after a restart `warm`: 1 when it adopted the warm-up's projection, 0 when it did not.
+Conversation reads carry a diagnostic `Server-Timing` header. It is never part
+of the body or its ETag.
 
 `POST /api/bots/:id/messages` and `/steer` answer with `Server-Timing` too. Each
 metric is a duration in milliseconds:
 
-- `prepare`: from the request's arrival, before sign-in and body parsing, to the
-  call that asks Hermes to admit it. Capability checks and the conversation read
-  that decides between a new turn and steering land here.
-- `hermes`: Hermes's admission answer, the `agent-interface.submit` round trip.
-- `total`: the whole request. The rest after `prepare` and `hermes` is recording
+- `prepare`: from the request's arrival, before sign-in and body parsing, to
+  runtime admission. Capability checks and the conversation read that decides
+  between a new turn and steering land here.
+- `runtime`: the runtime's admission answer.
+- `total`: the whole request. The rest after `prepare` and admission is recording
   the receipt and writing the response.
 
-A send answered from its recorded receipt never reaches Hermes and carries only
-`total`. One that Hermes did not answer carries `prepare` and `total`.
+A send answered from its recorded receipt carries only `total`. One that the
+runtime did not answer carries `prepare` and `total`.
 
 Streamed text arrives after the response, so the server logs it instead. For each
-send Hermes accepts, including a spoken Talk request, it writes exactly one `info`
+accepted send, including a spoken Talk request, it writes exactly one `info`
 line. Its `sendTiming` field holds `route` (`messages`, `steer` or `talk`), `botId`,
 `requestId`, `steered`, `turn` (the receipt's, when it has one), `ended`, and moments
 counted from the request's arrival:
-`prepareMs` (the admission call began), `admissionMs` (Hermes answered),
+`prepareMs` (the admission call began), `admissionMs` (the runtime answered),
 `firstFrameMs` (the first `message.delta` or `reasoning.delta` of the send's run
 after it arrived, which can come before `admissionMs`) and `firstLiveMs` (the first
 `inflight`, `inflight-delta` or `turn` event of that run written to any open event stream).
@@ -152,41 +138,19 @@ Subtract neighbours for the time each stage took; `firstLiveMs` is what a person
 watching an open chat waited.
 
 A moment is recorded only when it is tied to the send's run by identity, never by
-the order events arrived in. Hermes's admission answer names the run: the send's
+the order events arrived in. The admission answer names the run: the send's
 own request ID for a new task, or the running task's root for a steer. A live event
-carries the run of the conversation read it was built from. Session frames carry
-only a session ID, so a frame's turn is taken to be the run that a read names when
-it lands while the turn runs, with no turn starting or ending on that session
-during the read. The read names the session's open app run, which is the running
-turn's run except in the sequence below. Open chats make that read after each turn
-starts. A steer is measured by its run's next growth after it arrived, across turns
-of that run, because Hermes's native steering answers the same way when it queues
-the text for the next turn.
-
-One sequence breaks that identity. A new message preempts an idle compaction, an
-unrelated native turn starts on the session before the add-on reads its state, and
-Hermes queues the message as a new task behind that turn or puts it into that turn.
-A read during the native turn names the new task's run, so that turn's text and
-live events would be recorded as the message's. The receipt's `turn` (below) says
-so: a message Hermes put into the running turn (`joined`) is measured as a steer,
-with `steered: true`, and one whose turn did not start (`queued`, `none` or
-`unknown`) is logged at Hermes's answer with `ended: "not-started"` and no moments
-after it. `queued` promises no separate later turn, so no later text is the
-message's own either. With an add-on whose answer carries no `turn` (one older than
-the field), Hermes's answer for this sequence is the same as for a message that
-started its own turn, so the line can still end `measured` with `steered: false` and
-moments that are too early. See [the integration evidence](HermesCapabilityMatrix.md).
+carries the run of the conversation read it was built from. A steer is measured by
+its run's next growth after it arrived.
 
 `ended` says why the line was written. Only `measured` carries both moments; any
 other value leaves out what could not be tied to the send's run:
 
 - `measured`: both `firstFrameMs` and `firstLiveMs` were recorded. A tool or
-  status event written first does not end it; the line waits for text. With an
-  add-on whose answer carries no `turn`, the preempted-compaction sequence
-  above can produce a wrong `measured` line.
-- `not-started`: Hermes's answer says the message's turn did not start, with `turn`
+  status event written first does not end it; the line waits for text.
+- `not-started`: the admission answer says the message's turn did not start, with `turn`
   `queued`, `none` or `unknown`. It carries `prepareMs` and `admissionMs` only.
-- `uncorrelated`: Hermes's answer named no run; or an earlier turn of the run's
+- `uncorrelated`: the admission answer named no run; or an earlier turn of the run's
   session streamed text after the send arrived and ended before any read
   identified it, so the run's later text may not be its first; or more turns or
   runs streamed at once, before they were identified, than a send holds (8); or
@@ -194,11 +158,11 @@ other value leaves out what could not be tied to the send's run:
 - `next-run`: a read found another run running for the assistant, so the send's
   run ended without the missing moment, as a run that only ran a tool or failed.
 - `deadline`: two minutes passed after the send arrived, with `gaveUpAfterMs`.
-- `disconnected`: the Hermes socket dropped while the send was being measured,
+- `disconnected`: the runtime stream dropped while the send was being measured,
   so frames may have been missed.
 
-A send Hermes answered after its deadline or a disconnect is logged at the answer
-with that `ended` value and no moments. A send Hermes did not accept logs nothing.
+A send answered after its deadline or a disconnect is logged at the answer
+with that `ended` value and no moments. A rejected send logs nothing.
 Sends whose turn finishes before any read lands in it, which is a reply shorter
 than an open chat's read, have no `firstFrameMs`; with no chat open, no live event
 is written and `firstLiveMs` is missing too. Count each kind of unmeasured send by
@@ -224,48 +188,14 @@ synthetic assistant row whose ID ends in `-inflight`, including optional
 reasoning are empty, and replace `activity` and `toolCalls` without a GET.
 The same persisted-segment and origin rules as conversation reads apply,
 and private agent handoffs are redacted. A persisted segment is any assistant row
-saved since the start of the Hermes turn that is running. The add-on reports when
-that turn started as `inflight.started_at` (epoch seconds, Hermes's own clock, the
-`started_at` Hermes keeps on the session's turn and leaves out of its snapshot),
-and the turn's saved messages are those Hermes saved at or after it, whose first is
-the turn's prompt when it has saved one. Hermes saves a queued prompt's row at the
-end of the transcript before it starts that prompt's turn, so its own `started_at`
-is later than the prompt. For such a turn the add-on reports the earlier time, that
-of the row it staged for the turn's prompt, which keeps the prompt in the turn. A
-prompt sent while Hermes was idle starts the turn first and is saved after, and
-keeps Hermes's own start. Wording plays no part, so a prompt worded
-like an earlier one, guidance steered into the turn and worded like its prompt, a
-prompt Hermes changed (bracketed-paste markers, another client's image lines) and a
-hidden prompt such as a goal continuation each start the turn where it started. A
-turn that has saved nothing yet has no persisted segment, so all of its live text
-shows. The add-on stamps the field only while the session's turn is still the one
-its snapshot describes, and a time is compared in whole milliseconds, as a message's
-`createdAt` is read.
+saved since the start of the running turn (`inflight.started_at`, epoch seconds),
+so all saved rows at or after that start belong to the turn and are omitted from
+the synthetic live reply tail. A turn that has saved nothing yet has no persisted
+segment, so all of its live text shows.
 
 Guidance steered into the running turn keeps the segments saved before it, so the
-live reply never repeats them. Guidance Hermes queued instead starts a turn of its
-own, with its own start, so only that turn's segments count.
-
-An add-on that predates `inflight.started_at`, and a read in which a saved message
-has no time, fall back to the prompt Hermes reports for the turn, which turn events
-used alone before the field existed. Only steered guidance follows a running turn's
-prompt, so the reported prompt is looked for only among the trailing prompts: the
-last shown prompt and, while the prompts before it are steered guidance, those, back
-to and including the first prompt that is not guidance. The last of them with the
-reported text is the turn's prompt, and an older prompt worded the same is never
-reached. The reported prompt is compared trimmed and without its trailing file
-references, as the saved prompt shows it, so a file sent alone is matched by its
-empty text, and an image sent alone, which Hermes reports as an empty prompt, too.
-When no trailing prompt has the reported text, as for a hidden prompt such as a goal
-continuation or one Hermes has not saved yet, the segments count from the last shown
-prompt, as before turn events existed. Two known gaps remain on that fallback, each
-needing prompts worded exactly alike. Guidance steered into the running turn and
-worded exactly like its prompt is taken as the turn's start, so a segment the turn
-saved before the guidance shows again in the live reply. And a turn whose prompt is
-not shown yet, that repeats word for word a trailing prompt other than the last, and
-whose live text starts with what that prompt's turn saved first, loses those words
-from its live reply, until Hermes saves the prompt, or for the whole turn when the
-prompt is hidden. Both are closed whenever the add-on reports the start.
+live reply never repeats them. Queued guidance starts a turn of its own, with its
+own start, so only that turn's segments count.
 
 Apply a patch only while the fetched conversation is active and its
 `activity.runId` matches the patch. A settled conversation or a newer run
@@ -337,10 +267,10 @@ get every notice as before.
 Each whole live reply then arrives as `event: turn` with JSON `{botId, version,
 messages, after?, message, activity, toolCalls}`:
 
-- `messages`: the running Hermes turn's saved messages, from its prompt, exactly as
+- `messages`: the running turn's saved messages, from its prompt, exactly as
   `GET /api/bots/:id/conversation` shows them to the same person: sender names,
   private-assistant redaction, file references and progress lines. Guidance steered
-  into the turn belongs to it. Guidance Hermes queued instead of steering in starts
+  into the turn belongs to it. Queued guidance starts
   a turn of its own under the same run, so that turn's events start at the
   guidance, and the earlier turn's messages stay above it as the client holds them.
   A finished turn is sent once more with its final messages and settled `activity`.
@@ -425,21 +355,16 @@ routes retain full configuration for native build 5 and cached web bundles.
 Build 5 can decode missing fields, but its settings form treats them as empty
 and can erase saved configuration. It must receive the full default roster.
 
-While Hermes cannot be asked, bootstrap lists the server's last roster with
+While the runtime cannot be reached, bootstrap lists the server's last roster with
 every row marked `activity: "disconnected"` in the lean roster; the full roster's
 detail rows are not marked. Who is on that roster is the server's word: it is the
-newest roster a read on the current Hermes connection gave, filtered by this
-member's visibility, which is always current. An assistant added in Hermes since
-that read is missing until Hermes answers again. What each assistant is doing is
-not current.
+newest roster filtered by this member's visibility, which is always current.
 
-`rosterUnknown` is true when the server has no roster from its current Hermes
-connection: none since it started, or none since it reconnected, which may have
-reached another Hermes. `bots` then says nothing about who is on the roster,
-whether it is empty or holds the last connection's rows. Treat such a bootstrap as
-no roster: keep the rows already shown, the open chat and everything stored per
-assistant, and write no saved roster or widget from it. Absent means false; an
-older server sends an empty roster while Hermes is down in this case.
+`rosterUnknown` is true when the server has no current roster. `bots` then says
+nothing about who is on the roster, whether it is empty or holds earlier rows.
+Treat such a bootstrap as no roster: keep the rows already shown, the open chat
+and everything stored per assistant, and write no saved roster or widget from it.
+Absent means false.
 
 `GET /api/events` is an authenticated household SSE stream. `event: roster`
 with `data: roster` means refresh bootstrap. It carries no assistant IDs or
@@ -451,19 +376,17 @@ reconnect and foreground as well. A bootstrap poll covers missed notices and
 changes no stream announces, such as preferences saved on another device. The iOS
 app reads bootstrap every 45 seconds. The web client reads it every 45 seconds
 while its household stream is down, and every 5 minutes while the stream is live,
-since that stream announces roster changes and Hermes outages. The server shares one read of the
+since that stream announces roster changes and runtime outages. The server shares one read of the
 assistant list, capabilities and connection status among bootstraps for 1.5
-seconds, so many devices answering one notice cost one Hermes round trip. It drops
-that read when this app writes an assistant, a routine, an integration, a Hermes
-upgrade or a connection retry, and never keeps a disconnected one, so a change
-made outside this app can take up to 1.5 seconds longer to show.
+seconds. It drops that read when this app writes an assistant, a routine, an
+integration or a connection retry, and never keeps a disconnected one.
 
 The household stream, with or without `?group=`, also sends `event: groups` with
 `data: groups` when that person's visible group catalog changes: a room added,
 removed, renamed or with changed members, or a room's newest message. Refetch
 `GET /api/groups`; the notice carries no room IDs or previews. Visibility follows
 `GET /api/groups`, so a room with someone else's private assistant never notifies.
-One server check serves every open stream: it reads the Hermes catalog at most once
+One server check serves every open stream: it checks the group catalog at most once
 every 30 seconds, only while a household stream is open, and compares each person's
 catalog with the last one, so an unchanged catalog sends nothing. A group write
 through this app (create, send, stop, settings, approval) or an assistant change
@@ -477,14 +400,14 @@ events, so keep a 30-second poll for them.
 
 `GET /api/events?group=ROOM_ID` also watches one group chat. The server checks the
 room like `GET /api/groups/:id`, answering 404 for a room the person cannot see,
-before the stream opens. While any stream watches a room, the server reads that
-room from the Hermes coordinator about every 2 seconds, one reader per room, and
-stops when the last watching stream closes. Reads slow down to every 30 seconds
-while Hermes fails. Each change to the room's latest event or its driver status
-sends `event: group` with `data: {"roomId":"ROOM_ID","latestSeq":N}`; fetch
+before the stream opens. While any stream watches a room, the server polls that
+room about every 2 seconds, one reader per room, and stops when the last watching
+stream closes. Reads slow down to every 30 seconds on errors. Each change to the
+room's latest event or its driver status sends `event: group` with
+`data: {"roomId":"ROOM_ID","latestSeq":N}`; fetch
 `GET /api/groups/:id/log?since=CURSOR&state=1` from your own cursor. `latestSeq`
 can repeat when only the driver status changed, such as a new pending approval,
-and is 0 when Hermes does not report one. There is no notice on open, so fetch
+and is 0 when no sequence number is reported. There is no notice on open, so fetch
 then. A room that gains someone else's private assistant ends the stream. Watch
 one room per stream; roster events still arrive on the same stream. Each person
 may hold 8 room-watching streams at once across tabs and devices, and the server
@@ -503,7 +426,7 @@ Routine-ID routes for its routines answer 404 `Routine not found`. A group chat
 that includes it exists only for its owner. Bootstrap preferences drop it from
 favorites, sections, followed assistants and the default assistant. Treat a 404
 for the open assistant as "no longer available": refresh bootstrap and leave
-that conversation. An assistant that is not in Hermes's roster answers the same
+that conversation. An assistant that is not in the roster answers the same
 404, so a private assistant cannot be told from a made-up ID. A read that was
 under way when an assistant became private to the caller answers 404 for that
 assistant's own route, or 503 with `code: "assistants_changed"` for anything
@@ -518,7 +441,7 @@ makes it the caller's private assistant. The request needs
 `"confirmPrivate": true`, sent after the person confirms that it will disappear
 for the rest of the household. Without it the server returns 409 with
 `code: "private_confirmation_required"` and changes nothing. `POST /api/bots`
-records a personal assistant's owner before Hermes creates it, and returns 409
+records a personal assistant's owner before creating it, and returns 409
 when an assistant with that name already exists. If someone else
 changed its sharing while the save was under way, it returns 409 with
 `code: "sharing_changed"` and changes nothing. A private assistant's routines
@@ -530,22 +453,20 @@ catalog; send `roomIds` only when it was present, since saving replaces the room
 and keeps the ones you cannot. A new room must be one you can open (400), and a private
 assistant's routine may post only in rooms nobody else can open, in practice rooms with one of its
 owner's personal assistants (400 with `code: "private_recipients"`). An error that names a room you cannot
-open is replaced whole with "Couldn't post in a group chat you can't open.", since Hermes repeats the
-room's profile elsewhere in it, and one that names an assistant you cannot see is hidden as private.
-A save merges your rooms with the routine's rooms as Hermes has them when the save runs. Anything that
-lets a routine deliver checks every room its delivery names, read exactly as Hermes reads it
-(`src/server/delivery-targets.ts`): `deliver` and `failure_deliver`, `room:<id>` with any spacing and
-case Hermes trims, `room:<id>@<profile>` as the same room, and `origin` delivery into the room a job
-came from. That includes rooms you cannot see and targets written outside the app. The places it applies: a save that leaves it enabled,
+open is replaced whole with "Couldn't post in a group chat you can't open.", and one that names an assistant you cannot see is hidden as private.
+A save merges your rooms with the routine's stored rooms when the save runs. Anything that
+lets a routine deliver checks every room its delivery names
+(`src/server/delivery-targets.ts`): `deliver` and `failure_deliver`, `room:<id>`,
+`room:<id>@<profile>` as the same room, and `origin` delivery into the room a job
+came from. That includes rooms you cannot see. The places it applies: a save that leaves it enabled,
 `PATCH /api/routines/:id/state` with `enabled: true`, `POST /api/routines/:id/run`, and creating,
 changing or turning on an event trigger for it. If a room would expose the routine, these answer 409
 with `code: "routine_rooms"`. If the rooms, the routine or a trigger's routine cannot be read, they answer
-`code: "routine_rooms_unknown"`, including a trigger beyond the 100 the automation overview lists and a
-Hermes that offers no room catalog. Hermes lets two assistants hold jobs with one ID: a save checks the
+`code: "routine_rooms_unknown"`. When two assistants hold jobs with one ID, a save checks the
 named assistant's routine and a trigger its own assistant's, and `PATCH /api/routines/:id/state`,
-`POST /api/routines/:id/run` and `DELETE /api/routines/:id` act on the one you can see and tell Hermes its
-assistant, a running trial blocks changes only to its own assistant's routine, a deletion answers 404 and deletes
-nothing if that assistant's copy is gone by the time it runs, routine recipients are kept per assistant, answering 409 with `code: "routine_ambiguous"`
+`POST /api/routines/:id/run` and `DELETE /api/routines/:id` act on the one you can see;
+a running trial blocks changes only to its own assistant's routine, a deletion answers 404 and deletes
+nothing if that assistant's copy is gone by the time it runs, and routine recipients are kept per assistant, answering 409 with `code: "routine_ambiguous"`
 when you can see two. Pausing,
 saving a paused routine and turning a trigger off always go ahead. `PATCH /api/bots/:id` refuses a sharing change that
 would let a routine post where people who cannot see its assistant read it, such as making an
@@ -657,16 +578,16 @@ the claimed `requestId` takes the usual idempotent path; from another person, or
 with different text, it answers the same receipt instead of 409, even when both
 arrive at once. Reviewing an `uncertain` retry with `reviewedUncertain: true`, from
 anyone who can see the assistant, sends the recorded request again: its original
-text, files and sender, which Hermes's idempotency check covers. Anyone who can see
+text, files and sender, which the runtime's idempotency check covers. Anyone who can see
 the assistant can read a retry's receipt with `GET /api/submissions/:id`. Once the
-retried message runs and fails again, Hermes records it as a new message in a new
+retried message runs and fails again, the runtime records it as a new message in a new
 run, so retrying it is a new turn.
 
 While the conversation's activity is `failed`, `GET /api/bots/:id/conversation`
 carries `retry`, that turn's claim as a receipt with `retryOf`, once anyone retried
 it. Hide Retry when its `retryOf` is the latest person's message and its status is
 `accepted`, `rejected` or `interrupted`. A refused retry stays refused under its ID,
-so while `retry` is `rejected` or `interrupted`, show "Hermes didn't take the retry."
+so while `retry` is `rejected` or `interrupted`, show that the retry wasn't taken
 followed by its `message`, if any, and offer "Put my message in the message box". That
 adds the retried message's text after the draft's own, separated by a blank line, and
 its files after the draft's, up to the attachment limit. It never replaces the draft,
@@ -720,7 +641,7 @@ the server's restarts; never log or share it. A server without it is older than 
 cards. Attempt 0 comes first. Move to the next attempt only after a receipt says
 `rejected`. On opening a form with nothing saved, look up attempts in order with
 `GET /api/submissions/:id`, skipping `rejected`, until one says where the form stands:
-`accepted` means sent, `interrupted` means Hermes restarted while holding it and the
+`accepted` means sent, `interrupted` means the server restarted while holding it and the
 person decides whether to send again, and anything else means not sent yet.
 `src/shared/retry-id.ts` implements it; `tests/retry-id.test.ts` checks these vectors:
 
@@ -736,86 +657,74 @@ person decides whether to send again, and anything else means not sent yet.
 
 Every field below is additive. A client that ignores them keeps today's behavior.
 
-**Approval choices.** A pending `Approval` may carry `choices`, the `request.answer` choices
-Hermes offered for that request in its order (`once`, `session`, `always`, `deny`), plus
-`patterns`, the Hermes pattern keys a session or always grant covers (such as
-`recursive delete`), and `command`, the command as Hermes shows it, already redacted.
-Without `choices` the request comes from a Hermes that offers approve once or decline.
-A request Hermes's smart guardian denied offers only `once` and `deny`. The server
-leaves `always` out when the add-on cannot list and remove always-allowed commands
-(it reports no `approval_settings`), so no client can save a grant nobody could
-remove in the app, and the server refuses `always` there too.
+**Approval choices.** A pending `Approval` may carry `choices`, the choices
+offered for that request in order (`once`, `session`, `always`, `deny`), plus
+`patterns`, the pattern keys a session or always grant covers (such as
+`recursive delete`), and `command`, the redacted command text.
+Without `choices` the request offers approve once or decline. The server
+leaves `always` out when `approval_settings` is unsupported, so no client can
+save a grant nobody could remove in the app, and the server refuses `always` there too.
 
 `POST /api/bots/:id/approvals/:approvalId` takes an optional `scope`: `once` (the
 default when absent), `session` (this conversation) or `always` (this assistant, from
 now on, in every conversation). `scope` is valid only with `decision: "approved"`.
-The server refuses a choice Hermes did not offer with 409 and
-`code: "approval_choice_unavailable"`, naming the choice; Hermes itself runs an
-unoffered `always` as a one-time approval, so a client must never show a scope the
-request does not list. `always` saves each pattern to the assistant's Hermes
-`command_allowlist` and also grants the current session. Ask before sending
-`always` and name the patterns, since a pattern covers commands other than this one.
-A notification's Decline is unchanged and never carries a scope.
+The server refuses an unoffered choice with 409 and
+`code: "approval_choice_unavailable"`, naming the choice. `always` saves each
+pattern to the assistant's `command_allowlist` and also grants the current session.
+Ask before sending `always` and name the patterns, since a pattern covers commands
+other than this one. A notification's Decline is unchanged and never carries a scope.
 An approval already decided or expired answers 409 with `code: "request_not_pending"`.
-When two members decide one approval at the same moment, only one decision is sent
-to Hermes at a time: the second waits for the first, then answers 409
+When two members decide one approval at the same moment, only one decision runs
+at a time: the second waits for the first, then answers 409
 `request_not_pending` if the first was recorded, or is sent if the first failed. A
 409 therefore always means the approval is closed.
 
-**Always-allowed commands.** These need an add-on that reports `approval_settings`.
+**Always-allowed commands.**
 
-| Route                                              | Request and response                                                                                                                                                                                                                                                                                                                                                                                           |
-| -------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET /api/bots/:id/approval-settings`              | `{ "supported", "reason"?, "allowlist": [pattern], "mode": "manual" \| "smart" \| "off", "canManageAutoReview" }`. An older add-on answers `supported: false` with a reason and an empty list                                                                                                                                                                                                                  |
-| `DELETE /api/bots/:id/approval-settings/allowlist` | `{ "pattern" }`; any member who sees the assistant. Removes the pattern from the config and withdraws the matching permanent and session grants the Hermes dashboard process holds, so Hermes asks again at the next command in the app. Another Hermes process, such as the Discord gateway, may keep allowing it until its chat ends or, on Hermes before `ed1afb0`, until it restarts. Answers the settings |
-| `PUT /api/bots/:id/approval-settings`              | `{ "autoReview": true \| false }` sets Hermes's `approvals.mode` to `smart` or `manual`. Integration administrators only (403, `approval_policy_forbidden`); 409 `approvals_off` when Hermes is set never to ask. Answers the settings                                                                                                                                                                         |
+| Route                                              | Request and response                                                                                                                                                                                                      |
+| -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /api/bots/:id/approval-settings`              | `{ "supported", "reason"?, "allowlist": [pattern], "mode": "manual" \| "smart" \| "off", "canManageAutoReview" }`                                                                                                         |
+| `DELETE /api/bots/:id/approval-settings/allowlist` | `{ "pattern" }`; any member who sees the assistant. Removes the pattern from the assistant's allowlist so it asks again at the next matching command. Answers the settings                                                |
+| `PUT /api/bots/:id/approval-settings`              | `{ "autoReview": true \| false }` sets `approvals.mode` to `smart` or `manual`. Integration administrators only (403, `approval_policy_forbidden`); 409 `approvals_off` when approvals are disabled. Answers the settings |
 
-**Recommended answers.** A clarify question may carry `multiple: true` (Hermes's
-`multi_select`) and `recommended`, the index of the one option Hermes marked with a
-trailing ` (Recommended)`; Hermes marks the first of several choices. Several marked
-options, or a suffix with nothing before it, carry no `recommended`. Show the option
-without the suffix and a Recommended tag, pre-select it for a single-choice question,
-and never pre-select a multi-select one. Answer with the raw option text, which Hermes
-strips. A multi-select answer is one JSON array of strings, such as `["Hay","Feed"]`,
-with any written answer as one more item. Send `answerFormat: "json"` with the answers
-to say so; the server then refuses a multi-select answer that is not a non-empty JSON
-array of strings with 400, naming the question. Without it, the server reads the
-answer as an older client's: picks joined with `, ` in option order and any written
-text last, which it turns into that array for Hermes. When an option itself contains
-`, `, that answer goes to Hermes unchanged, as the person's typed text.
+**Recommended answers.** A clarify question may carry `multiple: true` and
+`recommended`, the index of the one option marked with a trailing
+` (Recommended)`. Several marked options, or a suffix with nothing before it,
+carry no `recommended`. Show the option without the suffix and a Recommended
+tag, pre-select it for a single-choice question, and never pre-select a
+multi-select one. Answer with the raw option text. A multi-select answer is one
+JSON array of strings, such as `["Hay","Feed"]`, with any written answer as one
+more item. Send `answerFormat: "json"` with the answers to say so; the server
+then refuses a multi-select answer that is not a non-empty JSON array of strings
+with 400, naming the question. Without it, the server reads the answer as an
+older client's: picks joined with `, ` in option order and any written text last.
 
-**Steering.** A `SubmissionReceipt` from an add-on that reports `steering_decision`
-carries `steered`: whether the add-on admitted the message into the task that was
-already running, decided under its submission lock. A user `Message` it admitted that
-way carries `steered: true`, in every history read and on every device. Show "Added to
-the current task" under it. Absent means unknown, so show nothing.
+**Steering.** A `SubmissionReceipt` carries `steered`: whether the runtime
+admitted the message into the task that was already running. A user `Message`
+admitted that way carries `steered: true`, in every history read and on every
+device. Show "Added to the current task" under it. Absent means unknown, so show
+nothing.
 
-**Admission turn.** An accepted receipt for a new task carries `turn`, what Hermes
-did with the message's turn, when the add-on's answer carries one:
+**Admission turn.** An accepted receipt for a new task carries `turn`, what the
+runtime did with the message's turn:
 
-| `turn`    | Hermes                                                                                                                     | Show                                                                                                                                                                                                                 |
-| --------- | -------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `started` | started the message's turn                                                                                                 | the assistant thinking until Hermes reports the turn                                                                                                                                                                 |
-| `queued`  | put it in its busy queue behind running work; it may merge it into a queued prompt or drop it as a copy of the running one | as for a message that starts a turn                                                                                                                                                                                  |
-| `joined`  | put it into the running turn                                                                                               | nothing more, as for `steered: true`; the saved copy carries `steered: true` once the add-on has bound it to its row, after the turn it joined completes, and until then, or when it cannot bind it, it carries none |
-| `none`    | a typed stop phrase ended Hermes's voice chat; nothing was admitted or saved                                               | no thinking; remove the sent message, put its text and files back in the draft as for a refused message, and show the receipt's `message`                                                                            |
-| `unknown` | answered in a way neither the add-on nor this server knows                                                                 | as for a message that starts a turn; never take it for `started`                                                                                                                                                     |
+| `turn`    | Meaning                                         | Show                                                                                                                                    |
+| --------- | ----------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| `started` | started the message's turn                      | the assistant thinking until the runtime reports the turn                                                                               |
+| `queued`  | placed in the busy queue behind running work    | as for a message that starts a turn                                                                                                     |
+| `joined`  | put it into the running turn                    | nothing more, as for `steered: true`; the saved copy carries `steered: true` once bound to its row                                      |
+| `none`    | nothing was admitted or saved                   | no thinking; remove the sent message, put its text and files back in the draft as for a refused message, and show the receipt's message |
+| `unknown` | answered in a way the server does not recognize | as for a message that starts a turn; never take it for `started`                                                                        |
 
-The add-on saves `turn` with its answer, `started` included, so its admission answer,
-its replay of that answer and its receipt lookup all say the same. The server sends
-`started` only for an explicit one. Absent `turn` means nobody can say: an answer an
-add-on older than the field saved (a missing turn is never read as `started`, even
-from an add-on that reports `admission_turn`, because it may have been a queued or
-joined send), a receipt that was never answered, a steer (it carries `steered: true`
-instead) or a receipt that is not `accepted`. Any other value from Hermes becomes
-`unknown`. A lookup carries the saved `turn`, so a typed stop recovered after its
-answer was lost still leaves the draft in place. `GET /api/submissions/:id` answers
-the lookup's `turn`, or the recorded receipt's when the lookup has none, while both
-say `accepted`; `admittedVersion` only ever comes from the recorded receipt.
+The server sends `started` only for an explicit one. Absent `turn` means unknown
+(a receipt that was never answered, a steer, or a receipt that is not `accepted`).
+`GET /api/submissions/:id` answers the lookup's `turn`, or the recorded receipt's
+when the lookup has none, while both say `accepted`; `admittedVersion` only ever
+comes from the recorded receipt.
 
 The same receipt carries `admittedVersion`, the assistant's structural version, as
-`Conversation.version` spells it, when Hermes's admission answer reached the server.
-While Hermes admits a message, a conversation read can already show the message
+`Conversation.version` spells it, when admission finished.
+While the runtime admits a message, a conversation read can already show the message
 and still report the turn before it as `done`, `failed` or `interrupted`. A read
 whose `version` is newer than `admittedVersion` (`compareVersions` greater than zero)
 was asked after admission finished, so with `turn: "started"` its settled activity
@@ -832,26 +741,22 @@ it, do not read it aloud when it arrives, do not count it as a new message or as
 do not take it for the answer when deciding whether a turn replied, and do not render
 inline pages from it. It carries the same `runId` as its turn, and its `id` is the saved
 row's `id` followed by `-progress-` and its position in that row. Lines are never cut or
-merged: a line the stream already showed is matched whole against the saved one. Hermes
-decides which lines exist: a profile that turns off `display.show_commentary` or
-`display.interim_assistant_messages` has none, and an older Hermes sends none. Saved history
+merged: a line the stream already showed is matched whole against the saved one. Saved history
 pages (`GET /api/bots/:id/history/:sessionId`) carry them by the same rules, but a progress
-line's `id` is one this app made up, so `POST /api/saved` refuses it with 400 and clients offer
+line's `id` is synthetic, so `POST /api/saved` refuses it with 400 and clients offer
 no Save reply on it. Absent or `false` means an ordinary message.
 
 ## Harnesses and the message queue
 
-A bot names the agent harness it runs on in `harness`, such as `codex`, `claude-code`, `grok`,
-`pi` or `hermes`. A server from before harnesses omits it, and every bot there runs on Hermes.
+A bot names the agent harness it runs on in `harness`, such as `antigravity`, `codex`,
+`claude-code`, `grok`, or `pi`.
 `GET /api/bootstrap` lists the native harnesses new bots can use in `harnesses`, each with
 `available` and, when unavailable, a `reason`. Clients send `harness` on `POST /api/bots`, and on
 `PATCH /api/bots/:id` only when the person changed it, because a change starts a fresh harness
-session. Clients offer Hermes only to a bot already on it, or while no native harness is available.
-Hermes updates stay in Settings while `harnesses` is absent, while `rosterUnknown` is true, or
-while any bot runs on Hermes.
+session.
 
 A bot's `capabilities` holds capabilities that differ from the bootstrap's for its harness. When
-`queueManagement` is supported for a bot that does not run on Hermes, messages sent during a turn
+`queueManagement` is supported, messages sent during a turn
 wait in a queue that clients show above the message box while it holds at least one message:
 
 | Route                                       | Body                                 | Answer                                                                        |
@@ -903,7 +808,7 @@ once without polling. Other household members' streams never see it. The web app
 keeps a 30-second draft read only as a fallback for a stream that fails unnoticed.
 
 A message submission may carry `draftBaseRevision`, the revision of the draft the
-message was written on. When Hermes accepts the message, the server clears the
+message was written on. When the server accepts the message, it clears the
 sender's draft for that assistant if it is empty or missing, still holds exactly
 the sent text and attachments, or has a revision at or below `draftBaseRevision`.
 The last rule clears a draft whose final edits were never saved because the
@@ -913,15 +818,13 @@ not apply. A clear always advances the revision with reason `sent`, even for an
 empty draft, so a save dispatched before the send conflicts instead of restoring
 the sent text.
 
-An accepted receipt with `turn: "none"` sent nothing to the assistant: a typed stop
-phrase ended Hermes's voice chat. The server leaves the draft, its files and its
-revision as they are, so no `draft` event follows and other devices keep the same
-text. Treat that receipt like a refused one: stop waiting for the clear, keep or
-restore the sent text and files in the local copy, and show the receipt's
-`message`. A repeat of the same request ID, or `GET /api/submissions/:id`, answers
-the same receipt and still clears nothing. A receipt with any other `turn`, or with
-none, clears the draft as above. That includes a typed stop whose answer was lost
-and later recovered by a lookup, which cannot say what the turn was.
+An accepted receipt with `turn: "none"` sent nothing to the assistant. The server
+leaves the draft, its files and its revision as they are, so no `draft` event
+follows and other devices keep the same text. Treat that receipt like a refused
+one: stop waiting for the clear, keep or restore the sent text and files in the
+local copy, and show the receipt's `message`. A repeat of the same request ID, or
+`GET /api/submissions/:id`, answers the same receipt and still clears nothing. A
+receipt with any other `turn`, or with none, clears the draft as above.
 
 Clients keep a local copy with its base revision, a fingerprint of the content at
 that revision, an unsaved-edits flag, and a sequence number that increases with
@@ -961,40 +864,40 @@ dropping it, when the person switches assistants or leaves: the web with a
 Web and native clients share these authenticated operations. See
 [Household experience](HouseholdExperience.md) for behavior and the card schema.
 
-| Method and route                                                     | Body or response                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| -------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET /api/today`                                                     | Canonical activity, pending decisions, paged recorded events, recent files, `generatedAt`, `frontier` and `hasMore`. The ETag leaves out `generatedAt`, so an unchanged recap answers 304 and the client keeps the body it has; show your own check time. With `pending=1`, an assistant whose read takes longer than 2 seconds is answered without: its item has `pending: true`, the roster's activity, no requests, and the files and reply of its last recap when nothing changed since; it is listed in `unavailableBots` too. Its read goes on, and a Today asked again within 5 seconds of it finishing takes that answer, so ask again soon. Without `pending=1`, as the installed iOS app asks, Today waits for every assistant                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| `PUT /api/today/seen`                                                | `{ "seenAt": "LOADED_GENERATED_AT", "frontier": "LOADED_FRONTIER" }`; advances only the returned page                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| `GET /api/bots/:id/inference`, `PATCH /api/bots/:id/inference`       | Per-conversation `{ "reasoning": "none" \| "minimal" \| "low" \| "medium" \| "high" \| "xhigh" \| "max" \| "ultra", "speed": "normal" \| "auto" \| "fast" \| "ultrafast" }`. `PATCH` takes either field or both and answers 400 to any other word (Hermes's first-turn-only `cold` is not accepted). `auto` runs Fast for `agent.fast_auto_seconds` (60 unless the profile sets it) at the start of each reply, then Normal. Each change is one Hermes write. Hermes does not check the model for `auto`, so on a model without fast mode Auto runs at Normal speed. It answers 409 with a reason, and leaves the earlier speed in place, when Hermes predates Auto (`This Hermes version does not have Auto speed. Update Hermes to use it.`); `fast` and `ultrafast` answer 409 `Fast speed is not available for this model.` or `Ultrafast speed is not available for this model.` the same way. The answer is the settings as Hermes reports them after the change, read through the live session's status (`config.get` reports Auto as `normal`, and the profile default for a session pinned to Normal). When Hermes reports a word outside these lists the answer is a 5xx with the generic Hermes failure message, and nothing is guessed. |
-| `GET /api/bots/:id/memory`                                           | Native profile scope, document revisions, entries and character limits                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| `PATCH /api/bots/:id/memory/:target`                                 | `{ "revision": "SHA256", "entries": [{ "id": "EXISTING_ID", "text": "FACT" }] }`; target is `memory` or `user`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| `DELETE /api/bots/:id/memory/:target`                                | `{ "revision": "SHA256", "entryId": "EXISTING_ID" }`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| `POST /api/bots/:id/voice/transcribe`                                | Multipart `audio` field, maximum 8 MiB; returns a reviewable transcript                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| `POST /api/bots/:id/voice/speak`                                     | `{ "messageId": "COMPLETED_ASSISTANT_MESSAGE_ID" }`; returns a private, single-use audio URL                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| `PUT /api/bots/:id/voice`                                            | `{ "voice": "marin" }`, one of `alloy`, `ash`, `ballad`, `coral`, `echo`, `sage`, `shimmer`, `verse`, `marin`, `cedar`; returns `{ "voice" }`. A bot's `voice` is absent until chosen, which means `marin`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| `POST /api/bots/:id/talk/session`                                    | No body. Needs the `liveVoice` capability. Returns `{ "clientSecret", "expiresAt", "model", "voice" }` with `Cache-Control: no-store`; 429 for a second start within five seconds or past 20 an hour; 409 with the reason when live voice is unavailable or the launch profile is signed out of ChatGPT; 503 when the voice plugin was disabled since the last status check or Hermes refuses it                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| `POST /api/bots/:id/talk/ask`                                        | `{ "requestId": "UUID", "request": "SPOKEN_TEXT", "heard"?: ["PROGRESS_LINE_ID"] }`; sends it as the caller's message and waits up to 20 seconds. Returns `{ "state": "done"                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | "working" | "needsApproval" | "needsAnswer" | "interrupted" | "refused", "text"?, "progress"?: { "ids": [...], "text": "..." } }`. Repeat the same request ID while the state is `working`, `needsApproval`or`needsAnswer`; it never sends twice. A `working`answer returns early, before the 20 seconds, when the assistant has written a progress line (see **Progress lines** above) for this request's turn that`heard`does not name.`progress.ids`names every such new line, so add them all to`heard`on the next ask, and`progress.text`is the newest as plain words of at most 280 characters, ready to say aloud. When the answer is already there, only the answer returns.`heard` takes at most 500 IDs of at most 512 characters (keep the newest 500), and the server keeps no record of it. A request's lines are those between its message and the next person's message in its run, so a steer does not repeat an earlier request's line |
-| `GET` or `PUT /api/bots/:id/messages/:messageId/cards/:cardId/state` | `{ "checkedIds": ["ITEM_ID"], "notes": { "ITEM_ID": "PERSONAL_NOTE" } }`, private to the caller                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| `GET /api/routines/templates`                                        | Routine recipes                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| `POST /api/routines/preview`                                         | `{ "botId": "ID", "schedule": "CRON_OR_NATIVE_SCHEDULE" }`; actual timezone and upcoming runs                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| `POST /api/routines/:id/run`                                         | `{ "requestId": "UUID" }`; durable native trial receipt                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| `GET /api/routines/:id/runs/:requestId`                              | Exact trial result; rechecking does not execute another trial                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| `GET /api/groups/:id/log?since=CURSOR&state=1`                       | The group's events after `since`. `state=1` adds the room and its driver status as `state`, so an open group polls with one request and one Hermes read. Servers before this option answer 400; then read `GET /api/groups/:id` separately. A `message.user` event sent through this app carries `sender: { "id": "USER_ID", "name": "NAME" }`; label others "Household member"                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| `GET /api/groups/:id`                                                | A routine's post is a `message.user` event whose `actor.id` starts with `cron:` (`cron-notice:` for a failed run's notice) and whose `actor.display_name` is the routine's name, which may start with an `[bot:ID] ` tag to drop; show it as the routine's post. The room, its driver status and, from Hermes versions with room settings, `context: { "purpose", "notes", "routing": "everyone" or "lead", "lead_member_id" }`. `driver_status.member_activity` lists each assistant's live turn (`member_id`, `status` of queued, running or stopping, 0-based `round_index`, `started_at`, current `tool`), and `max_rounds` bounds a discussion. Older Hermes versions omit them; then say only that the room is working                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| `POST /api/groups/:id/context`                                       | `{ "requestId": "UUID", "purpose": "TEXT", "notes": "TEXT", "leadMemberId": "MEMBER_ID" or null }`. Anyone who can open the room may save; null means every assistant answers a message that names no one. Purpose is at most 500 characters and trimmed notes at most 4,096 UTF-8 bytes. Answers 409 when Hermes cannot save room settings. `GET /api/groups` reports `settings: true` where it can                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| `GET /api/usage/accounts?refresh=1`                                  | `{ "accounts": [...], "unavailableBots": [...] }`: plan limits and credits for the provider accounts the caller's visible assistants use, main provider and fallbacks, each account once. An account has `key` (a 32-character digest, never the credential), `provider`, `plan`, `windows` (`label`, `usedPercent` 0 to 100 or null, `resetsAt`, `detail`, `scope` of `account` or `model`), `details`, `unavailableReason`, `bankedResets`, `botIds` and `fallbackOnly`. The server keeps one answer for a minute, and a failed read for 15 seconds; `refresh=1` reads again once the answer is 15 seconds old. A read still running is shared. 409 when the Hermes add-on predates account usage                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| `POST /api/usage/accounts/:key/reset`                                | `{ "confirmed": true, "requestId": "UUID", "force": false }`; spends one banked ChatGPT reset. Send it only after the person confirms. Keep the request ID until a 200 answer and reuse it to retry: Hermes records each request before asking ChatGPT, so a retry returns the recorded outcome, or `uncertain` when Hermes stopped before recording it, and never spends twice. `force: true` spends one before any account-wide limit is used up, which wastes most of it; ask again with that warning first. Returns `{ "status", "message", "availableCount", "windowsReset", "account"? }`, status one of `reset`, `nothing_to_reset`, `no_credit`, `already_redeemed`, `not_exhausted`, `no_credits_banked`, `unavailable`, `uncertain`. `message` is a fixed sentence per status. `availableCount` is null when ChatGPT could not be asked after the reset; say nothing about the count then. Keep the request ID on `uncertain`. 404 for an account none of the caller's assistants uses, 409 for a provider without resets or while another reset for that account is in progress through any of its sign-ins                                                                                                                              |
-| `GET /api/search?q=TEXT&botId=ID`                                    | `{ "hits": [...], "unavailableBots": [...] }`. `botId` is optional and searches only that assistant, answering 404 with `code: "assistant_not_found"` for one the person cannot see. A hit whose `sessionId` is the assistant's current session and that has a `messageId` can open the live chat with `GET /api/bots/:id/conversation?start=MESSAGE_ID`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| Method and route                                                     | Body or response                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| -------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /api/today`                                                     | Canonical activity, pending decisions, paged recorded events, recent files, `generatedAt`, `frontier` and `hasMore`. The ETag leaves out `generatedAt`, so an unchanged recap answers 304 and the client keeps the body it has; show your own check time. With `pending=1`, an assistant whose read takes longer than 2 seconds is answered without: its item has `pending: true`, the roster's activity, no requests, and the files and reply of its last recap when nothing changed since; it is listed in `unavailableBots` too. Its read goes on, and a Today asked again within 5 seconds of it finishing takes that answer, so ask again soon. Without `pending=1`, as the installed iOS app asks, Today waits for every assistant                                                                                                                                                                                                                                                                                               |
+| `PUT /api/today/seen`                                                | `{ "seenAt": "LOADED_GENERATED_AT", "frontier": "LOADED_FRONTIER" }`; advances only the returned page                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `GET /api/bots/:id/inference`, `PATCH /api/bots/:id/inference`       | Per-conversation `{ "reasoning": "none" \| "minimal" \| "low" \| "medium" \| "high" \| "xhigh" \| "max" \| "ultra", "speed": "normal" \| "auto" \| "fast" \| "ultrafast" }`. `PATCH` takes either field or both and answers 400 to any other word. `fast` and `ultrafast` answer 409 when unavailable for the active model. Returns the updated inference settings.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `GET /api/bots/:id/memory`                                           | Assistant memory scope, document revisions, entries and character limits                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `PATCH /api/bots/:id/memory/:target`                                 | `{ "revision": "SHA256", "entries": [{ "id": "EXISTING_ID", "text": "FACT" }] }`; target is `memory` or `user`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `DELETE /api/bots/:id/memory/:target`                                | `{ "revision": "SHA256", "entryId": "EXISTING_ID" }`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `POST /api/bots/:id/voice/transcribe`                                | Multipart `audio` field, maximum 8 MiB; returns a reviewable transcript                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `POST /api/bots/:id/voice/speak`                                     | `{ "messageId": "COMPLETED_ASSISTANT_MESSAGE_ID" }`; returns a private, single-use audio URL                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `PUT /api/bots/:id/voice`                                            | `{ "voice": "marin" }`, one of `alloy`, `ash`, `ballad`, `coral`, `echo`, `sage`, `shimmer`, `verse`, `marin`, `cedar`; returns `{ "voice" }`. A bot's `voice` is absent until chosen, which means `marin`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `POST /api/bots/:id/talk/session`                                    | No body. Needs the `liveVoice` capability. Returns `{ "clientSecret", "expiresAt", "model", "voice" }` with `Cache-Control: no-store`; 429 for a second start within five seconds or past 20 an hour; 409 with the reason when live voice is unavailable; 503 when the voice provider is unavailable                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `POST /api/bots/:id/talk/ask`                                        | `{ "requestId": "UUID", "request": "SPOKEN_TEXT", "heard"?: ["PROGRESS_LINE_ID"] }`; sends it as the caller's message and waits up to 20 seconds. Returns `{ "state": "done"                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           | "working" | "needsApproval" | "needsAnswer" | "interrupted" | "refused", "text"?, "progress"?: { "ids": [...], "text": "..." } }`. Repeat the same request ID while the state is `working`, `needsApproval`or`needsAnswer`; it never sends twice. A `working`answer returns early, before the 20 seconds, when the assistant has written a progress line (see **Progress lines** above) for this request's turn that`heard`does not name.`progress.ids`names every such new line, so add them all to`heard`on the next ask, and`progress.text`is the newest as plain words of at most 280 characters, ready to say aloud. When the answer is already there, only the answer returns.`heard` takes at most 500 IDs of at most 512 characters (keep the newest 500), and the server keeps no record of it. A request's lines are those between its message and the next person's message in its run, so a steer does not repeat an earlier request's line |
+| `GET` or `PUT /api/bots/:id/messages/:messageId/cards/:cardId/state` | `{ "checkedIds": ["ITEM_ID"], "notes": { "ITEM_ID": "PERSONAL_NOTE" } }`, private to the caller                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `GET /api/routines/templates`                                        | Routine recipes                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `POST /api/routines/preview`                                         | `{ "botId": "ID", "schedule": "CRON_OR_NATIVE_SCHEDULE" }`; actual timezone and upcoming runs                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `POST /api/routines/:id/run`                                         | `{ "requestId": "UUID" }`; durable native trial receipt                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `GET /api/routines/:id/runs/:requestId`                              | Exact trial result; rechecking does not execute another trial                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `GET /api/groups/:id/log?since=CURSOR&state=1`                       | The group's events after `since`. `state=1` adds the room and its driver status as `state`, so an open group polls with one request. A `message.user` event sent through this app carries `sender: { "id": "USER_ID", "name": "NAME" }`; label others "Household member"                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `GET /api/groups/:id`                                                | A routine's post is a `message.user` event whose `actor.id` starts with `cron:` (`cron-notice:` for a failed run's notice) and whose `actor.display_name` is the routine's name, which may start with an `[bot:ID] ` tag to drop; show it as the routine's post. Returns the room, its driver status, and `context: { "purpose", "notes", "routing": "everyone" or "lead", "lead_member_id" }`. `driver_status.member_activity` lists each assistant's live turn (`member_id`, `status` of queued, running or stopping, 0-based `round_index`, `started_at`, current `tool`), and `max_rounds` bounds a discussion                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `POST /api/groups/:id/context`                                       | `{ "requestId": "UUID", "purpose": "TEXT", "notes": "TEXT", "leadMemberId": "MEMBER_ID" or null }`. Anyone who can open the room may save; null means every assistant answers a message that names no one. Purpose is at most 500 characters and trimmed notes at most 4,096 UTF-8 bytes. `GET /api/groups` reports `settings: true` where room settings are supported                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `GET /api/usage/accounts?refresh=1`                                  | `{ "accounts": [...], "unavailableBots": [...] }`: plan limits and credits for the provider accounts the caller's visible assistants use, main provider and fallbacks, each account once. An account has `key` (a 32-character digest, never the credential), `provider`, `plan`, `windows` (`label`, `usedPercent` 0 to 100 or null, `resetsAt`, `detail`, `scope` of `account` or `model`), `details`, `unavailableReason`, `bankedResets`, `botIds` and `fallbackOnly`. The server keeps one answer for a minute, and a failed read for 15 seconds; `refresh=1` reads again once the answer is 15 seconds old. A read still running is shared                                                                                                                                                                                                                                                                                                                                                                                       |
+| `POST /api/usage/accounts/:key/reset`                                | `{ "confirmed": true, "requestId": "UUID", "force": false }`; spends one banked reset. Send it only after the person confirms. Keep the request ID until a 200 answer and reuse it to retry so a retry returns the recorded outcome, or `uncertain` if the process stopped before recording it, and never spends twice. `force: true` spends one before any account-wide limit is used up, which wastes most of it; ask again with that warning first. Returns `{ "status", "message", "availableCount", "windowsReset", "account"? }`, status one of `reset`, `nothing_to_reset`, `no_credit`, `already_redeemed`, `not_exhausted`, `no_credits_banked`, `unavailable`, `uncertain`. `message` is a fixed sentence per status. `availableCount` is null when the provider could not be asked after the reset; say nothing about the count then. Keep the request ID on `uncertain`. 404 for an account none of the caller's assistants uses, 409 for a provider without resets or while another reset for that account is in progress |
+| `GET /api/search?q=TEXT&botId=ID`                                    | `{ "hits": [...], "unavailableBots": [...] }`. `botId` is optional and searches only that assistant, answering 404 with `code: "assistant_not_found"` for one the person cannot see. A hit whose `sessionId` is the assistant's current session and that has a `messageId` can open the live chat with `GET /api/bots/:id/conversation?start=MESSAGE_ID`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 
 Preserve memory drafts after a 409 revision conflict. Persist a trial's request ID
 before dispatch and reuse it after an uncertain admission. Do not replay a trial
-automatically. iOS read aloud plays `POST /api/bots/:id/voice/speak` audio from Hermes, as
-the web does, and refuses replies over 12,000 characters; transcription uses Hermes.
+automatically. iOS read aloud plays `POST /api/bots/:id/voice/speak` audio from the server, as
+the web does, and refuses replies over 12,000 characters; transcription uses the server.
 iOS live Talk mints a session with `POST /api/bots/:id/talk/session` and sends
 spoken requests with `POST /api/bots/:id/talk/ask`, as the web does, including saying each new `progress` line once, briefly, when the voice is free. The app talks
 to OpenAI over the Realtime WebSocket (`wss://api.openai.com/v1/realtime?model=`
 the session's model) with the short-lived `clientSecret` as its bearer token and
-nothing else; the add-on fixes the session, so the app sends only microphone audio
+nothing else; the server configures the session, so the app sends only microphone audio
 (24 kHz mono PCM), the tool loop's events, and `conversation.item.truncate` when
 the person speaks over the voice.
 
@@ -1209,7 +1112,7 @@ holds both of its layouts. In `"bubbles"`:
   bubble does.
 
 The iOS app draws an image as an inline "Open image" link, not as media, so an image
-there stays prose and can sit inside a bubble. A scheduled delivery that arrives as a person's row, which is how Hermes sends one, is never in a person's bubble on either client: it is flat, full-width Markdown under its "Scheduled" label.
+there stays prose and can sit inside a bubble. A scheduled delivery that arrives as a person's row is never in a person's bubble on either client: it is flat, full-width Markdown under its "Scheduled" label.
 
 <!-- Main assistant: begin -->
 
@@ -1222,22 +1125,19 @@ ignores whatever a client sends for them, so an older client's save can neither
 change nor clear them. Send `mainSuggestionDismissed: true` there; an omitted value
 keeps the saved one.
 
-| Method and route                 | Body or response                                                                                                                                                                                                                                                                                                                                                                                                  |
-| -------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `PUT /api/preferences/main`      | `{ "botId": "ID" }` or `{ "botId": null }` to clear; the key is required, so encode null explicitly. Returns `Preferences`. 409 `main_not_personal` for an assistant that isn't the caller's own personal one, with the reason; 404 for one they can't see. A new main assistant starts with check-ins off                                                                                                        |
-| `PUT /api/preferences/check-ins` | `{ "enabled": true, "everyHours": 1-4, "timezone": "IANA_NAME" }`. Returns `Preferences`. 400 `check_in_hours`; 409 `main_required`, or when Hermes has no routines; 502 `check_in_unavailable` when Hermes couldn't create or update the routine (the switch is saved off), 502 `check_in_removal_pending` when it is off but Hermes still has the routine, which the server keeps removing                      |
-| `PATCH /api/bots/:id`            | Sharing the caller's main assistant, or a personal assistant a check-in is still on, answers 409 `main_share_confirmation_required` until the body has `"confirmMainCleared": true`; then check-ins end first, or 502 `check_in_removal_pending` leaves it personal. Any change to who sees an assistant answers 502 `roster_update_failed`, changing nothing, when Hermes did not take the narrowed roster first |
+| Method and route                 | Body or response                                                                                                                                                                                                                                                                                                                                                                                       |
+| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `PUT /api/preferences/main`      | `{ "botId": "ID" }` or `{ "botId": null }` to clear; the key is required, so encode null explicitly. Returns `Preferences`. 409 `main_not_personal` for an assistant that isn't the caller's own personal one, with the reason; 404 for one they can't see. A new main assistant starts with check-ins off                                                                                             |
+| `PUT /api/preferences/check-ins` | `{ "enabled": true, "everyHours": 1-4, "timezone": "IANA_NAME" }`. Returns `Preferences`. 400 `check_in_hours`; 409 `main_required`; 502 `check_in_unavailable` when the check-in routine couldn't be created or updated (the switch is saved off), 502 `check_in_removal_pending` when removal is still pending                                                                                       |
+| `PATCH /api/bots/:id`            | Sharing the caller's main assistant, or a personal assistant a check-in is still on, answers 409 `main_share_confirmation_required` until the body has `"confirmMainCleared": true`; then check-ins end first, or 502 `check_in_removal_pending` leaves it personal. Any change to who sees an assistant answers 502 `roster_update_failed`, changing nothing, if updating the delegation roster fails |
 
 For a main assistant's routine, saving (paused or not), resuming, a trial run or an event trigger answers
-409 `routine_chats` unless its only destination is its own chat. `PUT /api/preferences/main` making an
-assistant main records nothing unless Hermes first takes, and enforces, its main assistant's limits:
-502 `main_activation_failed` when Hermes didn't take them, 409 `main_activation_failed` when its add-on
-can't enforce them. It then answers 409 `main_routine_delivery`, naming them, while any of that assistant's
-routines posts anywhere else, and when its routines or the deliveries Hermes holds can't be read; 409
-`main_routine_busy`, naming them, while one is running or Hermes still holds a delivery from it, wherever it
-posts. Show the message and let the member try again. Clearing or changing it answers 502
-`main_clear_pending` when Hermes still has the previous main assistant's check-in: the change is saved, and
-that assistant keeps a main assistant's limits until the server removes it.
+409 `routine_chats` unless its only destination is its own chat. `PUT /api/preferences/main` answers
+409 `main_routine_delivery`, naming them, while any of that assistant's routines posts anywhere else,
+and 409 `main_routine_busy`, naming them, while one is running. Show the message and let the member try
+again. Clearing or changing it answers 502 `main_clear_pending` if removing the previous main assistant's
+check-in is still pending: the change is saved, and that assistant keeps a main assistant's limits until
+removed.
 
 A refusal that comes after the server saved the member's preferences carries them as `preferences` in its
 error body: `main_clear_pending`, `check_in_removal_pending` (from `PUT /api/preferences/check-ins` and from
@@ -1281,7 +1181,7 @@ retry. A new, explicitly reviewed attempt uses a fresh UUID. Send
 Persist one task UUID per creation intent as well.
 Show the task overview's truncation notice when `tasks.truncated` is true. The
 overview contains at most `tasks.limit` newest visible tasks owned by the selected
-profile; older tasks remain available in Hermes.
+assistant.
 
 Skill approval must use `SkillDiff.revision` from the loaded detail, rather than
 the pending-list revision. Refuse approval of a truncated diff. Keep trigger
@@ -1366,7 +1266,7 @@ host alerts have no assistant and stay as sent. `botId`, `account` and
 
 | Notification                                         | `aps.category` | Extra fields                     |
 | ---------------------------------------------------- | -------------- | -------------------------------- |
-| Approval request from an add-on that reports its ID  | `APPROVAL`     | `botId`, `approvalId`, `account` |
+| Approval request with an ID                          | `APPROVAL`     | `botId`, `approvalId`, `account` |
 | Finished reply in a one-to-one chat                  | `REPLY`        | `botId`, `account`               |
 | Routine results, failures and other assistant alerts | none           | `botId`, `account`               |
 | Digests and host alerts                              | none           | none                             |
@@ -1392,14 +1292,14 @@ Older app builds ignore the new fields.
 ### Badge
 
 Each alert sets `aps.badge` to the person's badge count when the server can read
-Hermes's roster; without one, the badge is left as it was. The count is the number
+the roster; without one, the badge is left as it was. The count is the number
 of assistants they can see that show the unread mark, plus those waiting on an
 approval, a question or a secure request, each counted once. The notification being
 delivered counts too: an approval as a decision, other news as unread in a chat
 they have opened before. An approval the person was notified about keeps counting,
 even while the roster shows the assistant idle, until someone decides it in the
 app, its own run finishes, fails or is interrupted, or the open requests of the
-Hermes session that raised it no longer hold it. Another run or session on the same
+session that raised it no longer hold it. Another run or session on the same
 assistant, such as a routine, does not settle it. The server compares open requests whenever it reads the conversation
 and, a few assistants at a time, about once a minute in the background, and
 credits nobody with a decision made outside the app. Approvals count for a day at
@@ -1568,7 +1468,7 @@ The iOS app shows the shared desktop in a `WKWebView` without a web session:
    state in a status line.
 
 The page accepts only a desktop ticket path. It is served with the app's content
-security policy and needs no Hermes credential.
+security policy and needs no bearer token.
 
 ### Confirming it's you
 
@@ -1656,7 +1556,7 @@ An assistant's request to take over the computer arrives in a conversation's
 `attention` with `kind: "computer"` and
 `computer: { "epoch", "sessionId", "reason", "whatToDo" }`. `reason` and
 `whatToDo` are the assistant's own words, at most 200 and 300 characters. Take
-over uses the steps above; Hermes answers the request when the person who took
+over uses the steps above; the server answers the request when the person who took
 control hands back, so the client sends nothing extra. For **Not now**, call
 `POST /api/bots/:id/computer-handoffs/:requestId` with
 `{ "decision": "decline", "epoch": "...", "sessionId": "..." }`. It answers
@@ -1677,7 +1577,7 @@ with `{ "decision": "done" | "decline", "epoch": "...", "sessionId": "..." }`. I
 answers `{ "status": "ok" }`, or `{ "status": "expired" }` when the request already
 closed. `done` answers 403 unless the person is a terminal administrator, 409
 when the binding no longer matches the conversation, and `decline` is open to
-anyone who can see the chat. Hermes tells the assistant that `done` is the
+anyone who can see the chat. The server tells the assistant that `done` is the
 person's word, because it cannot see the terminal.
 
 ### Connection requests
@@ -1692,7 +1592,7 @@ answer, call `POST /api/bots/:id/connection-requests/:requestId` with
 `{ "decision": "connected" | "decline", "epoch": "...", "sessionId": "...", "connection": "<connectionId>" }`.
 `connected` answers 409 with a message to show until the catalog lists the
 connection as `connected` or `configured`. An OAuth MCP server whose sign-in
-never finished reads as `not_connected`, from Hermes's own token store.
+never finished reads as `not_connected`.
 Send it once the connection becomes ready while the card is open, or after an
 in-card setup finishes. A flow names its connection in `connectionId`; a sign-in
 restored for another connection must not settle the card. If the
@@ -1704,7 +1604,7 @@ A message sent with `POST /api/bots/:id/messages` while the assistant waits on a
 question, a secure request, a handoff or a connection request closes those requests after the message
 is admitted, so the assistant reads it next. A login the assistant asked for by
 address stays open unless the sender is the member whose task asked for it. An
-answer that reaches Hermes after its request closed answers `{ "status": "expired" }`.
+answer that arrives after its request closed answers `{ "status": "expired" }`.
 
 ## Crash reports
 
@@ -1733,13 +1633,13 @@ screen, Dynamic Island and the in-app view agree. Rows include an assistant visi
 signed-in person when that person sent to its current run (run participant) or follows it,
 the same rule as notifications. A private assistant appears only for its owner.
 
-| Method and route                              | Body or response                                                                                                                                                                                                                                                                                                                                           |
-| --------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET /api/native/live-activity?deviceId=UUID` | `{ "available": true, "state": ACTIVITY_STATE }`; `available` is false when APNs is not configured. The optional installation UUID restores this native session's starting grace and observed rows. `&local=1` says the app is about to start its own activity after a send, which holds pushed starts off this device for two minutes.                    |
-| `PUT /api/native/live-activity`               | `{ "deviceId": "UUID", "token": "HEX_ACTIVITY_PUSH_TOKEN", "botIds": ["kitchen"] }`; returns `{ "ok": true }`, and the next push within about five seconds replays the current state. An app launched in the background for a pushed activity adds `"scope": SCOPE`; the server answers 400 when it names another account.                                 |
-| `DELETE /api/native/live-activity`            | `{ "deviceId": "UUID", "token": "HEX_ACTIVITY_PUSH_TOKEN" }`; removes only that activity token, so late cleanup cannot remove a replacement. The app sends it when the activity is dismissed or ends. When that activity was still registered, the assistants running at the worker's next pass are not started again by push, even after a Hermes outage. |
-| `PUT /api/native/live-activity/start`         | `{ "deviceId": "UUID", "token": "HEX_PUSH_TO_START_TOKEN", "scope": SCOPE }`; returns `{ "ok": true }`. Answers 400 when the scope names another account.                                                                                                                                                                                                  |
-| `DELETE /api/native/live-activity/start`      | `{ "deviceId": "UUID" }`; stops pushed starts on this device                                                                                                                                                                                                                                                                                               |
+| Method and route                              | Body or response                                                                                                                                                                                                                                                                                                                                            |
+| --------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /api/native/live-activity?deviceId=UUID` | `{ "available": true, "state": ACTIVITY_STATE }`; `available` is false when APNs is not configured. The optional installation UUID restores this native session's starting grace and observed rows. `&local=1` says the app is about to start its own activity after a send, which holds pushed starts off this device for two minutes.                     |
+| `PUT /api/native/live-activity`               | `{ "deviceId": "UUID", "token": "HEX_ACTIVITY_PUSH_TOKEN", "botIds": ["kitchen"] }`; returns `{ "ok": true }`, and the next push within about five seconds replays the current state. An app launched in the background for a pushed activity adds `"scope": SCOPE`; the server answers 400 when it names another account.                                  |
+| `DELETE /api/native/live-activity`            | `{ "deviceId": "UUID", "token": "HEX_ACTIVITY_PUSH_TOKEN" }`; removes only that activity token, so late cleanup cannot remove a replacement. The app sends it when the activity is dismissed or ends. When that activity was still registered, the assistants running at the worker's next pass are not started again by push, even after a runtime outage. |
+| `PUT /api/native/live-activity/start`         | `{ "deviceId": "UUID", "token": "HEX_PUSH_TO_START_TOKEN", "scope": SCOPE }`; returns `{ "ok": true }`. Answers 400 when the scope names another account.                                                                                                                                                                                                   |
+| `DELETE /api/native/live-activity/start`      | `{ "deviceId": "UUID" }`; stops pushed starts on this device                                                                                                                                                                                                                                                                                                |
 
 `ACTIVITY_STATE` is both the response body field and the APNs `content-state`:
 
@@ -1792,7 +1692,7 @@ action's request, `POST /api/bots/:id/approvals/:approvalId` with
 `{ "decision": "denied", "account": ACCOUNT }`; Stop sends `POST /api/bots/:id/stop` with
 `{ "account": ACCOUNT }`. The server answers 409 when the account is not the signed-in
 person's, so a sign-in that changed since the app's check cannot act with another
-person's token. The chat's Stop sends an empty body, and a web client sends `{ "runId": RUN }` for the run it showed. Without a `runId` the server stops whatever is running, and answers 409 with code `nothing_to_stop` when nothing is; with one, it also answers 409 with code `run_changed` when another run is the one running, and sends no interrupt for either, because Hermes's interrupt also clears every member's queued messages and denies pending approvals.
+person's token. The chat's Stop sends an empty body, and a web client sends `{ "runId": RUN }` for the run it showed. Without a `runId` the server stops whatever is running, and answers 409 with code `nothing_to_stop` when nothing is; with one, it also answers 409 with code `run_changed` when another run is the one running, and sends no interrupt for either.
 When either does not go through, a local notification says so and opens the chat.
 Approving stays in the chat, where the approval card shows what it would run.
 
@@ -1802,7 +1702,7 @@ different installation UUID for each server/account so an offline sign-out canno
 the next person's activity. Re-registering the same session preserves its observed rows
 and starting grace; token rotation replays them. A token is 16 to
 256 bytes encoded as hex. `botIds` (at most 10) lists assistants the app just sent to: for
-two minutes, each appears as `starting` until Hermes reports it active or finished, and
+two minutes, each appears as `starting` until the runtime reports it active or finished, and
 the server does not end the activity while one is still starting. Registering a new token for the same
 device replaces the previous one and replays the current state on the next push.
 Without APNs configuration, registration returns 409 and the app does not start an
@@ -1886,7 +1786,7 @@ When APNs is configured, the server answers
 every other page stay on the web. Without APNs the route answers 404.
 
 The app lists `applinks:` and `activitycontinuation:` for the household's domain,
-set by `LINK_DOMAIN` in `ios/tools/generate-project.py`. A link for another server
+set by `LINK_DOMAIN` in `ios/tools/generate-project.mjs`. A link for another server
 shows a notice instead of opening. An open chat advertises Handoff with its web link,
 `https://SERVER/?bot=ID`, so a Mac without the app opens the web client there. A device
 with the app opens it only when that link is its own server's, since another household's

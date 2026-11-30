@@ -68,7 +68,7 @@ try {
   const bootstrap = await json("/api/bootstrap", { headers });
   assert.equal(bootstrap.user.id, "local-one");
   assert.equal(bootstrap.csrfToken, null);
-  assert.equal(bootstrap.connection.connected, true, "Connect the isolated Hermes runtime first");
+  assert.equal(bootstrap.connection.connected, true, "Connect the local assistant runtime first");
   assert(bootstrap.bots.length > 0, "Need one canonical test bot");
   const conversation = await json(
     `/api/bots/${encodeURIComponent(bootstrap.bots[0].id)}/conversation`,
@@ -90,7 +90,7 @@ try {
       canonicalConversation: true,
       browserOriginRejected: true,
       logoutRevoked: true,
-      hermesVersion: bootstrap.connection.version,
+      runtimeVersion: bootstrap.connection.version,
     }),
   );
 } finally {

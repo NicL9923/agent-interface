@@ -1,8 +1,8 @@
 # Household experience
 
-The web and native iOS clients add a Today overview, voice messages, editable
-Hermes memory, interactive replies and routine recipes. They use the existing
-household sign-in and canonical Hermes conversations.
+The web and native iOS clients provide a Today overview, voice messages, editable
+SQLite-backed memory, interactive replies and routine recipes. They use the existing
+household sign-in and persistent SQLite conversations.
 
 ## Personal assistants
 
@@ -16,14 +16,10 @@ Anyone may make a shared assistant personal. Both clients first confirm that it
 will disappear for the rest of the household. Only its owner can share it again.
 Someone with that assistant open returns home with a short message.
 
-WildBots hides the assistant; Hermes does not. The Hermes dashboard is
-household-wide, so anyone with dashboard access can still reach its profile's
-memory and logins.
-
 ### Privacy limits
 
 Privacy here keeps a personal assistant out of other members' everyday use of
-WildBots. It does not stop someone deliberately probing the server.
+WildBots. It does not stop someone deliberately probing the host.
 
 - A save, upload or download already under way when an assistant becomes
   personal can still finish for the person who started it.
@@ -33,30 +29,8 @@ WildBots. It does not stop someone deliberately probing the server.
   from IDs that never existed.
 - After an assistant is deleted, a former sender can still look up the receipt
   of their own message.
-- While a Hermes update is waiting, "An assistant" in the busy list shows that
-  some assistant is working, without saying which.
-- Hermes keeps no boundary between profiles on the host. An assistant with the
-  terminal, code or file tools can read or write any profile's files. The add-on
-  stops a main assistant from running the Hermes command line or writing into
-  another profile through those tools, but that is a guard against mistakes,
-  not a boundary.
-- Routines of assistants other than a main one can deliver into another
-  assistant's Bot Chat, as Hermes allows today. A personal assistant's routine
-  can post into a shared assistant's chat, a shared assistant's into a personal
-  one's, or into another member's, and a result already queued keeps its
-  destination after either assistant's sharing changes. WildBots checks only
-  group-chat destinations against sharing. Closing this for every assistant,
-  with a migration for results already queued, is follow-up work on the branch
-  `t3/routine-delivery-privacy`.
-- Making an assistant main waits for its routines' runs and held deliveries,
-  but that check is best-effort for each routine's latest run only. Hermes
-  records a routine's unfinished Bot Chat receipts per run and overwrites that
-  record on the next run, so an older run's unfinished delivery can stay
-  hidden and the assistant can still become main. That delivery's content was
-  produced under the rules for an assistant that wasn't main, and it would
-  have been delivered whether or not the assistant became main, so becoming
-  main adds no new exposure. It is part of the cross-profile routine delivery
-  limit above, taken up on `t3/routine-delivery-privacy`.
+- Assistants running on the same host share the service account's OS trust
+  boundary. Terminal, code or file tools can read files readable by that account.
 
 <!-- Main assistant: begin -->
 
@@ -83,94 +57,46 @@ and turns off its check-ins before anyone else can read its chat.
 
 **Check in with me** in the main assistant's details is off by default. On, the
 server keeps one routine named Check-ins on that assistant, running every 1 to 4
-hours (2 by default) on a Hermes interval schedule. Its instructions carry the
+hours (2 by default) on an interval schedule. Its instructions carry the
 member's timezone and tell the assistant to stay silent overnight there, to look
-over connected calendars, email and task lists and the recent conversation, and to
-speak only for something that clearly needs the member soon. When nothing does,
-it answers with Hermes's `[SILENT]` marker. A silent, failed or stopped check-in
-sends no notification and adds no Today entry, and no unread dot appears because
-Hermes delivers nothing to the chat. Only a failed check-in shows as a run card in
-the chat; one that found something is its own message there. Check-ins are not
-listed in Today's scheduled work.
+over connected sources and the recent conversation, and to speak only for
+something that clearly needs the member soon. When nothing does, it answers with
+the `[SILENT]` marker. A silent, failed or stopped check-in sends no notification
+and adds no Today entry, and no unread dot appears because nothing is delivered
+to the chat. Only a failed check-in shows as a run card in the chat; one that
+found something is its own message there. Check-ins are not listed in Today's
+scheduled work.
 
 The routine shows in routine lists as Check-ins, managed from the assistant's
 details: it can't be edited, paused or deleted as a routine. Turning the switch
 off, choosing another main assistant, sharing or deleting the assistant, and the
 member leaving the household all remove it. The server records each check-in job
-it creates and also marks its instructions with the member, signed with this
-installation's secret, so a job created after a lost answer is found and adopted,
-and a copied marker is never trusted. A check-in must deliver only to its own
-assistant's chat, with no failure delivery, rooms, scripts or other overrides,
-and any native setting the app does not read, such as a monitor script or a
-working directory, counts as one, while the scheduler's own bookkeeping, such
-as its claim on a run in progress or its record of the last dispatch, does not; a job like that is deleted and replaced. No
-replacement is made while an earlier check-in could still run: a run in progress
-must be seen to end, and pausing alone does not count. A completed run of a check-in this server
-has not recorded yet is still quiet, because discovery checks the job first. It reconciles after every
-change, at startup and every five minutes; a run in progress is stopped before its
-job is deleted. A Hermes without routines hides the switch.
+it creates and signs its instructions with the installation's secret. A check-in
+delivers only to its own assistant's chat, with no failure delivery, rooms,
+scripts or other overrides; any modified check-in is deleted and replaced once
+no run is in progress.
 
 ### Hand-offs
 
-Hermes lists every assistant in each one's instructions and lets any of them
-message any other. WildBots narrows that for every assistant, not only main ones:
-the server sends each its roster, and the Hermes add-on lists and lets it reach
-only that roster. A personal assistant's roster is its owner's other personal
+Every assistant receives and is enforced against its own delegation roster via
+`delegationPolicy`. A personal assistant's roster is its owner's other personal
 assistants and the assistants the whole household sees; a shared assistant's,
 or an older one's without an owner, is only the latter. Another member's personal
-assistant is never listed or reached. The add-on sends each hand-off to exactly
-the assistant it checked, by its Hermes ID, and refuses one whose ID is also a
-registered peer gateway's name or is not a live local assistant, since Hermes
-would send those elsewhere. Before an assistant's sharing changes, Hermes stops
-listing it and stops it reaching anyone; if Hermes does not take that, the
-change is refused. Rosters go to Hermes one at a time, each built from who sees
-what when it is sent. An assistant the server has not described yet reaches
-nobody.
+assistant is never listed or reached.
 
-A main assistant's routines post only in its own chat. Its own use of Hermes's
-cron tool may list, pause, remove and stop routines, and create ones that name
-its own chat as their only destination, with no script, monitor, working
-directory or context source; changing, resuming or running one happens in
-WildBots. WildBots's own routine saves (paused or not), resumes, trial runs and
-event triggers refuse a main assistant's routine that posts anywhere else:
-another assistant's chat, including the member's other personal ones, a group
-chat, a messaging platform, or "where it was made" (`origin`). An assistant
-can't be made main while any of its routines posts elsewhere, or while one is
-running or Hermes still holds a delivery from it, wherever it posts: a run in
-progress and a held delivery keep the routine as it was when they began. The
-refusal names them. Hermes holds an assistant to a main assistant's limits
-before WildBots records the choice, so the choice never runs ahead of them; if
-Hermes doesn't take them, nothing changes.
+A main assistant's routines post only in its own chat. WildBots refuses a main
+assistant's routine that targets another assistant's chat, a group chat, or any
+external destination. An assistant cannot be made main while any of its routines
+posts elsewhere or while a routine is running.
 
-Protection is the default while WildBots doesn't know. Until its first
-successful look at Hermes's routines after it starts (one that actually listed
-them, not one Hermes answered as unavailable, as it does while disconnected), every member's personal
-assistant is held to a main assistant's limits in Hermes. After that, an
-assistant keeps them while it is a member's main assistant or the last
-successful look found a WildBots check-in on it. They come off only after a
-look shows neither, taken in turn with every routine change, sharing change
-and main assistant choice. Every main assistant request, even one that changes
-nothing, waits its turn behind those and decides from what is current then.
-
-A check-in is WildBots's alone. No assistant's cron tool can change, resume or
-run one, whatever its designation; only pausing or removing it is allowed. An
-assistant also keeps a main assistant's limits in Hermes while any check-in is
-still on it, so a check-in Hermes refused to delete when the member cleared or
-changed their main assistant can't be pointed elsewhere. The member hears that
-the change isn't finished until WildBots removes it.
-
-On each turn the main assistant also reads that roster as guidance and can hand
-specialist work to it with Hermes's agent-message tool. A message to a shared assistant first asks
-the member, through the usual question card, "Send this to Ranch Hand? Everyone
-in the household can read its chat," with the message shown; nothing is sent
-unless they choose Send it. Hand-offs to the member's own personal assistants need
-no approval. Roster changes reach the assistant on its next turn. A hand-off in
-a transcript offers **Open Ranch Hand's chat** when the reader can open that
-chat. An add-on older than this gate gets no roster, and its assistants behave as
-before. The roster protocol is versioned: an add-on that speaks only the first
-version gets main assistants' rosters alone and leaves the others as Hermes has
-them, and a roster without a main flag, from an older server or journal, is
-treated as a main assistant's, so it still asks before shared hand-offs.
+On each turn the main assistant reads its roster as guidance and can hand
+specialist work to another assistant with `message_bot`. A message to a shared
+assistant first asks the member, through the usual question card, "Send this to
+Ranch Hand? Everyone in the household can read its chat," with the message shown;
+nothing is sent unless they choose **Send it**. Hand-offs to the member's own
+personal assistants need no approval. A hand-off in a transcript renders as an
+agent-exchange card and offers **Open Ranch Hand's chat** when the reader can
+open that chat.
 <!-- Main assistant: end -->
 
 ## Today
@@ -189,19 +115,19 @@ The overview checks again every 30 seconds while it is open and the page or app 
 ## Voice
 
 Web recording needs HTTPS or localhost, microphone permission, and a browser with
-MediaRecorder support. Record up to two minutes or 8 MiB, then stop. Hermes
+MediaRecorder support. Record up to two minutes or 8 MiB, then stop. The server
 transcribes the audio into your draft. Review it before sending. Transcription
 never submits a message. A failed web transcription keeps the recording for an
 explicit retry or discard.
 
-The speaker button in each assistant reply's action row uses the selected Hermes profile's configured speech provider and
+The speaker button in each assistant reply's action row uses the server's configured speech provider and
 that stored, completed reply, one reply playing at a time. The server returns private audio through a
 short-lived, single-use URL bound to the signed-in account. Stop speaking ends
-playback. Provider credentials stay in Hermes. If no speech provider is available,
+playback. Provider credentials stay on the server. If no speech provider is available,
 the app explains the missing configuration.
 
 iOS records an M4A voice message and shows the transcription for review before
-adding it to the draft. Listen to reply plays the same Hermes audio as the web and
+adding it to the draft. Listen to reply plays the same server audio as the web and
 has a stop control. iOS cannot play Ogg or WebM speech and says so. Microphone and audio behavior on a physical phone require separate
 device acceptance.
 
@@ -216,9 +142,7 @@ While the assistant works, the voice says a short filler. When the assistant say
 what it is checking (a [progress line](#progress-lines)), the voice passes that on
 in one short sentence as soon as it exists, and again for each later line, once each
 and only when it is not already speaking. If the answer arrives first, the voice
-reads only the answer. It then reads the answer back briefly. A spoken request that
-starts a new turn runs on Hermes's voice route at the reasoning effort set for it,
-`low` in this household, so it answers faster than the same words typed. Long answers end at a sentence and point to the chat. When
+reads only the answer. It then reads the answer back briefly. Long answers end at a sentence and point to the chat. When
 an approval or a question is waiting, the voice asks the person to check the
 screen, and reads the answer once they decide.
 
@@ -242,67 +166,55 @@ Choosing a voice saves it for the household with the assistant's profile.
 
 In the iOS app, Talk sits beside Record voice whenever the keyboard is down, and
 the Talk to assistant control in Control Center, on the Lock Screen and on the
-Action button starts it, or a voice message where Hermes offers no live Talk.
+Action button starts it, or a voice message when live Talk is unavailable.
 Talk keeps going with the screen locked, and Apple's voice processing cancels
 the voice's own echo, so you can interrupt it without headphones. A phone call
 or another app taking the audio ends it.
 
 ## Memory
 
-Assistant settings > Memory & learning reads the selected Hermes profile's native notes and
-user facts. Correct entries or forget them, then save. Each document has a
-revision guard checked inside Hermes's native file lock. If another person or
-native tool changes it first, your edits stay available for review instead of
-overwriting the newer memory. Hermes's content checks, character limits and
-disabled-memory settings still apply.
+Assistant settings > **Memory & learning** reads the assistant's SQLite-backed
+notes and user facts. Correct entries or forget them, then save. Each document
+has a revision guard so if another person or tool changes it first, your edits
+stay available for review instead of overwriting newer memory.
 
-The profile label describes the real scope. WildBots shows a personal
-assistant's memory only to its owner, but anyone with Hermes dashboard access can
-still read and change it. App edits refresh the canonical Bot Chat's memory at
-its next safe turn boundary. A running turn keeps its current snapshot. The panel
-distinguishes pending, next-turn and applied status. Refresh preserves the native
-session, history, approvals and task identity. Native memory-tool writes keep
-Hermes's usual snapshot behavior, and other native conversations are unaffected.
+WildBots shows a personal assistant's memory only to its owner. Edits refresh
+the assistant's memory at its next turn boundary; a running turn keeps its
+current snapshot.
 
 ## Approvals, questions and steering
 
-An approval card shows what Hermes asks to run and the choices Hermes allows for that
-request. Allow once runs this command. Allow for this conversation lets the assistant
-run that kind of command in this chat without asking again. Always allow, under More
-choices, asks first: it names the kind of command, such as "recursive delete", and
-says the assistant will run any command of that kind without asking, in every
-conversation, until someone removes it in the assistant's Access settings under
-Always-allowed commands. Removing one takes effect at the assistant's next command in
-WildBots, on every qualified Hermes. Another Hermes app, such as Discord, may keep
-allowing it until its chat ends or Hermes restarts. Anyone who can see the assistant can remove one. Only an
-integration administrator can turn on Auto-review routine commands, which lets
-Hermes's own guardian run commands it judges safe and send the rest to a person, who
-can then allow only once. Notifications keep Review and Decline only.
+An approval card shows what the assistant asks to run and the available choices.
+**Allow once** runs this command. **Allow for this conversation** lets the
+assistant run that kind of command in this chat without asking again. **Always
+allow**, under **More choices**, asks first: it names the kind of command, such
+as "recursive delete", and says the assistant will run any command of that kind
+without asking, in every conversation, until someone removes it in the
+assistant's Access settings under **Always-allowed commands**. Anyone who can
+see the assistant can remove one. Only an integration administrator can turn on
+**Auto-review routine commands**. Notifications keep Review and Decline only.
 
-Decline stops that step. The card folds to "Declined. The assistant stopped that
-step." and the message box asks what to do instead, until the next message is sent.
+**Decline** stops that step. The card folds to "Declined. The assistant stopped
+that step." and the message box asks what to do instead, until the next message
+is sent.
 
-When Hermes recommends one answer to a question, the card tags it Recommended and,
-for a single choice, chooses it already, so one tap sends it. Several choices are
-never chosen for the person.
+When an assistant recommends one answer to a question, the card tags it
+**Recommended** and, for a single choice, chooses it already, so one tap sends
+it. Several choices are never chosen for the person.
 
-A message sent while the assistant is working joins the task it is on. Once Hermes
-admits it that way, it shows "Added to the current task" on every device.
+A message sent while the assistant is working joins the task it is on (or queues
+above the composer on harnesses without native mid-turn steering). Once admitted
+into the running turn, it shows "Added to the current task" on every device.
 
 ## Progress lines
 
-Before slow work, an assistant says what it understood and what it will check first, in
-one short plain sentence such as "I'll look up today's forecast for Austin." The add-on
-asks for this on every app turn, because a model skips a one-time rule about half the
-time, and the assistant skips it when it needs no tool. A GPT model on the openai-codex
-route often writes such a line on its own; Hermes keeps it apart from the reply as
-commentary and the app shows it in the chat as that assistant talking, in a quieter voice
-than the answer, with no time or reply actions. It follows the profile's Hermes display
-settings (`display.show_commentary` and `display.interim_assistant_messages`): when
-either is off, no progress line shows, in the chat or in Talk. A progress line is never
-the reply. It is not read aloud, copied or counted as new, and a turn that ended after
-only a progress line has no answer. Earlier chats show the lines their assistants wrote
-before this existed.
+Before slow work, an assistant can say what it understood and what it will check
+first, in one short plain sentence such as "I'll look up today's forecast for
+Austin." The server keeps interim commentary apart from the final reply and the
+app shows it in the chat as that assistant talking, in a quieter voice than the
+answer, with no time or reply actions. A progress line is never the reply. It is
+not read aloud, copied or counted as new, and a turn that ended after only a
+progress line has no answer.
 
 ## Interactive replies
 
@@ -334,7 +246,7 @@ iOS opens the system event editor, where you choose whether to save.
 
 ### Email drafts and forms
 
-Two more card types need no setting. Hermes receives their format with the inline
+Two more card types need no setting. Assistants receive their format with the inline
 view instructions in every WildBots conversation.
 
 - `email`, with a title, a body, and optional `to` and `cc` address lists and
@@ -375,14 +287,13 @@ The request ID is derived from a key only your devices receive, the message, the
 card and an attempt number, so every tab and device sends the same request, the
 server admits it once, and nobody else can work out the ID to claim it first. An
 answer whose outcome is unknown is checked by that ID, across reloads, until
-Hermes settles it. Answers you have typed are kept on the device until you send
-them. A refusal before Hermes sees the answers keeps the same attempt; a refusal
-from Hermes moves to the next one. A Hermes restart marks the request
-interrupted, which does not say whether the answers arrived, so the card asks you
-to check the conversation and offers to send them again as a new attempt. A sent
-form folds into a read-only list of your answers. Another tab or device that
-opens the form skips refused attempts and finds the one that was sent or
-interrupted.
+the server settles it. Answers you have typed are kept on the device until you send
+them. A refusal before admission keeps the same attempt; a refusal after moves to
+the next one. A server restart marks the request interrupted, which does not say
+whether the answers arrived, so the card asks you to check the conversation and
+offers to send them again as a new attempt. A sent form folds into a read-only
+list of your answers. Another tab or device that opens the form skips refused
+attempts and finds the one that was sent or interrupted.
 
 Web and iOS show both types. iOS opens a draft in Mail or Gmail and sends a form's
 answers under the same request IDs as the web, so a form sent from one is shown as
@@ -401,7 +312,7 @@ T3 Code gives outside MCP clients a hosted `https://app.t3.codes/threads/...`
 link, which offers the desktop app, the mobile app or the browser. A
 `t3-thread://v2/` link is rewritten to that hosted link. Any other link, or one
 that is not HTTPS, opens nothing. The card recognizes the tool under any MCP
-server name Hermes gives it, such as `mcp_t3code_t3_thread_launch`. See
+server name the harness gives it, such as `mcp_t3code_t3_thread_launch`. See
 [connecting T3 Code](Integrations.md#t3-code).
 
 ## Inline views
@@ -419,7 +330,7 @@ fields and a 100,000 UTF-16 code unit limit, including JSON syntax:
 
 Use self-contained HTML, inline CSS, vanilla JavaScript, SVG and data images.
 External libraries, fonts and images cannot load. A view has no app API access,
-cookies, local storage or action bridge to Hermes. Controls can calculate,
+cookies, local storage or action bridge to the server. Controls can calculate,
 filter, expand or draw within the view. They cannot send messages, approve work,
 or save changes. Use the existing checklist, itinerary and calendar cards when
 those saved actions are needed, and a form card to collect answers. Keep a short text explanation outside the view
@@ -447,98 +358,61 @@ guarantee. See the [CSP WebRTC directive](https://www.w3.org/TR/CSP/#directive-w
 and its [browser implementation issue](https://bugzilla.mozilla.org/show_bug.cgi?id=1783489).
 Do not put credentials in a generated view.
 
-The Hermes add-on supplies the format instructions through
-`ephemeral_system_prompt` while an unresolved app-submitted turn invokes the model. It keeps
-existing ephemeral instructions and restores them afterward, including on
-failure. User text, durable receipts, profile instructions and skill selections
-stay as saved. No separate skill installation or assistant setting is required.
-The add-on matches the active durable app receipt and skips background or
-attributed bot messages. Standalone scheduled jobs
-need the format in their routine prompt if they should produce a view.
-
-Deploy the app and updated Hermes add-on together through the usual qualification
-workflow. The shared format instructions and shell are included in the
-integration digest, so an old qualification receipt cannot qualify this release.
+The server supplies the format instructions in the assistant's system prompt on
+app-submitted turns. Standalone scheduled jobs need the format in their routine
+prompt if they should produce a view.
 
 ## Routine recipes and trials
 
 Morning brief, weekly meal plan and VPS health digest presets fill the existing
 routine editor. New recipes start paused. Choose notification recipients; a
-personal assistant's results reach only its owner. Then
-preview the schedule before enabling it. The preview reports the actual Hermes
-profile timezone and its next three runs, or the one scheduled run for a one-shot.
-Presets use connected sources and do not authorize purchases or server changes.
+personal assistant's results reach only its owner. Then preview the schedule
+before enabling it. The preview reports the routine's timezone and its next
+three runs, or the one scheduled run for a one-shot. Presets use connected
+sources and do not authorize purchases or server changes.
 
-Try once executes the saved instructions through Hermes's native scheduler. It
-records a durable request ID before native admission. Hermes applies its normal
-schedule and repeat rules: the next run can move and a one-time routine can finish.
-Paused recurring routines remain paused. Rechecking or retrying that same ID cannot create another trial. The
-receipt follows the native execution ledger, including detached native workers.
-An uncertain outcome requires review. The app does not silently start another
-run, and it blocks routine edits while a trial's outcome remains unconfirmed.
+**Try once** executes the saved instructions through `NativeScheduler`. It
+records a durable request ID before admission. Paused recurring routines remain
+paused. Rechecking or retrying that same ID cannot create another trial. An
+uncertain outcome requires review. The app does not silently start another run,
+and it blocks routine edits while a trial's outcome remains unconfirmed.
 
 ## Work and learning
 
-Assistant settings > Automation provides native goals, tasks and event triggers on web
-and iOS. Each section reports whether the installed Hermes supports it. Refresh
-status after an uncertain response; the clients never replay a mutation on their
-own.
+Assistant settings > **Automation** provides goals, tasks and event triggers on
+web and iOS. Refresh status after an uncertain response; the clients never
+replay a mutation on their own.
 
-A standing goal saves paused with a continuation-turn budget. Resume starts a
-real task through the app's durable admission journal. Pause and Clear remain
-available during execution. An interrupted task requires explicit review before
-another admission. Resume requests retain their identity while their outcome is
-uncertain. After reviewing the conversation, the person can explicitly start a
-new attempt with a fresh request ID. Replacing a goal requires confirmation
-because it resets progress and removes native subgoals, completion contracts and
-verification gates.
+A standing goal saves paused with a continuation-turn budget. **Resume** starts
+a task through the app's durable admission journal. **Pause** and **Clear**
+remain available during execution. An interrupted task requires explicit review
+before another admission. Replacing a goal requires confirmation because it
+resets progress.
 
-The task board lists this assistant's work on Hermes's current board. New tasks
-start blocked. Choose a visible assistant, edit instructions and priority, add
-same-owner dependencies, then Start. Hermes owns dispatch and worker claims.
-Request review hands an unclaimed ready task to a chosen reviewer. An active
-native reviewer owns requests for changes; WildBots does not take over its claim.
-Tasks assigned to a hidden personal assistant and private dependency edges remain
-hidden. The overview shows the newest 100 visible owner tasks and reports when
-older tasks were omitted. Choosing Unassigned clears the native assignment.
-If a create response is lost, Refresh status checks for a new task with the same
-title. A possible match locks the draft for review; nothing is resent automatically.
+The task board lists this assistant's work. New tasks start blocked. Choose a
+visible assistant, edit instructions and priority, add same-owner dependencies,
+then **Start**. Tasks assigned to a hidden personal assistant and private
+dependency edges remain hidden. The overview shows the newest 100 visible owner
+tasks and reports when older tasks were omitted. If a create response is lost,
+**Refresh status** checks for a new task with the same title. A possible match
+locks the draft for review; nothing is resent automatically.
 
-Event triggers target an existing routine in the same profile. New triggers start
-disabled and return a signing secret once. Copy it to the event sender before
-leaving; the clients never persist it. An integration administrator can create,
-edit, enable or delete triggers. Hermes's webhook channel must be enabled by the
-installer, and the target routine must be enabled. Hermes owns event verification,
-filtering, admission and delivery. A lost creation response cannot reveal the
-secret again; inspect the disabled trigger and replace it if needed.
+Event triggers target an existing routine on the same assistant. New triggers
+start disabled and return a signing secret once. Copy it to the event sender
+before leaving; the clients never persist it. An integration administrator can
+create, edit, enable or delete triggers. A lost creation response cannot reveal
+the secret again; inspect the disabled trigger and replace it if needed.
 
-Behavior's skill rows show installed skill documents and their locks. Memory &
-learning shows pending changes. Read the actual
-diff before approving or rejecting it. The decision names that diff's revision,
-so a changed skill requires another review. Oversized diffs cannot be approved
-here. An uncertain skill decision requires native inspection before another
-attempt. Integration administrators control whether Hermes requires approval for
-skill writes; ordinary assistant editors can review pending changes.
+Behavior's skill rows show installed skill documents and their locks. **Memory &
+learning** shows pending changes. Read the actual diff before approving or
+rejecting it. The decision names that diff's revision, so a changed skill
+requires another review. Oversized diffs cannot be approved here. Integration
+administrators control whether skill writes require approval; ordinary assistant
+editors can review pending changes.
 
-Routine Advanced options select skills, a provider/model pin, toolsets, an
-existing profile script, script-only execution, and previous results from this
+Routine **Advanced** options select skills, a provider/model pin, toolsets, an
+existing script, script-only execution, and previous results from this
 assistant's other routines. Script-only execution skips its model call, but
-delivery to Bot Chat starts a separate model turn. Context sources supply their
-latest saved outputs and do not impose execution order. Cycles and cross-profile
-dependencies are refused. Omitted native settings stay saved during edits. Scripts must exist
-inside the profile's scripts directory. Older supported Hermes dashboards broaden a new empty
-toolset selection to unrestricted profile tools. WildBots rejects that change across supported
-versions and preserves existing zero-tool settings.
-
-## Integration and release
-
-The add-on provides finite, service-authenticated experience and automation
-endpoints. They call Hermes's native stores and scheduler under their existing
-profile context.
-Voice uses the existing native transcription and speech endpoints. The service
-bridge excludes the native voice configuration endpoint, which can contain secrets.
-
-The new integration files and native experience probe are included in the exact
-qualification digest. Release activation requires fresh disposable-home
-qualification and the existing private Google and shared-OAuth regressions.
-No Hermes version upgrade is required.
+delivery to chat starts a separate model turn. Context sources supply their
+latest saved outputs and do not impose execution order. Cycles and cross-assistant
+dependencies are refused.

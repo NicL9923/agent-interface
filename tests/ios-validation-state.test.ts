@@ -34,7 +34,6 @@ describe("ios-validation-state.mjs", () => {
     repo = join(tmp, "repo");
     bin = join(tmp, "bin");
     mkdirSync(join(repo, ".agents", "tools"), { recursive: true });
-    mkdirSync(join(repo, ".agents", "fixtures"), { recursive: true });
     mkdirSync(join(repo, "ios", "AgentInterface"), { recursive: true });
     mkdirSync(bin, { recursive: true });
 
@@ -47,7 +46,6 @@ describe("ios-validation-state.mjs", () => {
       copyFileSync(join(TOOLS, file), join(repo, ".agents", "tools", file));
     }
     writeFileSync(join(repo, "ios", "AgentInterface", "App.swift"), "struct App {}\n", "utf8");
-    writeFileSync(join(repo, ".agents", "fixtures", "home-design.json"), '{"bots":[]}\n', "utf8");
 
     const gitEnv = {
       ...process.env,

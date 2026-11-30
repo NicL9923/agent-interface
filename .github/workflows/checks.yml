@@ -7,7 +7,6 @@ on:
       - "*.md"
       - "ios/**"
       - "mac/**"
-      - ".agents/fixtures/**"
   push:
     branches: [main]
     paths-ignore:
@@ -15,7 +14,6 @@ on:
       - "*.md"
       - "ios/**"
       - "mac/**"
-      - ".agents/fixtures/**"
   workflow_dispatch:
 
 permissions:
@@ -65,7 +63,7 @@ jobs:
           pnpm exec vitest run "${node_tests[@]}"
 
   bun:
-    # Production runs the Bun in .bun-version. Verify the server bundle, the systemd preflight, the client build, the smoke check, and Bun runtime tests directly.
+    # Production runs the Bun in .bun-version. Verify the server bundle, the systemd preflight, the smoke check, and the Bun server build test directly.
     name: Bun (.bun-version)
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -98,14 +96,14 @@ jobs:
             exit 1
           fi
           echo "$RUNNER_TEMP/bun" >> "$GITHUB_PATH"
-      - name: Build client and server bundle for Bun
-        run: pnpm run build:client && pnpm run build:server:bun
+      - name: Build server bundle for Bun
+        run: pnpm run build:server:bun
       - name: Run the systemd preflight against the built bundle
         run: node scripts/bun-service-check.mjs "$RUNNER_TEMP/bun/bun"
       - name: Run Bun smoke check
         run: pnpm run smoke:bun
-      - name: Run Bun Vitest suites
-        run: pnpm exec vitest run tests/bun-runtime.test.ts tests/bun-server-build.test.ts
+      - name: Run Bun server build suite
+        run: pnpm exec vitest run tests/bun-server-build.test.ts
 
   browser:
     # A real browser against the built client and the real server, over a scripted assistant runtime.
@@ -113,8 +111,7 @@ jobs:
     name: Browser smoke (${{ matrix.project }})
     runs-on: ubuntu-latest
     # Playwright's image carries both browsers and their system libraries, so nothing comes from a package mirror.
-    # tests/workflows.test.ts fails unless its version is the installed @playwright/test and its digest is the one
-    # .github/playwright-image-digests.json records for that version.
+    # Keep its tag and digest aligned with @playwright/test and .github/playwright-image-digests.json.
     # User 1001 is the runner's own, so the checkout stays writable by the runner after the job.
     container:
       image: mcr.microsoft.com/playwright:v1.65.0-noble@sha256:9beb546099e11f52d62e505537914870e01a67e0e6b00ae41da4775324e73dbe # v1.65.0-noble

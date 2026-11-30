@@ -29,4 +29,3 @@
 - Past guard/boundary misses to keep covered: upgrade restore-or-restart, delivery pruning,
   live-activity filters, and offline rejection-reason tests for service auth, bot access,
   and routine room visibility.
-- Record mutation/verification runs in `docs/ledger/`.

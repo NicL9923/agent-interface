@@ -6,14 +6,14 @@ on November 20, 2026. Each one has a shape that took its place.
 
 ## Where the shapes come from
 
-| Group     | Shapes                                                                                                                                                             | Source                                                                                               |
-| --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------- |
-| Classic   | blob, pebble, squircle, capsule, triangle, hex, drop, circle, diamond, sparkle, clover, heart, cookie, pentagon, burst, alien, flower, sun                         | Drawn for this app in September 2026. See [AvatarReferenceInventory.md](AvatarReferenceInventory.md) |
-| Objects   | cloud, star, egg, shield, chat, lightbulb, mug, book, camera, magnifier, controller, barbell, brain, rocket, palette, paint-brush, watering-can, sprout, witch-hat | Open Bot Avatar                                                                                      |
-| Objects   | cactus                                                                                                                                                             | Drawn for this app                                                                                   |
-| Creatures | ghost, cat, bunny, bull                                                                                                                                            | Open Bot Avatar                                                                                      |
-| Creatures | bear, fox, owl, dino, tars, rocky                                                                                                                                  | Drawn for this app                                                                                   |
-| Seasonal  | pumpkin, bat, turkey, santa-hat, reindeer, snowman                                                                                                                 | Drawn for this app                                                                                   |
+| Group     | Shapes                                                                                                                                                             | Source                               |
+| --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------ |
+| Classic   | blob, pebble, squircle, capsule, triangle, hex, drop, circle, diamond, sparkle, clover, heart, cookie, pentagon, burst, alien, flower, sun                         | Drawn for this app in September 2026 |
+| Objects   | cloud, star, egg, shield, chat, lightbulb, mug, book, camera, magnifier, controller, barbell, brain, rocket, palette, paint-brush, watering-can, sprout, witch-hat | Open Bot Avatar                      |
+| Objects   | cactus                                                                                                                                                             | Drawn for this app                   |
+| Creatures | ghost, cat, bunny, bull                                                                                                                                            | Open Bot Avatar                      |
+| Creatures | bear, fox, owl, dino, tars, rocky                                                                                                                                  | Drawn for this app                   |
+| Seasonal  | pumpkin, bat, turkey, santa-hat, reindeer, snowman                                                                                                                 | Drawn for this app                   |
 
 The 23 Open Bot Avatar definitions are the seven starters and 16 gallery avatars of
 [DominikScholz/open-bot-avatar](https://github.com/DominikScholz/open-bot-avatar) at commit
@@ -82,7 +82,7 @@ of the body's area at the midpoint.
 3. Run `npm install --no-save paper@0.12.18`, then `node .agents/tools/avatar-shapes.mjs`.
 4. Add the id to its group in `avatarShapeGroups` in `src/shared/types.ts`. The compiler then names
    anything else that misses it.
-5. Look at it in every state, with a hat and with glasses, on `/avatar-specimen/` under
+5. Preview it in every state, with a hat and with glasses, in the avatar editor under
    `pnpm run dev:client`. Override `radius` or `hat` in the manifest if the measurement is off.
 6. Run `UPDATE_AVATAR_ART=1 pnpm exec vitest run tests/avatar-art-parity.test.ts`, which rewrites the
    iOS catalog, and commit both files it writes. `tests/avatar-component.test.ts` then checks the
@@ -91,7 +91,7 @@ of the body's area at the midpoint.
 
 ## Retired mascots
 
-Mascots are still stored in Hermes profile metadata, in the app's own store, in rosters saved on
+Mascots can still appear in the app's own store, in rosters saved on
 devices, and iOS builds from before the change still save them. `currentAvatar` in
 `src/shared/avatar-legacy.ts` reads one as its shape wherever the server or the web reads an
 stored avatar, and the iOS app does the same when it decodes one. Color, eyes, accessory and eye
