@@ -108,14 +108,14 @@ import XCTest
     attachment.lifetime = .keepAlways
     add(attachment)
   }
-  func testFailedCapabilityCatalogCannotDisableExistingTools() {
+  func testFailedCapabilityCatalogCannotDisableExistingSkills() {
     let app = app(catalogFailure: true)
     XCTAssertTrue(app.chatHeader("Ranch hand").waitForExistence(timeout: 10))
     app.openAssistantSettings("Ranch hand")
-    selectSettingsTab(app, "Tools")
-    XCTAssertTrue(app.buttons["Retry loading tools"].waitForExistence(timeout: 10))
+    selectSettingsTab(app, "Skills")
+    XCTAssertTrue(app.buttons["Retry loading skills"].waitForExistence(timeout: 10))
     XCTAssertFalse(app.buttons["saveChanges"].isEnabled)
-    XCTAssertFalse(app.staticTexts["No tools were reported by the server."].exists)
+    XCTAssertFalse(app.staticTexts["No skills were reported by the server."].exists)
   }
   func testShapeChoicesFromEachGroupSaveAndRemainSelected() {
     let app = app()

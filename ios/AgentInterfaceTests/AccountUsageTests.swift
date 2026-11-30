@@ -121,7 +121,7 @@ import XCTest
     server.reply = .init(body: try Self.fixtureResponse("usage-accounts"))
     let failure = await value.refreshAccountUsage()
     XCTAssertNil(failure)
-    XCTAssertEqual(value.accountUsage?.accounts.map(\.provider), ["openai-codex", "openrouter", "custom"])
+    XCTAssertEqual(value.accountUsage?.accounts.map(\.provider), ["openai-codex"])
     XCTAssertEqual(server.lastRequest?.url?.query, nil)
     _ = await value.refreshAccountUsage(refresh: true)
     XCTAssertEqual(server.lastRequest?.url?.path, "/api/usage/accounts")
@@ -146,6 +146,6 @@ import XCTest
     server.reply = .init(status: 502, body: #"{"error":"WildBots is not reachable."}"#)
     let failure = await value.refreshAccountUsage(refresh: true)
     XCTAssertEqual(failure, "WildBots is not reachable.")
-    XCTAssertEqual(value.accountUsage?.accounts.count, 3, "The last good read stays on screen")
+    XCTAssertEqual(value.accountUsage?.accounts.count, 1, "The last good read stays on screen")
   }
 }

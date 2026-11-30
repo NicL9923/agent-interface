@@ -218,6 +218,7 @@ describe("live updates and the connection notice", () => {
     ).toBeGreaterThanOrEqual(2);
     expect(notice()).toEqual(["Live updates are delayed"]);
     // Connecting alone, or its greeting, is not live: the stream is back once it pings again an interval later.
+    while (!household()) await pinging(1_000, cut);
     await act(async () => {
       household().connect();
       household().emit("ping", "10");

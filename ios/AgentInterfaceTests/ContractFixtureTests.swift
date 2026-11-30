@@ -74,7 +74,7 @@ private typealias Check = @MainActor (Data) throws -> Void
       XCTAssertEqual($0.attention?.compactMap(\.secure).filter(\.supported).count, 3)
       XCTAssertEqual($0.attention?.first?.questions?.first?.options, ["Market", "Co-op"])
       let extras = try XCTUnwrap($0.attention?.first?.questions?.last)
-      XCTAssertEqual([extras.multiple, extras.recommended.map { $0 == 0 }], [true, true]); XCTAssertEqual(extras.label(0), "Basil")
+      XCTAssertEqual(extras.multiple, true); XCTAssertEqual(extras.options?.first, "Basil (Recommended)")
       XCTAssertEqual($0.messages.filter { $0.steered == true }.map(\.id), ["message-steer"])
       XCTAssertEqual($0.activityMessages.compactMap(\.toolCall).map(\.id), ["call-search", "call-calendar"])
       XCTAssertEqual($0.toolCalls?.last?.error, "Calendar access expired.")
