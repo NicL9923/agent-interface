@@ -49,19 +49,6 @@
         }
       },
       {
-        "id": "secure-unlock",
-        "kind": "secure",
-        "title": "Unlock Bitwarden",
-        "detail": "Hermes needs the vault unlocked.",
-        "secure": {
-          "epoch": "epoch-1",
-          "sessionId": "session-household",
-          "method": "vault.unlock_prompt",
-          "backend": "bitwarden",
-          "displayName": "Bitwarden"
-        }
-      },
-      {
         "id": "secure-secret",
         "kind": "secure",
         "title": "Add an API key",
@@ -154,18 +141,6 @@
       "runId": "run-dinner",
       "updatedAt": "2026-10-01T11:59:00.000Z"
     },
-    "approvals": [
-      {
-        "id": "approval-order",
-        "title": "Place grocery order",
-        "detail": "Order 12 items from Grocer.",
-        "status": "pending",
-        "expiresAt": "2026-10-01T13:00:00.000Z",
-        "choices": ["once", "session", "always", "deny"],
-        "patterns": ["grocery order"],
-        "command": "grocer order --items 12"
-      }
-    ],
     "files": [
       {
         "id": "plan.signature",

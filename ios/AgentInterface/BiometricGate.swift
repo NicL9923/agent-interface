@@ -79,7 +79,7 @@ struct SystemBiometricAuthenticator: BiometricAuthenticating {
   }
 }
 
-/// Gates Vault access, `vault.unlock_prompt`, and sensitive/high-risk approvals behind Face ID /
+/// Gates Vault access and sensitive actions behind Face ID /
 /// Touch ID (with device passcode fallback). Designed for shared iPads:
 /// - Toggle is stored per account scope so one household member's choice never weakens another's.
 /// - Unlocked state is strictly in-memory, bound to the exact account `scope`, and cleared
@@ -148,8 +148,8 @@ struct SystemBiometricAuthenticator: BiometricAuthenticating {
     return .authenticated
   }
 
-  /// Authenticates for a gated surface. When `requireFresh` is true (used for `vault.unlock_prompt`
-  /// and approvals), always prompts instead of reusing an earlier Vault unlock.
+  /// Authenticates for a gated surface. When `requireFresh` is true, always prompts
+  /// instead of reusing an earlier Vault unlock.
   /// If `lock()` ran while authentication was pending (background, dismissal, or account change),
   /// the stale result is discarded and `.cancelled` is returned without writing `unlockedScope`.
   func verify(reason: String, scope: String?, requireFresh: Bool = false) async -> BiometricOutcome {
@@ -163,15 +163,6 @@ struct SystemBiometricAuthenticator: BiometricAuthenticating {
       unlockedScope = scope
     }
     return outcome
-  }
-
-  /// Fail-closed approval gating: whenever biometric protection is enabled for the signed-in account,
-  /// approving any tool execution requires fresh authentication so no shell redirection or custom
-  /// command can slip past a substring list. Declining never requires biometrics.
-  static func isSensitiveApproval(_ approval: Approval, decision: String, scope: String?) -> Bool {
-    _ = approval
-    _ = scope
-    return decision == "approved"
   }
 }
 

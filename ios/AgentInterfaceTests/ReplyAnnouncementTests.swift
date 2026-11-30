@@ -5,7 +5,7 @@ import XCTest
 final class ReplyAnnouncementTests: XCTestCase {
   private let settled = [Message(id: "u1", role: "user", text: "Hello"), Message(id: "a1", role: "assistant", text: "Hi, I'm here.")]
   private func conversation(_ messages: [Message], _ state: ActivityState = .done) -> Conversation {
-    Conversation(botId: "shared", messages: messages, activity: Activity(state: state, runId: "run"), approvals: [], files: [])
+    Conversation(botId: "shared", messages: messages, activity: Activity(state: state, runId: "run"), files: [])
   }
   private func user(_ id: String, _ text: String) -> Message { Message(id: id, role: "user", text: text) }
   private func reply(_ id: String, _ text: String) -> Message { Message(id: id, role: "assistant", text: text) }

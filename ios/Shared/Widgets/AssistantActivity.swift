@@ -81,14 +81,12 @@ struct AssistantActivityState: Codable, Hashable {
 
   /// The first row drives the tint, the minimal symbol, the tap target and the one action.
   var hero: Row? { rows.first }
-  /// What the Lock Screen and Dynamic Island offer for the first row: Decline a pending approval, or
-  /// Stop running work. Nothing while out of date, since the row may no longer be true. Approving
-  /// stays in the chat, where the approval card shows what it would run.
+  /// What the Lock Screen and Dynamic Island offer for the first row: Stop running work.
+  /// Nothing while out of date, since the row may no longer be true.
   #if canImport(ActivityKit)
     func action(stale: Bool) -> ActivityAction.Kind? {
       guard !stale, let hero else { return nil }
       switch hero.phase {
-      case .waiting: return hero.approvalId.map { .decline(approvalId: $0) }
       case .thinking, .working: return .stop
       default: return nil
       }

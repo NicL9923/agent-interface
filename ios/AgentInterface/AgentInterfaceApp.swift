@@ -262,8 +262,6 @@ class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDele
   var deliverNotice: @MainActor (UNNotificationRequest) async -> Void = { try? await UNUserNotificationCenter.current().add($0) }
   /// The account the saved sign-in belongs to, before the store loads it.
   var savedScope: @MainActor () -> String? = { UserDefaults.standard.string(forKey: DeviceDefaults.signedInScope) }
-  /// Approvals being decided from a notification, so the same one is never sent twice at once.
-  private var deciding: Set<String> = []
   private(set) var permissions: NotificationPermissions
   private(set) var register: @MainActor () -> Void
   private(set) var unregister: @MainActor () -> Void
@@ -504,28 +502,12 @@ class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDele
       guard let url else { return }
       pendingURL = url
       await openPendingConversation()
-    case .decide(let decision): await decide(decision)
     case .reply(let reply):
       pendingReplies.append(reply)
       pendingURL = reply.url
       await openPendingConversation()
     case .none: return
     }
-  }
-  /// Approve or Deny from a notification, possibly with the app in the background. It is sent once; when it
-  /// does not go through, a notification says so and opens the chat, where the approval card shows its state.
-  @discardableResult func decide(_ decision: ApprovalDecision) async -> Bool {
-    guard deciding.insert(decision.approvalId).inserted else { return false }
-    defer { deciding.remove(decision.approvalId) }
-    let api = store?.api.flatMap { $0.token != nil || $0.localCookieAuth ? $0 : nil } ?? actionClient()
-    let outcome = await decision.send(with: api)
-    if outcome == .decided {
-      if let store, store.selectedBotId == decision.botId, store.api === api { await store.refreshConversation() }
-      return true
-    } else if let notice = decision.failureNotice(outcome) {
-      await deliverNotice(notice)
-    }
-    return false
   }
   func clearPendingNavigation() {
     pendingURL = nil; pendingBotId = nil; pendingRoutineId = nil; pendingListen = false

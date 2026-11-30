@@ -24,13 +24,6 @@ extension NotificationController {
       return ActivityActionResult(ok: false, message: "Sign in to this account on iPhone first.")
     }
     switch action.kind {
-    case .decline(let approvalId):
-      // The server refuses a decision whose account is not the signed-in person's.
-      let ok = await decide(ApprovalDecision(botId: action.botId, approvalId: approvalId, account: NotificationActions.accountMarker(userId),
-        url: "/?bot=\(APIClient.component(action.botId))", title: action.name))
-      return ok
-        ? ActivityActionResult(ok: true, message: "Decline sent for \(action.name).")
-        : ActivityActionResult(ok: false, message: "Could not decline \(action.name)'s request. Open WildBots on iPhone.")
     case .stop:
       let api = store?.api.flatMap { $0.token != nil || $0.localCookieAuth ? $0 : nil } ?? actionClient()
       guard let api else {

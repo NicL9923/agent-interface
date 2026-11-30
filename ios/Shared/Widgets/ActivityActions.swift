@@ -2,12 +2,10 @@ import AppIntents
 import Foundation
 import WidgetKit
 
-/// A button on the Live Activity or interactive widget: stop an assistant's work, or decline the
-/// approval it waits on.
+/// A button on the Live Activity or interactive widget: stop an assistant's work.
 struct ActivityAction: Equatable, Sendable {
   enum Kind: Equatable, Sendable {
     case stop
-    case decline(approvalId: String)
   }
   var kind: Kind
   var botId: String
@@ -58,25 +56,6 @@ struct StopAssistantActivityIntent: LiveActivityIntent {
   }
   @MainActor func perform() async throws -> some IntentResult {
     await ActivityActions.perform(ActivityAction(kind: .stop, botId: botId, scope: scope, name: name, runId: runId))
-    return .result()
-  }
-}
-
-/// Declines the approval an assistant is waiting on, like a notification's Decline.
-struct DeclineApprovalActivityIntent: LiveActivityIntent {
-  static var title: LocalizedStringResource { "Decline request" }
-  static var isDiscoverable: Bool { false }
-  static var authenticationPolicy: IntentAuthenticationPolicy { .requiresAuthentication }
-  @Parameter(title: "Assistant") var botId: String
-  @Parameter(title: "Name") var name: String
-  @Parameter(title: "Approval") var approvalId: String
-  @Parameter(title: "Account") var scope: String
-  init() {}
-  init(botId: String, name: String, approvalId: String, scope: String) {
-    self.botId = botId; self.name = name; self.approvalId = approvalId; self.scope = scope
-  }
-  @MainActor func perform() async throws -> some IntentResult {
-    await ActivityActions.perform(ActivityAction(kind: .decline(approvalId: approvalId), botId: botId, scope: scope, name: name))
     return .result()
   }
 }

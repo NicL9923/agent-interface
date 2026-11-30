@@ -4,8 +4,8 @@
     "botId": "household",
     "profile": "household",
     "scope": "profile",
-    "owner": "Hermes",
-    "notice": "Hermes stores these logins for this profile.",
+    "owner": "WildBots",
+    "notice": "WildBots stores these logins for this profile.",
     "items": [
       {
         "id": "login-grocer",
@@ -25,23 +25,7 @@
         "name": "local",
         "displayName": "This profile",
         "enabled": true,
-        "needsUnlock": false,
-        "unlocked": true,
-        "installed": true,
-        "canToggle": false,
-        "canUnlock": false,
-        "canLock": false
-      },
-      {
-        "name": "bitwarden",
-        "displayName": "Bitwarden",
-        "enabled": true,
-        "needsUnlock": true,
-        "unlocked": false,
-        "installed": true,
-        "canToggle": true,
-        "canUnlock": true,
-        "canLock": false
+        "installed": true
       }
     ]
   }

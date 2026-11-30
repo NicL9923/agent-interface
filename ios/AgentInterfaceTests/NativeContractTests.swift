@@ -39,17 +39,9 @@ private final class NativeMockServer: FakeHost, @unchecked Sendable {
     /// marked `disconnected`. Without this the down roster is empty, as when the server has none.
     private var listedWhileDown = false
     func listWhileDown() { lock.withLock { listedWhileDown = true } }
-    /// The server has no roster from its current Hermes connection, though Hermes may be connected, as when its
-    /// first `profiles.list` failed or it reconnected: it says `rosterUnknown`, with whatever rows it last had.
-    /// The empty down roster above says so too.
-    private var unknownRoster = false
-    func rosterUnknown(_ value: Bool = true) { lock.withLock { unknownRoster = value } }
     /// The roster lists no one, as when this member's last assistant was made private.
     private var noOneListed = false
     func listNoOne(_ value: Bool = true) { lock.withLock { noOneListed = value } }
-    /// Answers bootstrap as a server from before `rosterUnknown`, without the field.
-    private var oldRoster = false
-    func answerRosterAsOldServer(_ value: Bool = true) { lock.withLock { oldRoster = value } }
     /// Family's owner made it private: it leaves this member's roster. Also what the server's cached roster
     /// says when that cache missed Family, as after a read a change overtook.
     private var familyHidden = false
@@ -68,9 +60,6 @@ private final class NativeMockServer: FakeHost, @unchecked Sendable {
     private var draftRecords: [String: [String: Any]]?
     /// The chat style choices a preferences save last kept, as the app server keeps an omitted one.
     private var savedChoices: [String: Any] = [:]
-    private var choicesUnknown = false
-    /// Answers preference saves as a server from before chat styles: without either choice.
-    func answerPreferencesAsOldServer() { lock.withLock { choicesUnknown = true } }
     let origin: URL
     /// `signIn` set skips the system sign-in browser, as the Debug app does for its fixture host.
     init(signIn: Bool = false) {
@@ -106,9 +95,6 @@ private final class NativeMockServer: FakeHost, @unchecked Sendable {
     private var submissionAnswer: String?
     /// Answers submission checks with this status, as the app server does once it knows.
     func answerSubmissions(_ status: String?) { lock.withLock { submissionAnswer = status } }
-    private var approvalRefusal: String?
-    /// Answers approval decisions with a 409, as the app server does for one no longer pending.
-    func refuseApprovals(_ message: String?) { lock.withLock { approvalRefusal = message } }
     /// Answers the held request with this status and error code, without acting on it.
     func answerHeld(_ path: String, status: Int, code: String?) {
         lock.withLock { () -> FakeExchange? in heldPaths.remove(path); return held.removeValue(forKey: path) }?
@@ -242,20 +228,18 @@ private final class NativeMockServer: FakeHost, @unchecked Sendable {
         guard try await eventually({ lock.withLock { held[path] != nil } }) else { throw URLError(.timedOut) }
     }
     func bootstrapData() -> Data {
-        let (isConnected, hidden, extra, stale, listed, unknownState) = lock.withLock { (connected, botHidden, extraBot && !familyHidden, rosterStale, listedWhileDown, (unknownRoster, noOneListed, oldRoster)) }
-        let (unknown, noOne, old) = unknownState
+        let (isConnected, hidden, extra, stale, listed, noOne) = lock.withLock { (connected, botHidden, extraBot && !familyHidden, rosterStale, listedWhileDown, noOneListed) }
         let activity = stale || !isConnected ? "disconnected" : "idle"
         let family: [String: Any] = ["id": "family", "name": "Family", "model": "test", "shared": true, "activity": activity]
         let hasRoster = isConnected || listed
         let lists = hasRoster && !noOne
         var bots: [[String: Any]] = !lists ? [] : hidden ? [family] : [["id": "bot", "name": "Bot", "model": "test", "shared": true, "activity": activity]]
         if lists && extra && !hidden { bots.append(family) }
-        var body: [String: Any] = ["user": ["id": user, "name": user, "email": "\(user)@example.test", "picture": NSNull()],
+        let body: [String: Any] = ["user": ["id": user, "name": user, "email": "\(user)@example.test", "picture": NSNull()],
                    "household": [], "preferences": ["presentation": "simple", "theme": theme, "favorites": [], "sections": [], "followBots": []],
                    "bots": bots,
                    "capabilities": ["uploads": ["supported": true], "chat": ["supported": true], "steering": ["supported": true], "idempotency": ["supported": true]],
                    "connection": ["connected": isConnected], "csrfToken": NSNull()]
-        if !old { body["rosterUnknown"] = unknown || !hasRoster }
         return Self.json(body)
     }
     func conversationData(_ bot: String = "bot", query: String? = nil) -> Data {
@@ -406,7 +390,6 @@ private final class NativeMockServer: FakeHost, @unchecked Sendable {
             status = lock.withLock { uploadStatus }
             data = status == 200 ? Self.json(["id": "file.signature", "name": "note.txt", "mime": "text/plain"]) : Self.json(["error": "Synthetic upload failure"])
         }
-        else if path.contains("/approvals/"), let refusal = lock.withLock({ approvalRefusal }) { status = 409; data = Self.json(["error": refusal]) }
         else if path.hasPrefix("/api/submissions/"), let answer = lock.withLock({ submissionAnswer }) {
             data = Self.json(["requestId": request.url!.lastPathComponent, "status": answer])
         }
@@ -429,7 +412,7 @@ private final class NativeMockServer: FakeHost, @unchecked Sendable {
             if var saved = FakeExchange.body(request).flatMap({ try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }) {
                 lock.withLock {
                     for key in ["chatStyle", "ownBubble"] {
-                        if choicesUnknown { saved[key] = nil } else if let value = saved[key] { savedChoices[key] = value } else { saved[key] = savedChoices[key] }
+                        if let value = saved[key] { savedChoices[key] = value } else { saved[key] = savedChoices[key] }
                     }
                 }
                 data = Self.json(saved)
@@ -576,55 +559,6 @@ private final class NativeMockServer: FakeHost, @unchecked Sendable {
     }
     // Notification actions. "one" is the mock's signed-in user; its marker is the server's accountMarker("one").
     private let one = NotificationActions.accountMarker("one")
-    private func decision() -> ApprovalDecision {
-        ApprovalDecision(botId: "bot", approvalId: "request-7", account: one, url: "/?bot=bot", title: "Bot")
-    }
-    func testDeclineFromANotificationInTheBackgroundUsesTheSavedSignInOnce() async throws {
-        let server = NativeMockServer(); defer { clean(server) }
-        let controller = NotificationController(permissions: NotificationPermissions(status: { .authorized }, request: { true }), register: {}, unregister: {})
-        var notices: [UNNotificationRequest] = []
-        controller.deliverNotice = { notices.append($0) }
-        // No store: the app was launched in the background just for this action.
-        let api = client(server); controller.actionClient = { api }
-        await controller.decide(decision())
-        let path = "/api/bots/bot/approvals/request-7"
-        XCTAssertEqual(server.requestCount(path), 1)
-        let sent = try XCTUnwrap(server.requests.last { $0.url?.path == path })
-        XCTAssertEqual(sent.httpMethod, "POST")
-        XCTAssertEqual(sent.value(forHTTPHeaderField: "Authorization"), "Bearer synthetic-native-session")
-        XCTAssertEqual(try JSONSerialization.jsonObject(with: XCTUnwrap(FakeExchange.body(sent))) as? [String: String], ["decision": "denied", "account": one])
-        XCTAssertTrue(notices.isEmpty)
-        // A second tap while the first is on its way never sends it twice.
-        server.hold(path)
-        let first = Task { await controller.decide(decision()) }
-        try await server.waitForHeld(path)
-        await controller.decide(decision())
-        server.release(path); await first.value
-        XCTAssertEqual(server.requestCount(path), 2)
-    }
-    func testADecisionThatDidNotGoThroughIsReportedAndNeverRetried() async throws {
-        let server = NativeMockServer(); defer { clean(server) }
-        let controller = NotificationController(permissions: NotificationPermissions(status: { .authorized }, request: { true }), register: {}, unregister: {})
-        var notices: [UNNotificationRequest] = []
-        controller.deliverNotice = { notices.append($0) }
-        let api = client(server); controller.actionClient = { api }
-        let path = "/api/bots/bot/approvals/request-7"
-        server.refuseApprovals("This approval is no longer pending")
-        await controller.decide(decision())
-        XCTAssertEqual(server.requestCount(path), 1)
-        XCTAssertEqual(notices.last?.content.title, "Your decline didn't go through")
-        XCTAssertEqual(notices.last?.content.body, "This approval is no longer pending. Tap to open the chat.")
-        XCTAssertEqual(notices.last?.content.userInfo["url"] as? String, "/?bot=bot")
-        server.refuseApprovals(nil); server.setOffline(true)
-        await controller.decide(decision())
-        XCTAssertEqual(server.requestCount(path), 2, "An unanswered decision may have applied, so it is not sent again")
-        XCTAssertEqual(notices.last?.content.title, "Your decline may not have gone through")
-        controller.actionClient = { nil }
-        await controller.decide(decision())
-        XCTAssertEqual(server.requestCount(path), 2)
-        XCTAssertEqual(notices.last?.content.body, "Sign in to WildBots again, then decide in the chat.")
-        XCTAssertEqual(notices.count, 3)
-    }
     func testANotificationReplyWaitsForTheSendOnItsWayThenJoinsTheDraft() async throws {
         let server = NativeMockServer(), value = try store(server); defer { clean(server, value) }
         server.versionDrafts(text: "Send this", revision: 1)
@@ -967,25 +901,6 @@ private final class NativeMockServer: FakeHost, @unchecked Sendable {
         XCTAssertEqual(sent["ownBubble"] as? String, "solid")
         XCTAssertNil(sent["chatStyle"])
     }
-    /// A server from before chat styles saves the rest and answers without the choice. The app says why the
-    /// setting did not stick and keeps what the server holds. An absent choice at sign-in is normal.
-    func testAServerThatDropsAChatStyleChoiceSaysItCannotSaveIt() async throws {
-        let server = NativeMockServer(), value = try store(server); defer { clean(server, value) }
-        server.answerPreferencesAsOldServer()
-        XCTAssertNil(value.preferencesNotice, "No choice at bootstrap is not an error")
-        var preferences = try XCTUnwrap(value.bootstrap?.preferences)
-        preferences.theme = "dark"
-        value.queuePreferences(preferences)
-        try await until { !value.preferencesSaving }
-        XCTAssertNil(value.preferencesNotice, "A save that carried no choice has nothing to report")
-        preferences.chatStyleChoice = .classic
-        value.queuePreferences(preferences)
-        try await until { !value.preferencesSaving }
-        XCTAssertEqual(value.preferencesNotice, "This server cannot save that setting yet. Update WildBots on the server to use it.")
-        XCTAssertEqual(value.bootstrap?.preferences.chatStyleChoice, .bubbles, "The app shows what the server holds")
-        XCTAssertEqual(value.bootstrap?.preferences.theme, "dark")
-        XCTAssertFalse(value.preferencesSaveFailed, "The rest of the save went through")
-    }
 
     /// In Settings, a choice changed and changed back while the first save is out ends on the last choice, though
     /// the change back equals what the server held before.
@@ -1208,7 +1123,7 @@ private final class NativeMockServer: FakeHost, @unchecked Sendable {
         // The person opens another shared chat before Hermes answers.
         value.conversationShown("other", true)
         value.selectedBotId = "other"
-        value.conversation = Conversation(botId: "other", messages: [], activity: Activity(state: .idle), approvals: [], files: [])
+        value.conversation = Conversation(botId: "other", messages: [], activity: Activity(state: .idle), files: [])
         XCTAssertEqual(value.echoes.map(\.status), [.sending], "The first chat's send is still out, so its echo stays")
         XCTAssertEqual(value.echoes.first?.after, "a", "Keeping its anchor")
         // Hermes accepts it while the other chat is open, as `handleReceipt` and `send()` settle it.
@@ -1233,7 +1148,7 @@ private final class NativeMockServer: FakeHost, @unchecked Sendable {
         XCTAssertEqual(value.outgoing?.id, "first")
         value.conversationShown("family", true)
         value.selectedBotId = "family"
-        value.conversation = Conversation(botId: "family", messages: [], activity: Activity(state: .idle), approvals: [], files: [])
+        value.conversation = Conversation(botId: "family", messages: [], activity: Activity(state: .idle), files: [])
         XCTAssertNil(value.outgoing, "Another chat's send is not this chat's delivery state")
         let second = PendingSubmission(requestId: "second", botId: "family", text: "Second chat", attachments: [], reviewedInterruption: false)
         value.pendings["family"] = second
@@ -1264,9 +1179,8 @@ private final class NativeMockServer: FakeHost, @unchecked Sendable {
         XCTAssertEqual(value.ownSends, [], "So its record left too, and cannot claim another member's identical words later")
     }
 
-    func testASendThatAdmittedNothingKeepsTheDraftTheDeclineAndTheQuietCueAndSaysWhy() async throws {
+    func testASendThatAdmittedNothingKeepsTheDraftAndTheQuietCueAndSaysWhy() async throws {
         let server = NativeMockServer(), value = try store(server); defer { clean(server, value) }
-        value.declinedApprovals["bot"] = "approval"
         server.answerSends(["turn": "none", "message": "Hermes ended its voice chat."])
         value.updateDraft(Draft(text: "Send this", attachments: []))
         await value.send()
@@ -1276,7 +1190,6 @@ private final class NativeMockServer: FakeHost, @unchecked Sendable {
         XCTAssertEqual(value.draft.text, "Send this", "No copy is coming, so the words stay in the draft")
         XCTAssertFalse(value.sendingDraft, "The draft is the person's again")
         XCTAssertFalse(value.draft.isSentCopy, "It is no longer marked as text that was sent, as for a refusal")
-        XCTAssertEqual(value.declinedApprovals["bot"], "approval", "Nothing answered the declined step")
         XCTAssertNil(value.haptic, "No sent cue, and no error tone either")
         XCTAssertEqual(value.echoes, [], "The echo leaves with no copy to wait for")
         XCTAssertEqual(value.transcript?.messages.contains { $0.id == value.receipt?.requestId }, false)
@@ -1287,20 +1200,18 @@ private final class NativeMockServer: FakeHost, @unchecked Sendable {
         value.editComposer { $0.text = "Send this, please" }
         server.answerSends([:])
         await value.send()
-        XCTAssertEqual(value.draft.text, ""); XCTAssertNil(value.declinedApprovals["bot"]); XCTAssertEqual(value.haptic?.kind, .sent)
+        XCTAssertEqual(value.draft.text, ""); XCTAssertEqual(value.haptic?.kind, .sent)
     }
 
     func testEveryOtherTurnAnAcceptedSendReportsClearsTheDraftAndPlaysTheSentCue() async throws {
         for turn in [nil, "started", "queued", "joined", "unknown", "from-a-newer-server"] {
             let server = NativeMockServer(), value = try store(server); defer { clean(server, value) }
-            value.declinedApprovals["bot"] = "approval"
             server.answerSends(turn.map { ["turn": $0, "admittedVersion": "9:4"] } ?? [:])
             await value.send()
             let label = "turn \(turn ?? "absent")"
             XCTAssertEqual(value.receipt?.turn, turn, label)
             XCTAssertEqual(value.receipt?.admittedVersion, turn == nil ? nil : "9:4", label)
             XCTAssertEqual(value.draft.text, "", label)
-            XCTAssertNil(value.declinedApprovals["bot"], label)
             XCTAssertEqual(value.haptic?.kind, .sent, label)
             XCTAssertEqual(value.echoes.first?.steered, turn == "joined", "Only a message Hermes put into the running turn reads as guidance, \(label)")
         }
@@ -1649,7 +1560,6 @@ private final class NativeMockServer: FakeHost, @unchecked Sendable {
         let other = NativeMockServer(signIn: true), fresh = AppStore()
         defer { clean(server, value); forgetSignIn(server); clean(other, fresh); forgetSignIn(other) }
         // More of member one's state, in properties the switch must clear.
-        value.declinedApprovals["bot"] = "approval-one"
         value.leftBotId = "family"; value.deletedBotId = "family"
         value.notice = "Member one's notice"; value.earlierFilesFailure = "Member one's failure"
         value.openedFile = PreviewFile(url: FileManager.default.temporaryDirectory.appendingPathComponent("one.txt"))
@@ -1724,7 +1634,7 @@ private final class NativeMockServer: FakeHost, @unchecked Sendable {
         computerStatus computerWrites confirmingIdentity connected connectionError connectionNews conversation
         conversationBoot conversationCache conversationCapturedAt conversationReadAsks conversationReads
         conversationReadsInFlight conversationRefreshAgain conversationRefreshedAt conversationRefreshes
-        conversationRefreshing conversationRequest conversationScreens date declinedApprovals deletedBotId
+        conversationRefreshing conversationRequest conversationScreens date deletedBotId
         desktopCleanup desktopCleanupWait deviceNotifications deviceOffline dismissedPolls draft draftBackgroundTask
         draftPersistTask draftReady draftRetryAt draftRevisions draftSaveFailures draftSavesInFlight draftSeqs draftTask
         earlierFileCache earlierFilesFailure earlyAdditions echoDeadline echoTimer echoes error eventBotId eventTask
@@ -1834,18 +1744,6 @@ private final class NativeMockServer: FakeHost, @unchecked Sendable {
         XCTAssertEqual(value.bootstrap?.user.id, "one"); XCTAssertEqual(value.selectedBotId, "bot")
         XCTAssertNil(value.error); XCTAssertFalse(value.restoring)
         XCTAssertEqual(server.requestCount("/api/auth/config"), 0)
-    }
-
-    func testAnAcceptanceLearnedByLookupEndsTheDeclineHandoff() async throws {
-        let server = NativeMockServer(), value = try store(server); defer { clean(server, value) }
-        value.declinedApprovals["bot"] = "approval"
-        server.sendStatus = 503
-        await value.send()
-        XCTAssertEqual(value.declinedApprovals["bot"], "approval", "An unconfirmed send still leaves the question")
-        server.answerSubmissions("accepted")
-        await value.reconcilePending()
-        XCTAssertNil(value.pending)
-        XCTAssertNil(value.declinedApprovals["bot"], "The recovered acceptance answers the declined step")
     }
 
     func testUnknownSubmissionStatusKeepsTheUnconfirmedSend() async throws {
@@ -4547,19 +4445,19 @@ extension NativeContractTests {
         let server = NativeMockServer(), value = try store(server); defer { clean(server, value) }
         let pauses = HeldPauses()
         value.readRetryPause = { try await pauses.pause($0) }
-        let path = ApprovalDecision.path(botId: "bot", approvalId: "request-7")
+        let path = "/bots/bot/stop"
         let posts = { server.requestCount("/api" + path) }
         server.failConversation(); await value.refreshConversation()
-        do { try await value.perform(path, ["decision": "approved", "scope": "always"], gate: .openChat); XCTFail("Refused while the chat's read fails") } catch {
+        do { try await value.perform(path, [String: String](), gate: .openChat); XCTFail("Refused while the chat's read fails") } catch {
             XCTAssertEqual(error.localizedDescription, AppStore.checkingConnection, "The reason Send gives during the grace period")
         }
         XCTAssertEqual(posts(), 0, "Not while the chat's read fails")
         server.failConversation(false); await value.refreshConversation()
         value.deviceOffline = true
-        do { try await value.perform(path, ["decision": "approved", "scope": "always"], gate: .openChat); XCTFail("Refused while offline") } catch {}
+        do { try await value.perform(path, [String: String](), gate: .openChat); XCTFail("Refused while offline") } catch {}
         XCTAssertEqual(posts(), 0, "Not while the device is offline")
         value.deviceOffline = false
-        try await value.perform(path, ["decision": "approved", "scope": "always"], gate: .openChat)
+        try await value.perform(path, [String: String](), gate: .openChat)
         XCTAssertEqual(posts(), 1, "Sent once both are back")
     }
 }
@@ -4679,7 +4577,7 @@ extension NativeContractTests {
         let server = NativeMockServer(), value = try store(server); defer { clean(server, value) }
         let pauses = HeldPauses()
         value.readRetryPause = { try await pauses.pause($0) }
-        let tools = { server.requestCount("/api/bots/family/tools") }
+        let skills = { server.requestCount("/api/bots/family/skills") }
         server.addFamilyBot(); await value.refreshBootstrap()
         let api = try XCTUnwrap(value.api)
         // Family's profile save is on its way when Bot's read fails.
@@ -4689,16 +4587,16 @@ extension NativeContractTests {
         server.failConversation(); await value.refreshConversation()
         XCTAssertFalse(value.connected)
         server.release("/api/bots/family"); try await profile.value
-        try await value.perform("/bots/family/tools", ["ids": ["web"]], method: "PUT", gate: .household)
-        XCTAssertEqual(tools(), 1, "The tools step reaches the server")
+        try await value.perform("/bots/family/skills", ["ids": ["web"]], method: "PUT", gate: .household)
+        XCTAssertEqual(skills(), 1, "The skills step reaches the server")
         do { try await value.perform("/bots/bot/stop", [String: String](), gate: .openChat); XCTFail("A write in the failed chat is refused") } catch {
             XCTAssertEqual(error.localizedDescription, AppStore.checkingConnection)
         }
         value.deviceOffline = true
-        do { try await value.perform("/bots/family/tools", ["ids": ["web"]], method: "PUT", gate: .household); XCTFail("Refused offline") } catch {
+        do { try await value.perform("/bots/family/skills", ["ids": ["web"]], method: "PUT", gate: .household); XCTFail("Refused offline") } catch {
             XCTAssertTrue(error is ConnectionRefused, "Refused for the connection, not by the server: \(error)")
         }
-        XCTAssertEqual(tools(), 1)
+        XCTAssertEqual(skills(), 1)
     }
 
     /// Round 3, finding 5: a stream notice's refresh still running from the account before a switch took the new
@@ -4885,54 +4783,6 @@ extension NativeContractTests {
         XCTAssertNil(launched.conversationCache["family"])
     }
 
-    /// Round 4, finding 2: a roster the server does not have from its current Hermes connection, which it answers
-    /// with Hermes connected when its first `profiles.list` failed, lists no one and marks no row. It was taken for
-    /// a fresh, empty roster: the open chat closed and its saved chat, recording and widget row went. With the last
-    /// connection's rows it says no more.
-    func testAnUnknownRosterIsNoRosterAndRemovesNothing() async throws {
-        let server = NativeMockServer(), value = try store(server)
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        value.offlineLibraryRoot = root
-        defer { try? FileManager.default.removeItem(at: root); clean(server, value) }
-        let widgets = root.appendingPathComponent("widgets.json")
-        value.widgetSnapshotURL = widgets
-        server.addFamilyBot(); await value.refreshBootstrap()
-        value.conversationShown("bot", false)
-        await value.select("family")
-        value.conversationShown("family", true)
-        let clip = try XCTUnwrap(value.voiceRecordingURL(botId: "family"))
-        value.saveOfflineLibrary(immediately: true)
-        let url = try XCTUnwrap(value.offlineURL)
-        try await until { FileManager.default.fileExists(atPath: url.path) }
-        let savedAt = try XCTUnwrap(OfflineLibrary.read(url)?.savedAt)
-        server.rosterUnknown(); server.listNoOne()
-        await value.refreshBootstrap()
-        XCTAssertEqual(value.bootstrap?.connection.connected, true)
-        XCTAssertEqual(value.bootstrap?.bots.map(\.id), ["bot", "family"], "The rows stay as they were")
-        XCTAssertEqual(value.selectedBotId, "family"); XCTAssertNil(value.leftBotId); XCTAssertNil(value.notice)
-        XCTAssertNotNil(value.conversationCache["family"])
-        XCTAssertEqual(value.voiceRecordingURL(botId: "family"), clip)
-        XCTAssertEqual(WidgetSnapshotStore.read(from: widgets)?.assistants.map(\.id), ["bot", "family"])
-        // Unknown with the last connection's rows, which leave Family out: still no roster.
-        server.listNoOne(false); server.hideFamilyBot()
-        await value.refreshBootstrap()
-        XCTAssertEqual(value.bootstrap?.bots.map(\.id), ["bot", "family"], "Rows an unknown roster holds are no word either")
-        XCTAssertEqual(value.selectedBotId, "family"); XCTAssertTrue(value.unconfirmedDepartures.isEmpty)
-        XCTAssertEqual(WidgetSnapshotStore.read(from: widgets)?.assistants.map(\.id), ["bot", "family"])
-        // Nothing is saved from it: the library keeps the last good roster's age.
-        value.saveOfflineLibrary(immediately: true)
-        // Absence check: an immediate write lands within milliseconds.
-        try await Task.sleep(for: .milliseconds(300))
-        XCTAssertEqual(OfflineLibrary.read(url)?.savedAt, savedAt, "A roster the server never had rewrites no library")
-        // Hermes answers, and Family is not on this person's roster: now it left.
-        server.rosterUnknown(false)
-        await value.refreshBootstrap()
-        XCTAssertNil(value.selectedBotId)
-        XCTAssertEqual(value.leftBotId, "family")
-        XCTAssertNil(value.voiceRecordingURL(botId: "family"))
-        XCTAssertEqual(WidgetSnapshotStore.read(from: widgets)?.assistants.map(\.id), ["bot"])
-    }
-
     /// Round 4, finding 3: the composer ends a recording, and deletes its audio, when the recording's place
     /// changes. A cached roster that left out the open chat took that place away while the chat stayed on screen.
     func testARecordingKeepsItsPlaceUntilAConnectedRosterSaysItsAssistantLeft() async throws {
@@ -4995,26 +4845,6 @@ extension NativeContractTests {
         server.release(draft); await bootstrap.value
         XCTAssertEqual(conversationReads(server), before, "No conversation read goes out offline")
         XCTAssertEqual(value.selectedBotId, "bot", "The chat stays open for the next read")
-    }
-}
-
-extension NativeContractTests {
-    /// Round 4, with finding 2: a down roster that lists no one is unknown only from a server that does not say.
-    /// One that says its roster is known lists no one, as when this member's last assistant was made private:
-    /// home lists no one, while what the open chat had waits for a connected roster's word.
-    func testADownRosterThatListsNoOneIsUnknownOnlyWhenTheServerDoesNotSay() async throws {
-        let server = NativeMockServer(), value = try store(server); defer { clean(server, value) }
-        server.addFamilyBot(); await value.refreshBootstrap()
-        await value.select("family")
-        server.answerRosterAsOldServer(); server.disconnect()
-        await value.refreshBootstrap()
-        XCTAssertEqual(value.bootstrap?.bots.map(\.id), ["bot", "family"], "An older server's empty down roster keeps the rows")
-        server.answerRosterAsOldServer(false); server.listWhileDown(); server.listNoOne()
-        await value.refreshBootstrap()
-        XCTAssertEqual(value.bootstrap?.bots.map(\.id), [], "A known empty roster lists no one")
-        XCTAssertEqual(value.selectedBotId, "family", "Hermes is down, so the chat stays open")
-        XCTAssertNotNil(value.conversationCache["family"])
-        XCTAssertEqual(Set(value.unconfirmedDepartures.keys), ["bot", "family"])
     }
 }
 

@@ -85,7 +85,6 @@ import XCTest
       botId: "bot",
       messages: [Message(id: "u1", role: "user", text: "Hi")],
       activity: Activity(state: .thinking, runId: "run"),
-      approvals: [],
       files: [],
       version: "b:1:5"
     )

@@ -137,7 +137,7 @@ final class ExperienceTests: XCTestCase {
     XCTAssertEqual(original.documents[1].revision, "original-user")
   }
   func testTodaySummaryExcludesHistoricalAndUndatedReplies() {
-    var item = TodayItem(botId: "ranch", botName: "Ranch", activity: Activity(state: .idle), approvals: [], attention: [], latestMessage: TodayMessage(id: "old", text: "Old result", createdAt: "2026-09-29T12:00:00Z"), files: [])
+    var item = TodayItem(botId: "ranch", botName: "Ranch", activity: Activity(state: .idle), attention: [], latestMessage: TodayMessage(id: "old", text: "Old result", createdAt: "2026-09-29T12:00:00Z"), files: [])
     let overview = TodayOverview(generatedAt: "2026-10-01T13:00:00Z", since: "2026-10-01T12:00:00Z", items: [item], events: [], unavailableBots: [], frontier: "100", hasMore: false)
     XCTAssertNil(overview.recentMessage(item))
     item.latestMessage?.createdAt = nil; XCTAssertNil(overview.recentMessage(item))

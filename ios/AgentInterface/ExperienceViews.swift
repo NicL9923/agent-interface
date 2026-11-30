@@ -3,7 +3,7 @@ import SwiftUI
 struct TodayMessage: Decodable { var id: String; var text: String; var createdAt: String?; var files: [FileRef]? }
 struct TodayItem: Decodable, Identifiable {
   var botId: String; var botName: String; var activity: Activity
-  var approvals: [Approval]; var attention: [Attention]; var latestMessage: TodayMessage?
+  var attention: [Attention]; var latestMessage: TodayMessage?
   var files: [FileRef]; var error: String?
   var id: String { botId }
 }
@@ -371,7 +371,7 @@ struct TodayView: View {
     }.padding(.vertical, 4).accessibilityElement(children: .combine)
   }
   private func attention(_ value: TodayOverview) -> [TodayItem] {
-    value.items.filter { $0.error != nil || ($0.approvals.contains { $0.status == "pending" } || !$0.attention.isEmpty || [.blocked, .interrupted, .failed].contains($0.activity.state)) }
+    value.items.filter { $0.error != nil || (!$0.attention.isEmpty || [.blocked, .interrupted, .failed].contains($0.activity.state)) }
   }
   private func active(_ value: TodayOverview) -> [TodayItem] {
     value.items.filter { $0.error == nil && [.thinking, .working, .waiting].contains($0.activity.state) }
@@ -889,12 +889,11 @@ struct TodayAttentionRow: View {
   @Environment(AppStore.self) private var store
   @Environment(\.dynamicTypeSize) private var typeSize
   var body: some View {
-    let approval = item.approvals.first { $0.status == "pending" }
     let question = item.attention.first
     let failed = item.error != nil || [.failed, .interrupted].contains(item.activity.state)
-    let title = item.error ?? approval?.title ?? question?.title ?? item.activity.detail ?? item.activity.state.label
-    let reason = item.error != nil ? "Disconnected" : approval != nil ? "Approval" : question != nil ? (question?.kind == "clarify" ? "Question" : question?.kind == "secure" ? "Secure request" : question?.kind == "connection" ? "Connection request" : question?.kind == "terminal" ? "Terminal request" : "Needs your help") : item.activity.state.label
-    let verb = item.error != nil ? "Reconnect" : approval != nil ? "Review" : question != nil ? (question?.kind == "clarify" ? "Answer" : "Review") : failed ? "View error" : "Review"
+    let title = item.error ?? question?.title ?? item.activity.detail ?? item.activity.state.label
+    let reason = item.error != nil ? "Disconnected" : question != nil ? (question?.kind == "clarify" ? "Question" : question?.kind == "secure" ? "Secure request" : "Needs your help") : item.activity.state.label
+    let verb = item.error != nil ? "Reconnect" : question != nil ? (question?.kind == "clarify" ? "Answer" : "Review") : failed ? "View error" : "Review"
     return Button(action: open) {
       HStack(spacing: 12) {
         AvatarView(avatar: store.bootstrap?.bots.first { $0.id == item.botId }?.avatar ?? AvatarConfig(), state: .idle, size: 36,

@@ -323,8 +323,7 @@ struct ConversationView: View {
     if after != before { AccessibilityNotification.Announcement(after == 1 ? "1 match" : "\(after) matches").post() }
   }
   private var pendingCardIDs: [String] {
-    (store.conversation?.attention?.map { "attention-" + $0.id } ?? [])
-      + (store.conversation?.approvals.filter { $0.status == "pending" }.map { "approval-" + $0.id } ?? [])
+    store.conversation?.attention?.map { "attention-" + $0.id } ?? []
   }
   private var transcript: some View {
     ScrollViewReader { proxy in
@@ -345,12 +344,6 @@ struct ConversationView: View {
         else if let request = store.conversation?.attention?.first, request.kind == "clarify" {
           following = false
           openingCard = "attention-" + request.id
-          attentionPosition = openingCard
-          placeOpeningCard(proxy)
-        }
-        else if let approval = store.conversation?.approvals.first(where: { $0.status == "pending" }) {
-          following = false
-          openingCard = "approval-" + approval.id
           attentionPosition = openingCard
           placeOpeningCard(proxy)
         }
@@ -510,16 +503,6 @@ struct ConversationView: View {
         }).id(target)
           .onGeometryChange(for: OpeningCardMetrics?.self) { OpeningCardMetrics($0) } action: { openingCardMoved($0, target, proxy) }
       }
-      ForEach(store.conversation?.approvals.filter { $0.status == "pending" } ?? []) {
-        approval in
-        let target = "approval-" + approval.id
-        approvalCard(approval, proxy).id(target)
-          .onGeometryChange(for: OpeningCardMetrics?.self) { OpeningCardMetrics($0) } action: { openingCardMoved($0, target, proxy) }
-      }
-      if let declined = store.declinedApprovals[bot.id],
-        !(store.conversation?.approvals.contains { $0.id == declined && $0.status == "pending" } ?? false) {
-        DeclinedStepView(botName: bot.name)
-      }
       // The end of the real content, then room for a sent message to sit at the top.
       Color.clear.frame(height: 0)
         .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named(SentAnchorTop.space)).minY } action: { contentEnd = $0 }
@@ -644,7 +627,6 @@ struct ConversationView: View {
     attentionPosition = nil
     store.attentionScrollRequest = nil
     let target = store.conversation?.attention?.first.map { "attention-" + $0.id }
-      ?? store.conversation?.approvals.first { $0.status == "pending" }.map { "approval-" + $0.id }
     guard let target else { return }
     following = false
     Task { @MainActor in
@@ -823,13 +805,6 @@ struct ConversationView: View {
       if let held, !following { Task { @MainActor in proxy.scrollTo(held, anchor: .top) } }
       else if let anchor, !following { proxy.scrollTo(anchor, anchor: .top) }
     }
-  }
-  private func approvalCard(_ approval: Approval, _ proxy: ScrollViewProxy) -> some View {
-    ApprovalDecisionView(approval: approval, botId: bot.id, botName: bot.name, sendStarted: {
-      openingCard = nil; attentionPosition = nil
-      following = true
-      scrollToLatest(proxy)
-    }, declined: { composerFocused = true })
   }
 }
 /// A conversation row. Tool calls and reasoning render in the turn's groups, not here.
@@ -1193,21 +1168,19 @@ struct AttentionView: View {
   @FocusState private var focusedQuestion: String?
   private var secure: Bool { request.kind == "secure" && request.secure?.supported == true }
   private var handoff: ComputerHandoff? { request.kind == "computer" ? request.computer : nil }
-  private var connection: ConnectionRequest? { request.kind == "connection" ? request.connection : nil }
-  private var terminalRequest: TerminalRequest? { request.kind == "terminal" ? request.terminal : nil }
   private var questions: [Question] { request.questions ?? [] }
   var body: some View {
-    // A request this device settled folds to one line until Hermes stops listing it.
+    // A request this device settled folds to one line until the server stops listing it.
     if let settled = SettledRequests.shared.item(botId: botId, requestId: request.id), settled.collapsed {
       SettledReceiptRow(text: settled.text)
     } else { card }
   }
   private var card: some View {
     VStack(alignment: .leading, spacing: 12) {
-      Text(request.kind == "clarify" ? "A question for you" : secure ? "Secure input for WildBots" : handoff != nil ? "Household computer" : terminalRequest != nil ? "System terminal" : connection != nil ? "Connection" : "Action required")
+      Text(request.kind == "clarify" ? "A question for you" : secure ? "Secure input for WildBots" : handoff != nil ? "Household computer" : "Action required")
         .font(.caption.weight(.semibold)).foregroundStyle(Palette.attention)
-      // A handoff or connection card names the assistant and its reason itself.
-      if handoff == nil && connection == nil && terminalRequest == nil {
+      // A handoff card names the assistant and its reason itself.
+      if handoff == nil {
         Text(request.title).font(.headline)
         Text(request.detail).textSelection(.enabled)
       }
@@ -1224,10 +1197,6 @@ struct AttentionView: View {
           .id(request.id + value.binding)
       } else if let handoff {
         ComputerHandoffView(request: request, handoff: handoff, botId: botId)
-      } else if let terminalRequest {
-        TerminalRequestView(request: request, terminal: terminalRequest, botId: botId)
-      } else if let connection {
-        ConnectionRequestView(request: request, connection: connection, botId: botId)
       } else {
         Text("Handle this request in the assistant's runtime interface, then return here when it is complete.").font(.footnote)
           .foregroundStyle(Palette.muted)
@@ -1535,7 +1504,6 @@ struct ConnectionCopy: Equatable {
     "not_configured": ConnectionCopy(title: "Set up an assistant runtime", detail: "No assistant harness is set up on the server yet. Set one up on the computer running this app. Your assistants will appear here automatically.", setup: true),
     "invalid_config": ConnectionCopy(title: "The connection needs a small correction", detail: "The saved server address or token is incomplete. Run setup on the computer hosting this app to correct it.", setup: true),
     "unauthorized": ConnectionCopy(title: "The server didn't accept the connection", detail: "The saved connection token needs to be updated. Your conversations are saved.", setup: true),
-    "addon_missing": ConnectionCopy(title: "The server needs one more step", detail: "This installation is missing a component it needs before it can safely send messages or recover work.", setup: true),
     "incompatible": ConnectionCopy(title: "The server and this app need matching versions", detail: "Run the connection check on the app's computer for the required version and update instructions.", setup: true),
   ]
   /// Whether Hermes is down in a way that needs a person, so no retry of the app's own brings it back.

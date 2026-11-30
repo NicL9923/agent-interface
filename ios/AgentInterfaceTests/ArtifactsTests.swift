@@ -8,7 +8,7 @@ import XCTest
     FileRef(id: id, name: id, mime: mime, size: size, url: url)
   }
   private func conversation(files: [FileRef], messages: [Message]) -> Conversation {
-    Conversation(botId: "bot", messages: messages, activity: Activity(state: .idle), approvals: [], files: files)
+    Conversation(botId: "bot", messages: messages, activity: Activity(state: .idle), files: files)
   }
 
   /// The web's src/shared/artifacts.ts reads the same vectors, so chips and the panel agree on both clients.
