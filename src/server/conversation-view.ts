@@ -19,8 +19,9 @@ export function shownMessages(
     .map((message) => {
       // Attribution augments the canonical Hermes history, never stores a transcript.
       const attribution =
-        store.submissionForMessage(botId, message.id) ?? store.submission(message.id);
-      const user = attribution ? store.getUser(attribution.input.senderId) : undefined;
+        store.submissions.submissionForMessage(botId, message.id) ??
+        store.submissions.submission(message.id);
+      const user = attribution ? store.accounts.getUser(attribution.input.senderId) : undefined;
       return user
         ? { ...message, origin: undefined, sender: { id: user.id, name: user.name } }
         : message;

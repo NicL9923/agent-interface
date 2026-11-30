@@ -39,7 +39,14 @@ interface StdioOptions {
   cwd?: SpawnOptionsWithoutStdio["cwd"];
   env?: NodeJS.ProcessEnv;
   osUser?: string;
+  headlessFileStorage?: boolean;
   requestTimeoutMs?: number;
+  /** Require `"jsonrpc": "2.0"` on every incoming frame (Codex app-server elides it). */
+  strictJsonRpc?: boolean;
+  /** Surface peer RPC error messages and bounded stderr tail (used by ACP drivers). */
+  exposeDiagnostics?: boolean;
+  /** Shut down the transport when an outgoing request times out. */
+  stopOnTimeout?: boolean;
   onNotification?(notification: JsonRpcNotification): void;
   onRequest?(
     request: JsonRpcRequest,
@@ -78,6 +85,7 @@ export function openJsonRpcStdio(options: StdioOptions) {
         cwd: typeof options.cwd === "string" ? options.cwd : process.cwd(),
         osUser: otherUser,
         env: filterHarnessEnv(options.env),
+        headlessFileStorage: options.headlessFileStorage,
       });
       closeProcess = launched.close;
       return launched.child;
@@ -110,10 +118,13 @@ export function openJsonRpcStdio(options: StdioOptions) {
   });
 
   function diagnostics(message: string) {
+    if (!stderrTail.length) return new Error(message);
+    if (options.exposeDiagnostics) {
+      const tail = stderrTail.toString("utf8").slice(-4096).trim();
+      return new Error(tail ? `${message}: ${tail}` : message);
+    }
     // A peer can echo arbitrary inputs on stderr or in RPC errors. Only expose the byte count.
-    return new Error(
-      stderrTail.length ? `${message} (captured ${stderrTail.length} stderr bytes)` : message,
-    );
+    return new Error(`${message} (captured ${stderrTail.length} stderr bytes)`);
   }
 
   function signalProcess(signal: NodeJS.Signals) {
@@ -212,7 +223,15 @@ export function openJsonRpcStdio(options: StdioOptions) {
         clear();
         reject(reason);
       };
-      const timer = setTimeout(() => fail(new Error(`JSON-RPC ${method} timed out`)), timeoutMs);
+      const timer = setTimeout(() => {
+        const timeoutError = new Error(
+          options.strictJsonRpc
+            ? `ACP request timed out after ${timeoutMs} ms: ${method}`
+            : `JSON-RPC ${method} timed out`,
+        );
+        fail(timeoutError);
+        if (options.stopOnTimeout) shutdown(timeoutError);
+      }, timeoutMs);
       pending.set(id, {
         method,
         resolve(value) {
@@ -269,10 +288,27 @@ export function openJsonRpcStdio(options: StdioOptions) {
 
   function dispatch(line: string) {
     if (!line.trim()) return;
+    let message: unknown;
     try {
-      const message: unknown = JSON.parse(line);
-      // Codex app-server elides the version field. Accept that framing alongside JSON-RPC 2.0.
-      if (!isObject(message) || (message.jsonrpc !== undefined && message.jsonrpc !== "2.0"))
+      message = JSON.parse(line);
+    } catch {
+      shutdown(
+        diagnostics(
+          options.strictJsonRpc
+            ? "ACP agent sent malformed JSON on stdout"
+            : "Invalid JSON-RPC message from process",
+        ),
+      );
+      return;
+    }
+    try {
+      // Codex app-server elides the version field. Accept that framing alongside JSON-RPC 2.0 unless strict.
+      if (
+        !isObject(message) ||
+        (options.strictJsonRpc
+          ? message.jsonrpc !== "2.0"
+          : message.jsonrpc !== undefined && message.jsonrpc !== "2.0")
+      )
         throw new Error();
       const { id, method, params } = message;
       if (typeof method === "string") {
@@ -292,10 +328,16 @@ export function openJsonRpcStdio(options: StdioOptions) {
           request.reject(
             new JsonRpcError(
               message.error.code,
-              `JSON-RPC ${request.method} failed (${message.error.code})`,
+              options.exposeDiagnostics && typeof message.error.message === "string"
+                ? message.error.message
+                : `JSON-RPC ${request.method} failed (${message.error.code})`,
             ),
           );
-        else if ("result" in message) request.resolve(message.result);
+        else if (
+          Object.hasOwn(message, "result") &&
+          (!options.strictJsonRpc || !Object.hasOwn(message, "error"))
+        )
+          request.resolve(message.result);
         else throw new Error();
       } else {
         throw new Error();
@@ -378,4 +420,82 @@ export function openJsonRpcStdio(options: StdioOptions) {
       return closed;
     },
   };
+}
+
+export function acpRecord(value: unknown): Record<string, unknown> | undefined {
+  return isObject(value) ? value : undefined;
+}
+
+export function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((settle) => {
+    resolve = settle;
+  });
+  return { promise, resolve };
+}
+
+export { JsonRpcError as AcpRpcError };
+
+interface AcpStdioOptions {
+  command: string;
+  args: readonly string[];
+  cwd?: string;
+  env?: NodeJS.ProcessEnv;
+  osUser?: string;
+  headlessFileStorage?: boolean;
+  requestTimeoutMs?: number;
+  onNotification?: (method: string, params: unknown) => unknown;
+  onRequest?: (method: string, params: unknown) => unknown;
+}
+
+/** ACP peer built on the shared NDJSON JSON-RPC stdio transport. */
+export class AcpStdio {
+  private readonly rpc: ReturnType<typeof openJsonRpcStdio>;
+  readonly closed: Promise<{ reason: Error; unexpected: boolean }>;
+
+  constructor(options: AcpStdioOptions) {
+    const exit = deferred<{ reason: Error; unexpected: boolean }>();
+    this.closed = exit.promise;
+    this.rpc = openJsonRpcStdio({
+      command: options.command,
+      args: options.args,
+      cwd: options.cwd,
+      env: options.env,
+      osUser: options.osUser,
+      headlessFileStorage: options.headlessFileStorage,
+      requestTimeoutMs: options.requestTimeoutMs ?? 20_000,
+      strictJsonRpc: true,
+      exposeDiagnostics: true,
+      stopOnTimeout: true,
+      onNotification: options.onNotification
+        ? ({ method, params }) => {
+            options.onNotification!(method, params);
+          }
+        : undefined,
+      onRequest: options.onRequest
+        ? async ({ method, params }, respond) => {
+            const result = await options.onRequest!(method, params);
+            if (result === undefined) throw new JsonRpcError(-32601, "Method not found");
+            await respond(result);
+          }
+        : undefined,
+      onClose: (reason, unexpected) => exit.resolve({ reason, unexpected }),
+    });
+  }
+
+  request(
+    method: string,
+    params: Record<string, unknown>,
+    options: { signal?: AbortSignal; timeoutMs?: number } = {},
+  ): Promise<unknown> {
+    return this.rpc.request(method, params, options);
+  }
+
+  notify(method: string, params: Record<string, unknown>): Promise<void> {
+    return this.rpc.notify(method, params);
+  }
+
+  async close(): Promise<void> {
+    await this.rpc.close();
+  }
 }

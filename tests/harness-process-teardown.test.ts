@@ -211,8 +211,7 @@ if (args[0] === "auth" && args[1] === "status") {
       }
     });
 
-    const { openJsonRpcStdio } = await import("../src/server/harness/json-rpc-stdio.js");
-    const { AcpStdio } = await import("../src/server/harness/acp-stdio.js");
+    const { AcpStdio, openJsonRpcStdio } = await import("../src/server/harness/json-rpc-stdio.js");
 
     // 1. openJsonRpcStdio waits for closeProcess (> 750ms) before resolving close().
     mode = "slow-resolve";

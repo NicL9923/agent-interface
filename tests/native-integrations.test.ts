@@ -275,17 +275,6 @@ describe("native integrations and custom MCP manager", () => {
     await expect(
       handler.handle({ operation: "check", profile: "alpha", id: "mcp:missing" }),
     ).rejects.toThrow(NotFound);
-
-    expect(
-      await handler.settleConnectionRequest({
-        decision: "decline",
-        profile: "alpha",
-        requestId: "req-1",
-        epoch: "e1",
-        sessionId: "s1",
-        connection: "key:brave",
-      }),
-    ).toEqual({ status: "expired" });
   });
 
   it("supports household, owner, and bot scopes for MCP servers and API keys with per-bot enablement and precedence", async () => {

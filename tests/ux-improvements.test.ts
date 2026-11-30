@@ -158,9 +158,9 @@ describe("UX improvement server routes and services", () => {
     const { app, store } = await createApp(config, runtime, { background: false });
     apps.push(app);
     const admin = signIn(store, origin, "admin");
-    store.savePresentation("main-bot", { shared: false, ownerId: "admin" });
-    store.savePresentation("main-bot-taxes", { shared: false, ownerId: "admin" });
-    store.savePreferences("admin", { ...defaultPreferences, mainBotId: "main-bot" });
+    store.presentations.savePresentation("main-bot", { shared: false, ownerId: "admin" });
+    store.presentations.savePresentation("main-bot-taxes", { shared: false, ownerId: "admin" });
+    store.personalState.savePreferences("admin", { ...defaultPreferences, mainBotId: "main-bot" });
     store.confirmations.createPending({
       botId: "main-bot",
       kind: "send_email",
@@ -322,7 +322,7 @@ describe("UX improvement server routes and services", () => {
     const { app, store } = await createApp(config, runtime, { background: false });
     apps.push(app);
     const member = signIn(store, origin, "member");
-    store.savePresentation("my-bot", { shared: false, ownerId: "member" });
+    store.presentations.savePresentation("my-bot", { shared: false, ownerId: "member" });
 
     const listRes = await app.inject({
       method: "GET",

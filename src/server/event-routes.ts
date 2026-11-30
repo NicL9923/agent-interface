@@ -11,7 +11,6 @@ import { eventStreamConnection, type EventStream } from "./event-stream.js";
 import type { GroupCatalogWatch } from "./group-catalog-watch.js";
 import type { GroupWatch } from "./group-watch.js";
 import { routePattern } from "./route-path.js";
-import { isUnknownRoster } from "./unknown-roster.js";
 import { changesRoster, withBotCapabilities, type RuntimeSnapshots } from "./runtime-snapshot.js";
 import { id } from "./schemas.js";
 import type { Store } from "./store.js";
@@ -61,10 +60,6 @@ export function installEventRoutes(
         )
         .sort((a, b) => a.id.localeCompare(b.id)),
     );
-  // A roster the server could not know reads differently from a known one with the same rows, so
-  // learning it, even with no one on it, still sends a notice.
-  const projectionOf = (bots: Bot[], userId: string, nativeAvatar: boolean, unknown: boolean) =>
-    (unknown ? "unknown:" : "") + rosterProjection(bots, userId, nativeAvatar);
   const evaluateRoster = () => {
     if (!rosterListeners.size) return;
     if (rosterEvaluating) {
@@ -85,11 +80,7 @@ export function installEventRoutes(
           .then(([bots, capabilities, status]) => {
             roster.note(bots);
             // The bootstrap each client sends on the notice below reuses this read.
-            if (status)
-              snapshot.keep(
-                { bots, capabilities, connection: status, rosterUnknown: isUnknownRoster(bots) },
-                began,
-              );
+            if (status) snapshot.keep({ bots, capabilities, connection: status }, began);
             // Memoize per userId so multiple tabs for one household member serialize the roster once.
             const projected = new Map<string, string>();
             for (const changed of rosterListeners)
@@ -130,11 +121,10 @@ export function installEventRoutes(
     if (connection.closed) return connection.abandon();
     const initial = await snapshot.read();
     if (connection.closed) return connection.abandon();
-    let projection = projectionOf(
+    let projection = rosterProjection(
       initial.bots,
       signedIn(req).id,
       initial.capabilities.avatarMetadata.supported,
-      initial.rosterUnknown,
     );
     let stream: EventStream | undefined;
     let unwatchGroup: (() => void) | undefined;
@@ -146,7 +136,7 @@ export function installEventRoutes(
       const viewerId = signedIn(req).id;
       let next = projected.get(viewerId);
       if (next === undefined) {
-        next = projectionOf(bots, viewerId, nativeAvatar, isUnknownRoster(bots));
+        next = rosterProjection(bots, viewerId, nativeAvatar);
         projected.set(viewerId, next);
       }
       if (next === projection) return;

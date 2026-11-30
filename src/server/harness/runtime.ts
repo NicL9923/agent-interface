@@ -24,7 +24,6 @@ import {
   type Bot,
   type BotInput,
   type Capability,
-  type DelegationPolicies,
   type Inflight,
   type HarnessOption,
   type Message,
@@ -35,7 +34,6 @@ import {
   type Submission,
   type SubmissionReceipt,
   type ToolCall,
-  type TurnWatcher,
   botIdFor,
 } from "../../shared/types.js";
 import type { TalkSession, TalkVoice, VoiceAudio, VoiceTranscript } from "../../shared/voice.js";
@@ -71,7 +69,6 @@ import {
 import { readConversationHistory } from "./conversation-history.js";
 import { createModelCatalog, DEFAULT_PROBE_TTL_MS } from "./model-catalog.js";
 import type { NativeComputerService } from "./native-computer.js";
-import { createNativeAutomationHandler } from "./native-automation.js";
 import { createNativeExperienceHandler, parseNativeSchedule } from "./native-experience.js";
 import { createNativeGroupAdapter } from "./native-groups.js";
 import { createNativeIntegrationsHandler } from "./native-integrations.js";
@@ -285,7 +282,6 @@ export function createHarnessRuntime({
   );
   const watching = new Map<string, Set<WatchListener>>();
   const turnFollowers = new Map<string, Set<() => void>>();
-  const turnWatchers = new Set<TurnWatcher>();
   const rosterWatchers = new Set<() => void>();
   const deleting = new Set<string>();
   const preparations = new Map<string, Set<Promise<void>>>();
@@ -363,15 +359,6 @@ export function createHarnessRuntime({
 
   function changed(botId: string, kind?: "inflight" | "urgent", turnVersion?: string) {
     for (const listener of watching.get(botId) ?? []) listener(kind, turnVersion);
-  }
-
-  function frame(turn: ActiveTurn, kind: "start" | "text" | "end") {
-    if (!turn.sessionId) return;
-    for (const watcher of turnWatchers) watcher.frame(turn.sessionId, kind);
-  }
-
-  function reportRun(botId: string, sessionId: string, runId: string | undefined) {
-    for (const watcher of turnWatchers) watcher.run(sessionId, botId, runId, runId !== undefined);
   }
 
   function rosterChanged() {
@@ -614,20 +601,46 @@ export function createHarnessRuntime({
     return { state: "idle" };
   }
 
-  const DELEGATION_POLICIES_KEY = "delegation_policies";
   const ROUTINE_ROOMS_PREFIX = "routine_rooms:";
-  let delegationPolicies: DelegationPolicies = (() => {
-    const row = store.db
-      .prepare("SELECT value FROM metadata WHERE key=?")
-      .get(DELEGATION_POLICIES_KEY) as { value: string } | undefined;
-    if (!row) return {};
-    try {
-      const parsed = JSON.parse(row.value) as DelegationPolicies;
-      return parsed && typeof parsed === "object" ? parsed : {};
-    } catch {
-      return {};
+
+  function delegationScopeFor(bot: ManagedBotRecord) {
+    const activeBots = store.managedBots
+      .listManagedBots()
+      .filter((row) => row.archivedAt == null && !deleting.has(row.id) && row.id !== bot.id);
+    const toTarget = (row: ManagedBotRecord) => ({
+      id: row.id,
+      name: row.name,
+      ...(row.description ? { description: row.description } : {}),
+    });
+    const shared = activeBots.filter((row) => row.shared).map(toTarget);
+    if (bot.shared || !bot.ownerId) {
+      return {
+        member: "the household",
+        main: false,
+        personal: [] as ReturnType<typeof toTarget>[],
+        shared,
+      };
     }
-  })();
+    const member = store.accounts.getUser(bot.ownerId);
+    if (!member && store.accounts.users().length > 0) {
+      return {
+        member: "",
+        main: false,
+        personal: [] as ReturnType<typeof toTarget>[],
+        shared: [] as ReturnType<typeof toTarget>[],
+      };
+    }
+    const personal = activeBots
+      .filter((row) => !row.shared && row.ownerId === bot.ownerId)
+      .map(toTarget);
+    const main = store.personalState.preferences(bot.ownerId).mainBotId === bot.id;
+    return {
+      member: member?.name ?? "",
+      main,
+      personal,
+      shared,
+    };
+  }
 
   function routineRoomsFor(routine: Pick<NativeRoutine, "id" | "deliverToGroupId">): string[] {
     const row = store.db
@@ -880,8 +893,6 @@ export function createHarnessRuntime({
     else store.queue.fail(botId, turn.item.id, reason ?? "The harness turn ended.");
     nativeVault.cancelPending(botId);
     coordinator.release(botId, turn);
-    frame(turn, "end");
-    if (turn.sessionId) reportRun(botId, turn.sessionId, undefined);
     changed(botId);
     rosterChanged();
     if (kind === "completed") {
@@ -1005,7 +1016,6 @@ export function createHarnessRuntime({
           turn.reply.reasoning = store.secrets.redactStreamForBot(botId, turn.rawReasoning);
         }
         if (!turn.questions.size && !nativeVault.hasPending(botId)) turn.activity.state = "working";
-        frame(turn, "text");
         changed(botId, "inflight");
         return;
       }
@@ -1110,8 +1120,11 @@ export function createHarnessRuntime({
         "- Before executing any irreversible external side effect (sending an email or message, deleting external data, publishing publicly, making a payment, or modifying external records), call `action_confirm` with the exact target and fields and wait for approval.",
       ].join("\n"),
     );
-    const policy = delegationPolicies[bot.id];
-    if (policy && (policy.main || policy.personal.length || policy.shared.length)) {
+    const policy = delegationScopeFor(bot);
+    if (
+      (policy.main || bot.enabledMcpServers.includes("wildbots")) &&
+      (policy.main || policy.personal.length || policy.shared.length)
+    ) {
       const lines: string[] = ["# Household assistants"];
       const formatList = (items: { id: string; name: string; description?: string }[]) =>
         items.map(
@@ -1277,10 +1290,6 @@ export function createHarnessRuntime({
   function toRoutine(routine: NativeRoutine): Routine {
     const roomIds = routineRoomsFor(routine);
     const meta = routineMetaFor(routine.id);
-    const deliver = [
-      `bot-chat:${routine.botId}`,
-      ...roomIds.map((roomId) => `room:${roomId}`),
-    ].join(",");
     return {
       id: routine.id,
       botId: routine.botId,
@@ -1298,8 +1307,6 @@ export function createHarnessRuntime({
       script: routine.scriptCommand,
       noAgent: routine.scriptCommand !== null && !routine.prompt.trim(),
       roomIds,
-      delivery: { deliver },
-      nativeOverrides: [],
       running: routine.lastStatus === "running",
       nextRunAt: routine.nextRunAt ? new Date(routine.nextRunAt).toISOString() : undefined,
       lastRunAt: routine.lastRunAt ? new Date(routine.lastRunAt).toISOString() : undefined,
@@ -1629,7 +1636,6 @@ export function createHarnessRuntime({
     },
   });
   const nativeIntegrations = createNativeIntegrationsHandler({ store, requireBot });
-  const nativeAutomation = createNativeAutomationHandler({ store, requireBot });
 
   function secureSessionContext(botId: string) {
     const current = active(botId);
@@ -1713,8 +1719,9 @@ export function createHarnessRuntime({
   }
 
   function assertDelegationAllowed(sourceBotId: string, targetBotId: string) {
-    const policy = delegationPolicies[sourceBotId];
-    if (!policy) return;
+    const source = getBot(sourceBotId);
+    if (!source) return;
+    const policy = delegationScopeFor(source);
     const reachable = [...policy.personal, ...policy.shared].some(
       (item) => item.id === targetBotId,
     );
@@ -1839,8 +1846,6 @@ export function createHarnessRuntime({
         if (deltaPrefix) input.text = `${deltaPrefix}${input.text}`;
       }
       turn.sessionId = session.id;
-      frame(turn, "start");
-      reportRun(bot.id, session.id, runId);
       // Some drivers resolve startTurn on admission and others hold it for the turn.
       void Promise.resolve(session.startTurn(input)).catch((error: unknown) =>
         failStart(turn, error),
@@ -1891,7 +1896,7 @@ export function createHarnessRuntime({
     const after = store.transcripts.listPage(botId, { limit: 1 }).messages[0]?.id ?? null;
     const promptSeq = append(botId, [prompt])!;
     store.transcripts.markCanonicalLocal(botId);
-    if (!isBotHandoff) store.participate(runId, item.senderId);
+    if (!isBotHandoff) store.submissions.participate(runId, item.senderId);
     const startedAt = now();
     const turn: ActiveTurn = {
       bot,
@@ -1945,14 +1950,14 @@ export function createHarnessRuntime({
   }
 
   function senderName(senderId: string): string {
-    const sender = store.getUser(senderId);
+    const sender = store.accounts.getUser(senderId);
     if (!sender) throw new InvalidInput("This sender is not registered.");
     return sender.name;
   }
 
   function recordedInput(input: Submission): Submission {
     return (
-      store.submission(input.requestId)?.input ?? {
+      store.submissions.submission(input.requestId)?.input ?? {
         requestId: input.requestId,
         botId: input.botId,
         senderId: input.senderId,
@@ -1967,7 +1972,7 @@ export function createHarnessRuntime({
   }
 
   function known(input: Submission): SubmissionReceipt | undefined {
-    const found = store.submission(input.requestId);
+    const found = store.submissions.submission(input.requestId);
     const queue = queueAdmission(input.requestId);
     const previous = found?.input ?? queue;
     if (
@@ -2056,19 +2061,16 @@ export function createHarnessRuntime({
         chat: supported(configured),
         steering: supported(configured && driver.capabilities.nativeSteering),
         queueManagement: supported(true),
-        approvals: supported(false),
         uploads: supported(configured),
         // `download` serves every file this runtime signed, so a chat can open its attachments.
         generatedFiles: supported(!closed),
         botConfiguration: supported(registered.length > 0 && !closed),
-        tools: supported(false),
         skills: supported(!closed),
         routines: supported(!closed),
         durableEvents: supported(true),
         idempotency: supported(true),
         imageGeneration: supported(false),
         stop: supported(configured),
-        portraitGeneration: supported(false),
         avatarMetadata: supported(false),
         liveVoice: !closed && voice ? await voice.liveVoice() : supported(false),
       };
@@ -2094,7 +2096,8 @@ export function createHarnessRuntime({
       if (!driverId || !drivers[driverId])
         throw new InvalidInput("Choose a registered native harness.");
       const harness: NativeHarnessKind = driverId;
-      const ownerId = input.ownerId ?? store.presentation(botId).ownerId ?? previous?.ownerId ?? "";
+      const ownerId =
+        input.ownerId ?? store.presentations.presentation(botId).ownerId ?? previous?.ownerId ?? "";
       if (!input.shared && !ownerId)
         throw new InvalidInput("Choose an owner for this personal assistant.");
       // An existing assistant keeps its account while that account still serves the harness, so a
@@ -2288,15 +2291,12 @@ export function createHarnessRuntime({
           : current
             ? []
             : undefined;
-      if (sessionId) reportRun(botId, sessionId, current?.runId);
       return {
         ...result,
         botId,
         sessionId,
-        requestSessionId: sessionId,
         activity: state,
         version: version(botId),
-        approvals: [],
         attention,
         toolCalls: current && [...current.tools.values()],
         files: [
@@ -2337,13 +2337,14 @@ export function createHarnessRuntime({
         files: attachments,
         expectedVersion,
       });
-      if (!store.submission(input.requestId)) store.intent(recordedInput(input));
+      if (!store.submissions.submission(input.requestId))
+        store.submissions.intent(recordedInput(input));
       drain(botId, input.reviewedInterruption);
       const receipt = {
         ...queuedReceipt(input.requestId, queueAdmission(input.requestId)!),
         admittedVersion: version(botId),
       };
-      store.receipt(receipt, undefined, input.reviewedInterruption);
+      store.submissions.receipt(receipt, undefined, input.reviewedInterruption);
       if (receipt.turn === "queued") changed(botId);
       return receipt;
     },
@@ -2351,7 +2352,7 @@ export function createHarnessRuntime({
       const queue = queueAdmission(requestId);
       if (queue && getBot(queue.botId) && (botId === undefined || queue.botId === botId))
         return queuedReceipt(requestId, queue);
-      const found = store.submission(requestId);
+      const found = store.submissions.submission(requestId);
       if (
         found?.receipt.steered &&
         getBot(found.input.botId) &&
@@ -2392,7 +2393,8 @@ export function createHarnessRuntime({
       nativeVault.cancelPending(bot.id, { actor: input.senderId });
       computer?.cancelHandoffs(bot.id, "user_replied_in_chat");
       const name = senderName(input.senderId);
-      if (!store.submission(input.requestId)) store.intent(recordedInput(input));
+      if (!store.submissions.submission(input.requestId))
+        store.submissions.intent(recordedInput(input));
       const send = session.steer.bind(session);
       const promise = (async (): Promise<SubmissionReceipt> => {
         const payload = await driverInput(
@@ -2417,7 +2419,7 @@ export function createHarnessRuntime({
         };
         appendForTurn(current, [message]);
         current.messages.push(message);
-        store.participate(current.runId, input.senderId);
+        store.submissions.participate(current.runId, input.senderId);
         structural(bot.id, current);
         rosterChanged();
         const receipt: SubmissionReceipt = {
@@ -2428,7 +2430,7 @@ export function createHarnessRuntime({
           steered: true,
           admittedVersion: version(bot.id),
         };
-        store.receipt(receipt);
+        store.submissions.receipt(receipt);
         return receipt;
       })().finally(() => {
         current.steering = undefined;
@@ -2572,12 +2574,6 @@ export function createHarnessRuntime({
         })(),
       );
     },
-    watchTurns(watcher) {
-      turnWatchers.add(watcher);
-      return () => {
-        turnWatchers.delete(watcher);
-      };
-    },
     watchRoster(listener) {
       rosterWatchers.add(listener);
       return () => {
@@ -2606,18 +2602,6 @@ export function createHarnessRuntime({
     download: workspaceFiles.download,
     modelOptions: modelCatalog.modelOptions,
     inferenceSettings: modelCatalog.inferenceSettings,
-    async approve() {
-      throw unsupported();
-    },
-    async generatePortrait() {
-      throw unsupported();
-    },
-    async tools() {
-      throw unsupported();
-    },
-    async setTools() {
-      throw unsupported();
-    },
     async skills(botId) {
       const bot = requireBot(botId);
       return store.memory
@@ -2802,19 +2786,6 @@ export function createHarnessRuntime({
         previewOnly: false,
       };
     },
-    async routineDeliveries() {
-      return [];
-    },
-    async delegationPolicy(policies: DelegationPolicies) {
-      assertOpen();
-      delegationPolicies = policies;
-      store.db
-        .prepare(
-          "INSERT INTO metadata(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-        )
-        .run(DELEGATION_POLICIES_KEY, JSON.stringify(policies));
-      return 2;
-    },
     deliverBotMessage,
     groupRequest: (input) => {
       assertOpen();
@@ -2829,20 +2800,12 @@ export function createHarnessRuntime({
       assertOpen();
       return nativeExperience(input);
     },
-    automationRequest: (input) => {
-      assertOpen();
-      return nativeAutomation(input);
-    },
     requestSecret,
     requestLogin,
     requestCode,
     integrationRequest: (input) => {
       assertOpen();
       return nativeIntegrations.handle(input);
-    },
-    connectionRequest: (input) => {
-      assertOpen();
-      return nativeIntegrations.settleConnectionRequest(input);
     },
     ...(computer
       ? {
@@ -2874,7 +2837,7 @@ export function createHarnessRuntime({
       ? {
           synthesizeVoice: (botId: string, text: string) => {
             const bot = requireBot(botId);
-            return voice.synthesizeVoice!(bot.id, text, store.botVoice(bot.id));
+            return voice.synthesizeVoice!(bot.id, text, store.presentations.voice(bot.id));
           },
         }
       : {}),
@@ -2905,10 +2868,8 @@ export function createHarnessRuntime({
         const driverResults = await Promise.allSettled(
           registered.map(async (driver) => driver.close?.()),
         );
-        for (const watcher of turnWatchers) watcher.disconnected();
         watching.clear();
         turnFollowers.clear();
-        turnWatchers.clear();
         rosterWatchers.clear();
         workspaceFiles.clearAclCache();
         const failures = [...results, ...driverResults].flatMap((result) =>

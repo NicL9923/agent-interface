@@ -16,7 +16,6 @@ import { createHarnessRuntime } from "../src/server/harness/runtime.js";
 import { fileSigner } from "../src/server/file-signer.js";
 import { createApp } from "../src/server/app.js";
 import { loadConfig } from "../src/server/config.js";
-import { managedConfig } from "../src/server/main-assistant.js";
 import { Store } from "../src/server/store.js";
 import { signIn } from "./helpers/server.js";
 
@@ -87,8 +86,8 @@ class StubDriver implements HarnessDriver {
 async function setup() {
   const dir = await mkdtemp(join(tmpdir(), "wildbots-native-delegation-"));
   const store = new Store(join(dir, "app.sqlite"));
-  store.user({ id: "local-one", email: "one@localhost.invalid", name: "Alice" });
-  store.user({ id: "local-two", email: "two@localhost.invalid", name: "Bob" });
+  store.accounts.user({ id: "local-one", email: "one@localhost.invalid", name: "Alice" });
+  store.accounts.user({ id: "local-two", email: "two@localhost.invalid", name: "Bob" });
   store.managedBots.upsertCredential({
     id: "cred-1",
     label: "API key",
@@ -103,7 +102,7 @@ async function setup() {
     store,
     drivers: { codex: driver },
     workspaceRoot: join(dir, "harness"),
-    files: fileSigner(store.fileKeys()),
+    files: fileSigner(store.files.fileKeys()),
   });
 
   const makeBot = (id: string, name: string, shared: boolean, ownerId: string) =>
@@ -143,26 +142,12 @@ async function setup() {
 }
 
 describe("native delegation policy, main assistant check-ins, and routine group delivery", () => {
-  it("enforces delegationPolicy v2, injects roster into system prompt, and delivers agent-envelope handoffs", async () => {
-    const { runtime, driver } = await setup();
-
-    const enforced = await runtime.delegationPolicy({
-      "alice-main": {
-        member: "Alice",
-        main: true,
-        owned: true,
-        personal: [{ id: "alice-side", name: "Alice Side", description: "Alice Side helper" }],
-        shared: [{ id: "shared-ops", name: "Shared Ops", description: "Shared Ops helper" }],
-      },
-      "bob-private": {
-        member: "Bob",
-        main: false,
-        owned: true,
-        personal: [],
-        shared: [{ id: "shared-ops", name: "Shared Ops" }],
-      },
+  it("enforces live delegation scope from store, injects roster into system prompt, and delivers agent-envelope handoffs", async () => {
+    const { store, runtime, driver } = await setup();
+    store.personalState.savePreferences("local-one", {
+      ...store.personalState.preferences("local-one"),
+      mainBotId: "alice-main",
     });
-    expect(enforced).toBe(2);
 
     // Refuses handoff to an assistant outside the active policy (e.g. Bob's private bot).
     await expect(
@@ -212,7 +197,7 @@ describe("native delegation policy, main assistant check-ins, and routine group 
   it("activates a Main Assistant and creates managed check-ins natively through the HTTP API", async () => {
     const dir = await mkdtemp(join(tmpdir(), "wildbots-main-http-"));
     const store = new Store(join(dir, "app.sqlite"));
-    store.user({ id: "local-one", email: "one@localhost.invalid", name: "Alice" });
+    store.accounts.user({ id: "local-one", email: "one@localhost.invalid", name: "Alice" });
     store.managedBots.upsertCredential({
       id: "cred-1",
       label: "API key",
@@ -246,7 +231,7 @@ describe("native delegation policy, main assistant check-ins, and routine group 
       store,
       drivers: { codex: new StubDriver() },
       workspaceRoot: join(dir, "harness"),
-      files: fileSigner(store.fileKeys()),
+      files: fileSigner(store.files.fileKeys()),
     });
     const config = loadConfig({
       LOCAL_DEV_AUTH: "true",
@@ -280,7 +265,7 @@ describe("native delegation policy, main assistant check-ins, and routine group 
     const routines = await runtime.routines("alice-main");
     expect(routines).toHaveLength(1);
     expect(routines[0].name).toBe("Check-ins");
-    expect(managedConfig(routines[0])).toBe(true);
+    expect(store.checkIns.isCheckIn("alice-main", routines[0].id)).toBe(true);
   });
 
   it("delivers routine output to target group chats as scheduledPost events and triggers @mentioned members", async () => {
@@ -315,7 +300,6 @@ describe("native delegation policy, main assistant check-ins, and routine group 
       roomIds: ["ops-room"],
     });
     expect(saved.roomIds).toEqual(["ops-room"]);
-    expect(saved.delivery?.deliver).toBe("bot-chat:shared-ops,room:ops-room");
 
     // Simulate the scheduler running and delivering a message mentioning @alice-side.
     driver.nextReply = (_spec, input) =>
@@ -332,7 +316,7 @@ describe("native delegation policy, main assistant check-ins, and routine group 
       store,
       drivers: { codex: driver },
       workspaceRoot: dir2,
-      files: fileSigner(store.fileKeys()),
+      files: fileSigner(store.files.fileKeys()),
       startScheduler: true,
     });
     cleanups.push(async () => {

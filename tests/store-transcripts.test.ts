@@ -439,7 +439,7 @@ describe("transcript repository", () => {
       .prepare("INSERT INTO drafts VALUES(?,?,?)")
       .run("member", bot, '{"text":"Rollback draft","attachments":[]}');
     const reopened = open(path);
-    expect(reopened.draft("member", bot)?.text).toBe("Rollback draft");
+    expect(reopened.drafts.draft("member", bot)?.text).toBe("Rollback draft");
     expect(reopened.transcripts.search([bot], "stored", { limit: 10 })[0]?.messageId).toBe(
       "stored",
     );

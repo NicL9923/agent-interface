@@ -367,8 +367,11 @@ describe("Show runs in chat preference", () => {
     ).toEqual(hiddenRoutineRuns);
     // An app that predates the setting sends preferences without it.
     expect((await patch({ ...defaultPreferences, theme: "dark" })).statusCode).toBe(200);
-    expect(store.preferences("one")).toMatchObject({ theme: "dark", hiddenRoutineRuns });
-    expect(store.preferences("two").hiddenRoutineRuns).toBeUndefined();
+    expect(store.personalState.preferences("one")).toMatchObject({
+      theme: "dark",
+      hiddenRoutineRuns,
+    });
+    expect(store.personalState.preferences("two").hiddenRoutineRuns).toBeUndefined();
     expect(
       (await patch({ ...defaultPreferences, hiddenRoutineRuns: [] })).json().hiddenRoutineRuns,
     ).toEqual([]);

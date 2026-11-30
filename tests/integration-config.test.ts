@@ -17,9 +17,6 @@ describe("integration administrators", () => {
       loadConfig({ ...production, INTEGRATION_ADMINS: " TWO@example.com, two@example.com " })
         .integrationAdmins,
     ).toEqual(["two@example.com"]);
-    expect(
-      loadConfig({ ...production, HERMES_INTEGRATION_ADMINS: "one@example.com" }).integrationAdmins,
-    ).toEqual(["one@example.com"]);
   });
 
   it("defaults to empty when no integration administrators are configured", () => {

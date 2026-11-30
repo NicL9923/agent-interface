@@ -1,4 +1,4 @@
-import { experienceRequester, automationRequester } from "./helpers/runtime-fixtures.js";
+import { experienceRequester } from "./helpers/runtime-fixtures.js";
 import { createHash, randomBytes } from "node:crypto";
 import {
   existsSync,
@@ -27,7 +27,6 @@ import type {
 } from "../src/shared/collaboration.js";
 import type { HistoryPage, SearchHit, UsageSummary } from "../src/shared/discovery.js";
 import type { ProfileMemory, RoutinePreview, RoutineRunReceipt } from "../src/shared/experience.js";
-import type { AccountSnapshot } from "../src/shared/account-usage.js";
 import type {
   ProviderAccountsOverview,
   ProviderUpdateResult,
@@ -52,19 +51,11 @@ import type {
   RuntimeStatus,
   Skill,
   SubmissionReceipt,
-  Tool,
   ToolCall,
 } from "../src/shared/types.js";
 import type { ProfileVault } from "../src/shared/vault.js";
 import type { VoiceTranscript } from "../src/shared/voice.js";
 import { requireSecondLoopback, SECOND_LOOPBACK } from "./helpers/loopback.js";
-import type {
-  AutomationOverview as ProfileAutomationOverview,
-  AutomationTask,
-  EventSubscription,
-  SkillContent,
-  SkillDiff,
-} from "../src/shared/automation.js";
 
 // The iOS app decodes these responses. Every optional field the app reads is populated, so a
 // renamed or retyped field changes a committed fixture and the Swift decoding test sees it.
@@ -163,97 +154,24 @@ const bots = [
     activity: "done",
   },
 ] satisfies Bot[];
-// Household runs on ChatGPT and falls back to OpenRouter; Garden shares the ChatGPT account and falls back to a
-// custom endpoint that reports nothing. Every field the app reads is set somewhere.
-const accountKeys = { chatgpt: "c".repeat(32), openrouter: "b".repeat(32), custom: "d".repeat(32) };
-const accountRows: Record<string, { key: string; provider: string; role: "main" | "fallback" }[]> =
-  {
-    household: [
-      { key: accountKeys.chatgpt, provider: "openai-codex", role: "main" },
-      { key: accountKeys.openrouter, provider: "openrouter", role: "fallback" },
-    ],
-    garden: [
-      { key: accountKeys.chatgpt, provider: "openai-codex", role: "main" },
-      { key: accountKeys.custom, provider: "custom", role: "fallback" },
-    ],
-  };
-const accountSnapshots: Record<string, AccountSnapshot> = {
-  [accountKeys.chatgpt]: {
-    key: accountKeys.chatgpt,
-    provider: "openai-codex",
-    plan: "Pro",
-    title: "Account limits",
-    fetchedAt: at("11:59"),
-    windows: [
-      { label: "Session", usedPercent: 100, resetsAt: at("14:00"), detail: null, scope: "account" },
-      {
-        label: "Weekly",
-        usedPercent: 62.5,
-        resetsAt: "2026-10-04T09:00:00.000Z",
-        detail: null,
-        scope: "account",
-      },
-    ],
-    details: ["Credits balance: $4.00"],
-    unavailableReason: null,
-    bankedResets: 2,
-    identity: "e".repeat(32),
-  },
-  [accountKeys.openrouter]: {
-    key: accountKeys.openrouter,
-    provider: "openrouter",
-    plan: null,
-    title: "Account limits",
-    fetchedAt: at("11:59"),
-    windows: [
-      {
-        label: "API key quota",
-        usedPercent: 25,
-        resetsAt: null,
-        detail: "$15.00 of $20.00 remaining",
-        scope: "account",
-      },
-      { label: "Opus week", usedPercent: null, resetsAt: null, detail: null, scope: "model" },
-    ],
-    details: ["Credits balance: $12.00"],
-    unavailableReason: null,
-    bankedResets: 0,
-    identity: null,
-  },
-  [accountKeys.custom]: {
-    key: accountKeys.custom,
-    provider: "custom",
-    plan: null,
-    title: "Account limits",
-    fetchedAt: at("11:59"),
-    windows: [],
-    details: [],
-    unavailableReason: "This provider does not report plan limits or credits to Hermes.",
-    bankedResets: 0,
-    identity: null,
-  },
-};
 const supported = { supported: true };
 const capabilities = {
   chat: supported,
   steering: supported,
-  approvals: supported,
   uploads: supported,
   generatedFiles: supported,
   botConfiguration: supported,
-  tools: supported,
   skills: supported,
   routines: supported,
   durableEvents: supported,
   idempotency: supported,
   stop: supported,
-  portraitGeneration: supported,
   avatarMetadata: supported,
-  liveVoice: { supported: false, reason: "The WildBots voice plugin is not linked into Hermes." },
-  queueManagement: { supported: false, reason: "Hermes does not expose queued messages." },
+  liveVoice: { supported: false, reason: "Voice is not configured." },
+  queueManagement: { supported: true },
   imageGeneration: {
     supported: false,
-    reason: "The connected Hermes profile has no image provider.",
+    reason: "No image provider configured.",
   },
 } satisfies Capabilities;
 const status = {
@@ -354,7 +272,6 @@ const conversation = {
           prompt: "Anything else?",
           options: ["Basil (Recommended)", "Bread"],
           multiple: true,
-          recommended: 0,
         },
       ],
     },
@@ -362,7 +279,7 @@ const conversation = {
       id: "secure-login",
       kind: "secure",
       title: "Save the grocery login",
-      detail: "Hermes asks to save a login.",
+      detail: "Assistant asks to save a login.",
       secure: {
         epoch: "epoch-1",
         sessionId: "session-household",
@@ -375,7 +292,7 @@ const conversation = {
       id: "secure-code",
       kind: "secure",
       title: "Enter the code",
-      detail: "Hermes needs a sign-in code.",
+      detail: "Assistant needs a sign-in code.",
       secure: {
         epoch: "epoch-1",
         sessionId: "session-household",
@@ -385,23 +302,10 @@ const conversation = {
       },
     },
     {
-      id: "secure-unlock",
-      kind: "secure",
-      title: "Unlock Bitwarden",
-      detail: "Hermes needs the vault unlocked.",
-      secure: {
-        epoch: "epoch-1",
-        sessionId: "session-household",
-        method: "vault.unlock_prompt",
-        backend: "bitwarden",
-        displayName: "Bitwarden",
-      },
-    },
-    {
       id: "secure-secret",
       kind: "secure",
       title: "Add an API key",
-      detail: "Hermes needs a key.",
+      detail: "Assistant needs a key.",
       secure: {
         epoch: "epoch-1",
         sessionId: "session-household",
@@ -420,18 +324,6 @@ const conversation = {
     runId: "run-dinner",
     updatedAt: at("11:59"),
   },
-  approvals: [
-    {
-      id: "approval-order",
-      title: "Place grocery order",
-      detail: "Order 12 items from Grocer.",
-      status: "pending",
-      expiresAt: at("13:00"),
-      choices: ["once", "session", "always", "deny"],
-      patterns: ["grocery order"],
-      command: "grocer order --items 12",
-    },
-  ],
   files: [generated],
   toolCalls: [searchCall, calendarCall],
 } satisfies Conversation;
@@ -439,7 +331,6 @@ const gardenConversation = {
   botId: "garden",
   messages: [],
   activity: { state: "waiting" },
-  approvals: [],
   files: [],
 } satisfies Conversation;
 const receipt = {
@@ -466,10 +357,6 @@ const models = {
     },
   ],
 } satisfies ModelCatalog;
-const tools = [
-  { id: "terminal", name: "Terminal", description: "Run shell commands.", enabled: true },
-  { id: "web", name: "Web", description: "Search the web.", enabled: true },
-] satisfies Tool[];
 const skills = [
   {
     id: "meal-planning",
@@ -569,68 +456,6 @@ const runReceipt = {
   executionId: "execution-1",
   ownerStatus: "succeeded",
 } satisfies RoutineRunReceipt;
-const automationTask = {
-  id: "task-fence",
-  title: "Check the north gate",
-  body: "Inspect the latch before opening the pasture.",
-  status: "blocked",
-  priority: 5,
-  assignee: "garden",
-  owner: "household",
-  dependencies: ["task-supplies"],
-  blockedReason: "Waiting for supplies.",
-} satisfies AutomationTask;
-const eventSubscription = {
-  id: "gate-event",
-  description: "Gate alert",
-  events: ["gate.open", "gate.closed"],
-  routineId: "routine-morning",
-  enabled: false,
-  url: "https://hermes.example.test/webhook/gate-event",
-  secretSet: true,
-  revision: "b".repeat(64),
-} satisfies EventSubscription;
-const profileAutomation = {
-  botId: "household",
-  owner: "Hermes",
-  goals: {
-    supported: true,
-    goal: {
-      title: "Maintain the pasture",
-      status: "paused",
-      turnsUsed: 4,
-      maxTurns: 20,
-      pausedReason: "Waiting for your approval.",
-    },
-    resume: { requestId: ids.run, status: "accepted", runId: "run-goal" },
-  },
-  tasks: { supported: true, items: [automationTask] },
-  triggers: { supported: true, items: [eventSubscription], platformEnabled: false },
-  skills: {
-    supported: true,
-    installed: [
-      { name: "ranch/fences", description: "Fence inspection", locked: true },
-      { name: "ranch/gates", description: "Gate checks", locked: false },
-    ],
-    pending: [
-      { id: "deadbeef", summary: "Add gate check", origin: "agent", revision: "c".repeat(64) },
-    ],
-    approvalRequired: true,
-    lockSupported: true,
-  },
-} satisfies ProfileAutomationOverview;
-const skillContent = {
-  name: "ranch/fences",
-  content: "# Fence inspection\n\nCheck the north gate.",
-  truncated: false,
-} satisfies SkillContent;
-// The detail revision hashes the displayed diff, so it deliberately differs from the list revision.
-const skillDiff = {
-  id: "deadbeef",
-  diff: "--- SKILL.md\n+++ SKILL.md\n+Check the north gate.\n",
-  revision: "d".repeat(64),
-  truncated: false,
-} satisfies SkillDiff;
 const hits = [
   {
     botId: "household",
@@ -782,17 +607,6 @@ const vault = {
       canUnlock: false,
       canLock: false,
     },
-    {
-      name: "bitwarden",
-      displayName: "Bitwarden",
-      enabled: true,
-      needsUnlock: true,
-      unlocked: false,
-      installed: true,
-      canToggle: true,
-      canUnlock: true,
-      canLock: false,
-    },
   ],
 } satisfies ProfileVault;
 const connection = {
@@ -884,7 +698,6 @@ const runtime = {
   saveBot: async (_input, id) => structuredClone(bots.find((bot) => bot.id === id) ?? bots[0]),
   deleteBot: async () => {},
   stop: async () => {},
-  generatePortrait: async () => portrait,
   setAvatar: async () => {},
   conversation: async (botId) => {
     if (botId === "household") return structuredClone(conversation);
@@ -895,7 +708,6 @@ const runtime = {
   steer: async () => receipt,
   lookupSubmission: async () => receipt,
   answerRequest: async () => {},
-  approve: async () => {},
   upload: async (_botId, input) => ({
     id: "upload.signature",
     name: input.name,
@@ -908,8 +720,6 @@ const runtime = {
     name: "file.txt",
     mime: "text/plain",
   }),
-  tools: async () => tools,
-  setTools: async () => {},
   skills: async () => skills,
   setSkills: async () => {},
   routines: async () => structuredClone(routines),
@@ -951,49 +761,6 @@ const runtime = {
     preview: () => preview,
     run: (input) => ({ ...runReceipt, requestId: input.requestId }),
     run_receipt: (input) => ({ ...runReceipt, requestId: input.requestId }),
-    accounts: (input) => {
-      if (input.profile === "archive") throw offline();
-      return { accounts: accountRows[input.profile] ?? [] };
-    },
-    account_usage: (input) => accountSnapshots[input.key],
-    account_reset: () => ({
-      status: "reset",
-      message: "Reset redeemed.",
-      availableCount: 1,
-      windowsReset: 2,
-    }),
-  }),
-  automationRequest: automationRequester({
-    overview: () => structuredClone(profileAutomation),
-    goal_set: () => structuredClone(profileAutomation),
-    goal_pause: () => structuredClone(profileAutomation),
-    goal_clear: () => structuredClone(profileAutomation),
-    goal_resume: (input) => ({
-      ...structuredClone(profileAutomation),
-      goals: {
-        ...structuredClone(profileAutomation.goals),
-        resume: { requestId: input.requestId, status: "accepted", runId: "run-goal" },
-      },
-    }),
-    task_create: () => structuredClone(automationTask),
-    task_get: () => structuredClone(automationTask),
-    task_update: () => structuredClone(automationTask),
-    task_action: () => structuredClone(automationTask),
-    task_dependency: () => structuredClone(automationTask),
-    trigger_create: () => ({
-      subscription: structuredClone(eventSubscription),
-      secret: "one-time-contract-fixture",
-    }),
-    trigger_update: () => ({ subscription: structuredClone(eventSubscription) }),
-    trigger_toggle: () => ({ subscription: structuredClone(eventSubscription) }),
-    trigger_delete: () => ({ ok: true }),
-    skill_content: () => skillContent,
-    skill_diff: () => skillDiff,
-    skill_decide: () => ({ ok: true }),
-    skill_policy: () => ({ ok: true }),
-    skill_lock: (input) => ({ ok: true, name: input.name, locked: input.locked }),
-    approval_settings: () => ({ allowlist: ["grocery order", "recursive delete"], mode: "manual" }),
-    approval_allowlist_remove: () => ({ ok: true, allowlist: ["grocery order"], mode: "manual" }),
   }),
   groupRequest: async (input) => {
     switch (input.operation) {
@@ -1011,8 +778,6 @@ const runtime = {
         return { accepted: true };
       case "stop":
         return { cancelled: 1 };
-      case "approve":
-        return { approved: true };
       case "context":
         return {
           context: {
@@ -1059,10 +824,6 @@ const runtime = {
         return { removed: true };
       case "answer":
         return { status: "ok" };
-      case "source":
-      case "unlock":
-      case "lock":
-        return { ok: true };
     }
   },
   integrationRequest: async (input) => {
@@ -1211,6 +972,7 @@ it("keeps the server responses the iOS app decodes in sync with the committed co
     {
       listOverview: async () => providerOverview,
       updateProvider: async () => providerUpdateResult,
+      resolveUsageTarget: () => undefined,
       close: async () => {},
     },
     {
@@ -1281,7 +1043,7 @@ it("keeps the server responses the iOS app decodes in sync with the committed co
       request: "POST /api/auth/native/exchange",
       response: exchange.json(),
     });
-    store.user({
+    store.accounts.user({
       id: "local-one",
       email: "one@localhost.invalid",
       name: "Local member one",
@@ -1300,9 +1062,6 @@ it("keeps the server responses the iOS app decodes in sync with the committed co
       enabledMcpServers: ["calendar"],
       shared: true,
     });
-    await record("bot-portrait", "POST", "/api/bots/household/portrait", {
-      prompt: "A friendly kitchen helper",
-    });
     const upload = multipart("file", "pantry.txt", "text/plain", "Rice, beans, basil");
     await record(
       "bot-upload",
@@ -1314,9 +1073,7 @@ it("keeps the server responses the iOS app decodes in sync with the committed co
     await record("connection-retry", "POST", "/api/connection/retry", {});
     await record("bootstrap", "GET", "/api/bootstrap?roster=lean");
     await record("models", "GET", "/api/models?botId=household");
-    await record("bot-tools", "GET", "/api/bots/household/tools");
     await record("bot-skills", "GET", "/api/bots/household/skills");
-    await record("bot-starters", "GET", "/api/bots/household/starters");
 
     await record("message-submit", "POST", "/api/bots/household/messages", {
       requestId: ids.submission,
@@ -1389,7 +1146,7 @@ it("keeps the server responses the iOS app decodes in sync with the committed co
       "/api/bots/household/routines/routine-morning/results/result-1",
     );
 
-    store.recordEvents([event], "cursor-1");
+    store.events.recordEvents([event], "cursor-1");
     const today = await record("today", "GET", "/api/today");
     await record("today-seen", "PUT", "/api/today/seen", {
       seenAt: today.generatedAt,
@@ -1400,42 +1157,6 @@ it("keeps the server responses the iOS app decodes in sync with the committed co
       revision: "a".repeat(64),
       entries: [{ id: "b".repeat(64), text: "The household prefers vegetarian dinners." }],
     });
-
-    await record("bot-automation", "GET", "/api/bots/household/automation");
-    await record("bot-goal-resume", "POST", "/api/bots/household/automation/goal/resume", {
-      requestId: ids.run,
-    });
-    await record("bot-task", "POST", "/api/bots/household/automation/tasks", {
-      requestId: ids.submission,
-      title: automationTask.title,
-      body: automationTask.body,
-      priority: automationTask.priority,
-      assignee: "garden",
-      dependencies: automationTask.dependencies,
-    });
-    await record("bot-trigger-create", "POST", "/api/bots/household/automation/triggers", {
-      id: eventSubscription.id,
-      description: eventSubscription.description,
-      events: eventSubscription.events,
-      routineId: eventSubscription.routineId,
-    });
-    await record("bot-skill-diff", "GET", "/api/bots/household/automation/skills/pending/deadbeef");
-    await record(
-      "bot-skill-content",
-      "GET",
-      "/api/bots/household/automation/skills/content?name=ranch%2Ffences",
-    );
-    await record("bot-skill-lock", "PUT", "/api/bots/household/automation/skills/lock", {
-      name: "ranch/fences",
-      locked: false,
-    });
-    await record("approval-settings", "GET", "/api/bots/household/approval-settings");
-    await record(
-      "approval-settings-remove",
-      "DELETE",
-      "/api/bots/household/approval-settings/allowlist",
-      { pattern: "recursive delete" },
-    );
 
     await record("search", "GET", "/api/search?q=dinner");
     await record("history", "GET", "/api/bots/household/history/session-household?offset=0");
@@ -1457,11 +1178,6 @@ it("keeps the server responses the iOS app decodes in sync with the committed co
     await record("saved", "GET", "/api/saved");
     await record("automations", "GET", "/api/automations");
     await record("usage-accounts", "GET", "/api/usage/accounts");
-    await record("usage-reset", "POST", `/api/usage/accounts/${accountKeys.chatgpt}/reset`, {
-      confirmed: true,
-      requestId: ids.operation,
-      force: false,
-    });
     await record("provider-accounts", "GET", "/api/provider-accounts");
     await record("provider-update", "POST", "/api/provider-accounts/providers/codex/update", {});
 
@@ -1487,13 +1203,6 @@ it("keeps the server responses the iOS app decodes in sync with the committed co
       purpose: "Plan the week's dinners.",
       notes: "No mushrooms.",
       leadMemberId: "garden",
-    });
-    await record("group-approve", "POST", "/api/groups/room-dinner/approve", {
-      taskId: "task-1",
-      memberId: "household",
-      generation: 1,
-      choice: "once",
-      requestId: "approval-request-1",
     });
 
     await record("vault", "GET", "/api/bots/household/vault");
@@ -1564,8 +1273,8 @@ it("keeps the server responses the iOS app decodes in sync with the committed co
     const computer = fixtures.get("computer")!.response as { terminal: { target: string } };
     if (computer.terminal.target) computer.terminal.target = "normalized-target";
     // The aggregate shows a run this person sent to and an assistant they follow, waiting first.
-    store.participate("run-dinner", "local-one");
-    store.savePreferences("local-one", { ...preferences, followBots: ["garden"] });
+    store.submissions.participate("run-dinner", "local-one");
+    store.personalState.savePreferences("local-one", { ...preferences, followBots: ["garden"] });
     await record("live-activity-register", "PUT", "/api/native/live-activity", {
       deviceId: "8F0C2F6E-1D7A-4D35-9B53-3C1E6E2F9A10",
       token: "ab".repeat(32),

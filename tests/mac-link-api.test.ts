@@ -41,18 +41,19 @@ async function setup(env: Record<string, string> = { MAC_LINK_KEY: key }) {
   opened.push(created);
   const { app, store } = created;
   for (const id of ["local-one", "local-two"])
-    store.user({ id, name: id, email: `${id.slice(6)}@localhost.invalid` });
-  store.savePresentation("patch", { shared: false, ownerId: "local-one" });
-  store.savePresentation("diary", { shared: false, ownerId: "local-two" });
-  store.savePresentation("family", { shared: true });
+    store.accounts.user({ id, name: id, email: `${id.slice(6)}@localhost.invalid` });
+  store.presentations.savePresentation("patch", { shared: false, ownerId: "local-one" });
+  store.presentations.savePresentation("diary", { shared: false, ownerId: "local-two" });
+  store.presentations.savePresentation("family", { shared: true });
   // Shared by its owner: everyone uses it, so it may not reach the owner's Mac.
-  store.savePresentation("ranch", { shared: true, ownerId: "local-one" });
-  store.savePresentation("legacy", { shared: false });
+  store.presentations.savePresentation("ranch", { shared: true, ownerId: "local-one" });
+  store.presentations.savePresentation("legacy", { shared: false });
   /** Bearer headers for a native session, confirmed `confirmedAgo` ms ago, or never when null. */
   const native = (userId = "local-one", confirmedAgo: number | null = 0) => {
     const token = randomBytes(32).toString("base64url");
-    store.nativeSession(hash(token), userId, Date.now() + 600_000);
-    if (confirmedAgo !== null) store.confirmNativeSession(hash(token), Date.now() - confirmedAgo);
+    store.accounts.nativeSession(hash(token), userId, Date.now() + 600_000);
+    if (confirmedAgo !== null)
+      store.accounts.confirmNativeSession(hash(token), Date.now() - confirmedAgo);
     return { authorization: `Bearer ${token}`, "user-agent": "fixture-mac" };
   };
   const enroll = async (name = "Studio", userId = "local-one") => {
@@ -101,25 +102,17 @@ async function setup(env: Record<string, string> = { MAC_LINK_KEY: key }) {
   };
   const closed = (socket: WebSocket) =>
     new Promise<number>((resolve) => socket.once("close", (code) => resolve(code)));
-  const invoke = (
-    body: object,
-    headers: Record<string, string> = { authorization: `Bearer ${key}` },
-    remoteAddress = "127.0.0.1",
-  ) =>
-    app.inject({
-      method: "POST",
-      url: "/api/agent-link/mac",
-      headers,
-      remoteAddress,
-      payload: {
-        invocationId: "inv-" + randomBytes(6).toString("hex"),
-        assistantId: "patch",
-        scheduled: false,
-        action: "list",
-        args: {},
-        ...body,
-      },
-    });
+  const invoke = async (body: object) => {
+    const result = await created.macs.invoke({
+      invocationId: "inv-" + randomBytes(6).toString("hex"),
+      assistantId: "patch",
+      scheduled: false,
+      action: "list",
+      args: {},
+      ...(body as Record<string, unknown>),
+    } as Parameters<MacBroker["invoke"]>[0]);
+    return { statusCode: 200, json: () => result as any };
+  };
   return { app, store, native, enroll, connect, closed, invoke };
 }
 
@@ -302,7 +295,7 @@ describe("the link socket", () => {
     const wrong = await s.connect({ deviceId: mac.deviceId, credential: "C".repeat(43) }, null);
     expect(await wrong.closing).toBe(4401);
     // A Mac whose owner is not a household member.
-    s.store.user({ id: "local-three", name: "Three", email: "three@localhost.invalid" });
+    s.store.accounts.user({ id: "local-three", name: "Three", email: "three@localhost.invalid" });
     const outsider = s.store.macs.enroll("local-three", { name: "Outside" })!;
     const refused = await s.connect(
       { deviceId: outsider.device.id, credential: outsider.credential },
@@ -359,45 +352,7 @@ describe("the link socket", () => {
   });
 });
 
-describe("assistant requests from Hermes", () => {
-  it("accepts only the link key from a direct local process", async () => {
-    const s = await setup();
-    const bearer = { authorization: `Bearer ${key}` };
-    const refusals: [Record<string, string>, string?][] = [
-      [{}],
-      [{ authorization: `Bearer ${"A".repeat(43)}` }],
-      [{ authorization: key }],
-      [{ ...bearer, "x-forwarded-for": "203.0.113.9" }],
-      [{ ...bearer, forwarded: "for=203.0.113.9" }],
-      [{ ...bearer, origin }],
-      [{ ...bearer, cookie: "session=x" }],
-      [bearer, "100.100.0.8"],
-    ];
-    for (const [headers, remote] of refusals)
-      expect({ headers, remote, status: (await s.invoke({}, headers, remote)).statusCode }).toEqual(
-        { headers, remote, status: 401 },
-      );
-    const off = await setup({});
-    expect((await off.invoke({}, bearer)).statusCode).toBe(401);
-    // A native session token is not the link key, even on the right route.
-    expect((await s.invoke({}, { authorization: s.native().authorization })).statusCode).toBe(401);
-  });
-
-  it("names the field that is wrong", async () => {
-    const s = await setup();
-    for (const [body, field] of [
-      [{ invocationId: "x" }, "invocationId"],
-      [{ action: "erase" }, "action"],
-      [{ scheduled: "no" }, "scheduled"],
-      [{ assistantId: "" }, "assistantId"],
-      [{ extra: true }, ""],
-    ] as const) {
-      const response = await s.invoke(body);
-      expect(response.statusCode).toBe(400);
-      expect(response.json().issues).toContain(field);
-    }
-  });
-
+describe("assistant requests through MacBroker", () => {
   it("serves only the owner's personal assistants", async () => {
     const s = await setup();
     await s.enroll();
@@ -440,7 +395,7 @@ describe("assistant requests from Hermes", () => {
       { name: "Laptop", online: false, lastSeenAt: null },
     ]);
     // An assistant the Mac allows nothing learns it is there, not what is on it.
-    s.store.savePresentation("notes", { shared: false, ownerId: "local-one" });
+    s.store.presentations.savePresentation("notes", { shared: false, ownerId: "local-one" });
     expect((await s.invoke({ assistantId: "notes" })).json().value.macs[0]).toMatchObject({
       name: "Studio",
       folders: [],
@@ -495,9 +450,10 @@ describe("assistant requests from Hermes", () => {
       expect({ body, code: (await s.invoke(body)).json().error.code }).toEqual({ body, code });
     link.send({ type: "state", state: { ...ready, paused: true } });
     await vi.waitFor(async () =>
-      expect((await s.invoke({ action: "read_file", args: { path: "a" } })).json().error.code).toBe(
-        "paused",
-      ),
+      expect((await s.invoke({})).json().value.macs[0].paused).toBe(true),
+    );
+    expect((await s.invoke({ action: "read_file", args: { path: "a" } })).json().error.code).toBe(
+      "paused",
     );
   });
 
@@ -616,8 +572,8 @@ describe("broker timing", () => {
     vi.useFakeTimers();
     const store = new Store(":memory:");
     const config = loadConfig({ LOCAL_DEV_AUTH: "true", APP_ORIGIN: origin, MAC_LINK_KEY: key });
-    store.user({ id: "local-one", name: "One", email: "one@localhost.invalid" });
-    store.savePresentation("patch", { shared: false, ownerId: "local-one" });
+    store.accounts.user({ id: "local-one", name: "One", email: "one@localhost.invalid" });
+    store.presentations.savePresentation("patch", { shared: false, ownerId: "local-one" });
     const log = { info: vi.fn() } as unknown as ConstructorParameters<typeof MacBroker>[2];
     const macs = new MacBroker(store, config, log);
     const device = store.macs.enroll("local-one", { name: "Studio" })!.device;

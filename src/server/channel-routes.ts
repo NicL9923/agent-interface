@@ -15,7 +15,7 @@ export function installChannelRoutes(
 ) {
   apiRoute(app, "GET /channels", {}, async (req) => {
     const userId = signedIn(req).id;
-    const mainBotId = store.preferences(userId).mainBotId;
+    const mainBotId = store.personalState.preferences(userId).mainBotId;
     if (!mainBotId) return { channels: [] satisfies TopicChannel[] };
     const bots = await visibleBots(runtime, store, userId);
     const byId = new Map(bots.map((bot) => [bot.id, bot]));
@@ -53,12 +53,12 @@ export function installChannelRoutes(
     },
     async (req, body) => {
       const userId = signedIn(req).id;
-      const mainBotId = store.preferences(userId).mainBotId;
+      const mainBotId = store.personalState.preferences(userId).mainBotId;
       if (!mainBotId)
         throw httpError(409, "Choose a main assistant before creating topic channels.", {
           code: "main_required",
         });
-      const mainPresentation = store.presentation(mainBotId);
+      const mainPresentation = store.presentations.presentation(mainBotId);
       if (!mainEligible(mainPresentation, userId))
         throw httpError(409, "Your main assistant must be your own personal assistant.", {
           code: "main_not_personal",
@@ -93,7 +93,7 @@ export function installChannelRoutes(
         ownerId: userId,
       };
       const created = await runtime.saveBot(input);
-      store.savePresentation(created.id, {
+      store.presentations.savePresentation(created.id, {
         shared: false,
         ownerId: userId,
         ...(mainPresentation.avatar ? { avatar: mainPresentation.avatar } : {}),
@@ -115,7 +115,7 @@ export function installChannelRoutes(
         description: created.description ?? description,
         createdAt: new Date(record.createdAt).toISOString(),
       };
-      return { channel, bot: { ...created, ...store.presentation(created.id) } };
+      return { channel, bot: { ...created, ...store.presentations.presentation(created.id) } };
     },
   );
 }

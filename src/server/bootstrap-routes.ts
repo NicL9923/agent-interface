@@ -19,10 +19,10 @@ import type { Store } from "./store.js";
  * and so is a main assistant that is no longer their own personal one.
  */
 export function visiblePreferences(store: Store, userId: string): Preferences {
-  const value = store.preferences(userId);
+  const value = store.personalState.preferences(userId);
   const seen = (botId: string) => visibleTo(store, botId, userId);
   const main =
-    value.mainBotId && mainEligible(store.presentation(value.mainBotId), userId)
+    value.mainBotId && mainEligible(store.presentations.presentation(value.mainBotId), userId)
       ? value.mainBotId
       : undefined;
   return {
@@ -141,12 +141,12 @@ export function installBootstrapRoutes(
       : [];
     return {
       user,
-      household: store.users().filter((member) => allowedIdentity(config, member)),
+      household: store.accounts.users().filter((member) => allowedIdentity(config, member)),
       preferences,
       ...read,
       ...(channels.length ? { channels } : {}),
       csrfToken: req.csrfToken,
-      formKey: store.formKey(user.id),
+      formKey: store.accounts.formKey(user.id),
       vapidPublicKey: config.vapidPublicKey || undefined,
       nativeApp: config.nativeApp,
       ...(probeHarnesses ? { harnesses } : {}),
@@ -180,8 +180,8 @@ export function installBootstrapRoutes(
     },
     async (req, patch) => {
       const userId = signedIn(req).id;
-      const previous = store.preferences(userId);
-      store.savePreferences(
+      const previous = store.personalState.preferences(userId);
+      store.personalState.savePreferences(
         userId,
         partial(req) ? patched(previous, patch) : whole(previous, preferences.parse(req.body)),
       );
@@ -194,7 +194,10 @@ export function installBootstrapRoutes(
     { body: z.object({ modelFavorites: modelFavoriteList }).strict() },
     async (req, { modelFavorites }) => {
       const userId = signedIn(req).id;
-      store.savePreferences(userId, { ...store.preferences(userId), modelFavorites });
+      store.personalState.savePreferences(userId, {
+        ...store.personalState.preferences(userId),
+        modelFavorites,
+      });
       return { modelFavorites };
     },
   );

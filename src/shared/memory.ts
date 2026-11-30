@@ -1,5 +1,3 @@
-import { z } from "zod";
-
 /**
  * A bot's server-owned memory and skills, as the review screens see them. Every change is a revision: an applied
  * one is history that can be undone, a pending one is a proposal waiting for someone to approve or reject it.
@@ -92,7 +90,7 @@ export interface MemoryDecision {
   revision: WireRevision;
 }
 
-export const learningSettingsBody = z
-  .object({ autoApply: z.boolean(), sharePersonalMemory: z.boolean().optional() })
-  .strict();
-export type LearningSettingsUpdate = z.input<typeof learningSettingsBody>;
+export interface LearningSettingsUpdate {
+  autoApply: boolean;
+  sharePersonalMemory?: boolean;
+}

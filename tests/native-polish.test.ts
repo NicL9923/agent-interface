@@ -48,7 +48,7 @@ describe("native runtime polish: skills single source of truth, MCP OAuth callba
     cleanups.push(() => rmSync(workspaceRoot, { recursive: true, force: true }));
     const store = new Store(":memory:");
     cleanups.push(() => store.close());
-    const files = fileSigner(store.fileKeys());
+    const files = fileSigner(store.files.fileKeys());
     store.managedBots.upsertCredential({
       id: "cred-key",
       label: "OpenAI",
@@ -283,7 +283,7 @@ describe("native runtime polish: skills single source of truth, MCP OAuth callba
       store,
       drivers: { codex: stubDriver() },
       workspaceRoot: dir,
-      files: fileSigner(store.fileKeys()),
+      files: fileSigner(store.files.fileKeys()),
       sharedOsUser: "wildbots-shared",
     });
     cleanups.push(() => runtime.close());
@@ -351,7 +351,7 @@ describe("native runtime polish: skills single source of truth, MCP OAuth callba
     expect(store.managedBots.getManagedBot("household-two")?.ownerOsUser).toBe(userInfo().username);
 
     // Launch-time guard: an existing personal bot in SQLite with empty or sharedOsUser cannot launch.
-    store.user({ id: "one", email: "alice@example.test", name: "Alice" });
+    store.accounts.user({ id: "one", email: "alice@example.test", name: "Alice" });
     store.managedBots.upsertManagedBot({
       ...store.managedBots.getManagedBot("household-two")!,
       id: "stale-personal",
@@ -376,7 +376,7 @@ describe("native runtime polish: skills single source of truth, MCP OAuth callba
     cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
     const store = new Store(":memory:");
     cleanups.push(() => store.close());
-    store.user({ id: "one", email: "alice@example.test", name: "Alice" });
+    store.accounts.user({ id: "one", email: "alice@example.test", name: "Alice" });
     store.managedBots.upsertCredential({
       id: "cred-api",
       label: "API",
@@ -459,7 +459,7 @@ describe("native runtime polish: skills single source of truth, MCP OAuth callba
       store,
       drivers: { codex: streamingDriver },
       workspaceRoot: dir,
-      files: fileSigner(store.fileKeys()),
+      files: fileSigner(store.files.fileKeys()),
     });
     cleanups.push(() => runtime.close());
     const bot = await runtime.saveBot({

@@ -49,9 +49,9 @@ it("signs with the database's key and upgrades stored identifiers before the app
   started.database = join(directory, "app.sqlite");
   const { Store } = await import("../src/server/store.js");
   const seed = new Store(started.database);
-  seed.user({ id: "one", email: "one@example.test", name: "One" });
-  const oldKey = seed.fileKeys().current;
-  const oldSigner = fileSigner(seed.fileKeys());
+  seed.accounts.user({ id: "one", email: "one@example.test", name: "One" });
+  const oldKey = seed.files.fileKeys().current;
+  const oldSigner = fileSigner(seed.files.fileKeys());
   const { id } = oldSigner.signFile({
     path: "/workspace/staged/a.png",
     name: "a.png",
@@ -65,9 +65,9 @@ it("signs with the database's key and upgrades stored identifiers before the app
     .prepare("INSERT INTO metadata (key, value) VALUES (?, ?)")
     .run("file_key:newer001", "newer-secret-value-for-testing-key-rotation");
   seed.db.prepare("UPDATE metadata SET value = ? WHERE key = 'file_key_current'").run("newer001");
-  const key = seed.fileKeys().current;
+  const key = seed.files.fileKeys().current;
   expect(key.id).not.toBe(oldKey.id);
-  seed.saveDraft("one", "ranch", {
+  seed.drafts.saveDraft("one", "ranch", {
     text: "",
     attachments: [{ id, name: "a.png", mime: "image/png" }],
   });
@@ -76,7 +76,7 @@ it("signs with the database's key and upgrades stored identifiers before the app
   await import("../src/server/index.js");
 
   // The same database goes to the app, and the runtime signs with its key.
-  expect(started.store!.fileKeys().current).toEqual(key);
+  expect(started.store!.files.fileKeys().current).toEqual(key);
   expect(
     started.runtime!.files.signFile({
       path: "/b",
@@ -87,7 +87,7 @@ it("signs with the database's key and upgrades stored identifiers before the app
       version: 1,
     }).id,
   ).toMatch(new RegExp(`^v2\\.${key.id}\\.`));
-  expect(started.store!.draft("one", "ranch")!.attachments[0].id).toMatch(
+  expect(started.store!.drafts.draft("one", "ranch")!.attachments[0].id).toMatch(
     new RegExp(`^v2\\.${key.id}\\.`),
   );
   expect(started.log.info).toHaveBeenCalledWith(

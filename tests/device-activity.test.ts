@@ -51,9 +51,9 @@ async function app() {
 }
 /** Bearer headers for a native session written straight to the store, as the iOS app would send. */
 function nativeSignIn(store: Store, id: string) {
-  store.user({ id, name: id, email: `${id}@example.invalid` });
+  store.accounts.user({ id, name: id, email: `${id}@example.invalid` });
   const token = randomBytes(32).toString("base64url");
-  store.nativeSession(hash(token), id, Date.now() + 600_000);
+  store.accounts.nativeSession(hash(token), id, Date.now() + 600_000);
   return { authorization: `Bearer ${token}` };
 }
 const beat = (body: object) => ({
@@ -85,7 +85,7 @@ it("rejects malformed activity reports and names the field that failed", async (
       JSON.stringify(details),
     ).toBe(true);
   }
-  expect(store.activeDevices("one").size).toBe(0);
+  expect(store.devices.activeDevices("one").size).toBe(0);
   // The last millisecond before idle is still in use.
   expect(
     (
@@ -95,7 +95,7 @@ it("rejects malformed activity reports and names the field that failed", async (
       })
     ).statusCode,
   ).toBe(200);
-  expect([...store.activeDevices("one")]).toEqual([laptop]);
+  expect([...store.devices.activeDevices("one")]).toEqual([laptop]);
 });
 
 it("keeps a browser in use under its session, folds the ID to lowercase, and ends it at sign-out", async () => {
@@ -109,21 +109,21 @@ it("keeps a browser in use under its session, folds the ID to lowercase, and end
       })
     ).json(),
   ).toEqual({ ok: true });
-  expect([...store.activeDevices("one")]).toEqual([laptop]);
-  expect(store.activeDevices("two").size).toBe(0);
+  expect([...store.devices.activeDevices("one")]).toEqual([laptop]);
+  expect(store.devices.activeDevices("two").size).toBe(0);
   // Inactive ends only the device that says so.
-  store.deviceActivity("one", "other-session", tablet, "web", "active");
+  store.devices.deviceActivity("one", "other-session", tablet, "web", "active");
   expect(
     (await server.inject({ ...beat({ deviceId: tablet, state: "inactive" }), headers: one }))
       .statusCode,
   ).toBe(200);
-  expect([...store.activeDevices("one")]).toEqual([laptop]);
+  expect([...store.devices.activeDevices("one")]).toEqual([laptop]);
   // Another session's device outlives this sign-out.
-  store.deviceActivity("one", "other-session", phone, "web", "active");
+  store.devices.deviceActivity("one", "other-session", phone, "web", "active");
   expect(
     (await server.inject({ method: "POST", url: "/api/auth/logout", headers: one })).statusCode,
   ).toBe(200);
-  expect(store.activeDevices("one").has(laptop)).toBe(false);
+  expect(store.devices.activeDevices("one").has(laptop)).toBe(false);
   // Signing out removes its row at once rather than leaving it for retention.
   expect(
     store.db.prepare("SELECT 1 FROM device_activity WHERE device_id=?").get(laptop),
@@ -153,20 +153,20 @@ it("refuses another member's reports for a device until its account signs out th
     409,
     "This device is signed in to another household member. Sign out there first.",
   ]);
-  expect([...store.activeDevices("one")]).toEqual([phone]);
-  expect(store.activeDevices("two").size).toBe(0);
+  expect([...store.devices.activeDevices("one")]).toEqual([phone]);
+  expect(store.devices.activeDevices("two").size).toBe(0);
   // An inactive report from two changes nothing either.
   expect(
     (await server.inject({ ...beat({ deviceId: phone, state: "inactive" }), headers: two }))
       .statusCode,
   ).toBe(200);
-  expect([...store.activeDevices("one")]).toEqual([phone]);
+  expect([...store.devices.activeDevices("one")]).toEqual([phone]);
   // Stopping keeps the device one's while one stays signed in.
   expect(
     (await server.inject({ ...beat({ deviceId: phone, state: "inactive" }), headers: one }))
       .statusCode,
   ).toBe(200);
-  expect(store.activeDevices("one").size).toBe(0);
+  expect(store.devices.activeDevices("one").size).toBe(0);
   expect(
     (await server.inject({ ...beat({ deviceId: phone, state: "active" }), headers: two }))
       .statusCode,
@@ -179,7 +179,7 @@ it("refuses another member's reports for a device until its account signs out th
     (await server.inject({ ...beat({ deviceId: phone, state: "active" }), headers: two }))
       .statusCode,
   ).toBe(200);
-  expect([...store.activeDevices("two")]).toEqual([phone]);
+  expect([...store.devices.activeDevices("two")]).toEqual([phone]);
 });
 
 it("never lets a push registration hold a device, and frees one whose holder's session expired", async () => {
@@ -187,13 +187,13 @@ it("never lets a push registration hold a device, and frees one whose holder's s
   const one = signIn(store, origin, "one"),
     two = nativeSignIn(store, "two");
   // Member two names member one's browser on two's own subscription, and one's phone on two's push device.
-  store.subscribe(
+  store.notifications.subscribe(
     "two",
     { endpoint: "https://push.example.invalid/two", keys: { p256dh: "key", auth: "auth" } },
     laptop,
   );
-  store.nativeSession("two-phone", "two", Date.now() + 600_000);
-  store.registerNativeDevice("two", "two-phone", phone, "ab".repeat(32), "sandbox");
+  store.accounts.nativeSession("two-phone", "two", Date.now() + 600_000);
+  store.devices.registerNativeDevice("two", "two-phone", phone, "ab".repeat(32), "sandbox");
   // Neither blocks member one using them.
   expect(
     (await server.inject({ ...beat({ deviceId: laptop, state: "active" }), headers: one }))
@@ -203,10 +203,10 @@ it("never lets a push registration hold a device, and frees one whose holder's s
     (await server.inject({ ...beat({ deviceId: phone, state: "active" }), headers: one }))
       .statusCode,
   ).toBe(200);
-  expect(store.activeDevices("one")).toEqual(new Set([laptop, phone]));
+  expect(store.devices.activeDevices("one")).toEqual(new Set([laptop, phone]));
   // A shared browser whose holder's session expired without signing out is free to take, whatever
   // push labels still name it.
-  store.subscribe(
+  store.notifications.subscribe(
     "one",
     { endpoint: "https://push.example.invalid/one", keys: { p256dh: "key", auth: "auth" } },
     tablet,
@@ -228,33 +228,43 @@ it("never lets a push registration hold a device, and frees one whose holder's s
     (await server.inject({ ...beat({ deviceId: tablet, state: "active" }), headers: two }))
       .statusCode,
   ).toBe(200);
-  expect([...store.activeDevices("two")]).toEqual([tablet]);
+  expect([...store.devices.activeDevices("two")]).toEqual([tablet]);
 });
 
 it("counts a device as in use until five minutes after its last input and 45 seconds after its last beat", () => {
   const store = new Store(":memory:");
   try {
-    store.user({ id: "one", name: "one", email: "one@example.test" });
-    store.session("web-session", "one", "csrf", T + 3600_000);
+    store.accounts.user({ id: "one", name: "one", email: "one@example.test" });
+    store.accounts.session("web-session", "one", "csrf", T + 3600_000);
     // Input at T, then a beat 290 seconds later reporting that idle time.
-    store.deviceActivity("one", "web-session", laptop, "web", "active", 290_000, T + 290_000);
-    expect(store.activeDevices("one", T + deviceIdleMs - 1).has(laptop)).toBe(true);
-    expect(store.activeDevices("one", T + deviceIdleMs).has(laptop)).toBe(false);
+    store.devices.deviceActivity(
+      "one",
+      "web-session",
+      laptop,
+      "web",
+      "active",
+      290_000,
+      T + 290_000,
+    );
+    expect(store.devices.activeDevices("one", T + deviceIdleMs - 1).has(laptop)).toBe(true);
+    expect(store.devices.activeDevices("one", T + deviceIdleMs).has(laptop)).toBe(false);
     // Fresh input, then the beats stop.
-    store.deviceActivity("one", "web-session", laptop, "web", "active", 0, T + 400_000);
-    expect(store.activeDevices("one", T + 400_000 + deviceBeatTtl - 1).has(laptop)).toBe(true);
-    expect(store.activeDevices("one", T + 400_000 + deviceBeatTtl).has(laptop)).toBe(false);
+    store.devices.deviceActivity("one", "web-session", laptop, "web", "active", 0, T + 400_000);
+    expect(store.devices.activeDevices("one", T + 400_000 + deviceBeatTtl - 1).has(laptop)).toBe(
+      true,
+    );
+    expect(store.devices.activeDevices("one", T + 400_000 + deviceBeatTtl).has(laptop)).toBe(false);
     // A session that expired or was removed no longer counts, whatever its beats said.
-    store.deviceActivity("one", "web-session", laptop, "web", "active", 0, T);
-    expect(store.activeDevices("one", T).has(laptop)).toBe(true);
+    store.devices.deviceActivity("one", "web-session", laptop, "web", "active", 0, T);
+    expect(store.devices.activeDevices("one", T).has(laptop)).toBe(true);
     // Retention keeps a row its session still holds, however old its beat, and drops it once the session is gone.
-    store.session("web-session-2", "one", "csrf", T + 3600_000);
-    store.deviceActivity("one", "web-session-2", laptop, "web", "active", 0, T);
-    store.deviceActivity("one", "web-session-2", laptop, "web", "inactive", 0, T);
-    store.pruneRetention(T + 3_000_000);
+    store.accounts.session("web-session-2", "one", "csrf", T + 3600_000);
+    store.devices.deviceActivity("one", "web-session-2", laptop, "web", "active", 0, T);
+    store.devices.deviceActivity("one", "web-session-2", laptop, "web", "inactive", 0, T);
+    store.retention.pruneRetention(T + 3_000_000);
     expect(store.db.prepare("SELECT count(*) AS n FROM device_activity").get()).toEqual({ n: 1 });
     store.db.prepare("UPDATE sessions SET expires=? WHERE hash='web-session-2'").run(T + 3_000_001);
-    store.pruneRetention(T + 3_000_002);
+    store.retention.pruneRetention(T + 3_000_002);
     expect(store.db.prepare("SELECT count(*) AS n FROM device_activity").get()).toEqual({ n: 0 });
   } finally {
     store.close();
@@ -287,7 +297,7 @@ it("attaches a device only to the caller's own subscription, and forgets it when
       })
     ).statusCode,
   ).toBe(200);
-  expect(store.subscriptionDevices("one").size).toBe(0);
+  expect(store.notifications.subscriptionDevices("one").size).toBe(0);
   // Checking status names this browser's installation, for subscriptions made before device IDs.
   expect(
     (
@@ -299,7 +309,7 @@ it("attaches a device only to the caller's own subscription, and forgets it when
       })
     ).json(),
   ).toEqual({ registered: true });
-  expect(store.subscriptionDevices("one").get(endpoint)).toBe(laptop);
+  expect(store.notifications.subscriptionDevices("one").get(endpoint)).toBe(laptop);
   // Another member cannot relabel it.
   expect(
     (
@@ -311,7 +321,7 @@ it("attaches a device only to the caller's own subscription, and forgets it when
       })
     ).json(),
   ).toEqual({ registered: false });
-  expect(store.subscriptionDevices("one").get(endpoint)).toBe(laptop);
+  expect(store.notifications.subscriptionDevices("one").get(endpoint)).toBe(laptop);
   // An older client re-registering without an ID leaves it unlabelled rather than stale.
   expect(
     (
@@ -323,7 +333,7 @@ it("attaches a device only to the caller's own subscription, and forgets it when
       })
     ).statusCode,
   ).toBe(200);
-  expect(store.subscriptionDevices("one").size).toBe(0);
+  expect(store.notifications.subscriptionDevices("one").size).toBe(0);
   expect(
     (
       await server.inject({
@@ -334,10 +344,10 @@ it("attaches a device only to the caller's own subscription, and forgets it when
       })
     ).statusCode,
   ).toBe(200);
-  expect(store.subscriptionDevices("one").get(endpoint)).toBe(laptop);
+  expect(store.notifications.subscriptionDevices("one").get(endpoint)).toBe(laptop);
   // The store refuses a label for someone else's endpoint even without the route's check.
-  store.attachSubscriptionDevice("two", endpoint, tablet);
-  expect(store.subscriptionDevices("one").get(endpoint)).toBe(laptop);
+  store.notifications.attachSubscriptionDevice("two", endpoint, tablet);
+  expect(store.notifications.subscriptionDevices("one").get(endpoint)).toBe(laptop);
   expect(
     (
       await server.inject({
@@ -375,18 +385,19 @@ function household(options: { webDevice?: string | null } = {}) {
   const store = new Store(":memory:");
   const config = loadConfig({ HOUSEHOLD_EMAILS: "one@example.test,two@example.test" });
   config.apns = apns();
-  for (const id of ["one", "two"]) store.user({ id, name: id, email: `${id}@example.test` });
-  store.participate("run", "one");
-  store.session("web-session", "one", "csrf", Date.now() + 3600_000);
-  store.nativeSession("phone-session", "one", Date.now() + 3600_000);
-  store.subscribe(
+  for (const id of ["one", "two"])
+    store.accounts.user({ id, name: id, email: `${id}@example.test` });
+  store.submissions.participate("run", "one");
+  store.accounts.session("web-session", "one", "csrf", Date.now() + 3600_000);
+  store.accounts.nativeSession("phone-session", "one", Date.now() + 3600_000);
+  store.notifications.subscribe(
     "one",
     { endpoint: web, keys: { p256dh: "key", auth: "auth" } },
     options.webDevice === null ? undefined : (options.webDevice ?? laptop),
   );
-  store.registerNativeDevice("one", "phone-session", phone, "ab".repeat(32), "sandbox");
+  store.devices.registerNativeDevice("one", "phone-session", phone, "ab".repeat(32), "sandbox");
   // Read once before, so a new reply counts on the badge.
-  store.chatPresence("one", "shared", "earlier", "left", Date.now() - 60_000);
+  store.notifications.chatPresence("one", "shared", "earlier", "left", Date.now() - 60_000);
   const sent = {
     web: [] as string[],
     native: [] as string[],
@@ -432,7 +443,13 @@ function household(options: { webDevice?: string | null } = {}) {
     },
   );
   const use = (deviceId: string, session = deviceId === phone ? "phone-session" : "web-session") =>
-    store.deviceActivity("one", session, deviceId, deviceId === phone ? "ios" : "web", "active");
+    store.devices.deviceActivity(
+      "one",
+      session,
+      deviceId,
+      deviceId === phone ? "ios" : "web",
+      "active",
+    );
   return { store, worker, sent, fail, use };
 }
 const endpoints = (store: Store, id: string) =>
@@ -448,15 +465,15 @@ it("alerts only the device in use and sets the badge on the others", async () =>
   const { store, worker, sent, use } = household();
   try {
     use(laptop);
-    store.recordEvents([reply("routed")], "cursor");
+    store.events.recordEvents([reply("routed")], "cursor");
     await worker.tick();
     expect(sent.web).toEqual([web]);
     expect(sent.native).toEqual([]);
     expect(sent.badges).toEqual([{ device: phone, badge: 1 }]);
     expect(endpoints(store, "routed")).toEqual([web, `skipped:apns:sandbox:${"ab".repeat(32)}`]);
-    expect(store.outbox()).toHaveLength(0);
+    expect(store.notifications.outbox()).toHaveLength(0);
     // Reading it on the laptop lowers the quiet phone's badge, with nothing there to clear.
-    store.chatPresence("one", "shared", "laptop-tab", "left");
+    store.notifications.chatPresence("one", "shared", "laptop-tab", "left");
     await worker.tick();
     expect(sent.clears).toEqual([]);
     expect(sent.badges).toEqual([
@@ -476,11 +493,11 @@ it("alerts every device in use when there are two, and every device when none is
   try {
     use(laptop);
     use(phone);
-    store.recordEvents([reply("both")], "cursor");
+    store.events.recordEvents([reply("both")], "cursor");
     await worker.tick();
     expect([sent.web, sent.native, sent.badges]).toEqual([[web], [`${phone}:both`], []]);
     // Five minutes without input on both: back to every device.
-    store.deviceActivity(
+    store.devices.deviceActivity(
       "one",
       "web-session",
       laptop,
@@ -489,8 +506,8 @@ it("alerts every device in use when there are two, and every device when none is
       deviceIdleMs - 1,
       Date.now() - 1,
     );
-    store.deviceActivity("one", "phone-session", phone, "ios", "inactive");
-    store.recordEvents([reply("nobody")], "cursor");
+    store.devices.deviceActivity("one", "phone-session", phone, "ios", "inactive");
+    store.events.recordEvents([reply("nobody")], "cursor");
     await worker.tick();
     expect([sent.web, sent.native, sent.badges]).toEqual([
       [web, web],
@@ -508,14 +525,14 @@ it("falls back to every device when the device in use has a dead subscription", 
   try {
     use(laptop);
     fail.web = Object.assign(new Error("Gone"), { statusCode: 410 });
-    store.recordEvents([reply("dead")], "cursor");
+    store.events.recordEvents([reply("dead")], "cursor");
     await worker.tick();
     expect(sent.native).toEqual([`${phone}:dead`]);
     expect(sent.badges).toEqual([]);
-    expect(store.subscriptions("one")).toEqual([]);
+    expect(store.notifications.subscriptions("one")).toEqual([]);
     // The dead endpoint is recorded apart, never as shown.
     expect(endpoints(store, "dead")).toEqual([`apns:sandbox:${"ab".repeat(32)}`, `dead:${web}`]);
-    expect(store.outbox()).toHaveLength(0);
+    expect(store.notifications.outbox()).toHaveLength(0);
   } finally {
     await worker.stop();
     store.close();
@@ -527,7 +544,7 @@ it("falls back on a passing failure on the device in use, then retries only that
   try {
     use(laptop);
     fail.web = Object.assign(new Error("Busy"), { statusCode: 503 });
-    store.recordEvents([reply("flaky")], "cursor");
+    store.events.recordEvents([reply("flaky")], "cursor");
     await worker.tick();
     expect([sent.web, sent.native]).toEqual([[], [`${phone}:flaky`]]);
     expect(store.db.prepare("SELECT state FROM outbox").get()).toEqual({ state: "pending" });
@@ -535,7 +552,7 @@ it("falls back on a passing failure on the device in use, then retries only that
     store.db.prepare("UPDATE outbox SET next_attempt=0").run();
     await worker.tick();
     expect([sent.web, sent.native, sent.badges]).toEqual([[web], [`${phone}:flaky`], []]);
-    expect(store.outbox()).toHaveLength(0);
+    expect(store.notifications.outbox()).toHaveLength(0);
   } finally {
     await worker.stop();
     store.close();
@@ -547,7 +564,7 @@ it("treats a subscription from a client without a device ID as never in use", as
   try {
     // The browser beats, but its subscription never named the installation: nothing is routed.
     use(laptop);
-    store.recordEvents([reply("old-client")], "cursor");
+    store.events.recordEvents([reply("old-client")], "cursor");
     await worker.tick();
     expect([sent.web, sent.native, sent.badges]).toEqual([[web], [`${phone}:old-client`], []]);
   } finally {
@@ -560,7 +577,7 @@ it("sends security alerts to every device even while one is in use", async () =>
   const { store, worker, sent, use } = household();
   try {
     use(laptop);
-    store.queueNotification("security-event", "one", {
+    store.notifications.queueNotification("security-event", "one", {
       title: "New sign-in",
       body: "Check it",
       url: "/",
@@ -579,8 +596,8 @@ it("returns to every device when the device in use signs out", async () => {
   const { store, worker, sent, use } = household();
   try {
     use(phone);
-    store.deleteNativeSession("phone-session");
-    store.recordEvents([reply("signed-out")], "cursor");
+    store.accounts.deleteNativeSession("phone-session");
+    store.events.recordEvents([reply("signed-out")], "cursor");
     await worker.tick();
     // The phone's registration went with its session; the browser gets the alert.
     expect([sent.web, sent.native, sent.badges]).toEqual([[web], [], []]);
@@ -595,15 +612,15 @@ it("never retries a quiet device's badge, but drops a token Apple says is dead",
   try {
     use(laptop);
     fail.badge = new Error("Network down");
-    store.recordEvents([reply("badge-fails")], "cursor");
+    store.events.recordEvents([reply("badge-fails")], "cursor");
     await worker.tick();
     expect(sent.web).toEqual([web]);
-    expect(store.outbox()).toHaveLength(0);
-    expect(store.nativeDevices("one", "sandbox")).toHaveLength(1);
+    expect(store.notifications.outbox()).toHaveLength(0);
+    expect(store.devices.nativeDevices("one", "sandbox")).toHaveLength(1);
     fail.badge = new ApnsError("APNs rejected badge update (410)", 410, "Unregistered");
-    store.recordEvents([reply("badge-dead")], "cursor");
+    store.events.recordEvents([reply("badge-dead")], "cursor");
     await worker.tick();
-    expect(store.nativeDevices("one", "sandbox")).toEqual([]);
+    expect(store.devices.nativeDevices("one", "sandbox")).toEqual([]);
     expect(sent.badges).toEqual([]);
   } finally {
     await worker.stop();
@@ -670,18 +687,22 @@ it("drops a Safari subscription Apple calls a bad token, but keeps one after any
       statusCode: 400,
       body: '{"reason":"BadDeviceToken"}',
     });
-    store.recordEvents([reply("apple-dead")], "cursor");
+    store.events.recordEvents([reply("apple-dead")], "cursor");
     await worker.tick();
-    expect(store.subscriptions("one")).toEqual([]);
+    expect(store.notifications.subscriptions("one")).toEqual([]);
     expect(sent.native).toEqual([`${phone}:apple-dead`]);
-    store.subscribe("one", { endpoint: web, keys: { p256dh: "key", auth: "auth" } }, laptop);
+    store.notifications.subscribe(
+      "one",
+      { endpoint: web, keys: { p256dh: "key", auth: "auth" } },
+      laptop,
+    );
     fail.web = Object.assign(new Error("Received unexpected response code"), {
       statusCode: 400,
       body: '{"reason":"BadPayload"}',
     });
-    store.recordEvents([reply("apple-other")], "cursor");
+    store.events.recordEvents([reply("apple-other")], "cursor");
     await worker.tick();
-    expect(store.subscriptions("one")).toHaveLength(1);
+    expect(store.notifications.subscriptions("one")).toHaveLength(1);
   } finally {
     await worker.stop();
     store.close();

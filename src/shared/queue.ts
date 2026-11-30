@@ -1,5 +1,3 @@
-import { z } from "zod";
-import { MAX_MESSAGE_TEXT } from "./api.js";
 import type { FileRef } from "./types.js";
 
 /**
@@ -48,26 +46,19 @@ export interface WireQueueItem extends Omit<QueueItem, "createdAt"> {
   createdAt: string;
 }
 
-export const queueListQuery = z.strictObject({
-  includeSettled: z
-    .enum(["true", "false"])
-    .transform((value) => value === "true")
-    .optional(),
-});
-export type QueueListRequest = z.output<typeof queueListQuery>;
+export interface QueueListRequest {
+  includeSettled?: boolean;
+}
 export interface QueueListResponse {
   items: WireQueueItem[];
   conversationVersion: number;
 }
 
-export const queueEditBody = z.strictObject({ text: z.string().max(MAX_MESSAGE_TEXT) });
-export type QueueEditRequest = z.input<typeof queueEditBody>;
+export interface QueueEditRequest {
+  text: string;
+}
 
-export const queueReorderBody = z.union([
-  z.strictObject({ beforeItemId: z.string().min(1).nullable() }),
-  z.strictObject({ toEnd: z.literal(true) }),
-]);
-export type QueueReorderRequest = z.input<typeof queueReorderBody>;
+export type QueueReorderRequest = { beforeItemId: string | null } | { toEnd: true };
 export type QueueMutationResponse = WireQueueItem & QueueListResponse;
 export type QueueEditResponse = QueueMutationResponse;
 export type QueueReorderResponse = QueueMutationResponse;

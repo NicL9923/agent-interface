@@ -10,7 +10,6 @@ import type { MacDevice } from "./store-macs.js";
 import type { LinkedMacs } from "../shared/mac.js";
 import { MAX_MACS } from "./store-macs.js";
 import { rawDataText } from "./raw-data-text.js";
-import { timingSafeEqualText } from "./timing-safe.js";
 
 /**
  * WildBots for Mac: linked Macs that personal assistants can ask to act, unattended when the
@@ -164,8 +163,6 @@ export const directLoopback = (req: FastifyRequest) =>
     (name) => name === "forwarded" || name.startsWith("x-forwarded-") || name === "x-real-ip",
   );
 
-const sameKey = (supplied: string, expected: string) => timingSafeEqualText(supplied, expected);
-
 /** The live links and the invocations waiting on them. One instance per app. */
 export class MacBroker {
   private readonly links = new Map<string, Link>();
@@ -309,7 +306,7 @@ export class MacBroker {
   /** Drops links that went quiet, links whose person left the household, and pings the rest. */
   heartbeat() {
     for (const link of [...this.links.values()]) {
-      const user = this.store.getUser(link.device.userId);
+      const user = this.store.accounts.getUser(link.device.userId);
       if (
         !user ||
         !allowedIdentity(this.config, user) ||
@@ -360,10 +357,10 @@ export class MacBroker {
 
   /** Answers one request from the Hermes add-on. Never throws for a refusal; refusals are outcomes. */
   async invoke(request: Invocation): Promise<LinkOutcome> {
-    const presentation = this.store.presentation(request.assistantId);
+    const presentation = this.store.presentations.presentation(request.assistantId);
     const owner =
       presentation.shared === false && presentation.ownerId
-        ? this.store.getUser(presentation.ownerId)
+        ? this.store.accounts.getUser(presentation.ownerId)
         : undefined;
     if (!owner || !allowedIdentity(this.config, owner))
       return failure(
@@ -539,7 +536,7 @@ export function installMacLink(app: FastifyInstance, config: Config, store: Stor
     if (!req.nativeSessionHash)
       throw httpError(403, "Link a Mac from WildBots for Mac.", { code: "native_required" });
     if (!available()) throw httpError(409, unavailable, { code: "link_unavailable" });
-    const confirmed = store.nativeSessionConfirmedAt(req.nativeSessionHash);
+    const confirmed = store.accounts.nativeSessionConfirmedAt(req.nativeSessionHash);
     if (!confirmed || Date.now() - confirmed > CONFIRMATION_WINDOW)
       throw httpError(403, "Sign in again to link this Mac.", { code: "confirmation_required" });
     const body = enrollment.parse(req.body);
@@ -632,7 +629,7 @@ export function installMacLink(app: FastifyInstance, config: Config, store: Stor
       socket.close(4401, "This Mac is not linked");
       return;
     }
-    const user = store.getUser(device.userId);
+    const user = store.accounts.getUser(device.userId);
     if (!user || !allowedIdentity(config, user)) {
       socket.close(4403, "This Mac's owner is not a household member");
       return;
@@ -655,30 +652,6 @@ export function installMacLink(app: FastifyInstance, config: Config, store: Stor
     broker.revoked(device.id);
     app.log.info({ deviceId: device.id, userId: device.userId }, "Mac unlinked itself");
     return { ok: true };
-  });
-
-  app.post("/api/agent-link/mac", { bodyLimit: 2 * 1024 * 1024 }, async (req, reply) => {
-    const key = config.macLinkKey;
-    const supplied = /^Bearer ([A-Za-z0-9_-]{43})$/.exec(req.headers.authorization ?? "")?.[1];
-    if (
-      !key ||
-      !supplied ||
-      !directLoopback(req) ||
-      req.headers.origin !== undefined ||
-      req.headers.cookie !== undefined ||
-      !sameKey(supplied, key)
-    )
-      return reply
-        .code(401)
-        .send({ error: "Mac link authentication required", code: "link_auth_required" });
-    const parsed = invocation.safeParse(req.body);
-    if (!parsed.success)
-      return reply.code(400).send({
-        error: "Invalid Mac link request",
-        code: "invalid_request",
-        issues: parsed.error.issues.map((issue) => issue.path.join(".")),
-      });
-    return broker.invoke(parsed.data);
   });
 
   app.addHook("onClose", async () => broker.close());

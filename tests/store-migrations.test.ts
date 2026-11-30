@@ -84,11 +84,16 @@ describe("store migrations", () => {
   it("upgrades an unversioned installation in place without losing rows", () => {
     const store = open(legacyDatabase());
     expect(version(store.db)).toBe(schemaVersion);
-    expect(store.getSession("session-hash")).toMatchObject({ userId: "one", csrf: "csrf" });
-    expect(store.submissionForMessage("ranch", "message-1")?.input.requestId).toBe(
+    expect(store.accounts.getSession("session-hash")).toMatchObject({
+      userId: "one",
+      csrf: "csrf",
+    });
+    expect(store.submissions.submissionForMessage("ranch", "message-1")?.input.requestId).toBe(
       "accepted-request",
     );
-    expect(store.pending().map((row) => row.input.requestId)).toEqual(["uncertain-request"]);
+    expect(store.submissions.pending().map((row) => row.input.requestId)).toEqual([
+      "uncertain-request",
+    ]);
     expect(columns(store.db, "outbox")).toEqual(
       expect.arrayContaining(["created_at", "last_error"]),
     );
@@ -105,7 +110,7 @@ describe("store migrations", () => {
     expect(created["outbox-1"]).toBe(1234);
     expect(created["outbox-untimed"]).toBeGreaterThan(Date.now() - 60_000);
     // Drafts saved before revisions start at revision 0, so a client's first base matches.
-    expect(store.draft("one", "ranch")).toEqual({
+    expect(store.drafts.draft("one", "ranch")).toEqual({
       text: "Unsent before the upgrade",
       attachments: [],
       revision: 0,
@@ -113,7 +118,7 @@ describe("store migrations", () => {
       sentRevision: 0,
     });
     expect(
-      store.saveDraft("one", "ranch", { text: "Edited after", attachments: [] }, 0),
+      store.drafts.saveDraft("one", "ranch", { text: "Edited after", attachments: [] }, 0),
     ).toMatchObject({ saved: true, draft: { revision: 1 } });
   });
 
@@ -123,10 +128,13 @@ describe("store migrations", () => {
     legacy.prepare("INSERT INTO metadata VALUES('event_cursor',?)").run("cursor-41");
     legacy.close();
     const store = open(path);
-    expect([store.cursor(defaultEventSource), store.cursor("codex")]).toEqual(["cursor-41", ""]);
-    store.recordEvents([], "codex-3", "codex");
-    store.recordEvents([], "cursor-42", defaultEventSource);
-    expect([store.cursor(defaultEventSource), store.cursor("codex")]).toEqual([
+    expect([store.events.cursor(defaultEventSource), store.events.cursor("codex")]).toEqual([
+      "cursor-41",
+      "",
+    ]);
+    store.events.recordEvents([], "codex-3", "codex");
+    store.events.recordEvents([], "cursor-42", defaultEventSource);
+    expect([store.events.cursor(defaultEventSource), store.events.cursor("codex")]).toEqual([
       "cursor-42",
       "codex-3",
     ]);
@@ -166,7 +174,7 @@ describe("store migrations", () => {
     stores.pop();
     const store = open(path);
     expect(version(store.db)).toBe(schemaVersion);
-    expect(store.getSession("session-hash")).toBeDefined();
+    expect(store.accounts.getSession("session-hash")).toBeDefined();
   });
 
   it("refuses a database written by a newer release", () => {
@@ -283,7 +291,9 @@ describe("rollback to the previous release", () => {
     db.close();
     const store = open(path);
     expect(version(store.db)).toBe(previousRelease.schemaVersion);
-    expect(store.visibilityPeriods("ranch")).toEqual([{ startedAt: 0, ownerId: "one" }]);
+    expect(store.presentations.visibilityPeriods("ranch")).toEqual([
+      { startedAt: 0, ownerId: "one" },
+    ]);
   });
 
   it("opens a database the previous release wrote", () => {
@@ -304,14 +314,16 @@ describe("rollback to the previous release", () => {
     );
     db.close();
     const store = open(path);
-    expect(store.draft("one", "ranch")).toEqual({
+    expect(store.drafts.draft("one", "ranch")).toEqual({
       text: "Written before the upgrade",
       attachments: [],
       revision: 0,
       reason: "edit",
       sentRevision: 0,
     });
-    expect(store.saveDraft("one", "ranch", { text: "Edited", attachments: [] }, 0)).toMatchObject({
+    expect(
+      store.drafts.saveDraft("one", "ranch", { text: "Edited", attachments: [] }, 0),
+    ).toMatchObject({
       saved: true,
       draft: { revision: 1 },
     });

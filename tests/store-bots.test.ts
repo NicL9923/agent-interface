@@ -431,13 +431,11 @@ describe("managed bot repository", () => {
     expect(bots.getCredential(subscription.id)).toBeUndefined();
   });
 
-  it("routes all bots on the native harness runtime", () => {
+  it("updates a managed bot's harness and model when its credential supports it", () => {
     const bots = open().managedBots;
     const id = personalBot.id;
-    expect(bots.runtimeIdForBot(id)).toBe("harness");
     bots.upsertCredential(apiKey);
     bots.upsertManagedBot({ ...personalBot, credentialId: apiKey.id, shared: true });
-    expect(bots.runtimeIdForBot(id)).toBe("harness");
     expect(bots.setBotHarness(id, "pi", "different-model", 30)).toMatchObject({
       harness: "pi",
       model: "different-model",
@@ -446,9 +444,6 @@ describe("managed bot repository", () => {
       createdAt: 20,
       updatedAt: 30,
     });
-    expect(bots.runtimeIdForBot(id)).toBe("harness");
-    bots.upsertManagedBot({ ...personalBot, credentialId: apiKey.id, archivedAt: 50 });
-    expect(bots.runtimeIdForBot(id)).toBe("harness");
   });
 
   it("refuses a harness change when the bot is missing or its credential does not support the new harness", () => {

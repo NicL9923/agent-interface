@@ -15,8 +15,8 @@ const headnetVault = config.headnetVault
   ? createHeadnetVaultClient(config.headnetVault)
   : undefined;
 const store = new Store(config.database, { headnetVault });
-const files = fileSigner(store.fileKeys());
-const references = store.upgradeFileReferences(files);
+const files = fileSigner(store.files.fileKeys());
+const references = store.files.upgradeFileReferences(files);
 const server = await composeServerRuntime({ config, store, files });
 // pino writes JSON lines to stdout; systemd keeps them in journald.
 const { app, directRoutes, macs } = await createApp(

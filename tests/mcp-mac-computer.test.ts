@@ -53,12 +53,12 @@ function macFixture() {
   const broker = new MacBroker(store, config, Fastify().log);
   macFixtures.push({ broker, store });
   for (const ctx of [one, two]) {
-    store.user({
+    store.accounts.user({
       id: ctx.ownerId,
       name: ctx.ownerId,
       email: `${ctx.ownerId.slice(6)}@localhost.invalid`,
     });
-    store.savePresentation(ctx.botId, { shared: false, ownerId: ctx.ownerId });
+    store.presentations.savePresentation(ctx.botId, { shared: false, ownerId: ctx.ownerId });
   }
   const own = store.macs.enroll(one.ownerId, { name: "Studio" })!.device;
   const other = store.macs.enroll(two.ownerId, { name: "Other desk" })!.device;
@@ -156,7 +156,7 @@ describe("direct Mac MCP tools", () => {
       );
     };
     await refused({ ...one, ownerId: two.ownerId });
-    store.savePresentation(one.botId, { shared: true, ownerId: one.ownerId });
+    store.presentations.savePresentation(one.botId, { shared: true, ownerId: one.ownerId });
     await refused(one);
   });
 

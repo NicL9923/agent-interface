@@ -59,7 +59,7 @@ it("records the Google token time at sign-in and confirms only a fresh token for
       payload: { credential: "token" },
     }),
   );
-  expect(store.sessionConfirmedAt(hash(token))).toBe(identity.iat * 1000);
+  expect(store.accounts.sessionConfirmedAt(hash(token))).toBe(identity.iat * 1000);
   const confirm = (extra: Record<string, string> = headers) =>
     app.inject({
       method: "POST",
@@ -74,11 +74,11 @@ it("records the Google token time at sign-in and confirms only a fresh token for
   expect((await confirm()).statusCode).toBe(403);
   identity = { ...identity, sub: "family-sub", iat: seconds() - 11 * 60 };
   expect((await confirm()).statusCode).toBe(401);
-  expect(store.sessionConfirmedAt(hash(token))).toBe(signedInAt);
+  expect(store.accounts.sessionConfirmedAt(hash(token))).toBe(signedInAt);
   identity = { ...identity, iat: seconds() - 60 };
   const confirmed = await confirm();
   expect(confirmed.statusCode).toBe(200);
-  expect(store.sessionConfirmedAt(hash(token))).toBe(identity.iat * 1000);
+  expect(store.accounts.sessionConfirmedAt(hash(token))).toBe(identity.iat * 1000);
   expect(confirmed.json().confirmedAt).toBe(new Date(identity.iat * 1000).toISOString());
 });
 
@@ -93,7 +93,7 @@ it("confirms a local development session only for the same member on loopback", 
       payload: { member: "one" },
     }),
   );
-  expect(store.sessionConfirmedAt(hash(token))).toBeGreaterThanOrEqual(before);
+  expect(store.accounts.sessionConfirmedAt(hash(token))).toBeGreaterThanOrEqual(before);
   store.db.prepare("DELETE FROM session_confirmations").run();
   const confirm = (member: string, remoteAddress = "127.0.0.1") =>
     app.inject({
@@ -105,9 +105,9 @@ it("confirms a local development session only for the same member on loopback", 
     });
   expect((await confirm("two")).statusCode).toBe(403);
   expect((await confirm("one", "192.0.2.10")).statusCode).toBe(403);
-  expect(store.sessionConfirmedAt(hash(token))).toBeUndefined();
+  expect(store.accounts.sessionConfirmedAt(hash(token))).toBeUndefined();
   expect((await confirm("one")).statusCode).toBe(200);
-  expect(store.sessionConfirmedAt(hash(token))).toBeGreaterThanOrEqual(before);
+  expect(store.accounts.sessionConfirmedAt(hash(token))).toBeGreaterThanOrEqual(before);
 });
 
 it("sends the document policy on pages, the API policy on JSON, and leaves files and existing policies alone", async () => {

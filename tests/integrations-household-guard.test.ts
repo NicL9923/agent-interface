@@ -47,7 +47,7 @@ async function setup() {
     APP_DATABASE: ":memory:",
     GOOGLE_CLIENT_ID: "fixture-client",
     HOUSEHOLD_EMAILS: "admin@example.invalid,member@example.invalid",
-    HERMES_INTEGRATION_ADMINS: "admin@example.invalid",
+    INTEGRATION_ADMINS: "admin@example.invalid",
   });
   let integrations!: ReturnType<typeof createNativeIntegrationsHandler>;
   const runtime = fakeRuntime({
@@ -77,7 +77,7 @@ async function setup() {
   });
   store.managedBots.upsertManagedBot(bot("shared-bot", { shared: true }));
   store.managedBots.upsertManagedBot(bot("member-bot", { shared: false, ownerId: "member" }));
-  store.savePresentation("member-bot", { shared: false, ownerId: "member" });
+  store.presentations.savePresentation("member-bot", { shared: false, ownerId: "member" });
   integrations = createNativeIntegrationsHandler({
     store,
     requireBot: (id) => {

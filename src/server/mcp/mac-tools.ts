@@ -83,7 +83,7 @@ export function toolDefinition(
 export type MacLinkRelay = Pick<MacBroker, "invoke">;
 
 type MacAction = Parameters<MacLinkRelay["invoke"]>[0]["action"];
-type MacStore = Pick<Store, "presentation"> & { macs: Pick<Store["macs"], "linked"> };
+type MacStore = Pick<Store, "presentations"> & { macs: Pick<Store["macs"], "linked"> };
 
 const device = z.string().min(1).max(200).describe("A Mac's name from mac_list, or its ID.");
 const path = z.string().min(1).max(4096);
@@ -168,7 +168,7 @@ export function createMacMcpTools({
 }): McpToolProvider {
   const personalOwner = (ctx: McpToolContext) => {
     if (ctx.shared !== false || !ctx.ownerId) return undefined;
-    const current = store.presentation(ctx.botId);
+    const current = store.presentations.presentation(ctx.botId);
     return current.shared === false && current.ownerId === ctx.ownerId ? ctx.ownerId : undefined;
   };
 

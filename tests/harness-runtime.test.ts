@@ -149,8 +149,8 @@ async function setup({ disk = false } = {}) {
     drivers: { codex, "claude-code": claude },
     workspaceRoot: join(directory, "sandbox"),
   };
-  const files = fileSigner(store.fileKeys(), undefined);
-  store.user({ id: "sam", name: "Sam", email: "sam@example.net" });
+  const files = fileSigner(store.files.fileKeys());
+  store.accounts.user({ id: "sam", name: "Sam", email: "sam@example.net" });
   for (const [id, harness, vendor] of [
     ["codex-subscription", "codex", "openai"],
     ["claude-subscription", "claude-code", "anthropic"],
@@ -216,15 +216,9 @@ describe("native harness runtime", () => {
   it("streams text, reasoning, and tools through watchers and persists the reply", async () => {
     const { runtime, store, planner, codex } = await setup();
     const notices: (string | undefined)[] = [];
-    const frames: string[] = [];
     const roster = vi.fn();
     const unwatch = runtime.watch(planner.id, (notice) => notices.push(notice));
     const offRoster = runtime.watchRoster(roster);
-    runtime.watchTurns({
-      frame: (_id, event) => frames.push(event),
-      run: () => {},
-      disconnected: () => {},
-    });
     const sent = await runtime.submit(submission(planner.id, "first", "Build a plan"));
     const session = await nextSession(codex, sent.runId);
     const turnId = sent.runId!;
@@ -265,7 +259,6 @@ describe("native harness runtime", () => {
     expect(store.transcripts.syncState(planner.id)?.canonicalSource).toBe("local");
     expect(store.events.runOutcome(planner.id, turnId)).toBe("completed");
     expect(notices).toContain("inflight");
-    expect(frames).toEqual(["start", "text", "text", "text", "end"]);
     expect(roster).toHaveBeenCalled();
     unwatch();
     offRoster();
@@ -532,7 +525,7 @@ describe("native harness runtime", () => {
       ...options,
       drivers: { codex: driver },
       store: reopened,
-      files: fileSigner(reopened.fileKeys(), undefined),
+      files: fileSigner(reopened.files.fileKeys()),
     });
     cleanups.push(async () => {
       try {
@@ -654,7 +647,7 @@ describe("native harness runtime", () => {
       message: "This sender is not registered.",
     });
     expect(store.queue.list(bot.id)).toEqual([]);
-    store.user({ id: "friend", name: "Friend", email: "friend@example.net" });
+    store.accounts.user({ id: "friend", name: "Friend", email: "friend@example.net" });
     const start = await runtime.submit({ ...submission(bot.id, "shared"), senderId: "friend" });
     await nextSession(codex, start.runId);
     expect(codex.opened[0].spec.env).toEqual({ OPENAI_API_KEY: "selected-key" });
@@ -807,25 +800,26 @@ describe("native harness runtime", () => {
     await runtime.deleteRoutine(created.id, planner.id);
     expect(await runtime.routines(planner.id)).toEqual([]);
 
-    store.memory.importItems(planner.id, {
-      entries: [
-        {
-          kind: "user",
-          key: "pref",
-          content: "Nicolas prefers concise updates.",
-          reason: "imported",
-        },
-      ],
-      skills: [
-        {
-          slug: "ops-check",
-          title: "Ops Check",
-          description: "Check VPS health",
-          body: "# Ops",
-          reason: "imported",
-        },
-      ],
-    });
+    const memOut = store.memory.proposeMemoryEdit(
+      planner.id,
+      { op: "add", kind: "user", key: "pref", content: "Nicolas prefers concise updates." },
+      { origin: "learning", reason: "imported" },
+    );
+    if (memOut.status === "pending")
+      store.memory.approveProposal(planner.id, memOut.revision.id, "user:test");
+    const skillOut = store.memory.proposeSkillEdit(
+      planner.id,
+      {
+        op: "create",
+        slug: "ops-check",
+        title: "Ops Check",
+        description: "Check VPS health",
+        body: "# Ops",
+      },
+      { origin: "learning", reason: "imported" },
+    );
+    if (skillOut.status === "pending")
+      store.memory.approveSkillProposal(planner.id, skillOut.revision.id, "user:test");
     const sent = await runtime.submit(submission(planner.id, "with-memory", "hi"));
     await nextSession(codex, sent.runId);
     expect(codex.opened.at(-1)?.spec.systemPrompt).toContain("Nicolas prefers concise updates.");
@@ -883,8 +877,8 @@ describe("native harness runtime", () => {
     vi.stubEnv("OPENROUTER_API_KEY", "synthetic-openrouter-key");
     const directory = await mkdtemp(join(tmpdir(), "harness-fallback-"));
     const store = new Store(":memory:");
-    const files = fileSigner(store.fileKeys(), undefined);
-    store.user({ id: "sam", name: "Sam", email: "sam@example.net" });
+    const files = fileSigner(store.files.fileKeys());
+    store.accounts.user({ id: "sam", name: "Sam", email: "sam@example.net" });
     store.managedBots.upsertCredential({
       id: "agy-sub",
       label: "Antigravity sub",
@@ -1051,9 +1045,9 @@ describe("native harness runtime", () => {
     vi.stubEnv("OPENROUTER_API_KEY", "synthetic-openrouter-key");
     const directory = await mkdtemp(join(tmpdir(), "harness-agy-inline-fb-"));
     const store = new Store(":memory:");
-    const files = fileSigner(store.fileKeys(), undefined);
-    store.user({ id: "kim", name: "Kim", email: "kim@example.net" });
-    store.user({ id: "nic", name: "Nic", email: "nic@example.net" });
+    const files = fileSigner(store.files.fileKeys());
+    store.accounts.user({ id: "kim", name: "Kim", email: "kim@example.net" });
+    store.accounts.user({ id: "nic", name: "Nic", email: "nic@example.net" });
     store.managedBots.upsertCredential({
       id: "nic-agy-sub",
       label: "Antigravity sub",
@@ -1131,8 +1125,8 @@ describe("native harness runtime", () => {
   it("exposes liveVoice, realtimeSession, transcribeVoice, and synthesizeVoice when a voice delegate is wired", async () => {
     const directory = await mkdtemp(join(tmpdir(), "harness-voice-"));
     const store = new Store(":memory:");
-    const files = fileSigner(store.fileKeys(), undefined);
-    store.user({ id: "sam", name: "Sam", email: "sam@example.net" });
+    const files = fileSigner(store.files.fileKeys());
+    store.accounts.user({ id: "sam", name: "Sam", email: "sam@example.net" });
     store.managedBots.upsertCredential({
       id: "codex-sub",
       label: "Codex sub",
@@ -1176,7 +1170,7 @@ describe("native harness runtime", () => {
       harness: "codex",
       shared: true,
     });
-    store.saveVoice(bot.id, "cedar");
+    store.presentations.saveVoice(bot.id, "cedar");
     expect((await runtime.capabilities(bot.id)).liveVoice).toEqual({ supported: true });
     expect(
       await runtime.realtimeSession!({ voice: "cedar", instructions: "Speak", tools: [] }),
@@ -1247,8 +1241,8 @@ describe("native harness runtime", () => {
   it("reaps idle sessions by TTL, enforces maxIdleSessions LRU without touching active turns, and supports warmSession", async () => {
     const directory = await mkdtemp(join(tmpdir(), "harness-lifecycle-"));
     const store = new Store(":memory:");
-    const files = fileSigner(store.fileKeys(), undefined);
-    store.user({ id: "sam", name: "Sam", email: "sam@example.net" });
+    const files = fileSigner(store.files.fileKeys());
+    store.accounts.user({ id: "sam", name: "Sam", email: "sam@example.net" });
     store.managedBots.upsertCredential({
       id: "codex-sub",
       label: "Codex sub",
@@ -1326,8 +1320,8 @@ describe("native harness runtime", () => {
   it("memoizes setfacl grants per workspace cwd/user and clears them on deleteBot", async () => {
     const directory = await mkdtemp(join(tmpdir(), "harness-acl-"));
     const store = new Store(":memory:");
-    const files = fileSigner(store.fileKeys(), undefined);
-    store.user({ id: "sam", name: "Sam", email: "sam@example.net" });
+    const files = fileSigner(store.files.fileKeys());
+    store.accounts.user({ id: "sam", name: "Sam", email: "sam@example.net" });
     const otherUser = owner === "alice" ? "bob" : "alice";
     store.managedBots.upsertCredential({
       id: "other-sub",
@@ -1403,8 +1397,8 @@ describe("native harness runtime", () => {
     vi.stubEnv("OPENROUTER_API_KEY", "synthetic-openrouter-key");
     const directory = await mkdtemp(join(tmpdir(), "harness-group-rooms-"));
     const store = new Store(":memory:");
-    const files = fileSigner(store.fileKeys(), undefined);
-    store.user({ id: "sam", name: "Sam", email: "sam@example.net" });
+    const files = fileSigner(store.files.fileKeys());
+    store.accounts.user({ id: "sam", name: "Sam", email: "sam@example.net" });
     store.managedBots.upsertCredential({
       id: "codex-sub",
       label: "Codex sub",
@@ -1627,8 +1621,8 @@ describe("native harness runtime", () => {
   it("reuses pooled group sessions across rounds and retires them on stop or deleteBot", async () => {
     const directory = await mkdtemp(join(tmpdir(), "harness-group-pool-"));
     const store = new Store(":memory:");
-    const files = fileSigner(store.fileKeys(), undefined);
-    store.user({ id: "sam", name: "Sam", email: "sam@example.net" });
+    const files = fileSigner(store.files.fileKeys());
+    store.accounts.user({ id: "sam", name: "Sam", email: "sam@example.net" });
     store.managedBots.upsertCredential({
       id: "codex-sub",
       label: "Codex sub",
@@ -1773,9 +1767,9 @@ describe("native harness provider accounts", () => {
   async function accounts(options: { now?: () => number } = {}) {
     const directory = await mkdtemp(join(tmpdir(), "harness-accounts-"));
     const store = new Store(":memory:");
-    const files = fileSigner(store.fileKeys(), undefined);
-    store.user({ id: "sam", name: "Sam", email: "sam@example.net" });
-    store.user({ id: "ada", name: "Ada", email: "ada@example.net" });
+    const files = fileSigner(store.files.fileKeys());
+    store.accounts.user({ id: "sam", name: "Sam", email: "sam@example.net" });
+    store.accounts.user({ id: "ada", name: "Ada", email: "ada@example.net" });
     const codex = new CatalogDriver("codex", true);
     const claude = new CatalogDriver("claude-code", false);
     const runtime = createHarnessRuntime({
@@ -2224,9 +2218,9 @@ describe("native harness provider accounts", () => {
   it("never falls back to another member's personal API key, redacts other members' sign-ins in shared menus, honors shared preview, and clears stale ownerOsUser", async () => {
     const directory = await mkdtemp(join(tmpdir(), "harness-review-fixes-"));
     const store = new Store(":memory:");
-    const files = fileSigner(store.fileKeys(), undefined);
-    store.user({ id: "sam", name: "Sam", email: "sam@example.net" });
-    store.user({ id: "ada", name: "Ada", email: "ada@example.net" });
+    const files = fileSigner(store.files.fileKeys());
+    store.accounts.user({ id: "sam", name: "Sam", email: "sam@example.net" });
+    store.accounts.user({ id: "ada", name: "Ada", email: "ada@example.net" });
     // Ada has a personal OpenRouter API key; fallback must never bill it.
     store.managedBots.upsertCredential({
       id: "ada-personal-pi",

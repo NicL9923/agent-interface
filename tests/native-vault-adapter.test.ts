@@ -190,16 +190,6 @@ describe("native vault adapter", () => {
       }),
     ).toEqual({ status: "expired" });
 
-    await expect(
-      vault({ operation: "source", profile: "alpha", source: "bitwarden", enabled: true }),
-    ).rejects.toThrow(Conflict);
-    await expect(
-      vault({ operation: "unlock", profile: "alpha", source: "bitwarden", password: "pw" }),
-    ).rejects.toThrow(Conflict);
-    await expect(
-      vault({ operation: "lock", profile: "alpha", source: "bitwarden" }),
-    ).rejects.toThrow(Conflict);
-
     await expect(vault({ operation: "overview", profile: "missing" })).rejects.toThrow(NotFound);
   });
 

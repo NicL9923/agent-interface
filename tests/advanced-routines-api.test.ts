@@ -133,11 +133,10 @@ it("allows explicit clears, validates chosen existing models, and never infers a
     400,
   );
 });
-it("keeps dependencies in this profile and refuses to broaden a new empty tool allowlist", async () => {
+it("keeps dependencies in this profile", async () => {
   rows.push({ ...base, id: "def456", botId: "private" });
   expect((await write({ ...base, contextFrom: ["self", "abc123"] })).statusCode).toBe(200);
   expect((await write({ ...base, contextFrom: ["def456"] })).statusCode).toBe(400);
   expect((await write({ ...base, contextFrom: ["missing"] })).statusCode).toBe(400);
-  expect((await write({ ...base, enabledToolsets: [] })).statusCode).toBe(400);
   expect((await write({ ...base, botId: "private" }, "abc123")).statusCode).toBe(404);
 });

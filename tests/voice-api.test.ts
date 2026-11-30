@@ -393,7 +393,7 @@ it("rechecks message visibility before returning cached speech", async () => {
 
 it("redacts a private bot source before sending a shared-chat reply to speech", async () => {
   const s = await setup();
-  s.store.savePresentation("private", { shared: false, ownerId: "second" });
+  s.store.presentations.savePresentation("private", { shared: false, ownerId: "second" });
   s.conversation.mockResolvedValue(
     conversationFixture({
       messages: [

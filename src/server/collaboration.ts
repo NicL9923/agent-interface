@@ -29,15 +29,142 @@ import {
 export const RUNS_CACHE_MS = 5_000;
 import { GroupLatestCache, previewOf } from "./group-latest.js";
 import type { CatalogRead } from "./group-catalog-watch.js";
-import type { DeliveryRooms } from "./delivery-targets.js";
-import {
-  mentionsRoom,
-  presentations,
-  redactRooms,
-  roomLeaks,
-  type Presentation,
-} from "./routine-delivery.js";
 const uuid = z.string().uuid();
+
+export type Presentation = { shared?: boolean; ownerId?: string };
+
+/**
+ * Who can see each current assistant, as every group route decides it: the app's record over what
+ * the runtime reports. Undefined for an ID that is no assistant now, such as a deleted one.
+ */
+export async function presentations(runtime: Pick<Runtime, "listBots">, store: Store) {
+  const roster = await runtime.listBots();
+  const bots = new Map(roster.map((bot) => [bot.id, bot]));
+  return (botId: string): Presentation | undefined => {
+    const bot = bots.get(botId);
+    if (!bot) return undefined;
+    return { shared: bot.shared, ownerId: bot.ownerId, ...store.presentations.presentation(botId) };
+  };
+}
+
+/**
+ * Whether a routine of an assistant with this sharing would show its results to someone who cannot see
+ * that assistant, by posting in this room.
+ */
+export function roomLeaks(
+  bot: Presentation | undefined,
+  room: GroupRoom,
+  presentation: (botId: string) => Presentation | undefined,
+): boolean {
+  if (!bot || bot.shared !== false || !bot.ownerId) return false;
+  if (room.members.some((member) => member.target && member.target.kind !== "local")) return false;
+  const members = room.members.map((member) => presentation(member.profile));
+  if (members.some((member) => !member)) return false;
+  const seen = members as Presentation[];
+  const viewers = new Set<string | undefined>([
+    undefined,
+    ...seen.map((member) => (member.shared === false ? member.ownerId : undefined)),
+  ]);
+  viewers.delete(bot.ownerId);
+  return [...viewers].some((viewer) => seen.every((member) => visible(member, viewer)));
+}
+
+const deliveryChains = new WeakMap<object, Promise<unknown>>();
+/**
+ * Runs the changes that decide who can read a routine's group chat posts one at a time: routine room
+ * saves, sharing changes, main assistant changes, and creating and deleting assistants.
+ */
+export function serialDelivery<T>(store: Store, work: () => Promise<T>): Promise<T> {
+  const previous = deliveryChains.get(store) ?? Promise.resolve();
+  const next = previous.then(work, work);
+  deliveryChains.set(
+    store,
+    next.catch(() => undefined),
+  );
+  return next;
+}
+
+/**
+ * Refuses a change to an assistant that would let a routine post where people who cannot see its
+ * assistant read it: a sharing change, or creating an assistant whose ID a room still lists from an
+ * earlier one, which opens that room again.
+ */
+export async function assertRoutinesStayPrivate(
+  runtime: Runtime,
+  store: Store,
+  userId: string,
+  botId: string,
+  next: Presentation,
+) {
+  if (!runtime.groupRequest) return;
+  const unreadable = () =>
+    httpError(
+      409,
+      "WildBots couldn't check which group chats this household's routines post in, so nothing changed. Try again in a moment.",
+      { code: "routine_rooms_unknown" },
+    );
+  let current: (botId: string) => Presentation | undefined;
+  let before: Presentation | undefined;
+  try {
+    current = await presentations(runtime, store);
+    before = current(botId);
+  } catch {
+    throw unreadable();
+  }
+  if (
+    before &&
+    (before.shared !== false) === (next.shared !== false) &&
+    before.ownerId === next.ownerId
+  )
+    return;
+  let routines: Routine[];
+  try {
+    routines = (await runtime.routines()).filter((routine) => (routine.roomIds?.length ?? 0) > 0);
+  } catch {
+    throw unreadable();
+  }
+  if (!routines.length) return;
+  let catalog: GroupCatalog;
+  try {
+    catalog = (await runtime.groupRequest({ operation: "list" })) as GroupCatalog;
+  } catch {
+    throw unreadable();
+  }
+  if (!catalog?.supported || !Array.isArray(catalog.rooms)) throw unreadable();
+  const rooms = new Map(catalog.rooms.map((room) => [room.room_id, room]));
+  const after = (id: string) => (id === botId ? next : current(id));
+  const conflicts = routines.flatMap((routine) =>
+    (routine.roomIds ?? []).flatMap((roomId) => {
+      const room = rooms.get(roomId);
+      return room && roomLeaks(after(routine.botId), room, after) ? [{ routine, room }] : [];
+    }),
+  );
+  if (!conflicts.length) return;
+  const sees = (id: string) => {
+    const bot = current(id);
+    return !!bot && visible(bot, userId);
+  };
+  const named = conflicts.map(({ routine, room }) => {
+    const routineName = sees(routine.botId) ? `"${routine.name}"` : "another member's routine";
+    const roomName = room.members.every((member) => sees(member.profile))
+      ? `"${room.name}"`
+      : "a group chat";
+    return `${routineName} posts in ${roomName}`;
+  });
+  throw httpError(
+    409,
+    `This would let people who can't see an assistant read its routine results: ${[...new Set(named)].join("; ")}. Remove those group chats from the routines, then try again.`,
+    { code: "routine_rooms" },
+  );
+}
+
+const roomToken = /room:([A-Za-z0-9][A-Za-z0-9._:-]*)(@[A-Za-z0-9_-]+)?/gi;
+export const hiddenRoomError = "Couldn't post in a group chat you can't open.";
+export function redactRooms(text: string, open: ReadonlySet<string> | undefined): string {
+  const hidden = [...text.matchAll(roomToken)].some(([, id]) => !open?.has(id.replace(/:+$/, "")));
+  return hidden ? hiddenRoomError : text;
+}
+export const mentionsRoom = (text: unknown) => typeof text === "string" && /room:/i.test(text);
 
 /** Whether a room has only local assistants this person may see, as every group route requires. */
 export function roomAccessible(room: GroupRoom, visible: (profile: string) => boolean) {
@@ -126,13 +253,9 @@ export async function routinesFor<T extends Routine>(
     mentionsRoom(routine.lastDeliveryError);
   const errs = (routine: Routine) =>
     routine.lastError !== undefined || routine.lastDeliveryError !== undefined;
-  // Every target the delivery names is the server's to check, never anyone's to read.
-  const listed = routines.map(
-    ({ delivery: _, nativeOverrides: __, inFlight: ___, ...routine }) => routine as T,
-  );
-  if (!listed.some((routine) => touches(routine) || errs(routine))) return listed;
-  const redact = await errorRedactor(runtime, store, roster, userId, listed.some(touches));
-  return listed.map((routine) => {
+  if (!routines.some((routine) => touches(routine) || errs(routine))) return routines;
+  const redact = await errorRedactor(runtime, store, roster, userId, routines.some(touches));
+  return routines.map((routine) => {
     if (!touches(routine) && !errs(routine)) return routine;
     const { roomIds, ...rest } = routine;
     const errors = {
@@ -152,27 +275,22 @@ export async function routinesFor<T extends Routine>(
 
 /**
  * Refuses to let a routine deliver while any group chat it posts in could be opened by someone who cannot
- * see its assistant. A target written outside the app, by Hermes, its CLI, the dashboard or an agent, can
- * name such a room, and its owner may not even see it listed. Call it inside `serialDelivery` before
- * anything that makes the routine deliver: a save that leaves it enabled, resuming it and a trial run.
- * Pausing and deleting never need it.
+ * see its assistant. Call it inside `serialDelivery` before anything that makes the routine deliver.
  */
 export async function assertDeliveryPrivate(
   runtime: Pick<Runtime, "groupRequest" | "listBots">,
   store: Store,
   botId: string,
-  targets: DeliveryRooms | undefined,
+  roomIds: string[] | undefined,
 ) {
   const unknown = () =>
     httpError(
       409,
-      "WildBots couldn't read or check the group chats this routine posts in, so it stays as it was. Review its delivery in Hermes, or try again in a moment.",
+      "WildBots couldn't read or check the group chats this routine posts in, so it stays as it was. Try again in a moment.",
       { code: "routine_rooms_unknown" },
     );
-  // A routine or setting the app cannot read is refused, never waved through.
-  assertMainOwnChat(store, botId, targets);
-  if (!targets || targets.unknown) throw unknown();
-  const roomIds = targets.rooms;
+  assertMainOwnChat(store, botId, roomIds);
+  if (!roomIds) throw unknown();
   if (!roomIds.length) return;
   if (!runtime.groupRequest) throw unknown();
   let open: Awaited<ReturnType<typeof openableRooms>>;
@@ -181,7 +299,6 @@ export async function assertDeliveryPrivate(
   } catch {
     throw unknown();
   }
-  // Without Hermes's room catalog nobody can say who opens these rooms.
   if (!open.supported) throw unknown();
   const bot = open.presentation(botId);
   if (
@@ -197,28 +314,21 @@ export async function assertDeliveryPrivate(
     );
 }
 
-/** Whether a routine's deliveries, as Hermes would make them, reach only its own assistant's chat, or nowhere. */
-export function ownChatOnly(botId: string, targets: DeliveryRooms | undefined) {
-  return (
-    !!targets &&
-    !targets.unknown &&
-    !targets.outward &&
-    !targets.rooms.length &&
-    (targets.chats ?? []).every((chat) => chat === botId)
-  );
+/** Whether a routine delivers only to its own assistant's chat (no group rooms). */
+export function ownChatOnly(roomIds: string[] | undefined) {
+  return !roomIds?.length;
 }
 
 /**
- * A main assistant's routines deliver only to its own chat: never another assistant's chat, a group chat
- * or anywhere outside WildBots, through every route that saves, resumes or runs one. What it reads, such
- * as its member's calendar and email, then reaches nobody else. Other assistants' routine deliveries are as
- * Hermes has them, a known limit taken up separately (docs/HouseholdExperience.md#privacy-limits).
+ * A main assistant's routines deliver only to its own chat: never a group chat.
  */
 export const isMainAssistant = (store: Store, botId: string) =>
-  store.users().some((user) => store.preferences(user.id).mainBotId === botId);
-export function assertMainOwnChat(store: Store, botId: string, targets: DeliveryRooms | undefined) {
+  store.accounts
+    .users()
+    .some((user) => store.personalState.preferences(user.id).mainBotId === botId);
+export function assertMainOwnChat(store: Store, botId: string, roomIds: string[] | undefined) {
   if (!isMainAssistant(store, botId)) return;
-  if (!ownChatOnly(botId, targets))
+  if (!ownChatOnly(roomIds))
     throw httpError(
       409,
       "A main assistant's routines post only in its own chat. Change where this routine delivers.",
@@ -418,7 +528,7 @@ export async function installCollaborationRoutes(
   // Labels each human message with the household member who sent it here, when one is on record.
   function attributed(roomId: string, page: GroupPage): GroupPage {
     if (!Array.isArray(page.events)) return page;
-    const senders = store.groupSenders(
+    const senders = store.submissions.groupSenders(
       roomId,
       page.events.filter((event) => event.kind === "message.user").map((event) => event.event_id),
     );
@@ -427,7 +537,7 @@ export async function installCollaborationRoutes(
       events: page.events.map((event) => {
         const user =
           event.kind === "message.user"
-            ? store.getUser(senders.get(event.event_id) ?? "")
+            ? store.accounts.getUser(senders.get(event.event_id) ?? "")
             : undefined;
         return user ? { ...event, sender: { id: user.id, name: user.name } } : event;
       }),
@@ -446,18 +556,21 @@ export async function installCollaborationRoutes(
         if (!event) return room;
         const senders =
           event.kind === "message.user"
-            ? store.groupSenders(room.room_id, [event.event_id])
+            ? store.submissions.groupSenders(room.room_id, [event.event_id])
             : new Map<string, string>();
         const sender = senders.get(event.event_id);
         return {
           ...room,
           latest: previewOf(
             sender
-              ? { ...event, sender: { id: sender, name: store.getUser(sender)?.name ?? "" } }
+              ? {
+                  ...event,
+                  sender: { id: sender, name: store.accounts.getUser(sender)?.name ?? "" },
+                }
               : event,
             room,
             userId,
-            (other) => store.getUser(other)?.name,
+            (other) => store.accounts.getUser(other)?.name,
           ),
         };
       }),
@@ -597,7 +710,7 @@ export async function installCollaborationRoutes(
       };
       // Hermes names the event it appended; a lost or older response leaves the message unattributed.
       if (typeof sent.event?.event_id === "string" && sent.event.kind === "message.user")
-        store.attributeGroupMessage(roomId, sent.event.event_id, userId);
+        store.submissions.attributeGroupMessage(roomId, sent.event.event_id, userId);
       return sent;
     },
   );
@@ -715,25 +828,5 @@ export async function installCollaborationRoutes(
       .digest("hex")}`;
     return request({ operation: "archive", roomId, requestId }) as Promise<{ archived: true }>;
   });
-  apiRoute(
-    app,
-    "POST /groups/:roomId/approve",
-    {
-      body: z
-        .object({
-          taskId: id,
-          memberId: id,
-          generation: z.number().int().min(1),
-          choice: z.enum(["once", "deny"]),
-          requestId: id,
-        })
-        .strict(),
-    },
-    async (req, body) => {
-      const { roomId } = z.object({ roomId: id }).parse(req.params);
-      await room(signedIn(req).id, roomId);
-      return request({ operation: "approve", roomId, ...body }) as Promise<Record<string, unknown>>;
-    },
-  );
   return { room, catalogRead };
 }

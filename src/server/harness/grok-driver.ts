@@ -25,7 +25,7 @@ import { readFile } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import type { ModelProvider } from "../../shared/types.js";
-import { AcpRpcError, AcpStdio, acpRecord, deferred } from "./acp-stdio.js";
+import { AcpRpcError, AcpStdio, acpRecord, deferred } from "./json-rpc-stdio.js";
 import { checkVendorKey, launchEnvironment } from "./driver.js";
 import { otherHarnessUser } from "./process-spawn.js";
 import type {

@@ -10,9 +10,8 @@ import type {
   VaultRequest,
 } from "../shared/vault.js";
 import { httpError } from "./http-error.js";
-const source = z.enum(["onepassword", "bitwarden"]);
 const itemScope = z.enum(["bot", "owner", "household"]);
-const method = z.enum(["vault.save_login", "vault.code", "vault.unlock_prompt", "secret"]);
+const method = z.enum(["vault.save_login", "vault.code", "secret"]);
 const id = z.string().regex(/^[A-Za-z0-9_-]{1,200}$/);
 const secretName = z
   .string()
@@ -34,7 +33,7 @@ const answer = z.union([
   z
     .object({
       ...owner,
-      method: z.enum(["vault.code", "vault.unlock_prompt", "secret"]),
+      method: z.enum(["vault.code", "secret"]),
       value: text,
     })
     .strict(),
@@ -113,9 +112,7 @@ export async function installVaultRoutes(
       return await runtime.vaultRequest(input);
     } catch (error) {
       // Secret-bearing operations never forward exception text, even in development.
-      const { statusCode: status, code } = error as { statusCode?: number; code?: string };
-      // This fixed explanation carries no secret; upstream 401 and 403 never reach clients.
-      if (code === "hermes_unauthorized") throw error;
+      const { statusCode: status } = error as { statusCode?: number };
       if (status === 403)
         throw httpError(
           403,
@@ -204,47 +201,6 @@ export async function installVaultRoutes(
       ...(options.canManageHousehold ? { canManageHousehold: canManageHousehold(req) } : {}),
     });
   });
-  apiRoute(
-    app,
-    "PUT /bots/:id/vault/sources/:source",
-    { body: z.object({ enabled: z.boolean() }).strict() },
-    (req, { enabled }) => {
-      const params = z.object({ id, source }).strict().parse(req.params);
-      return request(signedIn(req).id, {
-        operation: "source",
-        profile: params.id,
-        source: params.source,
-        enabled,
-      });
-    },
-  );
-  apiRoute(
-    app,
-    "POST /bots/:id/vault/sources/:source/unlock",
-    { body: z.object({ password: text }).strict() },
-    (req, { password }) => {
-      const params = z.object({ id, source }).strict().parse(req.params);
-      return request(signedIn(req).id, {
-        operation: "unlock",
-        profile: params.id,
-        source: params.source,
-        password,
-      });
-    },
-  );
-  apiRoute(
-    app,
-    "POST /bots/:id/vault/sources/:source/lock",
-    { body: z.object({}).strict() },
-    (req) => {
-      const params = z.object({ id, source }).strict().parse(req.params);
-      return request(signedIn(req).id, {
-        operation: "lock",
-        profile: params.id,
-        source: params.source,
-      });
-    },
-  );
   apiRoute(app, "POST /bots/:id/secure-requests/:requestId", { body: answer }, (req, body) => {
     const params = z.object({ id, requestId: id }).strict().parse(req.params);
     const payload = body as SecureRequestAnswer;

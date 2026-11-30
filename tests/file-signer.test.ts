@@ -38,7 +38,7 @@ const v2 = (value: unknown, signing: FileKey = key) => {
   return `${signed}.${mac(signing.secret, signed)}`;
 };
 const v1 = (value: unknown, secret = token) => `${encode(value)}.${mac(secret, encode(value))}`;
-const refusal = (id: string, signer = fileSigner(fileKeys(key), token)) => {
+const refusal = (id: string, signer = fileSigner(fileKeys(key))) => {
   try {
     signer.fileValue(id);
   } catch (error) {
@@ -56,19 +56,17 @@ describe("staged file paths", () => {
 });
 
 describe("file identifiers", () => {
-  it("signs with the database key, so the same file keeps its identifier when the Hermes token changes", () => {
-    const before = fileSigner(fileKeys(key), token).signFile(file);
-    const rotated = fileSigner(fileKeys(key), "rotated-hermes-token");
+  it("signs with the database key and verifies the identifier deterministically", () => {
+    const before = fileSigner(fileKeys(key)).signFile(file);
+    const same = fileSigner(fileKeys(key));
     expect(before.id).toMatch(/^v2\.k1\./);
     expect(before.url).toBe(`/api/files/${encodeURIComponent(before.id)}`);
-    expect(rotated.signFile(file).id).toBe(before.id);
-    expect(rotated.fileValue(before.id)).toEqual(file);
-    // Signing never needs the Hermes token at all.
-    expect(fileSigner(fileKeys(key), undefined).fileValue(before.id)).toEqual(file);
+    expect(same.signFile(file).id).toBe(before.id);
+    expect(same.fileValue(before.id)).toEqual(file);
   });
 
   it("verifies an earlier key's identifiers and re-signs them with the current one", () => {
-    const signer = fileSigner(fileKeys(key, [older]), undefined);
+    const signer = fileSigner(fileKeys(key, [older]));
     const old = v2(file, older);
     expect(signer.fileValue(old)).toEqual(file);
     expect(signer.isCurrent(old)).toBe(false);
@@ -77,17 +75,11 @@ describe("file identifiers", () => {
     expect(signer.isCurrent(next.id)).toBe(true);
   });
 
-  it("verifies identifiers signed with the Hermes token only while that token is configured", () => {
-    const legacy = v1(file);
-    expect(fileSigner(fileKeys(key), token).fileValue(legacy)).toEqual(file);
-    expect(fileSigner(fileKeys(key), token).resign(legacy).id).toBe(
-      fileSigner(fileKeys(key), undefined).signFile(file).id,
-    );
-    for (const missing of [undefined, ""])
-      expect(refusal(legacy, fileSigner(fileKeys(key), missing))).toMatchObject({
-        statusCode: 404,
-        reason: "key",
-      });
+  it("rejects unprefixed legacy identifiers", () => {
+    expect(refusal(v1(file), fileSigner(fileKeys(key)))).toMatchObject({
+      statusCode: 404,
+      reason: "format",
+    });
   });
 
   it.each([
@@ -115,7 +107,7 @@ describe("file identifiers", () => {
     ],
     ["a truncated signature", v2(file).slice(0, -4), "signature"],
     ["a non-canonical signature encoding", `${v2(file)}=`, "signature"],
-    ["a legacy identifier signed with another token", v1(file, "old-hermes-token"), "signature"],
+    ["a legacy identifier", v1(file, "old-hermes-token"), "format"],
     ["a body that is not JSON", v2("not json"), "body"],
     ["a null body", v2(null), "body"],
     ["an unversioned body", v2({ ...file, version: undefined }), "body"],
@@ -126,7 +118,7 @@ describe("file identifiers", () => {
     [
       "an unscoped legacy body",
       v1({ path: "/etc/passwd", name: "passwd", mime: "text/plain", botId: "ranch" }),
-      "body",
+      "format",
     ],
   ])("refuses %s as not found", (_, id, reason) => {
     expect(refusal(id)).toMatchObject({

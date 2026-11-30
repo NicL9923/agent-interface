@@ -4,7 +4,6 @@ import {
   isConversationReply,
   isProgressLine,
   messageOrigin,
-  wireOrigin,
   withMessageOrigins,
 } from "../src/shared/message-origin";
 import { watchReplies } from "../src/app/reply-announcement";
@@ -43,54 +42,24 @@ describe("message provenance", () => {
     expect(isActivityMessage({ ...user(cron), sender: { id: "one", name: "Nicolas" } })).toBe(
       false,
     );
-    expect(
-      wireOrigin(user(cron), {
-        app_sender_id: "one",
-        display_metadata: { notification_category: "diagnostic" },
-      }),
-    ).toEqual({ kind: "human", visibility: "conversation" });
   });
   it("honors structured provenance and keeps bot replies and diagnostics in activity", () => {
     const prompt = user("Native delivery");
-    prompt.origin = wireOrigin(prompt, {
-      display_metadata: {
-        origin: { kind: "agent", visibility: "activity", name: "Ledger", handle: "ledger" },
-      },
-    });
+    prompt.origin = { kind: "agent", visibility: "activity", name: "Ledger", handle: "ledger" };
     const rows = withMessageOrigins([
       prompt,
       { id: "reply", role: "assistant", text: "Balance 42" },
     ]);
     expect(rows.every(isActivityMessage)).toBe(true);
-    expect(
-      wireOrigin(user("Native event"), {
-        display_kind: "async_delegation_complete",
-        display_metadata: { display_text: "Subagent Task Completed: Review" },
-      }),
-    ).toEqual({
-      kind: "subagent",
-      visibility: "activity",
-      title: "Subagent Task Completed: Review",
-    });
-    expect(wireOrigin(user("Future event"), { display_kind: "new_unknown_kind" })).toBeUndefined();
   });
-  it("shows resumed answers while collapsing the resume prompt and recognizes legacy delegation", () => {
+  it("shows resumed answers while collapsing the resume prompt", () => {
     const prompt = user("Resume the interrupted turn.");
-    prompt.origin = wireOrigin(prompt, { display_kind: "auto_continue" });
+    prompt.origin = { kind: "process", visibility: "activity" };
     const rows = withMessageOrigins([
       prompt,
       { id: "answer", role: "assistant", text: "The report is complete." },
     ]);
     expect(rows.map(isActivityMessage)).toEqual([true, false]);
-    for (const text of [
-      "[ASYNC DELEGATION COMPLETE — task-1] Result",
-      "[ASYNC BATCH COMPLETE — batch-1] Result",
-      "A background subagent you dispatched earlier has finished.",
-    ]) {
-      expect(wireOrigin(user(text), { display_kind: "internal_notification" })?.kind).toBe(
-        "subagent",
-      );
-    }
   });
   it("keeps bot handoffs separate from delegation, including tool batches", () => {
     expect(
