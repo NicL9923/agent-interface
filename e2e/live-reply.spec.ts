@@ -131,7 +131,7 @@ test.describe("a live reply's caret", () => {
       if (side === "left") near(Math.min(...graphemes.map((item) => item.left)), caret.right);
       else {
         const end = Math.max(...graphemes.map((item) => item.right));
-        // Fonts with a narrow space (Plus Jakarta Sans, WebKit's fallback) leave less than the 4 px caret reach here, so the caret clears the line instead.
+        // Fonts with a narrow space (Inter, WebKit's fallback) leave less than the 4 px caret reach here, so the caret clears the line instead.
         const tightGap =
           name === "Arabic followed by a number" &&
           all.some(
