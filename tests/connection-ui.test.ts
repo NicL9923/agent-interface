@@ -1284,7 +1284,10 @@ describe("pushed conversation updates", () => {
     await act(async () => stream.drop());
     await advance(30_000);
     expect(reads()).toBe(first + 3);
-    const replacement = [...FakeEventSource.streams].find((item) => item.url.includes("/bots/"))!;
+    const findReplacement = () =>
+      [...FakeEventSource.streams].find((item) => item.url.includes("/bots/"));
+    while (!findReplacement()) await advance(1_000);
+    const replacement = findReplacement()!;
     expect(replacement).not.toBe(stream);
     await act(async () => {
       replacement.connect();
