@@ -1671,6 +1671,8 @@ private final class NativeMockServer: FakeHost, @unchecked Sendable {
         value.interruptionReviewed = true; value.stayHome = true; value.failures = 3; value.preferencesNotice = "Member one's notice"
         value.recentChats = ["bot"]; value.historyStarts = ["bot": "message-one"]; value.chatReadAt = ["bot": .now]
         value.conversationCache["bot"] = value.conversation; value.conversationCapturedAt = ["bot": Date()]
+        value.setCachedModelCatalog(ModelCatalog(providers: []), botId: "bot", scopeAll: true)
+        value.setCachedInferenceSettings(InferenceSettings(reasoning: "high", speed: "fast"), botId: "bot")
         value.conversationRefreshedAt = .now
         value.unconfirmedDepartures = ["gone": Bot(id: "gone", name: "Gone", model: "m", shared: true, activity: .idle)]
         value.rosterFromCache = true; value.staleRosterSince = .now; value.bootstrapAnswered = true; value.everConnected = true
@@ -1727,8 +1729,8 @@ private final class NativeMockServer: FakeHost, @unchecked Sendable {
         draftPersistTask draftReady draftRetryAt draftRevisions draftSaveFailures draftSavesInFlight draftSeqs draftTask
         earlierFileCache earlierFilesFailure earlyAdditions echoDeadline echoTimer echoes error eventBotId eventTask
         everConnected failures fileTask focus focusedMessage generation groupCatalog groupLoadId groupNoticeScope
-        haptic hapticCount heldTurn historyStarts homeRequest host interruptionReviewed keyboardCommand knownBots
-        latestInflight leftBotId listedActivity listenRequest loading loadingEarlier loadingEarlierFiles makeClient
+        haptic hapticCount heldTurn historyStarts homeRequest host inferenceSettingsCache inferenceSettingsInflight interruptionReviewed keyboardCommand knownBots
+        latestInflight leftBotId listedActivity listenRequest loading loadingEarlier loadingEarlierFiles makeClient modelCatalogCache modelCatalogInflight
         notice now offlineLibraryRoot offlineSavedAt offlineWriteDelay offlineWriter openComputer openGroupRoomId openRequests
         openTerminal openedFile openingBotId outageDeadline outagePause outageTimer ownRows ownSends pending
         pendingTurn pendings pollTask preferenceSaves preferencesDraft preferencesFailureMessage preferencesNotice
