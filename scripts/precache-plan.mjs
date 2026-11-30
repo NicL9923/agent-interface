@@ -2,9 +2,9 @@
 // by the path it resolved, which is outside the project when node_modules is a symlink (`../../shared/node_modules/...`,
 // or an absolute path), so the match is on the directory name, not on the manifest key's start.
 const onDemandSources = /(?:^|[\\/])node_modules[\\/]@(?:novnc|xterm)[\\/]/;
-// Self-hosted webfonts (Plus Jakarta Sans for non-Apple UI, JetBrains Mono fallback for code):
-// keep out of eager install so devices that resolve native/local fonts never download them,
-// while still caching them on first use for devices that do.
+// Self-hosted webfonts (Inter UI variable font, JetBrains Mono fallback for code):
+// keep out of eager install so devices only cache the faces they actually render (e.g. skipping
+// italic or JetBrains Mono fallback when unused or locally installed).
 const onDemandPublic = /^fonts\//;
 // Voice previews in assistant settings: 300 KB of audio that few visits play. Media elements fetch
 // with Range requests, which a cached full response would answer wrongly in Safari, so the worker

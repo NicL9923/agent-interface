@@ -98,13 +98,16 @@ describe("service worker precache plan", () => {
   it("caches self-hosted fonts on first use instead of eagerly precaching them", () => {
     const withFonts = [
       ...files,
-      "fonts/PlusJakartaSans-Variable.woff2",
+      "fonts/Inter-Variable.woff2",
+      "fonts/Inter-Variable-Italic.woff2",
       "fonts/JetBrainsMono-Variable.woff2",
     ];
     const { onDemand, install, warm } = precachePlan(manifest, withFonts);
-    expect(onDemand).toContain("fonts/PlusJakartaSans-Variable.woff2");
+    expect(onDemand).toContain("fonts/Inter-Variable.woff2");
+    expect(onDemand).toContain("fonts/Inter-Variable-Italic.woff2");
     expect(onDemand).toContain("fonts/JetBrainsMono-Variable.woff2");
-    expect([...install, ...warm]).not.toContain("fonts/PlusJakartaSans-Variable.woff2");
+    expect([...install, ...warm]).not.toContain("fonts/Inter-Variable.woff2");
+    expect([...install, ...warm]).not.toContain("fonts/Inter-Variable-Italic.woff2");
     expect([...install, ...warm]).not.toContain("fonts/JetBrainsMono-Variable.woff2");
   });
 
