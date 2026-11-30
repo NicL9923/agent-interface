@@ -5,7 +5,6 @@ import type { FileRef } from "../shared/types";
 import { formatBytes, MAX_UPLOAD_BYTES } from "../shared/uploads";
 import { Icon } from "../components/Icon";
 import type { LocalUpload } from "./storage";
-import { rememberImageSize } from "./image-sizes";
 import "./attachments.css";
 
 type Preview = { name: string; url: string; size?: number };
@@ -57,14 +56,12 @@ export function AttachmentTray({
       <ul className="attachment-list" aria-label="Attachments">
         {attachments.map((file) => {
           const url = urlOf(file);
-          // Its size, known from the preview, lets the sent message reserve the image's space in the transcript.
           return (
             <AttachmentChip
               key={file.id}
               name={file.name}
               mime={file.mime}
               url={url}
-              onImageLoad={(image) => rememberImageSize(file.id, image)}
               meta={[
                 kindLabel(file.name, file.mime),
                 file.size !== undefined && formatBytes(file.size),
@@ -145,7 +142,6 @@ function AttachmentChip({
   onRetry,
   onRemove,
   removeLabel,
-  onImageLoad,
 }: {
   name: string;
   mime: string;
@@ -156,20 +152,13 @@ function AttachmentChip({
   onRetry?: () => void;
   onRemove: () => void;
   removeLabel: string;
-  onImageLoad?: (image: HTMLImageElement) => void;
 }) {
   const image = mime.startsWith("image/") && !!url;
   const state = upload?.status ?? "ready";
   const thumb = (
     <>
       {image ? (
-        <img
-          src={url}
-          alt=""
-          draggable={false}
-          decoding="async"
-          onLoad={(event) => onImageLoad?.(event.currentTarget)}
-        />
+        <img src={url} alt="" draggable={false} decoding="async" />
       ) : (
         <span className="attachment-badge">
           <Icon name="file" size={20} />

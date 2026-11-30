@@ -9,17 +9,12 @@ import { loadConfig } from "../src/server/config.js";
 import { httpError } from "../src/server/http-error.js";
 import { testFiles } from "../tests/helpers/file-signer.js";
 import {
-  automationOverviewFixture,
-  automationRequester,
-  automationTaskFixture,
   botFixture,
   capabilitiesFixture,
   conversationFixture,
   experienceRequester,
   routineFixture,
-  subscriptionFixture,
 } from "../tests/helpers/runtime-fixtures.js";
-import type { AutomationRequest, AutomationRequester } from "../src/shared/automation.js";
 import type { RoutineResult } from "../src/shared/collaboration.js";
 import type {
   Activity,
@@ -278,87 +273,12 @@ const modelCatalog: ModelCatalog = {
   ],
 };
 
-const scriptedAutomation = automationRequester({
-  overview: (input) =>
-    automationOverviewFixture({
-      botId: input.profile,
-      canManageTriggers: true,
-      canManageLearningPolicy: true,
-      goals: {
-        supported: true,
-        goal: {
-          title: "Get the herd ready for winter",
-          status: "active",
-          turnsUsed: 6,
-          maxTurns: 20,
-        },
-      },
-      tasks: {
-        supported: true,
-        items: [
-          automationTaskFixture({
-            id: "t_gate",
-            title: "Fix the north gate",
-            body: "The latch sticks after rain.",
-            blockedReason: "Waiting on a new latch.",
-          }),
-          automationTaskFixture({
-            id: "t_hay",
-            title: "Order hay",
-            status: "running",
-            priority: 2,
-          }),
-          automationTaskFixture({
-            id: "t_tank",
-            title: "Clean the east tank",
-            status: "todo",
-            dependencies: ["t_gate"],
-          }),
-          automationTaskFixture({ id: "t_salt", title: "Put out salt licks", status: "done" }),
-        ],
-      },
-      triggers: {
-        supported: true,
-        platformEnabled: true,
-        items: [subscriptionFixture({ routineId: "fence", enabled: true })],
-      },
-      skills: {
-        supported: true,
-        approvalRequired: true,
-        lockSupported: true,
-        installed: [
-          { name: "fence-report", description: "Writes the fence report.", locked: true },
-        ],
-        pending: [
-          {
-            id: "p_feed",
-            summary: "Count feed from photos",
-            origin: "Feed inventory",
-            revision: "c".repeat(64),
-          },
-        ],
-      },
-    }),
-});
-
 // Members the suite does not script fail at their name, as tests/helpers/server.ts does for the unit tests.
 const unscripted = (name: string) => async (): Promise<never> => {
   throw new Error(`The e2e runtime double does not script ${name}.`);
 };
 
-/**
- * Runtime members only a full Hermes has. The app checks each one's presence, so with the switch off they are absent,
- * and every route answers as it does on a Hermes without them.
- */
-const fullHermesMembers = {
-  automationRequest: ((input: AutomationRequest) => {
-    // As an add-on without approval settings refuses them; the server reads this code as unsupported.
-    if (input.operation.startsWith("approval_"))
-      throw httpError(409, "This Hermes add-on can't list always-allowed commands.", {
-        code: "approval_settings_unsupported",
-      });
-    return scriptedAutomation(input);
-  }) as AutomationRequester,
+const runtimeExtensions: Partial<Runtime> = {
   modelOptions: async () => modelCatalog,
   inferenceSettings: async () => ({ reasoning: "medium" as const, speed: "normal" as const }),
   realtimeSession: async ({ voice }) => ({
@@ -378,7 +298,7 @@ const fullHermesMembers = {
       },
     ],
   }),
-} satisfies Partial<Runtime>;
+};
 
 // A replacement that matches nothing would leave the served worker unchanged and the test meaningless.
 function replaceOnce(source: string, pattern: string | RegExp, replacement: string) {
@@ -537,14 +457,7 @@ export async function startE2eServer(options: E2eServerOptions = {}): Promise<E2
     schedule(next, 300);
   }
 
-  /**
-   * After POST /full-hermes on the control port, until the next test starts, the runtime answers as a Hermes with the
-   * add-on's settings, routines and live voice: the Ranch Hand has a model, a description, routines that ran, a goal,
-   * tasks and a trigger. Off, every route answers as it did before the switch existed: the routines are empty, the
-   * capabilities unsupported, and the members in `fullHermesMembers` absent.
-   */
-  let fullHermes = false;
-  /** After POST /upload-failure, Hermes refuses every upload, as one that ran out of space would, until the next test starts. */
+  /** After POST /upload-failure, the runtime refuses every upload with a 507, until the next test starts. */
   let uploadsFail = false;
   // After POST /next-release on the control port, the server answers as the next build would: sw.js
   // names another cache, and the shell carries a release mark, so the two releases' shells differ.
@@ -555,6 +468,7 @@ export async function startE2eServer(options: E2eServerOptions = {}): Promise<E2
   let groupCatalog = false;
 
   const runtime: Runtime = {
+    ...runtimeExtensions,
     saveBot: unscripted("saveBot"),
     deleteBot: unscripted("deleteBot"),
     stop: unscripted("stop"),
@@ -573,7 +487,8 @@ export async function startE2eServer(options: E2eServerOptions = {}): Promise<E2
     // The identifier is signed by the real file signer, so it has the shape the draft routes accept and the server
     // would hand out: a bare id is refused at `attachments[].id`, and a saved draft would never hold the photo.
     upload: async (botId, { name, mime, data }) => {
-      if (uploadsFail) throw httpError(507, "Hermes has no room for this file.", { expose: true });
+      if (uploadsFail)
+        throw httpError(507, "No storage space left for this file.", { expose: true });
       uploads.push({ name, mime, base64: data.toString("base64") });
       return {
         ...testFiles().signFile({
@@ -594,18 +509,13 @@ export async function startE2eServer(options: E2eServerOptions = {}): Promise<E2
         durableEvents: { supported: true },
         idempotency: { supported: true },
         uploads: { supported: true },
-        ...(fullHermes && {
-          botConfiguration: { supported: true },
-          routines: { supported: true },
-          liveVoice: { supported: true },
-        }),
+        botConfiguration: { supported: true },
+        routines: { supported: true },
+        liveVoice: { supported: true },
       }),
-    listBots: async () => (fullHermes ? bots.map(fullBot) : bots),
+    listBots: async () => bots.map(fullBot),
     experienceRequest,
-    botDetail: async (botId) => {
-      const bot = bots.find((row) => row.id === botId)!;
-      return fullHermes ? fullBot(bot) : bot;
-    },
+    botDetail: async (botId) => fullBot(bots.find((row) => row.id === botId)!),
     conversation: async (botId) => {
       const turn =
         botId === STREAMING && running?.thread === messages.get(botId) ? running : undefined;
@@ -628,12 +538,11 @@ export async function startE2eServer(options: E2eServerOptions = {}): Promise<E2
         ],
       });
     },
-    routines: async (botId) =>
-      fullHermes ? routines.filter((routine) => !botId || routine.botId === botId) : [],
+    routines: async (botId) => routines.filter((routine) => !botId || routine.botId === botId),
     discoverEvents: async (cursor) => ({ cursor, events: [] }),
     lookupSubmission: async () => null,
-    // The user's message lands at once. The reply lands a beat later, each announced the way Hermes announces it.
-    // POST /admission-delay?ms=N on the control port holds each admission that long first, as a slow Hermes would.
+    // The user's message lands at once. The reply lands a beat later.
+    // POST /admission-delay?ms=N on the control port holds each admission that long first.
     submit: async (input) => {
       if (admissionDelay)
         await new Promise<void>((resolveDelay) => setTimeout(resolveDelay, admissionDelay));
@@ -694,9 +603,6 @@ export async function startE2eServer(options: E2eServerOptions = {}): Promise<E2
     },
     close: async () => {},
   };
-
-  for (const [name, member] of Object.entries(fullHermesMembers))
-    Object.defineProperty(runtime, name, { get: () => (fullHermes ? member : undefined) });
 
   const violations: unknown[] = [];
   const startApp = async (targetPort: number) => {
@@ -783,7 +689,7 @@ export async function startE2eServer(options: E2eServerOptions = {}): Promise<E2
   const { app, store, snapshot, port: boundPort } = started!;
 
   // GET reads the violations. DELETE starts the next test from a clean slate. POST /next-release deploys a new worker.
-  // GET /uploads reads the files the browser uploaded. POST /full-hermes and POST /upload-failure are described above.
+  // GET /uploads reads the files the browser uploaded. POST /upload-failure is described above.
   // POST /admission-delay?ms=N slows each send's admission. POST /activity?bot=ID&state=STATE gives that assistant
   // the roster activity from the next bootstrap on, such as "waiting", which the app badge counts.
   const control = createServer((req, res) => {
@@ -800,7 +706,6 @@ export async function startE2eServer(options: E2eServerOptions = {}): Promise<E2
       // reaches the next.
       for (const user of store.users())
         store.savePreferences(user.id, structuredClone(defaultPreferences));
-      fullHermes = false;
       uploadsFail = false;
       bots.splice(0, bots.length, ...initialBots.map((bot) => ({ ...bot })));
       // A saved draft outlives the browser that wrote it, so the next test must not open on a photo the last one attached.
@@ -809,7 +714,6 @@ export async function startE2eServer(options: E2eServerOptions = {}): Promise<E2
           store.saveDraft("local-one", bot.id, { text: "", attachments: [] });
     }
     if (req.method === "POST" && req.url === "/group-catalog") groupCatalog = true;
-    if (req.method === "POST" && req.url === "/full-hermes") fullHermes = true;
     if (req.method === "POST" && req.url === "/upload-failure") uploadsFail = true;
     if (req.method === "POST" && req.url === "/release-chat") running?.finish();
     if (req.method === "POST" && req.url?.startsWith("/activity")) {

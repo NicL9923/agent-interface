@@ -32,15 +32,11 @@ import {
   mainEligible,
 } from "../shared/main-assistant";
 import type { CheckInSettings, MorningBriefSettings, Preferences } from "../shared/types";
+import { botSummary } from "./ChatHeader";
 
 const newSectionValue = "\u0000new";
 
-const sharing = (bot: Bot) =>
-  bot.shared
-    ? "Shared with your household"
-    : bot.ownerId
-      ? "Your personal assistant"
-      : "Personal, visible to the household";
+const sharing = botSummary;
 
 /**
  * One assistant's card, like a contact in a messaging app: who it is, quick actions, what it

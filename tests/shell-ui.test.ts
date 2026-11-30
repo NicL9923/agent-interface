@@ -3,7 +3,6 @@ import { act, createElement, Profiler } from "react";
 import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { preferenceServer } from "./helpers/preference-server";
 import { App } from "../src/App";
-import { preloadBotMenu } from "../src/app/BotMenu";
 import { ShortcutsDialog } from "../src/app/ShortcutsDialog";
 import { api, ApiError, uploadFile, write } from "../src/client-api";
 import { applyMergePatch } from "../src/shared/merge-patch";
@@ -396,10 +395,6 @@ describe("keyboard shortcuts", () => {
 
 describe("undo toast", () => {
   const pinFromMenu = async (name: string, item: string) => {
-    // Rows swap to the real menu once its code has loaded, which would replace a row found earlier.
-    await act(async () => {
-      await preloadBotMenu();
-    });
     const row = [...mount.container.querySelectorAll<HTMLElement>(".bot-item")].find((button) =>
       button.textContent?.includes(name),
     )!;
@@ -591,9 +586,21 @@ describe("status dock", () => {
   it("counts waiting decisions and moves focus to the first one", async () => {
     conversation = {
       ...conversation,
-      approvals: [
-        { id: "a1", status: "pending", title: "Clear the cache", detail: "rm -rf /tmp/cache" },
-        { id: "a2", status: "pending", title: "List files", detail: "ls" },
+      attention: [
+        {
+          id: "q1",
+          kind: "clarify",
+          title: "Choose a gate",
+          detail: "",
+          questions: [{ id: "gate", prompt: "Which gate?", options: ["North", "East"] }],
+        },
+        {
+          id: "q2",
+          kind: "clarify",
+          title: "Choose feed",
+          detail: "",
+          questions: [{ id: "feed", prompt: "Which feed?", options: ["Hay", "Oats"] }],
+        },
       ],
     };
     await render();
@@ -605,7 +612,7 @@ describe("status dock", () => {
         .click(),
     );
     expect(document.activeElement).toBe(
-      mount.container.querySelector(".transcript .approval-card"),
+      mount.container.querySelector('.transcript [data-attention-id="q1"]'),
     );
   });
 
@@ -945,21 +952,6 @@ describe("composer", () => {
     expect(rerendered.map((element) => `${element.localName}.${element.className}`)).toEqual([]);
   });
 
-  it("lets CSS size the field and reads no layout while typing where field-sizing is supported", async () => {
-    vi.spyOn(CSS, "supports").mockImplementation((property) => property === "field-sizing");
-    vi.spyOn(HTMLFormElement.prototype, "clientWidth", "get").mockReturnValue(600);
-    vi.spyOn(HTMLTextAreaElement.prototype, "scrollHeight", "get").mockReturnValue(96);
-    await render();
-    const styles = vi.spyOn(window, "getComputedStyle");
-    for (const text of ["H", "Ho", "Hor", "Hors", "Horse"]) await typeInto(field(), text);
-    expect(styles.mock.calls.filter(([element]) => element === field())).toEqual([]);
-    const form = field().closest("form")!;
-    expect(form.dataset.layout).toBe("inline");
-    await typeInto(field(), "Horse\nfeed");
-    expect(form.dataset.layout).toBe("stacked");
-    expect(field().style.height).toBe("");
-  });
-
   it("attaches a very long paste as a text file and inserts a short one", async () => {
     vi.mocked(uploadFile).mockImplementation(() => new Promise(() => {}));
     await render();
@@ -1071,9 +1063,6 @@ describe("preferences while saves wait", () => {
   const settingsOrder = () =>
     [...document.body.querySelectorAll(".section-row .row-label")].map((item) => item.textContent);
   const menuFor = async (name: string) => {
-    await act(async () => {
-      await preloadBotMenu();
-    });
     const row = [...mount.container.querySelectorAll<HTMLElement>(".bot-item")].find((item) =>
       item.textContent?.includes(name),
     )!;

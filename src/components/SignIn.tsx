@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { accountChangeUnavailable, canChangeAccounts, signInWith } from "../app/account-change";
+import { signInWith } from "../app/account-change";
 import { useAction } from "../app/use-action";
 import { useResource } from "../app/use-resource";
 import { Avatar } from "./Avatar";
@@ -48,17 +48,15 @@ export function SignIn() {
   const signing = useAction();
   const { busy } = signing;
   const signIn = (path: string, body: unknown) => signing.run(() => signInWith(path, body));
-  const authBlocked = !canChangeAccounts();
   const button = useGoogleButton(
     google,
-    authBlocked ? undefined : config?.googleClientId,
+    config?.googleClientId,
     attempt,
     (credential) => void signIn("/auth/google", { credential }),
   );
   const googleLoading = button.loading;
   const needsSetup = config && !config.googleClientId && !config.localDevAuth;
-  const needsBrowser = authBlocked && !!config && !needsSetup;
-  const error = needsBrowser ? accountChangeUnavailable : signing.error || button.error;
+  const error = signing.error || button.error;
   return (
     <main className={`welcome sign-in${needsSetup ? " needs-setup" : ""}`}>
       <header className="sign-in-brand">
@@ -124,7 +122,7 @@ export function SignIn() {
                   <option value="two">Household member two</option>
                 </NativeSelect>
               </label>
-              <Button type="submit" className="primary" disabled={busy || authBlocked}>
+              <Button type="submit" className="primary" disabled={busy}>
                 Enter local workspace
               </Button>
               <p className="sign-in-note">Local test accounts are turned on for this computer.</p>
@@ -133,16 +131,14 @@ export function SignIn() {
           {(error || configError) && (
             <div className="sign-in-error">
               <p role="alert">{error || configError}</p>
-              {!needsBrowser && (
-                <Button
-                  onClick={() => {
-                    signing.setError("");
-                    setAttempt((value) => value + 1);
-                  }}
-                >
-                  Try again
-                </Button>
-              )}
+              <Button
+                onClick={() => {
+                  signing.setError("");
+                  setAttempt((value) => value + 1);
+                }}
+              >
+                Try again
+              </Button>
             </div>
           )}
         </div>

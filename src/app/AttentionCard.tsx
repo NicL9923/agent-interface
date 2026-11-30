@@ -3,7 +3,6 @@ import type { KeyboardEvent } from "react";
 import type { AttentionRequest } from "../shared/types";
 import { request as apiRequest } from "../client-api";
 import { Icon } from "../components/Icon";
-import { reactAvatar } from "../components/avatar-attention";
 import {
   attentionAnchor,
   joinAnswer,
@@ -143,7 +142,6 @@ export function AttentionCard({
               .then(() => {
                 setSettled(true);
                 onDone?.();
-                reactAvatar(botId, "cheer");
               })
               .catch((error) => report(error.message))
               .finally(() => setBusy(false));

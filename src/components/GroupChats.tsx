@@ -23,7 +23,6 @@ import { Avatar } from "./Avatar";
 import { When } from "./When";
 import { imeKey } from "../app/ime";
 import { sendsOnKey, useEnterSends } from "../app/enter-key";
-import { observeResize } from "../lib/observers";
 import "./collaboration.css";
 type PendingMessage = { requestId: string; threadId: string; text: string };
 type RoomView = { state: GroupState; page: GroupPage };
@@ -303,10 +302,6 @@ export function GroupRoomView({
     (event) => event.kind === "message.user" || event.kind === "message.member",
   );
   const memberFor = (id: unknown) => state?.room.members.find((member) => member.member_id === id);
-  const memberName = (id: unknown) => {
-    const member = memberFor(id);
-    return member?.display_name || member?.profile || "Assistant";
-  };
   const author = (event: GroupEvent) => {
     const routine = scheduledPost(event);
     if (routine) return routine.name;
@@ -364,7 +359,6 @@ export function GroupRoomView({
     members,
     bootstrap.preferences.presentation === "advanced",
   );
-  // Older Hermes versions have no room settings; a disbanded room has none either.
   const context = state?.context;
   const settingsSaved = () => {
     setSettingsOpen(false);
@@ -374,18 +368,19 @@ export function GroupRoomView({
     const view = panel.current;
     if (!scrollLatest.current || !view) return;
     scrollLatest.current = false;
-    // Include pending decisions and paging controls after the messages.
     view.scrollTop = view.scrollHeight;
   }, [events, state]);
-  // The draft gives up the height the notes take, so the composer never lies over an error it caused. CSS cannot
-  // measure them, so their height is handed to it as --group-notes.
+  // The draft gives up the height the notes take, so the composer never lies over an error it caused.
   useLayoutEffect(() => {
     const box = notesBox.current,
       view = panel.current;
     if (!box || !view) return;
     const reserve = () => view.style.setProperty("--group-notes", `${box.offsetHeight}px`);
     reserve();
-    return observeResize(box, reserve);
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(reserve);
+    observer.observe(box);
+    return () => observer.disconnect();
   }, [gone]);
   // Errors and notes sit inside the conversation's section. The composer sticks to the bottom of the panel only
   // within that section, so a note above the section would push the section down and the composer's buttons with
@@ -527,51 +522,6 @@ export function GroupRoomView({
               )}
               {!messages.length && (
                 <p className="muted">Start a discussion. Use @handle to address an assistant.</p>
-              )}
-              {state.driver_status?.pending_actions.map((actionItem) =>
-                actionItem.kind === "approval" ? (
-                  <div className="approval-card" key={actionItem.task_id}>
-                    <div className="group-requester">
-                      {avatar(actionItem.member_id)}
-                      <strong>{memberName(actionItem.member_id)} requests approval</strong>
-                    </div>
-                    <p>
-                      {actionItem.approval?.description ||
-                        actionItem.approval?.command ||
-                        "An assistant needs approval"}
-                    </p>
-                    <div className="actions">
-                      {(["once", "deny"] as const).map((choice) => (
-                        <button
-                          key={choice}
-                          disabled={busy || !writable}
-                          onClick={() =>
-                            void act(() =>
-                              request("POST /groups/:roomId/approve", {
-                                params: { roomId },
-                                body: {
-                                  taskId: actionItem.task_id,
-                                  memberId: actionItem.member_id ?? "",
-                                  generation: actionItem.execution_generation ?? 1,
-                                  requestId:
-                                    actionItem.request_id || actionItem.approval?.request_id || "",
-                                  choice,
-                                },
-                              }),
-                            )
-                          }
-                        >
-                          {choice === "once" ? "Allow once" : "Deny"}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                ) : (
-                  <p key={actionItem.task_id} className="capability-note">
-                    The last turn from {memberName(actionItem.member_id)} is unconfirmed. Open this
-                    group in the assistant's own app to review it before retrying.
-                  </p>
-                ),
               )}
               {working.length > 0 && (
                 <div role="status" className="state-working">

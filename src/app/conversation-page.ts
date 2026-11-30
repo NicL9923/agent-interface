@@ -1,7 +1,10 @@
 import { request, responseScope } from "../client-api";
 import { routeUrl, type ApiQuery, type ApiResponse } from "../shared/api";
 import { HISTORY_PAGE_TURNS } from "../shared/history";
-import { isSaveData } from "./intent-prefetch";
+
+const isSaveData = () =>
+  typeof navigator !== "undefined" &&
+  Boolean((navigator as { connection?: { saveData?: boolean } }).connection?.saveData);
 
 export type PageQuery = ApiQuery<"GET /bots/:id/conversation">;
 export const firstQuery: PageQuery = { turns: HISTORY_PAGE_TURNS };

@@ -22,7 +22,6 @@ import { useConversation } from "../src/app/use-conversation";
 import { useTurnRetry } from "../src/app/use-turn-retry";
 import { formRequestId, retryRequestId } from "../src/shared/retry-id";
 import { FakeEventSource } from "./fake-event-source";
-import { clearDecline } from "../src/app/decline-handoff";
 import {
   advance,
   mountRoot,
@@ -95,7 +94,6 @@ const answer = (id: string, text: string, extra: Partial<Message> = {}): Message
 
 beforeEach(() => {
   // A decline in one test would otherwise still be waiting for the next message in the next.
-  clearDecline("shared");
   vi.useFakeTimers();
   vi.clearAllMocks();
   FakeEventSource.reset();
@@ -652,17 +650,6 @@ describe("questions", () => {
     });
   });
 
-  it("addresses approval cards for the status dock", async () => {
-    conversation = {
-      ...conversation,
-      approvals: [{ id: "gate", title: "Open the gate?", detail: "", status: "pending" }],
-    };
-    await render();
-    expect(container.querySelector('[data-attention-id="gate"]')?.id).toBe(
-      "attention-approval-gate",
-    );
-  });
-
   it("keeps line breaks and number keys in a written answer without selecting another option", async () => {
     conversation = {
       ...conversation,
@@ -803,225 +790,6 @@ describe("questions", () => {
     expect(payloads).toHaveLength(2);
     expect(payloads[0][1]).toEqual(payloads[1][1]);
     expect(submit.disabled).toBe(true);
-  });
-});
-
-describe("approval decisions", () => {
-  it("cheers the assistant on an approval, nods on a decline and folds a settled card away", async () => {
-    // Motion is on here: the avatar reacts only when it moves.
-    stubMatchMedia(() => false);
-    const reactions: unknown[] = [];
-    const heard = (event: Event) => reactions.push((event as CustomEvent).detail);
-    window.addEventListener("wildbots:avatar-react", heard);
-    try {
-      conversation = {
-        ...conversation,
-        approvals: [
-          { id: "gate", title: "Open the gate?", detail: "", status: "pending" },
-          { id: "lights", title: "Turn on the lights?", detail: "", status: "pending" },
-        ],
-      };
-      await render();
-      const [first, second] = [...container.querySelectorAll(".approval-card")];
-      await act(async () => first.querySelector<HTMLButtonElement>("button")!.click());
-      await act(async () => second.querySelectorAll<HTMLButtonElement>("button")[1].click());
-      expect(reactions).toEqual([
-        { botId: "shared", kind: "cheer" },
-        { botId: "shared", kind: "nod" },
-      ]);
-      expect(first.getAttribute("data-settled")).toBe("approved");
-      // Hermes stops listing the first: it stays a moment as a folding, inert card that no longer counts as pending.
-      conversation = {
-        ...conversation,
-        approvals: conversation.approvals.filter((approval) => approval.id !== "gate"),
-      };
-      await act(async () => FakeEventSource.notifyAll());
-      await advance(50);
-      const leaving = container.querySelector(".approval-card.leaving");
-      expect(leaving?.textContent).toContain("Open the gate?");
-      expect(leaving?.hasAttribute("inert")).toBe(true);
-      expect(leaving?.getAttribute("data-attention-id")).toBeNull();
-      await advance(500);
-      expect(container.querySelector(".approval-card.leaving")).toBeNull();
-      // The declined one folds to a line saying the assistant stopped that step.
-      expect(
-        [...container.querySelectorAll(".approval-card")].map((node) => node.textContent),
-      ).toEqual(["Declined. Shared stopped that step."]);
-    } finally {
-      window.removeEventListener("wildbots:avatar-react", heard);
-    }
-  });
-  for (const decision of ["approved", "denied"] as const) {
-    it(`retries a failed ${decision} decision, clears the error and prevents another send`, async () => {
-      conversation = {
-        ...conversation,
-        approvals: [
-          {
-            id: "gate",
-            title: "Create the reminder?",
-            detail: "Notify both household members.",
-            status: "pending",
-          },
-        ],
-      };
-      vi.mocked(write).mockRejectedValueOnce(new ApiError("Could not send your decision.", 400));
-      await render();
-      const card = container.querySelector(".approval-card")!;
-      const buttons = [...card.querySelectorAll<HTMLButtonElement>("button")];
-      const button = buttons[decision === "approved" ? 0 : 1];
-      await act(async () => button.click());
-      expect(container.querySelector(".notice.error")?.textContent).toContain(
-        "Could not send your decision.",
-      );
-      expect(button.disabled).toBe(false);
-      await act(async () => button.click());
-      expect(container.querySelector(".notice.error")).toBeNull();
-      if (decision === "approved") {
-        expect(button.disabled).toBe(true);
-        expect(button.textContent).toContain("Approved");
-        expect(card.querySelector('[role="status"]')?.textContent).toBe("Approval sent.");
-        expect(card.querySelector(".decision-status.sr-only")).toBeNull();
-        await act(async () => button.click());
-      } else {
-        expect(container.querySelector(".approval-card")?.textContent).toBe(
-          "Declined. Shared stopped that step.",
-        );
-        expect(container.querySelector(".approval-card button")).toBeNull();
-      }
-      const calls = vi
-        .mocked(write)
-        .mock.calls.filter(([path]) => path === "/bots/shared/approvals/gate");
-      expect(calls).toHaveLength(2);
-      expect(calls.map(([, body]) => body)).toEqual([{ decision }, { decision }]);
-    });
-  }
-  it("blocks disconnected decisions and puts reconnection before the Review action", async () => {
-    conversation = {
-      ...conversation,
-      approvals: [
-        { id: "offline-decision", title: "Open the gate?", detail: "", status: "pending" },
-      ],
-    };
-    const original = bootstrap.connection;
-    try {
-      await render();
-      bootstrap.connection = { connected: false, code: "unreachable" };
-      await advance(45_000);
-      const buttons = [...container.querySelectorAll<HTMLButtonElement>(".approval-card button")];
-      expect(buttons.every((button) => button.disabled)).toBe(true);
-      expect(container.querySelector(".approval-card")?.textContent).toContain(
-        "Reconnect to answer.",
-      );
-      expect(container.querySelector(".status-dock")?.firstElementChild?.className).toContain(
-        "dock-connection",
-      );
-      await act(async () => buttons[0].click());
-      expect(write).not.toHaveBeenCalled();
-    } finally {
-      bootstrap.connection = original;
-    }
-  });
-
-  it("keeps an unclear approval across reload, never resends automatically and fences an opposite decision", async () => {
-    conversation = {
-      ...conversation,
-      approvals: [
-        { id: "uncertain-decision", title: "Open the gate?", detail: "", status: "pending" },
-      ],
-    };
-    vi.mocked(write).mockRejectedValueOnce(new ApiError("Timed out", 504));
-    await render();
-    await act(async () => buttonText("Approve")!.click());
-    expect(buttonText("Decline")?.disabled).toBe(true);
-    expect(buttonText("Send approval again")?.disabled).toBe(false);
-    expect(container.querySelector(".approval-card")?.getAttribute("aria-busy")).toBe("false");
-    expect(container.querySelector(".approval-card")?.textContent).toContain(
-      "It may still go through",
-    );
-    // A fresh read still showing pending does not prove the first POST stopped.
-    await changed();
-    await act(async () => root.unmount());
-    await render();
-    expect(buttonText("Decline")?.disabled).toBe(true);
-    expect(write).toHaveBeenCalledTimes(1);
-    vi.mocked(write).mockRejectedValueOnce(new ApiError("This approval is no longer pending", 409));
-    await act(async () => buttonText("Send approval again")!.click());
-    expect(container.querySelector(".approval-card button")).toBeNull();
-    expect(container.querySelector(".approval-card")?.textContent).toContain(
-      "Its status will update with the conversation.",
-    );
-    const calls = vi
-      .mocked(write)
-      .mock.calls.filter(([path]) => path === "/bots/shared/approvals/uncertain-decision");
-    expect(calls.map(([, body]) => body)).toEqual([
-      { decision: "approved" },
-      { decision: "approved" },
-    ]);
-  });
-
-  it("retires an initially refused 409 decision while refreshing, without claiming it was sent", async () => {
-    conversation = {
-      ...conversation,
-      approvals: [
-        { id: "no-longer-available", title: "Open the gate?", detail: "", status: "pending" },
-      ],
-    };
-    vi.mocked(write).mockRejectedValueOnce(new ApiError("This approval is no longer pending", 409));
-    await render();
-    await act(async () => buttonText("Approve")!.click());
-    const card = container.querySelector(".approval-card")!;
-    expect(card.querySelector("button")).toBeNull();
-    expect(card.textContent).toContain("This request is no longer available to answer.");
-    expect(card.textContent).not.toContain("Approval sent.");
-    expect(write).toHaveBeenCalledTimes(1);
-    conversation = { ...conversation, approvals: [] };
-    await changed();
-    expect(container.querySelector(".approval-card")).toBeNull();
-  });
-
-  it("leaves an approval answerable after a definite maintenance refusal", async () => {
-    conversation = {
-      ...conversation,
-      approvals: [
-        { id: "maintenance-decision", title: "Open the gate?", detail: "", status: "pending" },
-      ],
-    };
-    vi.mocked(write).mockRejectedValueOnce(
-      new ApiError("Hermes is being upgraded.", 409, "hermes_maintenance"),
-    );
-    await render();
-    await act(async () => buttonText("Approve")!.click());
-    expect(buttonText("Approve")?.disabled).toBe(false);
-    expect(buttonText("Decline")?.disabled).toBe(false);
-    expect(container.textContent).toContain("Try your decision again when the update finishes.");
-    expect(container.textContent).not.toContain("no longer available to answer");
-    await act(async () => buttonText("Decline")!.click());
-    expect(container.querySelector(".approval-card")?.textContent).toBe(
-      "Declined. Shared stopped that step.",
-    );
-  });
-
-  it("retains an earlier unclear choice when a resend meets maintenance", async () => {
-    conversation = {
-      ...conversation,
-      approvals: [
-        { id: "uncertain-maintenance", title: "Open the gate?", detail: "", status: "pending" },
-      ],
-    };
-    vi.mocked(write).mockRejectedValueOnce(new ApiError("Timed out", 504));
-    await render();
-    await act(async () => buttonText("Approve")!.click());
-    vi.mocked(write).mockRejectedValueOnce(
-      new ApiError("Hermes is being upgraded.", 409, "hermes_maintenance"),
-    );
-    await act(async () => buttonText("Send approval again")!.click());
-    expect(buttonText("Send approval again")?.disabled).toBe(false);
-    expect(buttonText("Decline")?.disabled).toBe(true);
-    expect(container.textContent).not.toContain("no longer available to answer");
-    expect(vi.mocked(write).mock.calls.map(([, body]) => body)).toEqual([
-      { decision: "approved" },
-      { decision: "approved" },
-    ]);
   });
 });
 
@@ -1660,16 +1428,17 @@ describe("scroll intent", () => {
       };
     });
   };
-  it("opens a pending approval without a jump and follows after it is removed", async () => {
+  it("opens a pending attention card without a jump and follows after it is removed", async () => {
     attentionLayout();
     conversation = {
       ...conversation,
-      approvals: [
+      attention: [
         {
           id: "gate",
+          kind: "clarify",
           title: "Create the reminder?",
           detail: "Notify both members.",
-          status: "pending",
+          questions: [{ id: "when", prompt: "When?", options: ["Now", "Later"] }],
         },
       ],
     };
@@ -1679,7 +1448,7 @@ describe("scroll intent", () => {
     expect(container.querySelector(".jump-latest")).toBeNull();
     conversation = {
       ...conversation,
-      approvals: [],
+      attention: [],
       messages: [...conversation.messages, answer("after-approval", "Your decision was received.")],
     };
     await changed();
@@ -1950,73 +1719,62 @@ describe("keys pressed inside the transcript", () => {
     await changed();
     return container.querySelector<HTMLElement>(".transcript")!.scrollTop === height();
   }
-  /** Opens the chat at the latest message, then an approval arrives, and its menu takes focus. */
-  async function openMenu() {
+  /** Opens the chat at the latest message with a focusable menuitem and scrollable box inside the transcript. */
+  async function openCardControls() {
     conversation = {
       ...conversation,
       messages: [prompt("q", "Clean the build"), answer("a", "Asking first.")],
     };
     await render();
-    conversation = {
-      ...conversation,
-      approvals: [
-        {
-          id: "wipe",
-          title: "Action approval",
-          detail: "recursive delete",
-          command: "rm -rf ./build",
-          status: "pending",
-          choices: ["once", "session", "always", "deny"],
-          patterns: ["recursive delete"],
-        },
-      ],
-    };
-    await changed();
-    await act(async () => labelled("More choices").click());
-    const item = container.querySelector<HTMLButtonElement>('[role="menuitem"]')!;
+    const transcript = container.querySelector<HTMLElement>(".transcript")!;
+    const card = document.createElement("div");
+    card.className = "test-card";
+    const box = document.createElement("pre");
+    box.className = "approval-command";
+    box.tabIndex = 0;
+    box.textContent = "rm -rf ./build";
+    const item = document.createElement("button");
+    item.setAttribute("role", "menuitem");
+    item.textContent = "Action";
+    card.append(box, item);
+    transcript.append(card);
     await act(async () => item.focus());
-    return item;
+    return { card, box, item };
   }
 
-  // The reported case. The menu leaves Up, Down, Home, End and the page keys to the browser, which scrolls
-  // the transcript with them, so they still count.
-  it("hears Up in the approval card's menu as the reader scrolling", async () => {
-    await press(await openMenu(), "ArrowUp");
+  it("hears Up in a menu inside the transcript as the reader scrolling", async () => {
+    const { item } = await openCardControls();
+    await press(item, "ArrowUp");
     expect(await follows()).toBe(false);
   });
 
   it("does not hear Space or Shift Space on a button as scrolling, since it presses the button", async () => {
-    await press(await openMenu(), " ", { shiftKey: true });
+    const { card, item } = await openCardControls();
+    await press(item, " ", { shiftKey: true });
     expect(await follows()).toBe(true);
     // A summary opens with Space too.
     const summary = document.createElement("summary");
     summary.tabIndex = 0;
-    container.querySelector(".approval-card")!.append(summary);
+    card.append(summary);
     await press(summary, " ", { shiftKey: true });
     expect(await follows()).toBe(true);
   });
 
-  it("does not hear a key the command box scrolls with, until the box is at that end", async () => {
-    await openMenu();
-    const box = container.querySelector<HTMLElement>(".approval-command")!;
-    // The stylesheet's max-height and overflow, which jsdom does not load.
+  it("does not hear a key a nested scrollable box scrolls with, until the box is at that end", async () => {
+    const { box } = await openCardControls();
     box.style.overflowY = "auto";
     command.scrollHeight = 400;
     command.scrollTop = 80;
     vi.spyOn(box, "scrollTop", "get").mockImplementation(() => command.scrollTop);
     await press(box, "ArrowUp");
     expect(await follows()).toBe(true);
-    // At its top, the browser passes Up on to the transcript.
     command.scrollTop = 0;
     await press(box, "ArrowUp");
     expect(await follows()).toBe(false);
   });
 
-  // The reviewer's case: a tool's output box contains overscroll, so at its top Chromium scrolls nothing.
   it("does not hear Up at the top of a box that contains overscroll", async () => {
-    await openMenu();
-    const box = container.querySelector<HTMLElement>(".approval-command")!;
-    // As transcript.css styles a tool's output.
+    const { box } = await openCardControls();
     box.style.overflowY = "auto";
     box.style.overscrollBehaviorY = "contain";
     command.scrollHeight = 400;
@@ -2024,28 +1782,15 @@ describe("keys pressed inside the transcript", () => {
     expect(await follows()).toBe(true);
   });
 
-  // The reviewer's case: the Always allow dialog sits inside the transcript in the page, yet it is modal,
-  // so the viewport scrolls with its keys and the transcript does not.
-  it("does not hear keys pressed in the Always allow dialog as scrolling", async () => {
-    for (const [name, open] of [
-      ["showModal", true],
-      ["close", false],
-    ] as const)
-      Object.defineProperty(HTMLDialogElement.prototype, name, {
-        configurable: true,
-        value: function (this: HTMLDialogElement) {
-          this.open = open;
-        },
-      });
-    await openMenu();
-    await act(async () => buttonText("Always allow…")!.click());
-    const dialog = document.querySelector<HTMLDialogElement>(".always-allow-confirm")!;
-    expect(container.querySelector(".transcript")!.contains(dialog)).toBe(true);
-    // The browser's own style for a modal dialog, which jsdom does not apply.
+  it("does not hear keys pressed in a modal dialog inside the transcript as scrolling", async () => {
+    await openCardControls();
+    const dialog = document.createElement("dialog");
+    dialog.open = true;
     dialog.style.position = "fixed";
-    const cancel = [...dialog.querySelectorAll("button")].find(
-      (button) => button.textContent === "Cancel",
-    )!;
+    const cancel = document.createElement("button");
+    cancel.textContent = "Cancel";
+    dialog.append(cancel);
+    container.querySelector(".transcript")!.append(dialog);
     await press(cancel, "ArrowUp");
     expect(await follows()).toBe(true);
   });
@@ -3372,216 +3117,7 @@ describe("email drafts", () => {
   });
 });
 
-describe("approval scopes, the decline handoff, recommended answers and steering", () => {
-  const scoped = {
-    id: "wipe",
-    title: "Action approval",
-    detail: "recursive delete",
-    command: "rm -rf ./build",
-    status: "pending" as const,
-    choices: ["once", "session", "always", "deny"] as ("once" | "session" | "always" | "deny")[],
-    patterns: ["recursive delete"],
-  };
-  const decisions = () =>
-    vi
-      .mocked(write)
-      .mock.calls.filter(([path]) => path === "/bots/shared/approvals/wipe")
-      .map(([, body]) => body);
-  const dialog = () => document.querySelector<HTMLElement>(".always-allow-confirm");
-  beforeEach(() => {
-    for (const [name, open] of [
-      ["showModal", true],
-      ["close", false],
-    ] as const)
-      Object.defineProperty(HTMLDialogElement.prototype, name, {
-        configurable: true,
-        value: function (this: HTMLDialogElement) {
-          this.open = open;
-        },
-      });
-  });
-
-  it("offers each scope Hermes allows and says what one for this conversation granted", async () => {
-    conversation = { ...conversation, approvals: [scoped] };
-    await render();
-    const card = container.querySelector(".approval-card")!;
-    expect(
-      [...card.querySelectorAll(".actions > button")].map((button) => button.textContent),
-    ).toEqual(["Allow once", "Allow for this conversation", "Decline"]);
-    expect(card.querySelector(".approval-command")?.textContent).toBe("rm -rf ./build");
-    expect(card.textContent).toContain(
-      "covers every command WildBots flags as “recursive delete”, not only this one",
-    );
-    await act(async () => buttonText("Allow for this conversation")!.click());
-    expect(decisions()).toEqual([{ decision: "approved", scope: "session" }]);
-    expect(card.querySelector('[role="status"]')?.textContent).toBe(
-      "Allowed for this conversation.",
-    );
-    expect(buttonText("Allow once")?.disabled).toBe(true);
-  });
-
-  it("asks before Always allow, naming the pattern and the command, and Cancel sends nothing", async () => {
-    conversation = { ...conversation, approvals: [scoped] };
-    await render();
-    await act(async () => labelled("More choices").click());
-    await act(async () => buttonText("Always allow…")!.click());
-    expect(dialog()?.textContent).toContain("Always allow this for Shared?");
-    expect(dialog()?.textContent).toContain(
-      "any command WildBots flags as “recursive delete” without asking, in every conversation",
-    );
-    expect(dialog()?.querySelector(".approval-command")?.textContent).toBe("rm -rf ./build");
-    expect(dialog()?.textContent).toContain("Always-allowed commands");
-    await act(async () =>
-      [...dialog()!.querySelectorAll("button")]
-        .find((button) => button.textContent === "Cancel")!
-        .click(),
-    );
-    expect(dialog()).toBeNull();
-    expect(decisions()).toEqual([]);
-    await act(async () => labelled("More choices").click());
-    await act(async () => buttonText("Always allow…")!.click());
-    await act(async () =>
-      [...dialog()!.querySelectorAll("button")]
-        .find((button) => button.textContent === "Always allow")!
-        .click(),
-    );
-    expect(decisions()).toEqual([{ decision: "approved", scope: "always" }]);
-    expect(container.querySelector(".approval-card")?.textContent).toContain(
-      "Always allowed for Shared.",
-    );
-  });
-
-  it("shows only Allow once and Decline when Hermes limits the request to one operation", async () => {
-    conversation = { ...conversation, approvals: [{ ...scoped, choices: ["once", "deny"] }] };
-    await render();
-    const card = container.querySelector(".approval-card")!;
-    expect([...card.querySelectorAll("button")].map((button) => button.textContent)).toEqual([
-      "Allow once",
-      "Decline",
-    ]);
-    expect(card.textContent).not.toContain("covers every command");
-  });
-
-  it("keeps the card answerable when the server refuses a choice Hermes no longer offers", async () => {
-    conversation = { ...conversation, approvals: [scoped] };
-    vi.mocked(write).mockRejectedValueOnce(
-      new ApiError(
-        "Hermes didn't offer Allow for this conversation for this request.",
-        409,
-        "approval_choice_unavailable",
-      ),
-    );
-    await render();
-    await act(async () => buttonText("Allow for this conversation")!.click());
-    expect(container.querySelector(".notice.error")?.textContent).toContain(
-      "Hermes didn't offer Allow for this conversation",
-    );
-    expect(buttonText("Allow once")?.disabled).toBe(false);
-    expect(buttonText("Decline")?.disabled).toBe(false);
-  });
-
-  it("keeps the declined line and the message box's question until the next message is accepted", async () => {
-    conversation = { ...conversation, activity: { state: "waiting" }, approvals: [scoped] };
-    vi.mocked(write).mockImplementation(
-      async <T>(path: string, body: unknown) =>
-        (path === "/bots/shared/messages" || path === "/bots/shared/steer"
-          ? { requestId: (body as { requestId: string }).requestId, status: "accepted" }
-          : {}) as T,
-    );
-    await render();
-    await act(async () => buttonText("Decline")!.click());
-    expect(decisions()).toEqual([{ decision: "denied" }]);
-    await act(async () => {
-      vi.advanceTimersToNextFrame();
-    });
-    expect(document.activeElement).toBe(textarea());
-    // Hermes stops listing the request; the line stays with the transcript.
-    conversation = { ...conversation, activity: { state: "thinking" }, approvals: [] };
-    await changed();
-    await advance(500);
-    expect(container.querySelector(".approval-card")?.textContent).toBe(
-      "Declined. Shared stopped that step.",
-    );
-    await typeInto(textarea(), "Just clean the cache folder");
-    await act(async () => labelled("Send guidance").click());
-    await waitForUi(() => expect(container.querySelector(".approval-card")).toBeNull());
-    await typeInto(textarea(), "");
-    expect(textarea().placeholder).not.toBe("Tell Shared what to do instead");
-  });
-
-  // A typed stop phrase that ended Hermes's voice chat reached no one, so the person is still asked what to do instead.
-  it("keeps the decline's question after a typed stop that Hermes admitted as nothing", async () => {
-    conversation = { ...conversation, activity: { state: "waiting" }, approvals: [scoped] };
-    vi.mocked(write).mockImplementation(
-      async <T>(path: string, body: unknown) =>
-        (path === "/bots/shared/messages"
-          ? {
-              requestId: (body as { requestId: string }).requestId,
-              status: "accepted",
-              turn: "none",
-              message: "Hermes ended its voice chat. Nothing was sent to the assistant.",
-            }
-          : {}) as T,
-    );
-    await render();
-    await act(async () => buttonText("Decline")!.click());
-    // The decline ended the turn.
-    conversation = { ...conversation, activity: { state: "idle" }, approvals: [] };
-    await changed();
-    await typeInto(textarea(), "Stop voice");
-    await act(async () => labelled("Send message").click());
-    await waitForUi(() =>
-      expect(container.querySelector(".composer-area [role='status']")?.textContent).toBe(
-        "Hermes ended its voice chat. Nothing was sent to the assistant.",
-      ),
-    );
-    expect(textarea().value).toBe("Stop voice");
-    expect(textarea().placeholder).toBe("Tell Shared what to do instead");
-  });
-
-  it("keeps the decline's question in the message box when the chat opens again over an earlier accepted message", async () => {
-    conversation = { ...conversation, activity: { state: "waiting" }, approvals: [scoped] };
-    vi.mocked(write).mockImplementation(
-      async <T>(path: string, body: unknown) =>
-        (path.endsWith("/messages") || path.endsWith("/steer")
-          ? { requestId: (body as { requestId: string }).requestId, status: "accepted" }
-          : {}) as T,
-    );
-    await render();
-    await typeInto(textarea(), "Before the approval");
-    await act(async () => labelled("Send guidance").click());
-    await waitForUi(() => expect(textarea().value).toBe(""));
-    await act(async () => buttonText("Decline")!.click());
-    await act(async () => root.unmount());
-    ({ container, root } = mountRoot());
-    await render();
-    await waitForUi(() => expect(textarea().placeholder).toBe("Tell Shared what to do instead"));
-  });
-
-  it("ends the decline's question once a lost send turns out accepted", async () => {
-    conversation = { ...conversation, activity: { state: "waiting" }, approvals: [scoped] };
-    vi.mocked(write).mockImplementation(async <T>(path: string) => {
-      if (path.endsWith("/steer") || path.endsWith("/messages"))
-        throw new TypeError("Failed to fetch");
-      return {} as T;
-    });
-    const previous = vi.mocked(api).getMockImplementation()!;
-    vi.mocked(api).mockImplementation(async <T>(path: string, ...rest: unknown[]) =>
-      path.startsWith("/submissions/")
-        ? ({ requestId: path.split("/")[2], status: "accepted" } as T)
-        : (previous(path, ...(rest as [])) as T),
-    );
-    await render();
-    await act(async () => buttonText("Decline")!.click());
-    conversation = { ...conversation, activity: { state: "thinking" }, approvals: [] };
-    await changed();
-    await typeInto(textarea(), "Only the cache folder");
-    await act(async () => labelled("Send guidance").click());
-    // The response was lost; the receipt check learns Hermes accepted it.
-    await waitForUi(() => expect(container.querySelector(".approval-card")).toBeNull(), 20_000);
-    expect(textarea().placeholder).not.toBe("Tell Shared what to do instead");
-  });
-
+describe("recommended answers and steering", () => {
   it("tags and pre-selects the recommended answer for one choice, sends its raw text, and never pre-selects several", async () => {
     conversation = {
       ...conversation,

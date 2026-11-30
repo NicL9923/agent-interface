@@ -21,6 +21,8 @@ const FILTERS: { value: "all" | DeliverableKind; label: string }[] = [
   { value: "file", label: "Files" },
 ];
 
+import { downloadIcs } from "../lib/ics";
+
 function kindLabel(item: DeliverableItem) {
   if (item.kind === "view") return "Interactive view";
   if (item.kind === "file") return "File";
@@ -28,21 +30,6 @@ function kindLabel(item: DeliverableItem) {
   if (item.card?.type === "event") return "Calendar event";
   if (item.card?.type === "itinerary") return "Itinerary";
   return "Checklist";
-}
-
-function downloadIcs(title: string, content: string) {
-  const blob = new Blob([content], { type: "text/calendar;charset=utf-8" });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = `${
-    title
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, "-")
-      .slice(0, 40) || "event"
-  }.ics`;
-  link.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 export function OutputsPanel({

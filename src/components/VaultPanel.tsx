@@ -9,7 +9,6 @@ import type {
   UpdateVaultLogin,
   VaultLogin,
   VaultItemScope,
-  VaultSourceName,
 } from "../shared/vault";
 import { FormMessage } from "./ui/form-message";
 import "./vault.css";
@@ -54,8 +53,6 @@ export function VaultPanel({ botId, isPersonal = false }: { botId: string; isPer
   const reloadButton = useRef<HTMLButtonElement>(null);
   const removeButtons = useRef(new Map<string, HTMLButtonElement>());
   const keepButton = useRef<HTMLButtonElement>(null);
-  const unlockButtons = useRef(new Map<VaultSourceName, HTMLButtonElement>());
-  const returnToUnlock = useRef<VaultSourceName | null>(null);
   const returnToRemove = useRef<string | null>(null);
   const returnToAdd = useRef(false);
   const returnToAddSecret = useRef(false);
@@ -66,7 +63,6 @@ export function VaultPanel({ botId, isPersonal = false }: { botId: string; isPer
   const removeSecretPromptId = useId();
   const errorId = useId();
   const errorMessage = useRef<HTMLParagraphElement>(null);
-  const lockButtons = useRef(new Map<VaultSourceName, HTMLButtonElement>());
   const [uncertain, setUncertain] = useState(false);
   const [hiddenView, setHiddenView] = useState(false);
   const [adding, setAdding] = useState(false);
@@ -75,14 +71,12 @@ export function VaultPanel({ botId, isPersonal = false }: { botId: string; isPer
   const [addingSecret, setAddingSecret] = useState(false);
   const [remove, setRemove] = useState<string | null>(null);
   const [removeSecret, setRemoveSecret] = useState<string | null>(null);
-  const [unlock, setUnlock] = useState<VaultSourceName | null>(null);
   const [password, setPassword] = useState("");
   const [otpSecret, setOtpSecret] = useState("");
   const [secretName, setSecretName] = useState("");
   const [secretValue, setSecretValue] = useState("");
   const [loginScope, setLoginScope] = useState<VaultItemScope>("bot");
   const [secretScope, setSecretScope] = useState<VaultItemScope>("bot");
-  const [master, setMaster] = useState("");
   const [form, setForm] = useState<Omit<AddVaultLogin, "password" | "otpSecret">>({
     label: "",
     origin: "",
@@ -103,7 +97,6 @@ export function VaultPanel({ botId, isPersonal = false }: { botId: string; isPer
     setPassword("");
     setOtpSecret("");
     setSecretValue("");
-    setMaster("");
   };
   useEffect(() => {
     const hidden = () => {
@@ -125,7 +118,6 @@ export function VaultPanel({ botId, isPersonal = false }: { botId: string; isPer
     setAddingSecret(false);
     setRemove(null);
     setRemoveSecret(null);
-    setUnlock(null);
     returnToEdit.current = null;
     setHiddenView(true);
   }
@@ -142,7 +134,7 @@ export function VaultPanel({ botId, isPersonal = false }: { botId: string; isPer
     if (hiddenView) return;
     armAutoLock();
     return () => clearTimeout(autoLock.current);
-  }, [hiddenView, adding, editingLogin, addingSecret, remove, removeSecret, unlock, armAutoLock]);
+  }, [hiddenView, adding, editingLogin, addingSecret, remove, removeSecret, armAutoLock]);
   // Reloading is how a person reviews an uncertain change, so it retires that warning.
   function reload() {
     returnToReload.current = true;
@@ -159,7 +151,6 @@ export function VaultPanel({ botId, isPersonal = false }: { botId: string; isPer
         if (editingLogin) returnToEdit.current = editingLogin.id;
         setRemove(null);
         setRemoveSecret(null);
-        setUnlock(null);
         setAdding(false);
         setEditingLogin(null);
         setClearOtp(false);
@@ -195,7 +186,6 @@ export function VaultPanel({ botId, isPersonal = false }: { botId: string; isPer
   useEffect(() => {
     if (busy || loading) return;
     if (uncertain) {
-      if (!unlock) returnToUnlock.current = null;
       reloadButton.current?.focus();
       errorMessage.current?.scrollIntoView({ block: "nearest" });
       return;
@@ -218,13 +208,6 @@ export function VaultPanel({ botId, isPersonal = false }: { botId: string; isPer
           : reloadButton.current
       )?.focus();
       returnToRemove.current = null;
-    }
-    if (!unlock && returnToUnlock.current) {
-      const trigger =
-        unlockButtons.current.get(returnToUnlock.current) ||
-        lockButtons.current.get(returnToUnlock.current);
-      (trigger && !trigger.disabled ? trigger : reloadButton.current)?.focus();
-      returnToUnlock.current = null;
     }
     if (!editingLogin && returnToEdit.current) {
       const trigger = editButtons.current.get(returnToEdit.current);
@@ -250,7 +233,6 @@ export function VaultPanel({ botId, isPersonal = false }: { botId: string; isPer
     adding,
     addingSecret,
     editingLogin,
-    unlock,
     busy,
     loading,
     disabled,
@@ -275,7 +257,6 @@ export function VaultPanel({ botId, isPersonal = false }: { botId: string; isPer
             onClick={() => {
               returnToAdd.current = true;
               returnToAddSecret.current = false;
-              returnToUnlock.current = null;
               returnToRemove.current = null;
               setRemove(null);
               setRemoveSecret(null);
@@ -285,7 +266,6 @@ export function VaultPanel({ botId, isPersonal = false }: { botId: string; isPer
                 setForm({ label: "", origin: "", identifier: "", identifierType: "email" });
               setAdding(!adding);
               clearSecretFields();
-              setUnlock(null);
             }}
           >
             Add login
@@ -298,7 +278,6 @@ export function VaultPanel({ botId, isPersonal = false }: { botId: string; isPer
             onClick={() => {
               returnToAddSecret.current = true;
               returnToAdd.current = false;
-              returnToUnlock.current = null;
               returnToRemove.current = null;
               setRemove(null);
               setRemoveSecret(null);
@@ -307,7 +286,6 @@ export function VaultPanel({ botId, isPersonal = false }: { botId: string; isPer
               if (!addingSecret) setSecretName("");
               setAddingSecret(!addingSecret);
               clearSecretFields();
-              setUnlock(null);
             }}
           >
             Add secret
@@ -821,11 +799,7 @@ export function VaultPanel({ botId, isPersonal = false }: { botId: string; isPer
                     <div className="vault-entry-heading">
                       <h4>{item.label}</h4>
                       <small className="vault-source-tag">
-                        {item.backend === "local"
-                          ? "WildBots vault"
-                          : item.backend === "onepassword"
-                            ? "1Password"
-                            : "Bitwarden"}
+                        WildBots vault
                         {scopeTag(item.scope) ? ` · ${scopeTag(item.scope)}` : ""}
                       </small>
                     </div>
@@ -883,7 +857,6 @@ export function VaultPanel({ botId, isPersonal = false }: { botId: string; isPer
                                 setAddingSecret(false);
                                 setRemove(null);
                                 setRemoveSecret(null);
-                                setUnlock(null);
                                 clearSecretFields();
                                 setClearOtp(false);
                                 setEditingLogin(item);
@@ -996,150 +969,24 @@ export function VaultPanel({ botId, isPersonal = false }: { botId: string; isPer
               </div>
               <div>
                 <h3>Vault sources</h3>
-                {vault.sources.map((source) => (
-                  <div className="vault-source" key={source.name}>
-                    <div className="vault-source-summary">
-                      <div>
-                        <strong>{source.displayName}</strong>
-                        <p className="muted">
-                          {source.detail
-                            ? source.detail
-                            : !source.installed
-                              ? "CLI is not installed"
-                              : source.name === "local"
-                                ? "Available to this assistant"
-                                : source.name === "headnet"
-                                  ? "Read-only remote vault"
-                                  : !source.enabled
-                                    ? "Disabled"
-                                    : source.unlocked
-                                      ? "Unlocked for this assistant"
-                                      : "Locked"}
-                        </p>
-                      </div>
-                      <div className="vault-source-actions">
-                        {source.canToggle && (
-                          <label className="checkbox-label">
-                            <input
-                              type="checkbox"
-                              checked={source.enabled}
-                              disabled={disabled}
-                              onChange={(event) => {
-                                const enabled = event.target.checked;
-                                void mutate(
-                                  () =>
-                                    request("PUT /bots/:id/vault/sources/:source", {
-                                      params: { id: botId, source: source.name },
-                                      body: { enabled },
-                                    }),
-                                  enabled ? "Vault source enabled." : "Vault source disabled.",
-                                );
-                              }}
-                            />{" "}
-                            Use {source.displayName}
-                          </label>
-                        )}
-                        {source.canUnlock && unlock !== source.name && (
-                          <button
-                            ref={(node) => {
-                              if (node) unlockButtons.current.set(source.name, node);
-                              else unlockButtons.current.delete(source.name);
-                            }}
-                            type="button"
-                            disabled={disabled}
-                            onClick={() => {
-                              returnToAdd.current = false;
-                              returnToAddSecret.current = false;
-                              returnToRemove.current = null;
-                              setRemove(null);
-                              setRemoveSecret(null);
-                              returnToUnlock.current = source.name;
-                              setUnlock(source.name);
-                              clearSecretFields();
-                              setAdding(false);
-                              setAddingSecret(false);
-                            }}
-                          >
-                            Unlock
-                          </button>
-                        )}
-                        {source.canLock && (
-                          <button
-                            ref={(node) => {
-                              if (node) lockButtons.current.set(source.name, node);
-                              else lockButtons.current.delete(source.name);
-                            }}
-                            type="button"
-                            disabled={disabled}
-                            onClick={() => {
-                              returnToUnlock.current = source.name;
-                              void mutate(
-                                () =>
-                                  request("POST /bots/:id/vault/sources/:source/lock", {
-                                    params: { id: botId, source: source.name },
-                                    body: {},
-                                  }),
-                                "Vault source locked.",
-                              );
-                            }}
-                          >
-                            Lock
-                          </button>
-                        )}
+                {vault.sources
+                  .filter((source) => source.name === "local" || source.name === "headnet")
+                  .map((source) => (
+                    <div className="vault-source" key={source.name}>
+                      <div className="vault-source-summary">
+                        <div>
+                          <strong>{source.displayName}</strong>
+                          <p className="muted">
+                            {source.detail
+                              ? source.detail
+                              : source.name === "headnet"
+                                ? "Read-only remote vault"
+                                : "Available to this assistant"}
+                          </p>
+                        </div>
                       </div>
                     </div>
-                    {unlock === source.name && (
-                      <form
-                        className="vault-unlock-form"
-                        autoComplete="off"
-                        onSubmit={(event) => {
-                          event.preventDefault();
-                          const value = master;
-                          void mutate(
-                            () =>
-                              request("POST /bots/:id/vault/sources/:source/unlock", {
-                                params: { id: botId, source: source.name },
-                                body: { password: value },
-                              }),
-                            "Vault source unlocked for this assistant.",
-                          );
-                        }}
-                      >
-                        <label>
-                          Master password
-                          <input
-                            autoFocus
-                            required
-                            type="password"
-                            autoComplete="off"
-                            autoCorrect="off"
-                            autoCapitalize="off"
-                            spellCheck={false}
-                            maxLength={4096}
-                            value={master}
-                            disabled={disabled}
-                            onChange={(event) => setMaster(event.target.value)}
-                          />
-                        </label>
-                        <div className="actions">
-                          <button className="primary" disabled={disabled || !master}>
-                            Unlock source
-                          </button>
-                          <button
-                            type="button"
-                            disabled={busy}
-                            onClick={() => {
-                              setUnlock(null);
-                              setMaster("");
-                            }}
-                          >
-                            Cancel
-                          </button>
-                        </div>
-                      </form>
-                    )}
-                  </div>
-                ))}
+                  ))}
               </div>
             </>
           )}

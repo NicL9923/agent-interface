@@ -7,16 +7,6 @@ import { ActionReceipt } from "../../components/ActionReceipt";
 import { When } from "../../components/When";
 import { messageOrigin } from "../../shared/message-origin";
 import { withoutBotTag } from "../../shared/event-copy";
-import {
-  imageSize,
-  neverLeaves,
-  readerSees,
-  rememberImageSize,
-  reshapes,
-  rowOf,
-  scrollerOf,
-  type ImageSize,
-} from "../image-sizes";
 import { foldSummary, isHumanMessage, turnDuration, workGroups } from "../transcript-logic";
 import type { useConversation } from "../use-conversation";
 
@@ -344,53 +334,10 @@ export function ToolCallDetail({ call, disconnected }: { call: ToolCall; disconn
 }
 
 export function FileLink({ file }: { file: FileRef }) {
-  // The frame around the image holds its space: the image's natural shape when this page knows it, else the 4:3
-  // frame in styles.css. A loaded image far from its frame's shape takes its own once (see reshapes), at once unless
-  // the reader is looking at it, else as soon as nothing being read would move: the row left the view, or the reader
-  // is back at the end (see readerSees). A row that no scroll can take out of view, as in a short thread, takes it at
-  // once, since waiting would keep it letterboxed for good (see neverLeaves). One that fails leaves the frame as it
-  // was. The frame, not the image, carries the shape, because a browser drops a failed image's aspect ratio.
-  const [shape, setShape] = useState(() => imageSize(file.id));
-  const [waiting, setWaiting] = useState<ImageSize>();
+  const [shape, setShape] = useState<{ width: number; height: number }>();
   const [failed, setFailed] = useState(false);
-  const frame = useRef<HTMLSpanElement>(null);
   const href = file.url || `/api/files/${encodeURIComponent(file.id)}`;
   const image = file.mime.startsWith("image/");
-  useEffect(() => {
-    const element = frame.current;
-    if (!waiting || !element) return;
-    let done = false;
-    const apply = () => {
-      if (done) return;
-      done = true;
-      setShape(waiting);
-      setWaiting(undefined);
-    };
-    const check = () => {
-      if (!readerSees(element) || neverLeaves(element)) apply();
-    };
-    check();
-    if (done) return;
-    // Scrolling is how a reader leaves the row or comes back to the end; the observer also hears the row pushed away.
-    const scroller = scrollerOf(element);
-    scroller?.addEventListener("scroll", check, { passive: true });
-    const observer =
-      typeof IntersectionObserver === "undefined"
-        ? undefined
-        : new IntersectionObserver(
-            (entries) => {
-              if (!entries.some((entry) => entry.isIntersecting)) apply();
-            },
-            { root: scroller },
-          );
-    observer?.observe(rowOf(element));
-    return () => {
-      scroller?.removeEventListener("scroll", check);
-      observer?.disconnect();
-    };
-  }, [waiting]);
-  // The card's width follows the frame's ratio, so an image the height cap binds, such as a tall screenshot, keeps
-  // its own shape in a narrower card instead of sitting between bars. See `.file-image` in styles.css.
   const ratio = shape ? shape.width / shape.height : undefined;
   return (
     <a
@@ -403,7 +350,6 @@ export function FileLink({ file }: { file: FileRef }) {
       {image && (
         <span
           className="file-frame"
-          ref={frame}
           style={shape && { aspectRatio: `${shape.width} / ${shape.height}` }}
         >
           {failed ? (
@@ -419,14 +365,8 @@ export function FileLink({ file }: { file: FileRef }) {
               decoding="async"
               onError={() => setFailed(true)}
               onLoad={(event) => {
-                const loaded = {
-                  width: event.currentTarget.naturalWidth,
-                  height: event.currentTarget.naturalHeight,
-                };
-                rememberImageSize(file.id, event.currentTarget);
-                if (!reshapes(shape, loaded)) return;
-                if (frame.current && readerSees(frame.current)) setWaiting(loaded);
-                else setShape(loaded);
+                const { naturalWidth: width, naturalHeight: height } = event.currentTarget;
+                if (width > 0 && height > 0) setShape({ width, height });
               }}
             />
           )}

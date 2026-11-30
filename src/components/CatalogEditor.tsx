@@ -40,10 +40,6 @@ export function CatalogEditor({
       <div className="capability-list">
         {items.map((item) => {
           const required = "required" in item && !!item.required;
-          const description =
-            item.description !== "Required by Hermes" && item.description !== "Hermes profile skill"
-              ? item.description
-              : "";
           const more = extras?.(item);
           return (
             <div className="capability-row" key={item.id}>
@@ -56,7 +52,7 @@ export function CatalogEditor({
                 />
                 <span>
                   <strong>{item.name}</strong>
-                  {description && <small>{description}</small>}
+                  {item.description && <small>{item.description}</small>}
                   {required && <small>Required by WildBots</small>}
                 </span>
               </label>

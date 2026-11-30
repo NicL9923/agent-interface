@@ -7,7 +7,6 @@ import { useResource } from "../app/use-resource";
 import { FormMessage } from "./ui/form-message";
 import { SettingsConfirmation } from "./SettingsConfirmation";
 import { Icon } from "./Icon";
-import { observeResize } from "../lib/observers";
 import type { MemoryDocument, MemoryEntry, ProfileMemory } from "../shared/experience";
 import "./experience.css";
 
@@ -49,19 +48,22 @@ function MemoryText({
   }, []);
   useLayoutEffect(fit, [value, fit]);
   useEffect(() => {
-    let width = field.current?.clientWidth;
-    const stopResize = field.current
-      ? observeResize(field.current, () => {
-          const next = field.current?.clientWidth;
-          if (next !== width) {
-            width = next;
-            fit();
-          }
-        })
-      : undefined;
+    const element = field.current;
+    let width = element?.clientWidth;
+    let observer: ResizeObserver | undefined;
+    if (element && typeof ResizeObserver !== "undefined") {
+      observer = new ResizeObserver(() => {
+        const next = field.current?.clientWidth;
+        if (next !== width) {
+          width = next;
+          fit();
+        }
+      });
+      observer.observe(element);
+    }
     window.addEventListener("resize", fit);
     return () => {
-      stopResize?.();
+      observer?.disconnect();
       window.removeEventListener("resize", fit);
     };
   }, [fit]);

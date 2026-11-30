@@ -10,7 +10,6 @@ import {
 } from "./shared/api";
 import type { ErrorCode } from "./shared/errors";
 import type { Inflight, InflightDelta } from "./shared/types";
-import { dropStartupRead, takeStartupRead } from "./startup-read";
 import {
   AccountChanged,
   accountMark,
@@ -49,8 +48,6 @@ export function clearResponseCache() {
   responses.clear();
   cachedChars = 0;
   generation++;
-  // boot.js's read carried the cookie from before the account changed.
-  dropStartupRead();
 }
 // Nothing read or signed for one account answers for the next.
 onAccountEnd(() => {
@@ -68,10 +65,10 @@ export async function api<T>(path: string, init: RequestInit = {}, retried = fal
   const mark = accountFree.has(path) ? null : accountMark();
   try {
     const value = await send<T>(path, init, retried);
-    if (mark && !accountStill(mark)) throw new AccountChanged();
+    if (mark !== null && !accountStill(mark)) throw new AccountChanged();
     return value;
   } catch (error) {
-    if (mark && !accountStill(mark)) throw new AccountChanged();
+    if (mark !== null && !accountStill(mark)) throw new AccountChanged();
     throw error;
   }
 }
@@ -127,11 +124,8 @@ async function send<T>(path: string, init: RequestInit, retried: boolean): Promi
       credentials: "same-origin",
       cache: "no-store",
     });
-  let early: ReturnType<typeof takeStartupRead>;
   try {
-    // The page's first bootstrap may already be on its way, started by boot.js before this code loaded.
-    early = get && !cached ? takeStartupRead(path, controller.signal, request) : undefined;
-    let response = await (early?.response ?? request());
+    let response = await request();
     if (get && response.status === 304) {
       if (cached?.etag) {
         if (scope === generation) remember(path, { ...cached, started });
@@ -193,7 +187,6 @@ async function send<T>(path: string, init: RequestInit, retried: boolean): Promi
       "CONNECTION_UNAVAILABLE",
     );
   } finally {
-    early?.release();
     clearTimeout(timer);
     init.signal?.removeEventListener("abort", abort);
   }
@@ -213,8 +206,6 @@ type Fields<K extends ApiRoute> = (keyof ApiParams<K> extends never
 export type RequestOptions<K extends ApiRoute> = Fields<K> & {
   signal?: AbortSignal;
   keepalive?: boolean;
-  /** Sends the body as plain JSON despite the route's media type, for a server that predates it. */
-  plainJson?: boolean;
 };
 /**
  * Calls a route from the shared map, typed by its method and path: `request("GET /bots/:id/draft",
@@ -224,16 +215,15 @@ export function request<K extends ApiRoute>(
   route: K,
   ...[options]: {} extends RequestOptions<K> ? [RequestOptions<K>?] : [RequestOptions<K>]
 ) {
-  const { params, body, query, signal, keepalive, plainJson } = (options ?? {}) as {
+  const { params, body, query, signal, keepalive } = (options ?? {}) as {
     params?: ApiParams<K>;
     body?: unknown;
     query?: ApiQuery<K>;
     signal?: AbortSignal;
     keepalive?: boolean;
-    plainJson?: boolean;
   };
   const { method } = routeParts(route);
-  const mediaType = plainJson ? undefined : routeMediaTypes[route];
+  const mediaType = routeMediaTypes[route];
   return api<ApiResponse<K>>(routeUrl(route, params ?? ({} as ApiParams<K>), query), {
     ...(method === "GET" ? {} : { method }),
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
@@ -267,16 +257,13 @@ export function pollWhileVisible(refresh: () => void, intervalMs: number) {
     document.removeEventListener("visibilitychange", changed);
   };
 }
-/** The ping interval of a server that does not name one: 25 seconds, as before `?ping=10`. */
-const DEFAULT_PING_MS = 25_000;
+/** The server pings every 10 seconds when opened with `?ping=10`. */
+const PING_MS = 10_000;
 /**
  * How long a stream may stay silent before it counts as dead: two pings and five seconds more, so one
- * lost or late ping never replaces a live stream. A server that pings every 10 seconds, as one opened
- * with `?ping=10` does, is found dead within 25 seconds of its last event; one that names no interval,
- * or has not pinged yet, within 55. This is the health deadline only: when the next attempt may start
- * is `retryDelay`'s business.
+ * lost or late ping never replaces a live stream.
  */
-export function streamSilence(pingMs: number) {
+export function streamSilence(pingMs = PING_MS) {
   return 2 * pingMs + 5_000;
 }
 /** The first retry after a failure waits between 1 and 2 seconds, faster than EventSource's own 3. */
@@ -365,7 +352,7 @@ export function changeStream(
   // from, and the interval its pings name.
   let openedAt = 0,
     since = 0,
-    pingMs = DEFAULT_PING_MS;
+    pingMs = PING_MS;
   // Whether this connection has proved itself, and whether its watchdog already forgave one late timer.
   let recovered = false,
     graced = false;
@@ -513,8 +500,7 @@ export function changeStream(
     }
     const current = (source = new EventSource(`/api${withPing(path)}`));
     openedAt = since = Date.now();
-    // Learned again from this connection's first ping, which a `?ping=10` server sends at once.
-    pingMs = DEFAULT_PING_MS;
+    pingMs = PING_MS;
     recovered = graced = false;
     report(false);
     arm(deadline(), check);
@@ -575,13 +561,9 @@ export function changeStream(
         alive();
         handle(data);
       });
-    // A ping names its interval in seconds; an older server's says `ping` and keeps the default.
     on("ping", (data) => {
       const seconds = Number(data);
-      pingMs =
-        Number.isFinite(seconds) && seconds >= 1 && seconds <= 60
-          ? seconds * 1000
-          : DEFAULT_PING_MS;
+      if (Number.isFinite(seconds) && seconds >= 1 && seconds <= 60) pingMs = seconds * 1000;
       alive();
     });
     on("message", () => {

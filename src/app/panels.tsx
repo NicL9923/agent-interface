@@ -2,7 +2,7 @@ import { Component, lazy, Suspense, useState } from "react";
 import type { ReactNode } from "react";
 import { useDelayedStatus } from "./use-delayed-status";
 
-// Raw chunk loaders, shared with intent-prefetch.ts so preloaded chunks hit the exact same graph.
+// Lazy screen chunk loaders.
 export const loadBotSettings = () => import("../BotSettings");
 export const loadRoutineResults = () => import("../components/RoutineResults");
 export const loadUsagePanel = () => import("../components/UsagePanel");

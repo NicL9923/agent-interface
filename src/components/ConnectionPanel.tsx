@@ -4,7 +4,6 @@ import { Avatar } from "./Avatar";
 import { Icon } from "./Icon";
 import { When } from "./When";
 import { fire } from "../app/fire";
-import type { StreamsLive } from "../app/stream-health";
 
 type Copy = { title: string; detail?: string; setup?: boolean };
 /** What waiting cannot fix: someone has to set the installation up or repair it. */
@@ -24,12 +23,6 @@ const setups: Record<string, Copy> = {
   unauthorized: {
     title: "The assistant runtime didn't accept the connection",
     detail: "The saved connection token needs to be updated. Your conversations are still saved.",
-    setup: true,
-  },
-  addon_missing: {
-    title: "The assistant runtime is reachable. One step remains.",
-    detail:
-      "This installation needs the compatible connection add-on before it can safely send messages or recover work.",
     setup: true,
   },
   incompatible: {
@@ -74,9 +67,9 @@ export type ConnectionState = {
   connection: RuntimeStatus;
   offline?: boolean;
   appUnavailable?: boolean;
-  /** The app and Hermes answer, and only the open chat's reads fail. */
+  /** The app answers, and only the open chat's reads fail. */
   chatOnly?: boolean;
-  /** The app and Hermes answer, but live updates stopped: replies and changes show late until they return. */
+  /** The app answers, but live updates stopped: replies and changes show late until they return. */
   liveOnly?: boolean;
   /** The loss has lasted, or is certain: the notice names its reason. Until then it is one plain line. See `useOutage`. */
   lasting?: boolean;
@@ -104,10 +97,10 @@ export function connectionCopy({
       title: "Live updates are delayed",
       detail: "New replies may take up to 30 seconds to show. Messages still send.",
     };
-  const hermes = !appUnavailable && !chatOnly;
-  if (hermes && needsSetup(connection)) return setups[connection.code!]!;
+  const runtime = !appUnavailable && !chatOnly;
+  if (runtime && needsSetup(connection)) return setups[connection.code!]!;
   // A server that just started is connecting for the first time; to the person every other loss is a reconnect.
-  const connecting = hermes && connection.code === "connecting";
+  const connecting = runtime && connection.code === "connecting";
   if (!lasting) return { title: connecting ? "Connecting…" : "Reconnecting…" };
   if (appUnavailable) return { title: "Can't reach the app", detail: `${kept}We'll keep trying.` };
   if (chatOnly)
@@ -250,66 +243,32 @@ export function ConnectionPanel({
 /** How long the live region says the connection is back before it empties again. */
 export const RESTORED_MS = 5_000;
 /**
- * The app's one connection live region. It stays in the page, outside the sidebar and the view, so a
- * change is announced on every view and at every width, including a phone's home list, which makes the
- * view behind it inert. It is empty while the connection and live updates are well, except for a few
- * seconds after one comes back: someone who heard "Reconnecting…" hears that it is over.
- *
- * It speaks when the connection changes and at no other time. `shown` is the loss itself, without the
- * second its notice lingers on screen. `recoveries` and `liveRecoveries` count the losses, and the
- * stretches without live updates, that were on screen and came back (see `useOutage`), so a notice that
- * goes because the person opened another chat is no news. Live updates count as back only while
- * `live` is `up`: their notice also goes when a stream is closed, as on a hidden page, or when the
- * stream that returned leaves another still down. That one is said once the others are back, as long
- * as the same streams stay open and nothing else is being warned of meanwhile. Something that comes back while another
- * warning is being said is not kept to say later: by then it would be old news, said as that warning
- * went. Typing the first word of a draft adds a sentence to the notice on screen, and the announcement
- * stays as it was said.
+ * The app's one connection live region. Announces connection outages and briefly announces
+ * recovery when a shown outage clears.
  */
 export function ConnectionAnnouncer({
   shown,
   recoveries = 0,
-  liveRecoveries = 0,
-  live = "closed",
-  liveScope = "",
   ...state
 }: ConnectionState & {
   shown: boolean;
   recoveries?: number;
-  liveRecoveries?: number;
-  /** Where the streams the live-updates notice watches stand (see `useStreamsLive`). */
-  live?: StreamsLive;
-  /** Which streams those are, so a return that waits on the rest is dropped when they change. */
-  liveScope?: string;
 }) {
-  // What is said, held from the moment the connection's own news last changed.
   const news = shown ? spoken(connectionCopy({ ...state, hasDraft: false })) : "";
   const said = useRef({ news: "", text: "" });
   if (said.current.news !== news)
     said.current = { news, text: shown ? spoken(connectionCopy(state)) : "" };
   const [restored, setRestored] = useState("");
   const clear = useRef<ReturnType<typeof setTimeout>>(undefined);
-  const counted = useRef({ recoveries, liveRecoveries });
-  // The streams whose notice ended while one of them had still to be heard from.
-  const partly = useRef<string | undefined>(undefined);
+  const counted = useRef(recoveries);
   useEffect(() => {
-    const was = counted.current;
-    counted.current = { recoveries, liveRecoveries };
-    if (liveRecoveries > was.liveRecoveries && live === "waiting") partly.current = liveScope;
-    if (shown || live === "closed" || partly.current !== liveScope) partly.current = undefined;
-    const back =
-      recoveries > was.recoveries
-        ? "Connected again."
-        : (liveRecoveries > was.liveRecoveries || partly.current !== undefined) && live === "up"
-          ? "Live updates are back."
-          : "";
-    if (back) partly.current = undefined;
-    if (!back && !shown) return;
+    const recovered = recoveries > counted.current;
+    counted.current = recoveries;
+    if (!recovered && !shown) return;
     clearTimeout(clear.current);
-    // A warning being said now takes the place of anything that came back.
-    setRestored(shown ? "" : back);
+    setRestored(shown ? "" : "Connected again.");
     if (!shown) clear.current = setTimeout(() => setRestored(""), RESTORED_MS);
-  }, [shown, recoveries, liveRecoveries, live, liveScope]);
+  }, [shown, recoveries]);
   useEffect(() => () => clearTimeout(clear.current), []);
   return (
     <p className="sr-only" role="status" data-connection-announcer="">

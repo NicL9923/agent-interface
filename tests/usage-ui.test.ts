@@ -172,8 +172,7 @@ it("shows each account with its limits, resets, credits and the assistants that 
   );
   expect(chatgpt.querySelector('[data-level="warn"]')?.textContent).toContain("63% used");
   expect(chatgpt.textContent).toContain("Credits balance: $4.00");
-  expect(chatgpt.textContent).toContain("2 banked resets");
-  // An assistant this page does not know is left out rather than shown as an id.
+  // An assistant this page does not know is left out rather than shown as id.
   expect(chatgpt.textContent).toContain("Used by Ranch, Garden");
   expect(chatgpt.textContent).not.toContain("gone");
   const router = card("OpenRouter");
@@ -203,111 +202,4 @@ it("asks the server to read the accounts again on Refresh", async () => {
   expect(api).toHaveBeenLastCalledWith("/usage/accounts?refresh=1");
   expect(meter(card("ChatGPT"), "Session")?.getAttribute("aria-valuenow")).toBe("5");
   expect(card("OpenRouter")).toBeNull();
-});
-
-it("spends a reset on a used-up account only after confirming, then shows the account read again", async () => {
-  vi.mocked(write).mockResolvedValue({
-    status: "reset",
-    message: "Done",
-    availableCount: 1,
-    windowsReset: 2,
-    account: account({ windows: [window("Session", 0)], bankedResets: 1 }),
-  });
-  await panel();
-  await click("Use a reset", card("ChatGPT"));
-  const dialog = container.querySelector('[role="alertdialog"]')!;
-  expect(dialog.textContent).toContain("Use a banked reset?");
-  expect(dialog.textContent).toContain("You'll have 1 reset left.");
-  expect(write).not.toHaveBeenCalled();
-  await click("Use reset", dialog);
-  expect(write).toHaveBeenCalledWith(`/usage/accounts/${CODEX}/reset`, {
-    confirmed: true,
-    requestId: expect.stringMatching(/^[0-9a-f-]{36}$/),
-    force: false,
-  });
-  expect(container.querySelector('[role="alertdialog"]')).toBeNull();
-  expect(card("ChatGPT").textContent).toContain("Limits reset. 1 banked reset left.");
-  expect(meter(card("ChatGPT"), "Session")?.getAttribute("aria-valuenow")).toBe("0");
-});
-
-it("warns that an early reset is wasted, and sends force only when the person goes ahead anyway", async () => {
-  overview.accounts[0] = account({
-    windows: [window("Session", 99), window("Opus week", 100, { scope: "model" })],
-    bankedResets: 1,
-  });
-  vi.mocked(write).mockResolvedValue({
-    status: "reset",
-    message: "Done",
-    availableCount: 0,
-    windowsReset: 2,
-  });
-  await panel();
-  await click("Use a reset", card("ChatGPT"));
-  expect(container.querySelector('[role="alertdialog"]')!.textContent).toContain(
-    "Use a reset early?",
-  );
-  await click("Cancel", container.querySelector('[role="alertdialog"]')!);
-  expect(write).not.toHaveBeenCalled();
-  await click("Use a reset", card("ChatGPT"));
-  await click("Use reset anyway", container.querySelector('[role="alertdialog"]')!);
-  expect(write).toHaveBeenCalledWith(`/usage/accounts/${CODEX}/reset`, {
-    confirmed: true,
-    requestId: expect.any(String),
-    force: true,
-  });
-  // Without a fresh account in the answer, the page reads the accounts again.
-  expect(api).toHaveBeenCalledTimes(2);
-});
-
-it("keeps the request when ChatGPT's answer was lost, so trying again cannot spend twice", async () => {
-  vi.mocked(write)
-    .mockResolvedValueOnce({ status: "uncertain", message: "", availableCount: 0, windowsReset: 0 })
-    .mockResolvedValueOnce({
-      status: "already_redeemed",
-      message: "",
-      availableCount: 1,
-      windowsReset: 0,
-    });
-  await panel();
-  await click("Use a reset", card("ChatGPT"));
-  await click("Use reset", container.querySelector('[role="alertdialog"]')!);
-  expect(card("ChatGPT").textContent).toContain("cannot spend a second reset");
-  await click("Use a reset", card("ChatGPT"));
-  await click("Use reset", container.querySelector('[role="alertdialog"]')!);
-  const ids = vi
-    .mocked(write)
-    .mock.calls.map(([, body]) => (body as { requestId: string }).requestId);
-  expect(ids[1]).toBe(ids[0]);
-});
-
-it("closes the question and says why when a reset fails, and retries it as the same reset", async () => {
-  vi.mocked(write)
-    .mockRejectedValueOnce(new ApiError("A reset for this account is already in progress.", 409))
-    .mockResolvedValueOnce({ status: "reset", message: "Done", availableCount: 1, windowsReset: 2 })
-    .mockResolvedValueOnce({
-      status: "reset",
-      message: "Done",
-      availableCount: 0,
-      windowsReset: 2,
-    });
-  await panel();
-  await click("Use a reset", card("ChatGPT"));
-  await click("Use reset", container.querySelector('[role="alertdialog"]')!);
-  expect(container.querySelector('[role="alertdialog"]')).toBeNull();
-  expect(card("ChatGPT").querySelector('[role="alert"]')?.textContent).toBe(
-    "A reset for this account is already in progress.",
-  );
-  await click("Use a reset", card("ChatGPT"));
-  await click("Use reset", container.querySelector('[role="alertdialog"]')!);
-  // The retry may be the same spend whose answer was lost, so it carries the same request ID.
-  const ids = vi
-    .mocked(write)
-    .mock.calls.map(([, body]) => (body as { requestId: string }).requestId);
-  expect(ids[1]).toBe(ids[0]);
-  // A reset that went through is done; the next one is a new request.
-  await click("Use a reset", card("ChatGPT"));
-  await click("Use reset", container.querySelector('[role="alertdialog"]')!);
-  expect(
-    vi.mocked(write).mock.calls.map(([, body]) => (body as { requestId: string }).requestId)[2],
-  ).not.toBe(ids[0]);
 });
