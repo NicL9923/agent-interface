@@ -6,8 +6,6 @@ import { Icon } from "../components/Icon";
 import { Button } from "../components/ui/button";
 import { Dialog } from "../components/ui/dialog";
 import { FormMessage } from "../components/ui/form-message";
-import "./home.css";
-import "./shell.css";
 
 /**
  * Choosing a main assistant. Only your own personal assistants can be one; each other assistant
@@ -39,7 +37,10 @@ export function MainAssistantPicker({
       .finally(() => setBusy(null));
   };
   const row = (bot: Bot, action: React.ReactNode, note?: string) => (
-    <li key={bot.id} className="main-picker-row">
+    <li
+      key={bot.id}
+      className="main-picker-row flex items-center gap-3 rounded-[14px] bg-raised p-2.5 [&_small]:block [&_small]:leading-[1.4] [&_small]:text-muted-text"
+    >
       <Avatar avatar={bot.avatar} size={40} name={bot.name} reducedMotion />
       <span className="row-text">
         <strong>{bot.name}</strong>
@@ -50,7 +51,7 @@ export function MainAssistantPicker({
   );
   return (
     <Dialog
-      className="settings-sheet main-picker"
+      className="settings-sheet main-picker [&_.settings-heading]:mt-[18px] [&_.settings-heading]:mb-2 [&_.settings-heading]:text-[0.8125rem] [&_.settings-heading]:font-semibold [&_.settings-heading]:tracking-[0.04em] [&_.settings-heading]:text-muted-text"
       aria-labelledby={titleId}
       initialFocus={`#${CSS.escape(titleId)}`}
       onCancel={onClose}
@@ -71,7 +72,10 @@ export function MainAssistantPicker({
           so its check-ins stay private to you.
         </p>
         {eligible.length > 0 ? (
-          <ul className="main-picker-list" aria-label="Your personal assistants">
+          <ul
+            className="main-picker-list m-0 grid list-none gap-2 p-0"
+            aria-label="Your personal assistants"
+          >
             {eligible.map((bot) =>
               row(
                 bot,
@@ -90,7 +94,10 @@ export function MainAssistantPicker({
         {others.length > 0 && (
           <>
             <h3 className="settings-heading">Other assistants</h3>
-            <ul className="main-picker-list" aria-label="Other assistants">
+            <ul
+              className="main-picker-list m-0 grid list-none gap-2 p-0"
+              aria-label="Other assistants"
+            >
               {others.map((bot) =>
                 row(
                   bot,

@@ -1,6 +1,6 @@
 import { preparePortrait } from "./portrait-upload";
 import { savedPreferences } from "./app/main-assistant";
-import { Dialog } from "./components/ui/dialog";
+import { Dialog, SETTINGS_ROWS_CLASS } from "./components/ui/dialog";
 import { Button } from "./components/ui/button";
 import { Input } from "./components/ui/input";
 import { Suspense, useEffect, useRef, useState, type FormEvent, type RefObject } from "react";
@@ -28,7 +28,6 @@ import { LearningPanel, SkillReader } from "./components/automation/SkillsLearni
 import { VaultPanel } from "./components/VaultPanel";
 import { VoicePicker } from "./components/VoicePicker";
 import type { EditPreferences } from "./app/use-preference-edits";
-import "./app/home.css";
 import {
   BehaviorFields,
   DeleteBot,
@@ -525,7 +524,7 @@ function LoadedBotSettings({
           .map((selector) => document.querySelector<HTMLElement>(selector))
           .find((control) => control && !control.closest("[inert]")) ?? null
       }
-      className="settings-dialog"
+      className="settings-dialog max-h-[calc(100dvh-30px)] w-[640px] max-w-[calc(100vw-max(15px,env(safe-area-inset-left))-max(15px,env(safe-area-inset-right)))] overflow-clip rounded-[20px] border border-line bg-surface p-0 text-ink shadow-[0_25px_100px_#0004] open:flex open:flex-col backdrop:bg-[#101a1480] backdrop:backdrop-blur-[3px] phone:max-h-[calc(100dvh-max(10px,env(safe-area-inset-top))-max(10px,env(safe-area-inset-bottom)))] phone:max-w-[calc(100vw-max(10px,env(safe-area-inset-left))-max(10px,env(safe-area-inset-right)))] phone:rounded-2xl phone:[&_button]:min-h-[44px] [&>header]:relative [&>header]:z-[1] [&>header]:flex [&>header]:shrink-0 [&>header]:items-center [&>header]:justify-between [&>header]:gap-3 [&>header]:bg-surface [&>header]:px-[26px] [&>header]:pt-6 [&>header]:pb-3.5 phone:[&>header]:p-5 [&>header>.settings-back]:-mr-1 [&>header>div]:min-w-0 [&>header>div]:flex-1 [&>header>div]:[overflow-wrap:anywhere] [&_.catalog-editor+.catalog-editor]:mt-6 [&_.checkbox-label]:min-h-[44px] [&_.settings-section+.settings-section]:mt-7 [&_.settings-section+.settings-section]:border-t [&_.settings-section+.settings-section]:border-line [&_.settings-section+.settings-section]:pt-6 [&_.settings-section>h2]:mt-0 [&_.settings-section>h2]:mb-3 [&_.settings-section>h2]:text-lg [&_h2]:m-0"
       aria-labelledby="assistant-settings-title"
       onCancel={(event) => {
         if (memorySaving) {
@@ -588,7 +587,7 @@ function LoadedBotSettings({
         </Button>
       </header>
       {loading ? (
-        <div className="settings-content settings-load-state">
+        <div className="settings-content settings-load-state flex min-h-0 flex-1 flex-col items-start gap-4 overflow-auto p-[26px] [scroll-padding-bottom:calc(3rem+44px)] phone:p-5 [&>p]:m-0">
           <p role={loading.error ? "alert" : "status"}>
             {loading.error || "Loading assistant settings…"}
           </p>
@@ -607,7 +606,10 @@ function LoadedBotSettings({
         <>
           {/* Sections need the assistant to exist, so they appear once it does. */}
           {existing && !compactSettings && (
-            <nav className="settings-tabs" aria-label="Settings sections">
+            <nav
+              className="settings-tabs relative z-[1] grid min-w-0 shrink-0 grid-cols-[repeat(5,minmax(0,auto))] justify-start gap-0.5 border-b border-line bg-surface px-6 phone:px-3 [&_button]:rounded-none [&_button]:border-0 [&_button]:border-b-2 [&_button]:border-b-transparent [&_button]:px-3 [&_button]:py-3.5 [&_button]:text-sm [&_button]:whitespace-nowrap [&_button[aria-current='page']]:border-b-brand [&_button[aria-current='page']]:text-brand"
+              aria-label="Settings sections"
+            >
               {settingsSections.map(({ id, label }) => (
                 <Button
                   type="button"
@@ -621,7 +623,7 @@ function LoadedBotSettings({
               ))}
             </nav>
           )}
-          <div className="settings-content">
+          <div className="settings-content min-h-0 flex-1 overflow-auto p-[26px] [scroll-padding-bottom:calc(3rem+44px)] phone:p-5 [&>.capability-note]:text-sm [&>.capability-note]:leading-[1.55] [&>.form-error]:text-sm [&>.form-error]:leading-[1.55] [&>.form-notice]:text-sm [&>.form-notice]:leading-[1.55] [&_.muted]:text-sm [&_.muted]:leading-[1.55]">
             {shownError && (
               <FormMessage tone="error" ref={errorBanner}>
                 {shownError}
@@ -746,7 +748,10 @@ function LoadedBotSettings({
               </div>
             )}
             {existing && showingIndex && (
-              <nav aria-label="Settings sections" className="settings-index">
+              <nav
+                aria-label="Settings sections"
+                className={`settings-index ${SETTINGS_ROWS_CLASS} [&_.settings-group]:border [&_.settings-group]:border-line [&_.settings-row]:min-h-[60px]`}
+              >
                 <div className="settings-group">
                   {settingsSections.map(({ id, label }) => (
                     <Button
@@ -817,7 +822,7 @@ function LoadedBotSettings({
                     )
                   }
                 />
-                <div className="actions sticky-actions settings-save-actions">
+                <div className="actions sticky-actions settings-save-actions sticky -bottom-[26px] z-[1] -mx-[26px] mt-0 -mb-[26px] justify-end bg-[linear-gradient(to_bottom,transparent,var(--surface)_30%)] px-[26px] pt-3.5 pb-[18px] phone:-bottom-5 phone:-mx-5 phone:-mb-5 phone:px-5 phone:pt-3.5 phone:pb-4 [&>.primary]:min-h-[44px] [&>.primary]:min-w-[6rem]">
                   <Button
                     type="submit"
                     className="primary"
@@ -848,7 +853,7 @@ function LoadedBotSettings({
                   onFavoritesSaved={onSaved}
                 />
                 <SharingField form={form} setForm={setForm} />
-                <div className="actions sticky-actions settings-save-actions">
+                <div className="actions sticky-actions settings-save-actions sticky -bottom-[26px] z-[1] -mx-[26px] mt-0 -mb-[26px] justify-end bg-[linear-gradient(to_bottom,transparent,var(--surface)_30%)] px-[26px] pt-3.5 pb-[18px] phone:-bottom-5 phone:-mx-5 phone:-mb-5 phone:px-5 phone:pt-3.5 phone:pb-4 [&>.primary]:min-h-[44px] [&>.primary]:min-w-[6rem]">
                   <Button
                     type="button"
                     disabled={busy}
@@ -883,7 +888,10 @@ function LoadedBotSettings({
               </form>
             )}
             {existing && section === "profile" && (
-              <form onSubmit={submitChanges} className="settings-profile">
+              <form
+                onSubmit={submitChanges}
+                className="settings-profile [&>.settings-profile-group]:mt-3 [&>.settings-profile-group]:border-t [&>.settings-profile-group]:border-line [&>.settings-profile-group]:pt-[22px] [&>.settings-profile-heading]:mt-3 [&>.settings-profile-heading]:mb-0 [&>.settings-profile-heading]:border-t [&>.settings-profile-heading]:border-line [&>.settings-profile-heading]:pt-[22px] [&>.settings-profile-heading]:text-lg [&_.settings-danger-zone]:mt-7"
+              >
                 {unavailable("botConfiguration")}
                 <label>
                   Name
@@ -944,7 +952,7 @@ function LoadedBotSettings({
                     }}
                   />
                 </div>
-                <div className="settings-danger-zone">
+                <div className="settings-danger-zone mt-[22px] border-t border-line pt-[18px]">
                   <DeleteBot
                     bot={{ ...existing, name: savedName }}
                     busy={busy}
@@ -1024,7 +1032,7 @@ function LoadedBotSettings({
                           const checked = form.enabledMcpServers?.includes(name) ?? false;
                           return (
                             <div className="capability-row" key={name}>
-                              <label className="capability-item">
+                              <label className="capability-item flex-row items-start gap-3.5 border-b border-line py-3 [&_small]:mt-[5px] [&_small]:block [&_small]:text-xs [&_small]:leading-[1.5] [&_small]:text-muted-text [&_strong]:block">
                                 <Input
                                   type="checkbox"
                                   checked={checked}
@@ -1117,7 +1125,7 @@ function LoadedBotSettings({
               </>
             )}
             {saveBarShown && existing && (
-              <div className="actions sticky-actions settings-save-actions">
+              <div className="actions sticky-actions settings-save-actions sticky -bottom-[26px] z-[1] -mx-[26px] mt-0 -mb-[26px] justify-end bg-[linear-gradient(to_bottom,transparent,var(--surface)_30%)] px-[26px] pt-3.5 pb-[18px] phone:-bottom-5 phone:-mx-5 phone:-mb-5 phone:px-5 phone:pt-3.5 phone:pb-4 [&>.primary]:min-h-[44px] [&>.primary]:min-w-[6rem]">
                 <p className="avatar-operation" role="status">
                   {portraitUploading ? (
                     <>

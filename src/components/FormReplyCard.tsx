@@ -429,7 +429,11 @@ export function FormReplyCard({
   if (status === "interrupted")
     return (
       <>
-        {card.description && <p className="preserve-lines">{card.description}</p>}
+        {card.description && (
+          <p className="preserve-lines whitespace-pre-wrap [overflow-wrap:anywhere]">
+            {card.description}
+          </p>
+        )}
         <p role="status">
           WildBots restarted while it had {elsewhere ? "answers to this form" : "your answers"}, so
           they may or may not have arrived. Check the conversation above.
@@ -444,20 +448,29 @@ export function FormReplyCard({
   if (status === "sent")
     return (
       <>
-        {card.description && <p className="preserve-lines">{card.description}</p>}
+        {card.description && (
+          <p className="preserve-lines whitespace-pre-wrap [overflow-wrap:anywhere]">
+            {card.description}
+          </p>
+        )}
         {elsewhere ? (
           <p className="muted">Your answers were sent from another tab or device.</p>
         ) : (
-          <dl className="form-reply-answers">
+          <dl className="form-reply-answers mb-3 grid gap-2.5 [&_dd]:mt-0.5 [&_dd]:mb-0 [&_dt]:text-[0.8125rem] [&_dt]:text-muted-text">
             {card.fields.map((field) => (
               <div key={field.id}>
                 <dt>{field.label}</dt>
-                <dd className="preserve-lines">{shown(fieldEntry(answers, field.id))}</dd>
+                <dd className="preserve-lines whitespace-pre-wrap [overflow-wrap:anywhere]">
+                  {shown(fieldEntry(answers, field.id))}
+                </dd>
               </div>
             ))}
           </dl>
         )}
-        <p className="form-reply-sent" role="status">
+        <p
+          className="form-reply-sent m-0 inline-flex items-center gap-1.5 font-semibold text-brand"
+          role="status"
+        >
           <Icon name="check" size={16} /> Sent
         </p>
       </>
@@ -503,7 +516,7 @@ export function FormReplyCard({
   const locked = status !== "editing";
   return (
     <form
-      className="form-reply"
+      className="form-reply grid gap-4 [&>.actions]:m-0 [&>p]:m-0"
       noValidate
       aria-busy={status === "sending" || status === "looking"}
       onSubmit={(event) => {
@@ -511,7 +524,11 @@ export function FormReplyCard({
         void send();
       }}
     >
-      {card.description && <p className="preserve-lines">{card.description}</p>}
+      {card.description && (
+        <p className="preserve-lines whitespace-pre-wrap [overflow-wrap:anywhere]">
+          {card.description}
+        </p>
+      )}
       {card.fields.map((field) => (
         <FieldInput
           key={field.id}
@@ -603,7 +620,7 @@ function FieldInput({
         </small>
       )}
       {problem && (
-        <small id={error} className="form-reply-problem">
+        <small id={error} className="form-reply-problem text-danger">
           {problem}
         </small>
       )}
@@ -615,7 +632,7 @@ function FieldInput({
       {field.label}
       {field.required && (
         <>
-          <span className="form-reply-required" aria-hidden="true">
+          <span className="form-reply-required text-danger" aria-hidden="true">
             {" "}
             *
           </span>
@@ -631,22 +648,29 @@ function FieldInput({
     "aria-invalid": !!problem || undefined,
     "aria-describedby": described,
   };
+  const fieldBase =
+    "form-reply-field m-0 flex min-w-0 flex-col gap-1.5 border-0 p-0 [&_[aria-invalid='true']]:border-danger";
+  const labelBase = "form-reply-label m-0 block p-0 text-[0.9375rem] font-semibold";
   if (field.kind === "choice" || field.kind === "multi") {
     const chosen = Array.isArray(value) ? value : typeof value === "string" ? [value] : [];
     return (
       <fieldset
-        className="form-reply-field form-reply-options"
+        className={`${fieldBase} form-reply-options gap-2`}
         role={field.kind === "choice" ? "radiogroup" : "group"}
         aria-required={field.kind === "choice" && field.required ? true : undefined}
         aria-describedby={described}
         aria-invalid={!!problem || undefined}
       >
-        <legend className="form-reply-label">{label}</legend>
+        <legend className={`${labelBase} mb-1.5`}>{label}</legend>
         {notes}
         {field.options!.map((option, index) => (
-          <label key={option} className="form-reply-option">
+          <label
+            key={option}
+            className="form-reply-option m-0 flex cursor-pointer flex-row items-center gap-2.5 rounded-[10px] border border-line px-3 py-2.5 text-[0.9375rem] has-[input:checked]:border-brand has-[input:checked]:bg-accent-soft has-[input:disabled]:cursor-default has-[input:disabled]:opacity-70"
+          >
             <Input
               type={field.kind === "choice" ? "radio" : "checkbox"}
+              className="m-0 h-[18px] w-[18px] shrink-0 p-0 accent-brand"
               id={index === 0 ? id : undefined}
               name={id}
               disabled={disabled}
@@ -669,11 +693,12 @@ function FieldInput({
   }
   if (field.kind === "toggle")
     return (
-      <div className="form-reply-field form-reply-toggle">
-        <label>
+      <div className={`${fieldBase} form-reply-toggle`}>
+        <label className="m-0 flex flex-row items-center gap-2.5 text-[0.9375rem] font-semibold">
           <Input
             type="checkbox"
             role="switch"
+            className="m-0 h-[18px] w-[18px] shrink-0 p-0 accent-brand"
             {...shared}
             checked={value === true}
             onChange={(event) => onChange(event.target.checked)}
@@ -685,8 +710,10 @@ function FieldInput({
     );
   const text = typeof value === "string" ? value : "";
   return (
-    <div className="form-reply-field">
-      <label className="form-reply-label" htmlFor={id}>
+    <div
+      className={`${fieldBase} [&_input:not([type='checkbox'],[type='radio'])]:box-border [&_input:not([type='checkbox'],[type='radio'])]:w-full [&_select]:box-border [&_select]:w-full [&_textarea]:box-border [&_textarea]:w-full [&_textarea]:resize-y`}
+    >
+      <label className={labelBase} htmlFor={id}>
         {label}
       </label>
       {field.kind === "textarea" ? (

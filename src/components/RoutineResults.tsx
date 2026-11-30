@@ -8,7 +8,6 @@ import { useAction } from "../app/use-action";
 import { useResource } from "../app/use-resource";
 import { FormMessage } from "./ui/form-message";
 import { MessageMarkdown } from "./MessageMarkdown";
-import "./collaboration.css";
 import { formatWhen } from "../time";
 import { useMinute } from "./When";
 
@@ -66,15 +65,22 @@ export function RoutineResults({
   };
   return (
     <Dialog
-      className="routine-results-dialog"
+      className="routine-results-dialog max-h-[85dvh] w-[min(760px,calc(100vw-32px))] overflow-auto rounded-2xl border border-line bg-surface p-6 text-ink backdrop:bg-black/55 [&_label]:mt-4 [&>p.muted]:mt-2 [&>p.muted]:mb-[18px] [&>p.muted]:text-sm [&>p.muted]:leading-[1.6]"
       aria-labelledby="routine-results-title"
       onCancel={onClose}
     >
-      <div className="panel-header">
-        <h2 id="routine-results-title">
+      <div className="panel-header flex items-start justify-between gap-3">
+        <h2
+          id="routine-results-title"
+          className="m-0 min-w-0 text-xl leading-[1.4] [overflow-wrap:anywhere]"
+        >
           {routineName ? `${routineName} results` : "Routine results"}
         </h2>
-        <Button onClick={onClose} aria-label="Close routine results">
+        <Button
+          className="min-h-[44px] flex-none"
+          onClick={onClose}
+          aria-label="Close routine results"
+        >
           Close
         </Button>
       </div>
@@ -85,7 +91,7 @@ export function RoutineResults({
       {!loading && !runs.length && !error && (
         <p>No saved runs yet. Run the routine or return after its next scheduled run.</p>
       )}
-      <div className="routine-results-toolbar">
+      <div className="routine-results-toolbar flex flex-wrap items-end gap-3 [&_label]:m-0 [&_label]:min-w-[180px] [&_label]:flex-1 [&>button]:min-h-[44px]">
         {!!runs.length && (
           <label>
             Run
@@ -104,8 +110,8 @@ export function RoutineResults({
       </div>
       {selected && !output.data && !error && <p role="status">Loading output…</p>}
       {output.data && (
-        <div className="routine-output">
-          <div className="routine-output-actions">
+        <div className="routine-output mt-5 [overflow-wrap:anywhere] [&>article+article]:mt-5 [&>article+article]:border-t [&>article+article]:border-line [&>article+article]:pt-5">
+          <div className="routine-output-actions mb-5 [&>button]:min-h-[44px]">
             <Button
               disabled={save.busy}
               onClick={() =>

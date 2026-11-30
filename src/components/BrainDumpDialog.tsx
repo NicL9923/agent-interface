@@ -176,7 +176,10 @@ export function BrainDumpDialog({
           <Icon name="close" />
         </Button>
       </header>
-      <form className="sheet-body brain-dump-form" onSubmit={(event) => void submit(event)}>
+      <form
+        className="sheet-body brain-dump-form grid gap-3"
+        onSubmit={(event) => void submit(event)}
+      >
         <p className="muted">
           Drop messy thoughts, errands, emails to send, or follow-ups. {main.name} will split them
           into tracked tasks, specialist hand-offs, and ready-to-review cards.
@@ -199,7 +202,7 @@ export function BrainDumpDialog({
           }}
         />
         {error && <FormMessage tone="error">{error}</FormMessage>}
-        <div className="brain-dump-actions">
+        <div className="brain-dump-actions flex flex-wrap justify-end gap-2">
           {voiceSupported && (
             <Button disabled={busy || transcribing} onClick={() => void toggleRecord()}>
               <Icon name={recording ? "stop" : "mic"} size={16} />{" "}

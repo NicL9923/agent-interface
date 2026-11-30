@@ -18,7 +18,6 @@ import { NativeSelect } from "./ui/native-select";
 import { FormMessage } from "./ui/form-message";
 import { Icon } from "./Icon";
 import { ProviderIcon } from "./ProviderIcon";
-import "./provider-accounts.css";
 
 type MethodOption =
   | { kind: "host_cli"; source: "cli_login"; useHostHome: true; title: string; detail: string }
@@ -389,17 +388,17 @@ export function ProviderConnectDialog({
 
   return (
     <Dialog
-      className="provider-connect-dialog"
+      className="provider-connect-dialog max-h-[min(680px,88dvh)] w-[min(480px,calc(100vw-24px))] overflow-hidden rounded-2xl border border-line bg-raised p-0 text-ink"
       aria-labelledby={titleId}
       onClose={onClose}
       onCancel={(event) => {
         if (busy) event.preventDefault();
       }}
     >
-      <header>
-        <div className="provider-connect-heading">
+      <header className="flex items-center justify-between gap-3 border-b border-line px-4 py-3.5">
+        <div className="provider-connect-heading flex min-w-0 items-center gap-2.5">
           <ProviderIcon harness={harness} size={20} />
-          <h2 id={titleId}>
+          <h2 id={titleId} className="m-0 text-[1.0625rem]">
             {existingAccount
               ? `Sign in to ${existingAccount.label}`
               : `Connect ${harnessLabel(harness)}`}
@@ -415,7 +414,7 @@ export function ProviderConnectDialog({
           <Icon name="close" size={20} />
         </Button>
       </header>
-      <div className="provider-connect-body">
+      <div className="provider-connect-body flex max-h-[calc(min(680px,88dvh)-68px)] flex-col gap-3.5 overflow-y-auto p-4 [&_p]:m-0 [&_p]:text-[0.9375rem] [&_p]:leading-normal">
         {loading && !overview && (
           <p className="muted" role="status">
             Checking available sign-in methods…
@@ -428,7 +427,11 @@ export function ProviderConnectDialog({
           </FormMessage>
         )}
         {flow ? (
-          <section className="provider-flow-box" aria-label="Provider sign-in" role="status">
+          <section
+            className="provider-flow-box grid gap-3 rounded-xl border border-line bg-surface p-3.5"
+            aria-label="Provider sign-in"
+            role="status"
+          >
             <strong>
               {flow.status === "pending"
                 ? flow.kind === "device_code"
@@ -440,16 +443,20 @@ export function ProviderConnectDialog({
             </strong>
             <p>{flow.message}</p>
             {flow.userCode && (
-              <div className="provider-device-code">
-                <code>{flow.userCode}</code>
+              <div className="provider-device-code flex items-center justify-between gap-2.5 rounded-[10px] border border-line bg-raised px-3.5 py-3 [&_button]:inline-flex [&_button]:items-center [&_button]:justify-center [&_button]:gap-1.5 [&_button]:whitespace-nowrap">
+                <code className="break-all text-[1.375rem] font-bold tracking-[0.14em]">
+                  {flow.userCode}
+                </code>
                 <Button type="button" onClick={() => void copyText(flow.userCode!, "Code copied.")}>
                   <Icon name="copy" size={16} /> Copy code
                 </Button>
               </div>
             )}
             {flow.command && (
-              <div className="provider-command-box">
-                <code>{flow.command}</code>
+              <div className="provider-command-box flex items-center justify-between gap-2.5 rounded-[10px] border border-line bg-raised px-3 py-2.5 [&_button]:inline-flex [&_button]:items-center [&_button]:justify-center [&_button]:gap-1.5 [&_button]:whitespace-nowrap">
+                <code className="select-all text-[0.8125rem] [overflow-wrap:anywhere]">
+                  {flow.command}
+                </code>
                 <Button
                   type="button"
                   onClick={() => void copyText(flow.command!, "Command copied.")}
@@ -461,7 +468,7 @@ export function ProviderConnectDialog({
             {copyStatus && <p className="muted">{copyStatus}</p>}
             {flow.status === "pending" && linkUrl && (
               <a
-                className="provider-flow-link"
+                className="provider-flow-link inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-[10px] bg-brand px-4 font-semibold text-surface no-underline"
                 href={linkUrl}
                 target="_blank"
                 rel="noopener noreferrer"
@@ -475,7 +482,7 @@ export function ProviderConnectDialog({
                 → Security. Waiting automatically…
               </p>
             )}
-            <div className="provider-connect-actions">
+            <div className="provider-connect-actions flex flex-wrap justify-end gap-2 pt-1">
               {flow.status === "pending" && (
                 <Button type="button" disabled={busy} onClick={() => void checkPending()}>
                   {busy ? "Refreshing…" : "Refresh"}
@@ -492,7 +499,7 @@ export function ProviderConnectDialog({
             </div>
           </section>
         ) : existingAccount ? (
-          <div className="provider-connect-actions">
+          <div className="provider-connect-actions flex flex-wrap justify-end gap-2 pt-1">
             {error && (
               <Button
                 type="button"
@@ -508,7 +515,10 @@ export function ProviderConnectDialog({
             </Button>
           </div>
         ) : (
-          <form className="provider-connect-form" onSubmit={(event) => void submit(event)}>
+          <form
+            className="provider-connect-form grid gap-3 [&_label]:grid [&_label]:gap-1.5 [&_label]:text-sm [&_label]:font-semibold"
+            onSubmit={(event) => void submit(event)}
+          >
             {!initialHarness && selectableHarnesses.length > 1 && (
               <label>
                 Provider
@@ -534,14 +544,18 @@ export function ProviderConnectDialog({
                 </NativeSelect>
               </label>
             )}
-            <div className="provider-method-list" role="group" aria-label="Connection method">
+            <div
+              className="provider-method-list grid gap-2"
+              role="group"
+              aria-label="Connection method"
+            >
               {options.map((option) => {
                 const chosen = selectedOption?.kind === option.kind;
                 return (
                   <button
                     key={option.kind}
                     type="button"
-                    className="provider-method-card"
+                    className="provider-method-card flex min-h-[54px] w-full cursor-pointer items-start gap-3 rounded-xl border border-line bg-surface px-3.5 py-3 text-left text-ink hover:enabled:border-brand hover:enabled:bg-accent-soft aria-pressed:border-brand aria-pressed:bg-accent-soft"
                     aria-pressed={chosen}
                     disabled={busy}
                     onClick={() => {
@@ -553,9 +567,11 @@ export function ProviderConnectDialog({
                       setError("");
                     }}
                   >
-                    <span className="provider-method-copy">
-                      <strong>{option.title}</strong>
-                      <small>{option.detail}</small>
+                    <span className="provider-method-copy grid min-w-0 flex-1 gap-[3px]">
+                      <strong className="text-[0.9375rem]">{option.title}</strong>
+                      <small className="text-[0.8125rem] leading-[1.4] text-muted-text">
+                        {option.detail}
+                      </small>
                     </span>
                     {chosen && <Icon name="check" size={18} />}
                   </button>
@@ -623,7 +639,7 @@ export function ProviderConnectDialog({
                 </NativeSelect>
               </label>
             )}
-            <div className="provider-connect-actions">
+            <div className="provider-connect-actions flex flex-wrap justify-end gap-2 pt-1">
               <Button type="button" disabled={busy} onClick={onClose}>
                 Cancel
               </Button>

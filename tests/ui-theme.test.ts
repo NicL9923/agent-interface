@@ -16,7 +16,7 @@ beforeAll(async () => {
   });
 });
 
-it("compiles shadcn surface/foreground pairs against the live app palette", () => {
+it("compiles shadcn and app surface/foreground pairs against the live app palette", () => {
   const colors = {
     background: "surface",
     foreground: "ink",
@@ -37,27 +37,38 @@ it("compiles shadcn surface/foreground pairs against the live app palette", () =
     border: "line",
     input: "line",
     ring: "accent",
-    brand: "accent",
+    surface: "surface",
+    rail: "rail",
+    raised: "raised",
+    ink: "ink",
     "muted-text": "muted",
+    line: "line",
+    brand: "accent",
+    "accent-soft": "accent-soft",
+    danger: "danger",
+    attention: "attention",
+    user: "user",
   };
-  const css = compiler.build(Object.keys(colors).map((name) => `tw:bg-${name}`));
+  const css = compiler.build(Object.keys(colors).map((name) => `bg-${name}`));
   for (const [name, variable] of Object.entries(colors)) {
-    expect(css).toContain(`.tw\\:bg-${name} {\n    background-color: var(--${variable});`);
+    expect(css).toContain(`.bg-${name} {\n    background-color: var(--${variable});`);
   }
 });
 
 it("compiles dark variants for the explicit dark setting and media-gated system setting", () => {
-  const css = compiler.build(["tw:dark:bg-primary"]);
+  const css = compiler.build(["dark:bg-primary"]);
   expect(css).toContain(
-    '.tw\\:dark\\:bg-primary:where(:root[data-theme="dark"], :root[data-theme="dark"] *)',
+    '.dark\\:bg-primary:where(:root[data-theme="dark"], :root[data-theme="dark"] *)',
   );
   expect(css).toContain(
-    '@media (prefers-color-scheme: dark) {\n    .tw\\:dark\\:bg-primary:where(:root[data-theme="system"], :root[data-theme="system"] *)',
+    '@media (prefers-color-scheme: dark) {\n    .dark\\:bg-primary:where(:root[data-theme="system"], :root[data-theme="system"] *)',
   );
 });
 
-it("requires the utility prefix even when existing semantic classes are scanned", () => {
-  const css = compiler.build(["inline", "block", "z-30", "tw:z-30"]);
-  expect(css).toContain(".tw\\:z-30");
-  expect(css).not.toMatch(/\.(inline|block|z-30)\s*\{/);
+it("compiles unprefixed Tailwind v4 utilities and app breakpoint variants", () => {
+  const css = compiler.build(["flex", "z-30", "phone:px-3", "tablet:px-6"]);
+  expect(css).toContain(".flex {");
+  expect(css).toContain(".z-30 {");
+  expect(css).toContain("@media (max-width: 620px)");
+  expect(css).toContain("@media (max-width: 900px)");
 });

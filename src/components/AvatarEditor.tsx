@@ -8,7 +8,7 @@ import {
   type Eyes,
 } from "../shared/types";
 import { Avatar, avatarColors, defaultAvatar, stateLabels } from "./Avatar";
-import "./avatar-editor.css";
+import { cn } from "../lib/utils";
 import { Icon } from "./Icon";
 import { isSeasonal, seasonalColors, shapeGroups, shapeLabel } from "./avatar-shapes";
 
@@ -54,12 +54,21 @@ function Choice({
   children: ReactNode;
 }) {
   return (
-    <label className="choice">
-      <input className="sr-only" type="radio" name={group} checked={checked} onChange={onSelect} />
-      <span className="choice-art" aria-hidden="true">
+    <label className="choice group m-0 flex cursor-pointer items-center gap-1.5 text-[0.8125rem] text-muted-text">
+      <input
+        className="peer sr-only"
+        type="radio"
+        name={group}
+        checked={checked}
+        onChange={onSelect}
+      />
+      <span
+        className="choice-art grid aspect-[1.15] w-full place-items-center rounded-[14px] border border-line bg-raised transition-[border-color,box-shadow,transform] duration-140 ease-out group-hover:border-[color-mix(in_srgb,var(--accent)_45%,var(--line))] peer-checked:border-brand peer-checked:bg-accent-soft peer-checked:shadow-[inset_0_0_0_1px_var(--accent)] peer-focus-visible:outline-[3px] peer-focus-visible:outline-brand peer-focus-visible:outline-offset-2 motion-reduce:transition-none"
+        aria-hidden="true"
+      >
         {children}
       </span>
-      <span className="choice-label">{label}</span>
+      <span className="choice-label peer-checked:font-semibold peer-checked:text-ink">{label}</span>
     </label>
   );
 }
@@ -99,20 +108,39 @@ export function AvatarEditor({
   // A seasonal shape arrives in its own color; every other shape keeps the one already chosen.
   const tint = (shape: AvatarShape) => (isSeasonal(shape) ? { color: seasonalColors[shape] } : {});
   return (
-    <div className={`avatar-editor${compactPreview ? " avatar-editor--compact" : ""}`}>
-      <div className="avatar-stage">
+    <div
+      className={cn(
+        "avatar-editor relative [&_fieldset]:m-0 [&_fieldset]:mb-[22px] [&_fieldset]:min-w-0 [&_fieldset]:border-0 [&_fieldset]:p-0 [&_legend]:mb-2.5 [&_legend]:p-0 [&_legend]:text-[0.8125rem] [&_legend]:font-semibold [&_.avatar-portrait-group]:grid [&_.avatar-portrait-group]:gap-3 [&_.avatar-portrait-group>p]:m-0 [&_.avatar-portrait-group_label]:m-0 [&_.avatar-portrait-group>button]:min-h-[44px] [&_.avatar-portrait-group>button]:justify-self-start [&_.avatar-portrait-group_input[type='file']]:min-h-[44px] [&_.avatar-portrait-group_input[type='file']]:w-full [&_.avatar-portrait-group_input[type='file']]:p-2 [&_.avatar-portrait-group_input[type='file']]:text-sm [&_.avatar-portrait-group_fieldset]:m-0 [&_.avatar-operation]:flex [&_.avatar-operation]:items-center [&_.avatar-operation]:gap-2 [&_.avatar-operation]:text-sm [&_.avatar-operation]:text-message-meta [&_.avatar-save-actions]:z-3 [&_.avatar-save-actions]:justify-end [&_.avatar-save-actions>button]:min-h-[44px] [&_.avatar-save-actions_.avatar-operation]:m-0 [&_.avatar-save-actions_.avatar-operation]:min-w-[min(100%,10rem)] [&_.avatar-save-actions_.avatar-operation]:flex-1 [&_.portrait-prompt-limit]:text-sm [&_.portrait-prompt-limit]:leading-normal [&_.portrait-prompt-limit]:text-muted-text [&_.portrait-prompt-limit[data-invalid='true']]:text-danger",
+        compactPreview && "avatar-editor--compact",
+      )}
+    >
+      <div
+        className={cn(
+          "avatar-stage mb-[22px] flex flex-col items-center gap-[18px] rounded-[18px] bg-[radial-gradient(circle_at_50%_38%,var(--raised)_0_28%,transparent_62%),var(--rail)] px-4 pt-7 pb-3.5 [&>p]:m-0 [&>p]:text-[0.8125rem] [&>p]:leading-normal [&>p]:text-message-meta",
+          compactPreview &&
+            "sticky top-[-26px] z-2 mx-[-26px] mt-0 mb-[22px] flex-row gap-4 rounded-none border-b border-line bg-surface bg-none px-[26px] py-3 phone:top-[-20px] phone:mx-[-20px] phone:px-5 [.settings-content>.avatar-editor--compact:first-child_&]:mt-[-26px] phone:[.settings-content>.avatar-editor--compact:first-child_&]:mt-[-20px]",
+        )}
+      >
         {compactPreview && avatar.mode === "portrait" && !avatar.src ? (
-          <div className="avatar-portrait-empty" role="img" aria-label="No portrait selected">
+          <div
+            className={cn(
+              "avatar-portrait-empty grid shrink-0 place-items-center rounded-full bg-rail text-muted-text",
+              compactPreview ? "h-16 w-16" : "h-[124px] w-[124px]",
+            )}
+            role="img"
+            aria-label="No portrait selected"
+          >
             <Icon name="robot" size={compactPreview ? 36 : 56} />
           </div>
         ) : (
           <Avatar avatar={avatar} state={preview} size={compactPreview ? 64 : 124} name={name} />
         )}
         {compactPreview ? (
-          <div className="avatar-preview-controls">
-            <label>
+          <div className="avatar-preview-controls min-w-0 max-w-[20rem] flex-1">
+            <label className="m-0 grid gap-1 text-[0.8125rem] text-muted-text">
               Preview state
               <select
+                className="min-h-[44px] w-full rounded-[10px] border border-line bg-raised px-2.5 py-1.5 text-sm text-ink"
                 aria-describedby={`${id}-preview-note`}
                 disabled={avatar.mode === "portrait" && !avatar.src}
                 value={preview}
@@ -128,11 +156,16 @@ export function AvatarEditor({
           </div>
         ) : (
           <>
-            <div className="avatar-stage-states" role="group" aria-label="Preview a state">
+            <div
+              className="avatar-stage-states flex flex-wrap justify-center gap-1.5"
+              role="group"
+              aria-label="Preview a state"
+            >
               {previewStates.map((state) => (
                 <button
                   type="button"
                   key={state}
+                  className="rounded-full bg-raised px-[11px] py-1.5 text-xs hover:enabled:bg-accent-soft aria-pressed:border-brand aria-pressed:bg-brand aria-pressed:text-surface aria-pressed:hover:enabled:bg-brand phone:min-h-[44px]"
                   disabled={avatar.mode === "portrait" && !avatar.src}
                   aria-pressed={preview === state}
                   onClick={() => setPreview(state)}
@@ -146,22 +179,30 @@ export function AvatarEditor({
         )}
       </div>
       {compactPreview && (
-        <p className="avatar-preview-note" id={`${id}-preview-note`}>
+        <p
+          className="avatar-preview-note m-0 mb-5 text-[0.8125rem] leading-normal text-message-meta"
+          id={`${id}-preview-note`}
+        >
           Preview only. Real activity comes from the live assistant.
         </p>
       )}
-      <fieldset className="segmented">
-        <legend>Style</legend>
+      <fieldset className="segmented flex flex-wrap gap-1 rounded-[14px] bg-rail !p-1">
+        <legend className="float-left mt-0.5 mr-1.5 mb-2 ml-1.5 w-full">Style</legend>
         {modes.map(([mode, label]) => (
-          <label key={mode}>
+          <label
+            key={mode}
+            className="group m-0 flex-1 cursor-pointer text-center text-[0.8125rem]"
+          >
             <input
-              className="sr-only"
+              className="peer sr-only"
               type="radio"
               name={`${id}-mode`}
               checked={avatar.mode === mode}
               onChange={() => switchMode(mode)}
             />
-            <span>{label}</span>
+            <span className="block rounded-[10px] px-2.5 py-[9px] text-muted-text transition-[background-color,color,box-shadow] duration-140 ease-out group-hover:text-ink peer-checked:bg-raised peer-checked:font-semibold peer-checked:text-ink peer-checked:shadow-[0_1px_4px_#1b251a1a] peer-focus-visible:outline-[3px] peer-focus-visible:outline-brand peer-focus-visible:outline-offset-2 motion-reduce:transition-none">
+              {label}
+            </span>
           </label>
         ))}
       </fieldset>
@@ -171,10 +212,13 @@ export function AvatarEditor({
             <legend>Shape</legend>
             {shapeGroups.map((group) => (
               <div key={group.id} role="group" aria-labelledby={`${id}-${group.id}`}>
-                <p className="choice-category" id={`${id}-${group.id}`}>
+                <p
+                  className="choice-category mt-[18px] mb-2.5 text-xs font-semibold text-muted-text"
+                  id={`${id}-${group.id}`}
+                >
                   {group.label}
                 </p>
-                <div className="choice-grid">
+                <div className="choice-grid grid grid-cols-[repeat(auto-fill,minmax(min(100%,4.5rem),1fr))] gap-2 phone:grid-cols-[repeat(auto-fill,minmax(min(100%,4rem),1fr))]">
                   {avatarShapeGroups[group.id].map((shape: AvatarShape) => (
                     <Choice
                       key={shape}
@@ -196,9 +240,13 @@ export function AvatarEditor({
           </fieldset>
           <fieldset className="choice-group">
             <legend>Color</legend>
-            <div className="swatches">
+            <div className="swatches flex flex-wrap gap-2.5">
               {avatarColors.map((color) => (
-                <label key={color} className="swatch" style={{ background: color }}>
+                <label
+                  key={color}
+                  className="swatch relative m-0 h-8 w-8 cursor-pointer rounded-full shadow-[inset_0_0_0_1px_#0000001a] outline-1 outline-muted-text outline-offset-1 has-[input:checked]:shadow-[0_0_0_2px_var(--surface),0_0_0_4px_var(--accent)] has-[input:focus-visible]:outline-[3px] has-[input:focus-visible]:outline-brand has-[input:focus-visible]:outline-offset-2 phone:h-[44px] phone:w-[44px]"
+                  style={{ background: color }}
+                >
                   <input
                     className="sr-only"
                     type="radio"
@@ -210,7 +258,7 @@ export function AvatarEditor({
                 </label>
               ))}
               <label
-                className="swatch swatch-custom"
+                className="swatch swatch-custom relative m-0 h-8 w-8 cursor-pointer overflow-hidden rounded-full bg-[conic-gradient(#ff263c,#ff9800,#ffd600,#00bca6,#1084fe,#9159fe,#ff309b,#ff263c)] shadow-[inset_0_0_0_1px_#0000001a] outline-1 outline-muted-text outline-offset-1 has-[input:focus-visible]:outline-[3px] has-[input:focus-visible]:outline-brand has-[input:focus-visible]:outline-offset-2 data-[selected='true']:shadow-[0_0_0_2px_var(--surface),0_0_0_4px_var(--accent)] phone:h-[44px] phone:w-[44px]"
                 title="Custom color"
                 data-selected={
                   !avatarColors.some((color) => color.toLowerCase() === drawn.color.toLowerCase())
@@ -219,6 +267,7 @@ export function AvatarEditor({
                 <span className="sr-only">Custom color</span>
                 <input
                   type="color"
+                  className="absolute inset-0 h-full w-full cursor-pointer border-0 p-0 opacity-0"
                   value={drawn.color}
                   onChange={(e) => update({ color: e.target.value })}
                 />
@@ -227,7 +276,7 @@ export function AvatarEditor({
           </fieldset>
           <fieldset className="choice-group">
             <legend>Eyes</legend>
-            <div className="choice-grid">
+            <div className="choice-grid grid grid-cols-[repeat(auto-fill,minmax(min(100%,4.5rem),1fr))] gap-2 phone:grid-cols-[repeat(auto-fill,minmax(min(100%,4rem),1fr))]">
               {eyeStyles.map((eyes) => (
                 <Choice
                   key={eyes}
@@ -243,7 +292,7 @@ export function AvatarEditor({
           </fieldset>
           <fieldset className="choice-group">
             <legend>Accessory</legend>
-            <div className="choice-grid">
+            <div className="choice-grid grid grid-cols-[repeat(auto-fill,minmax(min(100%,4.5rem),1fr))] gap-2 phone:grid-cols-[repeat(auto-fill,minmax(min(100%,4rem),1fr))]">
               {accessories.map((accessory) => (
                 <Choice
                   key={accessory}
@@ -260,14 +309,17 @@ export function AvatarEditor({
           <fieldset className="choice-group eye-tuning">
             <legend>Fine-tune eyes</legend>
             {sliders.map(([key, label]) => (
-              <label key={key} htmlFor={`${id}-${key}`}>
-                <span>
+              <label key={key} htmlFor={`${id}-${key}`} className="mb-3.5">
+                <span className="flex justify-between text-[0.8125rem]">
                   {label}
-                  <output>{Math.round((drawn[key] ?? 1) * 100)}%</output>
+                  <output className="tabular-nums text-muted-text">
+                    {Math.round((drawn[key] ?? 1) * 100)}%
+                  </output>
                 </span>
                 <input
                   id={`${id}-${key}`}
                   type="range"
+                  className="border-0 bg-transparent accent-brand"
                   min="0.6"
                   max="1.5"
                   step="0.05"
@@ -279,7 +331,7 @@ export function AvatarEditor({
             {sliders.some(([key]) => (drawn[key] ?? 1) !== 1) && (
               <button
                 type="button"
-                className="text-button"
+                className="text-button border-0 px-0 py-1 text-[0.8125rem] text-brand hover:enabled:bg-transparent hover:enabled:underline"
                 onClick={() =>
                   update({ eyeWidth: undefined, eyeHeight: undefined, eyeSpacing: undefined })
                 }

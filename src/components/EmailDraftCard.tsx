@@ -13,6 +13,13 @@ export const useRevisedDraft = (messageId: string | undefined, cardId: string) =
   return messageId ? revisions.get(draftKey(messageId, cardId)) : undefined;
 };
 
+const DRAFT_ADDED_CLASS =
+  "draft-added rounded-[3px] bg-[color-mix(in_srgb,var(--accent)_22%,transparent)] text-ink no-underline shadow-[inset_0_-2px_0_var(--accent)] forced-colors:underline [.draft-removed+&]:ml-[0.2em]";
+const DRAFT_REMOVED_CLASS =
+  "draft-removed rounded-[3px] bg-[color-mix(in_srgb,var(--danger)_14%,transparent)] text-muted-text line-through decoration-danger";
+const BUTTON_LINK_CLASS =
+  "button-link inline-flex min-h-10 items-center gap-[7px] rounded-[10px] border border-line px-3.5 py-2.5 text-ink no-underline";
+
 const blank = (text: string) => !/[^ \t\r\n]/.test(text);
 /** Changed words marked in place. Screen readers hear "added" and "removed" before each change. */
 function DiffText({ parts }: { parts: DiffPart[] }) {
@@ -26,12 +33,18 @@ function DiffText({ parts }: { parts: DiffPart[] }) {
         return part.kind === "same" ? (
           <span key={key}>{part.text}</span>
         ) : part.kind === "added" ? (
-          <ins key={key} className={`draft-added${blank(part.text) ? " draft-space" : ""}`}>
+          <ins
+            key={key}
+            className={`${DRAFT_ADDED_CLASS}${blank(part.text) ? " draft-space px-[0.2em]" : ""}`}
+          >
             <span className="sr-only">Added: </span>
             {part.text}
           </ins>
         ) : (
-          <del key={key} className={`draft-removed${blank(part.text) ? " draft-space" : ""}`}>
+          <del
+            key={key}
+            className={`${DRAFT_REMOVED_CLASS}${blank(part.text) ? " draft-space px-[0.2em]" : ""}`}
+          >
             <span className="sr-only">Removed: </span>
             {part.text}
           </del>
@@ -54,12 +67,12 @@ function Addresses({ parts }: { parts: AddressPart[] }) {
             {part.kind === "same" ? (
               part.address
             ) : part.kind === "added" ? (
-              <ins className="draft-added">
+              <ins className={DRAFT_ADDED_CLASS}>
                 <span className="sr-only">Added: </span>
                 {part.address}
               </ins>
             ) : (
-              <del className="draft-removed">
+              <del className={DRAFT_REMOVED_CLASS}>
                 <span className="sr-only">Removed: </span>
                 {part.address}
               </del>
@@ -92,19 +105,23 @@ export function EmailDraftCard({ card, previous }: { card: EmailCard; previous?:
   return (
     <>
       {changes && (
-        <div className="email-draft-revision">
-          <span className="muted">
+        <div className="email-draft-revision mb-3 flex flex-wrap items-center justify-between gap-2 text-sm">
+          <span className="muted min-w-0 flex-[1_1_12rem] [overflow-wrap:anywhere]">
             {changes.changed ? `Revises “${previous!.title}”` : `Same as “${previous!.title}”`}
           </span>
           {changes.changed && (
-            <Button type="button" onClick={() => setHidden((value) => !value)}>
+            <Button
+              type="button"
+              className="inline-flex min-h-9 shrink-0 items-center gap-[7px] py-1.5 whitespace-nowrap"
+              onClick={() => setHidden((value) => !value)}
+            >
               <Icon name={hidden ? "pencil" : "check"} size={16} />{" "}
               {hidden ? "Show changes" : "Hide changes"}
             </Button>
           )}
         </div>
       )}
-      <dl className="email-draft-headers">
+      <dl className="email-draft-headers mb-3 grid gap-1.5 [&>div]:grid [&>div]:grid-cols-[4.5rem_1fr] [&>div]:gap-2.5 [&_dd]:m-0 [&_dd]:[overflow-wrap:anywhere] [&_dt]:pt-px [&_dt]:text-[0.8125rem] [&_dt]:text-muted-text">
         {(marked ? changes.to.length > 0 : card.to) && (
           <div>
             <dt>To</dt>
@@ -129,7 +146,7 @@ export function EmailDraftCard({ card, previous }: { card: EmailCard; previous?:
         </div>
       </dl>
       <div
-        className="email-draft-body preserve-lines"
+        className="email-draft-body preserve-lines max-h-[22rem] overflow-auto rounded-[10px] border border-line bg-surface px-3.5 py-3 leading-[1.55] whitespace-pre-wrap [overflow-wrap:anywhere]"
         role="region"
         tabIndex={0}
         aria-label={`Body of ${card.title}${marked ? ", with changes marked" : ""}`}
@@ -137,11 +154,11 @@ export function EmailDraftCard({ card, previous }: { card: EmailCard; previous?:
         {marked ? <DiffText parts={changes.body} /> : card.body}
       </div>
       <div className="actions">
-        <a className="button-link primary" href={emailMailtoUrl(card)}>
+        <a className={`${BUTTON_LINK_CLASS} primary text-surface`} href={emailMailtoUrl(card)}>
           <Icon name="mail" size={16} /> Open in Mail
         </a>
         <a
-          className="button-link"
+          className={BUTTON_LINK_CLASS}
           href={emailGmailUrl(card)}
           target="_blank"
           rel="noopener noreferrer"

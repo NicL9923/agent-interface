@@ -1,6 +1,5 @@
 import type { ReactNode } from "react";
 import { Icon } from "../components/Icon";
-import "./shell.css";
 
 /**
  * The notices above the composer, most pressing first: a send whose outcome is unknown, an
@@ -26,7 +25,7 @@ export function sortDock(items: readonly DockItem[]) {
 export function StatusDock({ items }: { items: readonly DockItem[] }) {
   if (!items.length) return null;
   return (
-    <div className="status-dock">
+    <div className="status-dock mb-2.5 grid gap-2 empty:hidden [.view-dock_&]:mb-0 [&_.app-update]:m-0 [&_.connection-panel.compact]:max-h-[30dvh] [&_.connection-panel.compact]:rounded-xl [&_.connection-panel.compact]:border [&_.connection-panel.compact]:border-line [&_.connection-panel.compact]:py-2 [&_.connection-panel.compact]:pr-2 [&_.connection-panel.compact]:pl-3.5 [&_.interruption-review]:m-0 [&_.interruption-review]:min-h-[44px] [&_.interruption-review]:gap-2.5 [&_.interruption-review]:rounded-xl [&_.interruption-review]:border [&_.interruption-review]:border-attention [&_.interruption-review]:bg-raised [&_.interruption-review]:px-3 [&_.interruption-review]:py-2.5 [&_.interruption-review]:text-sm [&_.interruption-review]:text-ink [&_.notice]:m-0 [&_.notice]:rounded-xl [&_.notice]:px-3 [&_.notice]:py-2.5">
       {sortDock(items).map((item) => (
         <div key={item.id} className={`dock-item dock-${item.kind}`}>
           {item.node}
@@ -47,12 +46,16 @@ export function DecisionsNotice({
   disconnected?: boolean;
 }) {
   return (
-    <div className="dock-row dock-decisions-row">
+    <div className="dock-row dock-decisions-row flex items-center gap-2.5 rounded-xl border border-attention bg-raised py-2 pr-2 pl-3.5 text-[0.8125rem] [&>.icon]:text-attention">
       <Icon name="bell" size={17} />
-      <span>
+      <span className="min-w-0 flex-1">
         <strong>{count === 1 ? "1 decision waiting" : `${count} decisions waiting`}</strong>
       </span>
-      <button type="button" className={disconnected ? undefined : "primary"} onClick={onReview}>
+      <button
+        type="button"
+        className={`shrink-0 px-3.5 py-1.5 text-[0.8125rem]${disconnected ? "" : " primary"}`}
+        onClick={onReview}
+      >
         Review
       </button>
     </div>

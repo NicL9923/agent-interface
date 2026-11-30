@@ -27,7 +27,7 @@ import { withoutBotTag } from "../shared/event-copy";
 import { Icon } from "./Icon";
 import { routineResultLabel, snippetParts } from "../shared/discovery";
 import { When } from "./When";
-import "./discovery.css";
+import { cn } from "../lib/utils";
 /** Incremental search waits this long after typing stops, and starts at this many characters. */
 type HistorySave = Extract<SaveItem, { kind: "session" }>;
 export const SEARCH_DEBOUNCE_MS = 300,
@@ -278,7 +278,7 @@ export function DiscoveryPanel({
       done = pinned.has(key);
     return (
       <button
-        className="history-save"
+        className="history-save min-h-[44px] border border-line bg-raised px-3 py-2 text-ink aria-disabled:cursor-default aria-disabled:bg-rail aria-disabled:text-message-meta"
         aria-disabled={busy || done}
         onClick={() => void pin(item, reply)}
       >
@@ -313,12 +313,16 @@ export function DiscoveryPanel({
     [bootstrap.bots, page],
   );
   return (
-    <div className="discovery-panel">
-      <nav className="view-tabs" aria-label="Search, saved items and automations">
+    <div className="discovery-panel mx-auto box-border w-full max-w-[960px] overflow-y-auto [--discovery-padding:24px] [padding:var(--discovery-padding)_clamp(16px,5vw,64px)] max-[600px]:[--discovery-padding:16px] max-[600px]:p-[var(--discovery-padding)] [&>h3]:mt-8 [&_h2]:mt-[18px] [&_h2]:mb-1.5 [&_h2]:text-lg [&_h3]:m-0 [&_h3]:mb-1 [&_h3]:text-[0.9375rem] [&_button:not(.today-row)]:px-3 [&_button:not(.today-row)]:py-[7px] [&_button:not(.today-row)]:text-[0.8125rem] max-[600px]:[&_button:not(.today-row)]:min-h-[44px] [&_.today-row-copy_small]:text-[0.8125rem] [&_.today-row-copy_small]:leading-normal">
+      <nav
+        className="view-tabs mb-[18px] inline-flex gap-0.5 rounded-[11px] border border-line bg-rail p-[3px] max-[600px]:flex"
+        aria-label="Search, saved items and automations"
+      >
         {(["search", "saved", "automations"] as const).map((value) => (
           <button
             key={value}
             ref={tab === value ? activeTab : undefined}
+            className="rounded-lg border-0 px-3.5 py-1.5 text-muted-text aria-pressed:bg-raised aria-pressed:text-ink aria-pressed:shadow-[0_1px_3px_#0000001a] max-[600px]:flex-1"
             aria-pressed={tab === value}
             onClick={() => changeTab(value)}
           >
@@ -334,15 +338,15 @@ export function DiscoveryPanel({
       {page && exchangeBots ? (
         <ExchangeBots.Provider value={exchangeBots}>
           <section className="discovery-history">
-            <header className="history-heading">
-              <button className="discovery-back" onClick={back}>
+            <header className="history-heading sticky top-[calc(-1*var(--discovery-padding))] z-3 mb-3 border-b border-line bg-surface pt-[calc(8px+var(--discovery-padding))] pb-3">
+              <button className="discovery-back !border-0 !pl-0 text-muted-text" onClick={back}>
                 ‹ Back to results
               </button>
-              <h2>{pageTitle}</h2>
-              <p>{name(page.botId)} · Read-only history</p>
+              <h2 className="my-1.5 text-[1.0625rem]">{pageTitle}</h2>
+              <p className="m-0 text-sm text-muted-text">{name(page.botId)} · Read-only history</p>
               {error && <FormMessage tone="error">{error}</FormMessage>}
             </header>
-            <p className="muted discovery-hint">
+            <p className="muted discovery-hint mt-2 mb-3">
               Read-only archive. This view does not change the assistant's active conversation.
             </p>
             {saveControl({
@@ -354,7 +358,7 @@ export function DiscoveryPanel({
             {exchangeRuns(page.messages).map((run) => {
               const rows = run.map((message) => (
                 <article
-                  className="history-message"
+                  className="history-message border-b border-line py-3.5 [overflow-wrap:anywhere] [&_a]:block"
                   id={`history-${message.id}`}
                   key={message.id}
                   style={
@@ -365,7 +369,7 @@ export function DiscoveryPanel({
                 >
                   {(speaker(message) ||
                     (message.role === "assistant" && !isActivityMessage(message))) && (
-                    <div className="history-message-heading">
+                    <div className="history-message-heading mb-2 flex flex-wrap items-center gap-3 [&>small]:text-[0.8125rem] [&>small]:text-muted-text">
                       {speaker(message) && <small>{speaker(message)}</small>}
                       {message.role === "assistant" &&
                         !message.interim &&
@@ -417,7 +421,7 @@ export function DiscoveryPanel({
                 rows
               );
             })}
-            <div className="discovery-actions">
+            <div className="discovery-actions mt-2.5 flex flex-wrap gap-2">
               <button
                 disabled={busy || page.offset === 0}
                 onClick={() =>
@@ -440,17 +444,18 @@ export function DiscoveryPanel({
           {tab === "search" && (
             <>
               <form
-                className="discovery-search"
+                className="discovery-search flex gap-2"
                 role="search"
                 onSubmit={(event) => {
                   event.preventDefault();
                   void find(query);
                 }}
               >
-                <div className="discovery-search-control">
+                <div className="discovery-search-control relative min-w-0 flex-1">
                   <input
                     ref={searchInput}
                     type="search"
+                    className="w-full min-w-0 flex-1 pr-12 [&::-webkit-search-cancel-button]:appearance-none"
                     aria-label="Search conversations"
                     placeholder="Answers, files, or a topic"
                     maxLength={200}
@@ -459,7 +464,7 @@ export function DiscoveryPanel({
                   />
                   {query && (
                     <button
-                      className="discovery-search-clear"
+                      className="discovery-search-clear absolute inset-y-0 right-0 flex min-h-[44px] w-[44px] items-center justify-center !border-0 !p-0 text-muted-text"
                       type="button"
                       aria-label="Clear search"
                       onClick={() => {
@@ -494,7 +499,7 @@ export function DiscoveryPanel({
                     ? `${hits.length} ${hits.length === 1 ? "result" : "results"}`
                     : ""}
               </p>
-              <p className="muted discovery-hint">
+              <p className="muted discovery-hint mt-2 mb-3">
                 Searches answers, attachment names and routine previews across your assistants.
               </p>
               <div className="discovery-results" aria-busy={searching}>
@@ -529,13 +534,13 @@ export function DiscoveryPanel({
                         {hit.updatedAt && (
                           <>
                             {" "}
-                            <span className="discovery-meta-part">
+                            <span className="discovery-meta-part inline-block whitespace-nowrap">
                               · Updated <When value={hit.updatedAt} />
                             </span>
                           </>
                         )}
                       </small>
-                      <small className="discovery-snippet">
+                      <small className="discovery-snippet [&_mark]:rounded-[2px] [&_mark]:bg-[color-mix(in_srgb,var(--attention)_30%,transparent)] [&_mark]:text-inherit">
                         {(() => {
                           let offset = 0;
                           return snippetParts(hit.snippet).map((part) => {
@@ -559,20 +564,23 @@ export function DiscoveryPanel({
           )}
           {tab === "saved" && (
             <>
-              <p className="muted discovery-hint">
+              <p className="muted discovery-hint mt-2 mb-3">
                 Links to original conversations and routine outputs. Removed originals may be
                 unavailable.
               </p>
               {!saved.length && (
-                <p className="discovery-empty">
+                <p className="discovery-empty py-6 text-muted-text">
                   No saved items yet. Save a conversation from search or an output from routine
                   results.
                 </p>
               )}
               {saved.map((item) => (
-                <div className="saved-row" key={item.id}>
+                <div
+                  className="saved-row flex items-center gap-2 max-[600px]:items-start"
+                  key={item.id}
+                >
                   <button
-                    className="today-row"
+                    className="today-row min-w-0 flex-1"
                     onClick={() =>
                       item.kind === "session"
                         ? live(item)
@@ -597,13 +605,14 @@ export function DiscoveryPanel({
                           : item.messageId
                             ? "Reply"
                             : "Conversation"}{" "}
-                        <span className="discovery-meta-part">
+                        <span className="discovery-meta-part inline-block whitespace-nowrap">
                           · Saved <When value={item.createdAt} />
                         </span>
                       </small>
                     </span>
                   </button>
                   <button
+                    className="!border-0 text-muted-text"
                     aria-label={`Remove ${item.title}`}
                     disabled={busy}
                     onClick={() =>
@@ -627,8 +636,8 @@ export function DiscoveryPanel({
           )}
           {tab === "automations" && (
             <>
-              <div className="discovery-toolbar">
-                <p className="muted discovery-hint">
+              <div className="discovery-toolbar flex items-center justify-between gap-3">
+                <p className="muted discovery-hint mt-2 mb-3">
                   Upcoming work, recent failures, recipients and 30-day usage.
                 </p>
                 <button
@@ -641,11 +650,19 @@ export function DiscoveryPanel({
                 </button>
               </div>
               {overview?.routines.map((row) => (
-                <article className="automation-row" key={row.id}>
+                <article
+                  className="automation-row border-b border-line py-3.5 [overflow-wrap:anywhere] [&>strong]:text-[0.9375rem] [&_p:not(.form-error)]:my-0.5 [&_p:not(.form-error)]:text-sm [&_p:not(.form-error)]:leading-[1.6] [&_p:not(.form-error)]:text-muted-text"
+                  key={row.id}
+                >
                   <h3>{row.name}</h3>
                   <p>
                     {name(row.botId)} ·{" "}
-                    <span className={`discovery-state${row.enabled ? "" : " paused"}`}>
+                    <span
+                      className={cn(
+                        "discovery-state inline-block rounded-full border border-line bg-rail px-2 py-px text-[0.8125rem] font-semibold text-message-meta",
+                        !row.enabled && "paused",
+                      )}
+                    >
                       {row.enabled ? "Enabled" : "Paused"}
                     </span>
                   </p>
@@ -666,7 +683,9 @@ export function DiscoveryPanel({
                     <p>
                       <span
                         className={
-                          row.lastError || row.lastDeliveryError ? "automation-failure" : undefined
+                          row.lastError || row.lastDeliveryError
+                            ? "automation-failure text-danger"
+                            : undefined
                         }
                       >
                         Last result: {routineResultLabel(row.lastStatus)}
@@ -688,7 +707,7 @@ export function DiscoveryPanel({
                       )
                       .join(", ") || "No routine recipients selected"}
                   </p>
-                  <div className="discovery-actions">
+                  <div className="discovery-actions mt-2.5 flex flex-wrap gap-2">
                     <button onClick={() => onRoutine(row.botId, row.id)}>View outputs</button>
                     {row.running && (
                       <button
@@ -777,7 +796,7 @@ export function DiscoveryPanel({
                 </article>
               ))}
               {overview && !overview.routines.length && (
-                <p className="discovery-empty">
+                <p className="discovery-empty py-6 text-muted-text">
                   No routines yet. Create one in assistant settings.
                 </p>
               )}
@@ -793,7 +812,7 @@ export function DiscoveryPanel({
                   <option value="90">Last 90 days</option>
                 </NativeSelect>
               </div>
-              <p className="muted discovery-hint">
+              <p className="muted discovery-hint mt-2 mb-3">
                 Recorded main-session usage. Estimates and provider invoices may differ. Auxiliary
                 calls are not included.
               </p>
@@ -816,8 +835,8 @@ function Usage({ rows, name }: { rows: UsageSummary[]; name: (id: string) => str
     cost(row.actualCost) + (row.actualCost !== null && row.partial ? " (partial)" : "");
   return (
     <>
-      <div className="usage-table-wrapper">
-        <table className="usage-table">
+      <div className="usage-table-wrapper overflow-x-auto max-[600px]:hidden">
+        <table className="usage-table w-full border-collapse text-sm tabular-nums [&_td]:border-b [&_td]:border-line [&_td]:px-2.5 [&_td]:py-3 [&_td]:text-left [&_td]:align-top [&_th]:border-b [&_th]:border-line [&_th]:px-2.5 [&_th]:py-3 [&_th]:text-left [&_th]:align-top [&_thead_th]:text-[0.8125rem] [&_thead_th]:font-medium [&_thead_th]:text-muted-text [&_tbody_th]:font-semibold">
           <caption className="sr-only">Recorded main-session usage over 30 days</caption>
           <thead>
             <tr>
@@ -845,9 +864,12 @@ function Usage({ rows, name }: { rows: UsageSummary[]; name: (id: string) => str
           </tbody>
         </table>
       </div>
-      <div className="usage-stack">
+      <div className="usage-stack hidden max-[600px]:block">
         {rows.map((row) => (
-          <article className="automation-row" key={row.botId}>
+          <article
+            className="automation-row border-b border-line py-3.5 [overflow-wrap:anywhere] [&>strong]:text-[0.9375rem] [&_p:not(.form-error)]:my-0.5 [&_p:not(.form-error)]:text-sm [&_p:not(.form-error)]:leading-[1.6] [&_p:not(.form-error)]:text-muted-text"
+            key={row.botId}
+          >
             <strong>{name(row.botId)}</strong>
             <p>
               {row.sessions} sessions · {row.inputTokens.toLocaleString()} input /{" "}

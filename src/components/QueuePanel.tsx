@@ -8,7 +8,6 @@ import { useAction } from "../app/use-action";
 import { useResource } from "../app/use-resource";
 import { QUEUE_EVENT } from "../app/use-conversation";
 import { Icon } from "./Icon";
-import "./queue-panel.css";
 
 /** How often the queue is read while a turn runs or messages wait. */
 export const QUEUE_POLL_MS = 3000;
@@ -135,13 +134,21 @@ function LiveQueue({ bot, active, disabled }: { bot: Bot; active: boolean; disab
     else controls.current.delete(key);
   };
   return (
-    <section className="queue-panel" aria-labelledby={headingId}>
-      <h2 className="queue-heading" id={headingId}>
+    <section
+      className="queue-panel m-0 mb-2.5 min-w-0 rounded-[18px] border border-line bg-raised py-2 pr-2 pl-3.5 shadow-[0_5px_18px_#1b251a05]"
+      aria-labelledby={headingId}
+    >
+      <h2
+        className="queue-heading mt-0.5 mb-1 flex items-center gap-1.5 text-[0.8125rem] font-semibold text-ink [&_svg]:shrink-0 [&_svg]:text-brand"
+        id={headingId}
+      >
         <Icon name="scroll" size={15} />
         {items.length === 1 ? "1 message queued" : `${items.length} messages queued`}
-        <span className="queue-hint">· sends after the current reply</span>
+        <span className="queue-hint truncate font-normal text-muted-text">
+          · sends after the current reply
+        </span>
       </h2>
-      <ol className="queue-list">
+      <ol className="queue-list m-0 max-h-[13.5rem] list-none overflow-y-auto p-0">
         {items.map((item, index) => {
           const original = item.text;
           const draft = editing?.id === item.id ? editing.text : null;
@@ -150,14 +157,18 @@ function LiveQueue({ bot, active, disabled }: { bot: Bot; active: boolean; disab
           const alreadyNext = index === 0 && item.priority === "send_now";
           const controlsDisabled = disabled || action.busy || !!editing;
           return (
-            <li className="queue-item" key={item.id}>
+            <li
+              className="queue-item flex min-w-0 items-center gap-2 border-t border-line py-1 first:border-t-0 phone:flex-wrap"
+              key={item.id}
+            >
               {draft !== null ? (
-                <form className="queue-edit" onSubmit={save}>
+                <form className="queue-edit grid min-w-0 flex-1 gap-1.5" onSubmit={save}>
                   <label className="sr-only" htmlFor={`queue-edit-${item.id}`}>
                     Edit queued message {index + 1}
                   </label>
                   <textarea
                     id={`queue-edit-${item.id}`}
+                    className="w-full resize-y [font:inherit] text-sm"
                     rows={2}
                     autoFocus
                     maxLength={MAX_MESSAGE_TEXT}
@@ -183,7 +194,7 @@ function LiveQueue({ bot, active, disabled }: { bot: Bot; active: boolean; disab
                       focusNext.current = { id: item.id, control: "edit" };
                     }}
                   />
-                  <div className="queue-actions">
+                  <div className="queue-actions flex shrink-0 items-center justify-end gap-1.5">
                     <button
                       type="submit"
                       className="primary"
@@ -210,20 +221,25 @@ function LiveQueue({ bot, active, disabled }: { bot: Bot; active: boolean; disab
                 </form>
               ) : (
                 <>
-                  <p className="queue-text">
+                  <p className="queue-text m-0 line-clamp-2 min-w-0 flex-1 text-sm [overflow-wrap:anywhere]">
                     {preview}
                     {attachmentCount > 0 && original.trim() && (
-                      <span className="queue-hint">
+                      <span className="queue-hint truncate font-normal text-muted-text">
                         {" "}
                         · {attachmentCount} {attachmentCount === 1 ? "attachment" : "attachments"}
                       </span>
                     )}
-                    {item.priority === "send_now" && <span className="queue-hint"> · Next up</span>}
+                    {item.priority === "send_now" && (
+                      <span className="queue-hint truncate font-normal text-muted-text">
+                        {" "}
+                        · Next up
+                      </span>
+                    )}
                   </p>
-                  <div className="queue-actions">
+                  <div className="queue-actions flex shrink-0 items-center gap-0.5 phone:w-full phone:justify-end">
                     <button
                       type="button"
-                      className="icon-button"
+                      className="icon-button h-9 w-9"
                       aria-label={`Edit queued message ${index + 1}`}
                       title="Edit"
                       ref={ref(`${item.id}:edit`)}
@@ -234,7 +250,7 @@ function LiveQueue({ bot, active, disabled }: { bot: Bot; active: boolean; disab
                     </button>
                     <button
                       type="button"
-                      className="icon-button"
+                      className="icon-button h-9 w-9"
                       aria-label={`Move queued message ${index + 1} up`}
                       title="Move up"
                       ref={ref(`${item.id}:up`)}
@@ -245,7 +261,7 @@ function LiveQueue({ bot, active, disabled }: { bot: Bot; active: boolean; disab
                     </button>
                     <button
                       type="button"
-                      className="icon-button"
+                      className="icon-button h-9 w-9"
                       aria-label={`Move queued message ${index + 1} down`}
                       title="Move down"
                       ref={ref(`${item.id}:down`)}
@@ -256,7 +272,7 @@ function LiveQueue({ bot, active, disabled }: { bot: Bot; active: boolean; disab
                     </button>
                     <button
                       type="button"
-                      className="queue-send"
+                      className="queue-send flex min-h-9 items-center gap-1.5 rounded-[18px] px-3 py-1.5 text-[0.8125rem]"
                       aria-label={`Send queued message ${index + 1} now`}
                       disabled={controlsDisabled || alreadyNext}
                       onClick={() =>
@@ -271,7 +287,7 @@ function LiveQueue({ bot, active, disabled }: { bot: Bot; active: boolean; disab
                     </button>
                     <button
                       type="button"
-                      className="icon-button queue-cancel"
+                      className="icon-button queue-cancel h-9 w-9 hover:enabled:text-danger"
                       aria-label={`Cancel queued message ${index + 1}`}
                       title="Cancel"
                       disabled={controlsDisabled}
@@ -289,7 +305,7 @@ function LiveQueue({ bot, active, disabled }: { bot: Bot; active: boolean; disab
         })}
       </ol>
       {action.error && (
-        <p className="queue-error" role="alert">
+        <p className="queue-error mt-1.5 mb-0.5 text-[0.8125rem] text-danger" role="alert">
           {action.error}
         </p>
       )}

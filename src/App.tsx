@@ -127,7 +127,7 @@ export function App() {
 
 function Connecting({ unavailable = false, retry }: { unavailable?: boolean; retry?: () => void }) {
   return (
-    <main className="welcome">
+    <main className="welcome m-0 flex min-h-dvh w-full flex-col justify-center [padding:max(35px,env(safe-area-inset-top))_max(35px,env(safe-area-inset-right))_max(35px,env(safe-area-inset-bottom))_max(35px,env(safe-area-inset-left))] phone:[padding:max(28px,env(safe-area-inset-top))_max(28px,env(safe-area-inset-right))_max(28px,env(safe-area-inset-bottom))_max(28px,env(safe-area-inset-left))] [&>*]:mx-auto [&>*]:w-full [&>*]:max-w-[500px] [&_form]:mt-[25px] [&_h1]:mt-8 [&_h1]:text-[2.625rem] [&_h1]:leading-[1.12] [&_h1]:tracking-[-1px] phone:[&_h1]:text-4xl [&_p]:text-[0.9375rem] [&_p]:text-muted-text">
       <p className="eyebrow">WildBots</p>
       <AvatarTrio />
       <h1>
@@ -874,7 +874,7 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
     panel?.kind === "details" ? boot.bots.find((bot) => bot.id === panel.botId) : undefined;
 
   return (
-    <div className="app-shell">
+    <div className="app-shell mt-[var(--keyboard-top,0px)] flex h-[var(--keyboard-height,100dvh)] min-h-0 overflow-hidden">
       <ConnectionAnnouncer
         shown={connectionShown || liveDown}
         recoveries={outage.recoveries}
@@ -915,7 +915,7 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
         onNewChannel={openChannelCreate}
       />
       <main
-        className="conversation-panel"
+        className="conversation-panel relative flex min-h-0 min-w-0 flex-1 flex-col justify-end [padding-right:env(safe-area-inset-right)] [padding-left:env(safe-area-inset-left)] [&>.app-update]:mx-3 [&>.app-update]:my-2.5"
         inert={mobile && railOpen}
         {...(view === "conversation" ? tintProps(selected) : {})}
         data-own-bubble={boot.preferences.ownBubble === "solid" ? "solid" : undefined}
@@ -934,7 +934,7 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
           onDetails={showDetails}
         />
         {viewDock.length > 0 && (
-          <div className="view-dock">
+          <div className="view-dock mx-auto mt-4 box-border w-full max-w-[calc(720px+64px)] shrink-0 px-8 phone:mt-3 phone:px-4">
             <StatusDock items={viewDock} />
           </div>
         )}

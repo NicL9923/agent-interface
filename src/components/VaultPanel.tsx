@@ -11,7 +11,6 @@ import type {
   VaultItemScope,
 } from "../shared/vault";
 import { FormMessage } from "./ui/form-message";
-import "./vault.css";
 
 const SECRET_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 
@@ -241,14 +240,14 @@ export function VaultPanel({ botId, isPersonal = false }: { botId: string; isPer
   const secrets = vault?.secrets ?? [];
   return (
     <section
-      className="vault-panel"
+      className="vault-panel grid gap-4 [&_button]:min-h-[44px] [&_input]:min-w-0 [&_select]:min-w-0 [&_.actions]:flex-wrap [&_.actions]:gap-2.5"
       onKeyDownCapture={() => !hiddenView && armAutoLock()}
       onInputCapture={() => !hiddenView && armAutoLock()}
       onPointerDownCapture={() => !hiddenView && armAutoLock()}
     >
-      <div className="vault-heading">
+      <div className="vault-heading flex items-center justify-between gap-4 phone:flex-col phone:items-start phone:[&_.actions]:w-full">
         <h2>Passwords &amp; logins</h2>
-        <div className="vault-heading-actions">
+        <div className="vault-heading-actions flex flex-wrap gap-2.5">
           <button
             ref={addButton}
             type="button"
@@ -292,7 +291,7 @@ export function VaultPanel({ botId, isPersonal = false }: { botId: string; isPer
           </button>
           <button
             ref={reloadButton}
-            className="vault-reload"
+            className="vault-reload justify-self-start"
             type="button"
             aria-describedby={uncertain ? errorId : undefined}
             disabled={busy || loading || hiddenView}
@@ -337,7 +336,7 @@ export function VaultPanel({ botId, isPersonal = false }: { botId: string; isPer
           {action.notice && <FormMessage tone="notice">{action.notice}</FormMessage>}
           {adding && (
             <form
-              className="vault-form"
+              className="vault-form grid gap-4 border-t border-line pt-4 [&_label]:m-0 [&_label]:text-sm [&>p.muted]:m-0 [&>p.muted]:text-sm [&>p.muted]:leading-[1.6]"
               autoComplete="off"
               onSubmit={(event) => {
                 event.preventDefault();
@@ -510,7 +509,7 @@ export function VaultPanel({ botId, isPersonal = false }: { botId: string; isPer
           )}
           {addingSecret && (
             <form
-              className="vault-form"
+              className="vault-form grid gap-4 border-t border-line pt-4 [&_label]:m-0 [&_label]:text-sm [&>p.muted]:m-0 [&>p.muted]:text-sm [&>p.muted]:leading-[1.6]"
               autoComplete="off"
               onSubmit={(event) => {
                 event.preventDefault();
@@ -615,7 +614,7 @@ export function VaultPanel({ botId, isPersonal = false }: { botId: string; isPer
           )}
           {editingLogin && (
             <form
-              className="vault-form"
+              className="vault-form grid gap-4 border-t border-line pt-4 [&_label]:m-0 [&_label]:text-sm [&>p.muted]:m-0 [&>p.muted]:text-sm [&>p.muted]:leading-[1.6]"
               autoComplete="off"
               onSubmit={(event) => {
                 event.preventDefault();
@@ -795,20 +794,27 @@ export function VaultPanel({ botId, isPersonal = false }: { botId: string; isPer
                   <p className="muted">No saved logins in the enabled sources.</p>
                 )}
                 {vault.items.map((item) => (
-                  <article className="vault-entry" key={item.id}>
-                    <div className="vault-entry-heading">
-                      <h4>{item.label}</h4>
-                      <small className="vault-source-tag">
+                  <article
+                    className="vault-entry border-b border-line py-4 [&_h3]:m-0 [&_p]:my-[0.4rem] [&_p]:[overflow-wrap:anywhere]"
+                    key={item.id}
+                  >
+                    <div className="vault-entry-heading flex flex-wrap items-center justify-between gap-4">
+                      <h4 className="m-0 min-w-0 text-[0.9375rem] leading-normal [overflow-wrap:anywhere]">
+                        {item.label}
+                      </h4>
+                      <small className="vault-source-tag rounded-md bg-rail px-[7px] py-[3px] text-[0.8125rem] text-message-meta">
                         WildBots vault
                         {scopeTag(item.scope) ? ` · ${scopeTag(item.scope)}` : ""}
                       </small>
                     </div>
-                    <p className="vault-identifier">{item.identifier}</p>
-                    <p className="vault-origin">{item.origin}</p>
+                    <p className="vault-identifier text-sm text-ink">{item.identifier}</p>
+                    <p className="vault-origin text-sm font-normal text-muted-text [overflow-wrap:anywhere]">
+                      {item.origin}
+                    </p>
                     {item.hasOtp && <small>Includes a saved authenticator secret.</small>}
                     {item.canRemove &&
                       (remove === item.id ? (
-                        <div className="vault-remove-confirmation">
+                        <div className="vault-remove-confirmation my-3 rounded-[10px] bg-rail p-3 [&_.actions]:mt-3 [&_.actions]:mb-0 [&>p]:m-0 [&>p]:text-sm">
                           <p id={removePromptId}>Remove {item.label} from WildBots?</p>
                           <div className="actions">
                             <button
@@ -898,19 +904,22 @@ export function VaultPanel({ botId, isPersonal = false }: { botId: string; isPer
                   <p className="muted">No saved API keys or custom secrets for this assistant.</p>
                 )}
                 {secrets.map((secret) => (
-                  <article className="vault-entry" key={secretKey(secret)}>
-                    <div className="vault-entry-heading">
-                      <h4>
+                  <article
+                    className="vault-entry border-b border-line py-4 [&_h3]:m-0 [&_p]:my-[0.4rem] [&_p]:[overflow-wrap:anywhere]"
+                    key={secretKey(secret)}
+                  >
+                    <div className="vault-entry-heading flex flex-wrap items-center justify-between gap-4">
+                      <h4 className="m-0 min-w-0 text-[0.9375rem] leading-normal [overflow-wrap:anywhere]">
                         <code>{secret.name}</code>
                       </h4>
-                      <small className="vault-source-tag">
+                      <small className="vault-source-tag rounded-md bg-rail px-[7px] py-[3px] text-[0.8125rem] text-message-meta">
                         {secret.backend === "headnet" ? "Headnet vault" : "WildBots vault"}
                         {scopeTag(secret.scope) ? ` · ${scopeTag(secret.scope)}` : ""}
                       </small>
                     </div>
                     {secret.canRemove &&
                       (removeSecret === secretKey(secret) ? (
-                        <div className="vault-remove-confirmation">
+                        <div className="vault-remove-confirmation my-3 rounded-[10px] bg-rail p-3 [&_.actions]:mt-3 [&_.actions]:mb-0 [&>p]:m-0 [&>p]:text-sm">
                           <p id={removeSecretPromptId}>
                             Remove secret {secret.name} from WildBots?
                           </p>
@@ -972,8 +981,11 @@ export function VaultPanel({ botId, isPersonal = false }: { botId: string; isPer
                 {vault.sources
                   .filter((source) => source.name === "local" || source.name === "headnet")
                   .map((source) => (
-                    <div className="vault-source" key={source.name}>
-                      <div className="vault-source-summary">
+                    <div
+                      className="vault-source grid grid-cols-[minmax(0,1fr)] gap-3 border-b border-line py-4 [&_p]:m-0"
+                      key={source.name}
+                    >
+                      <div className="vault-source-summary flex items-center justify-between gap-4 phone:flex-col phone:items-start">
                         <div>
                           <strong>{source.displayName}</strong>
                           <p className="muted">

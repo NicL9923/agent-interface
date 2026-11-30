@@ -12,7 +12,6 @@ import {
   type GroupMember,
 } from "../shared/collaboration";
 import type { Bot } from "../shared/types";
-import "./collaboration.css";
 
 /** Hermes counts shared notes in UTF-8 bytes once trimmed. */
 export function notesBytes(notes: string) {
@@ -142,7 +141,7 @@ export function GroupSettings({
         <h2 id={titleId}>Group settings</h2>
       </header>
       <form
-        className="sheet-body group-create group-settings"
+        className="sheet-body group-create group-settings flex flex-col gap-3.5 pt-1 [&_.actions]:mb-0 [&_.actions]:justify-end [&_.actions_button]:min-h-[44px] [&_fieldset]:m-0 [&_fieldset_label]:mb-2.5 [&_fieldset_label]:flex [&_fieldset_label]:flex-row [&_fieldset_label]:items-center [&_fieldset_label]:gap-2.5 [&_fieldset_label:has(input:disabled)]:opacity-55 [&_select]:w-full [&_textarea]:w-full"
         onSubmit={(event) => {
           event.preventDefault();
           void save();
@@ -223,10 +222,13 @@ export function GroupSettings({
           </select>
         </label>
         {choosableBots.length >= 2 && (
-          <fieldset className="group-members-field" disabled={busy || !writable}>
+          <fieldset
+            className="group-members-field m-0 grid gap-2 rounded-[14px] border border-line p-3"
+            disabled={busy || !writable}
+          >
             <legend>Assistants ({memberIds.length} of 2–6)</legend>
             {choosableBots.map((bot) => (
-              <label key={bot.id} className="group-member-option">
+              <label key={bot.id} className="group-member-option flex items-center gap-2">
                 <input
                   type="checkbox"
                   checked={memberIds.includes(bot.id)}

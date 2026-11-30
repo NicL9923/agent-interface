@@ -2,9 +2,9 @@
   "description": "Gzipped static-closure byte ceilings for index.html and key lazy dynamic entries (~12-15% headroom above measured Vite 8 / Rolldown build).",
   "targets": {
     "index.html": {
-      "maxJsGzipBytes": 333000,
-      "maxCssGzipBytes": 38000,
-      "maxTotalGzipBytes": 371000
+      "maxJsGzipBytes": 380000,
+      "maxCssGzipBytes": 47000,
+      "maxTotalGzipBytes": 427000
     },
     "src/BotSettings.tsx": {
       "maxTotalGzipBytes": 186000
