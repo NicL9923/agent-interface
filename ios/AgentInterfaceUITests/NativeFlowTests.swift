@@ -1,7 +1,7 @@
 import XCTest
 
 @MainActor final class NativeFlowTests: XCTestCase {
-  private func app(fixture: Bool = true, catalogFailure: Bool = false, upgradeUncertain: Bool = false, liveActivity: Bool = false, upgradeFailed: Bool = false) -> XCUIApplication {
+  private func app(fixture: Bool = true, catalogFailure: Bool = false, liveActivity: Bool = false) -> XCUIApplication {
     let app = XCUIApplication()
     app.launchEnvironment["AGENT_INTERFACE_UI_RESET"] = "1"
     if fixture {
@@ -9,8 +9,6 @@ import XCTest
       app.launchEnvironment["AGENT_INTERFACE_UI_SCOPE"] = UUID().uuidString.lowercased()
     }
     if catalogFailure { app.launchEnvironment["AGENT_INTERFACE_UI_CATALOG_FAILURE"] = "1" }
-    if upgradeUncertain { app.launchEnvironment["AGENT_INTERFACE_UI_UPGRADE_UNCERTAIN"] = "1" }
-    if upgradeFailed { app.launchEnvironment["AGENT_INTERFACE_UI_UPGRADE_FAILED"] = "1" }
     if liveActivity { app.launchEnvironment["AGENT_INTERFACE_UI_LIVE_ACTIVITY"] = "1" }
     app.launch()
     return app
@@ -180,7 +178,7 @@ import XCTest
     app.openAssistantSettings("Ranch hand")
     XCTAssertFalse(app.buttons["settingsMore"].exists, "No overflow menu")
     let sections = [("profile", "Profile", "Shared with your household"), ("behavior", "Behavior", ""),
-      ("access", "Access", "Logins and approvals"), ("automation", "Automation", "Scheduled routines"),
+      ("access", "Access", "Logins and MCP servers"), ("automation", "Automation", "Scheduled routines"),
       ("memory", "Memory & learning", "What it remembers and learns")]
     for (id, title, summary) in sections {
       app.showSettingsSections()

@@ -8,7 +8,7 @@ final class SettingsParityTests: XCTestCase {
     XCTAssertEqual(SettingsSection.profile.summary(shared: true, modelName: "x"), "Shared with your household")
     XCTAssertEqual(SettingsSection.profile.summary(shared: false, modelName: "x"), "Personal")
     XCTAssertEqual(SettingsSection.behavior.summary(shared: true, modelName: "Claude Sonnet"), "Claude Sonnet")
-    XCTAssertEqual(SettingsSection.access.summary(shared: true, modelName: ""), "Logins and approvals")
+    XCTAssertEqual(SettingsSection.access.summary(shared: true, modelName: ""), "Logins and MCP servers")
     XCTAssertEqual(SettingsSection.automation.summary(shared: true, modelName: ""), "Scheduled routines")
     XCTAssertEqual(SettingsSection.memory.summary(shared: true, modelName: ""), "What it remembers and learns")
   }
@@ -230,20 +230,18 @@ final class SettingsParityTests: XCTestCase {
   // MARK: Vault
 
   func testVaultSourceStatusAndLoginBackendUseTheWebWording() {
-    func source(_ name: String, installed: Bool = true, enabled: Bool = true, unlocked: Bool = false) -> VaultSource {
-      VaultSource(name: name, displayName: name, enabled: enabled, needsUnlock: true, unlocked: unlocked, installed: installed, canToggle: true, canUnlock: false, canLock: false)
+    func source(_ name: String, installed: Bool = true, enabled: Bool = true) -> VaultSource {
+      VaultSource(name: name, displayName: name, enabled: enabled, installed: installed)
     }
-    XCTAssertEqual(source("bitwarden", installed: false).statusText, "CLI is not installed")
     XCTAssertEqual(source("local", enabled: false).statusText, "Available to this assistant")
-    XCTAssertEqual(source("bitwarden", enabled: false).statusText, "Disabled")
-    XCTAssertEqual(source("bitwarden", unlocked: true).statusText, "Unlocked for this profile")
-    XCTAssertEqual(source("bitwarden").statusText, "Locked")
+    XCTAssertEqual(source("headnet").statusText, "Read-only remote vault")
+    XCTAssertEqual(source("other", installed: false).statusText, "Not installed")
+    XCTAssertEqual(source("other", enabled: false).statusText, "Disabled")
     func login(_ backend: String) -> VaultLogin {
       VaultLogin(id: "i", kind: "login", label: "L", origin: "https://a.test", createdAt: "", identifier: "me", identifierType: "email", hasOtp: false, backend: backend, canRemove: true)
     }
     XCTAssertEqual(login("local").backendLabel, "WildBots vault")
-    XCTAssertEqual(login("onepassword").backendLabel, "1Password")
-    XCTAssertEqual(login("bitwarden").backendLabel, "Bitwarden")
+    XCTAssertEqual(login("headnet").backendLabel, "Headnet vault")
   }
   func testOnlyServerFailuresAndDroppedConnectionsLockTheVault() {
     XCTAssertTrue(VaultSafety.uncertain(APIError(message: "x", status: 503)))
@@ -286,7 +284,6 @@ final class SettingsParityTests: XCTestCase {
     XCTAssertEqual(SettingsLimits.message("Instructions are", count: 45_000, limit: limit), "45,000 of 50,000 characters")
     XCTAssertEqual(SettingsLimits.message("Instructions are", count: 50_000, limit: limit), "50,000 of 50,000 characters")
     XCTAssertEqual(SettingsLimits.message("Instructions are", count: 50_012, limit: limit), "Instructions are 12 characters over the 50,000 limit. Shorten the text to save.")
-    XCTAssertEqual(SettingsLimits.message("The description is", count: 2_001, limit: SettingsLimits.portraitPrompt, action: "generate a portrait"), "The description is 1 character over the 2,000 limit. Shorten the text to generate a portrait.")
   }
   // MARK: Model picker
 

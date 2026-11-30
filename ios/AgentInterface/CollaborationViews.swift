@@ -96,7 +96,6 @@ struct GroupCreated: Decodable { var room: GroupRoom }
 struct GroupCreate: Codable { var requestId: String; var name: String; var botIds: [String] }
 struct GroupSend: Codable { var requestId: String; var threadId: String; var text: String }
 struct GroupAccepted: Decodable { var accepted: Bool }
-struct GroupApproved: Decodable { var approved: Bool }
 struct GroupEventPayload: Decodable {
   var text: String?; var thread_id: String?; var member_id: String?
   /// A lead's hand-off (`room.assignment`). Read leniently, so an unexpected shape never fails the page.
@@ -218,7 +217,6 @@ struct GroupState: Decodable {
     context = try? container.decodeIfPresent(GroupContext.self, forKey: .context)
   }
 }
-struct GroupDecision: Encodable { var taskId: String; var memberId: String; var generation: Int; var choice: String; var requestId: String }
 
 struct GroupCreateView: View {
   var onCreated: (GroupRoom) -> Void = { _ in }
@@ -389,11 +387,7 @@ struct GroupConversationView: View {
         Section {
           if state?.driver_status?.working == true { Button("Stop discussion", role: .destructive) { Task { await stop() } }.disabled(busy || !canSend || !store.householdReachable) }
           ForEach(state?.driver_status?.pending_actions ?? []) { action in
-            if action.kind == "approval" {
-              HStack(spacing: 8) { assistantAvatar(action.member_id); Text("\(requester(action)) requests approval").font(.subheadline.bold()) }
-              Text(action.approval?.description ?? action.approval?.command ?? "An assistant needs approval")
-              HStack { Button("Allow once") { Task { await decide(action, "once") } }; Button("Deny") { Task { await decide(action, "deny") } } }.buttonStyle(.bordered).disabled(busy || !canSend || !store.householdReachable)
-            } else { Text("The last turn from \(requester(action)) is unconfirmed. Open this group again to review it before retrying.").font(.footnote) }
+            Text("The last turn from \(requester(action)) is unconfirmed. Open this group again to review it before retrying.").font(.footnote)
           }
         }
       }
@@ -672,15 +666,6 @@ struct GroupConversationView: View {
   private func stop() async {
     let stopped: [String: Int]? = await store.run(busy: $busy, error: $error, household: true) { try await $0.api.write(path + "/stop", ["requestId": UUID().uuidString.lowercased()]) }
     if stopped != nil { await load() }
-  }
-  private func decide(_ action: GroupAction, _ choice: String) async {
-    guard let member = action.member_id, let generation = action.execution_generation, let request = action.request_id ?? action.approval?.request_id else { return }
-    let decision = GroupDecision(taskId: action.task_id, memberId: member, generation: generation, choice: choice, requestId: request)
-    switch await store.attempt(busy: $busy, household: true, { (context) -> GroupApproved in try await context.api.write(path + "/approve", decision) }) {
-    case .success?: store.buzz(.decided); await load()
-    case .failure(let failure)?: store.buzz(.failed); error = failure.localizedDescription
-    case nil: break
-    }
   }
 }
 

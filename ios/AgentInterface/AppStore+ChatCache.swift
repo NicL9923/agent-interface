@@ -8,8 +8,7 @@ extension AppStore {
     return OfflineLibrary.url(origin: api.baseURL.absoluteString, token: token, root: offlineLibraryRoot)
   }
   func saveOfflineLibrary(immediately: Bool = false) {
-    // An unknown roster says nothing to save; the last good library stays.
-    guard !sessionExpired, offlineSavedAt == nil, let bootstrap, bootstrap.rosterUnknown != true, let url = offlineURL else { return }
+    guard !sessionExpired, offlineSavedAt == nil, let bootstrap, let url = offlineURL else { return }
     // An assistant a cached roster left out keeps its saved chat, and its row for the next launch.
     let allowed = Set(knownBots.map(\.id))
     let ids = Array(recentChats.filter { allowed.contains($0) }.suffix(OfflineLibrary.maximumChats))

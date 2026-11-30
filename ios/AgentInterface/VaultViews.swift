@@ -16,7 +16,7 @@ struct VaultLogin: Codable, Identifiable {
 extension VaultLogin {
   /// Where the login lives, worded like the web panel.
   var backendLabel: String {
-    let base = backend == "local" ? "WildBots vault" : backend == "onepassword" ? "1Password" : backend == "headnet" ? "Headnet vault" : "Bitwarden"
+    let base = backend == "headnet" ? "Headnet vault" : "WildBots vault"
     if scope == "household" { return "\(base) · Household" }
     if scope == "owner" { return "\(base) · Personal" }
     return base
@@ -26,21 +26,15 @@ struct VaultSource: Codable, Identifiable {
   var name: String
   var displayName: String
   var enabled: Bool
-  var needsUnlock: Bool
-  var unlocked: Bool
-  var installed: Bool
-  var canToggle: Bool
-  var canUnlock: Bool
-  var canLock: Bool
+  var installed: Bool? = nil
   var detail: String? = nil
   var id: String { name }
   var statusText: String {
     if let detail, !detail.isEmpty { return detail }
-    if !installed { return "CLI is not installed" }
+    if installed == false { return "Not installed" }
     if name == "local" { return "Available to this assistant" }
     if name == "headnet" { return "Read-only remote vault" }
-    if !enabled { return "Disabled" }
-    return unlocked ? "Unlocked for this profile" : "Locked"
+    return enabled ? "Available" : "Disabled"
   }
 }
 struct VaultSecret: Codable, Identifiable {
@@ -112,7 +106,6 @@ struct SecureRequest: Codable, Equatable {
     switch method {
     case "vault.save_login": return origin?.isEmpty == false && site?.isEmpty == false
     case "vault.code": return true
-    case "vault.unlock_prompt": return ["onepassword", "bitwarden"].contains(backend ?? "") && displayName?.isEmpty == false
     case "secret": return envVar?.isEmpty == false && prompt != nil
     default: return false
     }
@@ -215,18 +208,6 @@ extension APIClient {
     do { let _: RemovedVaultLogin = try decodeVault(await data(path: "/api/bots/\(Self.component(botId))/vault/secrets/\(Self.component(name))\(query)", method: "DELETE")) }
     catch { throw VaultSafety.error(error) }
   }
-  func setVaultSource(botId: String, source: String, enabled: Bool) async throws {
-    do { let _: EmptyResponse = try await write("/bots/\(Self.component(botId))/vault/sources/\(Self.component(source))", ["enabled": enabled], method: "PUT") }
-    catch { throw VaultSafety.error(error) }
-  }
-  func unlockVaultSource(botId: String, source: String, password: String) async throws {
-    do { let _: EmptyResponse = try await write("/bots/\(Self.component(botId))/vault/sources/\(Self.component(source))/unlock", ["password": password]) }
-    catch { throw VaultSafety.error(error) }
-  }
-  func lockVaultSource(botId: String, source: String) async throws {
-    do { let _: EmptyResponse = try await write("/bots/\(Self.component(botId))/vault/sources/\(Self.component(source))/lock", [String: String]()) }
-    catch { throw VaultSafety.error(error) }
-  }
   func answerSecureRequest(botId: String, requestId: String, answer: SecureRequestAnswer) async throws -> SecureRequestResult {
     do { return try await write("/bots/\(Self.component(botId))/secure-requests/\(Self.component(requestId))", answer) }
     catch { throw VaultSafety.error(error) }
@@ -250,8 +231,6 @@ struct VaultView: View {
   @State private var showRemove = false
   @State private var removingSecret: VaultSecret?
   @State private var showRemoveSecret = false
-  @State private var unlocking: VaultSource?
-  @State private var unlockPassword = ""
   /// A failed change may or may not have reached the server, so actions stay locked until a reload succeeds.
   @State private var uncertain = false
   @State private var generation = UUID()
@@ -333,20 +312,10 @@ struct VaultView: View {
         }.disabled(uncertain)
         Section {
           ForEach(catalog.sources) { source in
-            VStack(alignment: .leading, spacing: 8) {
-              HStack { Text(source.displayName).font(.headline); Spacer(); Text(source.statusText).font(.caption).foregroundStyle(.secondary) }
-              if source.installed && source.canToggle {
-                Button(source.enabled ? "Disable source" : "Enable source") {
-                  run(success: source.enabled ? "Vault source disabled." : "Vault source enabled.") { api, id in try await api.setVaultSource(botId: id, source: source.name, enabled: !source.enabled) }
-                }
-              }
-              if source.installed && source.canUnlock { Button("Unlock \(source.displayName)") { unlockPassword = ""; unlocking = source } }
-              if source.installed && source.canLock {
-                Button("Lock \(source.displayName)") { run(success: "Vault source locked.") { api, id in try await api.lockVaultSource(botId: id, source: source.name) } }
-              }
-            }.buttonStyle(.borderless).padding(.vertical, 5)
+            HStack { Text(source.displayName).font(.headline); Spacer(); Text(source.statusText).font(.caption).foregroundStyle(.secondary) }
+              .padding(.vertical, 5)
           }
-        } header: { Text("Password sources") } footer: { Text("WildBots encrypts saved logins and secrets at rest. Local saved credentials do not have a separate master unlock.") }
+        } header: { Text("Password sources") } footer: { Text("WildBots encrypts saved logins and secrets at rest.") }
           .disabled(uncertain)
       } else if busy { ProgressView("Loading logins…") }
       else if profileBot.isEmpty { Text("Create an assistant before managing its logins.") }
@@ -399,24 +368,8 @@ struct VaultView: View {
           ).appStore(store)
         }
       }
-      .sheet(item: $unlocking, onDismiss: { unlockPassword = "" }) { source in
-        NavigationStack {
-          Form {
-            Section {
-              SecureField("Master password", text: $unlockPassword).textInputAutocapitalization(.never).autocorrectionDisabled().privacySensitive().accessibilityIdentifier("vault.unlockPassword")
-            } footer: { Text("Sent directly to WildBots to unlock \(source.displayName) for this assistant. It is not sent as a chat message.") }
-            if let error { Text(error).foregroundStyle(.red).accessibilityIdentifier("vault.unlockError") }
-          }.navigationTitle("Unlock \(source.displayName)").navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-              ToolbarItem(placement: .cancellationAction) { Button("Cancel") { unlocking = nil; unlockPassword = "" }.disabled(busy) }
-              ToolbarItem(placement: .confirmationAction) {
-                Button("Unlock") { unlock(source) }.disabled(busy || uncertain || unlockPassword.isEmpty).accessibilityIdentifier("vault.unlock")
-              }
-            }.interactiveDismissDisabled(busy)
-        }
-      }
   }
-  private func clear() { generation = UUID(); unlockPassword = ""; unlocking = nil; adding = false; editingLogin = nil; addingSecret = false; busy = false }
+  private func clear() { generation = UUID(); adding = false; editingLogin = nil; addingSecret = false; busy = false }
   private func authenticateVault() async {
     guard !biometricBusy else { return }
     biometricBusy = true
@@ -427,15 +380,6 @@ struct VaultView: View {
     case .authenticated: break
     case .cancelled: biometricError = "Authentication was cancelled."
     case .failed(let msg), .unavailable(let msg): biometricError = msg
-    }
-  }
-  /// The sheet stays open until Hermes answers, so a failure shows where the password was typed.
-  private func unlock(_ source: VaultSource) {
-    let password = unlockPassword; unlockPassword = ""
-    Task {
-      if await perform(success: "Vault source unlocked for this profile.", { api, id in try await api.unlockVaultSource(botId: id, source: source.name, password: password) }) {
-        unlocking = nil
-      }
     }
   }
   private func refresh() async {
@@ -805,8 +749,6 @@ struct SecureAttentionView: View {
             Text(secure.origin ?? "").font(.footnote).textSelection(.enabled)
           }
           TextField("Username or email", text: input.sendingIdentifier.map { .constant($0) } ?? $input.identifier).textFieldStyle(.roundedBorder).textInputAutocapitalization(.never).autocorrectionDisabled().accessibilityIdentifier("secure.identifier").disabled(input.busy || input.blocked)
-        } else if secure.method == "vault.unlock_prompt" {
-          Text("Unlock \(secure.displayName ?? "password source") in WildBots").font(.subheadline.bold())
         } else if secure.method == "vault.code" {
           if let site = secure.site { Text(site).font(.subheadline.bold()) }
           if let hint = secure.hint { Text(hint).font(.footnote) }
@@ -844,39 +786,16 @@ struct SecureAttentionView: View {
     switch secure.method {
     case "vault.save_login": "Password"
     case "vault.code": "Verification code"
-    case "vault.unlock_prompt": "Master password"
     default: "Secret value"
     }
   }
   private func submit(cancel: Bool) {
     guard let api = store.api, let secure = request.secure, store.connected,
       secure.explicit?.answerable(by: store.bootstrap?.user.id) != false else { input.clear(); return }
-    let binding = key, token = api.token, currentScope = store.scope
-    let sendAnswer: () -> Void = {
-      input.submit(api: api, botId: botId, requestId: request.id, request: secure, key: binding, cancel: cancel, assistant: assistantName ?? "The assistant",
-        current: { store.api === api && api.token == token && key == binding && !store.sessionExpired },
-        refresh: { await store.refreshConversation() })
-    }
-    if !cancel && secure.method == "vault.unlock_prompt" && BiometricGate.shared.isEnabled(for: currentScope) {
-      Task {
-        let outcome = await BiometricGate.shared.verify(
-          reason: "Confirm unlocking \(secure.displayName ?? "your password source") in WildBots.",
-          scope: currentScope,
-          requireFresh: true
-        )
-        guard store.scope == currentScope && store.api === api && api.token == token && key == binding && !store.sessionExpired else { input.clear(); return }
-        switch outcome {
-        case .authenticated:
-          sendAnswer()
-        case .cancelled:
-          input.message = "Authentication was cancelled. Nothing was sent."
-        case .failed(let msg), .unavailable(let msg):
-          input.message = msg
-        }
-      }
-      return
-    }
-    sendAnswer()
+    let binding = key, token = api.token
+    input.submit(api: api, botId: botId, requestId: request.id, request: secure, key: binding, cancel: cancel, assistant: assistantName ?? "The assistant",
+      current: { store.api === api && api.token == token && key == binding && !store.sessionExpired },
+      refresh: { await store.refreshConversation() })
   }
 }
 

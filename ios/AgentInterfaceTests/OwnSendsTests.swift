@@ -12,7 +12,7 @@ final class OwnSendsTests: XCTestCase {
     PendingSubmission(requestId: id, botId: "bot", text: words, attachments: [], reviewedInterruption: false)
   }
   private func conversation(_ messages: [Message], _ state: ActivityState = .idle, bot: String = "bot") -> Conversation {
-    Conversation(botId: bot, messages: messages, activity: Activity(state: state), approvals: [], files: [])
+    Conversation(botId: bot, messages: messages, activity: Activity(state: state), files: [])
   }
   private func user(_ id: String, _ text: String, from sender: Sender? = nil) -> Message { Message(id: id, role: "user", text: text, sender: sender) }
   private func accept(_ id: String = "req") -> Receipt { Receipt(requestId: id, status: "accepted", messageId: "row-9") }

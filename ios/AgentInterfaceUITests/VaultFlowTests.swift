@@ -1,13 +1,12 @@
 import XCTest
 
 @MainActor final class VaultFlowTests: XCTestCase {
-  private func launch(uncertain: Bool = false, cancelledAdd: Bool = false, unlockFails: Bool = false) -> XCUIApplication {
+  private func launch(uncertain: Bool = false, cancelledAdd: Bool = false) -> XCUIApplication {
     let app = XCUIApplication()
     app.launchEnvironment["AGENT_INTERFACE_UI_FIXTURE"] = "1"
     app.launchEnvironment["AGENT_INTERFACE_UI_RESET"] = "1"
     app.launchEnvironment["AGENT_INTERFACE_UI_VAULT"] = "1"
     app.launchEnvironment["AGENT_INTERFACE_UI_SCOPE"] = UUID().uuidString.lowercased()
-    if unlockFails { app.launchEnvironment["AGENT_INTERFACE_UI_VAULT_UNLOCK_FAILS"] = "1" }
     if cancelledAdd { app.launchEnvironment["AGENT_INTERFACE_UI_VAULT_ADD_CANCELLED"] = "1" }
     if uncertain { app.launchEnvironment["AGENT_INTERFACE_UI_SECURE_UNCERTAIN"] = "1" }
     app.launch(); return app
@@ -22,13 +21,12 @@ import XCTest
   private func reveal(_ button: XCUIElement, app: XCUIApplication, container: XCUIElement? = nil) {
     for _ in 0..<5 { if button.waitUntilHittable(timeout: 1) { return }; (container ?? app.scrollViews.firstMatch).swipeUp() }
   }
-  func testProfileLoginAddRemoveAndAvailableExternalSourceUnlock() {
+  func testProfileLoginAddAndRemove() {
     let app = launch()
     XCTAssertTrue(app.chatHeader("Ranch hand").waitForExistence(timeout: 10)); app.openAssistantSettings("Ranch hand")
     app.selectSettingsTab("Logins")
     XCTAssertTrue(app.staticTexts["Assistant: default"].waitForExistence(timeout: 5))
     XCTAssertTrue(app.staticTexts["Fixture school portal"].exists)
-    XCTAssertFalse(app.buttons["Unlock 1Password"].exists)
     capture(app, name: "Native WildBots profile logins")
     app.buttons["vault.add"].tapWhenReady()
     field("vault.loginLabel", app: app, value: "Fixture library")
@@ -40,36 +38,6 @@ import XCTest
     let remove = app.buttons["vault.remove.added-login"]; reveal(remove, app: app, container: app.collectionViews["vaultForm"]); remove.tapWhenReady()
     let confirm = app.sheets.buttons["Remove login"]; XCTAssertTrue(confirm.waitForExistence(timeout: 5)); confirm.tapWhenReady()
     let absent = NSPredicate(format: "exists == false"); expectation(for: absent, evaluatedWith: app.staticTexts["Fixture library"]); waitForExpectations(timeout: 5)
-    let unlock = app.buttons["Unlock Bitwarden fixture"]; reveal(unlock, app: app, container: app.collectionViews["vaultForm"]); unlock.tapWhenReady()
-    field("vault.unlockPassword", app: app, value: "fixture-master", secure: true); app.buttons["vault.unlock"].tapWhenReady()
-    XCTAssertTrue(app.buttons["Lock Bitwarden fixture"].waitForExistence(timeout: 5))
-    capture(app, name: "Native available password source controls")
-  }
-  func testFailedUnlockKeepsTheSheetOpenWithItsErrorAndLocksVaultActionsUntilReload() {
-    let app = launch(unlockFails: true)
-    XCTAssertTrue(app.chatHeader("Ranch hand").waitForExistence(timeout: 10)); app.openAssistantSettings("Ranch hand")
-    app.selectSettingsTab("Logins")
-    XCTAssertTrue(app.staticTexts["Assistant: default"].waitForExistence(timeout: 5))
-    let unlock = app.buttons["Unlock Bitwarden fixture"]; reveal(unlock, app: app, container: app.collectionViews["vaultForm"]); unlock.tapWhenReady()
-    field("vault.unlockPassword", app: app, value: "fixture-master", secure: true); app.buttons["vault.unlock"].tapWhenReady()
-    let message = "WildBots could not confirm this change. Reload and review the saved entries before trying again. Secret fields have been cleared."
-    XCTAssertTrue(app.staticTexts["vault.unlockError"].waitForExistence(timeout: 5), "The error shows in the sheet that asked for the password")
-    XCTAssertEqual(app.staticTexts["vault.unlockError"].label, message)
-    XCTAssertTrue(app.secureTextFields["vault.unlockPassword"].exists, "The sheet stays open until Hermes answers")
-    XCTAssertFalse(app.buttons["vault.unlock"].isEnabled)
-    capture(app, name: "Native failed unlock stays in the sheet")
-    app.buttons["Cancel"].tapWhenReady()
-    let banner = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "could not confirm this change")).firstMatch
-    for _ in 0..<5 { if banner.exists { break }; app.collectionViews["vaultForm"].swipeDown() }
-    XCTAssertTrue(banner.exists, "The unconfirmed change is explained on the vault screen")
-    reveal(app.buttons["vault.add"], app: app, container: app.collectionViews["vaultForm"])
-    XCTAssertFalse(app.buttons["vault.add"].isEnabled, "An unconfirmed change locks vault actions")
-    reveal(unlock, app: app, container: app.collectionViews["vaultForm"])
-    XCTAssertFalse(unlock.isEnabled)
-    let reload = app.buttons["vault.reload"]; reveal(reload, app: app, container: app.collectionViews["vaultForm"]); reload.tapWhenReady()
-    reveal(app.buttons["vault.add"], app: app, container: app.collectionViews["vaultForm"])
-    expectation(for: NSPredicate(format: "enabled == true"), evaluatedWith: app.buttons["vault.add"]); waitForExpectations(timeout: 5)
-    XCTAssertFalse(banner.exists)
   }
   func testAddLoginExplainsABadAddressBeforeSaving() {
     let app = launch()
@@ -120,8 +88,6 @@ import XCTest
     XCTAssertTrue(app.secureTextFields["secure.value"].waitForExistence(timeout: 5))
     XCTAssertFalse(app.buttons["secure.submit"].isEnabled)
     field("secure.value", app: app, value: "123456", secure: true); app.buttons["secure.submit"].tap()
-    XCTAssertTrue(app.staticTexts["Unlock Bitwarden fixture in WildBots"].waitForExistence(timeout: 5))
-    app.buttons["secure.cancel"].tap()
     XCTAssertTrue(app.staticTexts["FIXTURE_API_TOKEN"].waitForExistence(timeout: 5))
     field("secure.value", app: app, value: "fixture-token", secure: true); app.buttons["secure.submit"].tap()
     XCTAssertFalse(app.buttons["secure.submit"].waitForExistence(timeout: 2))
@@ -210,57 +176,5 @@ import XCTest
     XCTAssertTrue(app.buttons["liveWatch"].exists)
     Thread.sleep(forTimeInterval: 6)
     XCTAssertFalse(app.buttons["computerPeek"].exists, "A dismissed preview stays hidden for the turn")
-  }
-  func testTerminalRequestOffersTheCommandToPasteNeverRunsIt() {
-    let app = launchHandoff(["AGENT_INTERFACE_UI_TERMINAL": "1", "AGENT_INTERFACE_UI_TERMINAL_CONFIRMED": "1"])
-    let open = app.buttons["terminal.open"]
-    XCTAssertTrue(open.waitForExistence(timeout: 15), app.debugDescription)
-    let card = app.descendants(matching: .any)["terminalRequest"]
-    for text in ["Tailscale needs a person to sign in.", "Run the command, then open the link it prints.", "sudo tailscale up"] {
-      XCTAssertTrue(card.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", text)).firstMatch.exists, text)
-    }
-    XCTAssertTrue(app.buttons["terminal.copy"].exists)
-    for button in ["terminal.open", "terminal.done", "terminal.decline"] { XCTAssertGreaterThanOrEqual(app.buttons[button].frame.height.rounded(), 44, button) }
-    capture(app, name: "Native terminal request")
-    open.tapWhenReady()
-    XCTAssertTrue(app.descendants(matching: .any)["terminalStatus"].wait(until: "label CONTAINS %@", "Your system terminal", timeout: 20), app.debugDescription)
-    // The shell may be waiting on one key, so the command waits for the person to paste it.
-    XCTAssertTrue(app.descendants(matching: .any)["terminalOffer"].waitForExistence(timeout: 10), app.debugDescription)
-    XCTAssertFalse(app.staticTexts["Typed: [paste:sudo tailscale up]"].exists, "Nothing is pasted on its own")
-    let paste = app.buttons["terminalOfferPaste"]
-    XCTAssertTrue(paste.wait(until: "enabled == true", timeout: 10), "Paste waits for the shell to connect")
-    paste.tap()
-    XCTAssertTrue(app.staticTexts["Typed: [paste:sudo tailscale up]"].waitForExistence(timeout: 10), "The command is pasted with no Return: \(app.debugDescription)")
-    XCTAssertTrue(app.descendants(matching: .any)["terminalInfo"].exists)
-    XCTAssertFalse(app.buttons["terminalOfferPaste"].exists, "The offer goes away once pasted")
-    capture(app, name: "Native terminal request pasted")
-    app.buttons["terminalClose"].tapWhenReady()
-    app.buttons["terminal.done"].tapWhenReady()
-    let receipt = app.descendants(matching: .any)["settledReceipt"]
-    XCTAssertTrue(receipt.waitForExistence(timeout: 10), app.debugDescription)
-    XCTAssertTrue(receipt.label.contains("You said you finished in the terminal."), receipt.label)
-    XCTAssertFalse(app.buttons["terminal.open"].exists)
-  }
-  func testTerminalRequestNotNowLeavesOneLine() {
-    let app = launchHandoff(["AGENT_INTERFACE_UI_TERMINAL": "1"])
-    let decline = app.buttons["terminal.decline"]
-    XCTAssertTrue(decline.waitForExistence(timeout: 15), app.debugDescription)
-    decline.tapWhenReady()
-    let receipt = app.descendants(matching: .any)["settledReceipt"]
-    XCTAssertTrue(receipt.waitForExistence(timeout: 5), app.debugDescription)
-    XCTAssertTrue(receipt.label.contains("You chose Not now."), receipt.label)
-    XCTAssertFalse(app.buttons["terminal.open"].exists)
-  }
-  func testTerminalRequestAsksForConfirmationBeforeAShellOpens() {
-    let app = launchHandoff(["AGENT_INTERFACE_UI_TERMINAL": "1"])
-    app.buttons["terminal.open"].tapWhenReady(timeout: 15)
-    let confirm = app.buttons["terminalConfirm"]
-    XCTAssertTrue(confirm.waitForExistence(timeout: 15), app.debugDescription)
-    confirm.tapWhenReady()
-    XCTAssertTrue(app.descendants(matching: .any)["terminalStatus"].wait(until: "label CONTAINS %@", "Your system terminal", timeout: 20), app.debugDescription)
-    let paste = app.buttons["terminalOfferPaste"]
-    XCTAssertTrue(paste.wait(until: "enabled == true", timeout: 10), "Paste waits for the shell to connect")
-    paste.tap()
-    XCTAssertTrue(app.staticTexts["Typed: [paste:sudo tailscale up]"].waitForExistence(timeout: 10), "After confirming, the command is still offered: \(app.debugDescription)")
   }
 }

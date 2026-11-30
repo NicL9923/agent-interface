@@ -30,8 +30,6 @@ extension AppStore {
       "readHere": \.readHere, "openComputer": \.openComputer, "openTerminal": \.openTerminal,
       // Transcript entry points (I1): Retry, opening at a message, and the attention scroll.
       "retryAttempt": \.retryAttempt, "focusedMessage": \.focusedMessage, "attentionScrollRequest": \.attentionScrollRequest,
-      // The decline handoff (Workstream B).
-      "declinedApprovals": \.declinedApprovals,
       // Subscription limits and credits in the profile menu.
       "accountUsage": \.accountUsage,
     ]

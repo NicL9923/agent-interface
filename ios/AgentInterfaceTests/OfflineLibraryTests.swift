@@ -23,7 +23,7 @@ final class OfflineLibraryTests: XCTestCase {
     XCTAssertTrue(restored.bootstrap.capabilities.isEmpty)
     XCTAssertNil(restored.bootstrap.csrfToken)
     let copy = try XCTUnwrap(restored.conversations[chat.botId])
-    XCTAssertNil(copy.attention); XCTAssertTrue(copy.approvals.isEmpty); XCTAssertNil(copy.draft); XCTAssertNil(copy.toolCalls)
+    XCTAssertNil(copy.attention); XCTAssertNil(copy.draft); XCTAssertNil(copy.toolCalls)
     XCTAssertFalse(copy.messages.contains { $0.id == "stream-inflight" || $0.reasoning != nil || $0.toolCall != nil })
     // A saved progress line stays one, so it does not come back from the library as the assistant's answer.
     XCTAssertEqual(copy.messages.first { $0.id == "kept-note" }?.interim, true)

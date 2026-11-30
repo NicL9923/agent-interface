@@ -79,68 +79,6 @@ import XCTest
       "Several choices go to Hermes as one JSON array")
   }
 
-  func testApprovalScopesTheDeclineHandoffARecommendedAnswerAndSteering() throws {
-    let app = launch(["AGENT_INTERFACE_UI_APPROVAL_SCOPES": "1"])
-    let once = app.buttons["approvalAllowOnce"]
-    XCTAssertTrue(once.waitForExistence(timeout: 15), app.debugDescription)
-    XCTAssertTrue(app.buttons["approvalAllowSession"].exists, "Hermes offered this conversation, so it shows")
-    XCTAssertTrue(app.staticTexts["steeredLabel"].exists, "A steered message says it joined the running task")
-    XCTAssertTrue(app.buttons["questionOption-feed-0"].wait(until: "isSelected == true"), "The recommended answer starts chosen")
-    XCTAssertTrue(app.buttons["questionOption-feed-0"].label.hasSuffix("recommended"))
-    try capture(app, "approval-scopes")
-    app.buttons["approvalMore"].revealAboveComposer()
-    app.buttons["approvalMore"].tapWhenReady()
-    let always = app.buttons["Always allow…"]
-    guard always.waitForFrame() else { XCTFail("The approval menu must offer Always allow"); return }
-    always.waitForStableFrame()
-    // Target the settled menu row directly, without its computed activation point.
-    always.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
-    let alert = app.alerts.firstMatch
-    XCTAssertTrue(alert.waitForExistence(timeout: 5))
-    XCTAssertTrue(alert.label.hasPrefix("Always allow this for"))
-    XCTAssertTrue(alert.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "“recursive delete”")).firstMatch.exists, "It names the pattern it saves")
-    try capture(app, "approval-always-confirm")
-    alert.buttons["Cancel"].tapWhenReady()
-    XCTAssertTrue(alert.waitForDisappearance())
-    app.buttons["approvalDecline"].revealAboveComposer()
-    app.buttons["approvalDecline"].tapWhenReady()
-    XCTAssertTrue(app.descendants(matching: .any)["declinedStep"].waitForExistence(timeout: 10))
-    XCTAssertTrue(app.textViews["messageComposer"].waitForKeyboardFocus(true), "The message box takes the next step")
-    try capture(app, "approval-declined")
-  }
-
-  /// The approval scope states for visual review, in light and dark. Runs only when screenshots are written.
-  func testApprovalScopeScreens() throws {
-    try XCTSkipIf(ProcessInfo.processInfo.environment["AGENT_INTERFACE_SCREENSHOT_DIR"] == nil, "Set AGENT_INTERFACE_SCREENSHOT_DIR to capture")
-    for appearance in [XCUIDevice.Appearance.light, .dark] {
-      XCUIDevice.shared.appearance = appearance
-      let theme = appearance == .dark ? "dark" : "light"
-      let app = launch(["AGENT_INTERFACE_UI_APPROVAL_SCOPES": "1"])
-      XCTAssertTrue(app.buttons["approvalAllowOnce"].waitForExistence(timeout: 15))
-      try capture(app, "ios-approval-choices-and-steered-\(theme)")
-      app.scrollViews["conversationTranscript"].swipeUp()
-      try capture(app, "ios-question-recommended-\(theme)")
-      app.buttons["approvalMore"].tapWhenReady()
-      app.buttons["Always allow…"].tapWhenReady()
-      XCTAssertTrue(app.alerts.firstMatch.waitForExistence(timeout: 5))
-      try capture(app, "ios-always-allow-confirm-\(theme)")
-      app.alerts.firstMatch.buttons["Cancel"].tapWhenReady()
-      app.buttons["approvalDecline"].tapWhenReady()
-      XCTAssertTrue(app.descendants(matching: .any)["declinedStep"].waitForExistence(timeout: 10))
-      XCTAssertTrue(app.textViews["messageComposer"].waitForKeyboardFocus(true))
-      try capture(app, "ios-declined-composer-focused-\(theme)")
-      app.buttons["hideKeyboard"].tapWhenReady()
-      app.buttons["botProfile"].tapWhenReady()
-      app.buttons["profileSettings"].tapWhenReady()
-      app.descendants(matching: .any)["settingsSection.access"].tapWhenReady()
-      app.descendants(matching: .any)["settingsPage.always-allowed commands"].tapWhenReady()
-      XCTAssertTrue(app.descendants(matching: .any)["approvalAutoReview"].waitForExistence(timeout: 10))
-      try capture(app, "ios-always-allowed-settings-\(theme)")
-      app.terminate()
-    }
-    XCUIDevice.shared.appearance = .light
-  }
-
   func testAFailedTurnRetriesAndLeavesTheDraftAlone() throws {
     let app = launch(["AGENT_INTERFACE_UI_RETRY": "1"])
     let retry = app.buttons["retryTurn"]
@@ -334,22 +272,6 @@ import XCTest
     XCTAssertLessThan(label.frame.minX, app.frame.midX, "Its label sits at the leading edge: \(label.frame)")
     let ask = app.staticTexts["Which one first?"]
     XCTAssertGreaterThan(ask.frame.minX, app.frame.midX, "A person's words keep their bubble at the trailing edge: \(ask.frame)")
-  }
-
-  /// A server from before chat styles saves the rest of Settings and answers without the choice. Settings says
-  /// why the choice did not stick and shows what the server holds.
-  func testAServerWithoutChatStylesExplainsWhyTheChoiceDidNotSave() throws {
-    let app = launch(["AGENT_INTERFACE_UI_PROGRESS": "1", "AGENT_INTERFACE_UI_OLD_PREFERENCES": "1"])
-    XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label BEGINSWITH %@", "It will be")).firstMatch.waitForExistence(timeout: 15), app.debugDescription)
-    if !app.profileMenu.exists { app.navigationBars.buttons.firstMatch.tap() }
-    app.openSettingsFromProfileMenu()
-    let style = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Chat style")).firstMatch
-    for _ in 0..<6 where !style.canTap { app.swipeUp() }
-    style.tapWhenReady()
-    app.buttons["Classic"].tapWhenReady()
-    let notice = app.staticTexts["This server cannot save that setting yet. Update WildBots on the server to use it."]
-    XCTAssertTrue(notice.waitForExistence(timeout: 10), app.debugDescription)
-    XCTAssertTrue(waitFor { style.label.contains("Bubbles") || (style.value as? String) == "Bubbles" }, "The control shows what the server holds: \(style.debugDescription)")
   }
 
   /// A person who changes a chat style choice and changes it back while the first save is still out ends on

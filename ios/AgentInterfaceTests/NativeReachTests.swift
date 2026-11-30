@@ -15,7 +15,7 @@ import XCTest
     addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
     return directory.appendingPathComponent("snapshot.json")
   }
-  private func bootstrapJSON(user: String = "one", connected: Bool = true, activity: String = "waiting", unknown: Bool = false, rows: Bool = true) -> String {
+  private func bootstrapJSON(user: String = "one", connected: Bool = true, activity: String = "waiting", rows: Bool = true) -> String {
     let bots = !rows ? "" : """
       {"id":"kitchen","name":"Kitchen","model":"m","shared":true,"activity":"\(activity)",
        "lastMessage":{"text":"Milk is low","at":"2026-11-06T12:00:00Z"}}
@@ -23,7 +23,7 @@ import XCTest
     return """
     {"user":{"id":"\(user)","name":"One","email":"one@example.test"},"household":[],
      "preferences":{"presentation":"simple","theme":"system","favorites":[],"sections":[],"followBots":[]},
-     "bots":[\(bots)],"rosterUnknown":\(unknown),
+     "bots":[\(bots)],
      "capabilities":{},"connection":{"connected":\(connected)}}
     """
   }
@@ -86,20 +86,6 @@ import XCTest
     XCTAssertNil(WidgetSnapshotStore.read(from: url), "A cached roster never replaces the snapshot")
   }
 
-  /// Round 4, finding 2: an unknown roster, with Hermes connected, lists no one or the last connection's
-  /// rows, and marks none of them.
-  func testABackgroundReadOfAnUnknownRosterLeavesTheSnapshotAlone() async {
-    for rows in [false, true] {
-      let fake = FakeServer()
-      fake.reply = .init(body: bootstrapJSON(activity: "idle", unknown: true, rows: rows))
-      let api = fake.api()
-      let url = refreshing(with: fake) { api }
-      let refreshed = await BackgroundRefresh.refreshWidgets()
-      XCTAssertFalse(refreshed, "rows: \(rows)")
-      XCTAssertNil(WidgetSnapshotStore.read(from: url), "It never replaces the snapshot, rows: \(rows)")
-    }
-  }
-
   func testAReadThatFinishesAfterANewerSnapshotLeavesItAlone() async throws {
     let fake = FakeServer()
     fake.reply = .init(body: bootstrapJSON(activity: "working"))
@@ -141,28 +127,21 @@ import XCTest
     .init(title: "", activeCount: rows.count, attentionCount: 0, updatedAt: 0, rows: rows)
   }
 
-  func testTheActivityOffersDeclineForANamedApprovalAndStopForRunningWork() throws {
-    XCTAssertEqual(state([row(.waiting, approvalId: "request-7")]).action(stale: false), .decline(approvalId: "request-7"))
-    XCTAssertNil(state([row(.waiting)]).action(stale: false), "Without an ID there is nothing to decline")
+  func testTheActivityOffersStopForRunningWork() throws {
+    XCTAssertNil(state([row(.waiting)]).action(stale: false))
     XCTAssertEqual(state([row(.working)]).action(stale: false), .stop)
     XCTAssertEqual(state([row(.thinking)]).action(stale: false), .stop)
     for phase in [ActivityPhase.starting, .blocked, .done, .failed, .interrupted, .unknown] {
       XCTAssertNil(state([row(phase)]).action(stale: false), "\(phase)")
     }
     XCTAssertNil(state([row(.working)]).action(stale: true), "An out-of-date row may no longer be running")
-    let decoded = try JSONDecoder().decode(AssistantActivityState.self, from: Data("""
-      {"title":"Kitchen needs you","activeCount":1,"attentionCount":1,"updatedAt":1,
-       "rows":[{"botId":"kitchen","name":"Kitchen","phase":"waiting","status":"Needs approval","approvalId":"request-7"}]}
-      """.utf8))
-    XCTAssertEqual(decoded.hero?.approvalId, "request-7")
   }
 
   func testTheButtonsNeedTheDeviceUnlockedAndStayOutOfShortcuts() {
-    for policy in [StopAssistantActivityIntent.authenticationPolicy, DeclineApprovalActivityIntent.authenticationPolicy] {
-      guard case .requiresAuthentication = policy else { return XCTFail("\(policy)") }
+    guard case .requiresAuthentication = StopAssistantActivityIntent.authenticationPolicy else {
+      return XCTFail("\(StopAssistantActivityIntent.authenticationPolicy)")
     }
     XCTAssertFalse(StopAssistantActivityIntent.isDiscoverable)
-    XCTAssertFalse(DeclineApprovalActivityIntent.isDiscoverable)
   }
 
   func testTheScopeNamesItsUser() {
@@ -199,19 +178,13 @@ import XCTest
     XCTAssertEqual(notice.content.userInfo["url"] as? String, "/?bot=kitchen")
   }
 
-  func testDeclineNamesTheAccountAndAnotherSignInDoesNothing() async throws {
+  func testAnotherSignInDoesNothing() async throws {
     let fake = FakeServer()
     let ownScope = AppStore.scope(server: fake.origin, userId: "one")
-    let (controller, notices) = makeController(for: fake, signedIn: ownScope)
-    await controller.act(ActivityAction(kind: .decline(approvalId: "request:7"), botId: "kitchen", scope: ownScope, name: "Kitchen"))
-    XCTAssertEqual(fake.lastRequest?.url?.path, "/api/bots/kitchen/approvals/request:7")
-    XCTAssertEqual(try fake.lastJSON() as? [String: String], ["decision": "denied", "account": NotificationActions.accountMarker("one")])
-    let sent = fake.requests.count
     let (other, otherNotices) = makeController(for: fake, signedIn: AppStore.scope(server: fake.origin, userId: "two"))
     await other.act(ActivityAction(kind: .stop, botId: "kitchen", scope: ownScope, name: "Kitchen"))
-    XCTAssertEqual(fake.requests.count, sent, "Another account's activity is never acted on")
+    XCTAssertTrue(fake.requests.isEmpty, "Another account's activity is never acted on")
     XCTAssertEqual(otherNotices().last?.content.title, "Kitchen wasn't changed")
-    XCTAssertTrue(notices().isEmpty)
   }
 
   // MARK: Focus filter

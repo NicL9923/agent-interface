@@ -22,10 +22,6 @@
         ["search", "saved", "automations", "history"].contains(tab) else { return nil }
       return tab
     }
-    static var captureTriggerSecret: Bool {
-      ProcessInfo.processInfo.environment["AGENT_INTERFACE_UI_FIXTURE"] == "1"
-        && ProcessInfo.processInfo.environment["AGENT_INTERFACE_UI_CAPTURE_TRIGGER_SECRET"] == "1"
-    }
     static var captureConnectionPage: Bool {
       ProcessInfo.processInfo.environment["AGENT_INTERFACE_UI_FIXTURE"] == "1"
         && ProcessInfo.processInfo.environment["AGENT_INTERFACE_UI_CAPTURE_CONNECTION"] == "1"
@@ -81,8 +77,6 @@
       if environment["AGENT_INTERFACE_UI_INCREASE_CONTRAST"] == "1" {
         for case let scene as UIWindowScene in UIApplication.shared.connectedScenes { scene.traitOverrides.accessibilityContrast = .high }
       }
-      precondition(!(environment["AGENT_INTERFACE_UI_AUTOMATION"] == "1" && FixtureProtocol.designFixture?["screen"] as? String == "work"),
-        "The Work design fixture cannot be combined with the automation flow fixture.")
       VoiceController.fixtureRecording = true
       TalkController.fixture = true
       let config = URLSessionConfiguration.ephemeral
@@ -106,13 +100,8 @@
         if let preferences = FixtureProtocol.designFixture?["preferences"] as? [String: Any] {
           FixtureProtocol.preferences.merge(preferences) { _, new in new }
         }
-        if FixtureProtocol.designFixture?["screen"] as? String == "work" {
-          let fixture = FixtureProtocol.designFixture!
-          FixtureProtocol.routines = fixture["routines"] as? [[String: Any]] ?? []
-          FixtureProtocol.workDesign = WorkDesignFixture(fixture)
-        }
         if FixtureProtocol.designFixture?["screen"] as? String == "models" {
-          for kind in ["tools", "skills"] {
+          for kind in ["skills"] {
             FixtureProtocol.designCatalogs[kind] = FixtureProtocol.designFixture?[kind] as? [[String: Any]] ?? []
           }
           if let inference = FixtureProtocol.designFixture?["inference"] as? [String: Any] {
@@ -281,7 +270,6 @@
   private final class FixtureProtocol: URLProtocol, @unchecked Sendable {
     static let lock = NSLock()
     nonisolated(unsafe) static var automation = AutomationDebugFixture()
-    nonisolated(unsafe) static var workDesign: WorkDesignFixture?
     // The fixture server's state. Unchecked because `lock` guards every access: requests read and
     // write it only inside `startLoading`, and `configure` seeds it under the same lock.
     /// A T3 Code thread launch, an email draft and a form, as `AGENT_INTERFACE_UI_CHAT_CARDS` shows them.
@@ -351,12 +339,6 @@
     nonisolated(unsafe) static var receipts: [String: [String: Any]] = [:]
     nonisolated(unsafe) static var questionAnswered = false
     nonisolated(unsafe) static var questionFailed = false
-    nonisolated(unsafe) static var approvalFailed = false
-    nonisolated(unsafe) static var approvalChoice: String?
-    /// AGENT_INTERFACE_UI_APPROVAL_SCOPES: the decision sent for the scoped approval, and the saved allowlist.
-    nonisolated(unsafe) static var scopedDecision: [String: Any]?
-    nonisolated(unsafe) static var scopedAllowlist = ["recursive delete", "SQL DROP"]
-    nonisolated(unsafe) static var scopedMode = "manual"
     nonisolated(unsafe) static var retried = false
     nonisolated(unsafe) static var retryClaim: [String: Any]?
     nonisolated(unsafe) static var draft: [String: Any] = ["text": "", "attachments": []]
@@ -412,8 +394,6 @@
       if !terminalConfirmed && ProcessInfo.processInfo.environment["AGENT_INTERFACE_UI_TERMINAL_CONFIRMED"] != "1" { status["confirmationRequired"] = true }
       return status
     }
-    /// AGENT_INTERFACE_UI_TERMINAL: an assistant's terminal request until it is settled.
-    nonisolated(unsafe) static var terminalRequestOpen = true
     /// Room settings, from Hermes versions that have them: on with AGENT_INTERFACE_UI_GROUP=1.
     nonisolated(unsafe) static var groupContext: [String: Any]? = ProcessInfo.processInfo.environment["AGENT_INTERFACE_UI_GROUP"] == "1"
       ? ["purpose": "", "notes": "", "routing": "everyone", "lead_member_id": ""] : nil
@@ -432,19 +412,12 @@
     nonisolated(unsafe) static var secureIndex = 0
     /// AGENT_INTERFACE_UI_HANDOFF: an assistant's computer handoff until it is handed back or declined.
     nonisolated(unsafe) static var handoffOpen = true
-    /// AGENT_INTERFACE_UI_CONNECTION: an assistant's request to set up the fixture Google Workspace connection, until it is settled.
-    nonisolated(unsafe) static var connectionOpen = true
-    nonisolated(unsafe) static var vaultUnlocked = false
-    nonisolated(unsafe) static var sourceEnabled = true
     nonisolated(unsafe) static var todayReads = 0
     nonisolated(unsafe) static var todayFrontier = "0"
     nonisolated(unsafe) static var todaySince = "2026-09-30T13:30:00Z"
     nonisolated(unsafe) static var cardState: [String: Any] = ["checkedIds": [], "notes": [:]]
-    nonisolated(unsafe) static var upgradePhase = "idle"
-    nonisolated(unsafe) static var upgradeOperation = "check"
     nonisolated(unsafe) static var integrationChecked = false
     nonisolated(unsafe) static var integrationDisconnected = false
-    nonisolated(unsafe) static var upgradeReadsRemaining = 0
     nonisolated(unsafe) static var avatar: [String: Any] = [
       "mode": "geometric", "shape": "blob", "color": "#1084FE", "eyes": "oval", "accessory": "none",
     ]
@@ -467,7 +440,6 @@
     /// The first assistant detail read fails, for the settings load retry.
     nonisolated(unsafe) static var detailFailures = ProcessInfo.processInfo.environment["AGENT_INTERFACE_UI_DETAIL_FAILURE"] == "1" ? 1 : 0
     static let currentRevision = "3f9c2a71b0d4e8f6a5c3b2d1e0f9a8b7c6d5e4f3"
-    static let candidateRevision = "8e1d4c7b2a9f6e3d0c5b8a7f4e1d2c3b6a9f0e8d"
     nonisolated(unsafe) static var preferencesFailures = ProcessInfo.processInfo.environment["AGENT_INTERFACE_UI_PREFERENCES_FAILURE"] == "1" ? 1 : 0
     nonisolated(unsafe) static var inference: [String: Any] = ["reasoning": "medium", "speed": "normal"]
     nonisolated(unsafe) static var ranchModel = (provider: "openrouter", model: "configured-model")
@@ -479,7 +451,6 @@
       .flatMap { $0.data(using: .utf8) }
       .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
     /// The Usage sheet's synthetic accounts: the contract's shape and values, with times relative to now so the phrases read.
-    nonisolated(unsafe) static var usageBankedResets = 2
     static var usageOverview: [String: Any] {
       func iso(_ seconds: TimeInterval) -> String { ISO8601DateFormatter().string(from: Date().addingTimeInterval(seconds)) }
       let fetched = iso(-120)
@@ -488,7 +459,7 @@
         "windows": [
           ["label": "Session", "usedPercent": 100, "resetsAt": iso(2 * 3600 + 20 * 60), "detail": NSNull(), "scope": "account"],
           ["label": "Weekly", "usedPercent": 62.5, "resetsAt": iso(3 * 86400), "detail": NSNull(), "scope": "account"],
-        ], "details": ["Credits balance: $4.00"], "unavailableReason": NSNull(), "bankedResets": usageBankedResets,
+        ], "details": ["Credits balance: $4.00"], "unavailableReason": NSNull(),
         "botIds": ["ranch", "kitchen"], "fallbackOnly": false,
       ]
       let openrouter: [String: Any] = [
@@ -496,12 +467,12 @@
         "windows": [
           ["label": "API key quota", "usedPercent": 25, "resetsAt": NSNull(), "detail": "$15.00 of $20.00 remaining", "scope": "account"],
           ["label": "Opus week", "usedPercent": NSNull(), "resetsAt": NSNull(), "detail": NSNull(), "scope": "model"],
-        ], "details": ["Credits balance: $12.00"], "unavailableReason": NSNull(), "bankedResets": 0, "botIds": ["ranch"], "fallbackOnly": true,
+        ], "details": ["Credits balance: $12.00"], "unavailableReason": NSNull(), "botIds": ["ranch"], "fallbackOnly": true,
       ]
       let custom: [String: Any] = [
         "key": String(repeating: "d", count: 32), "provider": "custom", "plan": NSNull(), "title": "Account limits", "fetchedAt": fetched,
-        "windows": [], "details": [], "unavailableReason": "This provider does not report plan limits or credits to Hermes.",
-        "bankedResets": 0, "botIds": ["kitchen"], "fallbackOnly": true,
+        "windows": [], "details": [], "unavailableReason": "This provider does not report plan limits or credits.",
+        "botIds": ["kitchen"], "fallbackOnly": true,
       ]
       return ["accounts": [chatgpt, openrouter, custom], "unavailableBots": ["archive"]]
     }
@@ -673,15 +644,7 @@
         respond(raw: Self.silence(seconds: 10), type: "audio/wav")
         return
       }
-      if Self.designFixture?["screen"] as? String == "work", path.hasPrefix("/api/bots/"), path.contains("/automation") {
-        precondition(path.hasPrefix("/api/bots/ranch/automation"), "Unexpected assistant in Work design request: \(path)")
-        let result = Self.workDesign!.response(path: path, method: method, body: body)!
-        if method == "GET", path == "/api/bots/ranch/automation", Self.designFixture?["mode"] as? String == "loading" { return }
-        if method != "GET", Self.designFixture?["mode"] as? String == "write-delay", let config = Self.designFixture?["workFixture"] as? [String: Any], let delay = config["writeDelayMs"] as? Double {
-          Self.lock.unlock(); Thread.sleep(forTimeInterval: delay / 1000); Self.lock.lock()
-        }
-        status = result.status; object = result.object
-      } else if let fixture = Self.automation.response(path: path, method: method, body: body, url: request.url!) {
+      if let fixture = Self.automation.response(path: path, method: method, body: body, url: request.url!) {
         status = fixture.status; object = fixture.object
       } else if path.hasSuffix("/voice"), method == "PUT", path.hasPrefix("/api/bots/"), let voice = body["voice"] as? String {
         if TalkVoice.all.contains(voice) {
@@ -724,12 +687,6 @@
         object = [["id":"meals","title":"Plan dinners","prompt":"Help me plan five easy dinners. Ask about our preferences first."]]
       } else if path == "/api/usage/accounts" {
         object = Self.usageOverview
-      } else if path.hasPrefix("/api/usage/accounts/"), path.hasSuffix("/reset"), method == "POST" {
-        // Spends one banked reset, as the server answers it: the outcome, and the account as Hermes reads it afterwards.
-        if Self.usageBankedResets > 0 { Self.usageBankedResets -= 1 }
-        let account = (Self.usageOverview["accounts"] as? [[String: Any]])?.first { path.contains($0["key"] as? String ?? "?") }
-        object = ["status": "reset", "message": "Reset redeemed.", "availableCount": Self.usageBankedResets, "windowsReset": 2,
-          "account": (account as Any?) ?? NSNull()]
       } else if path == "/api/automations" {
         object = ["routines":[["id":"routine-1","botId":"ranch","name":"Morning report","prompt":"Report","schedule":"0 7 * * *","enabled":true,"recipientIds":["fixture-user"],"nextRunAt":"2026-10-03T12:00:00Z","lastStatus":"delivery_failed","lastDeliveryError":"Fixture: notification destination unavailable"]],"usage":[["botId":"ranch","sessions":4,"inputTokens":1200,"outputTokens":400,"actualCost":NSNull(),"estimatedCost":0.02,"partial":true]],"unavailableBots":[]]
       } else if path == "/api/bootstrap" {
@@ -822,9 +779,6 @@
         if let conversation = Self.designFixture?["conversation"] as? [String: Any] {
           object = Self.questionAnswered && Self.designFixture?["screen"] as? String == "questions"
             ? Self.designFixture?["afterAnswer"] ?? conversation : conversation
-          if Self.designFixture?["screen"] as? String == "approvals", Self.designFixture?["holdDecision"] as? Bool != true, let choice = Self.approvalChoice {
-            object = Self.designFixture?[choice == "approved" ? "afterApproved" : "afterDenied"] ?? conversation
-          }
         }
         if Self.designFixture?["screen"] as? String == "recovery" {
           var value = (Self.retried ? Self.designFixture?["afterRetry"] : Self.designFixture?["conversation"]) as! [String: Any]
@@ -865,9 +819,6 @@
           window["sessionId"] = TranscriptFixtures.longSession
           object = window
         }
-        if ProcessInfo.processInfo.environment["AGENT_INTERFACE_UI_APPROVAL_SCOPES"] == "1" {
-          object = TranscriptFixtures.approvalScopes(decision: Self.scopedDecision, draft: Self.draft)
-        }
         if ProcessInfo.processInfo.environment["AGENT_INTERFACE_UI_LIVE_ACTIVITY"] == "1" {
           object = [
             "botId": path.components(separatedBy: "/")[3],
@@ -904,68 +855,32 @@
               "whatToDo": "Enter the code, then press Hand back."]]] : []
           object = ["botId": path.components(separatedBy: "/")[3], "sessionId": "fixture-session",
             "messages": [["id": "handoff-fixture", "role": "assistant", "text": Self.handoffOpen ? "The bank sign-in needs you." : "Thanks, I'll check the page again."]],
-            "activity": ["state": Self.handoffOpen ? "blocked" : "idle"], "approvals": [], "files": [], "attention": attention,
-            "draft": Self.draft, "readPosition": Self.readPosition]
-        }
-        if ProcessInfo.processInfo.environment["AGENT_INTERFACE_UI_TERMINAL"] == "1" {
-          let attention: [[String: Any]] = Self.terminalRequestOpen ? [["id": "fixture-terminal", "kind": "terminal", "title": "Use the terminal?",
-            "detail": "Tailscale needs a person to sign in.",
-            "terminal": ["epoch": "fixture-epoch", "sessionId": "fixture-session", "reason": "Tailscale needs a person to sign in.",
-              "whatToDo": "Run the command, then open the link it prints.", "command": "sudo tailscale up"]]] : []
-          object = ["botId": path.components(separatedBy: "/")[3], "sessionId": "fixture-session",
-            "messages": [["id": "terminal-fixture", "role": "assistant", "text": Self.terminalRequestOpen ? "I need you at the terminal." : "Thanks, I'll check the result."]],
-            "activity": ["state": Self.terminalRequestOpen ? "blocked" : "idle"], "approvals": [], "files": [], "attention": attention,
-            "draft": Self.draft, "readPosition": Self.readPosition]
-        }
-        if ProcessInfo.processInfo.environment["AGENT_INTERFACE_UI_CONNECTION"] == "1" {
-          let attention: [[String: Any]] = Self.connectionOpen ? [["id": "fixture-connection", "kind": "connection", "title": "Set up a connection?",
-            "detail": "I need your calendar to plan the week.",
-            "connection": ["epoch": "fixture-epoch", "sessionId": "fixture-session", "connectionId": "workspace",
-              "reason": "I need your calendar to plan the week."]]] : []
-          object = ["botId": path.components(separatedBy: "/")[3], "sessionId": "fixture-session",
-            "messages": [["id": "connection-fixture", "role": "assistant", "text": Self.connectionOpen ? "I can plan the week once Google Workspace is connected." : "Thanks, planning the week now."]],
-            "activity": ["state": Self.connectionOpen ? "blocked" : "idle"], "approvals": [], "files": [], "attention": attention,
+            "activity": ["state": Self.handoffOpen ? "blocked" : "idle"], "files": [], "attention": attention,
             "draft": Self.draft, "readPosition": Self.readPosition]
         }
         if ProcessInfo.processInfo.environment["AGENT_INTERFACE_UI_LIVE_COMPUTER"] == "1" {
           object = ["botId": path.components(separatedBy: "/")[3], "messages": [["id": "fixture-answer", "role": "assistant", "text": "Opening the supply site."]],
             "activity": ["state": "working", "detail": "Opening the supply site"],
             "toolCalls": [["id": "fixture-browse", "name": "browser_navigate", "arguments": "{\"url\":\"https://supply.example.test\"}", "status": "running"]],
-            "approvals": [], "files": [], "attention": [], "draft": Self.draft, "readPosition": Self.readPosition]
+            "files": [], "attention": [], "draft": Self.draft, "readPosition": Self.readPosition]
         }
         if ProcessInfo.processInfo.environment["AGENT_INTERFACE_UI_VAULT"] == "1" {
           let requests: [[String: Any]] = [
             ["method": "vault.save_login", "origin": "https://school.example.test", "site": "Fixture school portal"],
             ["method": "vault.code", "site": "Fixture school portal", "hint": "Enter the fixture verification code."],
-            ["method": "vault.unlock_prompt", "backend": "bitwarden", "displayName": "Bitwarden fixture"],
             ["method": "secret", "envVar": "FIXTURE_API_TOKEN", "prompt": "Enter an explicit fixture token."]
           ]
           var attention: [[String: Any]] = []
           if Self.secureIndex < requests.count {
             var secure = requests[Self.secureIndex]; secure["epoch"] = "fixture-epoch"; secure["sessionId"] = "fixture-session"
-            attention = [["id": "fixture-secure-\(Self.secureIndex)", "kind": "secure", "title": "Hermes needs secure input", "detail": "Explicit simulator fixture request.", "secure": secure]]
+            attention = [["id": "fixture-secure-\(Self.secureIndex)", "kind": "secure", "title": "WildBots needs secure input", "detail": "Explicit simulator fixture request.", "secure": secure]]
           }
-          object = ["botId": path.components(separatedBy: "/")[3], "sessionId": "fixture-session", "messages": [["id": "vault-fixture", "role": "assistant", "text": "Fixture browser task needs a login. Enter it in the secure request below."]], "activity": ["state": attention.isEmpty ? "idle" : "blocked"], "approvals": [], "files": [], "attention": attention, "draft": Self.draft, "readPosition": Self.readPosition]
+          object = ["botId": path.components(separatedBy: "/")[3], "sessionId": "fixture-session", "messages": [["id": "vault-fixture", "role": "assistant", "text": "Fixture browser task needs a login. Enter it in the secure request below."]], "activity": ["state": attention.isEmpty ? "idle" : "blocked"], "files": [], "attention": attention, "draft": Self.draft, "readPosition": Self.readPosition]
         }
-      } else if ProcessInfo.processInfo.environment["AGENT_INTERFACE_UI_APPROVAL_SCOPES"] == "1", path.hasSuffix("/approvals/scoped-approval"), method == "POST" {
-        Self.scopedDecision = body; object = ["ok": true]
-      } else if ProcessInfo.processInfo.environment["AGENT_INTERFACE_UI_APPROVAL_SCOPES"] == "1", path.contains("/approval-settings") {
-        if method == "DELETE", let pattern = body["pattern"] as? String { Self.scopedAllowlist.removeAll { $0 == pattern } }
-        if method == "PUT", let on = body["autoReview"] as? Bool { Self.scopedMode = on ? "smart" : "manual" }
-        object = ["supported": true, "allowlist": Self.scopedAllowlist, "mode": Self.scopedMode, "canManageAutoReview": true]
       } else if path.hasSuffix("/vault") {
-        object = ["botId": path.components(separatedBy: "/")[3], "profile": "default", "scope": "profile", "owner": "Hermes", "notice": "Explicit simulator fixture. Logins belong to this Hermes profile and follow its household access.", "items": Self.vaultItems, "sources": [
-          ["name": "local", "displayName": "Hermes saved logins", "enabled": true, "needsUnlock": false, "unlocked": true, "installed": true, "canToggle": false, "canUnlock": false, "canLock": false],
-          ["name": "onepassword", "displayName": "1Password", "enabled": false, "needsUnlock": true, "unlocked": false, "installed": false, "canToggle": false, "canUnlock": false, "canLock": false],
-          ["name": "bitwarden", "displayName": "Bitwarden fixture", "enabled": Self.sourceEnabled, "needsUnlock": true, "unlocked": Self.vaultUnlocked, "installed": true, "canToggle": true, "canUnlock": Self.sourceEnabled && !Self.vaultUnlocked, "canLock": Self.vaultUnlocked]
+        object = ["botId": path.components(separatedBy: "/")[3], "profile": "default", "scope": "profile", "owner": "WildBots", "notice": "Explicit simulator fixture. Logins belong to this profile and follow its household access.", "items": Self.vaultItems, "sources": [
+          ["name": "local", "displayName": "WildBots saved logins", "enabled": true, "installed": true]
         ]]
-      } else if path.hasSuffix("/approvals/fixture-approval"), method == "POST", Self.designFixture?["screen"] as? String == "approvals" {
-        if let error = Self.designFixture?["decisionError"] as? String, !Self.approvalFailed {
-          Self.approvalFailed = true; status = 503; object = ["error": error]
-        } else {
-          Self.approvalChoice = body["decision"] as? String
-          object = ["ok": true]
-        }
       } else if path.hasSuffix("/requests/fixture-question"), method == "POST" {
         if let error = Self.designFixture?["answerError"] as? String, !Self.questionFailed {
           Self.questionFailed = true; status = 503; object = ["error": error]
@@ -985,14 +900,6 @@
         object = ["id": "added-login"]
       } else if path.contains("/vault/logins/"), method == "DELETE" {
         Self.vaultItems.removeAll { $0["id"] as? String == request.url!.lastPathComponent }; object = ["removed": true]
-      } else if path.hasSuffix("/bitwarden/unlock") {
-        if ProcessInfo.processInfo.environment["AGENT_INTERFACE_UI_VAULT_UNLOCK_FAILS"] == "1" {
-          status = 503; object = ["error": "Fixture connection lost during unlock"]
-        } else { Self.vaultUnlocked = true }
-      } else if path.hasSuffix("/bitwarden/lock") {
-        Self.vaultUnlocked = false
-      } else if path.hasSuffix("/sources/bitwarden"), method == "PUT" {
-        Self.sourceEnabled = body["enabled"] as? Bool ?? false
       } else if path.contains("/secure-requests/") {
         if ProcessInfo.processInfo.environment["AGENT_INTERFACE_UI_SECURE_UNCERTAIN"] == "1" {
           status = 502; object = ["error": "Synthetic secret echo must never appear: fixture-password"]
@@ -1113,12 +1020,8 @@
       } else if path == "/api/computer/terminal/end", method == "POST" {
         if body["sessionId"] as? String == "fixture-terminal-session" { Self.terminalEnded += 1; object = ["ok": true] }
         else { status = 403; object = ["error": "This terminal belongs to another household member."] }
-      } else if path.contains("/terminal-requests/"), method == "POST" {
-        object = ["status": Self.terminalRequestOpen ? "ok" : "expired"]; Self.terminalRequestOpen = false
       } else if path.contains("/computer-handoffs/"), method == "POST" {
         object = ["status": Self.handoffOpen ? "ok" : "expired"]; Self.handoffOpen = false
-      } else if path.contains("/connection-requests/"), method == "POST" {
-        object = ["status": Self.connectionOpen ? "ok" : "expired"]; Self.connectionOpen = false
       } else if path == "/api/computer/control", method == "POST" {
         // Handing back answers an open handoff, as the add-on's lease watcher does.
         if body["action"] as? String == "release" { Self.handoffOpen = false }
@@ -1178,7 +1081,7 @@
           Self.receipts[request.url!.lastPathComponent] ?? [
             "requestId": request.url!.lastPathComponent, "status": "uncertain",
           ]
-      } else if path.hasSuffix("/tools") || path.hasSuffix("/skills") {
+      } else if path.hasSuffix("/skills") {
         if Self.designFixture?["screen"] as? String == "models" {
           let kind = request.url!.lastPathComponent
           if method == "PUT" { print("DESIGN_CATALOG_PUT \(kind) \((body["ids"] as? [String] ?? []).sorted())") }
@@ -1265,9 +1168,6 @@
             let choices = ["chatStyle", "ownBubble"].reduce(into: [String: Any]()) { $0[$1] = body[$1] ?? Self.preferences[$1] }
             Self.preferences = body; Self.preferences.merge(kept) { _, old in old }
             Self.preferences.merge(choices) { _, saved in saved }
-            if ProcessInfo.processInfo.environment["AGENT_INTERFACE_UI_OLD_PREFERENCES"] == "1" {
-              Self.preferences["chatStyle"] = nil; Self.preferences["ownBubble"] = nil
-            }
           }
           object = Self.preferences
         }
@@ -1285,12 +1185,6 @@
           print("DESIGN_PORTRAIT_UPLOAD_EMPTY body=\(request.httpBody?.count ?? -1) stream=\(request.httpBodyStream != nil) bytes=\(requestData.count)")
           status = 400; object = ["error": "Fixture expected a PNG multipart upload."]
         }
-      } else if path.hasSuffix("/portrait"), method == "POST", Self.designFixture?["screen"] as? String == "avatar" {
-        print("DESIGN_PORTRAIT_PROMPT \(body["prompt"] as? String ?? "")")
-        if let delay = Self.designFixture?["portraitDelayMs"] as? Double {
-          Self.lock.unlock(); Thread.sleep(forTimeInterval: delay / 1000); Self.lock.lock()
-        }
-        object = ["id": "fixture-generated-portrait", "name": "ranch-portrait.png", "mime": "image/png", "url": "/api/files/fixture-generated-portrait"]
       } else if path.hasSuffix("/avatar"), method == "PUT", Self.designFixture?["screen"] as? String == "avatar",
         let bot = Self.bots.first(where: { path == "/api/bots/\($0["id"] as? String ?? "")/avatar" }), let id = bot["id"] as? String
       {
@@ -1666,20 +1560,6 @@
       "rr-feed": "This run is still in progress.",
     ]
     static let longSession = "fixture-long-session"
-    /// A working turn with a steered message, an approval offering every scope and a question with a
-    /// recommended answer. Once a decision is sent, Hermes stops listing the approval.
-    static func approvalScopes(decision: [String: Any]?, draft: [String: Any]) -> [String: Any] {
-      let member: [String: Any] = ["id": "native-test", "name": "Local test member"]
-      let approval: [String: Any] = ["id": "scoped-approval", "title": "Action approval", "detail": "recursive delete", "status": "pending",
-        "command": "rm -rf ./build", "choices": ["once", "session", "always", "deny"], "patterns": ["recursive delete"]]
-      let question: [String: Any] = ["id": "scope-question", "kind": "clarify", "title": "The assistant needs your answer", "detail": "Answer the question to continue this task.",
-        "questions": [["id": "feed", "prompt": "Which feed should go out?", "options": ["Hay (Recommended)", "Pellets", "Sweet feed"], "recommended": 0]]]
-      return ["botId": "ranch", "sessionId": "scope-session", "messages": [
-        ["id": "scope-prompt", "role": "user", "text": "Clean out the old build folder.", "createdAt": "2026-11-07T15:00:00.000Z", "sender": member],
-        ["id": "scope-steer", "role": "user", "text": "Keep the logs folder.", "createdAt": "2026-11-07T15:00:20.000Z", "sender": member, "steered": true],
-      ], "activity": ["state": decision == nil ? "waiting" : "thinking"], "approvals": decision == nil ? [approval] : [], "files": [],
-        "attention": decision == nil ? [question] : [], "draft": draft]
-    }
     static var questions: [[String: Any]] { [
       ["id": "plan", "prompt": "Your plan", "options": ["First", "Second"]],
       ["id": "extras", "prompt": "What should come along?", "options": ["Hay", "Water", "Feed"], "multiple": true],

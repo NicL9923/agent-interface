@@ -8,7 +8,6 @@ extension WidgetSnapshot {
     bootstrap: Bootstrap,
     scope: String,
     at now: Date,
-    pendingApprovals: [String: String] = [:],
     activeRuns: [String: String] = [:]
   ) {
     let favorites = Set(bootstrap.preferences.favorites)
@@ -19,7 +18,6 @@ extension WidgetSnapshot {
         lastMessage: bot.lastMessage.map { String($0.text.prefix(200)) },
         lastMessageAt: bot.lastMessage?.at.flatMap(ServerDate.parse),
         color: bot.avatar?.mode == .portrait ? nil : bot.avatar?.color, pinned: favorites.contains(bot.id),
-        approvalId: bot.activity == .waiting ? pendingApprovals[bot.id] : nil,
         runId: working ? activeRuns[bot.id] : nil)
     })
   }
@@ -49,25 +47,18 @@ extension AppStore {
         clearOtherAccountPrefetch(bootstrap)
         return
       }
-      var approvals = LiveActivityController.shared.latestApprovals(for: scope)
       var runs: [String: String] = [:]
       for (cachedBotId, cached) in conversationCache {
-        if let pending = cached.approvals.first(where: { $0.status == "pending" }) {
-          approvals[cachedBotId] = pending.id
-        }
         if let runId = cached.activity.runId, !runId.isEmpty {
           runs[cachedBotId] = runId
         }
       }
       if let open = conversation {
-        if let pending = open.approvals.first(where: { $0.status == "pending" }) {
-          approvals[open.botId] = pending.id
-        }
         if let runId = open.activity.runId, !runId.isEmpty {
           runs[open.botId] = runId
         }
       }
-      next = WidgetSnapshot(bootstrap: bootstrap, scope: scope, at: now, pendingApprovals: approvals, activeRuns: runs)
+      next = WidgetSnapshot(bootstrap: bootstrap, scope: scope, at: now, activeRuns: runs)
     } else {
       next = nil
     }

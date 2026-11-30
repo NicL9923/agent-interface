@@ -112,7 +112,7 @@ struct ActivityRowView: View {
   }
 }
 
-/// The Live Activity's one button, for its first row: Decline or Stop. It needs the phone unlocked.
+/// The Live Activity's one button, for its first row: Stop. It needs the phone unlocked.
 struct ActivityActionButton: View {
   var state: AssistantActivityState
   var stale: Bool
@@ -125,10 +125,6 @@ struct ActivityActionButton: View {
           Button(intent: StopAssistantActivityIntent(botId: hero.botId, name: hero.name, scope: scope)) {
             Label("Stop", systemImage: "stop.fill")
           }.accessibilityLabel("Stop \(hero.name)")
-        case .decline(let approvalId):
-          Button(intent: DeclineApprovalActivityIntent(botId: hero.botId, name: hero.name, approvalId: approvalId, scope: scope)) {
-            Label("Decline", systemImage: "xmark")
-          }.accessibilityLabel("Decline \(hero.name)'s request")
         }
       }.font(.caption.weight(.semibold)).labelStyle(.titleAndIcon).buttonStyle(.bordered).buttonBorderShape(.capsule)
         .controlSize(.small).tint(WidgetPalette.color(hero.phase))
@@ -315,14 +311,7 @@ struct AssistantsWidgetView: View {
         }.foregroundStyle(Color.primary)
       }
       if interactive, !stale, !scope.isEmpty {
-        if assistant.activity == "waiting", let approvalId = assistant.approvalId, !approvalId.isEmpty {
-          Button(intent: DeclineApprovalActivityIntent(botId: assistant.id, name: assistant.name, approvalId: approvalId, scope: scope)) {
-            Image(systemName: "xmark")
-          }
-          .buttonStyle(.bordered).buttonBorderShape(.capsule).controlSize(.mini)
-          .tint(WidgetPalette.color(.waiting))
-          .accessibilityLabel("Decline \(assistant.name)'s request")
-        } else if assistant.isWorking, let runId = assistant.runId, !runId.isEmpty {
+        if assistant.isWorking, let runId = assistant.runId, !runId.isEmpty {
           Button(intent: StopAssistantActivityIntent(botId: assistant.id, name: assistant.name, scope: scope, runId: runId)) {
             Image(systemName: "stop.fill")
           }

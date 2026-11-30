@@ -79,7 +79,7 @@ import XCTest
     let older = Message(id: "older", role: "user", text: "Older prompt")
     let explicit = Message(id: "explicit", role: "user", text: "Is the gate closed?", origin: human)
     func conversation(_ messages: [Message]) -> Conversation {
-      Conversation(botId: "bot", messages: messages, activity: Activity(state: .failed), approvals: [], files: [])
+      Conversation(botId: "bot", messages: messages, activity: Activity(state: .failed), files: [])
     }
     XCTAssertTrue(explicit.isHumanMessage)
     // A turn that failed after only saying what it would do has no reply, so it can still retry.

@@ -87,7 +87,7 @@ import SwiftUI
     let payload = try body(); XCTAssertEqual(Set(payload.keys), ["epoch", "sessionId", "method", "cancel"]); XCTAssertEqual(payload["cancel"] as? Bool, true)
   }
   func testOtherSecureMethodsSendValueWithoutLoginFields() async throws {
-    for method in ["vault.code", "vault.unlock_prompt", "secret"] {
+    for method in ["vault.code", "secret"] {
       _ = try await api().answerSecureRequest(botId: "bot", requestId: "request", answer: SecureRequestAnswer(request: request(method), identifier: "not-sent", value: "fixture-value", cancel: false))
       let payload = try body(); XCTAssertEqual(Set(payload.keys), ["epoch", "sessionId", "method", "value"]); XCTAssertEqual(payload["method"] as? String, method)
     }
@@ -97,9 +97,6 @@ import SwiftUI
     try await client.addVaultLogin(botId: "bot", login: AddVaultLogin(label: "Fixture", origin: "https://example.test", identifierType: "email", identifier: "fixture@example.test", password: "fixture-password"))
     XCTAssertEqual(server.lastRequest?.url?.path, "/api/bots/bot/vault/logins"); XCTAssertEqual(try body()["identifierType"] as? String, "email")
     try await client.removeVaultLogin(botId: "bot", itemId: "login/1"); XCTAssertEqual(server.lastRequest?.httpMethod, "DELETE"); XCTAssertTrue(server.lastRequest?.url?.absoluteString.hasSuffix("login%2F1") == true)
-    try await client.setVaultSource(botId: "bot", source: "bitwarden", enabled: true); XCTAssertEqual(server.lastRequest?.httpMethod, "PUT"); XCTAssertEqual(try body()["enabled"] as? Bool, true)
-    try await client.unlockVaultSource(botId: "bot", source: "bitwarden", password: "fixture-password"); XCTAssertEqual(try body()["password"] as? String, "fixture-password")
-    try await client.lockVaultSource(botId: "bot", source: "bitwarden"); XCTAssertTrue(try body().isEmpty)
   }
   func testUpstreamCredentialEchoIsSanitizedAndUncertain() async {
     server.reply = .init(status: 502, body: #"{"error":"fixture-password echoed by upstream"}"#)

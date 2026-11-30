@@ -115,8 +115,8 @@ import os
     XCTAssertEqual(reused, .authenticated)
     XCTAssertEqual(auth.lock.withLock { auth.prompts.count }, promptsBefore + 1)
 
-    // Sensitive prompts (`vault.unlock_prompt`, approvals) require fresh verification even while unlocked.
-    let fresh = await gate.verify(reason: "Unlock 1Password", scope: "scope-a", requireFresh: true)
+    // Fresh verification prompts even while the vault is already unlocked.
+    let fresh = await gate.verify(reason: "Confirm sensitive action", scope: "scope-a", requireFresh: true)
     XCTAssertEqual(fresh, .authenticated)
     XCTAssertEqual(auth.lock.withLock { auth.prompts.count }, promptsBefore + 2)
 
@@ -152,23 +152,14 @@ import os
     XCTAssertEqual(vaultOutcome, .cancelled)
     XCTAssertFalse(gate.isVaultUnlocked(for: "scope-a"), "A late auth success must never undo relock")
 
-    // Same for fresh verification (approval / vault.unlock_prompt).
+    // Same for fresh verification.
     auth.holdNext = true
-    let pendingFresh = Task { await gate.verify(reason: "Approve", scope: "scope-a", requireFresh: true) }
+    let pendingFresh = Task { await gate.verify(reason: "Confirm sensitive action", scope: "scope-a", requireFresh: true) }
     try await until { auth.isHolding }
     gate.lock()
     auth.resumeHeld(with: .authenticated)
     let freshOutcome = await pendingFresh.value
     XCTAssertEqual(freshOutcome, .cancelled)
-  }
-
-  func testSensitiveApprovalClassifierFailsClosedForAllApprovalsAndNeverGatesDeclines() {
-    let redirection = Approval(id: "a1", title: "Run shell", detail: "Write config", status: "pending", command: "echo key > ~/.ssh/authorized_keys")
-    XCTAssertTrue(BiometricGate.isSensitiveApproval(redirection, decision: "approved", scope: nil))
-    XCTAssertTrue(BiometricGate.isSensitiveApproval(redirection, decision: "approved", scope: "always"))
-    XCTAssertTrue(BiometricGate.isSensitiveApproval(redirection, decision: "approved", scope: "session"))
-    XCTAssertFalse(BiometricGate.isSensitiveApproval(redirection, decision: "denied", scope: "always"))
-    XCTAssertFalse(BiometricGate.isSensitiveApproval(redirection, decision: "denied", scope: nil))
   }
 
   // MARK: 2. Apple Watch Companion Bridge
@@ -230,12 +221,13 @@ import os
     XCTAssertEqual(emptyRunReply["ok"] as? Bool, false)
     XCTAssertTrue(performedActions.isEmpty)
 
-    // Decline refusal reports actual failure honestly to Watch.
-    nextActionResult = ActivityActionResult(ok: false, message: "Approval already settled.")
+    // Legacy Watch decline opens the chat on iPhone instead of calling removed approval routes.
     let declineAction = WatchAction(scope: scope, kind: .decline(botId: "kitchen", name: "Kitchen", approvalId: "ap-1"))
     let declined = await bridge.handle(rawMessage: [WatchPayload.actionKey: try JSONEncoder().encode(declineAction)])
     XCTAssertEqual(declined["ok"] as? Bool, false)
-    XCTAssertEqual(declined["error"] as? String, "Approval already settled.")
+    XCTAssertEqual(declined["error"] as? String, "Open WildBots on iPhone to review.")
+    XCTAssertEqual(openedURLs, [DeepLink.bot("kitchen")])
+    openedURLs.removeAll()
 
     // Stop forwards runId and reports success.
     nextActionResult = ActivityActionResult(ok: true, message: "Stop requested for Ranch.")

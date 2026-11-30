@@ -171,7 +171,7 @@ import XCTest
   private let accepted = Receipt(requestId: "req", status: "accepted", messageId: "row-9")
   private let start = Date(timeIntervalSince1970: 1)
   private func conversation(_ messages: [Message] = [Message(id: "a", role: "assistant", text: "Hi")], _ state: ActivityState = .idle) -> Conversation {
-    Conversation(botId: "bot", messages: messages, activity: Activity(state: state), approvals: [], files: [])
+    Conversation(botId: "bot", messages: messages, activity: Activity(state: state), files: [])
   }
   private func step(_ echo: SentEcho?, pending: PendingSubmission? = nil, receipt: Receipt? = nil, sending: Bool = false,
     conversation: Conversation? = nil, sender: Sender?? = nil, now: Date? = nil) -> SentEcho?
