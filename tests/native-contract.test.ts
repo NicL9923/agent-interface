@@ -29,6 +29,11 @@ import type { HistoryPage, SearchHit, UsageSummary } from "../src/shared/discove
 import type { ProfileMemory, RoutinePreview, RoutineRunReceipt } from "../src/shared/experience.js";
 import type { AccountSnapshot } from "../src/shared/account-usage.js";
 import type {
+  ProviderAccountsOverview,
+  ProviderUpdateResult,
+} from "../src/shared/provider-accounts.js";
+import type { ProviderAccountsService } from "../src/server/provider-accounts.js";
+import type {
   IntegrationCatalog,
   IntegrationConnection,
   IntegrationFlow,
@@ -1131,9 +1136,94 @@ it("keeps the server responses the iOS app decodes in sync with the committed co
   config.nativeApp = { latestBuild: 12, updateUrl: "https://testflight.apple.com/join/CONTRACT" };
   const tlsDirectory = mkdtempSync(join(tmpdir(), "contract-direct-"));
   config.directRoutes = { kinds: ["lan", "tailnet"], port: 0, stateDirectory: tlsDirectory };
+  const providerOverview = {
+    canManageHousehold: true,
+    accounts: [
+      {
+        id: "cred-codex-1",
+        label: "Household Codex",
+        vendor: "openai",
+        harnesses: ["codex"],
+        source: "cli_login",
+        useHostHome: true,
+        scope: "household",
+        mine: true,
+        state: "connected",
+        detail: "Signed in on host.",
+        accountLabel: "one@localhost.invalid",
+        checkedAt: now,
+        usedBy: 2,
+        canManage: true,
+      },
+    ],
+    methods: [
+      {
+        harness: "codex",
+        displayName: "Codex",
+        vendor: "openai",
+        cliAvailable: true,
+        cliVersion: "0.119.0",
+        sources: ["cli_login", "stored_key", "host_env"],
+        defaultEnvVar: "OPENAI_API_KEY",
+        hostLoginDetected: true,
+        hostLoginLabel: "one@localhost.invalid",
+        update: {
+          latestVersion: "0.120.0",
+          updateAvailable: true,
+          canUpdate: true,
+          state: "idle",
+          message: "Update available: v0.120.0",
+        },
+      },
+      {
+        harness: "claude-code",
+        displayName: "Claude Code",
+        vendor: "anthropic",
+        cliAvailable: true,
+        cliVersion: "2.1.50",
+        sources: ["cli_login", "stored_key", "host_env"],
+        defaultEnvVar: "ANTHROPIC_API_KEY",
+        update: {
+          latestVersion: "2.1.50",
+          updateAvailable: false,
+          canUpdate: false,
+          state: "idle",
+        },
+      },
+    ],
+  } satisfies ProviderAccountsOverview;
+  const providerUpdateResult = {
+    method: {
+      ...providerOverview.methods[0],
+      cliVersion: "0.120.0",
+      update: {
+        latestVersion: "0.120.0",
+        updateAvailable: false,
+        canUpdate: false,
+        state: "succeeded",
+        startedAt: now,
+        finishedAt: now,
+      },
+    },
+    message: "Updated Codex to v0.120.0.",
+  } satisfies ProviderUpdateResult;
+  const providerAccounts = new Proxy(
+    {
+      listOverview: async () => providerOverview,
+      updateProvider: async () => providerUpdateResult,
+      close: async () => {},
+    },
+    {
+      get(target, prop) {
+        if (prop in target) return target[prop as keyof typeof target];
+        throw new Error(`Unexpected providerAccounts call in contract test: ${String(prop)}`);
+      },
+    },
+  ) as unknown as ProviderAccountsService;
   const { app, store, directRoutes } = await createApp(config, runtime, {
     background: false,
     sendApns: async () => {},
+    providerAccounts,
     directAddresses: () => [
       { kind: "tailnet", address: SECOND_LOOPBACK },
       { kind: "lan", address: "127.0.0.1" },
@@ -1372,6 +1462,8 @@ it("keeps the server responses the iOS app decodes in sync with the committed co
       requestId: ids.operation,
       force: false,
     });
+    await record("provider-accounts", "GET", "/api/provider-accounts");
+    await record("provider-update", "POST", "/api/provider-accounts/providers/codex/update", {});
 
     await record("groups", "GET", "/api/groups");
     await record("group-create", "POST", "/api/groups", {

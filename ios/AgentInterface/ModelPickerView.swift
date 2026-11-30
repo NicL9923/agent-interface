@@ -6,6 +6,8 @@ struct ModelCatalogSections: View {
   var scopeAll = false
   var shared: Bool? = nil
   var currentHarness: String? = nil
+  var crossHarnessDisabled = false
+  var refreshToken = 0
   var selection: ModelChoice
   var disabled = false
   var onConnect: ((String) -> Void)? = nil
@@ -13,14 +15,25 @@ struct ModelCatalogSections: View {
   @Environment(AppStore.self) private var store
   @State private var providers: [ModelProviderInfo] = []
   @State private var expanded: Set<String> = []
+  @State private var activeProvider = "all"
   @State private var search = ""
-  @State private var loading = true
+  @State private var loading = false
+  @State private var refreshing = false
   @State private var savingFavorite = false
   @State private var error: String?
   @State private var favoriteError: String?
+  @State private var lastRefreshToken = 0
   private var favorites: [ModelChoice] { store.bootstrap?.preferences.modelFavorites ?? [] }
   private var query: String { search.trimmingCharacters(in: .whitespacesAndNewlines) }
   private var searchTerms: [String] { query.lowercased().split(whereSeparator: \.isWhitespace).map(String.init) }
+  private var effectiveFilter: String { ModelPickerRules.effectiveFilter(active: activeProvider, providers: providers) }
+  private var showFilterPills: Bool { ModelPickerRules.showFilterPills(providerCount: providers.count, query: query) }
+  private var visibleProviders: [ModelProviderInfo] {
+    providers.filter { provider in
+      (effectiveFilter == "all" || provider.sectionKey == effectiveFilter) &&
+      (query.isEmpty || !filtered(provider).isEmpty)
+    }
+  }
   var body: some View {
     Section {
       HStack {
@@ -30,9 +43,23 @@ struct ModelCatalogSections: View {
         if ModelPickerRules.refreshVisible(error: error, providerCount: providers.count) {
           Button { Task { await load(refresh: true) } } label: {
             Image(systemName: "arrow.clockwise").frame(width: 44, height: 44).contentShape(Rectangle())
-          }.buttonStyle(.borderless).accessibilityLabel("Refresh models").disabled(loading)
+          }.buttonStyle(.borderless).accessibilityLabel("Refresh models").disabled(loading || refreshing)
         }
       }.frame(minHeight: 44)
+      if showFilterPills {
+        ScrollView(.horizontal, showsIndicators: false) {
+          HStack(spacing: 8) {
+            filterPill(key: "all", title: "All", provider: nil)
+            ForEach(providers, id: \.sectionKey) { provider in
+              filterPill(
+                key: provider.sectionKey,
+                title: provider.harness.map(Harness.label) ?? provider.name,
+                provider: provider
+              )
+            }
+          }.padding(.vertical, 2)
+        }.accessibilityIdentifier("modelProviderFilters")
+      }
       if loading { ProgressView("Loading models…") }
       if let error {
         ErrorBanner(message: error)
@@ -40,7 +67,11 @@ struct ModelCatalogSections: View {
       }
       if let favoriteError { ErrorBanner(message: favoriteError) }
     }
-    .task(id: "\(botId ?? "default"):\(scopeAll):\(shared.map(String.init) ?? ""):\(store.scope ?? "")") { await load() }
+    .task(id: "\(botId ?? "default"):\(scopeAll):\(shared.map(String.init) ?? ""):\(store.scope ?? ""):\(refreshToken)") {
+      let force = refreshToken != lastRefreshToken
+      lastRefreshToken = refreshToken
+      await load(refresh: force)
+    }
     if !favoriteRows.isEmpty {
       Section {
         ForEach(favoriteRows, id: \.choice) { item in
@@ -48,12 +79,13 @@ struct ModelCatalogSections: View {
         }
       } header: { Text("Favorites").foregroundStyle(Palette.muted) }
     }
-    ForEach(providers.filter { query.isEmpty || !filtered($0).isEmpty }, id: \.sectionKey) { provider in
+    ForEach(visibleProviders, id: \.sectionKey) { provider in
       let state = provider.connection?.state ?? (provider.authenticated == true ? "connected" : "signed_out")
       let connectable = (state == "needs_account" || state == "signed_out") && provider.harness != nil && onConnect != nil
+      let isCrossHarness = currentHarness != nil && provider.harness != nil && provider.harness != currentHarness
       Section {
         DisclosureGroup(isExpanded: Binding(
-          get: { !query.isEmpty || expanded.contains(provider.sectionKey) },
+          get: { !query.isEmpty || effectiveFilter != "all" || expanded.contains(provider.sectionKey) },
           set: { if $0 { expanded.insert(provider.sectionKey) } else { expanded.remove(provider.sectionKey) } }
         )) {
           if connectable, let harness = provider.harness {
@@ -80,6 +112,11 @@ struct ModelCatalogSections: View {
               }
             }
             Spacer()
+            if isCrossHarness && state == "connected" {
+              Text("New session").font(.caption2).foregroundStyle(Palette.muted)
+                .padding(.horizontal, 6).padding(.vertical, 2)
+                .overlay(Capsule().stroke(Palette.line, lineWidth: 1))
+            }
             if state != "connected" {
               Text(state == "needs_account" ? "Not connected" : state == "signed_out" ? "Signed out" : "Unavailable")
                 .font(.caption2).foregroundStyle(Palette.muted)
@@ -89,10 +126,16 @@ struct ModelCatalogSections: View {
         }
       }
     }
-    if !loading && error == nil && (providers.isEmpty || !query.isEmpty && providers.allSatisfy({ filtered($0).isEmpty })) {
+    if !loading && error == nil && (providers.isEmpty || (!query.isEmpty && visibleProviders.isEmpty)) {
       Section {
         Text(query.isEmpty ? ModelPickerRules.noModelsReported : "No models match your search.").foregroundStyle(Palette.muted)
-        if providers.isEmpty { Button("Retry loading models") { Task { await load(refresh: true) } } }
+        if providers.isEmpty {
+          Button("Retry loading models") { Task { await load(refresh: true) } }
+          if let onConnect {
+            Button("Connect Codex or Claude") { onConnect("codex") }
+              .buttonStyle(.borderedProminent)
+          }
+        }
       }
     }
     Section {
@@ -106,6 +149,25 @@ struct ModelCatalogSections: View {
         Text(ModelPickerRules.savedModelKept).font(.footnote).foregroundStyle(Palette.muted)
       }
     }
+  }
+  @ViewBuilder private func filterPill(key: String, title: String, provider: ModelProviderInfo?) -> some View {
+    let selected = effectiveFilter == key
+    Button { activeProvider = key } label: {
+      HStack(spacing: 5) {
+        if let provider {
+          ProviderIcon(provider: provider.id, harness: provider.harness, size: 13)
+        }
+        Text(title).font(.footnote.weight(selected ? .semibold : .regular))
+      }
+      .padding(.horizontal, 12).padding(.vertical, 6)
+      .foregroundStyle(selected ? .white : .primary)
+      .background(Capsule().fill(selected ? Palette.accent : Color.clear))
+      .overlay(Capsule().stroke(selected ? Palette.accent : Palette.line, lineWidth: 1))
+      .contentShape(Capsule())
+    }
+    .buttonStyle(.plain)
+    .accessibilityIdentifier("modelFilter.\(key)")
+    .accessibilityAddTraits(selected ? .isSelected : [])
   }
   private var selectedProvider: ModelProviderInfo? {
     providers.first { $0.matches(selection, fallbackHarness: currentHarness) }
@@ -136,6 +198,7 @@ struct ModelCatalogSections: View {
   private var favoriteRows: [(choice: ModelChoice, provider: ModelProviderInfo, model: ModelInfo)] {
     favorites.compactMap { choice in
       guard let provider = providers.first(where: { $0.matches(choice, fallbackHarness: choice.harness == nil ? currentHarness : nil) }),
+        effectiveFilter == "all" || provider.sectionKey == effectiveFilter,
         let model = filtered(provider).first(where: { $0.id == choice.model }) else { return nil }
       return (choice, provider, model)
     }
@@ -145,6 +208,7 @@ struct ModelCatalogSections: View {
     let selected = selection.model == model.id && provider.matches(selection, fallbackHarness: currentHarness)
     let favorite = favorites.first { $0.model == model.id && provider.matches($0) }
     let crossHarness = currentHarness != nil && provider.harness != nil && provider.harness != currentHarness
+    let rowDisabled = disabled || !model.available || (crossHarness && crossHarnessDisabled)
     let controls = HStack(spacing: 8) {
       Button { choose(choice, provider) } label: {
         HStack {
@@ -164,7 +228,7 @@ struct ModelCatalogSections: View {
           }.frame(maxWidth: .infinity, alignment: .leading)
           if selected { Image(systemName: "checkmark").foregroundStyle(Palette.accent) }
         }.frame(minHeight: 44).contentShape(Rectangle())
-      }.buttonStyle(.plain).disabled(disabled || !model.available)
+      }.buttonStyle(.plain).disabled(rowDisabled)
         .accessibilityAddTraits(selected ? .isSelected : [])
       Button { Task { await toggleFavorite(favorite ?? choice) } } label: {
         Image(systemName: favorite == nil ? "star" : "star.fill").frame(width: 44, height: 44)
@@ -179,26 +243,40 @@ struct ModelCatalogSections: View {
       }
     }
   }
+  private func applyCatalog(_ catalog: ModelCatalog) {
+    providers = catalog.providers
+    if let selected = providers.first(where: { $0.matches(selection, fallbackHarness: currentHarness) }) {
+      expanded.insert(selected.sectionKey)
+    }
+  }
   private func load(refresh: Bool = false) async {
     guard store.api != nil else { return }
-    loading = true; error = nil
-    var params: [String] = []
-    if let botId { params.append("botId=\(APIClient.component(botId))") }
-    if scopeAll { params.append("scope=all") }
-    if let shared { params.append("shared=\(shared ? "1" : "0")") }
-    if refresh { params.append("refresh=1") }
-    let queryString = params.isEmpty ? "" : "?" + params.joined(separator: "&")
+    let cached = store.cachedModelCatalog(botId: botId, scopeAll: scopeAll, shared: shared)
+    if let cached, !refresh {
+      applyCatalog(cached)
+      loading = false
+      refreshing = true
+    } else if cached == nil {
+      loading = true
+      refreshing = false
+    } else {
+      refreshing = true
+    }
+    error = nil
+    let path = store.modelCatalogPath(botId: botId, scopeAll: scopeAll, shared: shared, refresh: refresh)
     // A stale answer leaves `loading` on for the load that replaced it.
     switch await store.attempt({ (context) -> ModelCatalog in
-      try await context.api.get("/models" + queryString)
+      try await context.api.get(path)
     }) {
     case .success(let catalog)?:
-      providers = catalog.providers
-      if let selected = providers.first(where: { $0.matches(selection, fallbackHarness: currentHarness) }) {
-        expanded.insert(selected.sectionKey)
-      }
+      store.setCachedModelCatalog(catalog, botId: botId, scopeAll: scopeAll, shared: shared)
+      applyCatalog(catalog)
       loading = false
-    case .failure(let failure)?: error = failure.localizedDescription; loading = false
+      refreshing = false
+    case .failure(let failure)?:
+      if cached == nil || refresh { error = failure.localizedDescription }
+      loading = false
+      refreshing = false
     case nil: break
     }
   }
@@ -238,14 +316,19 @@ struct ModelSelectionRow: View {
         guard let api = store.api, !selection.provider.isEmpty else {
           providerName = nil; modelDisplayName = nil; return
         }
-        var params: [String] = []
-        if let botId { params.append("botId=\(APIClient.component(botId))") }
-        else if let harness = selection.harness { params.append("harness=\(APIClient.component(harness))") }
-        let path = "/models" + (params.isEmpty ? "" : "?" + params.joined(separator: "&"))
-        let catalog: ModelCatalog? = try? await api.get(path)
-        let provider = catalog?.providers.first { $0.matches(selection, fallbackHarness: selection.harness) }
-        providerName = provider?.name
-        modelDisplayName = provider?.models.first { $0.id == selection.model }?.name
+        let harnessFilter = botId == nil ? selection.harness : nil
+        if let cached = store.cachedModelCatalog(botId: botId, scopeAll: false, harness: harnessFilter) {
+          let provider = cached.providers.first { $0.matches(selection, fallbackHarness: selection.harness) }
+          providerName = provider?.name
+          modelDisplayName = provider?.models.first { $0.id == selection.model }?.name
+        }
+        let path = store.modelCatalogPath(botId: botId, scopeAll: false, harness: harnessFilter)
+        if let catalog: ModelCatalog = try? await api.get(path) {
+          store.setCachedModelCatalog(catalog, botId: botId, scopeAll: false, harness: harnessFilter)
+          let provider = catalog.providers.first { $0.matches(selection, fallbackHarness: selection.harness) }
+          providerName = provider?.name
+          modelDisplayName = provider?.models.first { $0.id == selection.model }?.name
+        }
       }
   }
 }
@@ -257,6 +340,7 @@ struct ModelCatalogPage: View {
   var selection: ModelChoice
   var disabled = false
   var choose: (ModelChoice) -> Void
+  @Environment(AppStore.self) private var store
   @Environment(\.dismiss) private var dismiss
   @State private var connectHarness: String?
   @State private var catalogGeneration = 0
@@ -267,13 +351,14 @@ struct ModelCatalogPage: View {
         scopeAll: true,
         shared: shared,
         currentHarness: selection.harness,
+        refreshToken: catalogGeneration,
         selection: selection,
         disabled: disabled,
         onConnect: { connectHarness = $0 }
       ) { choice, _ in
         choose(choice)
         dismiss()
-      }.id(catalogGeneration)
+      }
     }.accessibilityIdentifier("modelCatalogForm")
       .householdListBackground().navigationTitle("Model").navigationBarTitleDisplayMode(.inline)
       .sheet(item: Binding(
@@ -282,6 +367,7 @@ struct ModelCatalogPage: View {
       )) { target in
         ProviderConnectSheet(harness: target.id) {
           connectHarness = nil
+          store.clearModelCache()
           catalogGeneration += 1
         }
       }
@@ -303,6 +389,10 @@ struct ChatModelSheet: View {
   @State private var catalogGeneration = 0
   private var bot: Bot? { store.bootstrap?.bots.first { $0.id == botId } }
   private var blocked: Bool { !store.connected || store.sessionExpired || !store.supports(.botConfiguration) }
+  private var turnActive: Bool {
+    guard let activity = bot?.activity else { return false }
+    return [.thinking, .working, .waiting, .blocked].contains(activity)
+  }
   var body: some View {
     NavigationStack {
       Form {
@@ -315,17 +405,19 @@ struct ChatModelSheet: View {
             botId: bot.id,
             scopeAll: true,
             currentHarness: bot.harness,
+            crossHarnessDisabled: turnActive,
+            refreshToken: catalogGeneration,
             selection: ModelChoice(provider: bot.provider ?? "", model: bot.model, harness: bot.harness),
             disabled: busy || blocked,
             onConnect: { connectHarness = $0 },
             choose: { choice, provider in save(choice, accountId: provider?.connection?.accountId) }
-          ).id(catalogGeneration)
+          )
         }
         }.listRowBackground(Palette.raised(scheme))
       }.accessibilityIdentifier("chatModelForm")
         .listSectionSpacing(18).householdListBackground().navigationTitle("Choose a model").navigationBarTitleDisplayMode(.inline)
         .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() }.disabled(busy) } }
-        .task(id: store.scope) { await loadSettings() }
+        .task(id: "\(botId):\(store.scope ?? "")") { await loadSettings() }
         .sheet(item: $confirmation, onDismiss: performConfirmation) { item in
           AssistantConfirmationSheet(title: item.title, message: item.message,
             acceptLabel: item.acceptLabel, keepLabel: "Keep current model", destructive: false,
@@ -338,6 +430,7 @@ struct ChatModelSheet: View {
         )) { target in
           ProviderConnectSheet(harness: target.id) {
             connectHarness = nil
+            store.clearModelCache()
             catalogGeneration += 1
           }
         }
@@ -388,9 +481,19 @@ struct ChatModelSheet: View {
     )
   }
   private func loadSettings() async {
+    let cached = store.cachedInferenceSettings(botId: botId)
+    if let cached { settings = cached }
     settingsError = nil
-    let value: InferenceSettings? = await store.run(error: $settingsError) { try await $0.api.get("/bots/\(APIClient.component(botId))/inference") }
-    if let value { settings = value }
+    switch await store.attempt({ (context) -> InferenceSettings in
+      try await context.api.get("/bots/\(APIClient.component(botId))/inference")
+    }) {
+    case .success(let value)?:
+      store.setCachedInferenceSettings(value, botId: botId)
+      settings = value
+    case .failure(let failure)?:
+      if cached == nil { settingsError = failure.localizedDescription }
+    case nil: break
+    }
   }
   private func changeSettings(_ update: [String: String]) {
     guard !busy, !blocked else { return }
@@ -399,7 +502,10 @@ struct ChatModelSheet: View {
       let value: InferenceSettings? = await store.run(busy: $busy, error: $settingsError) {
         try await $0.api.write("/bots/\(APIClient.component(botId))/inference", update, method: "PATCH")
       }
-      if let value { settings = value }
+      if let value {
+        store.setCachedInferenceSettings(value, botId: botId)
+        settings = value
+      }
     }
   }
   private func save(_ choice: ModelChoice, accountId: String? = nil, confirmed: Bool = false, harnessConfirmed: Bool = false) {
@@ -474,12 +580,13 @@ private struct ComposerModelConfirmation: Identifiable {
   var id: ModelChoice { choice }
 }
 
-/// Settings page for viewing, checking, connecting, rotating, and removing model provider accounts.
+/// Settings page for viewing, updating CLIs, connecting, rotating, and removing model provider accounts.
 struct ProviderAccountsView: View {
   @Environment(AppStore.self) private var store
   @Environment(\.colorScheme) private var scheme
   @State private var overview: ProviderAccountsOverview?
   @State private var loading = true
+  @State private var refreshing = false
   @State private var busyId: String?
   @State private var error: String?
   @State private var notice: String?
@@ -490,6 +597,7 @@ struct ProviderAccountsView: View {
   @State private var renamedLabel = ""
   @State private var removingAccount: ProviderAccount?
   private var accounts: [ProviderAccount] { overview?.accounts ?? [] }
+  private var methods: [ProviderMethodInfo] { overview?.methods ?? [] }
   private var personal: [ProviderAccount] { accounts.filter { $0.scope == "personal" } }
   private var household: [ProviderAccount] { accounts.filter { $0.scope == "household" } }
   var body: some View {
@@ -513,6 +621,11 @@ struct ProviderAccountsView: View {
         } footer: {
           Text("Connect Codex, Claude Code, and other model providers using CLI sign-ins or encrypted API keys.")
         }
+        if !methods.isEmpty {
+          Section("Provider CLIs") {
+            ForEach(methods) { method in providerCliRow(method) }
+          }
+        }
         if !personal.isEmpty {
           Section("Yours") {
             ForEach(personal) { account in accountRow(account) }
@@ -535,12 +648,24 @@ struct ProviderAccountsView: View {
     .navigationTitle("Model accounts")
     .navigationBarTitleDisplayMode(.inline)
     .accessibilityIdentifier("modelAccountsForm")
+    .toolbar {
+      ToolbarItem(placement: .topBarTrailing) {
+        Button { Task { await load(refresh: true) } } label: {
+          if refreshing { ProgressView().controlSize(.small) }
+          else { Image(systemName: "arrow.clockwise") }
+        }
+        .accessibilityLabel("Refresh model accounts")
+        .accessibilityIdentifier("refreshModelAccounts")
+        .disabled(loading || refreshing || busyId != nil)
+      }
+    }
     .task(id: store.scope) { await load() }
-    .refreshable { await load() }
+    .refreshable { await load(refresh: true) }
     .sheet(item: $connectTarget) { target in
       ProviderConnectSheet(harness: target.harness, existingAccount: target.existingAccount) {
         connectTarget = nil
         notice = "Connected \(Harness.label(target.harness))."
+        store.clearModelCache()
         Task { await load() }
       }
     }
@@ -580,6 +705,7 @@ struct ProviderAccountsView: View {
     }
   }
   @ViewBuilder private func quickConnectButton(harness: String) -> some View {
+    let info = methods.first { $0.harness == harness }
     let connected = accounts.filter { $0.harnesses.contains(harness) && $0.state == "connected" }.count
     Button { connectTarget = ProviderConnectTarget(harness: harness, existingAccount: nil) } label: {
       HStack(spacing: 12) {
@@ -589,17 +715,57 @@ struct ProviderAccountsView: View {
             .foregroundStyle(.primary)
           Text(connected > 0
             ? "\(connected) connected \(connected == 1 ? "account" : "accounts")"
-            : harness == "codex"
-              ? "Sign in with ChatGPT or add an OpenAI API key"
-              : harness == "claude-code"
-                ? "Sign in with Claude Code or add an Anthropic API key"
-                : "Add a provider account")
+            : info?.hostLoginDetected == true
+              ? "Signed in on host\(info?.hostLoginLabel.map { " (\($0))" } ?? "")"
+              : harness == "codex"
+                ? "Sign in with ChatGPT or add an OpenAI API key"
+                : harness == "claude-code"
+                  ? "Sign in with Claude Code or add an Anthropic API key"
+                  : "Add a provider account")
             .font(.caption).foregroundStyle(Palette.muted)
         }
         Spacer()
         Image(systemName: "plus.circle").foregroundStyle(Palette.accent)
       }.frame(minHeight: 44)
     }.buttonStyle(.plain)
+  }
+  @ViewBuilder private func providerCliRow(_ method: ProviderMethodInfo) -> some View {
+    let updating = busyId == "cli:\(method.harness)" || method.update?.state == "running"
+    let canUpdate = ProviderUpdateRules.canUpdate(method: method, canManageHousehold: overview?.canManageHousehold == true)
+    let badge = ProviderUpdateRules.statusBadge(for: method)
+    VStack(alignment: .leading, spacing: 8) {
+      HStack(spacing: 8) {
+        ProviderIcon(provider: method.vendor, harness: method.harness, size: 16).foregroundStyle(.primary)
+        VStack(alignment: .leading, spacing: 2) {
+          HStack(spacing: 6) {
+            Text(method.displayName).font(.headline)
+            if let version = method.cliVersion, !version.isEmpty {
+              Text("v\(version)").font(.caption.monospaced()).foregroundStyle(Palette.muted)
+            }
+          }
+          Text(ProviderUpdateRules.subtitle(for: method))
+            .font(.caption).foregroundStyle(Palette.muted)
+        }
+        Spacer()
+        if !canUpdate, let badge {
+          let tint: Color = badge.tone == .connected ? Palette.accent : badge.tone == .update ? Palette.attention : Palette.muted
+          Text(badge.label)
+            .font(.caption2.weight(.semibold))
+            .padding(.horizontal, 8).padding(.vertical, 3)
+            .foregroundStyle(tint)
+            .overlay(Capsule().stroke(tint, lineWidth: 1))
+        }
+      }
+      if canUpdate {
+        Button(ProviderUpdateRules.updateButtonLabel(for: method, updating: updating)) {
+          Task { await updateProviderCli(method) }
+        }
+        .buttonStyle(.borderedProminent)
+        .font(.footnote)
+        .disabled(updating || busyId != nil)
+        .accessibilityIdentifier("updateProviderCli.\(method.harness)")
+      }
+    }.padding(.vertical, 4)
   }
   @ViewBuilder private func accountRow(_ account: ProviderAccount) -> some View {
     let busy = busyId == account.id
@@ -624,33 +790,29 @@ struct ProviderAccountsView: View {
       if let detail = account.detail, !detail.isEmpty {
         Text(detail).font(.caption).foregroundStyle(Palette.muted)
       }
-      HStack(spacing: 12) {
-        Button(busy ? "Working…" : "Check") { Task { await check(account) } }
-          .buttonStyle(.bordered).disabled(busy)
-        if account.canManage && account.source == "cli_login" && account.state != "connected",
-          let harness = account.harnesses.first
-        {
-          Button("Sign in") {
-            connectTarget = ProviderConnectTarget(harness: harness, existingAccount: account)
-          }.buttonStyle(.borderedProminent).disabled(busy)
-        }
-        if account.canManage && account.source == "cli_login" && account.useHostHome != true && account.state == "connected" {
-          Button("Sign out") { Task { await signOut(account) } }
-            .buttonStyle(.bordered).disabled(busy)
-        }
-        if account.canManage {
+      if account.canManage {
+        HStack(spacing: 12) {
+          if account.source == "cli_login" && account.state != "connected",
+            let harness = account.harnesses.first
+          {
+            Button("Sign in") {
+              connectTarget = ProviderConnectTarget(harness: harness, existingAccount: account)
+            }.buttonStyle(.borderedProminent).disabled(busy)
+          }
+          if account.source == "cli_login" && account.useHostHome != true && account.state == "connected" {
+            Button(busy ? "Signing out…" : "Sign out") { Task { await signOut(account) } }
+              .buttonStyle(.bordered).disabled(busy)
+          }
           Button("Rename") { renamedLabel = account.label; renamingAccount = account }
             .buttonStyle(.bordered).disabled(busy)
-        }
-        if account.canManage && account.source == "stored_key" {
-          Button("Rotate key") { rotatedKey = ""; rotatingAccount = account }
-            .buttonStyle(.bordered).disabled(busy)
-        }
-        if account.canManage {
+          if account.source == "stored_key" {
+            Button("Rotate key") { rotatedKey = ""; rotatingAccount = account }
+              .buttonStyle(.bordered).disabled(busy)
+          }
           Button("Remove", role: .destructive) { removingAccount = account }
             .buttonStyle(.bordered).disabled(busy)
-        }
-      }.font(.footnote)
+        }.font(.footnote)
+      }
     }.padding(.vertical, 4)
   }
   private func stateLabel(_ state: String) -> String {
@@ -666,18 +828,31 @@ struct ProviderAccountsView: View {
     if account.source == "stored_key" { return account.keyHint.map { "API key · ••••\($0)" } ?? "Stored API key" }
     return account.envVar.map { "Host env · \($0)" } ?? "Host environment"
   }
-  private func load() async {
-    loading = true; error = nil
-    overview = await store.run(error: $error) { try await $0.api.get("/provider-accounts") }
+  private func load(refresh: Bool = false) async {
+    if refresh { refreshing = true; store.clearModelCache() }
+    else { loading = true }
+    error = nil
+    let path = refresh ? "/provider-accounts?refresh=1" : "/provider-accounts"
+    if let next: ProviderAccountsOverview = await store.run(error: $error, { try await $0.api.get(path) }) {
+      overview = next
+    }
     loading = false
+    refreshing = false
   }
-  private func check(_ account: ProviderAccount) async {
-    busyId = account.id; error = nil; notice = nil
-    let _: ProviderAccount? = await store.run(error: $error) {
-      try await $0.api.write("/provider-accounts/\(APIClient.component(account.id))/check", EmptyBody(), method: "POST")
+  private func updateProviderCli(_ method: ProviderMethodInfo) async {
+    busyId = "cli:\(method.harness)"; error = nil; notice = nil
+    let result: ProviderUpdateResult? = await store.run(error: $error) {
+      try await $0.api.write("/provider-accounts/providers/\(APIClient.component(method.harness))/update", EmptyBody(), method: "POST")
     }
     busyId = nil
-    await load()
+    if let result {
+      notice = result.message.isEmpty ? "Updated \(method.displayName)." : result.message
+      store.clearModelCache()
+      if var current = overview {
+        current.methods = current.methods.map { $0.harness == method.harness ? result.method : $0 }
+        overview = current
+      }
+    }
   }
   private func signOut(_ account: ProviderAccount) async {
     busyId = account.id; error = nil; notice = nil
@@ -685,7 +860,11 @@ struct ProviderAccountsView: View {
       try await $0.api.write("/provider-accounts/\(APIClient.component(account.id))/sign-out", EmptyBody(), method: "POST")
     }
     busyId = nil
-    if result != nil { notice = "Signed out of \(account.label)."; await load() }
+    if result != nil {
+      notice = "Signed out of \(account.label)."
+      store.clearModelCache()
+      await load()
+    }
   }
   private func renameAccount(_ account: ProviderAccount) async {
     let nextLabel = renamedLabel.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -696,7 +875,11 @@ struct ProviderAccountsView: View {
       try await $0.api.write("/provider-accounts/\(APIClient.component(account.id))", PatchBody(label: nextLabel), method: "PATCH")
     }
     renamedLabel = ""; renamingAccount = nil; busyId = nil
-    if result != nil { notice = "Renamed account to \(nextLabel)."; await load() }
+    if result != nil {
+      notice = "Renamed account to \(nextLabel)."
+      store.clearModelCache()
+      await load()
+    }
   }
   private func rotateKey(_ account: ProviderAccount) async {
     let key = rotatedKey.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -707,7 +890,11 @@ struct ProviderAccountsView: View {
       try await $0.api.write("/provider-accounts/\(APIClient.component(account.id))", PatchBody(apiKey: key), method: "PATCH")
     }
     rotatedKey = ""; rotatingAccount = nil; busyId = nil
-    if result != nil { notice = "Updated API key for \(account.label)."; await load() }
+    if result != nil {
+      notice = "Updated API key for \(account.label)."
+      store.clearModelCache()
+      await load()
+    }
   }
   private func remove(_ account: ProviderAccount) async {
     busyId = account.id; error = nil; notice = nil
@@ -716,7 +903,11 @@ struct ProviderAccountsView: View {
       try await $0.api.write("/provider-accounts/\(APIClient.component(account.id))", EmptyBody(), method: "DELETE")
     }
     removingAccount = nil; busyId = nil
-    if result != nil { notice = "Removed \(account.label)."; await load() }
+    if result != nil {
+      notice = "Removed \(account.label)."
+      store.clearModelCache()
+      await load()
+    }
   }
 }
 
@@ -968,5 +1159,112 @@ enum ModelPickerRules {
   /// Starring is its own save, so only a pending save or a full list blocks it, not a blocked model change.
   static func starDisabled(saving: Bool, favoriteCount: Int, isFavorite: Bool) -> Bool {
     saving || favoriteCount >= favoriteLimit && !isFavorite
+  }
+  /// Filter pills appear when at least two providers are available and the search bar is empty.
+  static func showFilterPills(providerCount: Int, query: String) -> Bool {
+    providerCount >= 2 && query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+  }
+  /// Resets the active provider pill to `"all"` if that provider is no longer present.
+  static func effectiveFilter(active: String, providers: [ModelProviderInfo]) -> String {
+    active == "all" || providers.contains(where: { $0.sectionKey == active }) ? active : "all"
+  }
+}
+
+/// Provider CLI update presentation rules, mirroring `src/components/ProviderAccountsPanel.tsx`.
+enum ProviderUpdateRules {
+  enum BadgeTone: Equatable { case connected, update, unavailable }
+  struct Badge: Equatable { var label: String; var tone: BadgeTone }
+
+  static func canUpdate(method: ProviderMethodInfo, canManageHousehold: Bool) -> Bool {
+    canManageHousehold && method.cliAvailable && method.update?.updateAvailable == true && method.update?.canUpdate == true
+  }
+  static func subtitle(for method: ProviderMethodInfo) -> String {
+    if !method.cliAvailable { return method.cliReason ?? "CLI not installed on this host." }
+    if method.update?.updateAvailable == true, let latest = method.update?.latestVersion, !latest.isEmpty {
+      return "Update available: v\(latest)"
+    }
+    if let latest = method.update?.latestVersion, !latest.isEmpty { return "Up to date" }
+    return "Installed"
+  }
+  static func statusBadge(for method: ProviderMethodInfo) -> Badge? {
+    if !method.cliAvailable { return Badge(label: "Unavailable", tone: .unavailable) }
+    if method.update?.updateAvailable == true, let latest = method.update?.latestVersion, !latest.isEmpty {
+      return Badge(label: "v\(latest) available", tone: .update)
+    }
+    if method.update?.updateAvailable != true {
+      let label = (method.update?.latestVersion?.isEmpty == false) ? "Up to date" : "Ready"
+      return Badge(label: label, tone: .connected)
+    }
+    return nil
+  }
+  static func updateButtonLabel(for method: ProviderMethodInfo, updating: Bool) -> String {
+    if updating { return "Updating…" }
+    if let latest = method.update?.latestVersion, !latest.isEmpty { return "Update to v\(latest)" }
+    return "Update"
+  }
+}
+
+extension AppStore {
+  func modelCatalogKey(botId: String?, scopeAll: Bool, harness: String? = nil, shared: Bool? = nil) -> String {
+    [scope ?? "", botId ?? "", scopeAll ? "all" : "", harness ?? "", shared.map { $0 ? "1" : "0" } ?? ""].joined(separator: "|")
+  }
+  func modelCatalogPath(botId: String?, scopeAll: Bool, harness: String? = nil, shared: Bool? = nil, refresh: Bool = false) -> String {
+    var params: [String] = []
+    if let botId { params.append("botId=\(APIClient.component(botId))") }
+    if scopeAll { params.append("scope=all") }
+    if let harness { params.append("harness=\(APIClient.component(harness))") }
+    if let shared { params.append("shared=\(shared ? "1" : "0")") }
+    if refresh { params.append("refresh=1") }
+    return "/models" + (params.isEmpty ? "" : "?" + params.joined(separator: "&"))
+  }
+  func cachedModelCatalog(botId: String?, scopeAll: Bool, harness: String? = nil, shared: Bool? = nil) -> ModelCatalog? {
+    modelCatalogCache[modelCatalogKey(botId: botId, scopeAll: scopeAll, harness: harness, shared: shared)]
+  }
+  func setCachedModelCatalog(_ catalog: ModelCatalog, botId: String?, scopeAll: Bool, harness: String? = nil, shared: Bool? = nil) {
+    modelCatalogCache[modelCatalogKey(botId: botId, scopeAll: scopeAll, harness: harness, shared: shared)] = catalog
+  }
+  func prefetchModelCatalog(botId: String?, scopeAll: Bool, harness: String? = nil, shared: Bool? = nil) async {
+    guard let api, let expectedScope = scope else { return }
+    let key = modelCatalogKey(botId: botId, scopeAll: scopeAll, harness: harness, shared: shared)
+    if let existing = modelCatalogInflight[key] {
+      _ = try? await existing.value
+      return
+    }
+    let path = modelCatalogPath(botId: botId, scopeAll: scopeAll, harness: harness, shared: shared)
+    let task = Task<ModelCatalog, Error> { try await api.get(path) }
+    modelCatalogInflight[key] = task
+    defer { modelCatalogInflight.removeValue(forKey: key) }
+    if let catalog = try? await task.value, self.scope == expectedScope {
+      modelCatalogCache[key] = catalog
+    }
+  }
+  func cachedInferenceSettings(botId: String) -> InferenceSettings? {
+    inferenceSettingsCache["\(scope ?? "")|\(botId)"]
+  }
+  func setCachedInferenceSettings(_ settings: InferenceSettings, botId: String) {
+    inferenceSettingsCache["\(scope ?? "")|\(botId)"] = settings
+  }
+  func prefetchInferenceSettings(botId: String) async {
+    guard let api, let expectedScope = scope else { return }
+    let key = "\(expectedScope)|\(botId)"
+    if let existing = inferenceSettingsInflight[key] {
+      _ = try? await existing.value
+      return
+    }
+    let path = "/bots/\(APIClient.component(botId))/inference"
+    let task = Task<InferenceSettings, Error> { try await api.get(path) }
+    inferenceSettingsInflight[key] = task
+    defer { inferenceSettingsInflight.removeValue(forKey: key) }
+    if let value = try? await task.value, self.scope == expectedScope {
+      inferenceSettingsCache[key] = value
+    }
+  }
+  func clearModelCache() {
+    for task in modelCatalogInflight.values { task.cancel() }
+    modelCatalogInflight.removeAll()
+    modelCatalogCache.removeAll()
+    for task in inferenceSettingsInflight.values { task.cancel() }
+    inferenceSettingsInflight.removeAll()
+    inferenceSettingsCache.removeAll()
   }
 }

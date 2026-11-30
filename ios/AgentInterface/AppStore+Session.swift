@@ -358,6 +358,7 @@ extension AppStore {
     conversation = nil
     conversationCache.removeAll()
     conversationCapturedAt.removeAll()
+    clearModelCache()
     resetPrefetch()
     recentChats.removeAll()
     historyStarts.removeAll()

@@ -405,4 +405,52 @@ import UIKit
     XCTAssertTrue(toggle.exists)
     XCTAssertEqual(toggle.value as? String, "0"); XCTAssertTrue(toggle.isEnabled)
   }
+  func testProviderAccountsShowsCliUpdatesAndInstallsUpdate() {
+    let app = launch(["HOME"])
+    XCTAssertTrue(app.buttons["openSettings"].waitForExistence(timeout: 10))
+    app.openSettingsFromProfileMenu()
+    let accountsRow = app.buttons["modelAccounts"]
+    if !accountsRow.waitForExistence(timeout: 3) { scroll(app, to: accountsRow) }
+    accountsRow.tapWhenReady()
+    let updateButton = app.buttons["updateProviderCli.codex"]
+    if !updateButton.waitForExistence(timeout: 5) { scroll(app, to: updateButton) }
+    XCTAssertTrue(updateButton.waitForExistence(timeout: 5), app.debugDescription)
+    XCTAssertEqual(updateButton.label, "Update to v0.120.0")
+    updateButton.tapWhenReady()
+    XCTAssertTrue(app.staticTexts["Updated Codex to v0.120.0."].waitForExistence(timeout: 5))
+    XCTAssertTrue(updateButton.waitForDisappearance())
+    let refresh = app.buttons["refreshModelAccounts"]
+    XCTAssertTrue(refresh.waitForExistence(timeout: 5))
+    refresh.tapWhenReady()
+    XCTAssertTrue(app.staticTexts["Up to date"].firstMatch.waitForExistence(timeout: 5))
+  }
+  func testModelPickerFilterPillsFilterProviders() {
+    let app = XCUIApplication()
+    app.launchEnvironment["AGENT_INTERFACE_UI_FIXTURE"] = "1"
+    app.launchEnvironment["AGENT_INTERFACE_UI_RESET"] = "1"
+    app.launchEnvironment["AGENT_INTERFACE_UI_HOME"] = "1"
+    app.launchEnvironment["AGENT_INTERFACE_UI_SCOPE"] = UUID().uuidString.lowercased()
+    app.launchEnvironment["AGENT_INTERFACE_UI_MULTI_PROVIDER"] = "1"
+    app.launch()
+    XCTAssertTrue(app.buttons["openSettings"].waitForExistence(timeout: 10))
+    app.openSettingsFromProfileMenu()
+    let advanced = app.switches["advancedDetails"]
+    XCTAssertTrue(advanced.waitForExistence(timeout: 5))
+    advanced.tapWhenReady()
+    XCTAssertTrue(advanced.wait(until: "value == %@", "1"))
+    closeSettings(app)
+    app.buttons["bot.ranch"].tapWhenReady()
+    XCTAssertTrue(app.buttons["chatModel"].waitForExistence(timeout: 10))
+    app.buttons["chatModel"].tapWhenReady()
+    XCTAssertTrue(app.textFields["modelSearch"].waitForExistence(timeout: 10))
+    let claudePill = app.buttons["modelFilter.claude-code:anthropic"]
+    XCTAssertTrue(claudePill.waitForExistence(timeout: 5), app.debugDescription)
+    claudePill.tapWhenReady()
+    XCTAssertTrue(app.buttons["Claude Sonnet"].waitForExistence(timeout: 5))
+    XCTAssertFalse(app.buttons["Configured model"].exists)
+    let allPill = app.buttons["modelFilter.all"]
+    XCTAssertTrue(allPill.exists)
+    allPill.tapWhenReady()
+    XCTAssertTrue(app.buttons["Configured model"].waitForExistence(timeout: 5))
+  }
 }

@@ -1436,19 +1436,19 @@ extension Preferences {
 }
 
 /// The model catalog for one profile or all harnesses, as `/api/models` reports it.
-struct ModelCatalog: Decodable {
+struct ModelCatalog: Decodable, Sendable {
   var providers: [ModelProviderInfo]
   var harness: String? = nil
   var credentialId: String? = nil
 }
-struct ModelProviderConnection: Decodable, Equatable {
+struct ModelProviderConnection: Decodable, Equatable, Sendable {
   var state: String
   var accountId: String? = nil
   var accountLabel: String? = nil
   var sources: [String]? = nil
   var reason: String? = nil
 }
-struct ModelProviderInfo: Decodable, Identifiable {
+struct ModelProviderInfo: Decodable, Identifiable, Sendable {
   var id: String
   var name: String
   var aliases: [String]?
@@ -1467,15 +1467,15 @@ struct ModelProviderInfo: Decodable, Identifiable {
     return true
   }
 }
-struct ModelReasoningSpec: Decodable, Equatable {
+struct ModelReasoningSpec: Decodable, Equatable, Sendable {
   var levels: [String]
   var `default`: String? = nil
 }
-struct ModelSpeedSpec: Decodable, Equatable {
+struct ModelSpeedSpec: Decodable, Equatable, Sendable {
   var tiers: [String]
   var `default`: String? = nil
 }
-struct ModelInfo: Decodable, Identifiable {
+struct ModelInfo: Decodable, Identifiable, Sendable {
   var id: String
   var name: String
   var available: Bool
@@ -1483,26 +1483,26 @@ struct ModelInfo: Decodable, Identifiable {
   var speeds: ModelSpeedSpec? = nil
   var unavailableReason: String? = nil
 }
-struct ModelChoice: Codable, Equatable, Hashable {
+struct ModelChoice: Codable, Equatable, Hashable, Sendable {
   var provider: String
   var model: String
   var harness: String? = nil
 }
-struct ModelFavorites: Codable { var modelFavorites: [ModelChoice] }
-struct InferenceOptions: Codable, Equatable {
+struct ModelFavorites: Codable, Sendable { var modelFavorites: [ModelChoice] }
+struct InferenceOptions: Codable, Equatable, Sendable {
   var reasoning: [String]
   var speed: [String]
   var defaultReasoning: String? = nil
   var defaultSpeed: String? = nil
 }
-struct InferenceSettings: Codable, Equatable {
+struct InferenceSettings: Codable, Equatable, Sendable {
   var reasoning: String
   var speed: String
   var options: InferenceOptions? = nil
   static let reasoningLevels = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]
   static let speeds = ["normal", "auto", "fast", "ultrafast"]
 }
-struct ProviderAccount: Decodable, Identifiable, Equatable {
+struct ProviderAccount: Decodable, Identifiable, Equatable, Sendable {
   var id: String
   var label: String
   var vendor: String
@@ -1520,7 +1520,17 @@ struct ProviderAccount: Decodable, Identifiable, Equatable {
   var usedBy: Int
   var canManage: Bool
 }
-struct ProviderMethodInfo: Decodable, Identifiable, Equatable {
+struct ProviderUpdateInfo: Decodable, Equatable, Sendable {
+  var latestVersion: String? = nil
+  var updateAvailable: Bool
+  var canUpdate: Bool
+  var state: String
+  var message: String? = nil
+  var startedAt: String? = nil
+  var finishedAt: String? = nil
+  var manualCommand: String? = nil
+}
+struct ProviderMethodInfo: Decodable, Identifiable, Equatable, Sendable {
   var harness: String
   var displayName: String
   var vendor: String
@@ -1531,9 +1541,14 @@ struct ProviderMethodInfo: Decodable, Identifiable, Equatable {
   var defaultEnvVar: String? = nil
   var hostLoginDetected: Bool? = nil
   var hostLoginLabel: String? = nil
+  var update: ProviderUpdateInfo? = nil
   var id: String { harness }
 }
-struct ProviderAccountsOverview: Decodable, Equatable {
+struct ProviderUpdateResult: Decodable, Equatable, Sendable {
+  var method: ProviderMethodInfo
+  var message: String
+}
+struct ProviderAccountsOverview: Decodable, Equatable, Sendable {
   var accounts: [ProviderAccount]
   var methods: [ProviderMethodInfo]
   var canManageHousehold: Bool
