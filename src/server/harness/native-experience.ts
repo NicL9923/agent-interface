@@ -364,13 +364,6 @@ export function createNativeExperienceHandler({
         } as ExperienceResult<R["operation"]>;
       }
 
-      case "accounts":
-        return { accounts: [] } as unknown as ExperienceResult<R["operation"]>;
-
-      case "account_usage":
-      case "account_reset":
-        throw new NotFound("Account usage is not configured for this assistant.");
-
       default:
         throw new InvalidInput("Unknown experience operation.");
     }

@@ -110,7 +110,7 @@ function createEnv(
 ) {
   const dir = options.workspaceRoot ?? mkdtempSync(join(tmpdir(), "wildbots-persist-"));
   const store = options.store ?? new Store(":memory:");
-  const files = fileSigner(store.fileKeys(), undefined);
+  const files = fileSigner(store.files.fileKeys());
   const codex = new MockDriver("codex");
   const claude = new MockDriver("claude-code");
   const runtime = createHarnessRuntime({
@@ -124,7 +124,7 @@ function createEnv(
   });
 
   if (!options.store) {
-    store.user({ id: "nic", name: "Nic", email: "nic@example.net" });
+    store.accounts.user({ id: "nic", name: "Nic", email: "nic@example.net" });
     store.managedBots.upsertCredential({
       id: "codex-cred",
       label: "Codex Subscription",
@@ -319,12 +319,13 @@ describe("Phase 2: frozen system prefix & per-turn delta context", () => {
     await vi.waitFor(() => expect(store.sessions.getSession(bot.id)).toBeDefined());
 
     // Mutate memory AND open tasks while the session is alive.
-    store.memory.importItems(bot.id, {
-      entries: [
-        { kind: "user", key: "nic.coffee", content: "Nic takes coffee black.", reason: "test" },
-      ],
-      skills: [],
-    });
+    const memOut = store.memory.proposeMemoryEdit(
+      bot.id,
+      { op: "add", kind: "user", key: "nic.coffee", content: "Nic takes coffee black." },
+      { origin: "learning", reason: "test" },
+    );
+    if (memOut.status === "pending")
+      store.memory.approveProposal(bot.id, memOut.revision.id, "user:test");
     store.tasks.create({
       botId: bot.id,
       title: "Order fence posts",
@@ -625,7 +626,7 @@ describe("Phase 4: recall memory MCP tools & automated memory consolidation", ()
   it("exposes conversation_search and conversation_read on the WildBots MCP server in composeServerRuntime", async () => {
     const dir = mkdtempSync(join(tmpdir(), "wildbots-mcp-recall-"));
     const store = new Store(":memory:");
-    const files = fileSigner(store.fileKeys(), undefined);
+    const files = fileSigner(store.files.fileKeys());
     const codex = new MockDriver("codex");
     const composed = await composeServerRuntime({
       config: {
@@ -643,7 +644,7 @@ describe("Phase 4: recall memory MCP tools & automated memory consolidation", ()
       rmSync(dir, { recursive: true, force: true });
     });
 
-    store.user({ id: "nic", name: "Nic", email: "nic@example.net" });
+    store.accounts.user({ id: "nic", name: "Nic", email: "nic@example.net" });
     store.managedBots.upsertCredential({
       id: "codex-cred",
       label: "Codex",
@@ -709,14 +710,19 @@ describe("Phase 4: recall memory MCP tools & automated memory consolidation", ()
     const bot = await createBot(runtime);
     // Require manual review (autoApply: false) and mark pruning due (lastPrunedAt: null).
     store.memory.updateSettings(bot.id, { autoApply: false, lastPrunedAt: null });
-    store.memory.importItems(bot.id, {
-      entries: [
-        { kind: "user", key: "coffee.one", content: "Nic drinks black coffee.", reason: "seed" },
-        { kind: "user", key: "coffee.dup", content: "Nic drinks black coffee!", reason: "seed" },
-        { kind: "user", key: "coffee.roast", content: "Nic prefers dark roast.", reason: "seed" },
-      ],
-      skills: [],
-    });
+    for (const [key, content] of [
+      ["coffee.one", "Nic drinks black coffee."],
+      ["coffee.dup", "Nic drinks black coffee!"],
+      ["coffee.roast", "Nic prefers dark roast."],
+    ]) {
+      const out = store.memory.proposeMemoryEdit(
+        bot.id,
+        { op: "add", kind: "user", key, content },
+        { origin: "learning", reason: "seed" },
+      );
+      if (out.status === "pending")
+        store.memory.approveProposal(bot.id, out.revision.id, "user:test");
+    }
 
     codex.onOpen = (spec) => {
       const session = new MockSession(spec.sessionKey, spec);

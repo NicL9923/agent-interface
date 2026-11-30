@@ -189,15 +189,7 @@ export class SubmissionRepository {
       }[]
     ).map((row) => row.user_id);
   }
-  /** Records who decided an approval. The first decision recorded stands; a later one for the same approval is ignored. */
-  attributeApproval(id: string, botId: string, userId: string, decision: string) {
-    this.db
-      .prepare(
-        "INSERT INTO approval_attribution VALUES(?,?,?,?,?) ON CONFLICT(approval_id) DO NOTHING",
-      )
-      .run(id, botId, userId, decision, Date.now());
-  }
-  /** Records who sent a group chat message, keyed by the event Hermes appended for it. */
+  /** Records who sent a group chat message, keyed by the event appended for it. */
   attributeGroupMessage(roomId: string, eventId: string, userId: string) {
     this.db
       .prepare(
@@ -217,10 +209,5 @@ export class SubmissionRepository {
       .all(roomId, JSON.stringify(unique)) as { eventId: string; userId: string }[];
     for (const row of rows) senders.set(row.eventId, row.userId);
     return senders;
-  }
-  approval(id: string) {
-    return this.db
-      .prepare("SELECT user_id AS userId,decision FROM approval_attribution WHERE approval_id=?")
-      .get(id);
   }
 }

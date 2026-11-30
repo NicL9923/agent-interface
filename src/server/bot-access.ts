@@ -5,7 +5,6 @@ import type { Bot, Message, Runtime, ToolCall } from "../shared/types.js";
 import { routePattern } from "./route-path.js";
 import { httpError } from "./http-error.js";
 import type { Store } from "./store.js";
-import { failedRuntimeOmits, isIncomplete, isUnknownRoster, mayOmit } from "./unknown-roster.js";
 declare module "fastify" {
   interface FastifyRequest {
     privacyVersion?: number;
@@ -23,7 +22,7 @@ export const visible = (bot: Presentation, userId: string | undefined) =>
 
 /** Whether this person may see, use and change the assistant. */
 export function visibleTo(store: Store, botId: string | undefined, userId: string | undefined) {
-  return visible(store.presentation(botId), userId);
+  return visible(store.presentations.presentation(botId), userId);
 }
 
 /** The roster this person sees, with each assistant's presentation applied. */
@@ -33,69 +32,28 @@ export async function visibleBots(
   userId: string,
 ) {
   return (await runtime.listBots())
-    .map((bot) => ({ ...bot, ...store.presentation(bot.id) }) as Bot)
+    .map((bot) => ({ ...bot, ...store.presentations.presentation(bot.id) }) as Bot)
     .filter((bot) => visible(bot, userId));
 }
 
 export const notFound = { error: assistantNotFoundMessage, code: "assistant_not_found" } as const;
 
-/**
- * The refusal for a read that would have to take an assistant for gone when its runtime did not answer. Clients
- * keep what they showed, as for any failed read, so none clears the assistant, its rooms or its routines.
- */
-export const assistantsUnavailable = () =>
-  httpError(503, "Some assistants can't be reached right now. Try again in a moment.", {
-    expose: true,
-    code: "assistants_unavailable",
-  });
-
-/**
- * Whether this person sees each assistant, by a roster that may be incomplete. One the roster lists is judged by
- * its sharing, with this app's record over the runtime's. One it leaves out is gone, unless its runtime did not
- * answer: then this app's record decides, as every route that names the assistant decides, and without a record
- * nobody can say, so the read fails rather than report it gone or let it through.
- */
+/** Whether this person sees each assistant, by the current roster and this app's sharing record. */
 export function seenOn(
   bots: Bot[],
-  store: Pick<Store, "presentation">,
+  store: Pick<Store, "presentations">,
   userId: string | undefined,
 ) {
   const listed = new Map(bots.map((bot) => [bot.id, bot]));
   return (botId: string) => {
     const bot = listed.get(botId);
-    if (bot) return visible({ ...bot, ...store.presentation(botId) }, userId);
-    if (!mayOmit(bots, botId)) return false;
-    const recorded = store.presentation(botId);
-    if (recorded.shared === undefined) throw assistantsUnavailable();
-    return visible(recorded, userId);
+    if (!bot) return false;
+    return visible({ ...bot, ...store.presentations.presentation(botId) }, userId);
   };
 }
 
 /**
- * Refuses a list, such as the routine inventory, that may leave out the rows of an assistant this person sees,
- * so no client takes them for gone. A list from every runtime passes untouched.
- */
-export async function assertNothingOmittedFor(
-  rows: readonly object[],
-  runtime: Pick<Runtime, "listBots">,
-  store: Pick<Store, "presentation">,
-  userId: string,
-) {
-  if (!isIncomplete(rows)) return;
-  const bots = await runtime.listBots();
-  if (
-    isUnknownRoster(bots) ||
-    bots.some(
-      (bot) => mayOmit(rows, bot.id) && visible({ ...bot, ...store.presentation(bot.id) }, userId),
-    )
-  )
-    throw assistantsUnavailable();
-}
-
-/**
- * The routine a route that names only its ID acts on. Hermes lets two assistants hold jobs with the same
- * ID, so the ID alone can name several: it means the one this person can see, and Hermes is then told its
- * assistant. A copy they cannot see is never chosen or revealed, and two they can see are ambiguous.
+ * The routine a route that names only its ID acts on.
  */
 export function routineById<T extends { id: string; botId: string }>(
   routines: T[],
@@ -106,8 +64,6 @@ export function routineById<T extends { id: string; botId: string }>(
   const seen = routines.filter(
     (routine) => routine.id === routineId && visibleTo(store, routine.botId, userId),
   );
-  // A runtime that did not answer may hold it: never report it gone.
-  if (!seen.length && isIncomplete(routines)) throw assistantsUnavailable();
   if (seen.length > 1)
     throw httpError(
       409,
@@ -151,7 +107,7 @@ export class Roster {
   // Every name an assistant has had is stored, so an old agent message still matches after a rename or restart.
   constructor(
     private runtime: Pick<Runtime, "listBots">,
-    private store?: Pick<Store, "rememberNames" | "nameHistory">,
+    private store?: Pick<Store, "presentations">,
   ) {}
   note(bots: unknown) {
     if (!Array.isArray(bots)) return;
@@ -160,7 +116,7 @@ export class Roster {
     if (!bots.some((bot) => bot?.activity !== "disconnected")) return;
     this.bots = bots;
     this.at = Date.now();
-    this.store?.rememberNames(bots as Bot[]);
+    this.store?.presentations.rememberNames(bots as Bot[]);
   }
   /** After this app creates, renames or deletes an assistant, the next check reads Hermes again. */
   forget() {
@@ -187,40 +143,26 @@ export class Roster {
     );
   }
   /**
-   * Whether the newest answer cannot say this assistant is gone: there is none yet, or the runtime the
-   * assistant runs on did not answer. A complete answer settles it, even one Hermes marked disconnected.
-   */
-  private unsure(botId: string) {
-    return !this.latest || mayOmit(this.latest, botId);
-  }
-  /**
-   * False when the runtimes' current roster lacks it. While the roster cannot say, only an assistant this app
-   * has listed before is let through, so a made-up ID is refused even with no roster at all.
+   * False when the runtime's current roster lacks it. While no roster has been read yet, only an
+   * assistant this app has listed before is let through.
    */
   async exists(botId: string) {
     if (this.fresh() && this.bots!.some((bot) => bot.id === botId)) return true;
     if (typeof this.runtime.listBots !== "function") return true;
     await this.refresh();
     if (this.listed(botId)) return true;
-    return this.unsure(botId) && !!this.store?.nameHistory().has(botId);
+    return !this.latest && !!this.store?.presentations.nameHistory().has(botId);
   }
-  /** True only when the runtimes' current roster has it. */
+  /** True only when the runtime's current roster has it. */
   async has(botId: string) {
     if (typeof this.runtime.listBots === "function") await this.refresh();
     return !!this.bots?.some((bot) => bot.id === botId);
-  }
-  /**
-   * True when the newest roster may lack it only because the runtime it runs on failed, so it may exist
-   * there. Call after `has`, which reads the roster. Hermes alone never answers this way.
-   */
-  mayHold(botId: string) {
-    return !!this.latest && failedRuntimeOmits(this.latest, botId);
   }
   /** Each assistant's current and earlier names. */
   async names() {
     if (!this.fresh()) await this.refresh();
     return (
-      this.store?.nameHistory() ??
+      this.store?.presentations.nameHistory() ??
       new Map((this.bots ?? []).map((bot) => [bot.id, new Set([bot.name])]))
     );
   }
@@ -232,7 +174,7 @@ const hiddenText = "Message from another member's assistant: This message is pri
  * person can see: incoming envelopes and message_agent handoffs keep their place, not their content.
  */
 export async function redactAgents(store: Store, roster: Roster, userId: string) {
-  const hidden = store
+  const hidden = store.presentations
     .privateBots()
     .filter((bot) => bot.ownerId !== userId)
     .map((bot) => bot.botId);
@@ -271,7 +213,7 @@ export async function redactAgents(store: Store, roster: Roster, userId: string)
     !!value &&
     ([...handles].some((id) => value.includes(id)) || words.some((word) => word.test(value)));
   const handoff = (name?: string) =>
-    !!name?.split(",").some((part) => part.trim() === "message_agent");
+    !!name?.split(",").some((part) => part.trim() === "message_bot");
   const hides = (call: ToolCall) =>
     mentions(call.arguments) ||
     mentions(call.result) ||
@@ -406,8 +348,6 @@ export const assistantRoutes: Readonly<Record<string, BotScope>> = {
   "GET /api/automations": "list",
   // Accounts come only from assistants this person sees, and so do the names listed under each one.
   "GET /api/usage/accounts": "list",
-  // The key must belong to an assistant this person sees; the handler refuses any other.
-  "POST /api/usage/accounts/:key/reset": "list",
   "GET /api/routines": "list",
   "POST /api/routines": "body",
   "PUT /api/routines/:id": "routine and body",
@@ -427,7 +367,6 @@ export const assistantRoutes: Readonly<Record<string, BotScope>> = {
   "POST /api/groups/:roomId/context": "group",
   "PATCH /api/groups/:roomId": "group",
   "DELETE /api/groups/:roomId": "group",
-  "POST /api/groups/:roomId/approve": "group",
   "GET /api/integrations": "query",
   "POST /api/integrations/:id/check": "body",
   "POST /api/integrations/:id/connect": "body",
@@ -448,19 +387,15 @@ export const assistantRoutes: Readonly<Record<string, BotScope>> = {
   "GET /api/mac/devices": "none",
   "POST /api/mac/devices": "none",
   "DELETE /api/mac/devices/:id": "none",
-  // A Mac's device credential, and the Hermes add-on's link key, which names an assistant but no
-  // person: the handler serves only the assistant owner's own Macs.
+  // A Mac's device credential.
   "GET /api/mac/link": "none",
   "DELETE /api/mac/link": "none",
-  "POST /api/agent-link/mac": "none",
   "POST /api/push/subscriptions/status": "none",
   "POST /api/push/subscriptions": "none",
   "DELETE /api/push/subscriptions": "none",
   // Device activity names an installation, never an assistant.
   "PUT /api/devices/activity": "none",
   "POST /api/push/test": "body",
-  // The token names the assistant; the handler checks this person still sees it.
-  "POST /api/push/actions": "none",
   // This server's own addresses; no assistant is involved.
   "GET /api/native/routes": "none",
   "GET /api/native/push/config": "none",
@@ -544,7 +479,8 @@ export function installBotAccess(
       const requestId =
         (req.params as { requestId?: unknown }).requestId ??
         (req.body as { requestId?: unknown } | undefined)?.requestId;
-      const trial = typeof requestId === "string" ? store.routineTrial(requestId) : undefined;
+      const trial =
+        typeof requestId === "string" ? store.routines.routineTrial(requestId) : undefined;
       // A missing routine is the handler's 404, worded the same.
       if (
         (rows.length && rows.every((row) => hidden(req, row.botId))) ||
@@ -569,7 +505,9 @@ export function installBotAccess(
       reply.statusCode === 404
     )
       return payload;
-    const changed = store.changedSince(req.privacyVersion).filter((botId) => hidden(req, botId));
+    const changed = store.presentations
+      .changedSince(req.privacyVersion)
+      .filter((botId) => hidden(req, botId));
     if (!changed.length) return payload;
     (payload as { destroy?: () => void } | null)?.destroy?.();
     for (const header of ["ETag", "Content-Length", "Content-Disposition"])

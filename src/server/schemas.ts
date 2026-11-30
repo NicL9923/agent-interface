@@ -1,5 +1,8 @@
 import { z } from "zod";
+import { MAX_MESSAGE_TEXT } from "../shared/api.js";
 import { legacyMascotFamilies, mascotShape } from "../shared/avatar-legacy.js";
+import type { LearningSettingsUpdate } from "../shared/memory.js";
+import type { QueueEditRequest, QueueListRequest, QueueReorderRequest } from "../shared/queue.js";
 import { avatarAccessories, avatarEyes, avatarShapes } from "../shared/types.js";
 import type { Avatar, BotInput, FileRef, Preferences, PreferencesPatch } from "../shared/types.js";
 
@@ -154,6 +157,24 @@ export const preferencesPatch = z.object({
 export const timezone = z.string().max(100).refine(validTimezone, "Choose a valid timezone.");
 // --- End main assistant ---
 
+export const learningSettingsBody = z
+  .object({ autoApply: z.boolean(), sharePersonalMemory: z.boolean().optional() })
+  .strict();
+
+export const queueListQuery = z.strictObject({
+  includeSettled: z
+    .enum(["true", "false"])
+    .transform((value) => value === "true")
+    .optional(),
+});
+
+export const queueEditBody = z.strictObject({ text: z.string().max(MAX_MESSAGE_TEXT) });
+
+export const queueReorderBody = z.union([
+  z.strictObject({ beforeItemId: z.string().min(1).nullable() }),
+  z.strictObject({ toEnd: z.literal(true) }),
+]);
+
 type Keys<T> = T extends unknown ? keyof T : never;
 /** True when each type is assignable to the other and every union member has the same field names. */
 type Same<A, B> = [A] extends [B]
@@ -171,4 +192,8 @@ export type SchemaChecks = [
   Assert<Same<z.infer<typeof fileRef>, FileRef>>,
   Assert<Same<z.infer<typeof preferences>, Preferences>>,
   Assert<Same<z.input<typeof preferencesPatch>, PreferencesPatch>>,
+  Assert<Same<z.input<typeof learningSettingsBody>, LearningSettingsUpdate>>,
+  Assert<Same<z.output<typeof queueListQuery>, QueueListRequest>>,
+  Assert<Same<z.input<typeof queueEditBody>, QueueEditRequest>>,
+  Assert<Same<z.input<typeof queueReorderBody>, QueueReorderRequest>>,
 ];

@@ -19,7 +19,7 @@ import {
   serviceTiers,
 } from "../../shared/types.js";
 import type { CredentialEnv } from "../credential-env.js";
-import { formatModelSlugName } from "../model-names.js";
+import { formatModelSlugName } from "../../shared/model-name.js";
 import { PROVIDER_METHODS } from "../provider-methods.js";
 import type { Store } from "../store.js";
 import {

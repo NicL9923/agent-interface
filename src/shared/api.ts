@@ -1,22 +1,5 @@
-import type {
-  AutomationOverview as WorkOverview,
-  AutomationTask,
-  AutomationRequest,
-  TaskInput,
-  TriggerInput,
-  SkillContent,
-  SkillDiff,
-  SkillLock,
-  EventSubscription,
-} from "./automation.js";
-import type {
-  AutomationOverview,
-  HistoryPage,
-  SavedItem,
-  SearchHit,
-  Starter,
-} from "./discovery.js";
-import type { AccountUsageOverview, ResetResult } from "./account-usage.js";
+import type { AutomationOverview, HistoryPage, SavedItem, SearchHit } from "./discovery.js";
+import type { AccountUsageOverview } from "./account-usage.js";
 import type {
   ProfileMemory,
   RoutinePreview,
@@ -32,16 +15,8 @@ import type {
   RoutineOutput,
   RoutineResult,
 } from "./collaboration.js";
+import type { ComputerHandoffResult, ComputerStatus, ComputerStreamTicket } from "./computer.js";
 import type {
-  ComputerHandoffResult,
-  ComputerStatus,
-  ComputerStreamTicket,
-  TerminalRequestDecision,
-  TerminalRequestResult,
-} from "./computer.js";
-import type {
-  ConnectionRequestDecision,
-  ConnectionRequestResult,
   CustomMcpInput,
   IntegrationCatalog,
   IntegrationConnection,
@@ -63,7 +38,6 @@ import type { LinkedMacs } from "./mac.js";
 import type { ReplyCardState } from "./reply-cards.js";
 import { MERGE_PATCH } from "./merge-patch.js";
 import type { Routine } from "./types.js";
-import type { ApprovalScope, ApprovalSettings } from "./types.js";
 import type { routinePresets } from "./routine-presets.js";
 import type { EarlierFiles } from "./history.js";
 import type { LiveState } from "./live-activity.js";
@@ -126,7 +100,6 @@ import type {
   SavedDraft,
   Skill,
   SubmissionReceipt,
-  Tool,
 } from "./types.js";
 
 export type Ok = { ok: true };
@@ -151,7 +124,7 @@ export interface ReadPosition {
   scrollTop?: number;
 }
 /** A conversation read, with this person's draft and read position. */
-export type ConversationPage = Omit<Conversation, "window" | "requestSessionId"> & {
+export type ConversationPage = Omit<Conversation, "window"> & {
   /** With a history window: visible messages before it, and files only those messages carry. */
   earlier?: number;
   earlierFiles?: number;
@@ -289,10 +262,6 @@ export type RoutineSave = Pick<Routine, "botId" | "name" | "prompt" | "schedule"
       | "missedPolicy"
     >
   >;
-type WorkInput<O extends AutomationRequest["operation"]> = Omit<
-  Extract<AutomationRequest, { operation: O }>,
-  "operation" | "profile" | "visibleProfiles"
->;
 type MemorySave = { revision: string; entries: { id?: string; text: string }[] };
 
 export type DirectRouteKind = "lan" | "tailnet";
@@ -321,15 +290,6 @@ export interface ApiRoutes {
   "DELETE /saved/:id": { response: Ok };
   "GET /automations": { query: { days?: number }; response: AutomationOverview };
   "GET /usage/accounts": { query: { refresh?: "1" }; response: AccountUsageOverview };
-  /**
-   * Spends one banked ChatGPT reset. `confirmed` is the person's answer to the confirmation; `force` spends one before a
-   * limit is used up. Reuse `requestId` to retry the same reset: it is never spent twice.
-   */
-  "POST /usage/accounts/:key/reset": {
-    body: { confirmed: true; requestId: string; force: boolean };
-    response: ResetResult;
-  };
-  "GET /bots/:id/starters": { response: Starter[] };
   "GET /bots/:id/memory": { response: ProfileMemory };
   "PUT /bots/:id/memory/:target": { body: MemorySave; response: ProfileMemory };
   "PATCH /bots/:id/memory/:target": { body: MemorySave; response: ProfileMemory };
@@ -354,58 +314,6 @@ export interface ApiRoutes {
   "PUT /bots/:id/messages/:messageId/cards/:cardId/state": {
     body: ReplyCardState;
     response: ReplyCardState;
-  };
-  "GET /bots/:id/automation": { response: WorkOverview };
-  "PUT /bots/:id/automation/goal": { body: WorkInput<"goal_set">; response: WorkOverview };
-  "POST /bots/:id/automation/goal/pause": {
-    body: Record<string, never> | undefined;
-    response: WorkOverview;
-  };
-  "POST /bots/:id/automation/goal/clear": {
-    body: Record<string, never> | undefined;
-    response: WorkOverview;
-  };
-  "POST /bots/:id/automation/goal/resume": {
-    body: Omit<WorkInput<"goal_resume">, "senderId">;
-    response: WorkOverview;
-  };
-  "POST /bots/:id/automation/tasks": { body: TaskInput; response: AutomationTask };
-  "GET /bots/:id/automation/tasks/:taskId": { response: AutomationTask };
-  "PATCH /bots/:id/automation/tasks/:taskId": {
-    body: Omit<WorkInput<"task_update">, "taskId">;
-    response: AutomationTask;
-  };
-  "POST /bots/:id/automation/tasks/:taskId/actions": {
-    body: Omit<WorkInput<"task_action">, "taskId">;
-    response: AutomationTask;
-  };
-  "PUT /bots/:id/automation/tasks/:taskId/dependencies/:dependencyId": {
-    body: { remove: boolean };
-    response: AutomationTask;
-  };
-  "POST /bots/:id/automation/triggers": {
-    body: TriggerInput;
-    response: { subscription: EventSubscription; secret?: string };
-  };
-  "PUT /bots/:id/automation/triggers/:triggerId": {
-    body: Omit<TriggerInput, "id"> & { revision: string };
-    response: { subscription: EventSubscription; secret?: string };
-  };
-  "PATCH /bots/:id/automation/triggers/:triggerId": {
-    body: { enabled: boolean; revision: string };
-    response: { subscription: EventSubscription; secret?: string };
-  };
-  "DELETE /bots/:id/automation/triggers/:triggerId": { body: { revision: string }; response: Ok };
-  "GET /bots/:id/automation/skills/content": { query: { name: string }; response: SkillContent };
-  "GET /bots/:id/automation/skills/pending/:pendingId": { response: SkillDiff };
-  "POST /bots/:id/automation/skills/pending/:pendingId": {
-    body: { revision: string; decision: "approve" | "reject" };
-    response: Ok;
-  };
-  "PUT /bots/:id/automation/skills/policy": { body: { approvalRequired: boolean }; response: Ok };
-  "PUT /bots/:id/automation/skills/lock": {
-    body: { name: string; locked: boolean };
-    response: SkillLock;
   };
   "GET /bootstrap": { query: { roster?: "lean" }; response: Bootstrap };
   "POST /connection/retry": { response: RuntimeStatus };
@@ -470,11 +378,8 @@ export interface ApiRoutes {
     body: { requestId: string; request: string; heard?: string[] };
     response: TalkAnswer;
   };
-  "POST /bots/:id/portrait": { body: { prompt: string }; response: FileRef };
   "GET /bots/:id/inference": { response: InferenceSettings };
   "PATCH /bots/:id/inference": { body: InferenceSettingsUpdate; response: InferenceSettings };
-  "GET /bots/:id/tools": { response: Tool[] };
-  "PUT /bots/:id/tools": { body: { ids: string[] }; response: Ok };
   "GET /bots/:id/skills": { response: Skill[] };
   "PUT /bots/:id/skills": { body: { ids: string[] }; response: Ok };
 
@@ -514,19 +419,6 @@ export interface ApiRoutes {
   };
   /** Without a body the server stops whatever runs now, but only when something does. */
   "POST /bots/:id/stop": { body: StopRequest | undefined; response: Ok };
-  /** `scope` reaches past this one command only when Hermes offered it for this approval. Absent means once. */
-  "POST /bots/:id/approvals/:approvalId": {
-    body: { decision: "approved" | "denied"; scope?: ApprovalScope; account?: string };
-    response: Ok;
-  };
-  // --- Approval settings (Workstream B) ---
-  "GET /bots/:id/approval-settings": { response: ApprovalSettings };
-  "PUT /bots/:id/approval-settings": { body: { autoReview: boolean }; response: ApprovalSettings };
-  "DELETE /bots/:id/approval-settings/allowlist": {
-    body: { pattern: string };
-    response: ApprovalSettings;
-  };
-  // --- End approval settings ---
   "GET /bots/:id/draft": { response: SavedDraft | null };
   "PUT /bots/:id/draft": { body: DraftSave; response: SavedDraft };
   "GET /bots/:id/read-position": { response: ReadPosition | null };
@@ -551,8 +443,6 @@ export interface ApiRoutes {
   // END device activity
   "DELETE /push/subscriptions": { body: { endpoint: string }; response: Ok };
   "POST /push/test": { body: { botId: string }; response: PushTest };
-  /** A service worker's notification action, authorized by the single-use token in its push. */
-  "POST /push/actions": { body: { token: string }; response: Ok };
   // The native app's routes. docs/native-api.md is the contract the iOS app decodes.
   "GET /native/routes": { response: { routes: DirectRoute[] } };
   "GET /native/push/config": {
@@ -594,10 +484,6 @@ export interface ApiRoutes {
     body: { decision: "decline"; epoch: string; sessionId: string };
     response: ComputerHandoffResult;
   };
-  "POST /bots/:id/terminal-requests/:requestId": {
-    body: { decision: TerminalRequestDecision; epoch: string; sessionId: string };
-    response: TerminalRequestResult;
-  };
 
   // --- Integrations ---
   "GET /integrations": {
@@ -625,15 +511,6 @@ export interface ApiRoutes {
   "POST /integrations/flows/:flowId/callback": {
     body: { profile: string; callbackUrl: string };
     response: IntegrationFlow;
-  };
-  "POST /bots/:id/connection-requests/:requestId": {
-    body: {
-      decision: ConnectionRequestDecision;
-      epoch: string;
-      sessionId: string;
-      connection: string;
-    };
-    response: ConnectionRequestResult;
   };
 
   // --- Group chats ---
@@ -666,16 +543,6 @@ export interface ApiRoutes {
   "DELETE /groups/:roomId": {
     response: { archived: true };
   };
-  "POST /groups/:roomId/approve": {
-    body: {
-      taskId: string;
-      memberId: string;
-      generation: number;
-      choice: "once" | "deny";
-      requestId: string;
-    };
-    response: Record<string, unknown>;
-  };
 
   // --- Vault & secure requests ---
   "GET /bots/:id/vault": { response: ProfileVault };
@@ -688,15 +555,6 @@ export interface ApiRoutes {
   "POST /bots/:id/vault/secrets": { body: AddVaultSecret; response: VaultResponse };
   "DELETE /bots/:id/vault/secrets/:name": {
     query: { scope?: VaultItemScope };
-    response: VaultResponse;
-  };
-  "PUT /bots/:id/vault/sources/:source": { body: { enabled: boolean }; response: VaultResponse };
-  "POST /bots/:id/vault/sources/:source/unlock": {
-    body: { password: string };
-    response: VaultResponse;
-  };
-  "POST /bots/:id/vault/sources/:source/lock": {
-    body: Record<string, never>;
     response: VaultResponse;
   };
   "POST /bots/:id/secure-requests/:requestId": {

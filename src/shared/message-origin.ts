@@ -1,9 +1,6 @@
 import type { Message, MessageOrigin } from "./types";
 import { agentEnvelope } from "./collaboration";
 
-const kinds = new Set(["human", "agent", "scheduled", "subagent", "process", "diagnostic"]);
-const bounded = (value: unknown) =>
-  typeof value === "string" && value.trim() ? value.trim().slice(0, 160) : undefined;
 export const activityLabels: Record<MessageOrigin["kind"], string> = {
   human: "Messages",
   agent: "Bot messages",
@@ -44,11 +41,12 @@ export function messageOrigin(message: Message): MessageOrigin | undefined {
   const names = (message.toolCall?.name || message.toolName || "")
     .split(",")
     .map((name) => name.trim());
-  const kind = names.includes("message_agent")
-    ? "agent"
-    : names.some((name) => /^(delegate_task|spawn_agent|subagent|task)$/.test(name))
-      ? "subagent"
-      : undefined;
+  const kind =
+    names.includes("message_bot") || names.includes("message_agent")
+      ? "agent"
+      : names.some((name) => /^(delegate_task|spawn_agent|subagent|task)$/.test(name))
+        ? "subagent"
+        : undefined;
   if (kind && (message.role === "tool" || !message.text.trim()))
     return { kind, visibility: "activity" };
   return undefined;
@@ -71,62 +69,6 @@ export const isConversationReply = (message: Message) =>
   !isActivityMessage(message) &&
   (!!message.text.trim() || !!message.files?.length);
 
-/** Normalize the upstream display contract at the wire boundary; unknown types stay visible. */
-export function wireOrigin(
-  message: Message,
-  row: Record<string, unknown>,
-): MessageOrigin | undefined {
-  if (row.app_sender_id || message.sender) return { kind: "human", visibility: "conversation" };
-  const metadata =
-    row.display_metadata && typeof row.display_metadata === "object"
-      ? (row.display_metadata as Record<string, unknown>)
-      : {};
-  const raw =
-    metadata.origin && typeof metadata.origin === "object"
-      ? (metadata.origin as Record<string, unknown>)
-      : {};
-  if (
-    kinds.has(String(raw.kind)) &&
-    ["conversation", "activity"].includes(String(raw.visibility))
-  ) {
-    return {
-      kind: raw.kind as MessageOrigin["kind"],
-      visibility: raw.visibility as MessageOrigin["visibility"],
-      title: bounded(raw.title),
-      name: bounded(raw.name),
-      handle: bounded(raw.handle),
-    };
-  }
-  if (metadata.notification_category === "diagnostic")
-    return { kind: "diagnostic", visibility: "activity" };
-  const displayKinds: Record<string, MessageOrigin["kind"]> = {
-    async_delegation_complete: "subagent",
-    process_complete: "process",
-    process_completion: "process",
-    process_watch: "process",
-    process_heartbeat: "process",
-    auto_continue: "process",
-  };
-  const kind = Object.hasOwn(displayKinds, String(row.display_kind))
-    ? displayKinds[String(row.display_kind)]
-    : undefined;
-  if (row.display_kind === "internal_notification")
-    return (
-      messageOrigin(message) ?? {
-        kind: "process",
-        visibility: "activity",
-        title: bounded(metadata.display_text),
-      }
-    );
-  return kind
-    ? {
-        kind,
-        visibility: "activity",
-        title:
-          row.display_kind === "auto_continue" ? "Resumed work" : bounded(metadata.display_text),
-      }
-    : messageOrigin(message);
-}
 /** Responses inherit provenance until the next user prompt, including desktop prompts. */
 export function withMessageOrigins(messages: Message[], seed?: MessageOrigin): Message[] {
   return continueOrigins(messages, seed).messages;

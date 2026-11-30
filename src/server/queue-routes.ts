@@ -1,16 +1,11 @@
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { NotFound } from "../shared/errors.js";
-import {
-  queueEditBody,
-  queueListQuery,
-  queueReorderBody,
-  type QueueItem,
-  type WireQueueItem,
-} from "../shared/queue.js";
+import type { QueueItem, WireQueueItem } from "../shared/queue.js";
 import type { RequireCapability, Runtime } from "../shared/types.js";
 import { apiRoute } from "./api-route.js";
 import { Roster, notFound, visibleTo } from "./bot-access.js";
 import { httpError } from "./http-error.js";
+import { queueEditBody, queueListQuery, queueReorderBody } from "./schemas.js";
 import type { Store } from "./store.js";
 
 export function installQueueRoutes(
@@ -74,7 +69,7 @@ export function installQueueRoutes(
       return withSnapshot(
         id,
         store.queue.edit(id, itemId, user.id, text, {
-          allowHousehold: store.presentation(id).shared !== false,
+          allowHousehold: store.presentations.presentation(id).shared !== false,
         }),
       );
     },

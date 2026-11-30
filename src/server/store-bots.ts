@@ -116,11 +116,6 @@ export class ManagedBotRepository {
     return this.db.isTransaction ? operation() : this.database.transaction(operation);
   }
 
-  /** Every managed assistant runs on the native harness runtime. */
-  runtimeIdForBot(_botId: string): "harness" {
-    return "harness";
-  }
-
   listManagedBots(): ManagedBotRecord[] {
     return (
       this.db

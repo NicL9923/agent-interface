@@ -87,8 +87,11 @@ it("returns anything that is not a mascot exactly as it was", () => {
 it("reads a mascot kept in the app's store as its shape", () => {
   const store = new Store(":memory:");
   try {
-    store.saveAvatar("garden", mascot("owl") as unknown as Avatar, true);
-    expect(store.presentation("garden").avatar).toMatchObject({ mode: "geometric", shape: "owl" });
+    store.presentations.saveAvatar("garden", mascot("owl") as unknown as Avatar, true);
+    expect(store.presentations.presentation("garden").avatar).toMatchObject({
+      mode: "geometric",
+      shape: "owl",
+    });
   } finally {
     store.close();
   }

@@ -38,7 +38,7 @@ async function tab() {
   });
   apps.push(app);
   const headers = signIn(store, origin, "one");
-  store.savePreferences("one", structuredClone(start));
+  store.personalState.savePreferences("one", structuredClone(start));
   const put = async (patch: PreferencesPatch) => {
     const response = await app.inject({
       method: "PATCH",
@@ -68,7 +68,7 @@ async function tab() {
     queue,
     failed,
     screen: () => screen,
-    stored: () => store.preferences("one"),
+    stored: () => store.personalState.preferences("one"),
     answer: async (outcome: "ok" | "unsent" | "lost" = "ok") => {
       await vi.waitFor(() => expect(waiting.length).toBeGreaterThan(0));
       const save = waiting.shift()!;

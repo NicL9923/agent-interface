@@ -141,15 +141,6 @@ export type GroupRequest =
     }
   | { operation: "stop"; roomId: string; requestId: string }
   | {
-      operation: "approve";
-      roomId: string;
-      taskId: string;
-      memberId: string;
-      generation: number;
-      choice: "once" | "deny";
-      requestId: string;
-    }
-  | {
       operation: "context";
       roomId: string;
       requestId: string;
@@ -177,7 +168,7 @@ export type GroupResponse =
   | GroupPage
   | { room: GroupRoom }
   | { archived: true }
-  | { accepted?: boolean; cancelled?: number; approved?: boolean; event?: GroupEvent }
+  | { accepted?: boolean; cancelled?: number; event?: GroupEvent }
   | { context: GroupContext; event: GroupEvent };
 
 /**

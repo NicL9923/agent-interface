@@ -7,11 +7,9 @@ export type ErrorCode =
   | "assistant_name_invalid"
   // A file ID whose signature or contents this server did not issue, or no longer accepts.
   | "file_not_found"
-  // An approval or question already answered, by someone else or elsewhere, or one that expired.
+  // A question already answered, by someone else or elsewhere, or one that expired.
   | "request_not_pending"
   | "assistants_changed"
-  // An assistant whose runtime did not answer, which a read would otherwise report gone.
-  | "assistants_unavailable"
   | "created_incomplete"
   | "draft_conflict"
   | "file_too_large"
@@ -21,8 +19,6 @@ export type ErrorCode =
   | "mac_limit"
   | "mac_not_found"
   | "native_required"
-  | "hermes_maintenance"
-  | "hermes_unauthorized"
   | "interruption_pending"
   | "nothing_to_stop"
   | "run_changed"
@@ -43,32 +39,20 @@ export type ErrorCode =
   | "queue_item_not_found"
   | "queue_item_not_queued"
   | "queue_item_not_running"
-  // Approval scopes (Workstream B): a choice Hermes did not offer, settings an older add-on lacks, and policy guards.
-  | "approval_choice_unavailable"
-  | "approval_settings_unsupported"
-  | "approval_policy_forbidden"
-  | "approvals_off"
-  // --- Main assistant and check-ins ---
+  // --- Main assistant, check-ins, and confirmations ---
   | "main_not_personal"
   | "main_required"
   | "main_share_confirmation_required"
   | "check_in_hours"
   | "check_in_managed"
-  | "check_in_marker"
-  | "check_in_unavailable"
-  | "check_in_removal_pending"
-  | "roster_update_failed"
   | "routine_chats"
   | "main_routine_delivery"
-  | "main_routine_busy"
-  | "main_activation_failed"
-  | "main_clear_pending"
   | "morning_brief_time"
   | "morning_brief_managed"
   | "already_decided"
   | "human_signoff_required"
   // --- End main assistant ---
-  // A Hermes transport failure carries its connection diagnosis.
+  // A runtime transport failure carries its connection diagnosis.
   | NonNullable<RuntimeStatus["code"]>
   // The web client sets these for failures that never reached the server.
   | "CONNECTION_UNAVAILABLE"
@@ -77,14 +61,11 @@ export type ErrorCode =
 /** Sent when a request ID already names a different message. */
 export const submissionConflictMessage =
   "This submission ID was already used for different content";
-/** Sent when a Stop finds nothing running, so the interrupt, which also clears queued messages and denies approvals, is not sent. */
+/** Sent when a Stop finds nothing running, so the interrupt is not sent. */
 export const nothingToStopMessage = "Nothing is running right now, so nothing was stopped.";
 /** Sent when a Stop names a run that is no longer the one running. */
 export const runChangedMessage =
   "A different reply is running now, so nothing was stopped. Look at it, then stop it if you still want to.";
-/** Sent when a send reaches the app, or Hermes, while Hermes is being upgraded. The message was not sent and its draft is kept. */
-export const hermesMaintenanceSendMessage =
-  "Hermes is being upgraded. Your draft is saved; send it after the update finishes.";
 /**
  * A refusal as Talk speaks it. A spoken request has no typed draft, so the sentences that tell the person their draft is
  * saved are dropped: they would send someone to a draft that does not exist.
@@ -118,9 +99,7 @@ export class IncompleteCreationError extends Error {
 export const assistantNotFoundMessage = "Assistant not found";
 /** Sent when a new assistant's name would make an empty ID, such as one of only emoji or punctuation. */
 export const assistantNameMessage = "Use at least one letter or number in the name.";
-/** Sent for an approval someone already answered, here or elsewhere, or that expired. */
-export const approvalNotPendingMessage = "This approval is no longer pending";
-/** Sent when a file ID is no longer valid, such as after the Hermes token changed. */
+/** Sent when a file ID is no longer valid. */
 export const fileNotFoundMessage = "That file is no longer available.";
 
 /** The statuses a refusal answers with: the request is malformed, names something that is gone, or conflicts with a change. */

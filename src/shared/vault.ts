@@ -1,4 +1,4 @@
-export type VaultSourceName = "local" | "headnet" | "onepassword" | "bitwarden";
+export type VaultSourceName = "local" | "headnet";
 export type VaultItemScope = "bot" | "owner" | "household";
 export interface VaultLogin {
   id: string;
@@ -68,11 +68,7 @@ export interface UpdateVaultLogin {
   clearOtp?: boolean;
   scope?: VaultItemScope;
 }
-export type SecureRequestMethod =
-  | "vault.save_login"
-  | "vault.code"
-  | "vault.unlock_prompt"
-  | "secret";
+export type SecureRequestMethod = "vault.save_login" | "vault.code" | "secret";
 interface SecureRequestOwner {
   epoch: string;
   sessionId: string;
@@ -89,7 +85,6 @@ export type SecureRequest = SecureRequestOwner &
   (
     | { method: "vault.save_login"; origin: string; site: string; explicit?: ExplicitLoginRequest }
     | { method: "vault.code"; site?: string; hint?: string }
-    | { method: "vault.unlock_prompt"; backend: "onepassword" | "bitwarden"; displayName: string }
     | { method: "secret"; envVar: string; prompt: string }
   );
 export type SecureRequestAnswer = SecureRequestOwner &
@@ -97,7 +92,7 @@ export type SecureRequestAnswer = SecureRequestOwner &
     | { method: SecureRequestMethod; cancel: true }
     /** An explicit-origin answer repeats the destination its card showed. */
     | { method: "vault.save_login"; identifier: string; password: string; origin?: string }
-    | { method: "vault.code" | "vault.unlock_prompt" | "secret"; value: string }
+    | { method: "vault.code" | "secret"; value: string }
   );
 export type VaultRequest =
   | { operation: "overview"; profile: string; canManageHousehold?: boolean }
@@ -137,9 +132,6 @@ export type VaultRequest =
       scope?: VaultItemScope;
       canManageHousehold?: boolean;
     }
-  | { operation: "source"; profile: string; source: "onepassword" | "bitwarden"; enabled: boolean }
-  | { operation: "unlock"; profile: string; source: "onepassword" | "bitwarden"; password: string }
-  | { operation: "lock"; profile: string; source: "onepassword" | "bitwarden" }
   /** actor is the signed-in member, added by the server. */
   | {
       operation: "answer";

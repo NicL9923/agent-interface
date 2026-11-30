@@ -24,10 +24,8 @@ import { installTalkRoutes } from "./talk.js";
 import { installDiscoveryRoutes } from "./discovery.js";
 import { installAccountUsageRoutes } from "./account-usage.js";
 import { installExperienceRoutes } from "./experience.js";
-import { installAutomationRoutes } from "./automation.js";
 import { installComputerRoutes } from "./computer.js";
 import { installMacLink, MAX_FRAME } from "./mac-link.js";
-import { installTerminalRequestRoutes } from "./terminal-requests.js";
 import { installCollaborationRoutes } from "./collaboration.js";
 import { installRoutineRoutes } from "./routine-routes.js";
 import { installMemoryRoutes } from "./memory-routes.js";
@@ -36,7 +34,7 @@ import { installConfirmationRoutes } from "./confirmation-routes.js";
 import { installDeliverableRoutes } from "./deliverables.js";
 import { installChannelRoutes } from "./channel-routes.js";
 import { installBootstrapRoutes, visiblePreferences } from "./bootstrap-routes.js";
-import { installMainAssistantRoutes, MainAssistants } from "./main-assistant.js";
+import { installMainAssistantRoutes } from "./main-assistant.js";
 import { installClientErrorRoutes } from "./client-errors.js";
 import { installEventRoutes } from "./event-routes.js";
 import { installSnapshotInvalidation, runtimeSnapshots } from "./runtime-snapshot.js";
@@ -162,7 +160,7 @@ export async function createApp(
     canManage: canManageIntegrations,
     visible: (botId, userId) => visibleTo(store, botId, userId),
     isPersonalOwned: (botId, userId) => {
-      const pres = store.presentation(botId);
+      const pres = store.presentations.presentation(botId);
       return pres.shared === false && pres.ownerId === userId;
     },
   });
@@ -171,10 +169,8 @@ export async function createApp(
     canManageHousehold: canManageIntegrations,
   });
   await installComputerRoutes(app, config, store, runtime);
-  await installTerminalRequestRoutes(app, config, store, runtime);
   const macs = installMacLink(app, config, store);
   await installExperienceRoutes(app, runtime, store, roster);
-  await installAutomationRoutes(app, runtime, store, undefined, canManageIntegrations);
   await installDiscoveryRoutes(app, runtime, store, roster);
   await installAccountUsageRoutes(app, runtime, store, {
     providerAccounts: options.providerAccounts,
@@ -203,15 +199,13 @@ export async function createApp(
     snapshot,
     probeHarnesses: options.probeHarnesses,
   });
-  const mains = new MainAssistants(runtime, store, config, app.log);
   installMainAssistantRoutes(app, {
     runtime,
     store,
-    mains,
     requireCapability,
     preferences: (userId) => visiblePreferences(store, userId),
   });
-  installBotRoutes(app, { runtime, store, roster, directory, requireCapability, mains });
+  installBotRoutes(app, { runtime, store, roster, directory, requireCapability });
   const streams = new Set<() => void>();
   const conversations = installConversationRoutes(app, {
     config,
@@ -324,7 +318,6 @@ export async function createApp(
     app.log,
     options.sendLiveActivity,
   );
-  worker.identify = (events) => mains.identify(events);
   const health = new HealthMonitor({
     store,
     worker,
@@ -341,7 +334,6 @@ export async function createApp(
     unwatchWorkerRoster = runtime.watchRoster?.(() => worker.wake());
     health.start();
     eventLoop.start();
-    mains.start();
   }
   app.addHook("onClose", async () => {
     unwatchWorkerRoster?.();
@@ -350,7 +342,6 @@ export async function createApp(
     catalogs?.close();
     health.stop();
     eventLoop.stop();
-    await mains.stop();
     await worker.stop();
     try {
       await options.providerAccounts?.close();
@@ -360,7 +351,7 @@ export async function createApp(
     }
     store.close();
   });
-  return { app, store, worker, health, eventLoop, routes, directRoutes, mains, macs, snapshot };
+  return { app, store, worker, health, eventLoop, routes, directRoutes, macs, snapshot };
 }
 
 /** The association file Apple's CDN fetches for universal links and Handoff from Safari. */

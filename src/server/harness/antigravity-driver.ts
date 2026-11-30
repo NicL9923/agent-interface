@@ -29,7 +29,7 @@ import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { reasoningLevels, type ModelProvider } from "../../shared/types.js";
 import { createCrossUserStagingDir, otherHarnessUser } from "./process-spawn.js";
-import { AcpRpcError, AcpStdio, acpRecord, deferred } from "./acp-stdio.js";
+import { AcpRpcError, AcpStdio, acpRecord, deferred } from "./json-rpc-stdio.js";
 import {
   parseAntigravityResetAt,
   recordAntigravityQuotaHit,

@@ -1,13 +1,11 @@
-import { createHmac } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { fileSigner, type RegisteredFile } from "../src/server/file-signer.js";
+import { fileKeys, fileSigner, type RegisteredFile } from "../src/server/file-signer.js";
 import { Store } from "../src/server/store.js";
 import type { FileRef, Submission } from "../src/shared/types.js";
 
-const token = "hermes-token";
 const stores: Store[] = [];
 const directories: string[] = [];
 afterEach(() => {
@@ -28,11 +26,17 @@ const registered = (name: string): RegisteredFile => ({
   kind: "upload",
   version: 1,
 });
-// An identifier as the earlier release signed it, with the Hermes token.
-const legacy = (name: string, secret = token): FileRef => {
-  const body = Buffer.from(JSON.stringify(registered(name))).toString("base64url");
-  const id = `${body}.${createHmac("sha256", secret).update(body).digest("base64url")}`;
-  return { id, name, mime: "image/png", url: `/api/files/${encodeURIComponent(id)}` };
+const unknownKeySigner = fileSigner(fileKeys({ id: "gone", secret: "rotated-away-secret" }));
+const rotateKey = (store: Store) => {
+  const previous = fileSigner(store.files.fileKeys());
+  store.db
+    .prepare("INSERT INTO metadata(key,value) VALUES(?,?)")
+    .run("file_key:newer001", "newer-secret-value-for-testing-key-rotation");
+  store.db.prepare("UPDATE metadata SET value=? WHERE key='file_key_current'").run("newer001");
+  return {
+    older: (name: string): FileRef => previous.signFile(registered(name)),
+    files: fileSigner(store.files.fileKeys()),
+  };
 };
 const row = (store: Store, sql: string, ...values: string[]) =>
   (store.db.prepare(sql).get(...values) as { value: string }).value;
@@ -42,30 +46,30 @@ describe("the file signing key", () => {
     const directory = mkdtempSync(join(tmpdir(), "file-key-"));
     directories.push(directory);
     const path = join(directory, "app.sqlite");
-    const first = open(path).fileKeys().current;
+    const first = open(path).files.fileKeys().current;
     expect(first.id).toMatch(/^[\w-]+$/);
     expect(first.secret.length).toBeGreaterThanOrEqual(43);
-    expect(open(path).fileKeys().current).toEqual(first);
-    expect(open().fileKeys().current.id).not.toBe(first.id);
+    expect(open(path).files.fileKeys().current).toEqual(first);
+    expect(open().files.fileKeys().current.id).not.toBe(first.id);
   });
 
   it("refuses to sign without its key rather than invent one", () => {
     const store = open();
     store.db.prepare("DELETE FROM metadata WHERE key='file_key_current'").run();
-    expect(() => store.fileKeys()).toThrow("The file signing key is missing");
+    expect(() => store.files.fileKeys()).toThrow("The file signing key is missing");
   });
 });
 
 describe("upgrading stored file identifiers", () => {
   function seeded() {
     const store = open();
-    store.user({ id: "one", email: "one@example.test", name: "One" });
-    const files = fileSigner(store.fileKeys(), token);
+    store.accounts.user({ id: "one", email: "one@example.test", name: "One" });
+    const { older, files } = rotateKey(store);
     const current = files.signFile(registered("current.png"));
-    const stale = legacy("stale.png", "rotated-away-token");
-    store.saveDraft("one", "ranch", {
+    const stale = unknownKeySigner.signFile(registered("stale.png"));
+    store.drafts.saveDraft("one", "ranch", {
       text: "Look",
-      attachments: [legacy("photo.png"), current, stale],
+      attachments: [older("photo.png"), current, stale],
     });
     store.db.prepare("INSERT INTO drafts VALUES(?,?,?)").run("one", "broken", '{"attachments":[');
     store.db.prepare("INSERT INTO notification_events VALUES(?,?,?)").run(
@@ -76,16 +80,16 @@ describe("upgrading stored file identifiers", () => {
         kind: "completed",
         title: "Done",
         occurredAt: "2026-11-14T00:00:00Z",
-        files: [legacy("chart.png")],
+        files: [older("chart.png")],
       }),
       Date.now(),
     );
-    store.saveAvatar(
+    store.presentations.saveAvatar(
       "ranch",
-      { mode: "portrait", origin: "uploaded", src: legacy("portrait.png").url! },
+      { mode: "portrait", origin: "uploaded", src: older("portrait.png").url! },
       true,
     );
-    store.saveAvatar(
+    store.presentations.saveAvatar(
       "other",
       { mode: "portrait", origin: "uploaded", src: "/api/files/%E0%A4%A" },
       true,
@@ -93,17 +97,17 @@ describe("upgrading stored file identifiers", () => {
     return { store, files, current, stale };
   }
 
-  it("re-signs what the Hermes token verifies, so it no longer needs the token", () => {
+  it("re-signs identifiers from an earlier key onto the current key", () => {
     const { store, files, current, stale } = seeded();
-    expect(store.upgradeFileReferences(files)).toEqual({ upgraded: 3, unreadable: 3 });
-    const withoutToken = fileSigner(store.fileKeys(), undefined);
-    const draft = store.draft("one", "ranch")!;
+    expect(store.files.upgradeFileReferences(files)).toEqual({ upgraded: 3, unreadable: 3 });
+    const currentOnly = fileSigner(fileKeys(store.files.fileKeys().current));
+    const draft = store.drafts.draft("one", "ranch")!;
     expect(draft.attachments.map((file) => file.name)).toEqual([
       "photo.png",
       "current.png",
       "stale.png",
     ]);
-    expect(withoutToken.fileValue(draft.attachments[0].id)).toEqual(registered("photo.png"));
+    expect(currentOnly.fileValue(draft.attachments[0].id)).toEqual(registered("photo.png"));
     expect(draft.attachments[0].url).toBe(
       `/api/files/${encodeURIComponent(draft.attachments[0].id)}`,
     );
@@ -113,21 +117,23 @@ describe("upgrading stored file identifiers", () => {
     const event = JSON.parse(
       row(store, "SELECT value FROM notification_events WHERE id=?", "event"),
     );
-    expect(withoutToken.fileValue(event.files[0].id)).toEqual(registered("chart.png"));
-    const avatar = store.presentation("ranch").avatar as { src: string };
+    expect(currentOnly.fileValue(event.files[0].id)).toEqual(registered("chart.png"));
+    const avatar = store.presentations.presentation("ranch").avatar as { src: string };
     expect(
-      withoutToken.fileValue(decodeURIComponent(avatar.src.slice("/api/files/".length))),
+      currentOnly.fileValue(decodeURIComponent(avatar.src.slice("/api/files/".length))),
     ).toEqual(registered("portrait.png"));
     // What it cannot read stays exactly as it was.
     expect(row(store, "SELECT value FROM drafts WHERE bot_id=?", "broken")).toBe(
       '{"attachments":[',
     );
-    expect(store.presentation("other").avatar).toMatchObject({ src: "/api/files/%E0%A4%A" });
+    expect(store.presentations.presentation("other").avatar).toMatchObject({
+      src: "/api/files/%E0%A4%A",
+    });
   });
 
-  it("changes nothing on a second start and without the Hermes token", () => {
+  it("changes nothing on a second start", () => {
     const { store, files } = seeded();
-    store.upgradeFileReferences(files);
+    store.files.upgradeFileReferences(files);
     const snapshot = () =>
       store.db
         .prepare(
@@ -135,21 +141,17 @@ describe("upgrading stored file identifiers", () => {
         )
         .all();
     const before = snapshot();
-    expect(store.upgradeFileReferences(files)).toEqual({ upgraded: 0, unreadable: 3 });
-    expect(store.upgradeFileReferences(fileSigner(store.fileKeys(), undefined))).toEqual({
-      upgraded: 0,
-      unreadable: 3,
-    });
+    expect(store.files.upgradeFileReferences(files)).toEqual({ upgraded: 0, unreadable: 3 });
     expect(snapshot()).toEqual(before);
   });
 
   it("counts a draft entry that is not a file reference and leaves it", () => {
     const store = open();
-    store.user({ id: "one", email: "one@example.test", name: "One" });
+    store.accounts.user({ id: "one", email: "one@example.test", name: "One" });
     store.db
       .prepare("INSERT INTO drafts VALUES(?,?,?)")
       .run("one", "ranch", JSON.stringify({ text: "", attachments: [null, { name: "no id" }] }));
-    expect(store.upgradeFileReferences(fileSigner(store.fileKeys(), token))).toEqual({
+    expect(store.files.upgradeFileReferences(fileSigner(store.files.fileKeys()))).toEqual({
       upgraded: 0,
       unreadable: 2,
     });
@@ -157,10 +159,11 @@ describe("upgrading stored file identifiers", () => {
 
   it("still clears the draft when a device sends the copy it held before the upgrade", () => {
     const store = open();
-    store.user({ id: "one", email: "one@example.test", name: "One" });
-    const held = { text: "Look", attachments: [legacy("photo.png")] };
-    const { draft } = store.saveDraft("one", "ranch", held);
-    store.upgradeFileReferences(fileSigner(store.fileKeys(), token));
+    store.accounts.user({ id: "one", email: "one@example.test", name: "One" });
+    const { older, files } = rotateKey(store);
+    const held = { text: "Look", attachments: [older("photo.png")] };
+    const { draft } = store.drafts.saveDraft("one", "ranch", held);
+    store.files.upgradeFileReferences(files);
     const sent: Submission = {
       requestId: "request",
       botId: "ranch",
@@ -168,9 +171,9 @@ describe("upgrading stored file identifiers", () => {
       ...held,
       draftBaseRevision: draft.revision,
     };
-    store.intent(sent);
-    store.receipt({ requestId: "request", status: "accepted", messageId: "message" });
-    expect(store.draft("one", "ranch")).toMatchObject({
+    store.submissions.intent(sent);
+    store.submissions.receipt({ requestId: "request", status: "accepted", messageId: "message" });
+    expect(store.drafts.draft("one", "ranch")).toMatchObject({
       text: "",
       attachments: [],
       reason: "sent",
@@ -185,23 +188,26 @@ describe("upgrading stored file identifiers", () => {
     ["names no revision", () => ({})],
   ])("clears the draft by content when a device sends its pre-upgrade copy and %s", (_, base) => {
     const store = open();
-    store.user({ id: "one", email: "one@example.test", name: "One" });
-    const held = { text: "Look", attachments: [legacy("photo.png")] };
-    const { draft } = store.saveDraft("one", "ranch", held);
+    store.accounts.user({ id: "one", email: "one@example.test", name: "One" });
+    const { older, files } = rotateKey(store);
+    const held = { text: "Look", attachments: [older("photo.png")] };
+    const { draft } = store.drafts.saveDraft("one", "ranch", held);
     // Another device edits and then restores the same content, so only content equality can clear it.
-    store.saveDraft("one", "ranch", { text: "Look!", attachments: held.attachments });
-    store.saveDraft("one", "ranch", held);
-    store.upgradeFileReferences(fileSigner(store.fileKeys(), token));
-    expect(store.draft("one", "ranch")!.attachments[0]!.id).not.toBe(held.attachments[0]!.id);
-    store.intent({
+    store.drafts.saveDraft("one", "ranch", { text: "Look!", attachments: held.attachments });
+    store.drafts.saveDraft("one", "ranch", held);
+    store.files.upgradeFileReferences(files);
+    expect(store.drafts.draft("one", "ranch")!.attachments[0]!.id).not.toBe(
+      held.attachments[0]!.id,
+    );
+    store.submissions.intent({
       requestId: "request",
       botId: "ranch",
       senderId: "one",
       ...held,
       ...base(draft.revision),
     });
-    store.receipt({ requestId: "request", status: "accepted", messageId: "message" });
-    expect(store.draft("one", "ranch")).toMatchObject({
+    store.submissions.receipt({ requestId: "request", status: "accepted", messageId: "message" });
+    expect(store.drafts.draft("one", "ranch")).toMatchObject({
       text: "",
       attachments: [],
       reason: "sent",
@@ -210,12 +216,13 @@ describe("upgrading stored file identifiers", () => {
 
   it("treats a device saving its pre-upgrade copy as no change", () => {
     const store = open();
-    store.user({ id: "one", email: "one@example.test", name: "One" });
-    const held = { text: "Look", attachments: [legacy("photo.png")] };
-    const { draft } = store.saveDraft("one", "ranch", held);
-    store.upgradeFileReferences(fileSigner(store.fileKeys(), token));
-    const upgraded = store.draft("one", "ranch")!;
-    expect(store.saveDraft("one", "ranch", held, draft.revision)).toEqual({
+    store.accounts.user({ id: "one", email: "one@example.test", name: "One" });
+    const { older, files } = rotateKey(store);
+    const held = { text: "Look", attachments: [older("photo.png")] };
+    const { draft } = store.drafts.saveDraft("one", "ranch", held);
+    store.files.upgradeFileReferences(files);
+    const upgraded = store.drafts.draft("one", "ranch")!;
+    expect(store.drafts.saveDraft("one", "ranch", held, draft.revision)).toEqual({
       saved: true,
       draft: upgraded,
     });
@@ -223,32 +230,34 @@ describe("upgrading stored file identifiers", () => {
 
   it("keeps a draft whose attachment is a different file", () => {
     const store = open();
-    store.user({ id: "one", email: "one@example.test", name: "One" });
-    store.saveDraft("one", "ranch", { text: "Look", attachments: [legacy("other.png")] });
-    store.upgradeFileReferences(fileSigner(store.fileKeys(), token));
-    store.intent({
+    store.accounts.user({ id: "one", email: "one@example.test", name: "One" });
+    const { older, files } = rotateKey(store);
+    store.drafts.saveDraft("one", "ranch", { text: "Look", attachments: [older("other.png")] });
+    store.files.upgradeFileReferences(files);
+    store.submissions.intent({
       requestId: "request",
       botId: "ranch",
       senderId: "one",
       text: "Look",
-      attachments: [legacy("photo.png")],
+      attachments: [older("photo.png")],
     });
-    store.receipt({ requestId: "request", status: "accepted", messageId: "message" });
-    expect(store.draft("one", "ranch")).toMatchObject({ text: "Look" });
+    store.submissions.receipt({ requestId: "request", status: "accepted", messageId: "message" });
+    expect(store.drafts.draft("one", "ranch")).toMatchObject({ text: "Look" });
   });
 
   it("leaves submissions as sent, so a device retrying one with its earlier identifiers matches it", () => {
     const store = open();
-    store.user({ id: "one", email: "one@example.test", name: "One" });
+    store.accounts.user({ id: "one", email: "one@example.test", name: "One" });
+    const { older, files } = rotateKey(store);
     const sent: Submission = {
       requestId: "request",
       botId: "ranch",
       senderId: "one",
       text: "Look",
-      attachments: [legacy("photo.png")],
+      attachments: [older("photo.png")],
     };
-    store.intent(sent);
-    store.upgradeFileReferences(fileSigner(store.fileKeys(), token));
-    expect(store.intent(sent)).toMatchObject({ created: false });
+    store.submissions.intent(sent);
+    store.files.upgradeFileReferences(files);
+    expect(store.submissions.intent(sent)).toMatchObject({ created: false });
   });
 });

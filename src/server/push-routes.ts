@@ -5,8 +5,7 @@ import { apiRoute } from "./api-route.js";
 import { sessionHash, signedIn } from "./auth.js";
 import { deviceIdleMs, deviceIdPattern } from "../shared/device-activity.js";
 import { visibleTo } from "./bot-access.js";
-import { allowedIdentity, type Config } from "./config.js";
-import { decideApproval } from "./conversation-routes.js";
+import type { Config } from "./config.js";
 import { httpError } from "./http-error.js";
 import type { LiveActivities } from "./live-activity.js";
 import { apnsToken, id } from "./schemas.js";
@@ -39,8 +38,9 @@ export function installPushRoutes(
     { body: endpoint },
     async (req, { endpoint, deviceId }) => {
       const userId = signedIn(req).id,
-        registered = store.hasSubscription(userId, endpoint);
-      if (registered && deviceId) store.attachSubscriptionDevice(userId, endpoint, deviceId);
+        registered = store.notifications.hasSubscription(userId, endpoint);
+      if (registered && deviceId)
+        store.notifications.attachSubscriptionDevice(userId, endpoint, deviceId);
       return { registered };
     },
   );
@@ -60,7 +60,7 @@ export function installPushRoutes(
     })
     .strict();
   apiRoute(app, "PUT /devices/activity", { body: activity }, async (req, body) => {
-    store.deviceActivity(
+    store.devices.deviceActivity(
       signedIn(req).id,
       sessionHash(req),
       body.deviceId,
@@ -92,36 +92,7 @@ export function installPushRoutes(
     "POST /push/subscriptions",
     { ...webPush, body: subscription },
     async (req, { deviceId, ...input }) => {
-      store.subscribe(signedIn(req).id, input, deviceId);
-      return { ok: true };
-    },
-  );
-  // A service worker's notification action, such as Decline, has no session or CSRF token. The
-  // single-use token in its push names the person, approval and decision; nothing else is trusted.
-  apiRoute(
-    app,
-    "POST /push/actions",
-    { body: z.object({ token: z.string().regex(/^[A-Za-z0-9_-]{43}$/) }).strict() },
-    async (_req, { token }) => {
-      const action = store.consumePushAction(token);
-      const user = action && store.getUser(action.userId);
-      if (
-        !action ||
-        !user ||
-        !allowedIdentity(config, user) ||
-        !visibleTo(store, action.botId, user.id)
-      )
-        throw httpError(401, "This notification action expired. Open the chat to answer.");
-      if (!(await runtime.capabilities(action.botId)).approvals.supported)
-        throw httpError(409, "Approvals are unavailable");
-      await decideApproval(
-        runtime,
-        store,
-        action.botId,
-        action.approvalId,
-        action.decision,
-        user.id,
-      );
+      store.notifications.subscribe(signedIn(req).id, input, deviceId);
       return { ok: true };
     },
   );
@@ -131,7 +102,7 @@ export function installPushRoutes(
     { ...webPush, body: z.object({ botId: id }) },
     async (req, { botId }) => {
       const eventId = crypto.randomUUID();
-      store.queueNotification(eventId, signedIn(req).id, {
+      store.notifications.queueNotification(eventId, signedIn(req).id, {
         title: "WildBots test",
         body: "Push delivery is connected.",
         url: `/?bot=${encodeURIComponent(botId)}`,
@@ -149,7 +120,7 @@ export function installPushRoutes(
     "DELETE /push/subscriptions",
     { body: z.object({ endpoint: z.string().url() }) },
     async (req, { endpoint }) => {
-      store.unsubscribe(signedIn(req).id, endpoint);
+      store.notifications.unsubscribe(signedIn(req).id, endpoint);
       return { ok: true };
     },
   );
@@ -181,7 +152,7 @@ export function installPushRoutes(
     },
     async (req, body) => {
       const { session, apns } = nativePush(req);
-      store.registerNativeDevice(
+      store.devices.registerNativeDevice(
         signedIn(req).id,
         session,
         body.deviceId,
@@ -201,7 +172,7 @@ export function installPushRoutes(
       body: z.object({ deviceId: z.string().uuid() }).strict(),
     },
     async (req, body) => {
-      store.removeNativeDevice(signedIn(req).id, body.deviceId);
+      store.devices.removeNativeDevice(signedIn(req).id, body.deviceId);
       return { ok: true };
     },
   );
@@ -212,9 +183,12 @@ export function installPushRoutes(
       .strict()
       .parse(req.query);
     const userId = signedIn(req).id;
-    const context = deviceId ? store.liveActivityContext(userId, session, deviceId) : undefined;
+    const context = deviceId
+      ? store.devices.liveActivityContext(userId, session, deviceId)
+      : undefined;
     // The app asks just before starting its own activity after a send; a pushed start would duplicate it.
-    if (deviceId && local) store.liveActivityStartedLocally(userId, session, deviceId, Date.now());
+    if (deviceId && local)
+      store.devices.liveActivityStartedLocally(userId, session, deviceId, Date.now());
     return {
       available: !!config.apns,
       state: await live().state(userId, context, context?.lastState),
@@ -252,7 +226,7 @@ export function installPushRoutes(
       requireOwnScope(body.scope, userId);
       const armed = [...new Set(body.botIds)].filter((botId) => visibleTo(store, botId, userId));
       // The next worker pass replays the current state; a Hermes outage must not fail a saved registration.
-      store.registerLiveActivity(
+      store.devices.registerLiveActivity(
         userId,
         session,
         body.deviceId,
@@ -274,7 +248,7 @@ export function installPushRoutes(
       body: z.object({ deviceId: z.string().uuid(), token: apnsToken }).strict(),
     },
     async (req, body) => {
-      store.dismissLiveActivity(signedIn(req).id, body.deviceId, body.token.toLowerCase());
+      store.devices.dismissLiveActivity(signedIn(req).id, body.deviceId, body.token.toLowerCase());
       return { ok: true };
     },
   );
@@ -290,7 +264,7 @@ export function installPushRoutes(
       const { session, apns } = nativePush(req);
       const userId = signedIn(req).id;
       requireOwnScope(body.scope, userId);
-      store.registerLiveActivityStart(
+      store.devices.registerLiveActivityStart(
         userId,
         session,
         body.deviceId,
@@ -311,7 +285,7 @@ export function installPushRoutes(
       body: z.object({ deviceId: z.string().uuid() }).strict(),
     },
     async (req, body) => {
-      store.removeLiveActivityStart(signedIn(req).id, body.deviceId);
+      store.devices.removeLiveActivityStart(signedIn(req).id, body.deviceId);
       return { ok: true };
     },
   );
@@ -323,7 +297,7 @@ export function installPushRoutes(
       if (!(await runtime.listBots()).some((bot) => bot.id === botId))
         throw httpError(404, "Bot not found");
       const eventId = crypto.randomUUID();
-      store.queueNotification(eventId, signedIn(req).id, {
+      store.notifications.queueNotification(eventId, signedIn(req).id, {
         title: "WildBots test",
         body: "Push delivery is connected.",
         url: `/?bot=${encodeURIComponent(botId)}`,

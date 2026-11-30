@@ -2,8 +2,6 @@ import { randomBytes } from "node:crypto";
 import { InvalidInput, NotFound } from "../../shared/errors.js";
 import type { ManagedBotRecord } from "../../shared/harness.js";
 import type {
-  ConnectionRequestResult,
-  ConnectionRequestSettle,
   IntegrationCatalog,
   IntegrationCategory,
   IntegrationConnection,
@@ -121,7 +119,6 @@ export interface NativeIntegrationsHandler {
   handle(
     input: IntegrationRequest,
   ): Promise<IntegrationCatalog | IntegrationConnection | IntegrationFlow | { ok: true }>;
-  settleConnectionRequest(input: ConnectionRequestSettle): Promise<ConnectionRequestResult>;
   mcpServersForBot(botId: string): HarnessMcpServerSpec[];
   prepareMcpServersForBot(
     botId: string,
@@ -1079,12 +1076,6 @@ export function createNativeIntegrationsHandler({
     }
   }
 
-  async function settleConnectionRequest(
-    _input: ConnectionRequestSettle,
-  ): Promise<ConnectionRequestResult> {
-    return { status: "expired" };
-  }
-
   function toHarnessSpec(server: StoredMcpServer): HarnessMcpServerSpec | undefined {
     const token = activeTokenFor(server);
     // Never send stored bearer or OAuth credentials over plaintext non-loopback HTTP.
@@ -1191,7 +1182,6 @@ export function createNativeIntegrationsHandler({
 
   return {
     handle,
-    settleConnectionRequest,
     mcpServersForBot,
     prepareMcpServersForBot,
     envForBot,

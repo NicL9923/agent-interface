@@ -1,5 +1,4 @@
 import { z } from "zod";
-import { terminalCommandPattern } from "../../shared/computer.js";
 import {
   screenshotResult,
   toolDefinition,
@@ -183,6 +182,9 @@ export type ComputerHandoffRequest = (
 ) => Promise<ComputerHandoffOutcome>;
 
 const handoffName = "computer_request_handoff";
+const visibleCardTextPattern =
+  // oxlint-disable-next-line no-control-regex -- control characters are exactly what this refuses
+  /^[^\x00-\x1f\x7f-\x9f\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]{1,500}$/;
 const cardText = (limit: number) =>
   z
     .string()
@@ -191,7 +193,7 @@ const cardText = (limit: number) =>
     .max(limit)
     // Validate visible characters at runtime rather than advertising a JS-only \uXXXX regex
     // pattern in JSON Schema, which RE2/Go JSON Schema validators reject.
-    .refine((value) => terminalCommandPattern.test(value), "Use visible characters.");
+    .refine((value) => visibleCardTextPattern.test(value), "Use visible characters.");
 const handoffSchema = z.strictObject({ reason: cardText(200), what_to_do: cardText(300) });
 const handoffDefinition = toolDefinition(
   handoffName,

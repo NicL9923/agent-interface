@@ -5,22 +5,20 @@ import { routineRoomId } from "../shared/collaboration.js";
 import type { RequireCapability, Runtime } from "../shared/types.js";
 import { apiRoute } from "./api-route.js";
 import { signedIn } from "./auth.js";
-import { assertNothingOmittedFor, routineById, visibleTo, type Roster } from "./bot-access.js";
-import { isIncomplete } from "./unknown-roster.js";
+import { routineById, visibleTo, type Roster } from "./bot-access.js";
 import {
   assertDeliveryPrivate,
   assertMainOwnChat,
   routineRooms,
   routinesFor,
+  serialDelivery,
 } from "./collaboration.js";
 import { allowedIdentity, type Config } from "./config.js";
-import { routineTargetsAfter } from "./delivery-targets.js";
 import { assertRoutineEditable } from "./experience.js";
 import { httpError } from "./http-error.js";
-import { serialDelivery } from "./routine-delivery.js";
 import { id } from "./schemas.js";
 import type { Store } from "./store.js";
-import { assertNoMarker, assertNotManaged, managedRoutineKind } from "./main-assistant.js";
+import { assertNotManaged, managedRoutineKind } from "./main-assistant.js";
 
 /** Listing, creating, changing and deleting routines. Running, pausing and trials live in experience.ts. */
 export function installRoutineRoutes(
@@ -44,10 +42,7 @@ export function installRoutineRoutes(
     await requireCapability("routines", undefined);
     const userId = signedIn(req).id;
     const all = await runtime.routines();
-    // A list missing someone's routines because their runtime failed is refused, never shown as everything.
-    await assertNothingOmittedFor(all, runtime, store, userId);
-    // Adoption settles which assistants hold a legacy routine ID, so it waits for a list from every runtime.
-    if (!isIncomplete(all)) store.adoptLegacyRecipients(all);
+    store.routines.adoptLegacyRecipients(all);
     return routinesFor(
       runtime,
       store,
@@ -59,7 +54,7 @@ export function installRoutineRoutes(
           const managed = managedRoutineKind(store, r);
           return {
             ...r,
-            recipientIds: store.getRoutineRecipients(r.botId, r.id),
+            recipientIds: store.routines.getRoutineRecipients(r.botId, r.id),
             ...(managed ? { managed } : {}),
           };
         }),
@@ -106,7 +101,6 @@ export function installRoutineRoutes(
     if (routineId && (!previous || previous.botId !== input.botId))
       throw httpError(404, "Routine not found");
     if (previous) assertNotManaged(store, previous);
-    assertNoMarker(input.prompt);
     // Compare against native state before forwarding updates. This also preserves
     // uneditable settings and avoids revalidating an untouched, missing script/source.
     for (const key of [
@@ -135,13 +129,6 @@ export function installRoutineRoutes(
       throw httpError(
         400,
         "Add instructions, a skill, or a profile script for this routine to run.",
-      );
-    // 41dfcf2c dashboard _cron_string_list converts [] to None. Do not turn a
-    // deliberate zero-tool restriction into unrestricted access silently.
-    if (Array.isArray(input.enabledToolsets) && input.enabledToolsets.length === 0)
-      throw httpError(
-        400,
-        "Select at least one toolset or use profile tools. This Hermes dashboard cannot save an empty toolset allowlist.",
       );
     if (
       input.contextFrom?.some(
@@ -175,13 +162,13 @@ export function installRoutineRoutes(
     }
     if (
       input.recipientIds.some((id) => {
-        const user = store.getUser(id);
+        const user = store.accounts.getUser(id);
         return !user || !allowedIdentity(config, user);
       })
     )
       throw httpError(400, "Routine recipients must be signed-in household members");
     // Nobody else would ever receive a private assistant's results, so do not pretend they will.
-    const owner = store.presentation(input.botId);
+    const owner = store.presentations.presentation(input.botId);
     if (
       owner.shared === false &&
       owner.ownerId &&
@@ -206,26 +193,17 @@ export function installRoutineRoutes(
         if (rooms === undefined) delete input.roomIds;
         else input.roomIds = rooms;
       }
-      // A main assistant's routine posts only in its own chat, paused or not, so it never waits to leak on a resume.
-      assertMainOwnChat(
-        store,
-        input.botId,
-        routineTargetsAfter(current, input.botId, input.roomIds),
-      );
-      // An enabled routine delivers, so every room it will post in is checked, including any its owner
-      // cannot see and any written outside the app, even when this save changes none of them.
+      const nextRooms = input.roomIds ?? current?.roomIds ?? [];
+      // A main assistant's routine posts only in its own chat, paused or not.
+      assertMainOwnChat(store, input.botId, nextRooms);
+      // An enabled routine delivers, so every room it will post in is checked.
       if (input.enabled) {
-        await assertDeliveryPrivate(
-          runtime,
-          store,
-          input.botId,
-          routineTargetsAfter(current, input.botId, input.roomIds),
-        );
+        await assertDeliveryPrivate(runtime, store, input.botId, nextRooms);
       }
       return runtime.saveRoutine(input, routineId);
     });
-    if (routineId) store.adoptLegacyRecipients(all);
-    store.routineRecipients(input.botId, routine.id, input.recipientIds);
+    if (routineId) store.routines.adoptLegacyRecipients(all);
+    store.routines.routineRecipients(input.botId, routine.id, input.recipientIds);
     const [saved] = await routinesFor(runtime, store, roster, userId, [
       { ...effective, ...routine, recipientIds: input.recipientIds },
     ]);
@@ -261,24 +239,15 @@ export function installRoutineRoutes(
   apiRoute(app, "DELETE /routines/:id", {}, async (req) => {
     // The ID names its assistant only once the routines are read, so the default runtime answers first.
     await requireCapability("routines", undefined);
-    // Hermes lets two assistants hold jobs with one ID, so the ID means the copy this person can see,
-    // and Hermes is told its assistant. Without that, Hermes picks the copy itself, which may be hidden.
-    const routine = routineById(await runtime.routines(), req.params.id, store, signedIn(req).id);
-    if (!routine) throw httpError(404, "Routine not found");
-    await requireCapability("routines", routine.botId);
-    assertNotManaged(store, routine);
-    await assertRoutineEditable(runtime, store, routine.id, routine.botId);
-    // Hermes treats the profile as a hint and deletes another assistant's copy when this one is gone
-    // (hermes_cli/web_routers/cron.py _job_owner_profile), and nothing in it deletes strictly by profile
-    // without changing the add-on. So deletions run one at a time with the other routine changes, and
-    // each reads the routines again just before, deleting nothing unless this assistant's copy is still there.
+    const userId = signedIn(req).id;
     await serialDelivery(store, async () => {
-      const all = await runtime.routines(routine.botId);
-      if (!all.some((other) => other.id === routine.id && other.botId === routine.botId))
-        throw httpError(404, "Routine not found");
-      store.adoptLegacyRecipients(all);
+      const routine = routineById(await runtime.routines(), req.params.id, store, userId);
+      if (!routine) throw httpError(404, "Routine not found");
+      await requireCapability("routines", routine.botId);
+      assertNotManaged(store, routine);
+      await assertRoutineEditable(runtime, store, routine.id, routine.botId);
       await runtime.deleteRoutine(routine.id, routine.botId);
-      store.routineRecipients(routine.botId, routine.id, []);
+      store.routines.routineRecipients(routine.botId, routine.id, []);
     });
     return { ok: true };
   });

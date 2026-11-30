@@ -47,7 +47,6 @@ type Push = {
 let clock: number, store: Store, pushes: Push[], failure: Error | undefined;
 let bots: Bot[],
   conversations: Record<string, Partial<Conversation["activity"]>>,
-  approvals: Record<string, Conversation["approvals"]>,
   live: LiveActivities;
 let duringSend: (() => void) | undefined;
 const bot = (id: string, activity: ActivityState = "idle", extra: Partial<Bot> = {}): Bot => ({
@@ -70,7 +69,15 @@ const set = (
   conversations[id] = { state, ...extra };
 };
 const register = (userId: string, armed: string[] = [], token = userId.repeat(32).slice(0, 64)) =>
-  store.registerLiveActivity(userId, userId, `${userId}-device`, token, "sandbox", armed, clock);
+  store.devices.registerLiveActivity(
+    userId,
+    userId,
+    `${userId}-device`,
+    token,
+    "sandbox",
+    armed,
+    clock,
+  );
 const tick = async (ms = 0) => {
   clock += ms;
   await live.tick();
@@ -83,13 +90,12 @@ beforeEach(() => {
   clock = Date.parse("2026-10-16T12:00:00Z");
   store = new Store(":memory:");
   for (const id of ["one", "two"]) {
-    store.user({ id, name: id, email: `${id}@example.test` });
+    store.accounts.user({ id, name: id, email: `${id}@example.test` });
     // The store prunes sessions by real time, not this test's fixed clock, so they must outlive today.
-    store.nativeSession(id, id, Date.now() + 7 * 86400000);
+    store.accounts.nativeSession(id, id, Date.now() + 7 * 86400000);
   }
   bots = [bot("kitchen"), bot("garden"), bot("secret")];
   conversations = {};
-  approvals = {};
   pushes = [];
   failure = undefined;
   duringSend = undefined;
@@ -102,7 +108,6 @@ beforeEach(() => {
       return {
         botId,
         messages: [],
-        approvals: approvals[botId] ?? [],
         files: [],
         activity: { state: "idle", ...conversations[botId] },
       } as Conversation;
@@ -125,7 +130,7 @@ beforeEach(() => {
 describe("aggregate Live Activity", () => {
   it("holds disconnected work through other rows and ends only after a fresh completion", async () => {
     bots = ["barn", "a", "b", "c", "d"].map((id) => bot(id));
-    store.savePreferences("one", {
+    store.personalState.savePreferences("one", {
       ...defaultPreferences,
       followBots: bots.map((value) => value.id),
     });
@@ -154,7 +159,7 @@ describe("aggregate Live Activity", () => {
   });
 
   it("holds work when a conversation read fails despite an idle roster", async () => {
-    store.savePreferences("one", { ...defaultPreferences, followBots: ["kitchen"] });
+    store.personalState.savePreferences("one", { ...defaultPreferences, followBots: ["kitchen"] });
     set("kitchen", "working");
     register("one");
     await tick();
@@ -176,7 +181,7 @@ describe("aggregate Live Activity", () => {
 
   it("keeps the heartbeat while a running assistant past the fourth row is still fresh", async () => {
     bots = ["a", "b", "c", "d", "fresh"].map((id) => bot(id));
-    store.savePreferences("one", {
+    store.personalState.savePreferences("one", {
       ...defaultPreferences,
       followBots: bots.map((value) => value.id),
     });
@@ -212,8 +217,8 @@ describe("aggregate Live Activity", () => {
   });
 
   it("drops a long unknown registration without sending a finished event", async () => {
-    store.savePreferences("one", { ...defaultPreferences, followBots: ["kitchen"] });
-    store.registerLiveActivityStart(
+    store.personalState.savePreferences("one", { ...defaultPreferences, followBots: ["kitchen"] });
+    store.devices.registerLiveActivityStart(
       "one",
       "one",
       "one-device",
@@ -232,21 +237,27 @@ describe("aggregate Live Activity", () => {
     };
     await tick(15_000);
     await tick(8 * 60 * 60_000 - 1);
-    expect(store.liveActivities("sandbox", clock)).toHaveLength(1);
+    expect(store.devices.liveActivities("sandbox", clock)).toHaveLength(1);
     clock += 1;
-    const context = store.liveActivityContext("one", "one", "one-device")!;
+    const context = store.devices.liveActivityContext("one", "one", "one-device")!;
     expect((await live.state("one", context, context.lastState)).title).toBe("Status unavailable");
     await tick();
     expect(pushes.every((push) => push.payload.aps.event !== "end")).toBe(true);
-    expect(store.liveActivities("sandbox", clock)).toHaveLength(0);
-    store.savePreferences("one", { ...defaultPreferences, followBots: ["kitchen", "garden"] });
+    expect(store.devices.liveActivities("sandbox", clock)).toHaveLength(0);
+    store.personalState.savePreferences("one", {
+      ...defaultPreferences,
+      followBots: ["kitchen", "garden"],
+    });
     set("garden", "working");
     await tick(5_000);
     expect(last().payload.aps.event).toBe("start");
   });
 
   it("does not resurrect expired unknown work while another assistant runs", async () => {
-    store.savePreferences("one", { ...defaultPreferences, followBots: ["kitchen", "garden"] });
+    store.personalState.savePreferences("one", {
+      ...defaultPreferences,
+      followBots: ["kitchen", "garden"],
+    });
     set("kitchen", "working");
     set("garden", "working");
     register("one");
@@ -263,7 +274,7 @@ describe("aggregate Live Activity", () => {
     set("garden", "idle");
     await tick(15_000);
     expect(pushes.every((push) => push.payload.aps.event !== "end")).toBe(true);
-    expect(store.liveActivities("sandbox", clock)).toHaveLength(0);
+    expect(store.devices.liveActivities("sandbox", clock)).toHaveLength(0);
   });
 
   it("follows a sent message from starting to working to done, then ends with the result", async () => {
@@ -281,7 +292,7 @@ describe("aggregate Live Activity", () => {
     });
     expect(last().priority).toBe(5);
 
-    store.participate("run-1", "one");
+    store.submissions.participate("run-1", "one");
     set("kitchen", "working", { runId: "run-1", detail: "  Using   web_search " });
     await tick(5_000);
     expect(pushes).toHaveLength(1); // A plain phase change waits out the 15-second throttle.
@@ -310,7 +321,7 @@ describe("aggregate Live Activity", () => {
       activeCount: 0,
       rows: [{ phase: "done", detail: "Dinner is planned." }],
     });
-    expect(store.liveActivities("sandbox", clock)).toHaveLength(0);
+    expect(store.devices.liveActivities("sandbox", clock)).toHaveLength(0);
   });
 
   it("shows a run that finished between two looks as done", async () => {
@@ -345,7 +356,10 @@ describe("aggregate Live Activity", () => {
   });
 
   it("puts waiting work first, raises its priority and keeps finished rows beside running work", async () => {
-    store.savePreferences("one", { ...defaultPreferences, followBots: ["kitchen", "garden"] });
+    store.personalState.savePreferences("one", {
+      ...defaultPreferences,
+      followBots: ["kitchen", "garden"],
+    });
     set("kitchen", "working");
     set("garden", "working");
     register("one");
@@ -377,37 +391,14 @@ describe("aggregate Live Activity", () => {
     expect(rows()).toEqual(["garden:waiting"]);
   });
 
-  it("names a waiting row's pending approval so the Lock Screen can decline it", async () => {
-    store.savePreferences("one", { ...defaultPreferences, followBots: ["kitchen", "garden"] });
-    approvals.kitchen = [
-      { id: "old", title: "Done", detail: "", status: "denied" },
-      { id: "request-7", title: "Run", detail: "secret", status: "pending" },
-    ];
-    set("kitchen", "waiting");
-    approvals.garden = [{ id: "x".repeat(201), title: "Run", detail: "", status: "pending" }];
-    set("garden", "waiting");
-    register("one");
-    await tick();
-    const shown = last().payload.aps["content-state"].rows;
-    expect(shown.find((row) => row.botId === "kitchen")).toMatchObject({ approvalId: "request-7" });
-    // Never what it would run, and an ID that cannot travel intact gets no button.
-    expect(JSON.stringify(shown)).not.toContain("secret");
-    expect(shown.find((row) => row.botId === "garden")).not.toHaveProperty("approvalId");
-    set("kitchen", "working");
-    await tick(15_000);
-    expect(
-      last().payload.aps["content-state"].rows.find((row) => row.botId === "kitchen"),
-    ).not.toHaveProperty("approvalId");
-  });
-
   it("shows only assistants this person sent to or follows, and a private one only to its owner", async () => {
     store.db.prepare("INSERT INTO bot_presentation VALUES(?,?,?,?)").run("secret", "two", 0, null);
-    store.participate("run-k", "two");
-    store.participate("run-s", "one");
+    store.submissions.participate("run-k", "two");
+    store.submissions.participate("run-s", "one");
     set("kitchen", "working", { runId: "run-k" });
     set("secret", "working", { runId: "run-s" });
     set("garden", "thinking", { runId: "run-g" });
-    store.savePreferences("two", { ...defaultPreferences, followBots: ["garden"] });
+    store.personalState.savePreferences("two", { ...defaultPreferences, followBots: ["garden"] });
     register("one");
     register("two");
     await tick();
@@ -419,31 +410,31 @@ describe("aggregate Live Activity", () => {
   });
 
   it("forgets a rejected token and backs off a failing one without losing the change", async () => {
-    store.savePreferences("one", { ...defaultPreferences, followBots: ["kitchen"] });
+    store.personalState.savePreferences("one", { ...defaultPreferences, followBots: ["kitchen"] });
     set("kitchen", "working");
     register("one");
     failure = new ApnsError("APNs outage", 503);
     await expect(tick()).resolves.toBeUndefined();
-    expect(store.liveActivities("sandbox", clock)).toHaveLength(0);
-    expect(store.liveActivities("sandbox", clock + 15_000)).toHaveLength(1);
+    expect(store.devices.liveActivities("sandbox", clock)).toHaveLength(0);
+    expect(store.devices.liveActivities("sandbox", clock + 15_000)).toHaveLength(1);
     failure = undefined;
     await tick(15_000);
     expect(rows()).toEqual(["kitchen:working"]);
     failure = new ApnsError("Gone", 410);
     set("kitchen", "waiting");
     await tick(1000);
-    expect(store.liveActivities("sandbox", clock + 3_600_000)).toHaveLength(0);
+    expect(store.devices.liveActivities("sandbox", clock + 3_600_000)).toHaveLength(0);
   });
 
   it("replays the current state when the device registers a new token", async () => {
-    store.savePreferences("one", { ...defaultPreferences, followBots: ["kitchen"] });
+    store.personalState.savePreferences("one", { ...defaultPreferences, followBots: ["kitchen"] });
     set("kitchen", "working");
     register("one", [], "ab".repeat(32));
     await tick();
     register("one", [], "cd".repeat(32));
     await tick(1000);
     expect(pushes.map((push) => push.token)).toEqual(["ab".repeat(32), "cd".repeat(32)]);
-    expect(store.liveActivities("sandbox", clock)).toHaveLength(1);
+    expect(store.devices.liveActivities("sandbox", clock)).toHaveLength(1);
   });
 
   it.each([undefined, 410, 413, 400])(
@@ -456,7 +447,7 @@ describe("aggregate Live Activity", () => {
         failure = new ApnsError("Old activity rejected", statusCode, "BadDeviceToken");
       duringSend = () => register("one", ["kitchen"], replacement);
       await tick();
-      expect(store.liveActivities("sandbox", clock)).toMatchObject([
+      expect(store.devices.liveActivities("sandbox", clock)).toMatchObject([
         { token: replacement, armed: ["kitchen"], sentAt: 0 },
       ]);
       failure = undefined;
@@ -470,11 +461,11 @@ describe("aggregate Live Activity", () => {
   it("preserves device grace and observed work across foreground re-registration", async () => {
     register("one", ["kitchen"]);
     await tick();
-    const initial = store.liveActivities("sandbox", clock)[0];
+    const initial = store.devices.liveActivities("sandbox", clock)[0];
     await tick(15_000);
-    const remembered = store.liveActivities("sandbox", clock)[0];
+    const remembered = store.devices.liveActivities("sandbox", clock)[0];
     register("one");
-    const context = store.liveActivityContext("one", "one", "one-device")!;
+    const context = store.devices.liveActivityContext("one", "one", "one-device")!;
     expect(context).toMatchObject({
       armed: ["kitchen"],
       armedAt: initial.armedAt,
@@ -484,14 +475,16 @@ describe("aggregate Live Activity", () => {
       activeCount: 1,
       rows: [{ phase: "starting", since: initial.armedAt / 1000 }],
     });
-    expect(store.liveActivityContext("two", "two", "one-device")).toBeUndefined();
-    expect(store.liveActivityContext("one", "another-session", "one-device")).toBeUndefined();
-    store.participate("run", "one");
+    expect(store.devices.liveActivityContext("two", "two", "one-device")).toBeUndefined();
+    expect(
+      store.devices.liveActivityContext("one", "another-session", "one-device"),
+    ).toBeUndefined();
+    store.submissions.participate("run", "one");
     set("kitchen", "working", { runId: "run" });
     await tick(15_000);
-    const working = store.liveActivities("sandbox", clock)[0];
+    const working = store.devices.liveActivities("sandbox", clock)[0];
     register("one");
-    expect(store.liveActivities("sandbox", clock)[0]).toMatchObject({
+    expect(store.devices.liveActivities("sandbox", clock)[0]).toMatchObject({
       lastState: working.lastState,
       sentState: working.sentState,
       sentAt: working.sentAt,
@@ -512,7 +505,10 @@ describe("aggregate Live Activity", () => {
         },
       }),
     );
-    store.savePreferences("one", { ...defaultPreferences, followBots: bots.map((bot) => bot.id) });
+    store.personalState.savePreferences("one", {
+      ...defaultPreferences,
+      followBots: bots.map((bot) => bot.id),
+    });
     for (const bot of bots) conversations[bot.id] = { state: "working", detail: "🐎".repeat(2000) };
     register("one");
     await tick();
@@ -522,11 +518,14 @@ describe("aggregate Live Activity", () => {
     failure = new ApnsError("PayloadTooLarge", 413);
     set(bots[0].id, "waiting");
     await tick(1000);
-    expect(store.liveActivities("sandbox", clock + 3_600_000)).toHaveLength(0);
+    expect(store.devices.liveActivities("sandbox", clock + 3_600_000)).toHaveLength(0);
   });
 
   it("starts a finished assistant again without discarding another assistant's running row", async () => {
-    store.savePreferences("one", { ...defaultPreferences, followBots: ["kitchen", "garden"] });
+    store.personalState.savePreferences("one", {
+      ...defaultPreferences,
+      followBots: ["kitchen", "garden"],
+    });
     set("kitchen", "working");
     set("garden", "working");
     register("one");
@@ -535,7 +534,7 @@ describe("aggregate Live Activity", () => {
     await tick(15_000);
     expect(rows()).toEqual(["garden:working", "kitchen:done"]);
     register("one", ["kitchen"]);
-    const context = store.liveActivityContext("one", "one", "one-device")!;
+    const context = store.devices.liveActivityContext("one", "one", "one-device")!;
     const current = await live.state("one", context, context.lastState);
     expect(current.activeCount).toBe(2);
     expect(current.rows.map((row) => `${row.botId}:${row.phase}`)).toContain("kitchen:starting");
@@ -546,8 +545,8 @@ describe("aggregate Live Activity", () => {
 
   it("removes the registration with its native session", () => {
     register("one");
-    store.deleteNativeSession("one");
-    expect(store.liveActivities("sandbox", clock)).toHaveLength(0);
+    store.accounts.deleteNativeSession("one");
+    expect(store.devices.liveActivities("sandbox", clock)).toHaveLength(0);
   });
 });
 
@@ -555,15 +554,18 @@ describe("push-to-start", () => {
   const startToken = "ef".repeat(32),
     scope = Buffer.from("https://wildbots.example|one").toString("base64url");
   const registerStart = (token = startToken) =>
-    store.registerLiveActivityStart("one", "one", "one-device", token, "sandbox", scope);
+    store.devices.registerLiveActivityStart("one", "one", "one-device", token, "sandbox", scope);
   const starts = () => pushes.filter((push) => push.payload.aps.event === "start");
   const covered = () =>
-    store
+    store.devices
       .liveActivityStarts("sandbox", clock)[0]
       .started.map((run) => run.botId)
       .sort();
   beforeEach(() =>
-    store.savePreferences("one", { ...defaultPreferences, followBots: ["kitchen", "garden"] }),
+    store.personalState.savePreferences("one", {
+      ...defaultPreferences,
+      followBots: ["kitchen", "garden"],
+    }),
   );
 
   it("starts the activity once when work begins away from the app, then updates it once the app registers it", async () => {
@@ -608,7 +610,7 @@ describe("push-to-start", () => {
     await tick();
     expect(starts()).toEqual([]);
     // Dismissing the app-started activity removes its registration.
-    store.removeLiveActivity("one", "one-device", "one".repeat(32).slice(0, 64));
+    store.devices.removeLiveActivity("one", "one-device", "one".repeat(32).slice(0, 64));
     await tick(5_000);
     expect(starts()).toEqual([]);
     set("garden", "thinking");
@@ -624,7 +626,7 @@ describe("push-to-start", () => {
     // The person dismissed it, so Apple refuses the first update and the registration is forgotten.
     failure = new ApnsError("Gone", 410);
     await tick();
-    expect(store.liveActivities("sandbox", clock + 3_600_000)).toHaveLength(0);
+    expect(store.devices.liveActivities("sandbox", clock + 3_600_000)).toHaveLength(0);
     failure = undefined;
     await tick(5_000);
     expect(starts()).toEqual([]);
@@ -636,7 +638,7 @@ describe("push-to-start", () => {
     set("kitchen", "working");
     const token = "one".repeat(32).slice(0, 64);
     register("one", [], token);
-    store.dismissLiveActivity("one", "one-device", token);
+    store.devices.dismissLiveActivity("one", "one-device", token);
     const roster = live["runtime"].listBots;
     live["runtime"].listBots = async () => {
       throw new Error("Hermes is restarting");
@@ -646,7 +648,7 @@ describe("push-to-start", () => {
     await tick(5_000);
     expect(starts()).toEqual([]);
     expect(covered()).toEqual(["kitchen"]);
-    expect(store.liveActivityStarts("sandbox", clock)[0].dismissed).toBe(false);
+    expect(store.devices.liveActivityStarts("sandbox", clock)[0].dismissed).toBe(false);
     // Work that begins afterwards still starts the activity.
     set("garden", "working");
     await tick(5_000);
@@ -664,7 +666,7 @@ describe("push-to-start", () => {
     expect(pushes.at(-1)?.payload.aps.event).toBe("end");
     // The app's DELETE for that ended activity arrives after new work began.
     set("garden", "working");
-    store.dismissLiveActivity("one", "one-device", token);
+    store.devices.dismissLiveActivity("one", "one-device", token);
     await tick(5_000);
     expect(starts()).toHaveLength(1);
     expect(rows()).toEqual(["garden:working"]);
@@ -676,7 +678,7 @@ describe("push-to-start", () => {
     set("garden", "working");
     const token = "one".repeat(32).slice(0, 64);
     register("one", [], token);
-    store.dismissLiveActivity("one", "one-device", token);
+    store.devices.dismissLiveActivity("one", "one-device", token);
     await tick();
     expect(covered()).toEqual(["garden", "kitchen"]);
     set("kitchen", "idle");
@@ -694,9 +696,9 @@ describe("push-to-start", () => {
     set("garden", "working", { runId: "run-g" });
     const token = "one".repeat(32).slice(0, 64);
     register("one", [], token);
-    store.dismissLiveActivity("one", "one-device", token);
+    store.devices.dismissLiveActivity("one", "one-device", token);
     await tick();
-    expect(store.liveActivityStarts("sandbox", clock)[0].started).toEqual(
+    expect(store.devices.liveActivityStarts("sandbox", clock)[0].started).toEqual(
       expect.arrayContaining([{ botId: "kitchen", runId: "run-1" }]),
     );
     set("kitchen", "working", { runId: "run-2" });
@@ -709,7 +711,7 @@ describe("push-to-start", () => {
     set("kitchen", "working", { runId: "run-1" });
     const token = "one".repeat(32).slice(0, 64);
     register("one", [], token);
-    store.dismissLiveActivity("one", "one-device", token);
+    store.devices.dismissLiveActivity("one", "one-device", token);
     await tick();
     const read = live["runtime"].conversation;
     live["runtime"].conversation = async (botId, options) => {
@@ -717,7 +719,7 @@ describe("push-to-start", () => {
       return read(botId, options);
     };
     await tick(5_000);
-    expect(store.liveActivityStarts("sandbox", clock)[0].started).toEqual([
+    expect(store.devices.liveActivityStarts("sandbox", clock)[0].started).toEqual([
       { botId: "kitchen", runId: "run-1" },
     ]);
     live["runtime"].conversation = read;
@@ -728,12 +730,12 @@ describe("push-to-start", () => {
 
   it("keeps a dismissed run covered for a participant while its conversation cannot be read", async () => {
     registerStart();
-    store.savePreferences("one", { ...defaultPreferences, followBots: [] });
-    store.participate("run-1", "one");
+    store.personalState.savePreferences("one", { ...defaultPreferences, followBots: [] });
+    store.submissions.participate("run-1", "one");
     set("kitchen", "working", { runId: "run-1" });
     const token = "one".repeat(32).slice(0, 64);
     register("one", [], token);
-    store.dismissLiveActivity("one", "one-device", token);
+    store.devices.dismissLiveActivity("one", "one-device", token);
     await tick();
     const read = live["runtime"].conversation;
     live["runtime"].conversation = async (botId, options) => {
@@ -741,7 +743,7 @@ describe("push-to-start", () => {
       return read(botId, options);
     };
     await tick(5_000);
-    expect(store.liveActivityStarts("sandbox", clock)[0].started).toEqual([
+    expect(store.devices.liveActivityStarts("sandbox", clock)[0].started).toEqual([
       { botId: "kitchen", runId: "run-1" },
     ]);
     live["runtime"].conversation = read;
@@ -751,12 +753,12 @@ describe("push-to-start", () => {
 
   it("keeps an unreadable covered run through a start for another assistant", async () => {
     registerStart();
-    store.savePreferences("one", { ...defaultPreferences, followBots: ["garden"] });
-    store.participate("run-1", "one");
+    store.personalState.savePreferences("one", { ...defaultPreferences, followBots: ["garden"] });
+    store.submissions.participate("run-1", "one");
     set("kitchen", "working", { runId: "run-1" });
     const token = "one".repeat(32).slice(0, 64);
     register("one", [], token);
-    store.dismissLiveActivity("one", "one-device", token);
+    store.devices.dismissLiveActivity("one", "one-device", token);
     await tick();
     const read = live["runtime"].conversation;
     live["runtime"].conversation = async (botId, options) => {
@@ -775,13 +777,13 @@ describe("push-to-start", () => {
 
   it("covers an unreadable dismissed assistant even while another assistant has an active run", async () => {
     registerStart();
-    store.savePreferences("one", { ...defaultPreferences, followBots: ["garden"] });
-    store.participate("run-k", "one");
+    store.personalState.savePreferences("one", { ...defaultPreferences, followBots: ["garden"] });
+    store.submissions.participate("run-k", "one");
     set("kitchen", "working", { runId: "run-k" });
     set("garden", "working", { runId: "run-g" });
     const token = "one".repeat(32).slice(0, 64);
     register("one", [], token);
-    store.dismissLiveActivity("one", "one-device", token);
+    store.devices.dismissLiveActivity("one", "one-device", token);
     const read = live["runtime"].conversation;
     live["runtime"].conversation = async (botId, options) => {
       if (botId === "kitchen") throw new Error("Hermes could not read the conversation");
@@ -792,7 +794,7 @@ describe("push-to-start", () => {
     live["runtime"].conversation = read;
     await tick(5_000);
     expect(starts()).toEqual([]);
-    expect(store.liveActivityStarts("sandbox", clock)[0].started).toEqual(
+    expect(store.devices.liveActivityStarts("sandbox", clock)[0].started).toEqual(
       expect.arrayContaining([
         { botId: "kitchen", runId: "run-k" },
         { botId: "garden", runId: "run-g" },
@@ -802,12 +804,12 @@ describe("push-to-start", () => {
 
   it("covers a run dismissed while its conversation could not be read once it can be", async () => {
     registerStart();
-    store.savePreferences("one", { ...defaultPreferences, followBots: [] });
-    store.participate("run-1", "one");
+    store.personalState.savePreferences("one", { ...defaultPreferences, followBots: [] });
+    store.submissions.participate("run-1", "one");
     set("kitchen", "working", { runId: "run-1" });
     const token = "one".repeat(32).slice(0, 64);
     register("one", [], token);
-    store.dismissLiveActivity("one", "one-device", token);
+    store.devices.dismissLiveActivity("one", "one-device", token);
     const read = live["runtime"].conversation;
     live["runtime"].conversation = async (botId, options) => {
       if (botId === "kitchen") throw new Error("Hermes could not read the conversation");
@@ -817,7 +819,7 @@ describe("push-to-start", () => {
     live["runtime"].conversation = read;
     await tick(5_000);
     expect(starts()).toEqual([]);
-    expect(store.liveActivityStarts("sandbox", clock)[0].started).toEqual([
+    expect(store.devices.liveActivityStarts("sandbox", clock)[0].started).toEqual([
       { botId: "kitchen", runId: "run-1" },
     ]);
   });
@@ -827,12 +829,12 @@ describe("push-to-start", () => {
     set("kitchen", "working");
     const token = "one".repeat(32).slice(0, 64);
     register("one", [], token);
-    store.dismissLiveActivity("one", "one-device", token);
+    store.devices.dismissLiveActivity("one", "one-device", token);
     await tick();
     set("kitchen", "working", { runId: "run-1" });
     await tick(5_000);
     expect(starts()).toEqual([]);
-    expect(store.liveActivityStarts("sandbox", clock)[0].started).toEqual([
+    expect(store.devices.liveActivityStarts("sandbox", clock)[0].started).toEqual([
       { botId: "kitchen", runId: "run-1" },
     ]);
   });
@@ -851,7 +853,7 @@ describe("push-to-start", () => {
 
   it("waits while the app starts its own activity after a send", async () => {
     registerStart();
-    store.liveActivityStartedLocally("one", "one", "one-device", clock);
+    store.devices.liveActivityStartedLocally("one", "one", "one-device", clock);
     set("kitchen", "working");
     await tick(ARMED_MS - 1000);
     expect(starts()).toEqual([]);
@@ -864,15 +866,15 @@ describe("push-to-start", () => {
     set("kitchen", "working");
     failure = new ApnsError("APNs outage", 503);
     await tick();
-    expect(store.liveActivityStarts("sandbox", clock)).toHaveLength(0);
-    expect(store.liveActivityStarts("sandbox", clock + 15_000)).toHaveLength(1);
+    expect(store.devices.liveActivityStarts("sandbox", clock)).toHaveLength(0);
+    expect(store.devices.liveActivityStarts("sandbox", clock + 15_000)).toHaveLength(1);
     failure = new ApnsError("Gone", 410);
     await tick(15_000);
-    expect(store.liveActivityStarts("sandbox", clock + 3_600_000)).toHaveLength(0);
+    expect(store.devices.liveActivityStarts("sandbox", clock + 3_600_000)).toHaveLength(0);
     failure = undefined;
     registerStart();
-    store.deleteNativeSession("one");
-    expect(store.liveActivityStarts("sandbox", clock)).toHaveLength(0);
+    store.accounts.deleteNativeSession("one");
+    expect(store.devices.liveActivityStarts("sandbox", clock)).toHaveLength(0);
   });
 
   it("re-reads the registration after waiting on Hermes, so a takeover, the app's own start or a new activity wins", async () => {
@@ -887,13 +889,20 @@ describe("push-to-start", () => {
     };
     // Another account signs in on this phone after an offline sign-out and takes the token over.
     during(() =>
-      store.registerLiveActivityStart("two", "two", "two-device", startToken, "sandbox", "dHdv"),
+      store.devices.registerLiveActivityStart(
+        "two",
+        "two",
+        "two-device",
+        startToken,
+        "sandbox",
+        "dHdv",
+      ),
     );
     await tick();
     expect(starts()).toEqual([]);
-    store.deleteNativeSession("two");
+    store.accounts.deleteNativeSession("two");
     registerStart();
-    during(() => store.liveActivityStartedLocally("one", "one", "one-device", clock));
+    during(() => store.devices.liveActivityStartedLocally("one", "one", "one-device", clock));
     await tick(ARMED_MS);
     expect(starts()).toEqual([]);
     during(() => register("one"));
@@ -904,7 +913,7 @@ describe("push-to-start", () => {
 
   it("remembers every running assistant, not only the four rows that fit", async () => {
     bots = ["a", "b", "c", "d", "e"].map((id) => bot(id, "working"));
-    store.savePreferences("one", {
+    store.personalState.savePreferences("one", {
       ...defaultPreferences,
       followBots: bots.map((value) => value.id),
     });
@@ -922,11 +931,18 @@ describe("push-to-start", () => {
 
   it("keeps a start with a long scope inside APNs' limit", async () => {
     const long = "A".repeat(1024);
-    store.registerLiveActivityStart("one", "one", "one-device", startToken, "sandbox", long);
+    store.devices.registerLiveActivityStart(
+      "one",
+      "one",
+      "one-device",
+      startToken,
+      "sandbox",
+      long,
+    );
     bots = Array.from({ length: 4 }, (_, i) =>
       bot("y".repeat(250) + i, "working", { name: "🐎".repeat(80) }),
     );
-    store.savePreferences("one", {
+    store.personalState.savePreferences("one", {
       ...defaultPreferences,
       followBots: bots.map((value) => value.id),
     });

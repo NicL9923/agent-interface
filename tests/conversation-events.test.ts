@@ -3,7 +3,6 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { setTimeout as realDelay } from "node:timers/promises";
 import { request as httpRequest } from "node:http";
 import { createApp } from "../src/server/app.js";
-import { unknownRoster } from "../src/server/unknown-roster.js";
 import { LIVE_TICK_MS, TURN_HOLD_MS, TURN_TICK_MS } from "../src/server/conversation-routes.js";
 import { loadConfig } from "../src/server/config.js";
 import { hash } from "../src/server/auth.js";
@@ -184,7 +183,7 @@ describe("conversation change stream", () => {
         },
       ],
     });
-    s.store.savePresentation("hidden", { shared: false, ownerId: "local-two" });
+    s.store.presentations.savePresentation("hidden", { shared: false, ownerId: "local-two" });
     s.change("shared", "inflight");
     await events.until(() => events.text.includes("event: inflight"));
     expect(events.text).not.toContain("Private reply");
@@ -405,7 +404,7 @@ describe("conversation change stream", () => {
       const s = await setup();
       const events = await stream(`${s.base}/api/bots/shared/events?inflight=2`, s.cookie);
       await events.until(() => events.text.includes("retry"));
-      s.store.savePresentation("hidden", { shared: false, ownerId: "local-two" });
+      s.store.presentations.savePresentation("hidden", { shared: false, ownerId: "local-two" });
       const handoff = (text: string, reasoning: string, result: string): Inflight =>
         live(
           text,
@@ -811,7 +810,7 @@ describe("conversation change stream", () => {
         live("Hello secret", {
           origin: { kind: "agent", visibility: "activity", handle: "hidden" },
         });
-      s.store.savePresentation("hidden", { shared: false, ownerId: "local-two" });
+      s.store.presentations.savePresentation("hidden", { shared: false, ownerId: "local-two" });
       s.change("shared", "inflight");
       s.change("shared");
       await pass(0);
@@ -1298,7 +1297,7 @@ describe("conversation change stream", () => {
   it("serves the iOS app's bearer session and ends when that session is revoked", async () => {
     const s = await setup();
     const token = randomBytes(32).toString("base64url");
-    s.store.nativeSession(hash(token), "local-one", Date.now() + 60_000);
+    s.store.accounts.nativeSession(hash(token), "local-one", Date.now() + 60_000);
     const events = await stream(`${s.base}/api/bots/shared/events`, "", {
       authorization: `Bearer ${token}`,
     });
@@ -1306,7 +1305,7 @@ describe("conversation change stream", () => {
     await events.until(() => events.text.includes("retry"));
     s.change("shared");
     await events.until(() => events.notices() === 1);
-    s.store.deleteNativeSession(hash(token));
+    s.store.accounts.deleteNativeSession(hash(token));
     await pass(1100);
     s.change("shared");
     await events.until(() => events.done);
@@ -1364,7 +1363,7 @@ describe("roster compatibility and household events", () => {
   it("ignores unchanged frames, coalesces evaluations, and notifies only the private bot's owner", async () => {
     const s = await setup();
     s.bots.push({ ...s.bots[0], id: "private", name: "Secret assistant" });
-    s.store.savePresentation("private", { shared: false, ownerId: "local-one" });
+    s.store.presentations.savePresentation("private", { shared: false, ownerId: "local-one" });
     const login = await fetch(`${s.base}/api/auth/local`, {
       method: "POST",
       headers: { origin, "content-type": "application/json" },
@@ -1415,46 +1414,6 @@ describe("roster compatibility and household events", () => {
     expect(await read()).toBe("working");
     expect(await read()).toBe("working");
     expect(s.runtime.listBots).toHaveBeenCalledTimes(1);
-    await events.close();
-  });
-
-  // The evaluation's read found no roster, with Hermes connected. The bootstrap that follows must say
-  // so rather than serve it as a fresh roster with no one on it, and learning the roster, even an
-  // empty one, is news.
-  it("never serves an unknown roster from a roster evaluation as a known one, and notices learning it", async () => {
-    const s = await setup();
-    const events = await stream(`${s.base}/api/events`, s.cookie);
-    await events.until(() => events.text.includes("retry"));
-    s.runtime.listBots = vi.fn(async () => unknownRoster([]));
-    s.rosterChanged();
-    await events.until(() => events.text.includes("event: roster"));
-    expect(s.runtime.listBots).toHaveBeenCalledTimes(1);
-    const boot = async () =>
-      (await (
-        await fetch(`${s.base}/api/bootstrap?roster=lean`, { headers: { cookie: s.cookie } })
-      ).json()) as { bots: Bot[]; rosterUnknown: boolean };
-    expect(await boot()).toMatchObject({ bots: [], rosterUnknown: true });
-    const notices = () => events.text.split("event: roster").length - 1;
-    const before = notices();
-    s.runtime.listBots = vi.fn(async () => []);
-    await pass(1_000);
-    s.rosterChanged();
-    await events.until(() => notices() > before);
-    expect(await boot()).toMatchObject({ bots: [], rosterUnknown: false });
-    await events.close();
-  });
-
-  // A stream opened while the server knows no roster starts from that, so the roster becoming known,
-  // with no one on it, is still news to it.
-  it("notices learning the roster on a stream opened while it was unknown", async () => {
-    const s = await setup();
-    s.runtime.listBots = vi.fn(async () => unknownRoster([]));
-    const events = await stream(`${s.base}/api/events`, s.cookie);
-    await events.until(() => events.text.includes("retry"));
-    s.runtime.listBots = vi.fn(async () => []);
-    await pass(1_500);
-    s.rosterChanged();
-    await events.until(() => events.text.includes("event: roster"));
     await events.close();
   });
 

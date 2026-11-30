@@ -4,7 +4,6 @@ import { DatabaseSync } from "node:sqlite";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { accountMarker } from "../src/server/apns.js";
 import { createApp } from "../src/server/app.js";
 import { publicApiRoutes } from "../src/server/auth.js";
 import { loadConfig } from "../src/server/config.js";
@@ -33,18 +32,15 @@ function runtimeDouble() {
     [
       "chat",
       "steering",
-      "approvals",
       "uploads",
       "generatedFiles",
       "botConfiguration",
-      "tools",
       "skills",
       "routines",
       "durableEvents",
       "idempotency",
       "imageGeneration",
       "stop",
-      "portraitGeneration",
       "avatarMetadata",
     ].map((key) => [key, { supported: true }]),
   ) as Capabilities;
@@ -70,14 +66,6 @@ function runtimeDouble() {
         state: activity as "idle",
         runId: activity === "working" ? "run" : undefined,
       },
-      approvals: [
-        {
-          id: "approval",
-          title: "Use tool?",
-          detail: "A test tool",
-          status: "pending",
-        },
-      ],
       files: [],
     }),
     submit: async (input: Submission) => {
@@ -91,15 +79,12 @@ function runtimeDouble() {
     },
     lookupSubmission: async () => null,
     answerRequest: async () => {},
-    approve: async () => {},
     upload: async () => ({ id: "file", name: "test", mime: "text/plain" }),
     download: async () => ({
       body: new Blob(["hello"]).stream(),
       name: "test",
       mime: "text/plain",
     }),
-    tools: async () => [],
-    setTools: async () => {},
     skills: async () => [],
     setSkills: async () => {},
     routines: async () => [],
@@ -108,11 +93,6 @@ function runtimeDouble() {
     discoverEvents: async (cursor) => ({ cursor, events: [] }),
     close: async () => {},
     stop: async () => {},
-    generatePortrait: async () => ({
-      id: "portrait",
-      name: "portrait",
-      mime: "image/png",
-    }),
     setAvatar: async () => {},
   };
   return {
@@ -450,7 +430,7 @@ describe("authentication and household state", () => {
     const one = await login(app),
       two = await login(app, "two");
     const ownerId = (await app.inject({ url: "/api/bootstrap", headers: one })).json().user.id;
-    store.savePresentation("mine", { shared: false, ownerId });
+    store.presentations.savePresentation("mine", { shared: false, ownerId });
     for (const url of ["/api/bootstrap", "/api/bots"]) {
       const bots = (response: { json(): { bots?: unknown[] } | unknown[] }) => {
         const value = response.json();
@@ -495,8 +475,8 @@ describe("authentication and household state", () => {
     const id = async (headers: Record<string, string>) =>
       (await app.inject({ url: "/api/bootstrap", headers })).json().user.id as string;
     const [first, second] = [await id(one), await id(two)];
-    store.chatPresence(first, "shared", "phone", "left", Date.parse(at) - 1);
-    store.chatPresence(second, "shared", "phone", "left", Date.parse(at) + 1);
+    store.notifications.chatPresence(first, "shared", "phone", "left", Date.parse(at) - 1);
+    store.notifications.chatPresence(second, "shared", "phone", "left", Date.parse(at) + 1);
     for (const url of ["/api/bootstrap?roster=lean", "/api/bots"]) {
       const unread = async (headers: Record<string, string>) => {
         const value = (await app.inject({ url, headers })).json();
@@ -819,7 +799,7 @@ describe("safe admission, steering, and approvals", () => {
       expect(sent.json().status).toBe("accepted");
       expect(fake.runtime.conversation).not.toHaveBeenCalled();
       expect(
-        store.recipients({
+        store.notifications.recipients({
           id: "event",
           botId: "shared",
           runId: "run",
@@ -845,17 +825,22 @@ describe("safe admission, steering, and approvals", () => {
       app.inject({ method: "POST", url: "/api/bots/shared/messages", headers, payload });
     const current = { requestId: randomUUID(), text: "Continue" };
     expect((await send(current)).statusCode).toBe(409);
-    expect(store.submission(current.requestId)).toMatchObject({
+    expect(store.submissions.submission(current.requestId)).toMatchObject({
       reason: "interruption_pending",
       receipt: { status: "rejected" },
     });
-    expect(store.submission(current.requestId)!.receipt).not.toHaveProperty("reason");
+    expect(store.submissions.submission(current.requestId)!.receipt).not.toHaveProperty("reason");
     expect((await send(current)).statusCode).toBe(409);
     expect(fake.runtime.submit).toHaveBeenCalledTimes(1);
     // A row stored before reasons were recorded carries only the sentence.
     const legacy = { requestId: randomUUID(), text: "Older" };
-    store.intent({ ...legacy, attachments: [], botId: "shared", senderId: "local-one" });
-    store.receipt({
+    store.submissions.intent({
+      ...legacy,
+      attachments: [],
+      botId: "shared",
+      senderId: "local-one",
+    });
+    store.submissions.receipt({
       requestId: legacy.requestId,
       status: "rejected",
       message: "Review the interrupted task before starting another message.",
@@ -867,8 +852,8 @@ describe("safe admission, steering, and approvals", () => {
     expect((await send({ ...legacy, reviewedInterruption: true })).json().status).toBe("accepted");
     // Another rejection is returned as recorded, never mistaken for an interruption.
     const other = { requestId: randomUUID(), text: "Image" };
-    store.intent({ ...other, attachments: [], botId: "shared", senderId: "local-one" });
-    store.receipt({
+    store.submissions.intent({ ...other, attachments: [], botId: "shared", senderId: "local-one" });
+    store.submissions.receipt({
       requestId: other.requestId,
       status: "rejected",
       message: "Images cannot be added while Hermes is working.",
@@ -938,7 +923,7 @@ describe("safe admission, steering, and approvals", () => {
     expect(fake.calls).toBe(1);
     expect(fake.steers).toBe(1);
     expect(
-      store.recipients({
+      store.notifications.recipients({
         id: "event",
         botId: "shared",
         runId: "run",
@@ -949,47 +934,11 @@ describe("safe admission, steering, and approvals", () => {
     ).toEqual(["local-one", "local-two"]);
     await app.close();
   });
-  it("lets either person approve once and records attribution", async () => {
-    const { app, store } = await createApp(config(), runtimeDouble().runtime, {
-      background: false,
-    });
-    const two = await login(app, "two");
-    const options = {
-      method: "POST" as const,
-      url: "/api/bots/shared/approvals/approval",
-      headers: two,
-      payload: { decision: "approved" },
-    };
-    // An iOS notification action sent to one is refused when two is signed in on that phone.
-    const elsewhere = await app.inject({
-      ...options,
-      payload: { decision: "approved", account: accountMarker("local-one") },
-    });
-    expect([elsewhere.statusCode, elsewhere.json().error]).toEqual([
-      409,
-      "This approval was sent to a different account",
-    ]);
-    expect(store.approval("approval")).toBeUndefined();
-    expect(
-      (
-        await app.inject({
-          ...options,
-          payload: { decision: "approved", account: accountMarker("local-two") },
-        })
-      ).statusCode,
-    ).toBe(200);
-    expect(store.approval("approval")).toMatchObject({
-      userId: "local-two",
-      decision: "approved",
-    });
-    expect((await app.inject(options)).statusCode).toBe(409);
-    await app.close();
-  });
   it("explains unavailable runtime capabilities instead of accepting a fake operation", async () => {
     const fake = runtimeDouble();
-    fake.capabilities.tools = {
+    fake.capabilities.skills = {
       supported: false,
-      reason: "This revision has no tool configuration API",
+      reason: "This revision has no skill configuration API",
     };
     const { app } = await createApp(config(), fake.runtime, {
       background: false,
@@ -997,12 +946,12 @@ describe("safe admission, steering, and approvals", () => {
     const headers = await login(app);
     const result = await app.inject({
       method: "PUT",
-      url: "/api/bots/shared/tools",
+      url: "/api/bots/shared/skills",
       headers,
       payload: { ids: [] },
     });
     expect(result.statusCode).toBe(409);
-    expect(result.json().error).toContain("no tool configuration");
+    expect(result.json().error).toContain("no skill configuration");
     await app.close();
   });
 });
@@ -1089,24 +1038,24 @@ it("reconciles a client-only pending ID and preserves uncertainty when the runti
 });
 it("scopes canonical row attribution by bot because each Hermes profile can reuse row IDs", () => {
   const store = new Store(":memory:");
-  store.user({ id: "one", name: "One", email: "one@example.test" });
-  store.user({ id: "two", name: "Two", email: "two@example.test" });
+  store.accounts.user({ id: "one", name: "One", email: "one@example.test" });
+  store.accounts.user({ id: "two", name: "Two", email: "two@example.test" });
   for (const [botId, senderId] of [
     ["first", "one"],
     ["second", "two"],
   ]) {
     const requestId = randomUUID();
-    store.intent({
+    store.submissions.intent({
       botId,
       senderId,
       requestId,
       text: "Synthetic",
       attachments: [],
     });
-    store.receipt({ requestId, status: "accepted", messageId: "1" });
+    store.submissions.receipt({ requestId, status: "accepted", messageId: "1" });
   }
-  expect(store.submissionForMessage("first", "1")?.input.senderId).toBe("one");
-  expect(store.submissionForMessage("second", "1")?.input.senderId).toBe("two");
+  expect(store.submissions.submissionForMessage("first", "1")?.input.senderId).toBe("one");
+  expect(store.submissions.submissionForMessage("second", "1")?.input.senderId).toBe("two");
   store.close();
 });
 it("requires an explicit review and durable idempotency before retrying the same uncertain message", async () => {
@@ -1418,7 +1367,7 @@ describe("submission records", () => {
   it("refuses a request ID reused for other content with the code clients follow", () => {
     const store = new Store(":memory:");
     try {
-      store.user({ id: "local-one", name: "One", email: "one@example.test" });
+      store.accounts.user({ id: "local-one", name: "One", email: "one@example.test" });
       const input: Submission = {
         requestId: randomUUID(),
         botId: "shared",
@@ -1426,9 +1375,9 @@ describe("submission records", () => {
         text: "A",
         attachments: [],
       };
-      expect(store.intent(input).created).toBe(true);
-      expect(store.intent(input).created).toBe(false);
-      expect(() => store.intent({ ...input, text: "B" })).toThrow(
+      expect(store.submissions.intent(input).created).toBe(true);
+      expect(store.submissions.intent(input).created).toBe(false);
+      expect(() => store.submissions.intent({ ...input, text: "B" })).toThrow(
         expect.objectContaining({ statusCode: 409, code: "submission_conflict" }),
       );
     } finally {
@@ -1445,19 +1394,20 @@ describe("form keys", () => {
     const path = join(dir, "app.db");
     try {
       let store = new Store(path);
-      for (const id of ["one", "two"]) store.user({ id, name: id, email: `${id}@example.test` });
-      const one = store.formKey("one"),
-        two = store.formKey("two");
+      for (const id of ["one", "two"])
+        store.accounts.user({ id, name: id, email: `${id}@example.test` });
+      const one = store.accounts.formKey("one"),
+        two = store.accounts.formKey("two");
       expect(one).toMatch(/^[A-Za-z0-9_-]{43}$/);
       expect(two).not.toBe(one);
-      expect(store.formKey("one")).toBe(one);
+      expect(store.accounts.formKey("one")).toBe(one);
       store.close();
       store = new Store(path);
       // Reading an existing key never writes, so it works while another connection holds the write lock.
       const locker = new DatabaseSync(path);
       locker.exec("BEGIN IMMEDIATE");
       try {
-        expect(store.formKey("one")).toBe(one);
+        expect(store.accounts.formKey("one")).toBe(one);
       } finally {
         locker.exec("ROLLBACK");
         locker.close();
@@ -1471,7 +1421,7 @@ describe("form keys", () => {
         holder = new DatabaseSync(fresh);
       holder.exec("BEGIN IMMEDIATE");
       try {
-        expect(opened.formKey("one")).toMatch(/^[A-Za-z0-9_-]{43}$/);
+        expect(opened.accounts.formKey("one")).toMatch(/^[A-Za-z0-9_-]{43}$/);
       } finally {
         holder.exec("ROLLBACK");
         holder.close();
@@ -1479,7 +1429,7 @@ describe("form keys", () => {
       }
       // Another installation's secret gives the same person a different key.
       const elsewhere = new Store(join(dir, "other.db"));
-      expect(elsewhere.formKey("one")).not.toBe(one);
+      expect(elsewhere.accounts.formKey("one")).not.toBe(one);
       elsewhere.close();
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -1497,7 +1447,7 @@ describe("form keys", () => {
         ),
       );
       expect(keys.map((boot) => boot.formKey)).toEqual(
-        keys.map((boot) => store.formKey(boot.user.id)),
+        keys.map((boot) => store.accounts.formKey(boot.user.id)),
       );
       expect(keys[0].formKey).not.toBe(keys[1].formKey);
     } finally {

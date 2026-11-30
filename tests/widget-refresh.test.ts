@@ -31,9 +31,15 @@ beforeEach(() => {
   clock = Date.parse("2026-11-06T12:00:00Z");
   store = new Store(":memory:");
   for (const id of ["one", "two"]) {
-    store.user({ id, name: id, email: `${id}@example.test` });
-    store.nativeSession(id, id, Date.now() + 7 * 86400000);
-    store.registerNativeDevice(id, id, `${id}-phone`, id.repeat(32).slice(0, 64), "sandbox");
+    store.accounts.user({ id, name: id, email: `${id}@example.test` });
+    store.accounts.nativeSession(id, id, Date.now() + 7 * 86400000);
+    store.devices.registerNativeDevice(
+      id,
+      id,
+      `${id}-phone`,
+      id.repeat(32).slice(0, 64),
+      "sandbox",
+    );
   }
   bots = [bot("kitchen"), bot("garden")];
   woken = [];
@@ -94,10 +100,10 @@ describe("widget refresh pushes", () => {
 
   it("wakes only the person whose view changed: a pin, or a private assistant only its owner sees", async () => {
     await tick();
-    store.savePreferences("one", { ...defaultPreferences, favorites: ["garden"] });
+    store.personalState.savePreferences("one", { ...defaultPreferences, favorites: ["garden"] });
     await tick();
     expect(woken).toEqual(["one-phone"]);
-    store.savePresentation("garden", { shared: false, ownerId: "two" });
+    store.presentations.savePresentation("garden", { shared: false, ownerId: "two" });
     set("garden", { activity: "working" });
     await tick(WIDGET_REFRESH_MS);
     // One loses the assistant; two sees it start working. Both views changed.
@@ -112,10 +118,10 @@ describe("widget refresh pushes", () => {
     failure = new ApnsError("Unregistered", 410);
     set("kitchen", { activity: "working" });
     await tick();
-    expect(store.nativeDevices("one", "sandbox")).toHaveLength(0);
+    expect(store.devices.nativeDevices("one", "sandbox")).toHaveLength(0);
     failure = new Error("Temporary outage");
-    store.registerNativeDevice("one", "one", "one-phone", "aa".repeat(32), "sandbox");
-    store.registerNativeDevice("two", "two", "two-phone", "bb".repeat(32), "sandbox");
+    store.devices.registerNativeDevice("one", "one", "one-phone", "aa".repeat(32), "sandbox");
+    store.devices.registerNativeDevice("two", "two", "two-phone", "bb".repeat(32), "sandbox");
     await tick();
     set("kitchen", { activity: "idle" });
     await tick();
@@ -128,8 +134,8 @@ describe("widget refresh pushes", () => {
   });
 
   it("stays quiet without APNs or devices, and for people no longer in the household", async () => {
-    store.removeNativeDevice("one", "one-phone");
-    store.removeNativeDevice("two", "two-phone");
+    store.devices.removeNativeDevice("one", "one-phone");
+    store.devices.removeNativeDevice("two", "two-phone");
     await tick();
     set("kitchen", { activity: "working" });
     await tick();

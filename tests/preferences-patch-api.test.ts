@@ -41,7 +41,7 @@ async function setup() {
   });
   apps.push(app);
   const headers = signIn(store, origin, "one");
-  store.savePreferences("one", structuredClone(saved));
+  store.personalState.savePreferences("one", structuredClone(saved));
   const send = (payload: unknown, contentType: string, url = "/api/preferences") =>
     app.inject({
       method: url === "/api/preferences" ? "PATCH" : "PUT",
@@ -65,7 +65,11 @@ it("changes only the fields a partial save names", async () => {
   const s = await setup();
   const response = await s.patch({ theme: "light", favorites: ["creek"] });
   expect(response.statusCode).toBe(200);
-  expect(s.store.preferences("one")).toEqual({ ...saved, theme: "light", favorites: ["creek"] });
+  expect(s.store.personalState.preferences("one")).toEqual({
+    ...saved,
+    theme: "light",
+    favorites: ["creek"],
+  });
 });
 
 it("lands two partial saves of different fields made from the same stale copy", async () => {
@@ -73,19 +77,26 @@ it("lands two partial saves of different fields made from the same stale copy", 
   // Two devices hold `saved`. A whole object from either would write its old copy over the other's change.
   await s.patch({ theme: "light" });
   await s.patch({ sections: [] });
-  expect(s.store.preferences("one")).toEqual({ ...saved, theme: "light", sections: [] });
+  expect(s.store.personalState.preferences("one")).toEqual({
+    ...saved,
+    theme: "light",
+    sections: [],
+  });
 });
 
 it("clears a clearable field sent as null and merges notifications key by key", async () => {
   const s = await setup();
   expect((await s.patch({ defaultBotId: null })).statusCode).toBe(200);
-  expect(s.store.preferences("one")).not.toHaveProperty("defaultBotId");
+  expect(s.store.personalState.preferences("one")).not.toHaveProperty("defaultBotId");
   // Null inside notifications clears the quiet hours; the keys it leaves out keep their values.
   await s.patch({ notifications: { quietStart: null, quietEnd: null, batchMinutes: 10 } });
-  expect(s.store.preferences("one").notifications).toEqual({ timezone: "UTC", batchMinutes: 10 });
+  expect(s.store.personalState.preferences("one").notifications).toEqual({
+    timezone: "UTC",
+    batchMinutes: 10,
+  });
   await s.patch({ hiddenRoutineRuns: null, mainSuggestionDismissed: null });
-  expect(s.store.preferences("one")).not.toHaveProperty("hiddenRoutineRuns");
-  expect(s.store.preferences("one")).not.toHaveProperty("mainSuggestionDismissed");
+  expect(s.store.personalState.preferences("one")).not.toHaveProperty("hiddenRoutineRuns");
+  expect(s.store.personalState.preferences("one")).not.toHaveProperty("mainSuggestionDismissed");
 });
 
 it("refuses null where clearing is not allowed and bad values, by field, saving nothing", async () => {
@@ -101,7 +112,7 @@ it("refuses null where clearing is not allowed and bad values, by field, saving 
     expect(refused.statusCode).toBe(400);
     expect(paths(refused)).toEqual([path]);
   }
-  expect(s.store.preferences("one")).toEqual(saved);
+  expect(s.store.personalState.preferences("one")).toEqual(saved);
 });
 
 it("checks the merged notifications as a whole, so half a quiet-hours window is refused", async () => {
@@ -111,9 +122,9 @@ it("checks the merged notifications as a whole, so half a quiet-hours window is 
   expect(refused.json().details).toEqual([
     { path: ["notifications"], message: "Choose different quiet start and end times." },
   ]);
-  expect(s.store.preferences("one")).toEqual(saved);
+  expect(s.store.personalState.preferences("one")).toEqual(saved);
   // Settings that never existed need every required key.
-  s.store.savePreferences("one", { ...defaultPreferences });
+  s.store.personalState.savePreferences("one", { ...defaultPreferences });
   const incomplete = await s.patch({ notifications: { batchMinutes: 5 } });
   expect(paths(incomplete)).toEqual([["notifications", "timezone"]]);
 });
@@ -122,7 +133,7 @@ it("refuses a merge patch that is not an object, with the reason", async () => {
   const s = await setup();
   const list = await s.patch(["theme"]);
   expect([list.statusCode, paths(list)]).toEqual([400, [[]]]);
-  expect(s.store.preferences("one")).toEqual(saved);
+  expect(s.store.personalState.preferences("one")).toEqual(saved);
 });
 
 // The parser takes input from any signed-in client; each refusal names its reason and saves nothing.
@@ -151,7 +162,7 @@ it("refuses an empty, malformed or prototype-poisoning merge patch body", async 
     [400, "FST_ERR_CTP_INVALID_JSON_BODY"],
     [400, "FST_ERR_CTP_INVALID_JSON_BODY"],
   ]);
-  expect(s.store.preferences("one")).toEqual(saved);
+  expect(s.store.personalState.preferences("one")).toEqual(saved);
 });
 
 it("refuses a merge patch on any other route, and a media type no route reads", async () => {
@@ -163,7 +174,7 @@ it("refuses a merge patch on any other route, and a media type no route reads", 
   ]);
   const form = await s.send({ theme: "light" }, "application/x-www-form-urlencoded");
   expect([form.statusCode, form.json().error]).toEqual([415, "Unsupported Media Type"]);
-  expect(s.store.preferences("one")).toEqual(saved);
+  expect(s.store.personalState.preferences("one")).toEqual(saved);
 });
 
 it("ignores the routed fields in a partial save, and a whole save keeps only the main assistant's", async () => {
@@ -174,10 +185,10 @@ it("ignores the routed fields in a partial save, and a whole save keeps only the
     modelFavorites: [{ provider: "xyz", model: "test" }],
   };
   await s.patch({ ...routed, theme: "light" });
-  expect(s.store.preferences("one")).toEqual({ ...saved, theme: "light" });
+  expect(s.store.personalState.preferences("one")).toEqual({ ...saved, theme: "light" });
   // A whole save has always replaced model stars it sends, as the models route does.
   await s.whole({ ...defaultPreferences, ...routed });
-  expect(s.store.preferences("one")).toMatchObject({
+  expect(s.store.personalState.preferences("one")).toMatchObject({
     mainBotId: saved.mainBotId,
     checkIns: saved.checkIns,
     modelFavorites: routed.modelFavorites,
@@ -189,7 +200,7 @@ it("stores a whole save exactly as before: an omitted default assistant clears, 
   const s = await setup();
   const response = await s.whole({ ...defaultPreferences, theme: "light" });
   expect(response.statusCode).toBe(200);
-  expect(s.store.preferences("one")).toEqual({
+  expect(s.store.personalState.preferences("one")).toEqual({
     ...defaultPreferences,
     theme: "light",
     modelFavorites: saved.modelFavorites,
@@ -232,5 +243,5 @@ it("refuses a bad whole save with every field the server always named", async ()
     { path: ["defaultBotId"], message: "Invalid input: expected string, received null" },
     { path: ["chatStyle"], message: 'Invalid option: expected one of "bubbles"|"classic"' },
   ]);
-  expect(s.store.preferences("one")).toEqual(saved);
+  expect(s.store.personalState.preferences("one")).toEqual(saved);
 });

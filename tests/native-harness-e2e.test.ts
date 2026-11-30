@@ -148,7 +148,7 @@ async function boot() {
   const server = await composeServerRuntime({
     config,
     store,
-    files: fileSigner(store.fileKeys()),
+    files: fileSigner(store.files.fileKeys()),
     drivers: { "claude-code": claude, codex },
   });
   const { app, macs } = await createApp(config, server.runtime, {
@@ -333,12 +333,13 @@ describe("native harnesses in the live server", () => {
 
     // Changing active memory keeps the warm session alive (preserving KV cache & MCP token) and
     // delivers the memory update via per-turn delta context.
-    store.memory.importItems(scout.id, {
-      entries: [
-        { kind: "memory", key: "pasture", content: "North gate repaired.", reason: "test" },
-      ],
-      skills: [],
-    });
+    const memOut = store.memory.proposeMemoryEdit(
+      scout.id,
+      { op: "add", kind: "memory", key: "pasture", content: "North gate repaired." },
+      { origin: "learning", reason: "test" },
+    );
+    if (memOut.status === "pending")
+      store.memory.approveProposal(scout.id, memOut.revision.id, "user:test");
     await send(scout.id, "Fourth turn after memory update.");
     await until(() => claude.session.turns.length === 2, "turn 4 dispatched on warm session");
     expect(claude.opened).toHaveLength(2);
@@ -525,7 +526,7 @@ describe("native harnesses in the live server", () => {
       eyes: "oval" as const,
       accessory: "none" as const,
     };
-    store.saveAvatar(scout.id, savedAvatar, false);
+    store.presentations.saveAvatar(scout.id, savedAvatar, false);
     const bootstrap = (await app.inject({ url: "/api/bootstrap", headers })).json() as Bootstrap;
     expect(bootstrap.bots.find((bot) => bot.id === scout.id)?.avatar).toEqual(savedAvatar);
   });
@@ -576,7 +577,7 @@ describe("native harness configuration", () => {
       composeServerRuntime({
         config: {},
         store,
-        files: fileSigner(store.fileKeys()),
+        files: fileSigner(store.files.fileKeys()),
         drivers: { "claude-code": new ScriptedDriver("claude-code", false) },
       }),
     ).rejects.toThrow("WILDBOTS_WORKSPACE_ROOT is required");

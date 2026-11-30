@@ -1,14 +1,11 @@
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
 import type { Runtime } from "../shared/types.js";
-import {
-  connectionReady,
-  requestableConnectionId,
-  type ConnectionRequestResult,
-  type IntegrationCatalog,
-  type IntegrationConnection,
-  type IntegrationFlow,
-  type IntegrationRequest,
+import type {
+  IntegrationCatalog,
+  IntegrationConnection,
+  IntegrationFlow,
+  IntegrationRequest,
 } from "../shared/integrations.js";
 import { apiRoute } from "./api-route.js";
 import { signedIn } from "./auth.js";
@@ -107,9 +104,7 @@ export async function installIntegrationsRoutes(
   ) => {
     if (operation !== "check") manage(req, input.profile, input.scope);
     const id = idParam.parse(req.params).id;
-    const redirectUri = id.startsWith("mcp:")
-      ? `${options.origin}/integrations/mcp/callback`
-      : `${options.origin}/integrations/google/callback`;
+    const redirectUri = `${options.origin}/integrations/mcp/callback`;
     return filterVisibility(
       await request({
         operation,
@@ -214,76 +209,6 @@ export async function installIntegrationsRoutes(
       }) as Promise<IntegrationFlow>;
     },
   );
-  // Continue or Not now on an assistant's request to set up a connection. Bot access already
-  // checked this person sees the assistant. Continue is refused until the catalog reads as set up.
-  const requestId = z.string().regex(/^[A-Za-z0-9_-]{1,200}$/);
-  const settleBody = z
-    .object({
-      decision: z.enum(["connected", "decline"]),
-      epoch: requestId,
-      sessionId: requestId,
-      connection: z.string().regex(requestableConnectionId),
-    })
-    .strict();
-  apiRoute(
-    app,
-    "POST /bots/:id/connection-requests/:requestId",
-    { body: settleBody },
-    async (req, input): Promise<ConnectionRequestResult> => {
-      const params = z.object({ id: profile, requestId }).strict().parse(req.params);
-      if (!runtime.connectionRequest)
-        throw httpError(409, "Connection requests are unavailable on this runtime.");
-      if (input.decision === "connected") {
-        const catalog = (await request({
-          operation: "list",
-          profile: params.id,
-        })) as IntegrationCatalog;
-        const item = catalog.connections?.find((connection) => connection.id === input.connection);
-        if (!item)
-          throw httpError(
-            409,
-            "This assistant doesn't have that connection. Choose Not now or tell the assistant in a message.",
-          );
-        if (!connectionReady(item))
-          throw httpError(
-            409,
-            `${item.name} isn't set up yet. Finish connecting it, then press Continue.`,
-          );
-      }
-      const result = await runtime.connectionRequest({
-        ...input,
-        profile: params.id,
-        requestId: params.requestId,
-      });
-      if (result?.status !== "ok" && result?.status !== "expired")
-        throw httpError(502, "WildBots returned an invalid answer for this connection request");
-      return { status: result.status };
-    },
-  );
-  // Google returns here without app authentication. Native state is single-use,
-  // bound to profile and PKCE, and no user-supplied redirect is followed.
-  app.get("/integrations/google/callback", async (req, reply) => {
-    const query = z
-      .object({
-        state: z.string().min(20).max(200),
-        code: z.string().max(10000).optional(),
-        error: z.string().max(200).optional(),
-        scope: z.string().max(10000).optional(),
-      })
-      .parse(req.query);
-    await request({
-      operation: "callback",
-      profile: "default",
-      callbackUrl: `${options.origin}/integrations/google/callback?${new URLSearchParams(query as Record<string, string>)}`,
-    });
-    return reply
-      .header("Cache-Control", "no-store")
-      .header("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
-      .type("text/html")
-      .send(
-        "<!doctype html><title>Google connection</title><h1>Authorization received</h1><p>Return to WildBots to check your Google Workspace connection.</p>",
-      );
-  });
   // Custom MCP OAuth providers return here without app authentication. State is single-use,
   // bound to the pending PKCE flow, and no user-supplied redirect or token is echoed.
   app.get("/integrations/mcp/callback", async (req, reply) => {

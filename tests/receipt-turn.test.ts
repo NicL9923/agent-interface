@@ -73,7 +73,7 @@ describe("the admission's turn on a receipt", () => {
       status: "accepted",
       ...admitted,
     });
-    expect(store.submission(requestId)!.receipt).toMatchObject(admitted);
+    expect(store.submissions.submission(requestId)!.receipt).toMatchObject(admitted);
     expect((await send({ requestId, text: "Hello" })).json()).toMatchObject({
       status: "accepted",
       ...admitted,

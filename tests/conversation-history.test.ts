@@ -62,7 +62,6 @@ describe("an earlier page in front of the view", () => {
     botId: "shared",
     messages,
     files: [],
-    approvals: [],
     activity: { state: "idle" },
     draft: null,
     readPosition: null,

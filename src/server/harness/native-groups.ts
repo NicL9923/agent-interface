@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { Conflict, InvalidInput, NotFound } from "../../shared/errors.js";
+import { InvalidInput, NotFound } from "../../shared/errors.js";
 import type {
   GroupCatalog,
   GroupContext,
@@ -207,7 +207,7 @@ export function createNativeGroupAdapter({
   }
 
   function defaultActorId(memberIds: string[]): string {
-    const firstUser = store.users()[0]?.id;
+    const firstUser = store.accounts.users()[0]?.id;
     if (firstUser) return firstUser;
     for (const id of memberIds) {
       const owner = store.managedBots.getManagedBot(id)?.ownerId;
@@ -291,7 +291,7 @@ export function createNativeGroupAdapter({
         }
         const actorId = input.actorId?.trim() || room.createdBy;
         const actorName =
-          input.actorName?.trim() || store.getUser(actorId)?.name || "Household member";
+          input.actorName?.trim() || store.accounts.getUser(actorId)?.name || "Household member";
         // Clients generate a fresh threadId for new topics and reuse an existing root event_id for thread replies.
         const root = input.threadId ? repository.getMessage(room.id, input.threadId) : undefined;
         const resolvedThreadId = root && root.threadId === null ? root.id : null;
@@ -343,10 +343,6 @@ export function createNativeGroupAdapter({
         );
         notifyRoom(current.id);
         return { context: toContext(updated), event: toEvent(notice) };
-      }
-      case "approve": {
-        repository.openRoom(input.roomId);
-        throw new Conflict("Group approvals are not required for native assistants.");
       }
       case "update": {
         const current = repository.openRoom(input.roomId);

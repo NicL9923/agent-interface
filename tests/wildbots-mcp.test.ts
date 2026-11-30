@@ -745,7 +745,7 @@ describe("WildBots MCP callbacks", () => {
     try {
       const address = provider.address();
       if (!address || typeof address === "string") throw new Error("No provider address");
-      const files = fileSigner(store.fileKeys(), undefined);
+      const files = fileSigner(store.files.fileKeys());
       const storage = join(directory, "storage");
       const alias = join(directory, "alias");
       await mkdir(storage);

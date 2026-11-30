@@ -104,8 +104,8 @@ const subscribe = (
   payload: object,
 ) => s.app.inject({ method: "POST", url: "/api/push/subscriptions", headers, payload });
 const owned = (s: Awaited<ReturnType<typeof setup>>) => ({
-  one: s.store.subscriptions("one").map((item) => item.endpoint),
-  two: s.store.subscriptions("two").map((item) => item.endpoint),
+  one: s.store.notifications.subscriptions("one").map((item) => item.endpoint),
+  two: s.store.notifications.subscriptions("two").map((item) => item.endpoint),
 });
 
 it("moves a browser's subscription to the next member who subscribes with its keys, and never leaves it with both", async () => {
@@ -118,7 +118,7 @@ it("moves a browser's subscription to the next member who subscribes with its ke
   const laptop = "6c1f0e3a-2b4d-4c5e-8f60-7a8b9c0d1e2f",
     tablet = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
   expect((await subscribe(s, s.one, { endpoint, keys, deviceId: laptop })).statusCode).toBe(200);
-  expect(s.store.subscriptionDevices("one")).toEqual(new Map([[endpoint, laptop]]));
+  expect(s.store.notifications.subscriptionDevices("one")).toEqual(new Map([[endpoint, laptop]]));
   // Member one's session lapses; member two signs in on the same browser and turns notifications on.
   const taken = await subscribe(s, s.two, { endpoint, keys, deviceId: tablet });
   expect([taken.statusCode, taken.json()]).toEqual([200, { ok: true }]);
@@ -126,13 +126,13 @@ it("moves a browser's subscription to the next member who subscribes with its ke
   expect((await s.app.inject({ ...status, headers: s.two })).json()).toEqual({ registered: true });
   expect((await s.app.inject({ ...status, headers: s.one })).json()).toEqual({ registered: false });
   // The label of the previous holder's device goes with it.
-  expect(s.store.subscriptionDevices("one")).toEqual(new Map());
-  expect(s.store.subscriptionDevices("two")).toEqual(new Map([[endpoint, tablet]]));
+  expect(s.store.notifications.subscriptionDevices("one")).toEqual(new Map());
+  expect(s.store.notifications.subscriptionDevices("two")).toEqual(new Map([[endpoint, tablet]]));
   // Member one signing back in takes it back the same way, and a client with no device ID drops the label.
   expect((await subscribe(s, s.one, { endpoint, keys })).statusCode).toBe(200);
   expect(owned(s)).toEqual({ one: [endpoint], two: [] });
-  expect(s.store.subscriptionDevices("two")).toEqual(new Map());
-  expect(s.store.subscriptionDevices("one")).toEqual(new Map());
+  expect(s.store.notifications.subscriptionDevices("two")).toEqual(new Map());
+  expect(s.store.notifications.subscriptionDevices("one")).toEqual(new Map());
 });
 
 it.each([
@@ -168,9 +168,9 @@ it.each([
       "This browser push subscription belongs to another household member.",
     ]);
     expect(owned(s)).toEqual({ one: [endpoint], two: [] });
-    expect(s.store.subscriptions("one")[0].keys).toEqual(keys);
-    expect(s.store.subscriptionDevices("one")).toEqual(new Map([[endpoint, laptop]]));
-    expect(s.store.subscriptionDevices("two")).toEqual(new Map());
+    expect(s.store.notifications.subscriptions("one")[0].keys).toEqual(keys);
+    expect(s.store.notifications.subscriptionDevices("one")).toEqual(new Map([[endpoint, laptop]]));
+    expect(s.store.notifications.subscriptionDevices("two")).toEqual(new Map());
   },
 );
 
@@ -198,7 +198,10 @@ it("keeps the stored keys when a member refreshes their own subscription and whe
     (await subscribe(s, s.one, { endpoint, keys: { p256dh: "rotated", auth: "rotated-auth" } }))
       .statusCode,
   ).toBe(200);
-  expect(s.store.subscriptions("one")[0].keys).toEqual({ p256dh: "rotated", auth: "rotated-auth" });
+  expect(s.store.notifications.subscriptions("one")[0].keys).toEqual({
+    p256dh: "rotated",
+    auth: "rotated-auth",
+  });
   // The rotated keys are now the proof: the old ones no longer move the subscription.
   expect((await subscribe(s, s.two, { endpoint, keys })).statusCode).toBe(409);
   expect(owned(s)).toEqual({ one: [endpoint], two: [] });

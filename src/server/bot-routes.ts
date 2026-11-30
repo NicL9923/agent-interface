@@ -19,15 +19,14 @@ import { unreadSince } from "../shared/unread.js";
 import { asksForNativeHarness } from "../shared/harness.js";
 import { apiRoute } from "./api-route.js";
 import { signedIn } from "./auth.js";
-import { assistantsUnavailable, notFound, visible, type Roster } from "./bot-access.js";
+import { notFound, visible, type Roster } from "./bot-access.js";
+import { assertRoutinesStayPrivate, serialDelivery } from "./collaboration.js";
 import { httpError } from "./http-error.js";
-import { assertRoutinesStayPrivate, serialDelivery } from "./routine-delivery.js";
 import { avatar, botSaveRequest, id } from "./schemas.js";
 import { ALL_TALK_VOICES, isGrokTalkVoice } from "../shared/voice.js";
 import type { Store } from "./store.js";
 import { withBotCapabilities } from "./runtime-snapshot.js";
-import { mayOmit } from "./unknown-roster.js";
-import { endCheckInsBeforeSharing, type MainAssistants } from "./main-assistant.js";
+import { endCheckInsBeforeSharing } from "./main-assistant.js";
 
 /** Marks a row unread when its latest message is newer than this person's last read of the chat. */
 function withUnread(bot: Bot, readAt: number | undefined): Bot {
@@ -55,12 +54,12 @@ export class BotDirectory {
       bot.capabilities?.avatarMetadata?.supported ??
       (asksForNativeHarness(bot.harness) ? false : nativeAvatar);
     const voice = useNativeAvatar
-      ? (bot.voice ?? this.store.botVoice(bot.id))
-      : (this.store.botVoice(bot.id) ?? bot.voice);
+      ? (bot.voice ?? this.store.presentations.voice(bot.id))
+      : (this.store.presentations.voice(bot.id) ?? bot.voice);
     const { voice: _, ...rest } = bot;
     return {
       ...rest,
-      ...this.store.presentation(bot.id),
+      ...this.store.presentations.presentation(bot.id),
       ...(useNativeAvatar ? { avatar: bot.avatar } : {}),
       ...(voice ? { voice } : {}),
     };
@@ -80,10 +79,8 @@ export class BotDirectory {
   /** The roster this person may see, lean or with each assistant's writable configuration. */
   async rosterFor(userId: string, bots: Bot[], nativeAvatar: boolean, lean: boolean) {
     const ids = new Set(bots.map((bot) => bot.id));
-    // An assistant whose runtime did not answer keeps its configuration for when it does.
-    for (const id of this.details.keys())
-      if (!ids.has(id) && !mayOmit(bots, id)) this.details.delete(id);
-    const reads = this.store.chatReads(userId);
+    for (const id of this.details.keys()) if (!ids.has(id)) this.details.delete(id);
+    const reads = this.store.notifications.chatReads(userId);
     const rows = bots
       .map((bot) => this.decorate(bot, nativeAvatar))
       .filter((bot) => visible(bot, userId))
@@ -131,7 +128,7 @@ function withOwner(input: BotInput, ownerId: string | undefined): BotInput & { o
   return ownerId && asksForNativeHarness(input.harness) ? { ...input, ownerId } : input;
 }
 
-/** Creating, reading, changing and deleting assistants, with their avatar, inference, tools and skills. */
+/** Creating, reading, changing and deleting assistants, with their avatar, inference and skills. */
 export function installBotRoutes(
   app: FastifyInstance,
   collaborators: {
@@ -140,23 +137,15 @@ export function installBotRoutes(
     roster: Roster;
     directory: BotDirectory;
     requireCapability: RequireCapability;
-    /** Absent in tests that never touch a main assistant. */
-    mains?: MainAssistants;
   },
 ) {
-  const { runtime, store, roster, directory, requireCapability, mains } = collaborators;
-  // Main assistants hear about every roster change on their next turn, and lose any assistant that went.
-  const rosterChanged = () => {
-    if (mains?.relevant()) void mains.reconcile().catch(() => {});
-  };
+  const { runtime, store, roster, directory, requireCapability } = collaborators;
   const nativeAvatar = async (botId: string) =>
     (await runtime.capabilities(botId)).avatarMetadata.supported;
-  // The assistant's roster row. One its runtime did not answer for is unavailable, never reported gone.
   const listed = async (botId: string) => {
     const bots = await runtime.listBots();
     const bot = bots.find((row) => row.id === botId);
     if (bot) return bot;
-    if (mayOmit(bots, botId)) throw assistantsUnavailable();
     throw httpError(404, "Bot not found");
   };
   apiRoute(app, "GET /bots/:id/inference", {}, async (req) => {
@@ -218,24 +207,22 @@ export function installBotRoutes(
       if (!id) throw new InvalidInput(assistantNameMessage, "assistant_name_invalid");
       if (await roster.has(id))
         throw httpError(409, "An assistant with this name already exists. Choose another name.");
-      // Its runtime did not answer, so an assistant may already have this name there.
-      if (roster.mayHold(id)) throw assistantsUnavailable();
       // A room may still list an earlier assistant with this ID, which the new one would open again.
       // Checked and created in one turn with the other changes that decide who reads routine posts.
       const bot = await serialDelivery(store, async () => {
         await assertRoutinesStayPrivate(runtime, store, signedIn(req).id, id, next);
-        const prior = store.presentation(id);
-        const version = store.swapPresentation(id, prior, next);
+        const prior = store.presentations.presentation(id);
+        const version = store.presentations.swapPresentation(id, prior, next);
         let bot;
         try {
           bot = await runtime.saveBot(withOwner(input, next.ownerId));
         } catch (error) {
-          // Hermes may have created the profile and then failed to remove it; it stays the creator's.
+          // If the runtime created the profile and then failed to remove it, it stays the creator's.
           if (error instanceof IncompleteCreationError) {
             const created = error.createdBotId;
             if (created !== id) {
-              if (version !== false) store.restorePresentation(id, version, prior);
-              store.savePresentation(created, next);
+              if (version !== false) store.presentations.restorePresentation(id, version, prior);
+              store.presentations.savePresentation(created, next);
             }
             roster.forget();
             throw httpError(
@@ -244,18 +231,17 @@ export function installBotRoutes(
               { expose: true, code: "created_incomplete" },
             );
           }
-          if (version !== false) store.restorePresentation(id, version, prior);
+          if (version !== false) store.presentations.restorePresentation(id, version, prior);
           throw error;
         }
         // A runtime that names it differently still gets its record.
         if (bot.id !== id) {
-          if (version !== false) store.restorePresentation(id, version, prior);
-          store.savePresentation(bot.id, next);
+          if (version !== false) store.presentations.restorePresentation(id, version, prior);
+          store.presentations.savePresentation(bot.id, next);
         }
         return bot;
       });
       roster.forget();
-      rosterChanged();
       return directory.decorate(directory.remember(bot), await nativeAvatar(bot.id));
     },
   );
@@ -273,7 +259,7 @@ export function installBotRoutes(
     // person saving it. Claiming one everyone could see hides it from them, so it needs a yes.
     const id = req.params.id,
       userId = signedIn(req).id;
-    const previous = store.presentation(id);
+    const previous = store.presentations.presentation(id);
     // Another member may have made it theirs since this request was let in.
     if (!visible(previous, userId)) throw httpError(404, notFound.error, { code: notFound.code });
     if (!input.shared && !(previous.shared === false && previous.ownerId) && !confirmPrivate)
@@ -283,22 +269,15 @@ export function installBotRoutes(
         { code: "private_confirmation_required" },
       );
     // Only its owner can share a personal assistant, so only their main assistant can end this way.
-    if (input.shared && previous.shared === false && previous.ownerId === userId && mains)
-      await endCheckInsBeforeSharing(store, mains, userId, id, confirmMainCleared);
-    // Claim the new sharing before Hermes changes anything, and only if nobody changed it first.
+    if (input.shared && previous.shared === false && previous.ownerId === userId)
+      await endCheckInsBeforeSharing(store, runtime, userId, id, confirmMainCleared);
+    // Claim the new sharing before changing anything, and only if nobody changed it first.
     const next = { shared: input.shared, ownerId: input.shared ? undefined : userId };
-    // Routines that post in group chats are checked against the new sharing, and no routine's rooms
-    // change until this save settles. See src/server/routine-delivery.ts.
-    // Who sees it is changing, so Hermes first stops listing it or letting it reach anyone, and nothing
-    // changes if Hermes did not take that. Its roster follows the outcome once the save settles.
-    const moving =
-      (previous.shared !== false) !== (next.shared !== false) || previous.ownerId !== next.ownerId;
     let bot;
     try {
       bot = await serialDelivery(store, async () => {
         await assertRoutinesStayPrivate(runtime, store, userId, id, next);
-        if (moving) await mains?.withdraw(id);
-        const version = store.swapPresentation(id, previous, next);
+        const version = store.presentations.swapPresentation(id, previous, next);
         if (version === false)
           throw httpError(
             409,
@@ -309,15 +288,13 @@ export function installBotRoutes(
         try {
           return await runtime.saveBot(withOwner(input, next.ownerId), id);
         } catch (error) {
-          store.restorePresentation(id, version, previous);
+          store.presentations.restorePresentation(id, version, previous);
           throw error;
         }
       });
     } finally {
       roster.forget();
-      if (moving) await mains?.release(id);
     }
-    rosterChanged();
     return directory.decorate(directory.remember(bot), await nativeAvatar(bot.id));
   });
   apiRoute(app, "DELETE /bots/:id", {}, async (req) => {
@@ -331,14 +308,13 @@ export function installBotRoutes(
       store.forgetBot(req.params.id);
     });
     roster.forget();
-    rosterChanged();
     return { ok: true };
   });
   apiRoute(app, "PUT /bots/:id/avatar", { body: avatar }, async (req, value) => {
     const bot = await listed(req.params.id);
     if ((await runtime.capabilities(bot.id)).avatarMetadata?.supported && runtime.setAvatar)
       await runtime.setAvatar(bot.id, value);
-    store.saveAvatar(bot.id, value, bot.shared);
+    store.presentations.saveAvatar(bot.id, value, bot.shared);
     return value;
   });
   // Like the avatar, anyone who sees the assistant may change how it sounds.
@@ -350,37 +326,22 @@ export function installBotRoutes(
       const bot = await listed(req.params.id);
       if (!isGrokTalkVoice(voice) && (await nativeAvatar(bot.id)) && runtime.setVoice)
         await runtime.setVoice(bot.id, voice);
-      else store.saveVoice(bot.id, voice);
+      else store.presentations.saveVoice(bot.id, voice);
       return { voice };
     },
   );
+  const catalogIds = z.object({ ids: z.array(id).max(500) });
+  apiRoute(app, "GET /bots/:id/skills", {}, async (req) => {
+    await requireCapability("skills", req.params.id);
+    return runtime.skills(req.params.id);
+  });
   apiRoute(
     app,
-    "POST /bots/:id/portrait",
-    {
-      before: (req) => requireCapability("portraitGeneration", req.params.id),
-      body: z.object({ prompt: z.string().min(1).max(2000) }),
-    },
-    async (req, { prompt }) => {
-      return runtime.generatePortrait(req.params.id, prompt);
+    "PUT /bots/:id/skills",
+    { before: (req) => requireCapability("skills", req.params.id), body: catalogIds },
+    async (req, { ids }) => {
+      await runtime.setSkills(req.params.id, ids);
+      return { ok: true };
     },
   );
-  const catalogIds = z.object({ ids: z.array(id).max(500) });
-  for (const kind of ["tools", "skills"] as const) {
-    apiRoute(app, `GET /bots/:id/${kind}`, {}, async (req) => {
-      await requireCapability(kind, req.params.id);
-      return runtime[kind](req.params.id);
-    });
-    apiRoute(
-      app,
-      `PUT /bots/:id/${kind}`,
-      { before: (req) => requireCapability(kind, req.params.id), body: catalogIds },
-      async (req, { ids }) => {
-        await (kind === "tools"
-          ? runtime.setTools(req.params.id, ids)
-          : runtime.setSkills(req.params.id, ids));
-        return { ok: true };
-      },
-    );
-  }
 }

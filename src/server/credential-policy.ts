@@ -70,7 +70,7 @@ export function assertCredentialConfiguration(
 export function assertCredentialPolicy(
   bot: Pick<ManagedBotRecord, "harness" | "ownerId" | "ownerOsUser" | "shared">,
   credential: PolicyCredential,
-  use: CredentialUse,
+  _use?: CredentialUse,
 ): void {
   assertCredentialConfiguration(credential);
   if (!credential.allowedHarnesses.some((harness) => harness === bot.harness))
@@ -91,16 +91,9 @@ export function assertCredentialPolicy(
     throw new InvalidInput("Choose a subscription credential owned by this bot's owner.");
   if (credential.osUser !== undefined && bot.ownerOsUser !== credential.osUser)
     throw new InvalidInput("Run this bot under the Unix account that owns the subscription login.");
-
-  switch (use.kind) {
-    case "configure":
-    case "group-chat":
-    case "handoff":
-    case "routine":
-      return;
-    default:
-      throw new InvalidInput("Choose where this subscription credential will be used.");
-  }
+  const kind = _use?.kind;
+  if (kind !== "configure" && kind !== "group-chat" && kind !== "handoff" && kind !== "routine")
+    throw new InvalidInput("Choose where this subscription credential will be used.");
 }
 
 /**

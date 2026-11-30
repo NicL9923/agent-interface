@@ -1120,8 +1120,6 @@ export function createNativeComputerService(
         entry.settle("declined");
         return { status: "ok" } as unknown as ComputerStatus;
       }
-      case "terminal_request":
-        return { status: "expired" } as unknown as ComputerStatus;
     }
   }
 

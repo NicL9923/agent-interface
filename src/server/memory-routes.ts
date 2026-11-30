@@ -1,15 +1,15 @@
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { NotFound } from "../shared/errors.js";
-import {
-  learningSettingsBody,
-  type WireLearningSettings,
-  type WireMemoryEntry,
-  type WireRevision,
-  type WireSkill,
+import type {
+  WireLearningSettings,
+  WireMemoryEntry,
+  WireRevision,
+  WireSkill,
 } from "../shared/memory.js";
 import { apiRoute } from "./api-route.js";
 import { notFound, visible, type Roster } from "./bot-access.js";
 import { httpError } from "./http-error.js";
+import { learningSettingsBody } from "./schemas.js";
 import type { LearningSettings, MemorySkillsRepository, Revision } from "./store-memory.js";
 import type { Store } from "./store.js";
 
@@ -41,7 +41,7 @@ export function installMemoryRoutes(
     memory,
     roster,
   }: {
-    store: Pick<Store, "presentation">;
+    store: Pick<Store, "presentations">;
     memory: MemorySkillsRepository;
     roster: Pick<Roster, "exists">;
   },
@@ -49,7 +49,7 @@ export function installMemoryRoutes(
   const member = (req: FastifyRequest<{ Params: { id: string } }>) => {
     const user = req.user;
     if (!user) throw httpError(401, "Sign in required", { code: "session_expired" });
-    if (!visible(store.presentation(req.params.id), user.id))
+    if (!visible(store.presentations.presentation(req.params.id), user.id))
       throw new NotFound(notFound.error, notFound.code);
     return user;
   };
@@ -64,7 +64,7 @@ export function installMemoryRoutes(
     settings: LearningSettings,
   ): WireLearningSettings => {
     const base = wireSettings(settings);
-    const presentation = store.presentation(botId);
+    const presentation = store.presentations.presentation(botId);
     if (presentation.shared === false && presentation.ownerId) {
       return { ...base, sharePersonalMemory: memory.sharedPersonalMemoryEnabled(botId) };
     }
@@ -96,7 +96,7 @@ export function installMemoryRoutes(
       const botId = req.params.id;
       const updated = memory.updateSettings(botId, { autoApply });
       if (sharePersonalMemory !== undefined) {
-        const presentation = store.presentation(botId);
+        const presentation = store.presentations.presentation(botId);
         if (presentation.shared === false && presentation.ownerId)
           memory.setSharedPersonalMemoryEnabled(botId, sharePersonalMemory);
       }

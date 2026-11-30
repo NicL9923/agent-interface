@@ -39,10 +39,12 @@ export class WidgetRefresh {
     const now = this.now();
     if (now - this.checkedAt < WIDGET_CHECK_MS) return;
     this.checkedAt = now;
-    const devices = this.store.allNativeDevices(this.config.apns.environment).filter((device) => {
-      const user = this.store.getUser(device.userId);
-      return !!user && allowedIdentity(this.config, user);
-    });
+    const devices = this.store.devices
+      .allNativeDevices(this.config.apns.environment)
+      .filter((device) => {
+        const user = this.store.accounts.getUser(device.userId);
+        return !!user && allowedIdentity(this.config, user);
+      });
     const known = new Set(devices.map((device) => `${device.deviceId}:${device.token}`));
     for (const key of this.sent.keys()) if (!known.has(key)) this.sent.delete(key);
     if (!devices.length) return;
@@ -69,7 +71,7 @@ export class WidgetRefresh {
       } catch (error) {
         // Apple says the token is gone: forget the device, as alert delivery does.
         if (error instanceof ApnsError && error.apnsStatus === 410) {
-          this.store.removeNativeDevice(device.userId, device.deviceId);
+          this.store.devices.removeNativeDevice(device.userId, device.deviceId);
           continue;
         }
         // Not delivered: the change is still due once the window ends.
@@ -81,10 +83,10 @@ export class WidgetRefresh {
 
   /** What this person's widgets show, as the app's snapshot builds it. */
   private signature(userId: string, roster: Bot[]) {
-    const pinned = new Set(this.store.preferences(userId).favorites);
+    const pinned = new Set(this.store.personalState.preferences(userId).favorites);
     return JSON.stringify(
       roster
-        .map((bot) => ({ ...bot, ...this.store.presentation(bot.id) }) as Bot)
+        .map((bot) => ({ ...bot, ...this.store.presentations.presentation(bot.id) }) as Bot)
         .filter((bot) => visible(bot, userId))
         .map((bot) => {
           const avatar = bot.avatar?.mode === "portrait" ? undefined : bot.avatar?.color;
