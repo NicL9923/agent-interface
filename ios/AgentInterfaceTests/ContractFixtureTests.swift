@@ -50,19 +50,6 @@ private typealias Check = @MainActor (Data) throws -> Void
       XCTAssertEqual(AppUpdate.evaluate($0.nativeApp, installedBuild: 11), .available(URL(string: "https://testflight.apple.com/join/CONTRACT")!))
     },
     "bot-avatar": check(AvatarConfig.self) { XCTAssertEqual($0.shape, .pebble); XCTAssertEqual($0.accessory, .glasses) },
-    "bot-automation": check(HermesAutomationOverview.self) {
-      XCTAssertEqual($0.botId, "household"); XCTAssertEqual($0.owner, "WildBots")
-      XCTAssertEqual($0.canManageLearningPolicy, true)
-      XCTAssertTrue($0.skills.approvalRequired); XCTAssertEqual($0.skills.installed.first?.name, "ranch/fences")
-      XCTAssertEqual($0.skills.pending.first?.revision, String(repeating: "c", count: 64))
-    },
-    "bot-skill-content": check(HermesSkillContent.self) {
-      XCTAssertEqual($0.name, "ranch/fences"); XCTAssertTrue($0.content.contains("Check the north gate.")); XCTAssertFalse($0.truncated)
-    },
-    "bot-skill-diff": check(HermesSkillDiff.self) {
-      XCTAssertEqual($0.id, "deadbeef"); XCTAssertTrue($0.diff.contains("+Check the north gate.")); XCTAssertFalse($0.truncated)
-      XCTAssertEqual($0.decision(.approve)?.revision, String(repeating: "d", count: 64))
-    },
     "bot-draft": check(SavedDraft?.self) { XCTAssertEqual($0?.text, "Add basil"); XCTAssertEqual($0?.revision, 2); XCTAssertEqual($0?.reason, "edit") },
     "bot-draft-conflict": check(DraftConflict.self) { XCTAssertEqual($0.draft.revision, 2); XCTAssertEqual($0.draft.sentRevision, 1) },
     "bot-draft-save": check(SavedDraft.self) { XCTAssertEqual($0.attachments.first?.id, "pantry.signature"); XCTAssertEqual($0.revision, 2) },
@@ -72,7 +59,6 @@ private typealias Check = @MainActor (Data) throws -> Void
     "bot-presence": check(EmptyResponse.self) { XCTAssertEqual($0.ok, true) },
     "bot-read-position": check(ReadPosition.self) { XCTAssertEqual($0.messageId, "message-assistant"); XCTAssertEqual($0.scrollTop, 240.5) },
     "bot-skills": check([CapabilityItem].self) { XCTAssertEqual($0.first?.required, true) },
-    "bot-starters": check([Starter].self) { XCTAssertEqual($0.first?.id, "meals") },
     "bot-update": check(Bot.self) { XCTAssertEqual($0.enabledMcpServers, ["calendar"]); XCTAssertEqual($0.activity, .working) },
     "bot-upload": check(FileRef.self) { XCTAssertEqual($0.mime, "text/plain"); XCTAssertNotNil($0.size) },
     "card-state": check(ReplyCardState.self) { XCTAssertEqual($0.checkedIds, ["milk"]) },
@@ -215,15 +201,11 @@ private typealias Check = @MainActor (Data) throws -> Void
     },
     "today-seen": check([String: Bool].self) { XCTAssertEqual($0["ok"], true) },
     "usage-accounts": check(UsageOverview.self) {
-      XCTAssertEqual($0.accounts.map(\.provider), ["openai-codex", "openrouter", "custom"]); XCTAssertEqual($0.unavailableBots, ["archive"])
-      XCTAssertEqual($0.accounts[0].plan, "Pro"); XCTAssertEqual($0.accounts[0].botIds, ["household", "garden"])
-      XCTAssertFalse($0.accounts[0].fallbackOnly); XCTAssertTrue($0.accounts[1].fallbackOnly)
-      XCTAssertEqual($0.accounts[0].windows.map(\.usedPercent), [100, 62.5]); XCTAssertNotNil($0.accounts[0].windows[0].resetsAt.flatMap(ServerDate.parse))
-      XCTAssertNil($0.accounts[1].windows[1].usedPercent); XCTAssertEqual($0.accounts[1].windows[1].scope, .model)
-      XCTAssertEqual($0.accounts[1].windows[0].detail, "$15.00 of $20.00 remaining"); XCTAssertNil($0.accounts[1].plan)
-      XCTAssertEqual($0.accounts[0].details, ["Credits balance: $4.00"])
-      XCTAssertTrue($0.accounts[2].windows.isEmpty); XCTAssertNotNil($0.accounts[2].unavailableReason)
-      XCTAssertEqual(AccountUsage.summary($0.accounts), "ChatGPT \u{B7} 100% of session")
+      XCTAssertEqual($0.accounts.map(\.provider), ["openai-codex"]); XCTAssertEqual($0.unavailableBots, [])
+      XCTAssertEqual($0.accounts[0].plan, "Household Codex"); XCTAssertEqual($0.accounts[0].title, "Household Codex")
+      XCTAssertFalse($0.accounts[0].fallbackOnly)
+      XCTAssertTrue($0.accounts[0].windows.isEmpty)
+      XCTAssertEqual($0.accounts[0].details.first, "CLI sign-in \u{B7} Household")
     },
     "vault": check(ProfileVault.self) { XCTAssertEqual($0.items.first?.hasOtp, true); XCTAssertEqual($0.sources.map(\.name), ["local"]) },
     "vault-login-add": check(AddedVaultLogin.self) { XCTAssertEqual($0.id, "login-new") },

@@ -148,7 +148,6 @@ describe("a turn event and the sent echo", () => {
   const read = (): SavedConversation => ({
     botId: "bot",
     messages: [message("u2", "user"), message("a2")],
-    approvals: [],
     files: [],
     activity: { state: "done", runId: "run" },
     version: "b:1:5",

@@ -74,7 +74,6 @@ const conversation = (
 ): Conversation => ({
   botId: "kitchen",
   messages: [],
-  approvals: [],
   files: [],
   activity: { state },
   attention,

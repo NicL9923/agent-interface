@@ -1,11 +1,11 @@
 import type { ReactNode } from "react";
 import type { CatalogDraft } from "../app/use-catalog-draft";
-import type { Skill, Tool } from "../shared/types";
+import type { Skill } from "../shared/types";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import "./catalog-editor.css";
 
-/** The checklist for an assistant's tools or skills. The settings sheet's Save changes sends it. */
+/** The checklist for an assistant's skills. The settings sheet's Save changes sends it. */
 export function CatalogEditor({
   draft,
   supported,
@@ -18,11 +18,11 @@ export function CatalogEditor({
   /** Why the capability is unavailable, when it is, and any messages about the list. */
   note: ReactNode;
   busy: boolean;
-  /** More about one row and what can be done with it, such as a skill's lock. */
-  extras?: (item: Tool | Skill) => ReactNode;
+  /** More about one row and what can be done with it. */
+  extras?: (item: Skill) => ReactNode;
 }) {
   const { kind, items, ready } = draft;
-  const title = kind === "tools" ? "Tools" : "Skills";
+  const title = "Skills";
   return (
     <section className="catalog-editor" aria-label={title}>
       <header>

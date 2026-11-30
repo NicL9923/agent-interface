@@ -7,7 +7,7 @@ import type RFB from "@novnc/novnc";
 import type { Terminal } from "@xterm/xterm";
 import { ApiError, pollWhileVisible, request, write } from "../client-api";
 import { isChunkFailure, useRaise } from "../app/chunk-failure";
-import { terminalCommandPattern, type ComputerStatus } from "../shared/computer";
+import type { ComputerStatus } from "../shared/computer";
 import { desktopKeys, keysymsFor, limitPaste, pasteLimit } from "../lib/desktop-keys";
 import { attachDesktopTouch, type DesktopTouch } from "../lib/desktop-touch";
 import { computerSocketUrl } from "../lib/socket-url";
@@ -1035,11 +1035,18 @@ function TerminalView({
   // bracketed paste when the shell asked for it. Each card opening offers it once.
   const [offered, setOffered] = useState<{ at: number; command: string } | null>(null);
   useEffect(() => {
-    setOffered(
-      opening?.command && terminalCommandPattern.test(opening.command)
-        ? { at: opening.at, command: opening.command }
-        : null,
-    );
+    const command = opening?.command;
+    let valid = typeof command === "string" && command.length >= 1 && command.length <= 500;
+    if (valid && command) {
+      for (let i = 0; i < command.length; i++) {
+        const code = command.charCodeAt(i);
+        if (code < 0x20 || code === 0x7f) {
+          valid = false;
+          break;
+        }
+      }
+    }
+    setOffered(valid && command ? { at: opening!.at, command } : null);
   }, [opening]);
   const pasteOffered = () => {
     if (!connected || !offered) return;

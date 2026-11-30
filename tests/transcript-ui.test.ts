@@ -107,7 +107,6 @@ beforeEach(() => {
     botId: "shared",
     sessionId: "live",
     messages: [],
-    approvals: [],
     files: [],
     activity: { state: "idle" },
   };
@@ -1333,7 +1332,6 @@ describe("turn work", () => {
     };
     conversation = {
       ...conversation,
-      approvals: [{ id: "gate", title: "Open the gate?", detail: "", status: "pending" }],
       messages: [
         prompt("q", "Check it", { createdAt: "2026-10-01T16:00:00Z" }),
         { id: "t", role: "tool", text: "", toolCall: call },
@@ -3117,57 +3115,7 @@ describe("email drafts", () => {
   });
 });
 
-describe("recommended answers and steering", () => {
-  it("tags and pre-selects the recommended answer for one choice, sends its raw text, and never pre-selects several", async () => {
-    conversation = {
-      ...conversation,
-      activity: { state: "blocked" },
-      attention: [
-        {
-          id: "ask",
-          kind: "clarify",
-          title: "Supplies",
-          detail: "",
-          questions: [
-            {
-              id: "feed",
-              prompt: "Which feed?",
-              options: ["Hay (Recommended)", "Pellets"],
-              recommended: 0,
-            },
-            {
-              id: "extras",
-              prompt: "Anything else?",
-              options: ["Water (Recommended)", "Salt"],
-              multiple: true,
-              recommended: 0,
-            },
-          ],
-        },
-      ],
-    };
-    await render();
-    const card = container.querySelector<HTMLElement>('[data-attention-id="ask"]')!;
-    const first = card.querySelector<HTMLElement>('[data-question="0"]')!;
-    expect(
-      first.querySelector("input:checked")?.closest("label")?.querySelector(".option-label")
-        ?.textContent,
-    ).toBe("Hay");
-    expect(first.querySelector(".option-tag")?.closest("label")?.textContent).toContain("Hay");
-    const second = card.querySelector<HTMLElement>('[data-question="1"]')!;
-    expect(second.querySelector("input:checked")).toBeNull();
-    expect(
-      second.querySelector(".option-tag")?.closest("label")?.querySelector(".option-label")
-        ?.textContent,
-    ).toBe("Water");
-    await act(async () => second.querySelector<HTMLInputElement>("input")!.click());
-    await act(async () => card.querySelector<HTMLButtonElement>('button[type="submit"]')!.click());
-    expect(write).toHaveBeenCalledWith("/bots/shared/requests/ask", {
-      answers: { feed: "Hay (Recommended)", extras: JSON.stringify(["Water (Recommended)"]) },
-      answerFormat: "json",
-    });
-  });
-
+describe("steering", () => {
   it("shows no tag where nothing is recommended", async () => {
     conversation = {
       ...conversation,

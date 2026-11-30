@@ -52,7 +52,6 @@ const two: Bootstrap = {
 const page = (botId: string, text: string): Conversation => ({
   botId,
   messages: [{ id: `${botId}-1`, role: "assistant", text }],
-  approvals: [],
   files: [],
   activity: { state: "idle" },
 });

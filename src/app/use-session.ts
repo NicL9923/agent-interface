@@ -51,13 +51,11 @@ const groupsChanged = () => window.dispatchEvent(new Event(GROUPS_EVENT));
  */
 export const ROSTER_CARRY_MS = 30_000;
 
-const staleRoster = (next: Bootstrap) =>
-  next.rosterUnknown === true || next.bots.some((bot) => bot.activity === "disconnected");
-const knowsRoster = (next: Bootstrap) => next.connection.connected && next.rosterUnknown !== true;
+const staleRoster = (next: Bootstrap) => next.bots.some((bot) => bot.activity === "disconnected");
+const knowsRoster = (next: Bootstrap) => next.connection.connected;
 
 function rosterFrom(next: Bootstrap, previous: Bootstrap | null, carry: boolean) {
   if (previous?.user.id !== next.user.id) return next.bots;
-  if (next.rosterUnknown) return previous.bots;
   if (!carry) return next.bots;
   const before = new Map(previous.bots.map((bot) => [bot.id, bot.activity]));
   return next.bots.map((bot) =>

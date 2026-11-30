@@ -104,7 +104,6 @@ beforeEach(() => {
   conversation = {
     botId: "shared",
     messages: [],
-    approvals: [],
     files: [],
     activity: { state: "idle" },
   };

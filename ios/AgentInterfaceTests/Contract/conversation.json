@@ -17,8 +17,7 @@
             "id": "extras",
             "prompt": "Anything else?",
             "options": ["Basil (Recommended)", "Bread"],
-            "multiple": true,
-            "recommended": 0
+            "multiple": true
           }
         ]
       },
@@ -26,7 +25,7 @@
         "id": "secure-login",
         "kind": "secure",
         "title": "Save the grocery login",
-        "detail": "Hermes asks to save a login.",
+        "detail": "Assistant asks to save a login.",
         "secure": {
           "epoch": "epoch-1",
           "sessionId": "session-household",
@@ -39,7 +38,7 @@
         "id": "secure-code",
         "kind": "secure",
         "title": "Enter the code",
-        "detail": "Hermes needs a sign-in code.",
+        "detail": "Assistant needs a sign-in code.",
         "secure": {
           "epoch": "epoch-1",
           "sessionId": "session-household",
@@ -52,7 +51,7 @@
         "id": "secure-secret",
         "kind": "secure",
         "title": "Add an API key",
-        "detail": "Hermes needs a key.",
+        "detail": "Assistant needs a key.",
         "secure": {
           "epoch": "epoch-1",
           "sessionId": "session-household",

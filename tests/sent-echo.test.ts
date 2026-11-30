@@ -32,7 +32,6 @@ const conversation = (
 ): SavedConversation => ({
   botId: "bot",
   messages,
-  approvals: [],
   files: [],
   activity: { state },
   draft: null,

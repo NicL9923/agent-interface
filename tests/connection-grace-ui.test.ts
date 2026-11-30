@@ -130,7 +130,6 @@ beforeEach(() => {
   conversation = {
     botId: "shared",
     messages: [{ id: "answer-one", role: "assistant", text: "Existing canonical answer" }],
-    approvals: [],
     files: [],
     activity: { state: "idle" },
   };
@@ -351,7 +350,6 @@ describe("a failed conversation read", () => {
           return {
             botId: "other",
             messages: [{ id: "other-answer", role: "assistant", text: "Other's answer" }],
-            approvals: [],
             files: [],
             activity: { state: "idle" },
           } as T;
@@ -455,52 +453,6 @@ describe("a failed conversation read", () => {
         "Working",
       );
       expect(shown()).toBe(false);
-    });
-
-    // Hermes connected, but the server has had no roster from it yet: it lists none, and says it does not
-    // know. That is no reason to drop every assistant or close the open chat. A known empty roster is.
-    it("keeps the assistants and the open chat through an unknown roster, and drops them for a known empty one", async () => {
-      await opened();
-      const names = boot.bots.map((bot) => bot.name);
-      const listed = () =>
-        names.filter((name) =>
-          [...container.querySelectorAll('[aria-label="Assistants"] button')].some((row) =>
-            row.textContent?.includes(name),
-          ),
-        );
-      const chatOpen = () => container.querySelector(".transcript [data-message-id]") !== null;
-      expect(listed()).toEqual(names);
-      boot = { ...boot, bots: [], rosterUnknown: true };
-      await rosterChanged();
-      expect(listed()).toEqual(names);
-      expect(chatOpen()).toBe(true);
-      expect(container.textContent).not.toContain("no longer available");
-      boot = { ...boot, rosterUnknown: false };
-      await rosterChanged();
-      expect(listed()).toEqual([]);
-      expect(chatOpen()).toBe(false);
-    });
-
-    it("keeps the rows when rosterUnknown is true and takes a known empty roster when false", async () => {
-      await opened();
-      const names = boot.bots.map((bot) => bot.name);
-      const listed = () =>
-        names.filter((name) =>
-          [...container.querySelectorAll('[aria-label="Assistants"] button')].some((row) =>
-            row.textContent?.includes(name),
-          ),
-        );
-      boot = {
-        ...boot,
-        bots: [],
-        rosterUnknown: true,
-        connection: { connected: false, code: "unreachable" },
-      };
-      await rosterChanged();
-      expect(listed()).toEqual(names);
-      boot = { ...boot, rosterUnknown: false };
-      await rosterChanged();
-      expect(listed()).toEqual([]);
     });
 
     it("says the connection is back when it is, even if another chat is opened right after", async () => {

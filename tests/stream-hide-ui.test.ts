@@ -64,7 +64,6 @@ const boot = (): Bootstrap =>
 const conversation = (botId: string): Conversation => ({
   botId,
   messages: [{ id: "one", role: "assistant", text: "Howdy" }],
-  approvals: [],
   files: [],
   activity: { state: "idle" },
 });

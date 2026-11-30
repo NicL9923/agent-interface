@@ -71,7 +71,6 @@ beforeEach(() => {
   conversation = {
     botId: "shared",
     messages: [{ id: "answer-one", role: "assistant", text: "Existing canonical answer" }],
-    approvals: [],
     files: [],
     activity: { state: "idle" },
   };
@@ -538,38 +537,6 @@ describe("setup and recovery interface", () => {
     expect(initialize).toHaveBeenCalledTimes(1);
     expect(renderButton).toHaveBeenCalledTimes(1);
     expect(container.querySelector('[role="alert"]')).toBeNull();
-  });
-
-  it("preserves the selected bot, unsent draft and existing transcript during a same-user empty-roster outage", async () => {
-    await renderApp();
-    expect(container.querySelector("textarea")?.value).toBe("My unsent draft");
-    expect(container.querySelector(".transcript")?.textContent).toContain(
-      "Existing canonical answer",
-    );
-    hermesDown = true;
-    boot = {
-      ...boot,
-      bots: [],
-      rosterUnknown: true,
-      connection: { connected: false, code: "unreachable" },
-    };
-    await advance(45_000);
-    expect(new URL(location.href).searchParams.get("bot")).toBe("shared");
-    expect(container.querySelector("textarea")?.value).toBe("My unsent draft");
-    expect(container.querySelector(".transcript")?.textContent).toContain(
-      "Existing canonical answer",
-    );
-    expect(
-      container.querySelector<HTMLButtonElement>('[aria-label="Send message"]')?.disabled,
-    ).toBe(true);
-    // Live updates had been down for 20 seconds, so nothing is left to wait out: the notice names what
-    // is down at once and, because the message box holds words, that they are kept.
-    const notice = container.querySelector('[aria-label="Assistant connection"]')!;
-    expect(notice.querySelector("h2")!.textContent).toBe("Your assistants aren't answering");
-    expect(notice.querySelector("p")!.textContent).toContain("Your draft is kept.");
-    expect(JSON.parse(localStorage.getItem("agent-interface:draft:one:shared")!).text).toBe(
-      "My unsent draft",
-    );
   });
 
   // Nothing is waited out when there is nothing to wait for. A grace period here would show the

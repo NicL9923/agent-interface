@@ -39,7 +39,6 @@ const bootstrap: Bootstrap = {
   bots: [bot],
   capabilities: {
     botConfiguration: { supported: true },
-    tools: { supported: true },
     skills: { supported: true },
     routines: { supported: true },
   } as Bootstrap["capabilities"],
@@ -453,22 +452,15 @@ describe("making an assistant personal", () => {
     );
   });
 
-  it("reloads what the server saved when sharing ended main but Hermes kept the check-in, and says why", async () => {
+  it("reloads what the server saved when sharing returns updated preferences", async () => {
     await open({
       bot: { ...bot, id: "mine", shared: false, ownerId: "one" },
       bootstrap: { ...bootstrap, preferences: { ...bootstrap.preferences, mainBotId: "mine" } },
     });
     vi.mocked(write).mockRejectedValueOnce(
-      new ApiError(
-        "Hermes hasn't removed this assistant's check-ins yet, so it stays personal.",
-        502,
-        "check_in_removal_pending",
-        undefined,
-        {
-          code: "check_in_removal_pending",
-          preferences: { ...bootstrap.preferences, mainBotId: undefined },
-        },
-      ),
+      new ApiError("Could not finish sharing this assistant.", 502, undefined, undefined, {
+        preferences: { ...bootstrap.preferences, mainBotId: undefined },
+      }),
     );
     await act(async () => checkbox("Shared with your household").click());
     await click("Save changes");
@@ -479,7 +471,7 @@ describe("making an assistant personal", () => {
       "PATCH",
     );
     expect(onSaved).toHaveBeenCalledTimes(1);
-    expect(container.textContent).toContain("so it stays personal");
+    expect(container.textContent).toContain("Could not finish sharing this assistant.");
   });
 
   it("asks again after the assistant is re-shared instead of reusing old consent", async () => {
@@ -1043,18 +1035,10 @@ describe("MCP servers in Access", () => {
     );
   });
 
-  it("hides the legacy Hermes Tools section in Behavior when tools capability is unsupported", async () => {
+  it("shows only Skills in Behavior", async () => {
     await act(async () => root.unmount());
     ({ container, root } = mountRoot());
-    await render({
-      bootstrap: {
-        ...bootstrap,
-        capabilities: {
-          ...bootstrap.capabilities,
-          tools: { supported: false, reason: "Tools are managed natively." },
-        },
-      },
-    });
+    await render();
     await click("Behavior");
     expect(container.querySelector('.catalog-editor[aria-label="Tools"]')).toBeNull();
     expect(container.querySelector('.catalog-editor[aria-label="Skills"]')).not.toBeNull();

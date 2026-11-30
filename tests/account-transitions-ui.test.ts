@@ -63,7 +63,6 @@ const ONE = ["Ranch Hand", "Ada One", "ada@example.test", "Gate code is 4471", "
 const page = (botId: string, text: string): Conversation => ({
   botId,
   messages: [{ id: `${botId}-1`, role: "assistant", text }],
-  approvals: [],
   files: [],
   activity: { state: "idle" },
 });

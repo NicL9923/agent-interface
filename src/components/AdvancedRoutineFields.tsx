@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { request } from "../client-api";
 import { formatModelSlugName } from "../shared/model-name";
-import type { ModelCatalog, Routine, Skill, Tool } from "../shared/types";
+import type { ModelCatalog, Routine, Skill } from "../shared/types";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 
@@ -20,7 +20,6 @@ export function AdvancedRoutineFields({
 }) {
   const [open, setOpen] = useState(false);
   const [skills, setSkills] = useState<Skill[]>();
-  const [tools, setTools] = useState<Tool[]>();
   const [catalog, setCatalog] = useState<ModelCatalog>();
   const [errors, setErrors] = useState<string[]>([]);
   const [retry, setRetry] = useState(0);
@@ -29,7 +28,6 @@ export function AdvancedRoutineFields({
     const controller = new AbortController();
     setErrors([]);
     setSkills(undefined);
-    setTools(undefined);
     setCatalog(undefined);
     const params = { id: value.botId },
       signal = controller.signal;
@@ -37,10 +35,6 @@ export function AdvancedRoutineFields({
       request("GET /bots/:id/skills", { params, signal }).then((rows) => {
         if (!Array.isArray(rows)) throw new Error("Unreadable skills catalog");
         if (!controller.signal.aborted) setSkills(rows);
-      }),
-      request("GET /bots/:id/tools", { params, signal }).then((rows) => {
-        if (!Array.isArray(rows)) throw new Error("Unreadable toolsets catalog");
-        if (!controller.signal.aborted) setTools(rows);
       }),
       request("GET /models", { query: { botId: value.botId }, signal }).then((rows) => {
         if (!Array.isArray(rows.providers)) throw new Error("Unreadable model catalog");
@@ -52,7 +46,7 @@ export function AdvancedRoutineFields({
           results.flatMap((result, index) =>
             result.status === "rejected"
               ? [
-                  `Could not load ${["skills", "toolsets", "models"][index]}. ${result.reason instanceof Error ? result.reason.message : "Try again."}`,
+                  `Could not load ${["skills", "models"][index]}. ${result.reason instanceof Error ? result.reason.message : "Try again."}`,
                 ]
               : [],
           ),
@@ -187,55 +181,6 @@ export function AdvancedRoutineFields({
                   {row.name}
                 </label>
               ))}
-            </fieldset>
-            <fieldset>
-              <legend>Toolsets</legend>
-              <label className="checkbox-label">
-                <Input
-                  type="checkbox"
-                  checked={value.enabledToolsets == null}
-                  onChange={(event) =>
-                    set({
-                      enabledToolsets: event.target.checked
-                        ? null
-                        : (tools ?? []).filter((row) => row.enabled).map((row) => row.id),
-                    })
-                  }
-                />
-                Use profile tools
-              </label>
-              {value.enabledToolsets != null && (
-                <>
-                  {!tools && !errors.length && <p role="status">Loading toolsets...</p>}
-                  {tools?.length === 0 && (
-                    <p className="muted">No toolsets reported for this assistant.</p>
-                  )}
-                  {names(tools, value.enabledToolsets).map((row) => (
-                    <label className="checkbox-label" key={row.id}>
-                      <Input
-                        type="checkbox"
-                        checked={value.enabledToolsets!.includes(row.id)}
-                        onChange={(event) =>
-                          set({
-                            enabledToolsets: toggle(
-                              value.enabledToolsets!,
-                              row.id,
-                              event.target.checked,
-                            ),
-                          })
-                        }
-                      />
-                      {row.name}
-                    </label>
-                  ))}
-                  {value.enabledToolsets.length === 0 && (
-                    <p role="status">
-                      No tools allowed. Existing zero-tool settings are preserved, but WildBots
-                      cannot save a new empty selection here. Select a toolset or use profile tools.
-                    </p>
-                  )}
-                </>
-              )}
             </fieldset>
             <fieldset>
               <legend>Context from previous runs</legend>

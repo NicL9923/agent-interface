@@ -98,69 +98,7 @@ const activityOf = (turn: Running): Activity => ({
       : "thinking",
 });
 
-// Both assistants run on one ChatGPT account with a used-up session; the Ranch Hand falls back to OpenRouter.
-const chatgpt = "c".repeat(32),
-  openrouter = "b".repeat(32);
-const inHours = (hours: number) => new Date(Date.now() + hours * 3_600_000).toISOString();
-const experienceRequest = experienceRequester({
-  accounts: (input) => ({
-    accounts: [
-      { key: chatgpt, provider: "openai-codex", role: "main" as const },
-      ...(input.profile === "ranch"
-        ? [{ key: openrouter, provider: "openrouter", role: "fallback" as const }]
-        : []),
-    ],
-  }),
-  account_usage: (input) =>
-    input.key === chatgpt
-      ? {
-          key: chatgpt,
-          provider: "openai-codex",
-          plan: "Pro",
-          title: "Account limits",
-          fetchedAt: new Date().toISOString(),
-          details: ["Credits balance: $4.00"],
-          windows: [
-            {
-              label: "Session",
-              usedPercent: 100,
-              resetsAt: inHours(3.4),
-              detail: null,
-              scope: "account" as const,
-            },
-            {
-              label: "Weekly",
-              usedPercent: 64,
-              resetsAt: inHours(70),
-              detail: null,
-              scope: "account" as const,
-            },
-          ],
-          unavailableReason: null,
-          bankedResets: 2,
-          identity: null,
-        }
-      : {
-          key: openrouter,
-          provider: "openrouter",
-          plan: null,
-          title: "Account limits",
-          fetchedAt: new Date().toISOString(),
-          details: ["Credits balance: $12.40"],
-          windows: [
-            {
-              label: "API key quota",
-              usedPercent: 22,
-              resetsAt: null,
-              detail: "$15.60 of $20.00 remaining",
-              scope: "account" as const,
-            },
-          ],
-          unavailableReason: null,
-          bankedResets: 0,
-          identity: null,
-        },
-});
+const experienceRequest = experienceRequester({});
 
 const fullBot = (bot: Bot): Bot =>
   bot.id === "ranch"
@@ -472,13 +410,9 @@ export async function startE2eServer(options: E2eServerOptions = {}): Promise<E2
     saveBot: unscripted("saveBot"),
     deleteBot: unscripted("deleteBot"),
     stop: unscripted("stop"),
-    generatePortrait: unscripted("generatePortrait"),
     steer: unscripted("steer"),
     answerRequest: unscripted("answerRequest"),
-    approve: unscripted("approve"),
     download: unscripted("download"),
-    tools: unscripted("tools"),
-    setTools: unscripted("setTools"),
     skills: unscripted("skills"),
     setSkills: unscripted("setSkills"),
     saveRoutine: unscripted("saveRoutine"),
@@ -704,14 +638,14 @@ export async function startE2eServer(options: E2eServerOptions = {}): Promise<E2
       groupCatalog = false;
       // Every member starts from the default preferences, so a theme, a pin or a chat style one test saved never
       // reaches the next.
-      for (const user of store.users())
-        store.savePreferences(user.id, structuredClone(defaultPreferences));
+      for (const user of store.accounts.users())
+        store.personalState.savePreferences(user.id, structuredClone(defaultPreferences));
       uploadsFail = false;
       bots.splice(0, bots.length, ...initialBots.map((bot) => ({ ...bot })));
       // A saved draft outlives the browser that wrote it, so the next test must not open on a photo the last one attached.
       for (const bot of bots)
-        if (store.draft("local-one", bot.id))
-          store.saveDraft("local-one", bot.id, { text: "", attachments: [] });
+        if (store.drafts.draft("local-one", bot.id))
+          store.drafts.saveDraft("local-one", bot.id, { text: "", attachments: [] });
     }
     if (req.method === "POST" && req.url === "/group-catalog") groupCatalog = true;
     if (req.method === "POST" && req.url === "/upload-failure") uploadsFail = true;

@@ -163,8 +163,8 @@ struct Capability: Codable, Equatable {
 /// decodes and survives an offline-cache round trip; code asks by case, so a typo cannot compile.
 /// ContractFixtureTests checks `allCases` against the server's own bootstrap fixture.
 enum CapabilityKey: String, CaseIterable {
-  case chat, steering, approvals, uploads, generatedFiles, botConfiguration, tools, skills
-  case routines, durableEvents, idempotency, imageGeneration, stop, portraitGeneration
+  case chat, steering, uploads, generatedFiles, botConfiguration, skills
+  case routines, durableEvents, idempotency, imageGeneration, stop
   case avatarMetadata
   /// Live Talk: a spoken conversation through OpenAI's Realtime voice, on the web and in the app.
   case liveVoice

@@ -68,7 +68,6 @@ it("shows every loaded recap event, opens the right assistant and marks only the
         botId: "offline",
         botName: "Offline",
         activity: { state: "disconnected" },
-        approvals: [],
         attention: [],
         files: [],
         error: "Unavailable",
@@ -145,13 +144,12 @@ it("leads with each request, distinguishes secure requests and lists an active a
         botName: "Ranch",
         activity: { state: "working" },
         files: [],
-        attention: [],
-        approvals: [
+        attention: [
           {
-            id: "approval",
+            id: "question",
+            kind: "clarify",
             title: "Add the gate reminder?",
             detail: "Notify the household",
-            status: "pending",
           },
         ],
       },
@@ -160,7 +158,6 @@ it("leads with each request, distinguishes secure requests and lists an active a
         botName: "Bookkeeper",
         activity: { state: "blocked" },
         files: [],
-        approvals: [],
         attention: [
           {
             id: "login",
@@ -175,7 +172,6 @@ it("leads with each request, distinguishes secure requests and lists an active a
         botName: "Garden planner",
         activity: { state: "thinking" },
         files: [],
-        approvals: [],
         attention: [],
       },
     ],
@@ -188,7 +184,7 @@ it("leads with each request, distinguishes secure requests and lists an active a
   );
   expect(requests).toHaveLength(2);
   expect(requests[0].querySelector("strong")?.textContent).toBe("Add the gate reminder?");
-  expect(requests[0].textContent).toContain("Ranch · Approval");
+  expect(requests[0].textContent).toContain("Ranch · Question");
   expect(requests[1].textContent).toContain("Bookkeeper · Secure request");
   expect(requests[1].querySelector(".today-row-action")?.textContent).toBe("Review");
   expect(container.querySelectorAll(".today-row")).toHaveLength(3);
@@ -214,7 +210,6 @@ it("names an assistant the server is still checking, claims nothing about its re
           botId: "patch",
           botName: "Patch",
           activity: { state: "idle" },
-          approvals: [],
           attention: [],
           files: [],
           pending: true,
@@ -229,8 +224,7 @@ it("names an assistant the server is still checking, claims nothing about its re
           botId: "patch",
           botName: "Patch",
           activity: { state: "waiting" },
-          approvals: [{ id: "a1", title: "Run the backup", detail: "Approve?", status: "pending" }],
-          attention: [],
+          attention: [{ id: "a1", kind: "clarify", title: "Run the backup", detail: "Approve?" }],
           files: [],
         },
       ],
@@ -278,7 +272,6 @@ it("keeps disconnected assistants named and opens their conversation to reconnec
         botName: "Ranch",
         activity: { state: "disconnected" },
         files: [],
-        approvals: [],
         attention: [],
         error: "Could not read this Hermes conversation. Open it to reconnect.",
       },

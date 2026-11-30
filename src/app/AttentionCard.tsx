@@ -10,7 +10,6 @@ import {
   optionForKey,
   toggleOption,
 } from "./transcript-logic";
-import { optionLabel } from "../shared/recommended";
 
 type Question = NonNullable<AttentionRequest["questions"]>[number];
 /** One question's answer as the card holds it: chosen options, and the person's own words when they chose to write them. */
@@ -36,19 +35,7 @@ export function AttentionCard({
   onDone?: () => void;
   disconnected?: boolean;
 }) {
-  // Hermes's recommended option starts chosen for a single-choice question, so one tap or Enter sends it.
-  // Several picks are the person's to make, so a multi-select question starts empty.
-  const [drafts, setDrafts] = useState<Record<string, Draft>>(() =>
-    Object.fromEntries(
-      (request.questions ?? []).flatMap((question) =>
-        !question.multiple &&
-        question.recommended !== undefined &&
-        question.options?.[question.recommended] !== undefined
-          ? [[question.id, { ...empty, selected: [question.options[question.recommended]] }]]
-          : [],
-      ),
-    ),
-  );
+  const [drafts, setDrafts] = useState<Record<string, Draft>>({});
   const [busy, setBusy] = useState(false);
   const [settled, setSettled] = useState(false);
   const guidance = useId();
@@ -208,13 +195,8 @@ export function AttentionCard({
                           {checked && <Icon name="check" size={14} />}
                         </span>
                         <span className="option-label">
-                          {option === null
-                            ? "Write my own answer"
-                            : optionLabel(question, position)}
+                          {option === null ? "Write my own answer" : option}
                         </span>
-                        {option !== null && position === question.recommended && (
-                          <span className="option-tag">Recommended</span>
-                        )}
                         {position < 9 && (
                           <kbd className="option-key" aria-hidden="true">
                             {position + 1}

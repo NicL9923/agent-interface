@@ -85,7 +85,6 @@ beforeEach(() => {
   conversation = {
     botId: "shared",
     messages: [],
-    approvals: [],
     files: [],
     activity: { state: "interrupted", runId: "old-run" },
   };
@@ -2806,14 +2805,6 @@ describe("conversation state", () => {
           role: "tool",
           text: "",
           toolCall: { id: "worker", name: "delegate_task", status: "running" },
-        },
-      ],
-      approvals: [
-        {
-          id: "decision",
-          title: "Open the gate?",
-          detail: "Your decision needed",
-          status: "pending",
         },
       ],
     };

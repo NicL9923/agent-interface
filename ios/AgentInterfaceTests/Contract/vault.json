@@ -4,8 +4,8 @@
     "botId": "household",
     "profile": "household",
     "scope": "profile",
-    "owner": "WildBots",
-    "notice": "WildBots stores these logins for this profile.",
+    "owner": "Hermes",
+    "notice": "Hermes stores these logins for this profile.",
     "items": [
       {
         "id": "login-grocer",
@@ -25,7 +25,12 @@
         "name": "local",
         "displayName": "This profile",
         "enabled": true,
-        "installed": true
+        "needsUnlock": false,
+        "unlocked": true,
+        "installed": true,
+        "canToggle": false,
+        "canUnlock": false,
+        "canLock": false
       }
     ]
   }

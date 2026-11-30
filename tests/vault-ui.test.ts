@@ -89,7 +89,7 @@ const vault: ProfileVault = {
       identifier: "another",
       identifierType: "username",
       createdAt: "2026-10-01T12:00:00Z",
-      backend: "onepassword",
+      backend: "headnet",
       hasOtp: false,
       canRemove: false,
     },

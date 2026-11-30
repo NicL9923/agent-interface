@@ -110,9 +110,6 @@
       "steering": {
         "supported": true
       },
-      "approvals": {
-        "supported": true
-      },
       "uploads": {
         "supported": true
       },
@@ -120,9 +117,6 @@
         "supported": true
       },
       "botConfiguration": {
-        "supported": true
-      },
-      "tools": {
         "supported": true
       },
       "skills": {
@@ -140,23 +134,19 @@
       "stop": {
         "supported": true
       },
-      "portraitGeneration": {
-        "supported": true
-      },
       "avatarMetadata": {
         "supported": true
       },
       "liveVoice": {
         "supported": false,
-        "reason": "The WildBots voice plugin is not linked into Hermes."
+        "reason": "Voice is not configured."
       },
       "queueManagement": {
-        "supported": false,
-        "reason": "Hermes does not expose queued messages."
+        "supported": true
       },
       "imageGeneration": {
         "supported": false,
-        "reason": "The connected Hermes profile has no image provider."
+        "reason": "No image provider configured."
       }
     },
     "connection": {

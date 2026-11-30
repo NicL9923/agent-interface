@@ -32,15 +32,6 @@ function attentionCopy(item: TodayItem) {
       failed: true,
       inlineClarify: false,
     };
-  const approval = item.approvals.find((value) => value.status === "pending");
-  if (approval)
-    return {
-      title: approval.title,
-      reason: "Approval",
-      action: "Review",
-      failed: false,
-      inlineClarify: false,
-    };
   const question = item.attention[0];
   if (question)
     return {
@@ -52,11 +43,7 @@ function attentionCopy(item: TodayItem) {
             ? "Secure request"
             : question.kind === "computer"
               ? "Computer"
-              : question.kind === "terminal"
-                ? "Terminal"
-                : question.kind === "connection"
-                  ? "Connection"
-                  : "Needs your help",
+              : "Needs your help",
       action: question.kind === "clarify" ? "Answer" : "Review",
       failed: false,
       inlineClarify: question.kind === "clarify",
@@ -401,7 +388,6 @@ export function TodayPanel({
   const attention = items.filter(
     (item) =>
       item.error ||
-      item.approvals.some((approval) => approval.status === "pending") ||
       item.attention.length ||
       ["blocked", "interrupted", "failed"].includes(item.activity.state),
   );

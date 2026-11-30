@@ -96,7 +96,6 @@ beforeEach(() => {
   server = {
     botId: "home",
     messages: [question],
-    approvals: [],
     files: [],
     activity: running,
     version: version(),

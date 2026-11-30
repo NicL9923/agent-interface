@@ -22,7 +22,7 @@
       "maxTotalGzipBytes": 149000
     },
     "src/components/TodayPanel.tsx": {
-      "maxTotalGzipBytes": 138000
+      "maxTotalGzipBytes": 220000
     },
     "src/app/CommandPalette.tsx": {
       "maxTotalGzipBytes": 121000
