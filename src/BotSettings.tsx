@@ -3,7 +3,6 @@ import { savedPreferences } from "./app/main-assistant";
 import { Dialog } from "./components/ui/dialog";
 import { Button } from "./components/ui/button";
 import { Input } from "./components/ui/input";
-import { Textarea } from "./components/ui/textarea";
 import { Suspense, useEffect, useRef, useState, type FormEvent, type RefObject } from "react";
 import { stayAlso, useCloseRequest, type SheetClose } from "./app/close-request";
 import type { NativeHarnessKind } from "./shared/harness";
@@ -25,8 +24,7 @@ import { Icon } from "./components/Icon";
 import { defaultAvatar } from "./components/Avatar";
 import { AvatarEditor } from "./components/AvatarEditor";
 import { MemoryPanel } from "./components/MemoryPanel";
-import { LearningPanel, SkillLocks } from "./components/automation/SkillsLearning";
-import { ApprovalSettingsPanel } from "./components/ApprovalSettingsPanel";
+import { LearningPanel, SkillReader } from "./components/automation/SkillsLearning";
 import { VaultPanel } from "./components/VaultPanel";
 import { VoicePicker } from "./components/VoicePicker";
 import type { EditPreferences } from "./app/use-preference-edits";
@@ -173,19 +171,17 @@ function LoadedBotSettings({
   }, [loading, existing, bootstrap]);
   const actions = useAction();
   const { busy, error, notice, setError, setNotice } = actions;
-  const catalogOptions = (kind: "tools" | "skills") => ({
+  const skillsDraft = useCatalogDraft("skills", {
     botId: existing?.id,
     active: section === "behavior",
-    supported: bootstrap.capabilities[kind].supported,
+    supported: bootstrap.capabilities.skills.supported,
     report: setError,
   });
-  const toolsDraft = useCatalogDraft("tools", catalogOptions("tools"));
-  const skillsDraft = useCatalogDraft("skills", catalogOptions("skills"));
   const formDirty = !same(form, baseline.form);
   // An avatar whose first save failed still needs saving, even when it matches the default.
   const avatarDirty = !same(avatar, baseline.avatar) || !!avatarFailure;
   // Everything the one Save changes button sends. Memory keeps its own Save.
-  const configDirty = formDirty || avatarDirty || toolsDraft.staged || skillsDraft.staged;
+  const configDirty = formDirty || avatarDirty || skillsDraft.staged;
   const unsaved = configDirty || memoryDirty;
   const portraitIncomplete = avatar.mode === "portrait" && !avatar.src;
   const confirmDiscard = confirmation?.kind === "discard";
@@ -254,22 +250,11 @@ function LoadedBotSettings({
   const [connectHarness, setConnectHarness] = useState<NativeHarnessKind | null>(null);
   const [catalogRefresh, setCatalogRefresh] = useState(0);
   const shownError = error || routinesResource.error;
-  const [prompt, setPrompt] = useState("");
-  const [portraitOperation, setPortraitOperation] = useState<"upload" | "generate" | null>(null);
+  const [portraitUploading, setPortraitUploading] = useState(false);
   const portraitNotice = section === "profile" && notice?.startsWith("Portrait ") ? notice : "";
   const portraitNextStep = bootstrap.capabilities.uploads?.supported
-    ? bootstrap.capabilities.portraitGeneration?.supported
-      ? "Upload or generate a portrait before saving."
-      : "Upload a portrait before saving."
-    : bootstrap.capabilities.portraitGeneration?.supported
-      ? "Generate a portrait before saving."
-      : "Portraits are unavailable. Choose Character.";
-  const portraitPromptLimit =
-    prompt.length > 2000
-      ? `The description is ${(prompt.length - 2000).toLocaleString()} character${prompt.length - 2000 === 1 ? "" : "s"} over the ${(2000).toLocaleString()} limit. Shorten the text to generate a portrait.`
-      : prompt.length >= 1800
-        ? `${prompt.length.toLocaleString()} of ${(2000).toLocaleString()} characters`
-        : "";
+    ? "Upload a portrait before saving."
+    : "Portraits are unavailable. Choose Character.";
   // The banner sits above the fold on phones, so the save button reports its own progress.
   const [saving, setSaving] = useState<string | null>(null);
   const [saved, setSaved] = useState<string | null>(null);
@@ -367,8 +352,7 @@ function LoadedBotSettings({
         setTab("profile");
         setAtIndex(false);
         if (failure) setAvatarFailure(failure);
-        else
-          setNotice(`${saved.name} is ready. Upload or generate its portrait here, then save it.`);
+        else setNotice(`${saved.name} is ready. Upload its portrait here, then save it.`);
       },
       {
         onError: (cause) => {
@@ -455,7 +439,6 @@ function LoadedBotSettings({
           setBaseline((current) => ({ ...current, avatar: chosenAvatar }));
           setAvatarFailure("");
         }
-        if (toolsDraft.staged) await toolsDraft.save(existing.id);
         if (skillsDraft.staged && !atomicNativeSkills) await skillsDraft.save(existing.id);
       },
       !formDirty
@@ -468,7 +451,7 @@ function LoadedBotSettings({
   };
   const uploadPortrait = async (file: File | undefined) => {
     if (!file || !existing) return;
-    setPortraitOperation("upload");
+    setPortraitUploading(true);
     try {
       await run(async () => {
         const data = new FormData();
@@ -485,31 +468,10 @@ function LoadedBotSettings({
         });
       }, "Portrait ready to save.");
     } finally {
-      setPortraitOperation(null);
+      setPortraitUploading(false);
     }
   };
-  const generatePortrait = async () => {
-    if (!existing || !prompt.trim() || prompt.length > 2000) return;
-    setPortraitOperation("generate");
-    try {
-      await run(async () => {
-        const result = await request("POST /bots/:id/portrait", {
-          params: { id: existing.id },
-          body: { prompt },
-        });
-        setAvatar({
-          mode: "portrait",
-          src: result.url || `/api/files/${encodeURIComponent(result.id)}`,
-          origin: "generated",
-        });
-      }, "Portrait ready to save.");
-    } finally {
-      setPortraitOperation(null);
-    }
-  };
-  const unavailable = (
-    key: "botConfiguration" | "tools" | "skills" | "routines" | "portraitGeneration" | "uploads",
-  ) =>
+  const unavailable = (key: "botConfiguration" | "skills" | "routines" | "uploads") =>
     !bootstrap.capabilities[key].supported ? (
       <p className="capability-note">
         {bootstrap.capabilities[key].reason || "This capability is unavailable on this server."}
@@ -539,12 +501,8 @@ function LoadedBotSettings({
   const savedHarness = baseline.form.harness;
   const summaries: Record<SettingsTab, string> = {
     profile: form.shared ? "Shared with your household" : "Personal",
-    // Simple view names the harness only once there is more than Hermes to tell apart.
-    behavior:
-      savedHarness && (advanced || savedHarness !== "hermes")
-        ? `${harnessLabel(savedHarness)} · ${modelSummary}`
-        : modelSummary,
-    access: "Logins and approvals",
+    behavior: savedHarness ? `${harnessLabel(savedHarness)} · ${modelSummary}` : modelSummary,
+    access: "Logins and MCP servers",
     automation: "Scheduled routines",
     memory: "What it remembers and learns",
   };
@@ -853,8 +811,8 @@ function LoadedBotSettings({
                   portraitControls={
                     avatar.mode === "portrait" && (
                       <p className="muted">
-                        Portraits are stored with the assistant, so you'll upload or generate one
-                        right after you create it.
+                        Portraits are stored with the assistant, so you'll upload one right after
+                        you create it.
                       </p>
                     )
                   }
@@ -969,43 +927,6 @@ function LoadedBotSettings({
                           <p className="muted">PNG, JPEG, or WebP, up to 15 MB.</p>
                           {unavailable("uploads")}
                         </fieldset>
-                        <fieldset className="avatar-portrait-group">
-                          <legend>Generate a portrait</legend>
-                          <label>
-                            Describe a portrait
-                            <Textarea
-                              rows={3}
-                              aria-describedby={
-                                portraitPromptLimit ? "portrait-prompt-count" : undefined
-                              }
-                              aria-invalid={prompt.length > 2000 || undefined}
-                              value={prompt}
-                              onChange={(e) => setPrompt(e.target.value)}
-                              placeholder="Describe the portrait you want…"
-                            />
-                          </label>
-                          {portraitPromptLimit && (
-                            <p
-                              className="portrait-prompt-limit"
-                              data-invalid={prompt.length > 2000}
-                              id="portrait-prompt-count"
-                            >
-                              {portraitPromptLimit}
-                            </p>
-                          )}
-                          <Button
-                            disabled={
-                              busy ||
-                              !prompt.trim() ||
-                              prompt.length > 2000 ||
-                              !bootstrap.capabilities.portraitGeneration.supported
-                            }
-                            onClick={() => void generatePortrait()}
-                          >
-                            Generate portrait
-                          </Button>
-                          {unavailable("portraitGeneration")}
-                        </fieldset>
                       </div>
                     )
                   }
@@ -1057,15 +978,7 @@ function LoadedBotSettings({
                   }}
                   onFavoritesSaved={onSaved}
                 />
-                {bootstrap.capabilities.tools.supported && (
-                  <CatalogEditor
-                    draft={toolsDraft}
-                    supported={bootstrap.capabilities.tools.supported}
-                    note={unavailable("tools")}
-                    busy={busy}
-                  />
-                )}
-                <SkillLocks botId={existing.id}>
+                <SkillReader botId={existing.id}>
                   {(extras, messages) => (
                     <CatalogEditor
                       draft={skillsDraft}
@@ -1080,7 +993,7 @@ function LoadedBotSettings({
                       extras={extras}
                     />
                   )}
-                </SkillLocks>
+                </SkillReader>
               </form>
             )}
             {existing && section === "access" && (
@@ -1091,9 +1004,6 @@ function LoadedBotSettings({
                     botId={existing.id}
                     isPersonal={existing.shared === false}
                   />
-                </section>
-                <section className="settings-section" aria-labelledby="settings-approvals-heading">
-                  <ApprovalSettingsPanel key={existing.id} botId={existing.id} name={savedName} />
                 </section>
                 {(advanced || mcpServers.length > 0) && (
                   <section
@@ -1202,19 +1112,17 @@ function LoadedBotSettings({
                   />
                 </section>
                 <section className="settings-section">
-                  <LearningPanel key={existing.id} botId={existing.id} advanced={advanced} />
+                  <LearningPanel key={existing.id} botId={existing.id} />
                 </section>
               </>
             )}
             {saveBarShown && existing && (
               <div className="actions sticky-actions settings-save-actions">
                 <p className="avatar-operation" role="status">
-                  {portraitOperation ? (
+                  {portraitUploading ? (
                     <>
                       <Icon name="spinner" className="spin" size={16} />
-                      {portraitOperation === "upload"
-                        ? "Uploading portrait…"
-                        : "Generating portrait…"}
+                      Uploading portrait…
                     </>
                   ) : (
                     portraitNotice || (portraitIncomplete ? portraitNextStep : "")

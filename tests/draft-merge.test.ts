@@ -141,6 +141,7 @@ describe("draft merge", () => {
       baseHash: hashOf("Earlier"),
       sentHash: hashOf("Continue"),
       sentBase: 8,
+      sentSeq: 0,
     };
     expect(mergeDraft(typing, server("", 9, 9)).draft.text).toBe("");
     expect(mergeDraft({ ...typing, sentBase: 9 }, server("Other", 10, 9)).draft).toMatchObject({
@@ -156,6 +157,7 @@ describe("draft merge", () => {
       baseRevision: 0,
       baseHash: hashOf(""),
       sentHash: hashOf("Typed here"),
+      sentSeq: 0,
     };
     expect(mergeDraft(sending, server("", 1, 1))).toMatchObject({
       draft: { text: "", dirty: false, baseRevision: 1 },
@@ -163,7 +165,13 @@ describe("draft merge", () => {
     });
     expect(mergeDraft(sending, server("", 1, 1)).draft.sentHash).toBeUndefined();
     // A clean copy keeps waiting while a save from before the send still shows the sent text.
-    const cleared = { ...local, text: "", baseRevision: 0, sentHash: hashOf("Typed here") };
+    const cleared = {
+      ...local,
+      text: "",
+      baseRevision: 0,
+      sentHash: hashOf("Typed here"),
+      sentSeq: 0,
+    };
     expect(mergeDraft(cleared, server("Typed here", 1)).draft).toBe(cleared);
     expect(mergeDraft(cleared, server("", 2, 2)).draft).toMatchObject({
       text: "",
@@ -173,7 +181,9 @@ describe("draft merge", () => {
 
   it("empties a sent copy but keeps its base, and leaves later typing alone", () => {
     const sent = { text: "Typed here", attachments: [] };
-    expect(sentCopy({ ...local, baseRevision: 3, baseHash: "h", sentHash: "s" }, sent)).toEqual({
+    expect(
+      sentCopy({ ...local, baseRevision: 3, baseHash: "h", sentHash: "s", sentSeq: 0 }, sent),
+    ).toEqual({
       text: "",
       attachments: [],
       botId: "ranch",
@@ -181,6 +191,8 @@ describe("draft merge", () => {
       baseRevision: 3,
       baseHash: "h",
       sentHash: "s",
+      sentSeq: 0,
+      seq: undefined,
     });
     const more = { ...local, text: "More", dirty: true, baseRevision: 3 };
     expect(sentCopy(more, sent)).toBe(more);
@@ -250,12 +262,6 @@ describe("draft merge", () => {
     expect(saved).toMatchObject({ dirty: false, baseRevision: 4 });
     expect(isSentCopy(saved)).toBe(true);
     expect(sentCopy(saved, sent).text).toBe("");
-  });
-
-  it("keeps the content-only check for a copy marked by an older version", () => {
-    const sent = { text: "Typed here", attachments: [] };
-    expect(sentCopy({ ...local, dirty: true }, sent).text).toBe("");
-    expect(sentCopy({ ...local, sentHash: contentHash(sent), sentBase: 3 }, sent).text).toBe("");
   });
 
   it("fingerprints and compares attachments regardless of their field order", () => {

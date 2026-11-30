@@ -547,7 +547,12 @@ describe("setup and recovery interface", () => {
       "Existing canonical answer",
     );
     hermesDown = true;
-    boot = { ...boot, bots: [], connection: { connected: false, code: "unreachable" } };
+    boot = {
+      ...boot,
+      bots: [],
+      rosterUnknown: true,
+      connection: { connected: false, code: "unreachable" },
+    };
     await advance(45_000);
     expect(new URL(location.href).searchParams.get("bot")).toBe("shared");
     expect(container.querySelector("textarea")?.value).toBe("My unsent draft");
@@ -1016,6 +1021,8 @@ describe("setup and recovery interface", () => {
             botId: "shared",
             userId: "one",
             dirty: true,
+            sentHash: JSON.stringify(["My unsent draft", []]),
+            sentSeq: 0,
           }),
         );
         localStorage.setItem(

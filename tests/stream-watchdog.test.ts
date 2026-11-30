@@ -138,11 +138,11 @@ describe("the stream watchdog", () => {
     expect(opened()).toBe(2);
     // The old connection delivers a ping it had buffered, just after the deadline.
     first.emit("ping", "10");
-    // The replacement never connects. Had the old ping counted, the deadline would be 25 seconds from it.
-    vi.advanceTimersByTime(54_999 + VERDICT);
+    // The replacement never connects; its 25-second silence deadline expires cleanly.
+    vi.advanceTimersByTime(24_999 + VERDICT);
     expect(opened()).toBe(2);
     vi.advanceTimersByTime(1);
-    // 55 seconds, the default interval's silence, then the second failure's 3-second retry.
+    // 25 seconds of silence, then the second failure's 3-second retry.
     vi.advanceTimersByTime(2_999);
     expect(opened()).toBe(2);
     vi.advanceTimersByTime(1);
@@ -150,18 +150,17 @@ describe("the stream watchdog", () => {
   });
 
   it.each([
-    ["an older server's ping", "ping"],
     ["a ping naming no number", "soon"],
     ["an empty ping", ""],
     ["a ping naming zero", "0"],
     ["a ping naming a fraction of a second", "0.5"],
     ["a ping naming an hour", "3600"],
-  ])("waits 55 seconds, the default interval's silence, after %s", (_name, data) => {
+  ])("waits 25 seconds, the default interval's silence, after %s", (_name, data) => {
     const stream = changeStream("/events", vi.fn(), undefined, {}, undefined, { random: middle });
     stream.open();
     live().connect();
     live().emit("ping", data);
-    vi.advanceTimersByTime(54_999 + VERDICT);
+    vi.advanceTimersByTime(24_999 + VERDICT);
     expect(live().readyState).toBe(FakeEventSource.OPEN);
     vi.advanceTimersByTime(1);
     expect(FakeEventSource.streams.size).toBe(0);
@@ -215,10 +214,10 @@ describe("the stream watchdog", () => {
       refusing.stream.close();
       FakeEventSource.reset();
 
-      // A server that accepts and never speaks: each connection gets the default interval's 55 seconds.
+      // A server that accepts and never speaks: each connection gets the default interval's 25 seconds.
       const silent = healthy();
       expect(outage(silent.stream, (source) => source.connect(), ownerMs)).toEqual([
-        26.5, 84.5, 145.5, 212.5, 291.5, 394.5, 545.5,
+        26.5, 54.5, 85.5, 122.5, 171.5, 244.5, 365.5, 582.5,
       ]);
       silent.stream.close();
       FakeEventSource.reset();

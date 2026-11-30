@@ -9,7 +9,9 @@ import {
   expressionFor,
   faceInk,
   frozenStates,
+  hash,
   motionClock,
+  motionSeed,
   orbitArcs,
   perspective,
   pitchEyes,
@@ -27,12 +29,8 @@ import {
   type MotionPlan,
 } from "./avatar-motion";
 import { startFrames } from "./avatar-frames";
-import { avatarConductor } from "./avatar-conductor";
-import { useAvatarAttention, useAvatarReactions, withGaze } from "./avatar-attention";
 import "./avatar.css";
-import { sampleOutline, type Points } from "./avatar-outline";
 import { shapes } from "./avatar-shapes";
-import { observeIntersection, useReducedMotion } from "../lib/observers";
 
 export const avatarStates: ActivityState[] = [
   "idle",
@@ -91,33 +89,22 @@ const trailOrbits = [
   [54, 18, -0.48],
 ] as const;
 
-function useShapeTransition(desired: string, reduce: boolean) {
-  const points = useRef<Points | null>(null);
-  if (!points.current) points.current = sampleOutline(desired);
-  const [path, setPath] = useState(desired);
+function useReducedMotionPref(force = false) {
+  const [prefers, setPrefers] = useState(
+    () =>
+      typeof window !== "undefined" &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches,
+  );
   useEffect(() => {
-    const target = sampleOutline(desired);
-    // A mounting avatar already shows its shape: there is nothing to move between.
-    if (reduce || points.current === target) {
-      points.current = target;
-      setPath(desired);
-      return;
-    }
-    const from = points.current!;
-    const start = performance.now();
-    let frame = 0;
-    const tick = (now: number) => {
-      const t = Math.min((now - start) / 280, 1);
-      const ease = t * t * (3 - 2 * t);
-      points.current = target.map((p, i) => p.map((v, j) => from[i][j] + (v - from[i][j]) * ease));
-      // The samples carry the shape across; the outline itself, with any hole, takes over at the end.
-      setPath(t < 1 ? "M" + points.current.map((p) => p.join(" ")).join(" L") + "Z" : desired);
-      if (t < 1) frame = requestAnimationFrame(tick);
-    };
-    frame = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(frame);
-  }, [desired, reduce]);
-  return path;
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    const media = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const update = () => setPrefers(media.matches);
+    update();
+    media.addEventListener("change", update);
+    return () => media.removeEventListener("change", update);
+  }, []);
+  return force || prefers;
 }
 
 /** Trails from the current pose, or residual trails still sweeping after a change. */
@@ -137,19 +124,18 @@ const morphTargets = (state: ActivityState) => ({
   bang: state === "blocked" ? 1 : 0,
 });
 
-/** The directions a cheer's sparks fly, in degrees. */
-const sparks = [0, 45, 90, 135, 180, 225, 270, 315];
-
-/**
- * Who the conductor sees. A bot's ID wins over its name, because two bots can share a name and
- * must still move independently; an avatar with neither counts as its own bot.
- */
+/** Stable motion owner key per bot or avatar instance. */
 export function motionOwner(botId: string | undefined, name: string | undefined, instance: string) {
   return botId !== undefined
     ? `bot:${botId}`
     : name !== undefined
       ? `name:${name}`
       : `avatar-${instance}`;
+}
+
+function ownerPlan(owner: string): MotionPlan {
+  const seed = motionSeed(owner);
+  return { phase: hash(seed + 17), tempo: 0.92 + 0.16 * hash(seed + 29) };
 }
 
 export function Avatar({
@@ -162,45 +148,43 @@ export function Avatar({
   showState = false,
   offline = false,
   prop,
-  aware = false,
 }: {
   avatar?: AvatarConfig;
   state?: ActivityState;
   size?: number;
-  /** The bot's name, for its label. Without a `botId`, avatars with the same name share gestures. */
   name?: string;
-  /** The bot's stable ID. Two bots can share a name; their avatars must still move independently. */
   botId?: string;
   reducedMotion?: boolean;
   showState?: boolean;
   offline?: boolean;
   /** A tool to hold while working, such as a magnifying glass during a search. */
   prop?: AvatarProp;
-  /** Featured avatars glance at a nearby mouse pointer, and at siblings that finish, while idle. */
-  aware?: boolean;
 }) {
   const wrapper = useRef<HTMLSpanElement>(null);
   const [visible, setVisible] = useState(true);
   useEffect(() => {
-    // Without the observer, as in jsdom or an old browser, the avatar stays visible and keeps moving.
-    if (!wrapper.current) return;
-    return observeIntersection(wrapper.current, (entry) => setVisible(entry.isIntersecting));
+    const element = wrapper.current;
+    if (!element || typeof IntersectionObserver === "undefined") return;
+    const observer = new IntersectionObserver((entries) => {
+      const entry = entries.at(-1);
+      if (entry) setVisible(entry.isIntersecting);
+    });
+    observer.observe(element);
+    return () => observer.disconnect();
   }, []);
-  const reduce = useReducedMotion(reducedMotion);
+  const reduce = useReducedMotionPref(reducedMotion);
   const id = useId().replace(/:/g, "");
   const label = name ?? "Assistant";
   const statusLabel = state === "disconnected" && offline ? "Offline" : stateLabels[state];
-  // The conductor keeps different bots from gesturing alike; an unnamed avatar is its own bot.
   const owner = motionOwner(botId, name, id);
+  const basePlan = ownerPlan(owner);
   const [, setFrame] = useState(0);
   // Mutable animation clock. Only commit-phase effects and frame callbacks write
   // it, so an interrupted or replayed render never disturbs the running motion.
   const motion = useRef({
     state,
     since: performance.now(),
-    /** Whether `since` marks a state change rather than the mount. */
-    entered: false,
-    plan: soloPlan as MotionPlan,
+    plan: basePlan,
     elapsed: 0,
     level: 0,
     sweep: 0,
@@ -213,12 +197,6 @@ export function Avatar({
   const expression = useRef<Expression>(expressionFor(state, 0));
   const morph = useRef(morphTargets(state));
   const still = reduce || !visible || avatar.mode === "portrait" || frozenStates.includes(state);
-  const gaze = useAvatarAttention(
-    wrapper,
-    botId,
-    aware && !still && (state === "idle" || state === "done"),
-  );
-  const burst = useAvatarReactions(wrapper, botId, !reduce);
   useLayoutEffect(() => {
     if (motion.current.prop === prop) return;
     motion.current = { ...motion.current, prop, propSince: performance.now() };
@@ -231,7 +209,6 @@ export function Avatar({
       ...clock,
       state,
       since: performance.now(),
-      entered: true,
       elapsed: 0,
       carry: clock.level,
       carrySweep: clock.sweep,
@@ -252,23 +229,14 @@ export function Avatar({
       setFrame((f) => f + 1);
       return;
     }
+    const plan = ownerPlan(owner);
     let last = performance.now();
     return startFrames({
       advance: (now) => {
-        // A frame's timestamp can come from before this avatar started its clock, so a step is never negative.
         const dt = Math.min(Math.max(0, (now - last) / 1000), 0.05);
         last = now;
         const clock = motion.current;
-        const cue = avatarConductor.cue(
-          owner,
-          state,
-          clock.since / 1000,
-          clock.entered,
-          !!clock.prop,
-          now / 1000,
-        );
-        const { plan } = cue;
-        const t = Math.max(0, now / 1000 - cue.since);
+        const t = Math.max(0, (now - clock.since) / 1000);
         const trail = trailsAt(
           avatarPose(state, t, false, clock.prop, plan),
           t,
@@ -284,9 +252,6 @@ export function Avatar({
         };
         const settling = Math.abs(targets.bang - morph.current.bang) > 0.002 || t < 0.7;
         if (!animatesAt(state, t, plan) && !settling) return null;
-        // Small avatars repaint at about 30 fps to spare battery. They sleep between frames, because
-        // asking for every display refresh makes the page restyle on each one even when nothing paints.
-        // An idle avatar that is only breathing sleeps longer, until just before its next blink or glance.
         return state === "idle" && !settling && idleQuietAt(t, plan, (IDLE_FRAME_MS + 20) / 1000)
           ? IDLE_FRAME_MS
           : size >= 56
@@ -303,7 +268,7 @@ export function Avatar({
   const t = still || fresh ? 0 : clock.elapsed;
   const plan = still || fresh ? soloPlan : clock.plan;
   const held = state === "working" && avatar.mode !== "portrait" ? prop : undefined;
-  const pose = withGaze(avatarPose(state, t, still, held, plan), gaze);
+  const pose = avatarPose(state, t, still, held, plan);
   const { level: trailLevel, sweep } = still
     ? { level: 0, sweep: 0 }
     : fresh
@@ -318,7 +283,7 @@ export function Avatar({
   const accessory = avatar.mode === "portrait" ? "none" : avatar.accessory;
   const art = artOf(avatar.mode === "geometric" ? avatar.shape : "blob");
   const anchor = art.face;
-  const bodyPath = useShapeTransition(art.path, reduce);
+  const bodyPath = art.path;
   const ink = faceInk(color);
   const edge = bodyEdge(color);
   const eyeScale = anchor.scale;
@@ -554,13 +519,6 @@ export function Avatar({
         </span>
       )}
       {showState && <span className="avatar-caption">{statusLabel}</span>}
-      {burst > 0 && (
-        <span className="avatar-burst" key={burst} aria-hidden="true">
-          {sparks.map((turn) => (
-            <i key={turn} style={{ ["--spark-turn" as string]: `${turn}deg` }} />
-          ))}
-        </span>
-      )}
     </span>
   );
 }
@@ -660,18 +618,6 @@ function StateGlyph({ state }: { state: ActivityState }) {
     <svg viewBox="0 0 16 16">
       {state === "done" ? (
         <path d="M4 8.4 L6.9 11.2 L12.2 5.2" {...stroke} />
-      ) : state === "disconnected" ? (
-        // No avatar draws a badge for a lost connection any more (see `badge`). The native app still
-        // does, and tests/avatar-art-parity.test.ts holds the two catalogs of path data together, so
-        // this path stays until the native badge goes with it.
-        <>
-          <path
-            d="M5.8 6.1 Q5.9 3.6 8.1 3.6 Q10.4 3.7 10.4 5.8 Q10.4 7.4 8.1 8.3 V9.3"
-            {...stroke}
-            strokeWidth={2.1}
-          />
-          <circle cx="8.1" cy="12.3" r="1.3" fill="currentColor" />
-        </>
       ) : state === "interrupted" || state === "waiting" ? (
         <path d="M6 4.5 V11.5 M10 4.5 V11.5" {...stroke} />
       ) : (

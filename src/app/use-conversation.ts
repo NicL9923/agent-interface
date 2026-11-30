@@ -28,8 +28,6 @@ import {
 } from "./scroll-follow";
 import type { Intent, ScrollMode } from "./scroll-follow";
 import { clearMessageParam, initialMessage } from "./view";
-import { prefersReducedMotion } from "./reduced-motion";
-import { observeResize } from "../lib/observers";
 
 /** Dispatched on `window` when the chat SSE stream receives a queue change notice for `botId`. */
 export const QUEUE_EVENT = "wildbots:queue";
@@ -787,7 +785,9 @@ export function useConversation(
       (spot?.gap ?? Math.min(120, element.clientHeight / 4));
     // As with the jump to the latest message, a long trip jumps rather than scrolling through pages.
     const glide =
-      !!spot?.glide && Math.abs(shift) < element.clientHeight * 3 && !prefersReducedMotion();
+      !!spot?.glide &&
+      Math.abs(shift) < element.clientHeight * 3 &&
+      !matchMedia("(prefers-reduced-motion: reduce)").matches;
     if (glide) element.scrollTo({ top: element.scrollTop + shift, behavior: "smooth" });
     else element.scrollTop += shift;
     mode.current = "free";
@@ -954,13 +954,14 @@ export function useConversation(
     const stop = element ? listenLatest.current(element) : undefined;
     // Browser scroll anchoring is off, so late images above the reader are offset here too.
     const onResize = () => placeLatest.current();
-    const stopNode = observeResize(node, onResize);
-    // The view shrinks when a phone's keyboard opens or the composer grows, which moves no content,
-    // so a follower would otherwise end up with the latest message under the composer.
-    const stopElement = element ? observeResize(element, onResize) : undefined;
+    let observer: ResizeObserver | undefined;
+    if (typeof ResizeObserver !== "undefined") {
+      observer = new ResizeObserver(onResize);
+      observer.observe(node);
+      if (element) observer.observe(element);
+    }
     return () => {
-      stopNode();
-      stopElement?.();
+      observer?.disconnect();
       stop?.();
     };
   }, []);

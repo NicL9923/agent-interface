@@ -919,36 +919,6 @@ it("shows thread context, focuses the composer and sends the selected thread ID"
   expect(field.value).toBe("");
   expect(container.querySelector(".group-message.selected")).toBeNull();
 });
-it("names the approving assistant without changing the decision identifiers", async () => {
-  const action = {
-    kind: "approval",
-    task_id: "task",
-    member_id: "planner",
-    execution_generation: 4,
-    request_id: "exact-approval-request",
-    approval: { description: "Read the weather forecast" },
-  };
-  vi.mocked(api).mockImplementation(async (path) =>
-    path === "/groups"
-      ? { supported: true, canSend: true, rooms: [room] }
-      : path.includes("/log")
-        ? { events: [], cursor: 0, has_more: false }
-        : { room, driver_status: { working: false, blocked: true, pending_actions: [action] } },
-  );
-  vi.mocked(write).mockResolvedValue({ approved: true });
-  await act(async () => root.render(view()));
-  expect(container.querySelector(".group-requester")?.textContent).toBe(
-    "Planner requests approval",
-  );
-  await click("Deny");
-  expect(write).toHaveBeenCalledWith("/groups/room/approve", {
-    taskId: "task",
-    memberId: "planner",
-    generation: 4,
-    requestId: "exact-approval-request",
-    choice: "deny",
-  });
-});
 it("explains the six-assistant selection limit and restores choices after deselection", async () => {
   const many = {
     ...bootstrap,
@@ -1044,7 +1014,6 @@ it("follows the conversation end without moving readers above the bottom or on u
   rows = [...rows, event(3)];
   await act(async () => vi.advanceTimersByTimeAsync(GROUP_FALLBACK_POLL_MS));
   expect(panel.scrollTop).toBe(1000);
-  expect(container.querySelector(".approval-card")?.textContent).toContain("Read the weather");
   const field = container.querySelector<HTMLTextAreaElement>("#group-message")!;
   panel.scrollTop = 0;
   vi.mocked(write).mockImplementationOnce(async () => {

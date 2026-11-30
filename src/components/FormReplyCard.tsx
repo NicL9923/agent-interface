@@ -10,7 +10,6 @@ import { useStableCallback } from "../app/use-stable-callback";
 import { TranscriptTools } from "../app/ReplyActions";
 import { AccountChanged, accountMark, accountStill } from "../app/account-epoch";
 import { useReceiptCheck } from "../app/use-receipt-check";
-import { reactAvatar } from "./avatar-attention";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import { NativeSelect } from "./ui/native-select";
@@ -291,7 +290,6 @@ export function FormReplyCard({
       setStatus("sent");
       setError("");
       save({ ...kept, state: "sent" });
-      reactAvatar(botId, "cheer");
     } else if (receipt.status === "rejected") {
       // A refused ID stays refused, so the person's next Send is a new attempt.
       setPending(null);

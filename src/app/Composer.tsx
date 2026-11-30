@@ -1,9 +1,3 @@
-import {
-  cssSizesField,
-  shouldStackComposer,
-  textWidth,
-  type ComposerSlot,
-} from "./composer-layout";
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { ActivityState, Bootstrap, Bot, Message, SubmissionReceipt } from "../shared/types";
@@ -25,10 +19,8 @@ import { StatusDock, type DockItem } from "./StatusDock";
 import { ownPrompts, recallStep, type Recall } from "./prompt-recall";
 import { largePasteFile } from "./large-paste";
 import { formatBytes } from "../shared/uploads";
-import { clearDecline, useDeclined } from "./decline-handoff";
 import { imeKey } from "./ime";
 import { sendsOnKey, useEnterSends } from "./enter-key";
-import { observeResize } from "../lib/observers";
 import {
   CHECKING_CONNECTION,
   NOT_SENT_CHECKING,
@@ -90,75 +82,35 @@ export function useOwnPrompts(
 // Fits on mount too, so a restored multi-line draft is sized when returning from another view.
 function useComposerInput(text: string, botId: string, voiceState: VoiceState) {
   const composerInput = useRef<HTMLTextAreaElement>(null);
-  // Where CSS grows the field with its text, a keystroke reads no layout at all.
-  const [cssSized] = useState(cssSizesField);
-  // Changes with the window, the controls beside the field, and the assistant, never with typing.
-  const slot = useRef<ComposerSlot | null>(null);
   const fitComposer = useCallback(() => {
     const input = composerInput.current;
     if (!input) return;
-    const form = input.closest<HTMLFormElement>("form");
-    if (form) {
-      const measured = (slot.current ??= readSlot(form, input));
-      const layout = shouldStackComposer(input.value, measured.available, () =>
-        textWidth(input.value, measured, form.querySelector<HTMLElement>(".composer-measure")),
-      )
-        ? "stacked"
-        : "inline";
-      if (form.dataset.layout !== layout) form.dataset.layout = layout;
-    }
-    if (cssSized) return;
-    // Grow the composer with its draft up to the CSS max-height, then scroll.
     input.style.height = input.value ? "auto" : "";
     if (input.value) input.style.height = `${input.scrollHeight}px`;
-  }, [cssSized]);
-  const refit = useCallback(() => {
-    slot.current = null;
-    fitComposer();
-  }, [fitComposer]);
-  // Another assistant or a voice state change can resize the controls, so the slot is read again first.
-  useLayoutEffect(() => {
-    slot.current = null;
-  }, [botId, voiceState]);
+    const form = input.closest<HTMLFormElement>("form");
+    if (form) {
+      const stacked = input.value.includes("\n") || input.scrollHeight > 44;
+      const layout = stacked ? "stacked" : "inline";
+      if (form.dataset.layout !== layout) form.dataset.layout = layout;
+    }
+  }, []);
   useLayoutEffect(fitComposer, [text, botId, voiceState, fitComposer]);
   const ref = useCallback(
     (input: HTMLTextAreaElement | null) => {
       composerInput.current = input;
-      if (!input) return;
-      // Observe the fixed controls and form, not the textarea width that stacking itself changes.
-      const stops: (() => void)[] = [];
+      if (!input || typeof ResizeObserver === "undefined") return;
       const form = input.closest("form");
-      if (form) {
-        stops.push(observeResize(form, refit));
-        for (const controls of form.querySelectorAll(".composer-tools, .voice-actions"))
-          stops.push(observeResize(controls, refit));
-      }
+      if (!form) return;
+      const observer = new ResizeObserver(fitComposer);
+      observer.observe(form);
       return () => {
-        for (const stop of stops) stop();
+        observer.disconnect();
         composerInput.current = null;
       };
     },
-    [refit],
+    [fitComposer],
   );
   return { ref };
-}
-/** The width the inline slot leaves for the field, and the field's font. Reading these forces a layout. */
-function readSlot(form: HTMLFormElement, input: HTMLTextAreaElement): ComposerSlot {
-  const lead = form.querySelector<HTMLElement>(".composer-tools");
-  const voice = form.querySelector<HTMLElement>(".voice-actions");
-  const send = form.querySelector<HTMLElement>(".send-button");
-  const style = getComputedStyle(input);
-  return {
-    available:
-      form.clientWidth -
-      8 -
-      (lead?.offsetWidth ?? 0) -
-      (voice?.offsetWidth ?? 0) -
-      (send?.offsetWidth ?? 44) -
-      12,
-    font: `${style.fontStyle} ${style.fontWeight} ${style.fontSize} ${style.fontFamily}`,
-    letterSpacing: style.letterSpacing,
-  };
 }
 // On a phone the transcript runs under the message box, which floats over it (see "floats over the
 // transcript" in styles.css). The panel carries the area's height, so the transcript can end just above it.
@@ -170,9 +122,13 @@ function useComposerOverlap(footer: React.RefObject<HTMLElement | null>) {
     const measure = () =>
       panel.style.setProperty("--composer-overlap", `${area.getBoundingClientRect().height}px`);
     measure();
-    const stopResize = observeResize(area, measure);
+    let observer: ResizeObserver | undefined;
+    if (typeof ResizeObserver !== "undefined") {
+      observer = new ResizeObserver(measure);
+      observer.observe(area);
+    }
     return () => {
-      stopResize();
+      observer?.disconnect();
       panel.style.removeProperty("--composer-overlap");
     };
   }, [footer]);
@@ -392,18 +348,6 @@ export const Composer = memo(function Composer({
   const footer = useRef<HTMLElement>(null);
   const drop = useFileDrop(footer, addFiles);
   useComposerOverlap(footer);
-  // After a declined approval the message box asks what to do instead, until Hermes accepts the next message.
-  const declinedStep = useDeclined(botId);
-  const declinedRef = useRef(declinedStep);
-  declinedRef.current = declinedStep;
-  const botIdRef = useRef(botId);
-  botIdRef.current = botId;
-  // Only a receipt arriving after the decline counts: the one already showing belongs to an earlier message. A typed
-  // stop phrase that ended Hermes's voice chat reached no one, so the question stays.
-  useEffect(() => {
-    if (declinedRef.current && receipt?.status === "accepted" && receipt.turn !== "none")
-      clearDecline(botIdRef.current);
-  }, [receipt?.requestId, receipt?.status, receipt?.turn]);
   // Up and Down in an empty composer browse this person's earlier messages here, newest first.
   const [recall, setRecall] = useState<Recall>(null);
   const caret = useRef<"start" | "end" | null>(null);
@@ -646,9 +590,6 @@ export const Composer = memo(function Composer({
             }}
           />
         </div>
-        <span className="composer-measure-box" aria-hidden="true">
-          <span className="composer-measure" />
-        </span>
         <label className="sr-only" htmlFor="message">
           Message {selected.name}
         </label>
@@ -660,13 +601,7 @@ export const Composer = memo(function Composer({
             handedOff
               ? "Sending…"
               : (waiting ??
-                (declinedStep
-                  ? `Tell ${selected.name} what to do instead`
-                  : queueOnlyActive
-                    ? "Queue for next turn…"
-                    : active
-                      ? "Guide…"
-                      : "Message…"))
+                (queueOnlyActive ? "Queue for next turn…" : active ? "Guide…" : "Message…"))
           }
           aria-describedby={status || textTooLong ? "composer-paste-status" : undefined}
           // Read-only rather than disabled, so focus stays here for the next message.

@@ -1,6 +1,6 @@
-import { memo, useEffect, useRef, useState, type CSSProperties } from "react";
+import { memo, type CSSProperties } from "react";
 import { Button } from "../components/ui/button";
-import type { ActivityState, Bot } from "../shared/types";
+import type { ActivityState, Bootstrap, Bot } from "../shared/types";
 import type { GroupRoom } from "../shared/collaboration";
 import { Avatar, stateLabels } from "../components/Avatar";
 import { Icon } from "../components/Icon";
@@ -11,26 +11,11 @@ import type { AppUpdate } from "./use-browser";
 import { UpdateNotice } from "./UpdateNotice";
 import { BotMenu } from "./BotMenu";
 import { prefetchFirstPage } from "./conversation-page";
-import {
-  cancelIntentPrefetch,
-  intentPrefetchHandlers,
-  preloadBotSettings,
-  preloadDiscovery,
-  preloadGroupCreate,
-  preloadGroupRoom,
-  preloadOutputs,
-  preloadToday,
-  scheduleIntentPrefetch,
-} from "./intent-prefetch";
 import { NewMenu } from "./NewMenu";
 import { memberNames, roomFaces, roomPreview, type PendingGroup } from "./home-rooms";
 import { isUnread, type ReadThrough } from "./unread";
-import { glanceAtAvatar, reactAvatar } from "../components/avatar-attention";
-import { homeSeason } from "./season";
-import { SeasonalAmbience } from "./SeasonalAmbience";
 import { AccountMenu, initials } from "./AccountMenu";
 import { mainBot } from "../shared/main-assistant";
-import type { HomeSource } from "./saved-roster";
 import "./home.css";
 
 /** Group chats on home: the rooms in order, what is open, and how to make or finish one. */
@@ -38,19 +23,17 @@ export type HomeGroups = {
   rooms: GroupRoom[];
   /** The room open in the main pane. */
   roomId: string;
-  /** False when Hermes cannot host groups at all, which hides the choice to make one. */
+  /** False when the server cannot host groups at all, which hides the choice to make one. */
   canCreate: boolean;
   /** Why making one is not possible right now, when it is not. */
   hint?: string;
   /** A saved creation whose outcome is unknown. */
   pending: PendingGroup | null;
-  /** The rooms are this device's saved copy, from before the group catalog loaded: no latest message is known. */
-  saved?: boolean;
   onSelect(id: string): void;
   onCreate: () => void;
 };
 
-/** Home without group chats, for a household whose Hermes cannot host them. */
+/** Home without group chats. */
 export const noGroups: HomeGroups = {
   rooms: [],
   roomId: "",
@@ -66,7 +49,6 @@ export const noGroups: HomeGroups = {
  */
 export const Sidebar = memo(function Sidebar({
   boot,
-  saved = false,
   botId,
   shownBotId,
   readThrough,
@@ -93,13 +75,7 @@ export const Sidebar = memo(function Sidebar({
   onBrainDump,
   onNewChannel,
 }: {
-  boot: HomeSource;
-  /**
-   * `boot` is this device's saved copy of home, drawn before bootstrap answers (see saved-roster.ts),
-   * which carries no unread mark, activity or latest message. Rows open chats, which wait for
-   * bootstrap; nothing that needs the server can be used.
-   */
-  saved?: boolean;
+  boot: Bootstrap;
   botId: string;
   /** The chat on screen now, which is never marked unread. */
   shownBotId?: string;
@@ -133,7 +109,7 @@ export const Sidebar = memo(function Sidebar({
   // The main assistant leads home, above the pinned ones, with its topic channels nested underneath.
   const main = mainBot(prefs, boot.bots);
   const channelRecords =
-    main && "channels" in boot && Array.isArray(boot.channels)
+    main && Array.isArray(boot.channels)
       ? boot.channels.filter((ch) => ch.parentBotId === main.id)
       : [];
   const channelById = new Map(channelRecords.map((ch) => [ch.botId, ch]));
@@ -160,67 +136,15 @@ export const Sidebar = memo(function Sidebar({
     connectionLost ? "disconnected" : bot.id === botId ? state : bot.activity;
   const current = (bot: Bot) => bot.id === botId && view === "conversation";
   const unread = (bot: Bot) => isUnread(bot, shownBotId, readThrough);
-  // A pinned assistant that finishes its work hops, and the other pinned ones look over at it.
-  const before = useRef(new Map<string, ActivityState>());
-  const pinnedPairs = pinned.map((bot) => [bot.id, activity(bot)] as const);
-  const pinnedKey = pinnedPairs.map(([id, now]) => `${id}\0${now}`).join("\n");
-  const latestPinned = useRef(pinnedPairs);
-  latestPinned.current = pinnedPairs;
-  useEffect(() => {
-    const seen = before.current,
-      next = new Map<string, ActivityState>();
-    for (const [id, now] of latestPinned.current) {
-      next.set(id, now);
-      const was = seen.get(id);
-      if ((was === "working" || was === "thinking") && (now === "done" || now === "idle")) {
-        reactAvatar(id, "cheer");
-        glanceAtAvatar(id);
-      }
-    }
-    before.current = next;
-  }, [pinnedKey]);
-  // The date is read again every hour while visible, and on return to visible, so a season starts without a reload.
-  const [today, setToday] = useState(() => new Date());
-  useEffect(() => {
-    const sameDay = (a: Date, b: Date) =>
-      a.getFullYear() === b.getFullYear() &&
-      a.getMonth() === b.getMonth() &&
-      a.getDate() === b.getDate();
-    const refreshIfDayChanged = () => {
-      const now = new Date();
-      setToday((previous) => (sameDay(previous, now) ? previous : now));
-    };
-    let timer: ReturnType<typeof setInterval> | undefined;
-    const start = () => {
-      timer ??= setInterval(() => {
-        if (document.visibilityState !== "hidden") refreshIfDayChanged();
-      }, 3_600_000);
-    };
-    const onVisibilityChange = () => {
-      if (document.visibilityState === "hidden") {
-        clearInterval(timer);
-        timer = undefined;
-      } else {
-        refreshIfDayChanged();
-        start();
-      }
-    };
-    if (document.visibilityState !== "hidden") start();
-    document.addEventListener("visibilitychange", onVisibilityChange);
-    return () => {
-      clearInterval(timer);
-      document.removeEventListener("visibilitychange", onVisibilityChange);
-    };
-  }, []);
-  const season = homeSeason(today, pinned);
+
   // Pointing at, pressing or focusing a row reads its chat before the click opens it.
   const intent = (bot: Bot) => {
-    // Before bootstrap no read may start here: the account it would be made for is not yet known.
     const prefetch = () => {
-      if (!saved && !current(bot)) prefetchFirstPage(bot.id);
+      if (!current(bot)) prefetchFirstPage(bot.id);
     };
     return { onPointerEnter: prefetch, onPointerDown: prefetch, onFocus: prefetch };
   };
+
   const row = (bot: Bot) => {
     const botState = activity(bot);
     const working = !connectionLost && botState !== "idle" && botState !== "done";
@@ -229,7 +153,6 @@ export const Sidebar = memo(function Sidebar({
         <BotMenu
           bot={bot}
           preferences={prefs}
-          disabled={saved}
           onPin={() => onPin(bot)}
           onSettings={() => onBotSettings(bot)}
           onMove={(sectionId) => onMoveToSection(bot, sectionId)}
@@ -241,7 +164,7 @@ export const Sidebar = memo(function Sidebar({
             {...intent(bot)}
             onClick={() => onSelectBot(bot.id)}
           >
-            <span className="home-row-avatar" aria-hidden="true" data-morph={bot.id}>
+            <span className="home-row-avatar" aria-hidden="true">
               <Avatar
                 avatar={bot.avatar}
                 state={botState === "done" || botState === "blocked" ? "idle" : botState}
@@ -274,6 +197,7 @@ export const Sidebar = memo(function Sidebar({
       </li>
     );
   };
+
   // Group chats sit in the same list as the assistants outside any section, so the list is named for both.
   const chatsName = groups.rooms.length || groups.pending ? "chats" : "assistants";
   const roomRow = (room: GroupRoom) => {
@@ -283,7 +207,6 @@ export const Sidebar = memo(function Sidebar({
         <Button
           className={`bot-item bot-row room-row${open ? " selected" : ""}`}
           aria-current={open ? "page" : undefined}
-          {...intentPrefetchHandlers(preloadGroupRoom, !saved)}
           onClick={() => groups.onSelect(room.room_id)}
         >
           <RoomFaces room={room} bots={boot.bots} cluster={mobile ? 52 : 44} />
@@ -292,32 +215,25 @@ export const Sidebar = memo(function Sidebar({
               <span className="bot-row-name">
                 <strong>{room.name}</strong>
               </span>
-              {!groups.saved && room.latest?.at && (
+              {room.latest?.at && (
                 <span className="bot-row-meta">
                   <ListDate value={room.latest.at} />
                 </span>
               )}
             </span>
-            {groups.saved ? (
-              <small>Group chat with {memberNames(room)}</small>
-            ) : (
-              <small>
-                <span className="sr-only">Group chat with {memberNames(room)}. </span>
-                {roomPreview(room)}
-              </small>
-            )}
+            <small>
+              <span className="sr-only">Group chat with {memberNames(room)}. </span>
+              {roomPreview(room)}
+            </small>
           </span>
         </Button>
       </li>
     );
   };
+
   const finishRow = groups.pending && (
     <li key="finish-group">
-      <Button
-        className="bot-item bot-row room-row room-pending"
-        {...intentPrefetchHandlers(preloadGroupCreate, !saved)}
-        onClick={groups.onCreate}
-      >
+      <Button className="bot-item bot-row room-row room-pending" onClick={groups.onCreate}>
         <span
           className="home-row-avatar room-faces"
           aria-hidden="true"
@@ -341,42 +257,32 @@ export const Sidebar = memo(function Sidebar({
       </Button>
     </li>
   );
+
   const chatRows = rest.length > 0 || groups.rooms.length > 0 || !!finishRow;
-  const status = saved || connectionLost ? (offline ? "offline" : "reconnecting") : "connected";
+  const status = connectionLost ? (offline ? "offline" : "reconnecting") : "connected";
   return (
     <aside
       id="assistant-navigation"
       className={`bot-rail home${open ? " open" : ""}`}
       aria-label="Assistants"
       inert={mobile && !open}
-      data-season={season ?? undefined}
     >
-      {season && <SeasonalAmbience season={season} />}
       <header className="home-bar">
         <AccountMenu
           user={boot.user}
           status={status}
-          disabled={saved}
           onUsage={onUsage}
           onSettings={onSettings}
           onSignOut={onSignOut}
         />
-        {/* Seen here; the app's one connection live region announces it. The saved home says it is not live
-            yet, and says so plainly when the first bootstrap failed. */}
-        {(saved || connectionLost) && (
+        {connectionLost && (
           <span className="home-sync">
             <Icon
               name={offline ? "offline" : "spinner"}
               size={16}
-              className={offline || (saved && connectionLost) ? undefined : "spin"}
+              className={offline ? undefined : "spin"}
             />
-            {offline
-              ? "Offline"
-              : !saved
-                ? "Reconnecting"
-                : connectionLost
-                  ? "Can't connect"
-                  : "Connecting"}
+            {offline ? "Offline" : "Reconnecting"}
           </span>
         )}
         <span className="home-bar-actions">
@@ -384,59 +290,20 @@ export const Sidebar = memo(function Sidebar({
             className="home-round"
             aria-label="Search & saved"
             aria-pressed={view === "find"}
-            disabled={saved}
-            {...intentPrefetchHandlers(preloadDiscovery, !saved)}
             onClick={() => onView("find")}
           >
             <Icon name="search" />
           </Button>
-          <span
-            style={{ display: "contents" }}
-            onPointerEnter={
-              saved
-                ? undefined
-                : () => {
-                    scheduleIntentPrefetch(preloadBotSettings);
-                    if (groups.canCreate) scheduleIntentPrefetch(preloadGroupCreate);
-                  }
-            }
-            onPointerLeave={
-              saved
-                ? undefined
-                : () => {
-                    cancelIntentPrefetch(preloadBotSettings);
-                    cancelIntentPrefetch(preloadGroupCreate);
-                  }
-            }
-            onFocus={
-              saved
-                ? undefined
-                : () => {
-                    scheduleIntentPrefetch(preloadBotSettings);
-                    if (groups.canCreate) scheduleIntentPrefetch(preloadGroupCreate);
-                  }
-            }
-            onBlur={
-              saved
-                ? undefined
-                : () => {
-                    cancelIntentPrefetch(preloadBotSettings);
-                    cancelIntentPrefetch(preloadGroupCreate);
-                  }
-            }
-          >
-            <NewMenu
-              canGroup={groups.canCreate}
-              groupHint={groups.hint}
-              disabled={saved}
-              onNewBot={onNewBot}
-              onNewGroup={groups.onCreate}
-              onNewChannel={main ? onNewChannel : undefined}
-            />
-          </span>
+          <NewMenu
+            canGroup={groups.canCreate}
+            groupHint={groups.hint}
+            onNewBot={onNewBot}
+            onNewGroup={groups.onCreate}
+            onNewChannel={main ? onNewChannel : undefined}
+          />
         </span>
       </header>
-      {!saved && <UpdateNotice update={update} />}
+      <UpdateNotice update={update} />
       <div className="home-scroll">
         {main &&
           (() => {
@@ -447,7 +314,6 @@ export const Sidebar = memo(function Sidebar({
                 <BotMenu
                   bot={main}
                   preferences={prefs}
-                  disabled={saved}
                   onPin={() => onPin(main)}
                   onSettings={() => onBotSettings(main)}
                   onMove={(sectionId) => onMoveToSection(main, sectionId)}
@@ -459,12 +325,7 @@ export const Sidebar = memo(function Sidebar({
                     {...intent(main)}
                     onClick={() => onSelectBot(main.id)}
                   >
-                    <span
-                      className="pinned-avatar"
-                      aria-hidden="true"
-                      data-morph={main.id}
-                      data-glance-target={main.id}
-                    >
+                    <span className="pinned-avatar" aria-hidden="true">
                       <Avatar
                         avatar={main.avatar}
                         state={botState === "done" || botState === "blocked" ? "idle" : botState}
@@ -472,7 +333,6 @@ export const Sidebar = memo(function Sidebar({
                         name={main.name}
                         botId={main.id}
                         offline={offline}
-                        aware={!mobile}
                       />
                     </span>
                     <span className="bot-row-text">
@@ -501,12 +361,12 @@ export const Sidebar = memo(function Sidebar({
                 {(onBrainDump || onNewChannel) && (
                   <div className="home-main-actions">
                     {onBrainDump && (
-                      <Button className="home-main-chip" disabled={saved} onClick={onBrainDump}>
+                      <Button className="home-main-chip" onClick={onBrainDump}>
                         <Icon name="sparkle" size={14} /> Brain dump
                       </Button>
                     )}
                     {onNewChannel && (
-                      <Button className="home-main-chip" disabled={saved} onClick={onNewChannel}>
+                      <Button className="home-main-chip" onClick={onNewChannel}>
                         <Icon name="plus" size={14} /> Channel
                       </Button>
                     )}
@@ -563,12 +423,10 @@ export const Sidebar = memo(function Sidebar({
               work to your other assistants.
             </p>
             <span className="home-main-suggestion-actions">
-              <Button className="primary" disabled={saved} onClick={onChooseMain}>
+              <Button className="primary" onClick={onChooseMain}>
                 Choose
               </Button>
-              <Button disabled={saved} onClick={onDismissMainSuggestion}>
-                Not now
-              </Button>
+              <Button onClick={onDismissMainSuggestion}>Not now</Button>
             </span>
           </section>
         )}
@@ -576,7 +434,6 @@ export const Sidebar = memo(function Sidebar({
           <ul className="home-pinned" aria-label="Pinned assistants">
             {pinned.map((bot) => {
               const botState = activity(bot);
-              // A lost connection is said once, in the header; the pinned assistants only dim.
               const showActivity =
                 botState !== "idle" && botState !== "done" && botState !== "disconnected";
               return (
@@ -584,7 +441,6 @@ export const Sidebar = memo(function Sidebar({
                   <BotMenu
                     bot={bot}
                     preferences={prefs}
-                    disabled={saved}
                     onPin={() => onPin(bot)}
                     onSettings={() => onBotSettings(bot)}
                     onMove={(sectionId) => onMoveToSection(bot, sectionId)}
@@ -596,13 +452,7 @@ export const Sidebar = memo(function Sidebar({
                       {...intent(bot)}
                       onClick={() => onSelectBot(bot.id)}
                     >
-                      <span
-                        className="pinned-avatar"
-                        aria-hidden="true"
-                        data-morph={bot.id}
-                        data-glance-target={bot.id}
-                      >
-                        {/* Pinned assistants are few and featured, so they stay alive and notice the pointer; the system Reduce Motion setting still applies. */}
+                      <span className="pinned-avatar" aria-hidden="true">
                         <Avatar
                           avatar={bot.avatar}
                           state={botState === "done" || botState === "blocked" ? "idle" : botState}
@@ -610,7 +460,6 @@ export const Sidebar = memo(function Sidebar({
                           name={bot.name}
                           botId={bot.id}
                           offline={offline}
-                          aware={!mobile}
                         />
                       </span>
                       <span className="pinned-copy">
@@ -634,15 +483,12 @@ export const Sidebar = memo(function Sidebar({
         <nav className="home-links" aria-label="Household">
           <Button
             aria-current={view === "today" ? "page" : undefined}
-            {...intentPrefetchHandlers(preloadToday, !saved)}
             onClick={() => onView("today")}
           >
             <Icon name="today" size={16} /> Today
           </Button>
           <Button
             aria-current={view === "outputs" ? "page" : undefined}
-            disabled={saved}
-            {...intentPrefetchHandlers(preloadOutputs, !saved)}
             onClick={() => onView("outputs")}
           >
             <Icon name="file-text" size={16} /> Outputs
@@ -669,17 +515,13 @@ export const Sidebar = memo(function Sidebar({
             </ul>
           </section>
         )}
-        {!saved && !boot.bots.length && (
+        {!boot.bots.length && (
           <div className="home-empty">
             <h2>No assistants yet</h2>
             <p className="muted">
               Create one to help your household plan, remember and get things done.
             </p>
-            <Button
-              className="primary"
-              {...intentPrefetchHandlers(preloadBotSettings, !saved)}
-              onClick={onNewBot}
-            >
+            <Button className="primary" onClick={onNewBot}>
               Create an assistant
             </Button>
           </div>

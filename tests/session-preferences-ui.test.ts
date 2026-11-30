@@ -102,17 +102,7 @@ describe("a server that predates partial saves", () => {
       );
     });
   };
-  it("gets the save whole, built on a copy read after the refusal", async () => {
-    await start(new ApiError("Unsupported Media Type", 415));
-    expect(vi.mocked(api)).toHaveBeenCalledWith("/bootstrap?roster=lean");
-    expect(vi.mocked(write).mock.calls).toEqual([
-      ["/preferences", { favorites: ["ranch hand"] }, "PATCH"],
-      ["/preferences", { ...phone, favorites: ["ranch hand"] }, "PATCH", { plainJson: true }],
-    ]);
-    expect(session.boot?.preferences).toEqual({ ...phone, favorites: ["ranch hand"] });
-    expect(onError).not.toHaveBeenCalled();
-  });
-  it("reports any other refusal without sending the save whole", async () => {
+  it("reports a refusal without retrying as a whole save", async () => {
     await start(new ApiError("Invalid request", 400));
     expect(vi.mocked(api)).not.toHaveBeenCalled();
     expect(vi.mocked(write)).toHaveBeenCalledTimes(1);

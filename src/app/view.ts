@@ -24,10 +24,7 @@ export type Panel =
   | { kind: "braindump" }
   | { kind: "channel-create" };
 const views: View[] = ["today", "find", "outputs"];
-/**
- * A group chat opens by `?view=group&room=<id>`. A link to the old Group chats page,
- * `?view=groups`, opens home, where the rooms now live.
- */
+/** A group chat opens by `?view=group&room=<id>`. */
 export function initialRoom() {
   const query = new URLSearchParams(location.search);
   return query.get("view") === "group" ? (query.get("room") ?? "") : "";
@@ -51,10 +48,7 @@ export function initialPanel(): Panel | null {
 /** Whether the first URL names a destination, such as a notification link. */
 export function hasDestination() {
   const query = new URLSearchParams(location.search);
-  // The old Group chats page is home now, which is where a phone starts anyway.
-  return ["bot", "view", "routine", "computer", "braindump"].some(
-    (key) => query.has(key) && !(key === "view" && query.get(key) === "groups"),
-  );
+  return ["bot", "view", "routine", "computer", "braindump"].some((key) => query.has(key));
 }
 // An explicit destination in the first URL wins over the start page preference.
 export function startsOnToday({ startPage, defaultBotId }: Preferences) {

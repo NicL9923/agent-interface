@@ -1,24 +1,16 @@
-import { useRef, useState } from "react";
 import { Dialog } from "./ui/dialog";
 import { Button } from "./ui/button";
 import { FormMessage } from "./ui/form-message";
 import { Icon } from "./Icon";
 import { ProviderIcon } from "./ProviderIcon";
-import { SettingsConfirmation } from "./SettingsConfirmation";
 import { When, useMinute } from "./When";
 import { request } from "../client-api";
 import { routeUrl } from "../shared/api";
 import { useAction } from "../app/use-action";
 import { useResource } from "../app/use-resource";
 import type { Bot } from "../shared/types";
-import type { ResetStatus, UsageAccount, UsageWindow } from "../shared/account-usage";
-import {
-  accountName,
-  resetOutcomeMessage,
-  resetPhrase,
-  resetWouldBeWasted,
-  usageLevel,
-} from "../shared/account-usage";
+import type { UsageAccount, UsageWindow } from "../shared/account-usage";
+import { accountName, resetPhrase, usageLevel } from "../shared/account-usage";
 import "./usage.css";
 
 const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? "" : "s"}`;
@@ -29,20 +21,11 @@ export function UsagePanel({ bots, onClose }: { bots: Bot[]; onClose: () => void
     load: (_, signal) => request("GET /usage/accounts", { signal }),
   });
   const refreshing = useAction();
-  const [outcome, setOutcome] = useState<{ key: string; text: string } | null>(null);
   const refresh = () =>
     refreshing.run(async ({ current }) => {
       const next = await request("GET /usage/accounts", { query: { refresh: "1" } });
       if (current()) usage.setData(next);
     });
-  const replace = (account: UsageAccount) =>
-    usage.setData(
-      (data) =>
-        data && {
-          ...data,
-          accounts: data.accounts.map((row) => (row.key === account.key ? account : row)),
-        },
-    );
   const accounts = usage.data?.accounts ?? [];
   const newest = accounts
     .map((row) => row.fetchedAt)
@@ -99,17 +82,6 @@ export function UsagePanel({ bots, onClose }: { bots: Bot[]; onClose: () => void
             key={account.key}
             account={account}
             names={account.botIds.map(name).filter((value): value is string => !!value)}
-            outcome={outcome?.key === account.key ? outcome.text : ""}
-            onReset={async (force, requestId) => {
-              const result = await request("POST /usage/accounts/:key/reset", {
-                params: { key: account.key },
-                body: { confirmed: true, requestId, force },
-              });
-              setOutcome({ key: account.key, text: resetOutcomeMessage(result) });
-              if (result.account) replace(result.account);
-              else void usage.reload();
-              return result.status;
-            }}
           />
         ))}
       </div>
@@ -122,17 +94,7 @@ export function UsagePanel({ bots, onClose }: { bots: Bot[]; onClose: () => void
   );
 }
 
-function AccountCard({
-  account,
-  names,
-  outcome,
-  onReset,
-}: {
-  account: UsageAccount;
-  names: string[];
-  outcome: string;
-  onReset: (force: boolean, requestId: string) => Promise<ResetStatus>;
-}) {
+function AccountCard({ account, names }: { account: UsageAccount; names: string[] }) {
   const title = accountName(account.provider);
   return (
     <article className="usage-card" aria-label={title}>
@@ -171,12 +133,6 @@ function AccountCard({
       {account.unavailableReason && (
         <p className="usage-detail muted">{account.unavailableReason}</p>
       )}
-      {account.bankedResets > 0 && <Resets account={account} onReset={onReset} />}
-      {outcome && (
-        <p className="usage-outcome" role="status">
-          {outcome}
-        </p>
-      )}
       {names.length > 0 && <p className="usage-users">Used by {names.join(", ")}</p>}
     </article>
   );
@@ -209,59 +165,5 @@ function Allowance({ window }: { window: UsageWindow }) {
         <small>{[when, window.detail].filter(Boolean).join(" · ")}</small>
       )}
     </li>
-  );
-}
-
-/** Banked ChatGPT resets, spent only after a confirmation that says plainly when one would be wasted. */
-function Resets({
-  account,
-  onReset,
-}: {
-  account: UsageAccount;
-  onReset: (force: boolean, requestId: string) => Promise<ResetStatus>;
-}) {
-  const [asking, setAsking] = useState(false);
-  const action = useAction();
-  // One ID per reset the person asked for. A failed attempt keeps it, so trying again can never spend a second reset.
-  const requestId = useRef<string | null>(null);
-  const early = resetWouldBeWasted(account);
-  const left = account.bankedResets - 1;
-  // Either way the question is answered: a failure closes it too and says why beside the button.
-  // An uncertain answer keeps the ID too: trying again resends the same request, which ChatGPT never spends twice.
-  const confirm = () =>
-    action.run(async () => onReset(early, (requestId.current ??= crypto.randomUUID())), {
-      onSuccess: (status) => {
-        if (status !== "uncertain") requestId.current = null;
-        setAsking(false);
-      },
-      onError: () => {
-        setAsking(false);
-      },
-    });
-  return (
-    <div className="usage-resets">
-      <span>{plural(account.bankedResets, "banked reset")}</span>
-      <Button id={`reset-${account.key}`} disabled={action.busy} onClick={() => setAsking(true)}>
-        Use a reset
-      </Button>
-      {action.error && <FormMessage tone="error">{action.error}</FormMessage>}
-      {asking && (
-        <SettingsConfirmation
-          busy={action.busy}
-          danger={early}
-          cancelLabel="Cancel"
-          fallbackFocus={`#reset-${account.key}`}
-          title={early ? "Use a reset early?" : "Use a banked reset?"}
-          detail={
-            early
-              ? "No limit is used up yet. A reset restores the full allowance, so using it now wastes most of it."
-              : `This restores this account's session and weekly limits now. You'll have ${plural(left, "reset")} left.`
-          }
-          confirmLabel={early ? "Use reset anyway" : "Use reset"}
-          onConfirm={() => void confirm()}
-          onCancel={() => setAsking(false)}
-        />
-      )}
-    </div>
   );
 }

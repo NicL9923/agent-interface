@@ -92,13 +92,9 @@ describe("home rows prefetch the chat they open", () => {
       item.textContent?.includes(name),
     )!;
   const mount = async (value = props()) => {
-    const { preloadBotMenu } = await import("../src/app/BotMenu");
     const mounted = mountRoot();
     ({ container } = mounted);
     await mounted.render(createElement(Sidebar, value));
-    await act(async () => {
-      await preloadBotMenu();
-    });
   };
   // React derives pointerenter from pointerover, and focus from focusin.
   const event = (target: Element, type: string) =>

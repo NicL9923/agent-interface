@@ -44,12 +44,10 @@ export const uploadedFiles = async () =>
   }[];
 export const enableGroupCatalog = () =>
   fetch(`${controlOrigin()}/group-catalog`, { method: "POST" });
-/** Makes the runtime a Hermes with settings, routines, automation and live voice, until the next test starts. See e2e/server.ts. */
-export const enableFullHermes = () => fetch(`${controlOrigin()}/full-hermes`, { method: "POST" });
-/** Makes Hermes refuse every upload with a 507, until the next test starts. */
+/** Makes the runtime refuse every upload with a 507, until the next test starts. */
 export const failUploads = () => fetch(`${controlOrigin()}/upload-failure`, { method: "POST" });
 export const releaseChat = () => fetch(`${controlOrigin()}/release-chat`, { method: "POST" });
-/** Holds each send's admission this long before the server answers, as a slow Hermes would, until the next test starts. */
+/** Holds each send's admission this long before the server answers, until the next test starts. */
 export const slowAdmission = (ms: number) =>
   fetch(`${controlOrigin()}/admission-delay?ms=${ms}`, { method: "POST" });
 
@@ -222,7 +220,7 @@ export async function signIn(page: Page) {
 }
 export const assistants = (page: Page) => page.getByRole("region", { name: "Your assistants" });
 export const conversation = (page: Page) => page.getByRole("region", { name: "Conversation" });
-/** Saves the dark theme for the signed-in member, and reloads so this device keeps it for boot.js. */
+/** Saves the dark theme for the signed-in member and reloads to verify persistence. */
 export async function chooseDark(page: Page) {
   const saved = await page.evaluate(async () => {
     const boot = (await (await fetch("/api/bootstrap")).json()) as {

@@ -166,43 +166,43 @@ describe("sections", () => {
   });
 });
 
-describe.each(["tools", "skills"])("%s in Behavior", (kind) => {
+describe("skills in Behavior", () => {
   beforeEach(() => open());
 
   const row = (name: string) =>
     Array.from(
       container.querySelectorAll<HTMLElement>(
-        `.catalog-editor[aria-label="${kind === "tools" ? "Tools" : "Skills"}"] .capability-item`,
+        '.catalog-editor[aria-label="Skills"] .capability-item',
       ),
     ).find((item) => item.textContent?.includes(name))!;
 
   it("cannot change choices until the authoritative catalog arrives, then saves them with Save changes", async () => {
     let finish!: (value: unknown) => void;
     serve(
-      `/bots/shared/${kind}`,
+      "/bots/shared/skills",
       new Promise((resolve) => {
         finish = resolve;
       }),
     );
     await click("Behavior");
-    expect(container.textContent).toContain(`Loading ${kind}`);
-    expect(container.textContent).not.toContain(`No ${kind} were reported`);
+    expect(container.textContent).toContain("Loading skills");
+    expect(container.textContent).not.toContain("No skills were reported");
     await act(async () =>
       finish([{ id: "enabled", name: "Available", description: "", enabled: true }]),
     );
     expect(saveButton().disabled).toBe(true);
     await act(async () => row("Available").querySelector("input")!.click());
     await click("Save changes");
-    expect(write).toHaveBeenCalledExactlyOnceWith(`/bots/shared/${kind}`, { ids: [] }, "PUT");
+    expect(write).toHaveBeenCalledExactlyOnceWith("/bots/shared/skills", { ids: [] }, "PUT");
   });
 
   it("explains a failed read and allows an explicit retry", async () => {
-    serve(`/bots/shared/${kind}`, () => Promise.reject(new Error("Gateway unavailable")));
+    serve("/bots/shared/skills", () => Promise.reject(new Error("Gateway unavailable")));
     await click("Behavior");
     expect(container.textContent).toContain("Gateway unavailable");
-    serve(`/bots/shared/${kind}`, []);
-    await click(`Retry loading ${kind}`);
-    expect(container.textContent).toContain(`No ${kind} were reported by the assistant`);
+    serve("/bots/shared/skills", []);
+    await click("Retry loading skills");
+    expect(container.textContent).toContain("No skills were reported by the assistant");
     expect(container.textContent).not.toContain("Gateway unavailable");
   });
 });
@@ -237,7 +237,7 @@ describe("one Save changes", () => {
   beforeEach(() => open());
 
   it("saves each changed part in order and, after a failure, sends only what is still unsaved", async () => {
-    serve("/bots/shared/tools", [
+    serve("/bots/shared/skills", [
       { id: "web", name: "Web search", description: "", enabled: true },
     ]);
     await act(async () =>
@@ -247,18 +247,18 @@ describe("one Save changes", () => {
     await act(async () => checkbox("Web search").click());
     vi.mocked(write)
       .mockResolvedValueOnce({})
-      .mockRejectedValueOnce(new Error("Hermes is restarting."));
+      .mockRejectedValueOnce(new Error("Runtime is restarting."));
     await click("Save changes");
     expect(vi.mocked(write).mock.calls.map(([path, , method]) => [path, method])).toEqual([
       ["/bots/shared", "PATCH"],
       ["/bots/shared/avatar", "PUT"],
     ]);
-    expect(container.textContent).toContain("Hermes is restarting.");
+    expect(vi.mocked(write).mock.calls[0]?.[1]).toMatchObject({ enabledSkills: [] });
+    expect(container.textContent).toContain("Runtime is restarting.");
     vi.mocked(write).mockClear();
     await click("Save changes");
     expect(vi.mocked(write).mock.calls.map(([path, , method]) => [path, method])).toEqual([
       ["/bots/shared/avatar", "PUT"],
-      ["/bots/shared/tools", "PUT"],
     ]);
     expect(saveButton().disabled).toBe(true);
   });
@@ -568,7 +568,7 @@ describe("settings confirmations", () => {
   });
 
   it("confirms a model only after the explicit action, then finishes the whole save", async () => {
-    serve("/bots/shared/tools", [
+    serve("/bots/shared/skills", [
       { id: "web", name: "Web search", description: "", enabled: true },
     ]);
     await editInstructions();
@@ -589,11 +589,12 @@ describe("settings confirmations", () => {
       vi
         .mocked(write)
         .mock.calls.slice(1)
-        .map(([path, body]) => [path, (body as { confirmModel?: boolean }).confirmModel]),
-    ).toEqual([
-      ["/bots/shared", true],
-      ["/bots/shared/tools", undefined],
-    ]);
+        .map(([path, body]) => [
+          path,
+          (body as { confirmModel?: boolean }).confirmModel,
+          (body as { enabledSkills?: string[] }).enabledSkills,
+        ]),
+    ).toEqual([["/bots/shared", true, []]]);
   });
 });
 
@@ -799,9 +800,9 @@ describe("closing with unsaved edits", () => {
     expect(document.activeElement).toBe(container.querySelector("#assistant-settings-title"));
   });
 
-  it.each(["tools", "skills"])("asks about %s toggled but not yet saved", async (kind) => {
+  it("asks about skills toggled but not yet saved", async () => {
     await open();
-    serve(`/bots/shared/${kind}`, [{ id: "one", name: "One", description: "", enabled: true }]);
+    serve("/bots/shared/skills", [{ id: "one", name: "One", description: "", enabled: true }]);
     await click("Behavior");
     await escape();
     expect(onClose).toHaveBeenCalledTimes(1);
@@ -812,7 +813,7 @@ describe("closing with unsaved edits", () => {
     expect(onClose).not.toHaveBeenCalled();
     await click("Keep editing");
     await click("Save changes");
-    expect(write).toHaveBeenCalledWith(`/bots/shared/${kind}`, { ids: [] }, "PUT");
+    expect(write).toHaveBeenCalledWith("/bots/shared/skills", { ids: [] }, "PUT");
     await escape();
     expect(onClose).toHaveBeenCalledTimes(1);
   });
@@ -877,15 +878,15 @@ describe("closing with unsaved edits", () => {
     main.remove();
   });
 
-  it("keeps staged tool choices, and the prompt that protects them, across a visit to another section", async () => {
+  it("keeps staged skill choices, and the prompt that protects them, across a visit to another section", async () => {
     await open();
-    serve("/bots/shared/tools", [{ id: "one", name: "One", description: "", enabled: true }]);
+    serve("/bots/shared/skills", [{ id: "one", name: "One", description: "", enabled: true }]);
     await click("Behavior");
     await act(async () => checkbox("One").click());
     await click("Access");
     vi.mocked(api).mockClear();
     await click("Behavior");
-    expect(paths()).not.toContain("/bots/shared/tools");
+    expect(paths()).not.toContain("/bots/shared/skills");
     expect(checkbox("One").checked).toBe(false);
     await escape();
     expect(container.textContent).toContain("Discard your unsaved changes?");
@@ -932,7 +933,7 @@ describe("phone navigation", () => {
     ).toEqual([
       ["Profile", "Shared with your household"],
       ["Behavior", "Antigravity · test"],
-      ["Access", "Logins and approvals"],
+      ["Access", "Logins and MCP servers"],
       ["Automation", "Scheduled routines"],
       ["Memory & learning", "What it remembers and learns"],
     ]);
@@ -1074,86 +1075,48 @@ describe("MCP servers in Access", () => {
   });
 });
 
-describe("skill locks in Behavior", () => {
+describe("skill reading in Behavior", () => {
   beforeEach(() => open());
 
-  const overview = (locked: boolean, canManageLearningPolicy = true) => ({
-    botId: "shared",
-    owner: "Hermes",
-    canManageLearningPolicy,
-    goals: { supported: true, goal: null },
-    tasks: { supported: true, items: [] },
-    triggers: { supported: true, items: [], platformEnabled: true },
-    skills: {
-      supported: true,
-      lockSupported: true,
-      approvalRequired: true,
-      pending: [],
-      installed: [{ name: "ranch-plan", description: "Seasonal planning", locked }],
+  const learningOverview = () => ({
+    settings: {
+      autoApply: false,
+      memoryCharBudget: 4000,
+      skillCountBudget: 20,
+      lastPrunedAt: null,
     },
+    entries: [],
+    pending: [],
+    skills: [
+      {
+        id: "sk-1",
+        slug: "ranch-plan",
+        title: "Ranch Plan",
+        description: "Seasonal planning",
+        bodyMarkdown: "# Plan",
+        status: "active",
+        version: 1,
+        createdAt: "2026-11-10T12:00:00Z",
+        updatedAt: "2026-11-10T12:00:00Z",
+      },
+    ],
   });
 
-  it("puts lock and read controls on the matching skill row and saves a lock at once", async () => {
+  it("puts a Read skill control on matching learned skills and shows the markdown body", async () => {
     serve("/bots/shared/skills", [
       { id: "ranch-plan", name: "ranch-plan", description: "Seasonal planning", enabled: true },
       { id: "plain", name: "plain", description: "", enabled: true },
     ]);
-    serve("/bots/shared/automation", overview(false));
+    serve("/bots/shared/learning", learningOverview());
     await click("Behavior");
     const rowFor = (name: string) =>
       Array.from(container.querySelectorAll(".capability-row")).find(
         (row) => row.querySelector("strong")?.textContent === name,
       )!;
     expect(rowFor("plain").querySelector(".capability-extras")).toBeNull();
-    serve("/bots/shared/automation/skills/content", {
-      name: "ranch-plan",
-      content: "# Plan",
-      truncated: false,
-    });
     await click("Read skill", rowFor("ranch-plan"));
     expect(rowFor("ranch-plan").textContent).toContain("# Plan");
-    vi.mocked(write).mockResolvedValueOnce({ ok: true, name: "ranch-plan", locked: true });
-    serve("/bots/shared/automation", overview(true));
-    await click("Lock skill", rowFor("ranch-plan"));
-    expect(write).toHaveBeenCalledExactlyOnceWith(
-      "/bots/shared/automation/skills/lock",
-      { name: "ranch-plan", locked: true },
-      "PUT",
-    );
-    expect(rowFor("ranch-plan").textContent).toContain("Locked");
     expect(saveButton().disabled).toBe(true);
-  });
-
-  it("offers a retry when skill status fails to load, then shows the lock controls", async () => {
-    serve("/bots/shared/skills", [
-      { id: "ranch-plan", name: "ranch-plan", description: "", enabled: true },
-    ]);
-    serve("/bots/shared/automation", () => Promise.reject(new Error("Hermes is restarting.")));
-    await click("Behavior");
-    expect(container.textContent).toContain("Hermes is restarting.");
-    expect(
-      Array.from(container.querySelectorAll("button")).map((item) => item.textContent),
-    ).not.toContain("Lock skill");
-    serve("/bots/shared/automation", overview(false));
-    await click("Refresh skill status");
-    expect(container.textContent).not.toContain("Hermes is restarting.");
-    expect(
-      Array.from(container.querySelectorAll("button")).map((item) => item.textContent),
-    ).toContain("Lock skill");
-  });
-
-  it("explains who can lock skills instead of offering the button", async () => {
-    serve("/bots/shared/skills", [
-      { id: "ranch-plan", name: "ranch-plan", description: "", enabled: true },
-    ]);
-    serve("/bots/shared/automation", overview(false, false));
-    await click("Behavior");
-    expect(container.textContent).toContain(
-      "Only an integration administrator can lock or unlock skills.",
-    );
-    expect(
-      Array.from(container.querySelectorAll("button")).map((item) => item.textContent),
-    ).not.toContain("Lock skill");
   });
 });
 
@@ -1373,8 +1336,6 @@ describe("existing assistant portraits", () => {
       portraitGeneration: { supported: true },
     },
   };
-  const promptField = () =>
-    container.querySelector<HTMLTextAreaElement>(".avatar-portrait-group textarea")!;
   beforeEach(async () => {
     await render({ bootstrap: supported });
     await choose("Portrait");
@@ -1394,7 +1355,7 @@ describe("existing assistant portraits", () => {
   it("blocks Save changes until the portrait has an image, and says why", async () => {
     expect(saveButton().disabled).toBe(true);
     expect(container.querySelector(".settings-save-actions")?.textContent).toContain(
-      "Upload or generate a portrait before saving.",
+      "Upload a portrait before saving.",
     );
   });
   it("shows compression failures without submitting or enabling Save", async () => {
@@ -1432,58 +1393,6 @@ describe("existing assistant portraits", () => {
       "/bots/shared/avatar",
       { mode: "portrait", src: "/api/files/portrait-1", origin: "uploaded" },
       "PUT",
-    );
-  });
-  it("generates from the prompt, shows progress and saves the resulting draft", async () => {
-    let finish!: (value: unknown) => void;
-    vi.mocked(write).mockReturnValueOnce(
-      new Promise((resolve) => {
-        finish = resolve;
-      }),
-    );
-    await typeInto(promptField(), "A friendly ranch companion");
-    await click("Generate portrait");
-    expect(
-      [...container.querySelectorAll('.avatar-operation[role="status"]')].some((region) =>
-        region.textContent?.includes("Generating portrait…"),
-      ),
-    ).toBe(true);
-    expect(write).toHaveBeenCalledWith("/bots/shared/portrait", {
-      prompt: "A friendly ranch companion",
-    });
-    await act(async () => finish({ id: "generated-1" }));
-    await click("Save changes");
-    expect(write).toHaveBeenLastCalledWith(
-      "/bots/shared/avatar",
-      { mode: "portrait", src: "/api/files/generated-1", origin: "generated" },
-      "PUT",
-    );
-  });
-  it("explains unavailable portrait operations and disables them even with a prompt", async () => {
-    const unsupported = {
-      ...bootstrap,
-      capabilities: {
-        ...bootstrap.capabilities,
-        uploads: { supported: false, reason: "Uploads unavailable." },
-        portraitGeneration: { supported: false, reason: "Generation unavailable." },
-      },
-    };
-    await render({ bootstrap: unsupported });
-    await typeInto(promptField(), "A friendly ranch companion");
-    expect(container.querySelector<HTMLInputElement>('input[type="file"]')!.disabled).toBe(true);
-    await click("Generate portrait");
-    expect(write).not.toHaveBeenCalled();
-    expect(container.textContent).toContain("Uploads unavailable.");
-    expect(container.textContent).toContain("Generation unavailable.");
-    expect(container.textContent).toContain("Portraits are unavailable. Choose Character.");
-  });
-  it("blocks a description over the server limit while keeping it editable", async () => {
-    await typeInto(promptField(), "x".repeat(2001));
-    await click("Generate portrait");
-    expect(api).not.toHaveBeenCalled();
-    expect(promptField().getAttribute("aria-invalid")).toBe("true");
-    expect(container.textContent).toContain(
-      "The description is 1 character over the 2,000 limit. Shorten the text to generate a portrait.",
     );
   });
 });

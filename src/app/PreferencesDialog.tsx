@@ -32,6 +32,7 @@ import "./home.css";
 import { SettingsConfirmation } from "../components/SettingsConfirmation";
 import { MacSettings } from "./MacSettings";
 import { Loading, ProviderAccountsPanel } from "./panels";
+import { initials } from "./AccountMenu";
 import { formatCombo, shortcuts } from "./shortcuts";
 
 type Page =
@@ -56,7 +57,6 @@ export function PreferencesDialog({
   destination,
   onClose,
   onSignOut,
-  signOutOnDeviceOnly = false,
   onComputer,
   onIntegrations,
   onChooseMain,
@@ -79,7 +79,6 @@ export function PreferencesDialog({
   notice: string;
   onClose: () => void;
   onSignOut: () => Promise<void>;
-  signOutOnDeviceOnly?: boolean;
   onComputer: () => void;
   onIntegrations?: () => void;
   onChooseMain?: () => void;
@@ -109,7 +108,7 @@ export function PreferencesDialog({
     );
   const [quietError, setQuietError] = useState("");
   // Sign out from the profile menu or the palette opens straight to its confirmation.
-  const signOutLabel = signOutOnDeviceOnly ? "Sign out of this device" : "Sign out";
+  const signOutLabel = "Sign out";
   const [confirmSignOut, setConfirmSignOut] = useState(destination?.kind === "signout");
   const changeQuietTime = (field: "quietStart" | "quietEnd", value: string) => {
     const other =
@@ -228,13 +227,7 @@ export function PreferencesDialog({
                 {boot.user.picture ? (
                   <img src={boot.user.picture} alt="" referrerPolicy="no-referrer" />
                 ) : (
-                  boot.user.name
-                    .split(/\s+/)
-                    .filter(Boolean)
-                    .slice(0, 2)
-                    .map((word) => word[0])
-                    .join("")
-                    .toUpperCase()
+                  initials(boot.user.name)
                 )}
               </span>
               <span className="row-text">
@@ -498,11 +491,7 @@ export function PreferencesDialog({
       {confirmSignOut && (
         <SettingsConfirmation
           title={`${signOutLabel}?`}
-          detail={
-            signOutOnDeviceOnly
-              ? "This removes your saved data and signs you out here. To finish signing out, update this browser and open WildBots over HTTPS."
-              : "You will need to sign in again to use this workspace."
-          }
+          detail="You will need to sign in again to use this workspace."
           confirmLabel={signOutLabel}
           cancelLabel="Stay signed in"
           danger
@@ -510,7 +499,6 @@ export function PreferencesDialog({
           fallbackFocus="#settings-signout"
           onCancel={() => setConfirmSignOut(false)}
           onConfirm={() => {
-            if (signOutOnDeviceOnly) setConfirmSignOut(false);
             void onSignOut();
           }}
         />

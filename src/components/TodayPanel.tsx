@@ -1,5 +1,5 @@
 import { routeUrl } from "../shared/api";
-import { lazy, Suspense, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { pollWhileVisible, request } from "../client-api";
 import { useAction } from "../app/use-action";
 import { useResource } from "../app/use-resource";
@@ -8,16 +8,10 @@ import { ActionConfirmationCard } from "./ActionConfirmationCard";
 import { Avatar, stateLabels } from "./Avatar";
 import { Icon } from "./Icon";
 import { When } from "./When";
-
-const LazyMessageMarkdown = lazy(() =>
-  import("./MessageMarkdown").then((mod) => ({ default: mod.MessageMarkdown })),
-);
-const LazyEmailDraftCard = lazy(() =>
-  import("./EmailDraftCard").then((mod) => ({ default: mod.EmailDraftCard })),
-);
-const LazyAttentionCard = lazy(() =>
-  import("../app/AttentionCard").then((mod) => ({ default: mod.AttentionCard })),
-);
+import { MessageMarkdown } from "./MessageMarkdown";
+import { EmailDraftCard } from "./EmailDraftCard";
+import { AttentionCard } from "../app/AttentionCard";
+import { downloadIcs } from "../lib/ics";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import { NativeSelect } from "./ui/native-select";
@@ -28,21 +22,6 @@ import { TASK_STATUS_LABELS, type NativeTask } from "../shared/tasks";
 import type { Bootstrap, Bot } from "../shared/types";
 import type { TodayItem, TodayLearningProposal } from "../shared/experience";
 import "./experience.css";
-
-function downloadEventIcs(title: string, content: string) {
-  const blob = new Blob([content], { type: "text/calendar;charset=utf-8" });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = `${
-    title
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, "-")
-      .slice(0, 40) || "event"
-  }.ics`;
-  link.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
 
 function attentionCopy(item: TodayItem) {
   if (item.error)
@@ -580,15 +559,13 @@ export function TodayPanel({
                     </small>
                   </div>
                   <div className="today-brief-body">
-                    <Suspense fallback={<p className="today-brief-body">{morningBrief.text}</p>}>
-                      <LazyMessageMarkdown
-                        text={morningBrief.text}
-                        botId={morningBrief.botId}
-                        messageId={morningBrief.messageId}
-                        userId={bootstrap.user.id}
-                        inlineUi
-                      />
-                    </Suspense>
+                    <MessageMarkdown
+                      text={morningBrief.text}
+                      botId={morningBrief.botId}
+                      messageId={morningBrief.messageId}
+                      userId={bootstrap.user.id}
+                      inlineUi
+                    />
                   </div>
                 </article>
               </section>
@@ -657,16 +634,14 @@ export function TodayPanel({
                           </button>
                           {isExpanded && clarify && (
                             <div className="today-inline-question">
-                              <Suspense fallback={<p className="muted">Loading question…</p>}>
-                                <LazyAttentionCard
-                                  request={clarify}
-                                  botId={item.botId}
-                                  report={(message) => {
-                                    setTriageError(message);
-                                    if (!message) void today.reload();
-                                  }}
-                                />
-                              </Suspense>
+                              <AttentionCard
+                                request={clarify}
+                                botId={item.botId}
+                                report={(message) => {
+                                  setTriageError(message);
+                                  if (!message) void today.reload();
+                                }}
+                              />
                               <div className="today-inline-question-footer">
                                 <Button onClick={() => onOpen(item.botId)}>
                                   Open {item.botName}
@@ -810,9 +785,7 @@ export function TodayPanel({
                         <small>{entry.botName}</small>
                       </div>
                       {entry.card.type === "email" ? (
-                        <Suspense fallback={<p className="muted">Loading draft…</p>}>
-                          <LazyEmailDraftCard card={entry.card} />
-                        </Suspense>
+                        <EmailDraftCard card={entry.card} />
                       ) : (
                         <div className="today-event-draft">
                           <strong>{entry.card.title}</strong>
@@ -831,7 +804,7 @@ export function TodayPanel({
                             </a>
                             <Button
                               onClick={() =>
-                                downloadEventIcs(
+                                downloadIcs(
                                   entry.card.title,
                                   eventCalendarFile(entry.card as never),
                                 )

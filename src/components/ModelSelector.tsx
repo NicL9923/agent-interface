@@ -14,7 +14,6 @@ import { FormMessage } from "./ui/form-message";
 
 const identity = (choice: ModelChoice) =>
   JSON.stringify([choice.harness || "", choice.provider, choice.model]);
-const legacyIdentity = (choice: ModelChoice) => JSON.stringify([choice.provider, choice.model]);
 const matchesProvider = (provider: ModelProvider, id: string) =>
   provider.id === id || provider.aliases?.includes(id);
 const providerKey = (provider: ModelProvider) => `${provider.harness || ""}:${provider.id}`;
@@ -278,17 +277,9 @@ export function ModelSelector({
 
   const toggleFavorite = async (choice: ModelChoice) => {
     if (savingFavorite) return;
-    const isFav = favorites.some(
-      (item) =>
-        identity(item) === identity(choice) ||
-        (!item.harness && legacyIdentity(item) === legacyIdentity(choice)),
-    );
+    const isFav = favorites.some((item) => identity(item) === identity(choice));
     const next = isFav
-      ? favorites.filter(
-          (item) =>
-            identity(item) !== identity(choice) &&
-            !(!item.harness && legacyIdentity(item) === legacyIdentity(choice)),
-        )
+      ? favorites.filter((item) => identity(item) !== identity(choice))
       : [
           ...favorites,
           choice.harness ? choice : { provider: choice.provider, model: choice.model },

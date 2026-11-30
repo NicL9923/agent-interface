@@ -7,7 +7,7 @@ import { api, write } from "../src/client-api";
 import { defaultPreferences, type Bootstrap } from "../src/shared/types";
 import type { GroupCatalog, GroupRoom } from "../src/shared/collaboration";
 import { FakeEventSource } from "./fake-event-source";
-import { GROUP_FALLBACK_POLL_MS, GROUP_UNNOTIFIED_POLL_MS } from "../src/app/use-session";
+import { GROUP_FALLBACK_POLL_MS } from "../src/app/use-session";
 import { advance, mountRoot, reducedMotionOnly, stubMatchMedia } from "./ui-harness";
 
 vi.mock("../src/client-api", async (original) =>
@@ -291,21 +291,6 @@ describe("group chats on home", () => {
     expect(catalogReads()).toBe(before + 1);
   });
 
-  it("keeps the 30-second catalog poll for a server that never sends groups notices", async () => {
-    await render();
-    const catalogReads = () => reads((path) => path === "/groups");
-    const household = [...FakeEventSource.streams].find(
-      (stream) => stream.url === "/api/events?ping=10",
-    )!;
-    await act(async () => household.connect());
-    await advance(20);
-    const opened = catalogReads();
-    await advance(GROUP_UNNOTIFIED_POLL_MS);
-    expect(catalogReads()).toBe(opened + 1);
-    await advance(GROUP_UNNOTIFIED_POLL_MS);
-    expect(catalogReads()).toBe(opened + 2);
-  });
-
   it("makes a group from the plus menu and opens the new room", async () => {
     await render();
     const plus = container.querySelector<HTMLButtonElement>(
@@ -412,17 +397,11 @@ describe("group chats on home", () => {
     );
   });
 
-  it("opens a linked room, and sends the old Group chats link to home", async () => {
+  it("opens a linked room", async () => {
     history.replaceState(null, "", "/?view=group&room=fences");
     await render();
     expect(container.querySelector(".chat-header h1")?.textContent).toBe("Fence repair");
     expect(roomRows()[0].getAttribute("aria-current")).toBe("page");
-    await act(async () => root.unmount());
-    history.replaceState(null, "", "/?view=groups");
-    stubMatchMedia((query) => query.includes("620px"));
-    await render();
-    expect(container.querySelector(".bot-rail.open")).not.toBeNull();
-    expect(location.search).not.toContain("view=");
   });
 
   it("goes to a room from the command palette and offers a new group there", async () => {

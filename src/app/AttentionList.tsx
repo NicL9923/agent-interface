@@ -1,22 +1,17 @@
-import type { Bot, Conversation } from "../shared/types";
+import type { Conversation } from "../shared/types";
 import { SecureRequestCard, SettledReceipt } from "../components/SecureRequestCard";
 import { ComputerHandoffCard } from "../components/ComputerHandoffCard";
-import { TerminalRequestCard } from "../components/TerminalRequestCard";
-import { ConnectionRequestCard } from "../components/ConnectionRequestCard";
 import { AttentionCard } from "./AttentionCard";
 import { useSettledRequests } from "./waiting-input";
 
-const EMPTY_BOTS: Bot[] = [];
-
 /**
  * The requests an assistant is waiting on, in the transcript after its live row. A request this
- * tab just settled keeps a one-line receipt for a moment after Hermes stops listing it.
+ * tab just settled keeps a one-line receipt briefly after the assistant stops listing it.
  */
 export function AttentionList({
   conversation,
   botId,
   userId,
-  bots = EMPTY_BOTS,
   assistantName,
   disconnected,
   report,
@@ -25,7 +20,6 @@ export function AttentionList({
   conversation: Conversation | null | undefined;
   botId: string;
   userId: string;
-  bots?: Bot[];
   assistantName?: string;
   disconnected: boolean;
   report: (message: string) => void;
@@ -62,26 +56,6 @@ export function AttentionList({
             handoff={request.computer}
             requestId={request.id}
             botId={botId}
-            assistantName={assistantName}
-            disconnected={disconnected}
-          />
-        ) : request.kind === "terminal" && request.terminal ? (
-          <TerminalRequestCard
-            key={`${userId}:${botId}:${request.id}`}
-            request={request.terminal}
-            requestId={request.id}
-            botId={botId}
-            assistantName={assistantName}
-            disconnected={disconnected}
-          />
-        ) : request.kind === "connection" && request.connection ? (
-          <ConnectionRequestCard
-            key={`${userId}:${botId}:${request.id}`}
-            request={request.connection}
-            requestId={request.id}
-            botId={botId}
-            bots={bots}
-            userId={userId}
             assistantName={assistantName}
             disconnected={disconnected}
           />

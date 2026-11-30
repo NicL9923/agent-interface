@@ -3,7 +3,6 @@ import { StrictMode, act, createElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/App";
 import { clearResponseCache } from "../src/client-api";
-import { CATCH_UP_MS } from "../src/components/streaming-reveal";
 import {
   defaultPreferences,
   type Bootstrap,
@@ -206,7 +205,7 @@ const row = (id: string) => mount.container.querySelector<HTMLElement>(`[data-me
 const replyText = (id: string) => row(id)?.querySelector(".message-markdown")?.textContent;
 
 describe("a live reply in the transcript", () => {
-  it("is revealed at a steady pace with a caret, and shows whole with no caret the moment it is saved", async () => {
+  it("shows streaming deltas with a caret, and shows whole with no caret the moment it is saved", async () => {
     stubMatchMedia(false, { allowMotion: true });
     await open();
     await send("inflight", live("The north gate"));
@@ -224,11 +223,7 @@ describe("a live reply in the transcript", () => {
       appendText: rest,
       activity: running,
     });
-    await advance(CATCH_UP_MS / 3);
-    const partial = replyText("s1-inflight")!;
-    expect(partial.length).toBeGreaterThan("The north gate".length);
-    expect(partial.length).toBeLessThan(`The north gate${rest}`.length);
-    // Saved before the reveal caught up: the whole reply shows at once, with no caret and no pacing.
+    expect(replyText("s1-inflight")).toBe(`The north gate${rest}`);
     await save([
       {
         id: "m2",
@@ -398,8 +393,7 @@ describe("a live reply's row when it is saved", () => {
       await open();
       await send("inflight", live("Checking the **north"));
       const partial = row("s1-inflight")!;
-      // Live, the unfinished bold is held back.
-      expect(replyText("s1-inflight")).toBe("Checking the");
+      expect(replyText("s1-inflight")).toBe("Checking the **north");
       await save([saved("m2", "Checking the **north")], { state });
       expect(row("m2")).toBe(partial);
       // Saved, the reply shows as written, with no hold-back.
@@ -558,7 +552,6 @@ describe("a live reply's row when it is saved", () => {
     expect(row("m2")).toBe(before);
     expect(row("s1-inflight")).toBe(next);
     expect(replyText("m2")).toBe("Here is the result.The north gate is latched.");
-    await advance(CATCH_UP_MS + 100);
     expect(replyText("s1-inflight")).toBe("Here is the result.The east gate is open.");
   });
 
@@ -618,7 +611,6 @@ describe("a live reply's row when it is saved", () => {
     };
     await save([steer], running);
     await send("inflight", live("The north gate is latched. The east gate too."));
-    await advance(CATCH_UP_MS + 100);
     expect(before.isConnected).toBe(false);
     expect(row("u2")).not.toBe(before);
     expect(replyText("s1-inflight")).toBe("The north gate is latched. The east gate too.");
@@ -713,7 +705,6 @@ describe("the saved rows while a reply streams", () => {
     await open();
     const reply = `Updated.\n\n${card("fence-1__revises__fence-0", "Meet at one.")}`;
     await send("inflight", live(reply));
-    await advance(CATCH_UP_MS * 4);
     expect(revision("s1-inflight")).toContain("Revises “Gate note”");
     // The earlier draft is edited under the same ID; the live draft now matches it.
     generation++;

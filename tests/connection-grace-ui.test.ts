@@ -10,7 +10,7 @@ import {
   WAITING_FOR_CONNECTION,
   WAITING_WITH_DRAFT,
 } from "../src/app/use-conversation";
-import { OUTAGE_GRACE_MS, OUTAGE_LASTING_MS, OUTAGE_MIN_SHOWN_MS } from "../src/app/outage";
+import { OUTAGE_GRACE_MS, OUTAGE_LASTING_MS } from "../src/app/outage";
 import { RESTORED_MS } from "../src/components/ConnectionPanel";
 import { ROSTER_CARRY_MS } from "../src/app/use-session";
 import { defaultPreferences, type Bootstrap, type Conversation } from "../src/shared/types";
@@ -274,7 +274,6 @@ describe("a failed conversation read", () => {
     await advance(1);
     expect(shown()).toBe(true);
     expect(announced()).toBe("Reconnecting…");
-    await advance(OUTAGE_MIN_SHOWN_MS);
     failure = undefined;
     await read();
     expect(shown()).toBe(false);
@@ -331,24 +330,6 @@ describe("a failed conversation read", () => {
     expect(announced()).toBe(
       "Can't refresh this chat. New messages may not show yet. We'll keep trying.",
     );
-  });
-
-  // A loss that ends just as its notice appears would flash it. The notice stays a second; what it
-  // refused does not wait for it.
-  it("keeps a notice that just appeared for a second, while Send works again at once", async () => {
-    await opened();
-    await typeInto(container.querySelector("textarea")!, "Check the gate");
-    failure = blip();
-    await read();
-    await advance(OUTAGE_GRACE_MS);
-    expect(shown()).toBe(true);
-    failure = undefined;
-    await read();
-    expect(sendButton().disabled).toBe(false);
-    await advance(OUTAGE_MIN_SHOWN_MS - 1);
-    expect(shown()).toBe(true);
-    await advance(1);
-    expect(shown()).toBe(false);
   });
 
   describe("with another assistant on the roster", () => {
@@ -500,10 +481,7 @@ describe("a failed conversation read", () => {
       expect(chatOpen()).toBe(false);
     });
 
-    // Hermes went down after another member made this member's last assistant private. The server knows
-    // the roster and lists no one, which is that member's roster now. An older server, which does not
-    // say whether it knows, sends the same empty list with no roster at all, which keeps the rows.
-    it("takes a known empty roster while Hermes is down, and keeps the rows when the server does not say", async () => {
+    it("keeps the rows when rosterUnknown is true and takes a known empty roster when false", async () => {
       await opened();
       const names = boot.bots.map((bot) => bot.name);
       const listed = () =>
@@ -512,8 +490,12 @@ describe("a failed conversation read", () => {
             row.textContent?.includes(name),
           ),
         );
-      const { rosterUnknown: _, ...older } = boot;
-      boot = { ...older, bots: [], connection: { connected: false, code: "unreachable" } };
+      boot = {
+        ...boot,
+        bots: [],
+        rosterUnknown: true,
+        connection: { connected: false, code: "unreachable" },
+      };
       await rosterChanged();
       expect(listed()).toEqual(names);
       boot = { ...boot, rosterUnknown: false };
@@ -521,16 +503,14 @@ describe("a failed conversation read", () => {
       expect(listed()).toEqual([]);
     });
 
-    // The connection coming back is said when it comes back. The notice staying out its second, and
-    // whatever the person opens during it, change nothing about that.
-    it("says the connection is back when it is, even if another chat is opened while the notice lingers", async () => {
+    it("says the connection is back when it is, even if another chat is opened right after", async () => {
       await opened();
       failure = blip();
       await read();
       await advance(OUTAGE_GRACE_MS);
       failure = undefined;
       await read();
-      expect(shown()).toBe(true);
+      expect(shown()).toBe(false);
       expect(announced()).toBe("Connected again.");
       await openOther();
       expect(announced()).toBe("Connected again.");
@@ -550,7 +530,6 @@ describe("a failed conversation read", () => {
       // Hermes is back; this chat's reads still fail.
       boot = healthy;
       await rosterChanged();
-      await advance(OUTAGE_MIN_SHOWN_MS);
       expect(says()).toBe("Can't refresh this chat");
       await openOther();
       expect(shown()).toBe(false);
@@ -716,14 +695,12 @@ describe("a failed conversation read", () => {
     });
   });
 
-  // The notice stays a second after the connection is back so that it never flashes. Nothing it used to
-  // stand in for may stay refused, or become allowed, because of that second.
-  it("keeps Send refusing guidance the assistant cannot take while the notice lingers after the connection is back", async () => {
+  it("keeps Send refusing guidance the assistant cannot take once the connection is back", async () => {
     boot = {
       ...boot,
       capabilities: {
         ...boot.capabilities,
-        steering: { supported: false, reason: "This Hermes cannot take guidance mid-task." },
+        steering: { supported: false, reason: "This assistant cannot take guidance mid-task." },
       },
     };
     await opened();
@@ -735,7 +712,7 @@ describe("a failed conversation read", () => {
     failure = undefined;
     await read();
     await typeInto(container.querySelector("textarea")!, "Check the gate");
-    expect(shown()).toBe(true);
+    expect(shown()).toBe(false);
     expect(sendButton().getAttribute("aria-label")).toBe("Send guidance");
     expect(sendButton().disabled).toBe(true);
   });

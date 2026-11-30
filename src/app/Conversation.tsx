@@ -21,8 +21,6 @@ import { t3ThreadLaunch } from "../shared/t3-code";
 import { Shimmer } from "../components/Shimmer";
 import { ComputerPeek } from "../components/ComputerPeek";
 import { WorkTape } from "./WorkTape";
-import { useLeaving } from "./use-leaving";
-import { prefersReducedMotion } from "./reduced-motion";
 import { receipt } from "../shared/discovery";
 import { activityAction } from "../shared/activity-sentence";
 import { MAX_ATTACHMENTS } from "../shared/uploads";
@@ -34,12 +32,9 @@ import { useStableCallback } from "./use-stable-callback";
 import { useTurnRetry } from "./use-turn-retry";
 import { emptyReplyKeys, replyKeys } from "./reply-keys";
 import { AttentionList } from "./AttentionList";
-import { ApprovalCard, DeclinedStep } from "./ApprovalCard";
 import { ActionConfirmationCard } from "../components/ActionConfirmationCard";
 import { botCapability } from "./harness";
-import { useDeclined } from "./decline-handoff";
 import { FindBar } from "./FindBar";
-import { MessageRail } from "./MessageRail";
 import { MessageMeta, QuoteSelection, TranscriptTools } from "./ReplyActions";
 import { useReplySpeech } from "./use-reply-speech";
 import { useTalkLive } from "./talk-live";
@@ -220,7 +215,6 @@ export const Conversation = memo(function Conversation({
   const routinesCap = botCapability(boot, selected, "routines");
   const chatCap = botCapability(boot, selected, "chat");
   const idempotencyCap = botCapability(boot, selected, "idempotency");
-  const approvalsCap = botCapability(boot, selected, "approvals");
   const runs = useRoutineRuns({
     botId,
     messages: canonical?.botId === botId ? canonical.messages : undefined,
@@ -249,18 +243,6 @@ export const Conversation = memo(function Conversation({
   // The running turn's tools so far. Hermes lists only the current turn's calls while it runs.
   const turnCalls = running && !connectionShown ? (conversation!.toolCalls ?? []) : [];
   const peeking = !!selected && !computerOpen && turnCalls.some((call) => usesComputer(call.name));
-  // Settled decisions fold away instead of vanishing; Reduce Motion removes them at once.
-  const pendingApprovals = useMemo(
-    () => conversation?.approvals.filter((approval) => approval.status === "pending") ?? [],
-    [conversation?.approvals],
-  );
-  const approvals = useLeaving(
-    pendingApprovals,
-    (approval) => approval.id,
-    prefersReducedMotion() ? 0 : 420,
-    `${boot.user.id}:${botId}`,
-  );
-  const declined = useDeclined(botId);
   // Short results of reply actions, each its own node so a repeat still reads out.
   const [notice, setNotice] = useState<{ id: number; text: string } | null>(null);
   const announce = useStableCallback((text: string) =>
@@ -410,10 +392,6 @@ export const Conversation = memo(function Conversation({
             <span className="sr-only" role="status">
               {notice && <span key={notice.id}>{notice.text}</span>}
             </span>
-            {/* Before the transcript, so a keyboard reaches its one tab stop without passing every reply. */}
-            {selected && conversation && (
-              <MessageRail messages={conversation.messages} scroll={scroll} jump={history.jumpTo} />
-            )}
             <div
               className="transcript"
               ref={scroll}
@@ -647,7 +625,6 @@ export const Conversation = memo(function Conversation({
                   conversation={conversation}
                   botId={botId}
                   userId={boot.user.id}
-                  bots={boot.bots}
                   assistantName={selected?.name}
                   disconnected={connectionLost}
                   report={setError}
@@ -662,24 +639,6 @@ export const Conversation = memo(function Conversation({
                     onError={setError}
                   />
                 ))}
-                {approvals.map(({ item: approval, leavingSince }) => (
-                  <ApprovalCard
-                    key={`${boot.user.id}:${botId}:${approval.id}`}
-                    approval={approval}
-                    botId={botId}
-                    userId={boot.user.id}
-                    disconnected={connectionLost}
-                    assistantName={selected?.name ?? "The assistant"}
-                    supported={approvalsCap.supported}
-                    unavailableReason={approvalsCap.reason}
-                    report={setError}
-                    onDone={history.refresh}
-                    leaving={leavingSince !== undefined}
-                  />
-                ))}
-                {declined && !approvals.some(({ item }) => item.id === declined) && (
-                  <DeclinedStep name={selected?.name ?? "The assistant"} />
-                )}
               </div>
               {/* Room for a message just sent to sit near the top while its reply grows; see use-conversation. */}
               <div className="transcript-end-space" ref={endSpace} aria-hidden="true" />

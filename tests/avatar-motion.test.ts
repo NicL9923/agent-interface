@@ -27,7 +27,6 @@ import {
   type GestureKind,
   type MotionPlan,
 } from "../src/components/avatar-motion";
-import { AvatarConductor } from "../src/components/avatar-conductor";
 import type { ActivityState } from "../src/shared/types";
 import { avatarColors } from "../src/components/Avatar";
 
@@ -279,20 +278,6 @@ describe("avatar motion", () => {
     expect(
       pitchEyes(avatarPose("thinking", 2 + THINK_BEAT - 0.01, false, undefined, tumble).pitch).y,
     ).toBeCloseTo(0, 6);
-  });
-
-  it("never jumps the gaze between thinking loops the conductor books", () => {
-    const conductor = new AvatarConductor();
-    const kinds = new Set<string>();
-    const poses = samples(0, THINK_CYCLE * 6, 0.01).map((now) => {
-      const { since, plan: p } = conductor.cue("Juniper", "thinking", 0, false, false, now);
-      if (p.gesture) kinds.add(p.gesture.kind);
-      return avatarPose("thinking", now - since, false, undefined, p);
-    });
-    expect([...kinds].sort()).toEqual(["idea", "tumble"]);
-    const jumps = poses.slice(1).map((pose, i) => Math.abs(pose.gazeX - poses[i].gazeX));
-    // The eyes dart in 0.14 s, about 0.15 per 10 ms at most.
-    expect(Math.max(...jumps)).toBeLessThan(0.2);
   });
 
   it.each(["tilt", "peek", "hop", "doubleTake"] as const)(

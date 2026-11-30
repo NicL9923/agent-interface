@@ -191,9 +191,7 @@ export function SecureRequestCard({
     ? "Password"
     : request.method === "vault.code"
       ? "One-time code"
-      : request.method === "vault.unlock_prompt"
-        ? `${request.displayName} master password`
-        : "Secret value";
+      : "Secret value";
   const locked = busy || uncertain;
   return (
     <article

@@ -10,7 +10,6 @@ import { MainAssistantPicker } from "../src/app/MainAssistantPicker";
 import { CommandPalette } from "../src/app/CommandPalette";
 import { AgentExchange, ExchangeBots, OPEN_CHAT_EVENT } from "../src/components/AgentExchange";
 import { chooseMain, saveCheckIns } from "../src/app/main-assistant";
-import { preloadBotMenu } from "../src/app/BotMenu";
 import {
   defaultPreferences,
   type Bootstrap,
@@ -110,9 +109,6 @@ const sidebar = async (preferences: Partial<Preferences>, more: object = {}) => 
     ...more,
   };
   await act(async () => root.render(createElement(Sidebar, props)));
-  await act(async () => {
-    await preloadBotMenu();
-  });
   return props;
 };
 

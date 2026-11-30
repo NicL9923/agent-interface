@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
-import { assertPopupLibraryIsLazy, precachePlan } from "./precache-plan.mjs";
+import { precachePlan } from "./precache-plan.mjs";
 import { checkBundleBudget } from "./check-bundle-budget.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
@@ -30,7 +30,6 @@ hash.update(template);
 const version = hash.digest("hex").slice(0, 16);
 const names = files.map((file) => relative(output, file).split("\\").join("/"));
 const manifest = JSON.parse(await readFile(join(output, ".vite/manifest.json"), "utf8"));
-assertPopupLibraryIsLazy(manifest, (file) => readFileSync(join(output, file), "utf8"));
 const budgetConfig = JSON.parse(await readFile(join(root, "scripts/bundle-budget.json"), "utf8"));
 const budgetResults = checkBundleBudget({
   manifest,
@@ -39,9 +38,6 @@ const budgetResults = checkBundleBudget({
 });
 const entryBudget = budgetResults.find((item) => item.key === "index.html");
 const plan = precachePlan(manifest, names);
-// The cached shell runs boot.js before anything else, so the worker must install the two together.
-if (!plan.install.includes("boot.js"))
-  throw new Error("boot.js is not in the files the worker installs with the shell.");
 // Nothing serves or needs it after this, so it does not ship.
 await rm(join(output, ".vite"), { recursive: true });
 const slash = (list) => JSON.stringify(list.map((name) => "/" + name));

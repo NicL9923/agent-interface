@@ -364,8 +364,8 @@ describe("a stream its owner is done with", () => {
     await act(async () => root.unmount());
     await render(createElement(Chat));
     expect(attempts(CHAT), "a remounted chat connects at once").toBe(4);
-    // The streams the chat left were closed: none retries behind the live one, whose watchdog waits 55 s.
-    await advance(30_000);
+    // The streams the chat left were closed: none retries behind the live one, whose watchdog waits 25 s.
+    await advance(20_000);
     expect(attempts(CHAT)).toBe(4);
   });
 
@@ -376,7 +376,7 @@ describe("a stream its owner is done with", () => {
     await act(async () => root.unmount());
     await render(createElement(Room));
     expect(attempts(ROOM)).toBe(2);
-    await advance(30_000);
+    await advance(20_000);
     expect(attempts(ROOM), "the unmounted view's stream retries nothing").toBe(2);
   });
 });
