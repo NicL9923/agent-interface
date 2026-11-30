@@ -6,7 +6,6 @@ import { useResource } from "./use-resource";
 import { request } from "../client-api";
 import { routeUrl } from "../shared/api";
 import { useMenu } from "./use-menu";
-import { intentPrefetchHandlers, preloadPreferences, preloadUsage } from "./intent-prefetch";
 
 export const initials = (name: string) =>
   name
@@ -47,10 +46,10 @@ export function AccountMenu({
     ? (usageSummary(usage.data.accounts) ?? "No limits reported")
     : "Plans, limits and credits";
   return (
-    <span className="home-new account-menu" ref={wrap} onKeyDown={keys}>
+    <span className="home-new account-menu relative inline-flex" ref={wrap} onKeyDown={keys}>
       <Button
         ref={trigger}
-        className="home-account"
+        className="home-account relative grid h-[44px] w-[44px] shrink-0 place-items-center rounded-full border-0 bg-accent-soft p-0 text-[0.9375rem] font-[650] tracking-[0.3px] text-brand hover:enabled:bg-accent-soft hover:enabled:brightness-[0.97] has-[img]:bg-transparent [&_img]:h-full [&_img]:w-full [&_img]:rounded-full [&_img]:object-cover"
         aria-label={user.picture ? "Account" : `${initials(user.name)} Account`}
         title="Account"
         aria-haspopup="menu"
@@ -64,45 +63,36 @@ export function AccountMenu({
         ) : (
           initials(user.name)
         )}
-        <span className={`home-status home-status-${status}`} aria-hidden="true" />
+        <span
+          className={`home-status home-status-${status} absolute -right-px -bottom-px h-[13px] w-[13px] rounded-full shadow-[0_0_0_3px_var(--rail)] phone:shadow-[0_0_0_3px_var(--surface)] ${status === "reconnecting" ? "bg-attention" : status === "offline" ? "bg-muted-text" : "bg-brand"}`}
+          aria-hidden="true"
+        />
       </Button>
       {open && !disabled && (
         <div
-          className="home-new-menu account-menu-list"
+          className="home-new-menu account-menu-list absolute top-[calc(100%+6px)] right-auto left-0 z-20 flex min-w-[240px] max-w-[min(320px,calc(100vw-32px))] flex-col rounded-[14px] border border-line bg-raised p-1.5 [&_button]:flex [&_button]:min-h-[44px] [&_button]:items-center [&_button]:gap-2.5 [&_button]:rounded-[10px] [&_button]:border-0 [&_button]:bg-transparent [&_button]:px-3 [&_button]:py-2 [&_button]:text-left [&_button]:text-[0.9375rem] [&_button]:text-ink [&_button:disabled]:text-muted-text [&_button:focus-visible]:bg-accent-soft [&_button:focus-visible]:text-brand [&_button:hover:enabled]:bg-accent-soft [&_button:hover:enabled]:text-brand"
           id={menuId}
           role="menu"
           aria-label="Account"
         >
-          <div className="account-menu-who" role="presentation">
+          <div
+            className="account-menu-who mb-1 flex min-w-0 flex-col gap-0.5 border-b border-line px-3 pt-2 pb-2.5 [&_small]:p-0 [&_small]:text-[0.8125rem] [&_small]:text-muted-text [&_small]:[overflow-wrap:anywhere] [&_strong]:text-[0.9375rem]"
+            role="presentation"
+          >
             <strong>{user.name}</strong>
             <small>{user.email}</small>
           </div>
-          <button
-            type="button"
-            role="menuitem"
-            {...intentPrefetchHandlers(preloadUsage, !disabled, { pointerOnly: true })}
-            onClick={() => choose(onUsage)}
-          >
+          <button type="button" role="menuitem" onClick={() => choose(onUsage)}>
             <Icon name="gauge" size={16} />
-            <span className="account-menu-text">
+            <span className="account-menu-text flex flex-col gap-px [&_small]:p-0 [&_small]:text-[0.8125rem] [&_small]:text-muted-text [&_small]:[overflow-wrap:anywhere]">
               Usage<small>{summary}</small>
             </span>
           </button>
-          <button
-            type="button"
-            role="menuitem"
-            {...intentPrefetchHandlers(preloadPreferences, !disabled, { pointerOnly: true })}
-            onClick={() => choose(onSettings)}
-          >
+          <button type="button" role="menuitem" onClick={() => choose(onSettings)}>
             <Icon name="gear" size={16} />
             Settings
           </button>
-          <button
-            type="button"
-            role="menuitem"
-            {...intentPrefetchHandlers(preloadPreferences, !disabled, { pointerOnly: true })}
-            onClick={() => choose(onSignOut)}
-          >
+          <button type="button" role="menuitem" onClick={() => choose(onSignOut)}>
             <Icon name="signout" size={16} />
             Sign out
           </button>

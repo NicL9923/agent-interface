@@ -7,16 +7,6 @@ import { ActionReceipt } from "../../components/ActionReceipt";
 import { When } from "../../components/When";
 import { messageOrigin } from "../../shared/message-origin";
 import { withoutBotTag } from "../../shared/event-copy";
-import {
-  imageSize,
-  neverLeaves,
-  readerSees,
-  rememberImageSize,
-  reshapes,
-  rowOf,
-  scrollerOf,
-  type ImageSize,
-} from "../image-sizes";
 import { foldSummary, isHumanMessage, turnDuration, workGroups } from "../transcript-logic";
 import type { useConversation } from "../use-conversation";
 
@@ -36,10 +26,14 @@ export function latestReasoning(messages: Message[]) {
 // The sweep copy is hidden from assistive technology; see .shimmer-band for how it moves.
 export function HistorySkeleton() {
   return (
-    <div className="history-skeleton" role="status">
+    <div className="history-skeleton grid gap-[30px] pt-2" role="status">
       <span className="sr-only">Opening your conversation…</span>
       {["reply", "prompt", "reply long"].map((kind) => (
-        <div key={kind} className={`skeleton-message ${kind}`} aria-hidden="true">
+        <div
+          key={kind}
+          className={`skeleton-message ${kind} grid gap-2.5 [&>span]:block [&>span]:h-3 [&>span]:w-[72%] [&>span]:rounded-md [&>span]:bg-[linear-gradient(100deg,var(--rail)_30%,var(--raised)_50%,var(--rail)_70%)] [&>span]:bg-[length:300%_100%] [&>span]:motion-safe:animate-[skeleton-sweep_1.6s_ease-in-out_infinite] [&>span]:motion-reduce:animate-none [&>span:nth-child(2)]:w-[88%] [&>span:nth-child(3)]:w-[46%] ${kind === "prompt" ? "justify-items-end [&>span]:h-10 [&>span]:w-[52%] [&>span]:rounded-[18px_18px_4px_18px] [&>span+span]:hidden" : kind.includes("long") ? "[&>span:nth-child(3)]:w-[64%]" : ""}`}
+          aria-hidden="true"
+        >
           <span />
           <span />
           <span />
@@ -83,13 +77,16 @@ export function HistoryEdge({
   }, [automatic, loadEarlier, scroll]);
   if (history.complete)
     return (
-      <p className="history-edge history-start">
+      <p className="history-edge history-start mb-[26px] flex justify-center text-center text-xs text-muted-text">
         This is the start of your conversation with {name}.
       </p>
     );
   if (!earlier) return null;
   return (
-    <div className="history-edge" ref={edge}>
+    <div
+      className="history-edge mb-[26px] flex justify-center [&_button]:rounded-full [&_button]:px-4 [&_button]:py-2 [&_button]:text-xs [&_button]:text-muted-text"
+      ref={edge}
+    >
       <button
         type="button"
         className="with-progress"
@@ -120,7 +117,7 @@ export function ExchangeMessages({
     <AgentExchangeGroup messages={messages} recipient={recipient}>
       {messages.map((message) => (
         <article
-          className="message message-agent"
+          className="message message-agent m-0 mb-7 max-w-full bg-transparent p-0 data-[found]:rounded-xl data-[found]:motion-safe:animate-[message-found_2.4s_ease-out] data-[found]:motion-reduce:outline-3 data-[found]:motion-reduce:outline-brand data-[found]:motion-reduce:outline-offset-4"
           key={message.id}
           data-message-id={message.id}
           data-source-message-id={sources.get(message.id)}
@@ -158,11 +155,11 @@ export function TurnWork({
 }) {
   const summary = foldSummary(work, live ? undefined : turnDuration({ messages, work }), live);
   return (
-    <details className="turn-work">
-      <summary>
+    <details className="turn-work m-0 mb-4 text-[0.8125rem] text-muted-text">
+      <summary className="inline-flex min-h-8 items-center gap-1.5 rounded-lg py-0.5 pr-2 pl-0 hover:text-ink focus-visible:outline-3 focus-visible:outline-brand focus-visible:outline-offset-2 coarse:min-h-[44px]">
         <span>{summary}</span>
       </summary>
-      <div className="turn-work-content">
+      <div className="turn-work-content mt-1 ml-[3px] grid gap-0.5 border-l-2 border-line pt-0.5 pr-0 pb-1 pl-3.5">
         {reasoning.length > 0 && <Reasoning parts={reasoning} />}
         {work.length > 0 && (
           <ToolCalls
@@ -192,15 +189,22 @@ export function Reasoning({ parts }: { parts: string[] }) {
     return { key: `${part.slice(0, 32)}:${seen}`, part };
   });
   return (
-    <details className="tool-calls reasoning-calls">
-      <summary>
+    <details className="tool-calls reasoning-calls m-0 text-xs text-muted-text">
+      <summary className="flex min-h-9 items-center gap-2 coarse:min-h-[44px]">
         <Icon name="brain" size={16} />
         <span>Reasoning</span>
-        {parts.length > 1 && <span className="tool-count">{parts.length}</span>}
+        {parts.length > 1 && (
+          <span className="tool-count rounded-md bg-rail px-[7px] py-px tabular-nums">
+            {parts.length}
+          </span>
+        )}
       </summary>
-      <div className="tool-calls-content">
+      <div className="tool-calls-content grid gap-1.5 pb-2 [&_pre]:max-h-[360px] [&_pre]:overflow-auto [&_pre]:overscroll-contain [&_pre]:whitespace-pre-wrap [&_pre]:[overflow-wrap:anywhere]">
         {keyed.map(({ key, part }) => (
-          <p className="reasoning-part" key={key}>
+          <p
+            className="reasoning-part m-0 mb-1.5 rounded-[10px] bg-raised px-3.5 py-3 leading-[1.6] whitespace-pre-wrap [overflow-wrap:anywhere]"
+            key={key}
+          >
             {part}
           </p>
         ))}
@@ -221,16 +225,18 @@ export function ToolCalls({
   recipient: string;
 }): ReactNode {
   return workGroups(messages).map((group) => (
-    <details className="tool-calls" key={group.label}>
-      <summary>
+    <details className="tool-calls m-0 text-xs text-muted-text" key={group.label}>
+      <summary className="flex min-h-9 items-center gap-2 coarse:min-h-[44px]">
         <Icon name={group.label === "Subagents" ? "robot" : "terminal"} size={16} />
         <span>{group.label}</span>
-        <span className="tool-count">{group.items.length}</span>
+        <span className="tool-count rounded-md bg-rail px-[7px] py-px tabular-nums">
+          {group.items.length}
+        </span>
         {group.items.some((message) => message.toolCall?.status === "running") && (
           <span className="muted">{disconnected ? "Last seen running" : "Running"}</span>
         )}
       </summary>
-      <div className="tool-calls-content">
+      <div className="tool-calls-content grid gap-1.5 pb-2 [&_.action-receipt]:m-0 [&_.message-detail_summary]:py-1.5 [&_pre]:max-h-[360px] [&_pre]:overflow-auto [&_pre]:overscroll-contain [&_pre]:whitespace-pre-wrap [&_pre]:[overflow-wrap:anywhere]">
         {group.items.map((message) => (
           <div key={message.id}>
             {isAgentExchange(message) ? (
@@ -242,7 +248,7 @@ export function ToolCalls({
                 <ActionReceipt call={message.toolCall} />
               )
             ) : (
-              <details className="message-detail">
+              <details className="message-detail text-xs text-muted-text [&_p]:leading-[1.6] [&_p]:whitespace-pre-wrap [&_p]:[overflow-wrap:anywhere] [&_summary]:cursor-pointer [&_summary]:py-2">
                 <summary>
                   {withoutBotTag(messageOrigin(message)?.title ?? "") ||
                     message.toolName ||
@@ -271,10 +277,15 @@ export function ToolCalls({
 
 export function ToolCallDetail({ call, disconnected }: { call: ToolCall; disconnected?: boolean }) {
   return (
-    <details className="message-detail tool-call-detail" data-tool-call-id={call.id}>
+    <details
+      className="message-detail tool-call-detail rounded-xl border border-line bg-raised px-3.5 py-[3px] text-xs text-ink [&_dd]:m-0 [&_dd]:min-w-0 [&_dd]:[overflow-wrap:anywhere] [&_dl]:mt-2 [&_dl]:mb-4 [&_dl]:text-[0.6875rem] [&_dl>div]:my-1.5 [&_dl>div]:flex [&_dl>div]:gap-3 [&_dt]:w-[50px] [&_dt]:shrink-0 [&_dt]:text-muted-text [&_h3]:mt-4 [&_h3]:mb-2 [&_h3]:text-[0.6875rem] [&_h3]:tracking-normal [&_p]:leading-[1.6] [&_p]:whitespace-pre-wrap [&_p]:[overflow-wrap:anywhere] [&_pre]:max-h-[360px] [&_pre]:overflow-auto [&_pre]:rounded-lg [&_pre]:bg-rail [&_pre]:p-3 [&_pre]:text-xs [&_pre]:leading-[1.6] [&_pre]:whitespace-pre-wrap [&_pre]:[overflow-wrap:anywhere] [&_summary]:flex [&_summary]:cursor-pointer [&_summary]:list-none [&_summary]:items-center [&_summary]:justify-between [&_summary]:gap-3 [&_summary]:py-2 [&_summary]:text-xs [&_summary]:before:text-lg [&_summary]:before:text-muted-text [&_summary]:before:transition-transform [&_summary]:before:duration-160 [&_summary]:before:content-['›'] [&[open]_summary]:before:rotate-90 [&_summary>span:first-child]:flex-1 [&_summary>span:first-child]:font-mono [&_summary>span:first-child]:[overflow-wrap:anywhere]"
+      data-tool-call-id={call.id}
+    >
       <summary>
         <span>{call.name}</span>
-        <span className={`tool-call-status tool-call-${call.status}`}>
+        <span
+          className={`tool-call-status tool-call-${call.status} shrink-0 text-[0.625rem] ${call.status === "running" ? "text-brand" : call.status === "failed" ? "text-danger" : "text-muted-text"}`}
+        >
           {call.status === "running"
             ? disconnected
               ? "Last seen running"
@@ -344,57 +355,14 @@ export function ToolCallDetail({ call, disconnected }: { call: ToolCall; disconn
 }
 
 export function FileLink({ file }: { file: FileRef }) {
-  // The frame around the image holds its space: the image's natural shape when this page knows it, else the 4:3
-  // frame in styles.css. A loaded image far from its frame's shape takes its own once (see reshapes), at once unless
-  // the reader is looking at it, else as soon as nothing being read would move: the row left the view, or the reader
-  // is back at the end (see readerSees). A row that no scroll can take out of view, as in a short thread, takes it at
-  // once, since waiting would keep it letterboxed for good (see neverLeaves). One that fails leaves the frame as it
-  // was. The frame, not the image, carries the shape, because a browser drops a failed image's aspect ratio.
-  const [shape, setShape] = useState(() => imageSize(file.id));
-  const [waiting, setWaiting] = useState<ImageSize>();
+  const [shape, setShape] = useState<{ width: number; height: number }>();
   const [failed, setFailed] = useState(false);
-  const frame = useRef<HTMLSpanElement>(null);
   const href = file.url || `/api/files/${encodeURIComponent(file.id)}`;
   const image = file.mime.startsWith("image/");
-  useEffect(() => {
-    const element = frame.current;
-    if (!waiting || !element) return;
-    let done = false;
-    const apply = () => {
-      if (done) return;
-      done = true;
-      setShape(waiting);
-      setWaiting(undefined);
-    };
-    const check = () => {
-      if (!readerSees(element) || neverLeaves(element)) apply();
-    };
-    check();
-    if (done) return;
-    // Scrolling is how a reader leaves the row or comes back to the end; the observer also hears the row pushed away.
-    const scroller = scrollerOf(element);
-    scroller?.addEventListener("scroll", check, { passive: true });
-    const observer =
-      typeof IntersectionObserver === "undefined"
-        ? undefined
-        : new IntersectionObserver(
-            (entries) => {
-              if (!entries.some((entry) => entry.isIntersecting)) apply();
-            },
-            { root: scroller },
-          );
-    observer?.observe(rowOf(element));
-    return () => {
-      scroller?.removeEventListener("scroll", check);
-      observer?.disconnect();
-    };
-  }, [waiting]);
-  // The card's width follows the frame's ratio, so an image the height cap binds, such as a tall screenshot, keeps
-  // its own shape in a narrower card instead of sitting between bars. See `.file-image` in styles.css.
   const ratio = shape ? shape.width / shape.height : undefined;
   return (
     <a
-      className={`file-link${image ? " file-image" : ""}`}
+      className={`file-link mt-3 block max-w-[450px] overflow-hidden rounded-xl border border-line text-xs no-underline${image ? " file-image w-[min(100%,max(160px,calc(400px*var(--file-ratio,4/3))))]" : ""}`}
       href={href}
       target="_blank"
       rel="noreferrer"
@@ -402,12 +370,11 @@ export function FileLink({ file }: { file: FileRef }) {
     >
       {image && (
         <span
-          className="file-frame"
-          ref={frame}
+          className="file-frame relative block aspect-[4/3] max-h-[400px] w-full bg-raised [&_img]:absolute [&_img]:inset-0 [&_img]:h-full [&_img]:w-full [&_img]:object-contain"
           style={shape && { aspectRatio: `${shape.width} / ${shape.height}` }}
         >
           {failed ? (
-            <span className="file-failed">
+            <span className="file-failed absolute inset-0 flex flex-col items-center justify-center gap-2 p-3 text-center text-[0.8125rem] text-muted-text">
               <Icon name="file" size={20} />
               Couldn't load this image
             </span>
@@ -419,20 +386,14 @@ export function FileLink({ file }: { file: FileRef }) {
               decoding="async"
               onError={() => setFailed(true)}
               onLoad={(event) => {
-                const loaded = {
-                  width: event.currentTarget.naturalWidth,
-                  height: event.currentTarget.naturalHeight,
-                };
-                rememberImageSize(file.id, event.currentTarget);
-                if (!reshapes(shape, loaded)) return;
-                if (frame.current && readerSees(frame.current)) setWaiting(loaded);
-                else setShape(loaded);
+                const { naturalWidth: width, naturalHeight: height } = event.currentTarget;
+                if (width > 0 && height > 0) setShape({ width, height });
               }}
             />
           )}
         </span>
       )}
-      <span className="file-name">
+      <span className="file-name flex items-center gap-2 p-3 [overflow-wrap:anywhere]">
         <Icon name={image ? "download" : "file"} size={16} /> {file.name}
       </span>
     </a>

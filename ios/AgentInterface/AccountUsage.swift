@@ -38,8 +38,6 @@ struct UsageAccount: Decodable, Equatable, Identifiable {
   var windows: [UsageWindow]
   var details: [String]
   var unavailableReason: String?
-  /// ChatGPT resets the person can spend to restore the session and weekly limits now.
-  var bankedResets: Int
   var botIds: [String]
   /// Every assistant listed uses it only after its main provider fails.
   var fallbackOnly: Bool
@@ -48,32 +46,8 @@ struct UsageAccount: Decodable, Equatable, Identifiable {
 
 struct UsageOverview: Decodable, Equatable {
   var accounts: [UsageAccount]
-  /// Assistants whose accounts Hermes could not list.
+  /// Assistants whose accounts could not be listed.
   var unavailableBots: [String]
-}
-
-/// `requestId` names one reset the person asked for. Reuse it to retry: Hermes never spends twice for one ID.
-struct ResetRequest: Encodable { var confirmed: Bool; var requestId: String; var force: Bool }
-
-/// What a reset attempt reports. A status this app does not know decodes as `.unknown`, because the
-/// reset may have been spent already and the person should read Hermes's own words, not a decoding error.
-enum ResetStatus: String, Decodable, Equatable {
-  case reset, nothingToReset = "nothing_to_reset", noCredit = "no_credit", alreadyRedeemed = "already_redeemed"
-  case notExhausted = "not_exhausted", noCreditsBanked = "no_credits_banked", unavailable, uncertain, unknown
-  init(from decoder: Decoder) throws {
-    self = ResetStatus(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .unknown
-  }
-}
-
-struct ResetResult: Decodable, Equatable {
-  var status: ResetStatus
-  /// The add-on's fixed sentence for the status, never the provider's words. Shown only for a status this app does not know.
-  var message: String
-  /// Banked resets left, or nil when ChatGPT could not be asked after the reset.
-  var availableCount: Int?
-  var windowsReset: Int
-  /// The account after the attempt, when Hermes could read it again.
-  var account: UsageAccount?
 }
 
 enum AccountUsage {
@@ -88,17 +62,12 @@ enum AccountUsage {
   }
 
   enum Level: Equatable { case ok, warn, alarm }
-  /// Bars warn at half used and alarm at 80% used, the cutoffs Hermes's own pickers use.
+  /// Bars warn at half used and alarm at 80% used.
   static func level(_ usedPercent: Double) -> Level { usedPercent >= 80 ? .alarm : usedPercent >= 50 ? .warn : .ok }
-
-  /// A reset restores the whole allowance, so one spent before any limit is used up wastes most of it.
-  static func resetWouldBeWasted(_ account: UsageAccount) -> Bool {
-    !account.windows.contains { $0.scope == .account && ($0.usedPercent ?? 0) >= 100 }
-  }
 
   private static let names: [String: String] = ["openai-codex": "ChatGPT", "openai": "OpenAI", "anthropic": "Claude", "openrouter": "OpenRouter",
     "nous": "Nous Portal", "opencode-zen": "OpenCode Zen", "google": "Gemini", "gemini": "Gemini", "xai": "Grok"]
-  /// The account's name as people know it: ChatGPT for Hermes's `openai-codex` sign-in, else the slug in words.
+  /// The account's name as people know it: ChatGPT for `openai-codex` sign-in, else the slug in words.
   static func name(_ provider: String) -> String {
     names[provider] ?? provider.split(whereSeparator: { $0 == "-" || $0 == "_" })
       .map { $0.prefix(1).uppercased() + $0.dropFirst() }.joined(separator: " ")
@@ -129,19 +98,6 @@ enum AccountUsage {
   }
 
   private static func plural(_ count: Int, _ word: String) -> String { "\(count) \(word)\(count == 1 ? "" : "s")" }
-  /// What happened to a reset, in the app's words. Hermes's own words only where the app has none.
-  static func resetOutcome(_ result: ResetResult) -> String {
-    switch result.status {
-    case .reset: result.availableCount.map { "Limits reset. \(plural($0, "banked reset")) left." } ?? "Limits reset."
-    case .nothingToReset: "Nothing needed resetting, so no reset was used."
-    case .alreadyRedeemed: "That reset was already used. No other reset was spent."
-    case .noCredit, .noCreditsBanked: "This account has no banked resets."
-    case .notExhausted: "Not reset: no limit is used up yet, so a reset would be wasted."
-    case .unavailable: "ChatGPT did not confirm the reset. Refresh to see whether it went through before trying again."
-    case .uncertain: "ChatGPT did not answer after the reset was sent. Try again: it goes as the same request, so it cannot spend a second reset."
-    case .unknown: result.message.isEmpty ? "The reset finished with a result this app does not know. Refresh to see what is left." : result.message
-    }
-  }
 
   /// The assistants that use an account, by name. An id the household no longer lists is skipped.
   static func assistantNames(_ account: UsageAccount, bots: [Bot]) -> [String] {

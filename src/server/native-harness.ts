@@ -3,6 +3,7 @@ import type { ManagedBotRecord } from "../shared/harness.js";
 import { isGrokTalkVoice } from "../shared/voice.js";
 import type { Config } from "./config.js";
 import { createDirectVoiceService, createGrokVoiceService } from "./direct-voice.js";
+import { makeManagedScope } from "./effect-support.js";
 import type { FileSigner } from "./file-signer.js";
 import type { HarnessDriver, HarnessDriverId, HarnessMcpServerSpec } from "./harness/driver.js";
 import { createDefaultHarnessDrivers, type HarnessVoiceDelegate } from "./harness/index.js";
@@ -146,11 +147,13 @@ export async function composeServerRuntime({
       return macs.invoke(request);
     },
   };
+  const runtimeScope = makeManagedScope("sequential");
   let onHandoffChanged: ((botId: string) => void) | undefined;
   const computer = createNativeComputerService(config.computerDesktop, {
     botName: (botId) => store.managedBots.getManagedBot(botId)?.name || botId,
     onHandoffChanged: (botId) => onHandoffChanged?.(botId),
   });
+  runtimeScope.addFinalizer(() => computer.close());
   let deliverMessage:
     | ((input: { sourceBotId: string; targetBotId: string; message: string }) => Promise<void>)
     | undefined;
@@ -230,6 +233,7 @@ export async function composeServerRuntime({
     },
     extraToolProviders,
   });
+  runtimeScope.addFinalizer(() => mcp.close());
   try {
     const directVoice = createDirectVoiceService();
     const grokVoice = createGrokVoiceService();
@@ -287,11 +291,11 @@ export async function composeServerRuntime({
       sweptQueueItems: server.sweptQueueItems,
       providerAccounts,
       close: async () => {
-        await Promise.allSettled([computer.close(), mcp.close()]);
+        await runtimeScope.close().catch(() => undefined);
       },
     };
   } catch (error) {
-    await Promise.allSettled([computer.close(), mcp.close()]);
+    await runtimeScope.close().catch(() => undefined);
     throw error;
   }
 }

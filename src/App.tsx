@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ActivityState, Bot, FileRef, Preferences, SubmissionReceipt } from "./shared/types";
 import { MAX_ATTACHMENTS } from "./shared/uploads";
 import { request } from "./client-api";
@@ -17,14 +17,9 @@ import {
 } from "./app/view";
 import { depthOf, leaveAccountEntries, startsAtHome, useBackNavigation } from "./app/history-nav";
 import type { Panel, View } from "./app/view";
-import { chatStream, STREAM_NOTICE_MS, useStreamsDown, useStreamsLive } from "./app/stream-health";
+import { chatStream, STREAM_NOTICE_MS, useStreamsDown } from "./app/stream-health";
 import { useOutage } from "./app/outage";
-import {
-  GROUP_FALLBACK_POLL_MS,
-  GROUP_UNNOTIFIED_POLL_MS,
-  GROUPS_EVENT,
-  useSession,
-} from "./app/use-session";
+import { GROUP_FALLBACK_POLL_MS, GROUPS_EVENT, useSession } from "./app/use-session";
 import { useDraft, useDraftPersistence } from "./app/use-draft";
 import {
   CHECKING_CONNECTION,
@@ -46,7 +41,13 @@ import { withRunsShown } from "./shared/routine-runs";
 import { useAppInstall, useMobile } from "./app/use-browser";
 import { useLatestMessageAt, useReadThrough } from "./app/unread";
 import { useStableCallback } from "./app/use-stable-callback";
-import { accountMark, accountStill } from "./app/account-epoch";
+import {
+  accountGeneration,
+  accountMark,
+  accountStart,
+  accountStill,
+  watchAccount,
+} from "./app/account-epoch";
 import { useResource } from "./app/use-resource";
 import { orderRooms, pendingGroup } from "./app/home-rooms";
 import { UpdateNotice } from "./app/UpdateNotice";
@@ -61,7 +62,6 @@ import { Toast, useToast } from "./app/Toast";
 import type { EditPreferences } from "./app/use-preference-edits";
 import type { Refusal } from "./app/SaveRefusal";
 import { useShortcuts } from "./app/shortcuts";
-import { headerAvatar, morphNavigate, railAvatar } from "./app/navigation-morph";
 import { tintProps } from "./app/bot-tint";
 import { waitingPlaceholder } from "./app/waiting-input";
 import { badgeCount, useAppBadge } from "./app/badge";
@@ -69,9 +69,6 @@ import { ConnectionAnnouncer, ConnectionPanel, needsSetup } from "./components/C
 import { DecisionsNotice, reviewFirstDecision, StatusDock, type DockItem } from "./app/StatusDock";
 import { useWorkerOpens, type Destination } from "./app/worker-opens";
 import { waitingOnClose, type SheetClose } from "./app/close-request";
-import { rememberTheme, savedTheme } from "./app/saved-theme";
-import { readSavedRoster, rememberRoster, savedHome, savedRooms } from "./app/saved-roster";
-import { prefetchLinkedChat } from "./app/linked-chat";
 import {
   BotDetails,
   BotSettings,
@@ -93,23 +90,12 @@ import {
   TodayPanel,
   useOnceActive,
 } from "./app/panels";
-import {
-  accountGeneration,
-  accountStart,
-  checkHintExpiry,
-  drawingAccount,
-  hintUntil,
-  uncoverEnded,
-  watchAccount,
-} from "./app/account-epoch";
-import { canChangeAccounts, signOutHere, signOutOf } from "./app/account-change";
+import { signOutOf } from "./app/account-change";
 
 /**
  * The app for one account generation at a time (see account-epoch.ts). A sign-in, sign-out, refused
- * session, another account or a lapsed sign-in hint, in this tab or another, unmounts everything the
- * previous generation held, its streams, timers and reads included, before anything draws again.
- * While another tab's sign-in or sign-out is on its way this shows the connecting screen and asks
- * nothing; then the new generation starts from bootstrap, or from sign-in after a sign-out.
+ * session, or switched account in this tab or another unmounts everything the previous generation
+ * held before mounting the next one.
  */
 export function App() {
   const [changes, setChanges] = useState(0);
@@ -119,22 +105,15 @@ export function App() {
     generation: accountGeneration(),
   }));
   useEffect(() => watchAccount(() => setChanges((value) => value + 1)), []);
-  // A change first unmounts the generation shown, in a commit of its own, so the cleanups it runs
-  // still act under the old record and every request they make is refused. Only then does this
-  // tab take the stored record as its own and draw the next generation.
   const pending = changes !== shown.changes;
   useEffect(() => {
     if (!pending) return;
     const start = accountStart();
     const next = { changes, start, generation: accountGeneration() };
-    // An address that named the last account's chat, panel, room or message opens nothing of it for the next, and
-    // neither does a history entry its phone steps pushed (see history-nav.ts), so they go before the next draws.
     if (
-      "start" in start &&
       start.leftAccount &&
       (location.search || location.hash || location.pathname !== "/" || depthOf(history.state) > 0)
     ) {
-      // A later change that has already drawn its own generation is not replaced by this older one.
       void leaveAccountEntries().then(() =>
         setShown((held) => (held.changes > next.changes ? held : next)),
       );
@@ -142,41 +121,13 @@ export function App() {
     }
     setShown(next);
   }, [pending, changes]);
-  // Each generation's first draw, before it paints, shows the theme this device saved only while the
-  // sign-in hint still names that theme's account and no other tab's sign-in or sign-out is under way,
-  // which may bring another account; otherwise the system's. public/boot.js applied it by the same rule,
-  // but a change can finish after boot.js ran and before this first draw, as after it in another tab.
-  // Bootstrap's own answer replaces it in AccountApp.
-  useLayoutEffect(() => {
-    document.documentElement.dataset.theme =
-      "wait" in shown.start ? "system" : (savedTheme() ?? "system");
-  }, [shown]);
-  // A page covered for the back-forward cache shows again once nothing of an ended generation is drawn.
-  useLayoutEffect(uncoverEnded, [pending, shown]);
-  const { start, generation } = shown;
-  const wait = "wait" in start ? start.wait : undefined;
-  useEffect(() => {
-    if (wait === undefined) return;
-    // A tab that closed mid-request never settles its mark; once it is stale, bootstrap decides.
-    const timer = setTimeout(
-      () => setChanges((value) => value + 1),
-      Math.max(0, wait - Date.now()),
-    );
-    return () => clearTimeout(timer);
-  }, [wait]);
-  useEffect(() => {
-    const until = hintUntil();
-    if (until === undefined) return;
-    const timer = setTimeout(checkHintExpiry, Math.max(0, until - Date.now()));
-    return () => clearTimeout(timer);
-  }, [generation]);
-  if (pending || "wait" in start) return <Connecting />;
-  return <AccountApp key={generation} start={start.start} />;
+  if (pending) return <Connecting />;
+  return <AccountApp key={shown.generation} start={shown.start.start} />;
 }
 
 function Connecting({ unavailable = false, retry }: { unavailable?: boolean; retry?: () => void }) {
   return (
-    <main className="welcome">
+    <main className="welcome m-0 flex min-h-dvh w-full flex-col justify-center [padding:max(35px,env(safe-area-inset-top))_max(35px,env(safe-area-inset-right))_max(35px,env(safe-area-inset-bottom))_max(35px,env(safe-area-inset-left))] phone:[padding:max(28px,env(safe-area-inset-top))_max(28px,env(safe-area-inset-right))_max(28px,env(safe-area-inset-bottom))_max(28px,env(safe-area-inset-left))] [&>*]:mx-auto [&>*]:w-full [&>*]:max-w-[500px] [&_form]:mt-[25px] [&_h1]:mt-8 [&_h1]:text-[2.625rem] [&_h1]:leading-[1.12] [&_h1]:tracking-[-1px] phone:[&_h1]:text-4xl [&_p]:text-[0.9375rem] [&_p]:text-muted-text">
       <p className="eyebrow">WildBots</p>
       <AvatarTrio />
       <h1>
@@ -208,16 +159,6 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
     () => matchMedia("(max-width: 620px)").matches && (!hasDestination() || startsAtHome()),
   );
   const mobile = useMobile();
-  // The home this device last showed, drawn until bootstrap answers. Read once per account generation:
-  // whatever ends it, a change of account in any tab, a sign-out, a refused session, cleared storage
-  // or the sign-in hint's lapse, ends the generation and this copy with it (see App).
-  const [saved] = useState(readSavedRoster);
-  // The saved home draws its account, so the address may name its chats, and the next account clears it.
-  useLayoutEffect(() => {
-    if (saved) drawingAccount(saved.user);
-  }, [saved]);
-  /** Set once the person picks a chat or view on the saved home, so the start page does not replace it. */
-  const chosenEarly = useRef(false);
   // An assistant this person just deleted leaves quietly; any other one explains itself.
   const deleted = useRef("");
   const gone = (id: string) => {
@@ -233,9 +174,8 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
   };
   const session = useSession(
     {
-      // A place chosen on the saved home before bootstrap answered stays chosen.
       onFirstBootstrap: (next) => {
-        if (!chosenEarly.current && startsOnToday(next.preferences)) setView("today");
+        if (startsOnToday(next.preferences)) setView("today");
       },
       // A refused or lost preferences save has already left the screen; say so wherever the person is,
       // in place of any "done" notice it would contradict.
@@ -244,7 +184,6 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
         toast.show(message);
       },
       onBotGone: gone,
-      savedRoster: (user) => (saved?.user === user ? savedHome(saved).bots : undefined),
     },
     start,
   );
@@ -271,13 +210,8 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
   const groupLoad = useResource<{ userId: string; catalog: GroupCatalog }>(
     userId ? "/groups" : null,
     {
-      // A server that never sends `groups` notices gets the 30-second poll home always had, unless its catalog
-      // says group chats are unsupported: that changes only with the server, so the slow poll is enough.
       deps: [userId],
-      pollMs:
-        session.groupsNotified || groupsHeld.current?.value.catalog?.supported === false
-          ? GROUP_FALLBACK_POLL_MS
-          : GROUP_UNNOTIFIED_POLL_MS,
+      pollMs: GROUP_FALLBACK_POLL_MS,
       wake: true,
       load: async (path, signal) => {
         const catalog = await request("GET /groups", { signal });
@@ -290,15 +224,7 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
   );
   // Another account's rooms never show while this one's load.
   const catalog = userId && groupLoad.data?.userId === userId ? groupLoad.data.catalog : null;
-  // Until the catalog answers, home keeps this account's saved rooms in place (see saved-roster.ts).
-  const roomsSaved = !catalog && !groupLoad.error && !!saved && (!userId || saved.user === userId);
-  // Once bootstrap has reached Hermes, a saved room with an assistant no longer in the roster goes at once.
-  const verifiedBots = boot?.connection.connected ? boot.bots : undefined;
-  const rooms = useMemo(
-    () =>
-      roomsSaved && saved ? savedRooms(saved, verifiedBots) : orderRooms(catalog?.rooms ?? []),
-    [catalog, roomsSaved, saved, verifiedBots],
-  );
+  const rooms = useMemo(() => orderRooms(catalog?.rooms ?? []), [catalog]);
   const reloadGroups = useStableCallback(() => void groupLoad.reload());
   useEffect(() => {
     if (!userId) return;
@@ -367,47 +293,24 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
   // STREAM_NOTICE_MS without a break. The polls stand in meanwhile, so the notice is a quiet one.
   const liveStreams = useMemo(() => ["household", ...(botId ? [chatStream(botId)] : [])], [botId]);
   const liveDown = useStreamsDown(liveStreams, STREAM_NOTICE_MS);
-  const { live, scope: liveScope } = useStreamsLive(liveStreams);
-  // What is lost, as a fact: anything that needs the connection is refused from the first moment
-  // (`connectionLost`). What the app shows of it waits out a loss that may be a blip (see useOutage).
+  // What is lost, as a fact: anything that needs the connection is refused from the first moment.
   const appDown = session.disconnected || offline;
   const connectionLost = appDown || conversationReadFailed;
-  // The app or Hermes is gone, or the device is offline: every assistant shows it. Nothing waits when
-  // there is nothing to wait out: a loss that needs a person, Hermes never reached from this page, or
-  // live updates already down for 20 seconds, whose notice is on screen and now has its reason.
-  const appOutage = useOutage(
-    appDown,
-    liveDown ||
-      !session.everConnected ||
-      (!offline && !appUnavailable && !!boot && needsSetup(boot.connection)),
-  );
-  // Today, Outputs, Find and a group chat are not the assistant's chat. Its own failed reads are no news there
-  // and its draft is not on screen.
   const inChat = view === "conversation";
-  // The open chat's reads fail. While the app and Hermes answer, that chat alone shows it. The loss is
-  // that chat's, and is timed only while the chat is on screen, which on a phone it is not behind the
-  // home list: opening another chat or Today leaves it behind, which is not its end, and coming back
-  // to it starts its grace period again.
   const chatOnScreen = inChat && !(mobile && railOpen);
-  const chatOutage = useOutage(
-    conversationReadFailed && chatOnScreen,
-    liveDown,
+  const chatDown = !appDown && conversationReadFailed && chatOnScreen;
+  const outage = useOutage(
+    appDown || chatDown,
+    liveDown ||
+      (appDown &&
+        (!session.everConnected ||
+          (!offline && !appUnavailable && !!boot && needsSetup(boot.connection)))),
     chatOnScreen ? botId : "",
   );
-  // Stopped live updates, counted for the live region when their notice ends. They belong to the
-  // streams that stopped: opening another chat, or a stream closed and reopened for a new session,
-  // leaves them behind uncounted, and whether the rest are back is `live`'s to say. The notice itself
-  // follows `liveDown`, so it never stays out a minimum time it was not on screen for.
-  const liveOutage = useOutage(liveDown, true, liveScope);
-  const appShown = appOutage.shown;
-  const connectionShown = appShown || chatOutage.shown;
-  // Offline as the views say it, which is once the loss shows.
+  const connectionShown = outage.shown;
+  const appShown = connectionShown && appDown;
   const offlineShown = offline && appShown;
-  // What the notice says of it, in the form it had while it lingers after the connection is back.
-  const lasting = appShown ? appOutage.lasting : chatOutage.lasting;
-  // What the live region says of it, which is the loss itself: a notice that only lingers is over.
-  const appLoss = appShown && !appOutage.lingering;
-  const lossSpoken = appLoss || (chatOutage.shown && !chatOutage.lingering);
+  const lasting = outage.lasting;
   // A chat's failed read may be the first sign the app or Hermes is gone, and only bootstrap can tell which.
   const refreshNow = session.refresh;
   useEffect(() => {
@@ -493,14 +396,9 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
   // At most one message is on its way; accepted ones read as ordinary messages.
   const outgoing = echoes.find((echo) => echo.status !== "accepted") ?? null;
   const theme = boot?.preferences.theme || "system";
-  // The next launch paints the theme the server confirmed, not one still on its way.
-  const confirmedTheme = session.confirmedPreferences?.theme || "system";
   useEffect(() => {
-    // Until bootstrap answers, the theme public/boot.js applied from this device stays. Signed out, the system's.
-    if (!userId && !session.auth) return;
     document.documentElement.dataset.theme = userId ? theme : "system";
-    if (userId) rememberTheme(userId, confirmedTheme);
-  }, [theme, confirmedTheme, userId, session.auth]);
+  }, [theme, userId]);
   // The connecting and sign-in screens that follow this account show the theme a signed-out page has.
   useEffect(
     () => () => {
@@ -529,16 +427,7 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
     setRailOpen(false);
     setError("");
   });
-  // On a phone, choosing an assistant on home pushes its chat in, carrying the avatar to the header.
-  const selectFromHome = useStableCallback((id: string) => {
-    if (!mobile || !railOpen) return selectBot(id);
-    morphNavigate(() => selectBot(id), railAvatar(id), headerAvatar, "forward");
-  });
-  // Back reverses it, returning the avatar to its place on home.
-  const backToHome = useStableCallback(() => {
-    if (!mobile || railOpen || view !== "conversation" || !botId) return setRailOpen(true);
-    morphNavigate(() => setRailOpen(true), headerAvatar, railAvatar(botId), "back");
-  });
+  const backToHome = useStableCallback(() => setRailOpen(true));
   const selectRoom = useStableCallback((id: string) => {
     persistPosition(true);
     setView("group");
@@ -550,13 +439,6 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
   const signOut = async () => {
     if (!userId) return;
     try {
-      if (!canChangeAccounts()) {
-        if (!(await signOutHere(userId)))
-          setNotice(
-            "Couldn't sign out of this device. This browser didn't save the change, so you're still signed in here.",
-          );
-        return;
-      }
       await notifications.disable();
       await signOutOf(userId);
     } catch (e) {
@@ -684,7 +566,6 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
   );
   // Home is memoized, so its group props keep one identity until something they show changes.
   const homeGroups = useMemo<HomeGroups>(() => {
-    // Making a group needs Hermes to host them and two assistants to put in one.
     const choosable =
       boot?.bots.filter((bot) => !["all", "everyone"].includes(bot.id.toLowerCase())).length ?? 0;
     return {
@@ -693,7 +574,6 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
       pending: pendingCreate,
       onSelect: selectRoom,
       onCreate: newGroup,
-      saved: roomsSaved,
       canCreate: !!pendingCreate || (catalog?.supported === true && choosable >= 2),
       hint: pendingCreate
         ? undefined
@@ -703,7 +583,7 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
             ? "Reconnect to WildBots to make a group chat."
             : undefined,
     };
-  }, [rooms, roomId, pendingCreate, selectRoom, newGroup, catalog, boot, roomsSaved]);
+  }, [rooms, roomId, pendingCreate, selectRoom, newGroup, catalog, boot]);
   const [overlay, setOverlay] = useState<"palette" | "shortcuts" | "stop" | null>(null);
   const closeOverlay = useCallback(() => setOverlay(null), []);
   // Search from the palette opens Search & saved with the words already searched.
@@ -838,9 +718,7 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
     privateAssistant: liveBot ? !liveBot.shared : false,
   });
   const decisions =
-    (ownConversation?.attention?.length ?? 0) +
-    (ownConversation?.confirmations?.length ?? 0) +
-    (ownConversation?.approvals.filter((approval) => approval.status === "pending").length ?? 0);
+    (ownConversation?.attention?.length ?? 0) + (ownConversation?.confirmations?.length ?? 0);
   const checkingConnection = session.checkingConnection;
   const hasDraft =
     inChat && draft.botId === botId && (!!draft.text.trim() || draft.attachments.length > 0);
@@ -941,51 +819,7 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
     },
     undo: () => toast.undo(),
   });
-  useAppBadge(boot ? badgeCount(boot.bots, shownBotId, readThrough) : 0, boot?.user.id);
-  // Home as it stands, for the next visit to draw at once. A bootstrap that missed Hermes lists no live
-  // roster, and one whose server knows none shows rows another tab may have saved over since.
-  const connected = !!boot?.connection.connected && boot.rosterUnknown !== true;
-  // It keeps the pins and sections the server confirmed, so a change still on its way is never drawn as saved.
-  const confirmedPreferences = session.confirmedPreferences;
-  useEffect(() => {
-    if (boot && connected && confirmedPreferences)
-      rememberRoster({ ...boot, preferences: confirmedPreferences }, catalog ? rooms : null);
-  }, [boot, confirmedPreferences, connected, catalog, rooms]);
-  // Read for the account the sign-in hint names (see readSavedRoster), once per account generation:
-  // every change of account, in this tab or another, mounts a new one (see App).
-  const early = !boot && saved ? saved : null;
-  const earlyHome = useMemo(() => early && savedHome(early), [early]);
-  const chooseEarly = useStableCallback((id: string) => {
-    chosenEarly.current = true;
-    // The chat starts reading now, as a linked chat does, and opens once bootstrap names this account.
-    prefetchLinkedChat(id);
-    selectFromHome(id);
-  });
-  const showEarly = useStableCallback((next: View) => {
-    chosenEarly.current = true;
-    showView(next);
-  });
-  const pickRoomEarly = useStableCallback((id: string) => {
-    chosenEarly.current = true;
-    selectRoom(id);
-  });
-  const earlyGroups = useMemo(
-    () => ({ ...homeGroups, onSelect: pickRoomEarly }),
-    [homeGroups, pickRoomEarly],
-  );
-  // An offline sign-out that storage would not keep leaves the person signed in here, and says so.
-  const [signOutUnkept, setSignOutUnkept] = useState(false);
-  const signOutEarly = useStableCallback(() => {
-    if (!earlyHome) return;
-    setSignOutUnkept(false);
-    // A tab that has not yet seen another tab's change is refused; that change draws this tab again.
-    void signOutHere(earlyHome.user.id).then(
-      (done) => {
-        if (!done) setSignOutUnkept(true);
-      },
-      () => {},
-    );
-  });
+  useAppBadge(boot ? badgeCount(boot.bots, shownBotId, readThrough) : 0);
   // On a phone, one step in from home is one history entry: a chat, group, Today or Search, or anything laid over home.
   // The system Back and the browser's Back take the step the on-screen Back takes, closing what covers the screen first.
   const covered = !!panel || overlay !== null || creatingGroup || choosingMain;
@@ -1019,86 +853,20 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
     if (mobile) setRailOpen(false);
   });
   useBackNavigation({
-    depth: mobile && !session.auth && (!!boot || !!earlyHome) && (!railOpen || covered) ? 1 : 0,
+    depth: mobile && !session.auth && !!boot && (!railOpen || covered) ? 1 : 0,
     stepBack,
     stepForward,
     syncUrl,
   });
   if (session.auth) return <SignIn />;
-  // The same tree as the full app below, so bootstrap's answer redraws home in place: rows, scroll and focus stay.
-  if (!boot && earlyHome)
-    return (
-      <div className="app-shell">
-        {/* The app's one connection live region, in the same place as below, so the swap keeps the tree. */}
-        <ConnectionAnnouncer
-          shown={appUnavailable || offline}
-          connection={{ connected: false }}
-          offline={offline}
-          appUnavailable={appUnavailable}
-          lasting
-        />
-        <Sidebar
-          boot={earlyHome}
-          saved
-          botId={botId}
-          readThrough={readThrough}
-          groups={earlyGroups}
-          view={view}
-          state="idle"
-          connectionLost={appUnavailable || offline}
-          offline={offline}
-          mobile={mobile}
-          open={railOpen}
-          update={null}
-          onSelectBot={chooseEarly}
-          onView={showEarly}
-          onNewBot={newBot}
-          onSettings={openPreferences}
-          onUsage={openUsage}
-          onSignOut={confirmSignOut}
-          onPin={togglePin}
-          onBotSettings={botSettings}
-          onMoveToSection={moveToSection}
-          onNewSection={newSection}
-          onChooseMain={chooseMainFromHome}
-          onDismissMainSuggestion={dismissMainSuggestion}
-          onBrainDump={openBrainDump}
-          onNewChannel={openChannelCreate}
-        />
-        <main className="conversation-panel saved-home-wait" inert={mobile && railOpen}>
-          <p>
-            {appUnavailable
-              ? "Can't reach the app right now. We'll keep trying."
-              : "Connecting to your household…"}
-          </p>
-          {appUnavailable && <button onClick={refreshSession}>Try again</button>}
-          {/* Account is disabled until the app answers, so this is the way out for someone else at this browser. */}
-          {appUnavailable && <button onClick={signOutEarly}>Sign out of this device</button>}
-          {signOutUnkept && (
-            <p role="alert">
-              Couldn't sign out of this device. This browser didn't save the change, so you're still
-              signed in here.
-            </p>
-          )}
-        </main>
-      </div>
-    );
   if (!boot) return <Connecting unavailable={appUnavailable} retry={refreshSession} />;
   const selected = boot.bots.find((bot) => bot.id === botId);
   const known: ActivityState = conversation?.activity.state || selected?.activity || "idle";
-  // What Stop and the message box act on: what Hermes reports, or nothing while a loss is on screen. A
-  // notice that only lingers after the connection is back is no loss, so the gates that read this,
-  // such as guidance an assistant cannot take, hold through that second.
   const reported: ActivityState = connectionShown && connectionLost ? "disconnected" : known;
-  // A message that starts a turn shows the assistant thinking from the moment it is sent; Hermes's
-  // report takes over the same row. Stop and the message box follow only what Hermes reports. The row's bounds
-  // are read from the clock here, so a render never paints a bound that passed while another chat was open.
   const sent = conversation?.botId === botId && awaitingTurn(echoes, conversation, Date.now());
-  // The list of assistants shows the app's own loss, which it is told apart; the open chat shows its own too.
   const listed: ActivityState = sent ? "thinking" : known;
   const state: ActivityState = connectionShown ? "disconnected" : listed;
   const active = ["thinking", "working", "waiting", "blocked"].includes(reported);
-  // The row says what the assistant is doing. A lost connection is the notice's news, not the assistant's.
   const showActivity = state !== "idle" && state !== "done" && state !== "disconnected";
   const avatarState = state === "done" ? "idle" : state;
   const open = openPanel;
@@ -1106,19 +874,16 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
     panel?.kind === "details" ? boot.bots.find((bot) => bot.id === panel.botId) : undefined;
 
   return (
-    <div className="app-shell">
+    <div className="app-shell mt-[var(--keyboard-top,0px)] flex h-[var(--keyboard-height,100dvh)] min-h-0 overflow-hidden">
       <ConnectionAnnouncer
-        shown={lossSpoken || liveDown}
-        recoveries={appOutage.recoveries + chatOutage.recoveries}
-        liveRecoveries={liveOutage.recoveries}
-        live={live}
-        liveScope={liveScope}
+        shown={connectionShown || liveDown}
+        recoveries={outage.recoveries}
         connection={boot.connection}
         offline={offline}
         appUnavailable={appUnavailable}
-        chatOnly={!appLoss}
-        liveOnly={!lossSpoken}
-        lasting={appLoss ? appOutage.lasting : chatOutage.lasting}
+        chatOnly={!appShown}
+        liveOnly={!connectionShown}
+        lasting={lasting}
         hasDraft={hasDraft}
       />
       <Sidebar
@@ -1134,7 +899,7 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
         mobile={mobile}
         open={railOpen}
         update={update}
-        onSelectBot={selectFromHome}
+        onSelectBot={selectBot}
         onView={showView}
         onNewBot={newBot}
         onSettings={openPreferences}
@@ -1150,7 +915,7 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
         onNewChannel={openChannelCreate}
       />
       <main
-        className="conversation-panel"
+        className="conversation-panel relative flex min-h-0 min-w-0 flex-1 flex-col justify-end [padding-right:env(safe-area-inset-right)] [padding-left:env(safe-area-inset-left)] [&>.app-update]:mx-3 [&>.app-update]:my-2.5"
         inert={mobile && railOpen}
         {...(view === "conversation" ? tintProps(selected) : {})}
         data-own-bubble={boot.preferences.ownBubble === "solid" ? "solid" : undefined}
@@ -1169,7 +934,7 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
           onDetails={showDetails}
         />
         {viewDock.length > 0 && (
-          <div className="view-dock">
+          <div className="view-dock mx-auto mt-4 box-border w-full max-w-[calc(720px+64px)] shrink-0 px-8 phone:mt-3 phone:px-4">
             <StatusDock items={viewDock} />
           </div>
         )}
@@ -1429,7 +1194,6 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
             onClose={() => sheetClosed("preferences")}
             closer={panelClose}
             onSignOut={signOut}
-            signOutOnDeviceOnly={!canChangeAccounts()}
             onComputer={() => open({ kind: "computer" })}
             onIntegrations={() => open({ kind: "integrations", botId: botId || boot.bots[0]?.id })}
             onChooseMain={() => {

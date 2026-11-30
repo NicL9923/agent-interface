@@ -1,23 +1,18 @@
 import type { CredentialHealthState, CredentialSource } from "./harness.js";
 import type { ActionConfirmation } from "./confirmations.js";
 import type { TopicChannel } from "./channels.js";
-import type { AutomationRequester } from "./automation.js";
 import type { ExperienceRequester } from "./experience.js";
 import type {
   IntegrationRequest,
   IntegrationCatalog,
   IntegrationConnection,
   IntegrationFlow,
-  ConnectionRequestSettle,
-  ConnectionRequestResult,
-  ConnectionRequest,
 } from "./integrations.js";
 import type {
   ComputerRequest,
   ComputerStatus,
   ComputerAttachment,
   ComputerHandoff,
-  TerminalRequest,
 } from "./computer.js";
 import type { SecureRequest, VaultRequest, VaultResponse } from "./vault.js";
 import type { GroupRequest, GroupResponse, RoutineOutput, RoutineResult } from "./collaboration.js";
@@ -293,20 +288,17 @@ export type CapabilityKey =
   | "steering"
   /** Messages sent during a turn wait in a queue the person can see, reorder and cancel. */
   | "queueManagement"
-  | "approvals"
   | "uploads"
   | "generatedFiles"
   | "botConfiguration"
-  | "tools"
   | "skills"
   | "routines"
   | "durableEvents"
   | "idempotency"
   | "imageGeneration"
   | "stop"
-  | "portraitGeneration"
   | "avatarMetadata"
-  /** Live Talk: Hermes can mint OpenAI Realtime sessions on its ChatGPT sign-in. */
+  /** Live Talk: minting OpenAI Realtime sessions. */
   | "liveVoice";
 export type Capabilities = Record<CapabilityKey, Capability>;
 /** Refuses with a 409 unless the runtime of `botId`, or the default runtime for undefined, supports `key`. */
@@ -433,13 +425,6 @@ export interface ToolCall {
   startedAt?: string;
   completedAt?: string;
 }
-export interface Approval {
-  id: string;
-  title: string;
-  detail: string;
-  status: "pending" | "approved" | "denied" | "expired";
-  expiresAt?: string;
-}
 export interface Activity {
   state: ActivityState;
   detail?: string;
@@ -448,38 +433,26 @@ export interface Activity {
 }
 export interface AttentionRequest {
   id: string;
-  kind: "clarify" | "official" | "secure" | "computer" | "terminal" | "connection";
+  kind: "clarify" | "official" | "secure" | "computer";
   title: string;
   detail: string;
-  /**
-   * `multiple` lets a person choose several options, sent as one JSON array of strings. Absent means one.
-   * `recommended` indexes the one option Hermes marked " (Recommended)"; see src/shared/recommended.ts.
-   */
+  /** `multiple` lets a person choose several options, sent as one JSON array of strings. Absent means one. */
   questions?: {
     id: string;
     prompt: string;
     options?: string[];
     multiple?: boolean;
-    recommended?: number;
   }[];
   secure?: SecureRequest;
   computer?: ComputerHandoff;
-  terminal?: TerminalRequest;
-  connection?: ConnectionRequest;
 }
 export interface Conversation {
   attention?: AttentionRequest[];
   confirmations?: ActionConfirmation[];
   botId: string;
   sessionId?: string;
-  /**
-   * The live Hermes session whose open requests `approvals` and `attention` list, which
-   * discovered events name as `sessionId`. Server-side only; clients never receive it.
-   */
-  requestSessionId?: string;
   messages: Message[];
   activity: Activity;
-  approvals: Approval[];
   files: FileRef[];
   toolCalls?: ToolCall[];
   /** Set when the runtime already cut history to the requested window. */
@@ -552,27 +525,8 @@ export interface ConversationOptions {
      */
     before?: string;
   };
-  /** false reads current state, approvals and requests without history, as write checks need. */
+  /** false reads current state and requests without history, as write checks need. */
   history?: false;
-  /** Filled by the runtime with how it served this read, for Server-Timing. Never part of the result. */
-  timing?: ReadTiming;
-}
-/** Where one conversation read spent its time, in milliseconds. */
-export interface ReadTiming {
-  /** The add-on open's round trip, when this read made one. */
-  hermes?: number;
-  /** The add-on's own phases, when it reports them. */
-  addon?: Record<string, number>;
-  /** What the add-on's caches did for this open, as counts rather than milliseconds, when it reports them. */
-  caches?: Record<string, number>;
-  /** Whether the read joined another reader's read instead of asking Hermes. */
-  shared?: boolean;
-}
-export interface Tool {
-  id: string;
-  name: string;
-  description: string;
-  enabled: boolean;
 }
 export interface Skill {
   required?: boolean;
@@ -594,11 +548,6 @@ export interface Routine {
    * viewer can open are listed; saving keeps the ones they cannot see. Undefined leaves them unchanged.
    */
   roomIds?: string[];
-  /**
-   * Server only, never sent to clients: the delivery fields as Hermes stores them, which the server reads
-   * (src/server/delivery-targets.ts) to check every group chat the routine posts in.
-   */
-  delivery?: { deliver?: unknown; failure_deliver?: unknown; origin?: unknown };
   skills?: string[];
   model?: string | null;
   provider?: string | null;
@@ -610,8 +559,6 @@ export interface Routine {
   contextFrom?: string[] | null;
   /** A run is in flight now, which Stop run can end. Read only. */
   running?: boolean;
-  /** Server only: Hermes has claimed a run of this routine, with a copy of it as it was then. Read only. */
-  inFlight?: boolean;
   nextRunAt?: string;
   lastRunAt?: string;
   lastStatus?: string;
@@ -623,8 +570,6 @@ export interface Routine {
   missedPolicy?: "skip" | "run_once" | null;
   /** Kept by WildBots for a feature, not edited as a routine: "check-in" or "morning-brief". */
   managed?: "check-in" | "morning-brief";
-  /** Server only, never sent to clients: native job settings the app does not read, such as a monitor script. */
-  nativeOverrides?: string[];
 }
 export interface Bootstrap {
   user: User;
@@ -635,20 +580,13 @@ export interface Bootstrap {
   channels?: TopicChannel[];
   capabilities: Capabilities;
   connection: RuntimeStatus;
-  /**
-   * True when the server has had no roster from Hermes since it started, so `bots` is empty, or missing
-   * a runtime's assistants, for that reason and says nothing about who is on the roster. Treat it as no
-   * roster: keep what was shown. A cached roster with rows is not this; its rows are marked
-   * `disconnected` and who is on it stands. Absent from an older server.
-   */
-  rosterUnknown?: boolean;
   csrfToken: string | null;
   /** This person's private key for deriving form request IDs; see formRequestId. Absent from an older server. */
   formKey?: string;
   vapidPublicKey?: string;
   /** The newest distributed iOS build, when the host advertises one. */
   nativeApp?: { latestBuild: number; updateUrl: string };
-  /** The native harnesses new bots can use. Absent or empty from a server that runs only Hermes. */
+  /** The native harnesses new bots can use. */
   harnesses?: HarnessOption[];
 }
 export interface Submission {
@@ -690,37 +628,12 @@ export interface RuntimeEvent {
   botId: string;
   runId?: string;
   routineId?: string;
-  /** The live Hermes session the event happened in, as `Conversation.requestSessionId` names it. */
   sessionId?: string;
   kind: "completed" | "approval" | "failed" | "interrupted" | "activity";
-  /** The pending approval an approval event asked about, from add-ons that report it. */
-  approvalId?: string;
   title: string;
   body?: string;
   occurredAt: string;
 }
-// --- Main assistant delegation ---
-export interface DelegationTarget {
-  id: string;
-  name: string;
-  description?: string;
-}
-/**
- * Per profile, every assistant: the member it serves ("the household" for a shared one), whether it is
- * that member's main assistant (which must ask before reaching `shared`), whether it is anyone's own,
- * the member's personal assistants it may reach, and the household-visible ones.
- */
-export type DelegationPolicies = Record<
-  string,
-  {
-    member: string;
-    main: boolean;
-    owned: boolean;
-    personal: DelegationTarget[];
-    shared: DelegationTarget[];
-  }
->;
-// --- End main assistant delegation ---
 export interface RuntimeDiscovery {
   cursor: string;
   events: RuntimeEvent[];
@@ -733,33 +646,16 @@ export interface RuntimeStatus {
     | "connecting"
     | "unreachable"
     | "unauthorized"
-    | "addon_missing"
     | "incompatible"
     | "ready"
     | "reconnecting"
     | "closed";
   version?: string;
-  /** ISO 8601 commit time of `version`, when the Hermes updater has recorded it. */
   revisionDate?: string;
   detail?: string;
   address?: string;
   retryAt?: string;
   lastConnectedAt?: string;
-}
-/**
- * What a runtime reports so a send can be timed against its own Hermes run. Each call is synchronous and in
- * the order the socket delivered what it reports.
- */
-export interface TurnWatcher {
-  /** A session frame that starts a turn, streams text or reasoning, or ends one. Runs on every token, so it stays cheap. */
-  frame(sessionId: string, event: "start" | "text" | "end"): void;
-  /**
-   * A conversation read of this assistant found runId open on the session (undefined: no app run was open),
-   * and no turn started or ended there between the read's start and this call. running is Hermes's own flag.
-   */
-  run(sessionId: string, botId: string, runId: string | undefined, running: boolean): void;
-  /** The socket dropped, so frames may have been missed. Called before the runtime forgets its sessions. */
-  disconnected(): void;
 }
 
 /** One agent harness behind the app. A refusal the person can act on is a `RuntimeRefusal` (`shared/errors.ts`). */
@@ -780,7 +676,6 @@ export interface Runtime {
     botId: string,
     text: string,
   ) => Promise<{ data: Buffer; mime: string; provider?: string }>;
-  automationRequest?: AutomationRequester;
   experienceRequest?: ExperienceRequester;
   vaultRequest?: (input: VaultRequest) => Promise<VaultResponse>;
   computerRequest?: (input: ComputerRequest) => Promise<ComputerStatus | ComputerAttachment>;
@@ -793,8 +688,6 @@ export interface Runtime {
   integrationRequest?: (
     input: IntegrationRequest,
   ) => Promise<IntegrationCatalog | IntegrationConnection | IntegrationFlow | { ok: true }>;
-  /** Continue or Not now on an assistant's connection request. Hermes checks it belongs to that profile's conversation. */
-  connectionRequest?: (input: ConnectionRequestSettle) => Promise<ConnectionRequestResult>;
   status: () => Promise<RuntimeStatus>;
   reconnect?: () => Promise<RuntimeStatus>;
   /**
@@ -809,22 +702,18 @@ export interface Runtime {
   saveBot: (input: BotInput, id?: string) => Promise<Bot>;
   deleteBot: (id: string) => Promise<void>;
   /**
-   * Interrupts the assistant's session, which Hermes does for every run and every member's queued message in it. Refuses with
-   * a 409 and sends nothing when no run is open, or, with `runId`, when the open run is another one.
+   * Interrupts the assistant's running turn. Refuses with a 409 when no run is open, or,
+   * with `runId`, when the open run is another one.
    */
   stop: (botId: string, runId?: string) => Promise<void>;
-  generatePortrait: (botId: string, prompt: string) => Promise<FileRef>;
   setAvatar?: (botId: string, avatar: Avatar) => Promise<void>;
   /** Saves the Talk voice with the profile, beside its avatar. */
   setVoice?: (botId: string, voice: TalkVoice) => Promise<void>;
-  /** A Realtime client secret on Hermes's ChatGPT sign-in, for a session the add-on completes. */
+  /** A Realtime client secret for live Talk. */
   realtimeSession?: (input: RealtimeSessionInput) => Promise<TalkSession>;
   conversation: (botId: string, options?: ConversationOptions) => Promise<Conversation>;
   /**
    * An inflight notice patches live state; an omitted kind means refetch. Unsubscribe with the returned function.
-   * A refetch notice for a change that a turn event carries whole, such as a tool finishing, names the structural
-   * version the turn read after it reaches in `turnVersion`. A stream that sends turn events may hold its notice
-   * until that event goes, and send it only if none does; any other caller ignores the version.
    */
   watch?: (
     botId: string,
@@ -838,26 +727,14 @@ export interface Runtime {
    */
   turn?: (botId: string) => LiveTurn | undefined;
   /**
-   * Keeps the running turn readable for `turn` while the returned function is not called: after a change to
-   * the turn's structure, the runtime reads the turn itself, at most once at a time per assistant, and calls
-   * `restored` once a live reply can be built again. Watchers and `inflight` never see these reads.
+   * Keeps the running turn readable for `turn` while the returned function is not called.
    */
   followTurns?: (botId: string, restored: () => void) => () => void;
-  /** Reports the turn events a send is timed by, in frame order. Unsubscribe with the returned function. */
-  watchTurns?: (watcher: TurnWatcher) => () => void;
   submit: (input: Submission) => Promise<SubmissionReceipt>;
-  /** `botId` names the assistant the request was sent to, when the caller knows it. Without it, every runtime is asked. */
+  /** `botId` names the assistant the request was sent to, when the caller knows it. */
   lookupSubmission: (requestId: string, botId?: string) => Promise<SubmissionReceipt | null>;
   steer: (input: Submission) => Promise<SubmissionReceipt>;
   answerRequest: (botId: string, id: string, answers: Record<string, string>) => Promise<void>;
-  approve: (
-    botId: string,
-    approvalId: string,
-    decision: "approved" | "denied",
-    senderId: string,
-    /** How far an approval reaches. Absent means this one command. */
-    scope?: ApprovalScope,
-  ) => Promise<void>;
   upload: (botId: string, input: { name: string; mime: string; data: Buffer }) => Promise<FileRef>;
   /**
    * The body never yields more than maxBytes; a larger file is refused with file_too_large. `botId` is the assistant
@@ -866,37 +743,14 @@ export interface Runtime {
   download: (id: string, maxBytes: number, botId?: string) => Promise<DownloadedFile>;
   /** The assistant a file ID belongs to, only when its signature is genuine. */
   fileBotId?: (id: string) => string | undefined;
-  tools: (botId: string) => Promise<Tool[]>;
-  setTools: (botId: string, ids: string[]) => Promise<void>;
   skills: (botId: string) => Promise<Skill[]>;
   setSkills: (botId: string, ids: string[]) => Promise<void>;
-  /**
-   * With `botId`, only that assistant's runtime is asked. The list may still hold other assistants' routines, so a
-   * caller that wants one assistant's filters by `botId`. Without it, the list is complete or the call fails: callers
-   * reconcile and prune by what it leaves out.
-   */
   routines: (botId?: string) => Promise<Routine[]>;
   saveRoutine: (input: Omit<Routine, "id">, id?: string) => Promise<Routine>;
-  /** `botId` names the assistant whose job this is: Hermes lets several hold one ID. */
   deleteRoutine: (id: string, botId: string) => Promise<void>;
   /** Events after `cursor` from one event source (see `eventSources`), the default runtime without one. */
   discoverEvents: (cursor: string, source?: string) => Promise<RuntimeDiscovery>;
-  /**
-   * Each runtime whose events `discoverEvents` reads, with a cursor of its own. Absent: only the default runtime.
-   * A runtime that has this refuses, in `discoverEvents`, a source without durable events.
-   */
   eventSources?: () => string[];
-  /**
-   * Who each assistant may see and reach, replacing every earlier policy. Resolves once Hermes holds
-   * it, with the roster protocol Hermes enforces: 0 when this add-on has no gate, so nothing is
-   * enforced. Absent when the runtime can't send rosters at all.
-   */
-  delegationPolicy?: (policies: DelegationPolicies) => Promise<number>;
-  /**
-   * Routine results Hermes still holds for delivery from this assistant's profile, each keeping the
-   * destination its run had. Throws when they can't be read. Absent when the add-on can't say.
-   */
-  routineDeliveries?: (botId: string) => Promise<{ id: string; name: string }[]>;
   close: () => Promise<void>;
 }
 export type DownloadedFile = {
@@ -914,21 +768,8 @@ export const defaultPreferences: Preferences = {
   followBots: [],
 };
 
-// --- Approval scopes and steering (Workstream B). Additive fields merged into the interfaces above. ---
-/** A request.answer choice Hermes can offer for one approval. */
-export type ApprovalChoice = "once" | "session" | "always" | "deny";
-/** How far an approval reaches: this command, this conversation, or this assistant from now on. */
-export type ApprovalScope = Exclude<ApprovalChoice, "deny">;
-export interface Approval {
-  /** The choices Hermes offered for this request, in its order. Absent from an older Hermes: approve once or decline. */
-  choices?: ApprovalChoice[];
-  /** The command patterns "Always allow" saves, such as "recursive delete". */
-  patterns?: string[];
-  /** The command as Hermes shows it, already redacted by Hermes, when the description is not the command itself. */
-  command?: string;
-}
 export interface Message {
-  /** The add-on admitted this person's message into the task that was already running. Absent when unknown. */
+  /** Whether this person's message joined the task that was already running. */
   steered?: boolean;
   /**
    * An assistant message that is a progress line, such as "I'll check the forecast first", written
@@ -937,37 +778,10 @@ export interface Message {
    */
   interim?: boolean;
 }
-/**
- * What Hermes did with an accepted new task's turn. `started`: it started the turn. `queued`: it put the text in
- * its busy queue, which may merge it into a queued prompt or drop it as a copy of the running one, so no separate
- * later turn is promised. `joined`: it put the text into the running turn. `none`: a typed stop phrase ended
- * Hermes's voice chat and nothing was admitted. `unknown`: an answer neither the add-on nor this server knows,
- * never taken for a started turn.
- */
 export type AdmissionTurn = "started" | "queued" | "joined" | "none" | "unknown";
 export interface SubmissionReceipt {
-  /** Whether this message joined the running task. Absent from an older add-on. */
+  /** Whether this message joined the running task. */
   steered?: boolean;
-  /**
-   * What Hermes did with this message's turn, on an accepted new task only, from the admission answer and from a
-   * receipt lookup alike. Absent when nobody can say: an answer saved by an add-on older than the field, a steer (see
-   * `steered`), or a receipt that is not accepted. Never read a missing one as `started`.
-   */
   turn?: AdmissionTurn;
-  /**
-   * The assistant's structural version, as `Conversation.version`, when Hermes's admission answer reached this
-   * server. A conversation read with a newer version was asked after Hermes finished admitting the message, so
-   * what it reports is past this admission. Accepted answers from Hermes only; never comparable across restarts.
-   */
   admittedVersion?: string;
 }
-/** An assistant's always-allowed command patterns and Hermes's own review of routine commands. */
-export interface ApprovalSettings {
-  supported: boolean;
-  reason?: string;
-  allowlist: string[];
-  /** Hermes's approvals.mode: smart lets its guardian approve routine commands; off never asks. */
-  mode: "manual" | "smart" | "off";
-  canManageAutoReview: boolean;
-}
-// --- End approval scopes and steering. ---

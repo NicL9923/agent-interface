@@ -1,6 +1,5 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import type { InlineDocument } from "../shared/inline-ui";
-import "./inline-ui.css";
 
 export function InlineUi({ document }: { document: InlineDocument }) {
   const frame = useRef<HTMLIFrameElement>(null);
@@ -69,7 +68,7 @@ export function InlineUi({ document }: { document: InlineDocument }) {
     };
   }, [document.html, generation]);
   return (
-    <div className="inline-ui">
+    <div className="inline-ui my-4 min-w-0">
       {state === "loading" && (
         <p className="muted" role="status">
           Loading interactive view…
@@ -86,17 +85,27 @@ export function InlineUi({ document }: { document: InlineDocument }) {
         sandbox="allow-scripts"
         referrerPolicy="no-referrer"
         allow="camera 'none'; microphone 'none'; geolocation 'none'; clipboard-read 'none'; clipboard-write 'none'"
+        className="block w-full border-0 bg-transparent"
         style={{ height }}
       />
-      <div className="inline-ui-controls">
+      <div className="inline-ui-controls mt-2 flex items-center justify-between gap-3 text-xs text-muted-text">
         <span>{document.title} · Generated view</span>
-        <button type="button" onClick={() => setGeneration((value) => value + 1)}>
+        <button
+          type="button"
+          className="shrink-0"
+          onClick={() => setGeneration((value) => value + 1)}
+        >
           {state === "failed" ? "Retry view" : "Reset view"}
         </button>
       </div>
-      <details>
+      <details className="mt-2 text-xs text-muted-text">
         <summary>View source</summary>
-        <pre tabIndex={0}>{document.html}</pre>
+        <pre
+          tabIndex={0}
+          className="max-h-[360px] overflow-auto whitespace-pre-wrap rounded-lg bg-rail p-3 text-ink"
+        >
+          {document.html}
+        </pre>
       </details>
     </div>
   );

@@ -49,7 +49,13 @@ export async function installNativeAuth(
     const flow = random(),
       nonce = random(),
       scriptNonce = random();
-    store.nativeFlow(hash(flow), input.state, input.code_challenge, nonce, Date.now() + 300000);
+    store.accounts.nativeFlow(
+      hash(flow),
+      input.state,
+      input.code_challenge,
+      nonce,
+      Date.now() + 300000,
+    );
     reply.setCookie("native_flow", flow, {
       httpOnly: true,
       secure: new URL(config.origin).protocol === "https:",
@@ -134,7 +140,7 @@ if (!settings.clientId && !document.getElementById('one')) {
   app.post("/api/auth/native/complete", async (req, reply) => {
     const flowCookie = req.cookies.native_flow;
     const flowHash = typeof flowCookie === "string" ? hash(flowCookie) : "";
-    const flow = flowCookie ? store.getNativeFlow(flowHash) : undefined;
+    const flow = flowCookie ? store.accounts.getNativeFlow(flowHash) : undefined;
     if (!flow)
       return reply
         .code(401)
@@ -184,9 +190,9 @@ if (!settings.clientId && !document.getElementById('one')) {
     }
     if (!allowedIdentity(config, user))
       return reply.code(403).send({ error: "This account is not in the household allowlist" });
-    store.user(user);
+    store.accounts.user(user);
     const code = random();
-    if (!store.finishNativeFlow(flowHash, hash(code), user.id, confirmedAt))
+    if (!store.accounts.finishNativeFlow(flowHash, hash(code), user.id, confirmedAt))
       return reply
         .code(401)
         .send({ error: "Sign-in expired. Start again in the app.", code: "session_expired" });
@@ -197,23 +203,24 @@ if (!settings.clientId && !document.getElementById('one')) {
     return { callback: url.toString() };
   });
   const consume = (body: z.infer<typeof codeInput>) =>
-    store.consumeNativeCode(
+    store.accounts.consumeNativeCode(
       hash(body.code),
       body.state,
       createHash("sha256").update(body.codeVerifier).digest("base64url"),
     );
   app.post("/api/auth/native/exchange", async (req, reply) => {
     const code = consume(codeInput.parse(req.body));
-    const user = code ? store.getUser(code.userId) : undefined;
+    const user = code ? store.accounts.getUser(code.userId) : undefined;
     if (!user || !allowedIdentity(config, user))
       return reply
         .code(401)
         .send({ error: "Connection code is invalid or expired", code: "session_expired" });
     const token = random(),
       expires = Date.now() + NATIVE_SESSION_MS;
-    store.nativeSession(hash(token), user.id, expires);
+    store.accounts.nativeSession(hash(token), user.id, expires);
     // Signing in counts as confirming it's you, as it does on the web.
-    if (code!.confirmedAt !== undefined) store.confirmNativeSession(hash(token), code!.confirmedAt);
+    if (code!.confirmedAt !== undefined)
+      store.accounts.confirmNativeSession(hash(token), code!.confirmedAt);
     return { token, expiresAt: new Date(expires).toISOString(), user };
   });
   // A signed-in app proves it's still the same person before opening the terminal, with a code from
@@ -233,14 +240,18 @@ if (!settings.clientId && !document.getElementById('one')) {
       return reply
         .code(401)
         .send({ error: "That confirmation is too old. Try again.", code: "confirmation_expired" });
-    store.confirmNativeSession(req.nativeSessionHash, code.confirmedAt);
+    store.accounts.confirmNativeSession(req.nativeSessionHash, code.confirmedAt);
     return { confirmedAt: new Date(code.confirmedAt).toISOString() };
   });
   // The same token lasts longer, rather than a new one, so a lost response can never sign the app
   // out and the device's push registrations, which belong to the session, stay in place.
   app.post("/api/auth/native/renew", async (req, reply) => {
     const expires = req.nativeSessionHash
-      ? store.renewNativeSession(req.nativeSessionHash, NATIVE_SESSION_MS, NATIVE_SIGN_IN_LIMIT_MS)
+      ? store.accounts.renewNativeSession(
+          req.nativeSessionHash,
+          NATIVE_SESSION_MS,
+          NATIVE_SIGN_IN_LIMIT_MS,
+        )
       : undefined;
     if (!expires)
       return reply

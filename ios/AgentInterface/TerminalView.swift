@@ -36,6 +36,12 @@ enum TerminalLink {
   /// The ticket path travels in the fragment, which never reaches the server or its logs. The page
   /// reconnects when the path changes.
   static func fragment(path: String) -> String { "path=\(DesktopLink.encode(path))" }
+  /// A command the app may paste at the shell prompt: one line of visible text with no control or invisible characters.
+  static func pasteable(_ command: String?) -> String? {
+    guard let command, !command.trimmingCharacters(in: .whitespaces).isEmpty else { return nil }
+    let hidden: Set<Unicode.GeneralCategory> = [.control, .format, .lineSeparator, .paragraphSeparator, .surrogate, .privateUse, .unassigned]
+    return command.unicodeScalars.contains(where: { hidden.contains($0.properties.generalCategory) }) ? nil : command
+  }
   static func pageURL(base: URL, path: String) -> URL? {
     guard validPath(path) else { return nil }
     var components = URLComponents(url: base, resolvingAgainstBaseURL: false)
@@ -217,7 +223,7 @@ struct TerminalView: View {
   var command: String? = nil
   init(command: String? = nil) {
     self.command = command
-    _offered = State(initialValue: TerminalRequest.pasteable(command))
+    _offered = State(initialValue: TerminalLink.pasteable(command))
   }
   @Environment(AppStore.self) private var store
   @Environment(\.colorScheme) private var scheme
@@ -551,126 +557,3 @@ struct TerminalView: View {
       """
   }
 #endif
-
-/// An assistant asking a person to use the system terminal. Its reason, the step it asks for and
-/// the command are the assistant's own words. The person settles it with Done or Not now.
-struct TerminalRequest: Codable, Equatable {
-  var epoch: String
-  var sessionId: String
-  var reason: String
-  var whatToDo: String
-  var command: String? = nil
-  /// The command as the app may paste it: one line of visible text. A command with a line break or
-  /// any control or invisible character is never pasted, since a shell could run part of it before
-  /// the person has read it. They can still copy it and decide.
-  static func pasteable(_ command: String?) -> String? {
-    guard let command, !command.trimmingCharacters(in: .whitespaces).isEmpty else { return nil }
-    let hidden: Set<Unicode.GeneralCategory> = [.control, .format, .lineSeparator, .paragraphSeparator, .surrogate, .privateUse, .unassigned]
-    return command.unicodeScalars.contains(where: { hidden.contains($0.properties.generalCategory) }) ? nil : command
-  }
-}
-/// What a person chose: Done sends `done`, Not now sends `decline`.
-struct TerminalDecision: Codable, Equatable {
-  var decision: String
-  var epoch: String
-  var sessionId: String
-  static let done = "done"
-  static let decline = "decline"
-  init(_ decision: String, for request: TerminalRequest) {
-    self.decision = decision; epoch = request.epoch; sessionId = request.sessionId
-  }
-}
-struct TerminalRequestResult: Decodable { var status: String }
-
-/// The card for a terminal request. Open terminal opens the terminal and offers the command to paste
-/// at the prompt; Done says the person finished; Not now declines.
-struct TerminalRequestView: View {
-  var request: Attention
-  var terminal: TerminalRequest
-  var botId: String
-  @Environment(AppStore.self) private var store
-  @State private var sending: String?
-  @State private var copied = false
-  @State private var error: String?
-  private var name: String { store.bootstrap?.bots.first { $0.id == botId }?.name ?? "The assistant" }
-  private var status: ComputerStatus.Terminal? { store.computerStatus?.terminal }
-  /// Known only once the status has been read; until then the buttons stay usable and the server decides.
-  private var refused: String? {
-    guard store.computerStatus != nil else { return nil }
-    guard let status else { return TerminalLink.unavailableReason }
-    return status.available ? nil : (status.reason?.isEmpty == false ? status.reason : TerminalLink.unavailableReason)
-  }
-  var body: some View {
-    VStack(alignment: .leading, spacing: 10) {
-      Text("\(name) needs you in the terminal").font(.subheadline.bold())
-      ForEach([("Why", terminal.reason), ("What to do", terminal.whatToDo)], id: \.0) { label, value in
-        VStack(alignment: .leading, spacing: 2) {
-          Text(label).font(.caption).foregroundStyle(.secondary)
-          Text(value).font(.subheadline).textSelection(.enabled)
-        }.accessibilityElement(children: .combine)
-      }
-      if let command = terminal.command, !command.isEmpty {
-        VStack(alignment: .leading, spacing: 4) {
-          HStack {
-            Text("Command").font(.caption).foregroundStyle(.secondary)
-            Spacer()
-            Button(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc") {
-              UIPasteboard.general.string = command; copied = true
-              AccessibilityNotification.Announcement("Copied the command.").post()
-            }.font(.caption).accessibilityIdentifier("terminal.copy")
-          }
-          Text(command).font(.system(.footnote, design: .monospaced)).textSelection(.enabled)
-            .padding(10).frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
-            .accessibilityIdentifier("terminal.command")
-        }
-      }
-      Text("In \(name)'s words. \(name) can't see your terminal. Check the command before you run it.")
-        .font(.caption).foregroundStyle(.secondary)
-      if let refused { Text(refused).font(.footnote).accessibilityIdentifier("terminal.state") }
-      HStack {
-        Button("Open terminal", systemImage: "terminal") {
-          store.openTerminal = TerminalOpening(command: TerminalRequest.pasteable(terminal.command))
-        }.buttonStyle(.accentProminent).controlSize(.large)
-          .disabled(!store.connected || sending != nil || refused != nil).accessibilityIdentifier("terminal.open")
-        Button { settle(TerminalDecision.done) } label: { action(sending == TerminalDecision.done ? "Sending…" : "Done") }
-          .disabled(!store.connected || sending != nil || refused != nil).accessibilityIdentifier("terminal.done")
-        Button { settle(TerminalDecision.decline) } label: { action(sending == TerminalDecision.decline ? "Sending…" : "Not now") }
-          .disabled(!store.connected || sending != nil).accessibilityIdentifier("terminal.decline")
-      }
-      if let command = terminal.command, !command.isEmpty {
-        Text(TerminalRequest.pasteable(command) != nil
-          ? "Open terminal offers to paste the command at the prompt. It doesn't run it."
-          : "This command has characters the app won't paste for you. Copy it and read it carefully.")
-          .font(.caption).foregroundStyle(.secondary)
-      }
-      Text("Or send a message instead. That cancels this request so \(name) can read it.")
-        .font(.caption).foregroundStyle(.secondary)
-      if let error { Text(error).font(.footnote).foregroundStyle(Palette.attention).accessibilityIdentifier("terminal.error") }
-    }.task { while !Task.isCancelled { await store.refreshComputer(); try? await Task.sleep(for: .seconds(10)) } }
-      .accessibilityElement(children: .contain).accessibilityIdentifier("terminalRequest")
-  }
-  private func action(_ title: String) -> some View {
-    Text(title).frame(minHeight: 44).padding(.horizontal, 8).contentShape(Rectangle())
-  }
-  private func settle(_ decision: String) {
-    guard let api = store.api, sending == nil else { return }
-    sending = decision; error = nil
-    let id = request.id
-    Task {
-      defer { sending = nil }
-      do {
-        let path = "/bots/\(APIClient.component(botId))/terminal-requests/\(APIClient.component(id))"
-        let result: TerminalRequestResult = try await api.write(path, TerminalDecision(decision, for: terminal))
-        if result.status == "expired" { error = "This request had already closed. Refresh the conversation to see what happened."; return }
-        let receipt = decision == TerminalDecision.done
-          ? "You said you finished in the terminal. \(name) will check the result."
-          : "You chose Not now. \(name) will continue without it."
-        SettledRequests.shared.remember(botId: botId, requestId: id, text: receipt)
-        await store.refreshConversation()
-      } catch let failure as APIError where failure.status == 403 || failure.status == 404 || failure.status == 409 {
-        error = failure.message
-      } catch { self.error = "Couldn't reach the server. Try \(decision == TerminalDecision.done ? "Done" : "Not now") again." }
-    }
-  }
-}

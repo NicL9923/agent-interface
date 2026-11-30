@@ -29,7 +29,7 @@ final class PresentationTests: XCTestCase {
       Message(id: "tool", role: "assistant", text: "", toolCall: ToolCall(id: "call", name: "web_search", status: "running")),
       Message(id: "answer1", role: "assistant", text: "One", reasoning: "First"),
       Message(id: "answer2", role: "assistant", text: "Two", reasoning: "Second"),
-    ], activity: Activity(state: .idle), approvals: [], files: [], toolCalls: [live])
+    ], activity: Activity(state: .idle), files: [], toolCalls: [live])
     let turn = conversation.presentationTurns[0]
     XCTAssertEqual(turn.visibleMessages.map(\.id), ["prompt", "answer1", "answer2"])
     XCTAssertEqual(turn.reasoning, ["First", "Second"])
@@ -49,7 +49,7 @@ final class PresentationTests: XCTestCase {
         Message(id: "second-tool", role: "tool", text: "Second result", toolCall: call),
         Message(id: "answer", role: "assistant", text: "Both reports are ready."),
         Message(id: "answer-part-two", role: "assistant", text: "The figures match."),
-      ], activity: Activity(state: .idle), approvals: [], files: [], toolCalls: [call])
+      ], activity: Activity(state: .idle), files: [], toolCalls: [call])
       let turn = conversation.presentationTurns[0]
       XCTAssertEqual(turn.replyStart, status == "completed" ? "answer" : nil)
       XCTAssertEqual(turn.activityGroups[0].messages.count, 3)
@@ -65,7 +65,7 @@ final class PresentationTests: XCTestCase {
       note("note-two"),
       Message(id: "second-tool", role: "tool", text: "Second result", toolCall: call),
       Message(id: "answer", role: "assistant", text: "Both reports are ready."),
-    ], activity: Activity(state: .idle), approvals: [], files: [], toolCalls: [call])
+    ], activity: Activity(state: .idle), files: [], toolCalls: [call])
     let turn = conversation.presentationTurns[0]
     // The work folds above the answer, not above the second progress line that came after the first tool.
     XCTAssertEqual(turn.replyStart, "answer")
@@ -80,7 +80,7 @@ final class PresentationTests: XCTestCase {
       Message(id: "plan", role: "assistant", text: "", reasoning: "Plan the SSH steps."),
       Message(id: "call", role: "assistant", text: "", reasoning: "Check the status.", toolCall: ToolCall(id: "ssh", name: "terminal", status: "completed")),
       Message(id: "answer", role: "assistant", text: "Tailscale is up."),
-    ], activity: Activity(state: .idle), approvals: [], files: [])
+    ], activity: Activity(state: .idle), files: [])
     XCTAssertEqual(conversation.presentationTurns[0].rows(advanced: true).map(\.id),
       ["message-question", "reasoning", "activity-Tool calls", "message-answer"])
     XCTAssertEqual(conversation.presentationTurns[0].rows(advanced: false).map(\.id),
@@ -172,7 +172,7 @@ final class PresentationTests: XCTestCase {
     var human = incoming; human.sender = Sender(id: "one", name: "Nicolas")
     XCTAssertNil(human.agentEnvelope)
     let handoff = Message(id: "out", role: "tool", text: "Delivered", toolCall: ToolCall(id: "call", name: "message_agent", status: "completed"))
-    let conversation = Conversation(botId: "ranch", messages: [incoming, handoff], activity: Activity(state: .idle), approvals: [], files: [])
+    let conversation = Conversation(botId: "ranch", messages: [incoming, handoff], activity: Activity(state: .idle), files: [])
     XCTAssertTrue(conversation.visibleMessages.isEmpty)
     XCTAssertEqual(conversation.activityMessages.map(\.id), ["in", "out"])
     XCTAssertEqual(incoming.activityGroup, "Bot messages")
@@ -192,7 +192,7 @@ final class PresentationTests: XCTestCase {
     let receipt = Message(id: "receipt", role: "tool", text: "Done", toolCall: ToolCall(id: "check", name: "read_file", status: "completed"))
     let event = Message(id: "subagent", role: "user", text: "Stocked", origin: MessageOrigin(kind: "subagent", visibility: "activity"))
     let answer = Message(id: "answer", role: "assistant", text: "All stocked")
-    let conversation = Conversation(botId: "ranch", messages: [prompt, receipt, event, answer], activity: Activity(state: .idle), approvals: [], files: [])
+    let conversation = Conversation(botId: "ranch", messages: [prompt, receipt, event, answer], activity: Activity(state: .idle), files: [])
     XCTAssertEqual(conversation.presentationTurns.map(\.id), ["human", "subagent"])
     XCTAssertEqual(conversation.presentationTurns[1].coordinationGroups.map(\.id), ["Subagents"])
     XCTAssertEqual(conversation.visibleMessages.map(\.id), ["human", "answer"])

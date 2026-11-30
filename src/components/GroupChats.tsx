@@ -23,8 +23,7 @@ import { Avatar } from "./Avatar";
 import { When } from "./When";
 import { imeKey } from "../app/ime";
 import { sendsOnKey, useEnterSends } from "../app/enter-key";
-import { observeResize } from "../lib/observers";
-import "./collaboration.css";
+import { cn } from "../lib/utils";
 type PendingMessage = { requestId: string; threadId: string; text: string };
 type RoomView = { state: GroupState; page: GroupPage };
 function saved<T>(key: string): T | null {
@@ -303,10 +302,6 @@ export function GroupRoomView({
     (event) => event.kind === "message.user" || event.kind === "message.member",
   );
   const memberFor = (id: unknown) => state?.room.members.find((member) => member.member_id === id);
-  const memberName = (id: unknown) => {
-    const member = memberFor(id);
-    return member?.display_name || member?.profile || "Assistant";
-  };
   const author = (event: GroupEvent) => {
     const routine = scheduledPost(event);
     if (routine) return routine.name;
@@ -364,7 +359,6 @@ export function GroupRoomView({
     members,
     bootstrap.preferences.presentation === "advanced",
   );
-  // Older Hermes versions have no room settings; a disbanded room has none either.
   const context = state?.context;
   const settingsSaved = () => {
     setSettingsOpen(false);
@@ -374,24 +368,25 @@ export function GroupRoomView({
     const view = panel.current;
     if (!scrollLatest.current || !view) return;
     scrollLatest.current = false;
-    // Include pending decisions and paging controls after the messages.
     view.scrollTop = view.scrollHeight;
   }, [events, state]);
-  // The draft gives up the height the notes take, so the composer never lies over an error it caused. CSS cannot
-  // measure them, so their height is handed to it as --group-notes.
+  // The draft gives up the height the notes take, so the composer never lies over an error it caused.
   useLayoutEffect(() => {
     const box = notesBox.current,
       view = panel.current;
     if (!box || !view) return;
     const reserve = () => view.style.setProperty("--group-notes", `${box.offsetHeight}px`);
     reserve();
-    return observeResize(box, reserve);
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(reserve);
+    observer.observe(box);
+    return () => observer.disconnect();
   }, [gone]);
   // Errors and notes sit inside the conversation's section. The composer sticks to the bottom of the panel only
   // within that section, so a note above the section would push the section down and the composer's buttons with
   // it, off a short screen.
   const notes = (
-    <div className="group-notes" ref={notesBox}>
+    <div className="group-notes flow-root" ref={notesBox}>
       {room.error && (
         <FormMessage tone="error">
           {room.error} <button onClick={() => void room.reload()}>Retry</button>
@@ -408,7 +403,10 @@ export function GroupRoomView({
   );
   return (
     <div
-      className={bubbles ? "group-panel group-bubbles" : "group-panel"}
+      className={cn(
+        "group-panel min-h-[calc(44px+var(--group-chrome)+48px+var(--group-notes,0px))] flex-1 overflow-auto [container-type:size] [--group-chrome:76px] [padding:24px_clamp(16px,4vw,48px)] has-[.group-composer>.group-thread]:[--group-chrome:150px] phone:p-[16px] [&_.approval-card_.actions]:mb-0 [&_button:not(.send-button)]:px-3 [&_button:not(.send-button)]:py-[7px] [&_button:not(.send-button)]:text-[0.8125rem] [&>section]:max-w-[860px]",
+        bubbles && "group-bubbles",
+      )}
       ref={panel}
       style={bubbles ? { ["--solid-fill" as string]: GROUP_SOLID_FILL } : undefined}
     >
@@ -418,7 +416,7 @@ export function GroupRoomView({
           {notes}
           {state ? (
             <>
-              <div className="group-heading">
+              <div className="group-heading flex items-start justify-between gap-3 border-b border-line pb-3 phone:flex-col [&_button]:flex [&_button]:shrink-0 [&_button]:items-center [&_button]:gap-1.5 [&_h3]:m-0 [&_h3]:mb-1 [&_p]:m-0 [&_p]:text-[0.8125rem]">
                 <div>
                   <p className="muted">
                     {state.room.members
@@ -427,9 +425,13 @@ export function GroupRoomView({
                       )
                       .join(" · ")}
                   </p>
-                  {context?.purpose && <p className="group-purpose">{context.purpose}</p>}
+                  {context?.purpose && (
+                    <p className="group-purpose mt-1.5 text-ink [overflow-wrap:anywhere]">
+                      {context.purpose}
+                    </p>
+                  )}
                 </div>
-                <div className="group-heading-actions">
+                <div className="group-heading-actions flex flex-wrap justify-end gap-2 phone:justify-start phone:[&_button]:min-h-[44px]">
                   {context && (
                     <button onClick={() => setSettingsOpen(true)}>
                       <Icon name="gear" size={14} /> Group settings
@@ -457,7 +459,11 @@ export function GroupRoomView({
                   const noticeText =
                     typeof event.payload.text === "string" ? event.payload.text.trim() : "";
                   return noticeText ? (
-                    <p className="group-assignment group-notice" key={event.event_id} role="status">
+                    <p
+                      className="group-assignment group-notice mx-3 my-2 text-[0.8125rem] text-message-meta"
+                      key={event.event_id}
+                      role="status"
+                    >
                       {noticeText}
                     </p>
                   ) : null;
@@ -465,7 +471,10 @@ export function GroupRoomView({
                 const handoff = assignmentText(event, members);
                 if (handoff !== null)
                   return (
-                    <p className="group-assignment" key={event.event_id}>
+                    <p
+                      className="group-assignment mx-3 my-2 text-[0.8125rem] text-message-meta"
+                      key={event.event_id}
+                    >
                       {handoff}
                     </p>
                   );
@@ -480,17 +489,35 @@ export function GroupRoomView({
                   event.kind === "message.user" &&
                   (event.sender?.id || event.actor.id) === bootstrap.user.id;
                 const text = typeof event.payload.text === "string" ? event.payload.text : "";
+                const selected = replyToId === event.event_id;
                 return (
                   <article
-                    className={`group-message${replyToId === event.event_id ? " selected" : ""}${own ? " own" : ""}`}
+                    className={cn(
+                      "group-message rounded-lg border-b border-line px-[12px] py-[16px]",
+                      bubbles && "border-b-0 py-[10px]",
+                      own && "own",
+                      own && (!bubbles || selected) && "bg-user",
+                      own && bubbles && !selected && "bg-none",
+                      selected &&
+                        "selected bg-accent-soft shadow-[inset_3px_0_var(--accent)] outline-1 outline-brand",
+                      own &&
+                        bubbles &&
+                        "[&_.reply-bubbles]:items-end [&_.reply-bubbles>.reply-bubble]:rounded-[18px] [&_.reply-bubbles>.reply-bubble]:bg-user [&_.reply-bubbles>.reply-bubble:not(:first-child)]:rounded-se-lg [&_.reply-bubbles>.reply-bubble:not(:last-child)]:rounded-ee-lg [&_.reply-bubbles>.reply-bubble:last-child]:rounded-ee-[4px] [.conversation-panel[data-own-bubble='solid']_&_.reply-bubble]:[--accent:#fff] [.conversation-panel[data-own-bubble='solid']_&_.reply-bubble]:bg-[var(--solid-fill)] [.conversation-panel[data-own-bubble='solid']_&_.reply-bubble]:text-white [.conversation-panel[data-own-bubble='solid']_&_.reply-bubble_:not(pre)>code]:bg-black/22 [.conversation-panel[data-own-bubble='solid']_&_.reply-bubble_blockquote]:border-l-[color-mix(in_srgb,#fff_75%,transparent)] [.conversation-panel[data-own-bubble='solid']_&_.reply-bubble_blockquote]:text-inherit",
+                    )}
                     key={event.event_id}
                   >
-                    <div className="message-attribution">
-                      <span className="group-speaker">
+                    <div
+                      className={cn(
+                        "message-attribution flex justify-between gap-3 text-sm text-ink [&_time]:text-xs [&_time]:font-normal [&_time]:text-muted-text",
+                        bubbles && "mb-1.5 justify-start",
+                        bubbles && own && "justify-end",
+                      )}
+                    >
+                      <span className="group-speaker flex min-w-0 items-center gap-2">
                         {event.kind === "message.member" && avatar(member?.member_id)}
                         <strong>{author(event)}</strong>
                         {routine && (
-                          <span className="group-routine-tag">
+                          <span className="group-routine-tag rounded-full border border-line px-2 py-0 text-xs font-semibold text-muted-text">
                             {routine.failed ? "Routine failed" : "Routine"}
                           </span>
                         )}
@@ -498,14 +525,25 @@ export function GroupRoomView({
                       <When value={event.created_at * 1000} />
                     </div>
                     {inThread && previous?.payload.thread_id !== event.payload.thread_id && (
-                      <p className="group-thread-context">In thread with {describe(root)}</p>
+                      <p
+                        className={cn(
+                          "group-thread-context border-l-2 border-l-brand pl-2.5 text-[0.8125rem] text-message-meta",
+                          bubbles && own && "ms-auto block w-fit",
+                        )}
+                      >
+                        In thread with {describe(root)}
+                      </p>
                     )}
                     {/* In Bubbles each run of prose sits in a bubble and every other block keeps the column's
                         width, as in a chat with one assistant. The person's own bubbles sit at the trailing edge. */}
                     <MessageMarkdown text={text} bubbles={bubbles} />
                     {typeof event.payload.thread_id === "string" && (
                       <button
-                        className="group-reply"
+                        className={cn(
+                          "group-reply !border-0 !px-0 !py-0.5 text-[0.8125rem] text-brand hover:enabled:bg-transparent hover:enabled:text-brand phone:min-h-[44px]",
+                          bubbles && "mt-1",
+                          bubbles && own && "ms-auto block w-fit",
+                        )}
                         aria-label={`Reply in thread to ${describe(event)}`}
                         disabled={busy || !!pending || !writable}
                         onClick={() => {
@@ -521,61 +559,19 @@ export function GroupRoomView({
                 );
               })}
               {more && (
-                <button className="group-more" onClick={() => void room.reload()}>
+                <button className="group-more mt-3" onClick={() => void room.reload()}>
                   Load more messages
                 </button>
               )}
               {!messages.length && (
                 <p className="muted">Start a discussion. Use @handle to address an assistant.</p>
               )}
-              {state.driver_status?.pending_actions.map((actionItem) =>
-                actionItem.kind === "approval" ? (
-                  <div className="approval-card" key={actionItem.task_id}>
-                    <div className="group-requester">
-                      {avatar(actionItem.member_id)}
-                      <strong>{memberName(actionItem.member_id)} requests approval</strong>
-                    </div>
-                    <p>
-                      {actionItem.approval?.description ||
-                        actionItem.approval?.command ||
-                        "An assistant needs approval"}
-                    </p>
-                    <div className="actions">
-                      {(["once", "deny"] as const).map((choice) => (
-                        <button
-                          key={choice}
-                          disabled={busy || !writable}
-                          onClick={() =>
-                            void act(() =>
-                              request("POST /groups/:roomId/approve", {
-                                params: { roomId },
-                                body: {
-                                  taskId: actionItem.task_id,
-                                  memberId: actionItem.member_id ?? "",
-                                  generation: actionItem.execution_generation ?? 1,
-                                  requestId:
-                                    actionItem.request_id || actionItem.approval?.request_id || "",
-                                  choice,
-                                },
-                              }),
-                            )
-                          }
-                        >
-                          {choice === "once" ? "Allow once" : "Deny"}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                ) : (
-                  <p key={actionItem.task_id} className="capability-note">
-                    The last turn from {memberName(actionItem.member_id)} is unconfirmed. Open this
-                    group in the assistant's own app to review it before retrying.
-                  </p>
-                ),
-              )}
               {working.length > 0 && (
                 <div role="status" className="state-working">
-                  <ul className="group-activity" aria-label="Who is working">
+                  <ul
+                    className="group-activity mt-4 mb-0 flex list-none flex-col gap-2 p-0 [&_li]:flex [&_li]:items-center [&_li]:gap-2.5 [&_li>span:last-child]:flex [&_li>span:last-child]:min-w-0 [&_li>span:last-child]:flex-col [&_small]:text-xs [&_small]:text-muted-text"
+                    aria-label="Who is working"
+                  >
                     {working.map((line) => (
                       <li key={line.memberId}>
                         {avatar(line.memberId)}
@@ -589,21 +585,28 @@ export function GroupRoomView({
                 </div>
               )}
               <form
-                className="composer group-composer"
+                className="composer group-composer !sticky bottom-0 mt-5 !grid-cols-[minmax(0,1fr)] ![grid-template-areas:'thread'_'input'_'lead'] [&_.composer-tools]:ml-0 [&_.composer-tools]:justify-between [&_.composer-tools]:justify-self-stretch [&_.composer-tools]:pt-0 [&_.composer-tools]:pr-1 [&_.composer-tools]:pb-0.5 [&_.composer-tools]:pl-2.5 [&_textarea]:max-h-[min(200px,30vh,max(44px,calc(100cqh-var(--group-chrome)-var(--group-notes,0px))))]"
                 onSubmit={(event) => {
                   event.preventDefault();
                   void send();
                 }}
               >
                 {threadId && (
-                  <div className="group-thread" role="status">
-                    <span>
-                      <strong>Replying in thread</strong>
-                      <small>
+                  <div
+                    className="group-thread m-0 mb-2 flex items-start justify-between gap-3 border-b border-line py-2 text-[0.8125rem] text-message-meta [grid-area:thread]"
+                    role="status"
+                  >
+                    <span className="min-w-0">
+                      <strong className="block text-ink">Replying in thread</strong>
+                      <small className="mt-1 line-clamp-2 text-[inherit]">
                         {replyingTo ? describe(replyingTo) : "Earlier messages in this thread"}
                       </small>
                     </span>
-                    <button type="button" onClick={newTopic}>
+                    <button
+                      type="button"
+                      className="shrink-0 whitespace-nowrap !border-0 !px-1.5 !py-0.5 text-[0.8125rem] text-brand phone:min-h-[44px]"
+                      onClick={newTopic}
+                    >
                       New topic
                     </button>
                   </div>
@@ -613,7 +616,7 @@ export function GroupRoomView({
                 </label>
                 {suggesting && (
                   <ul
-                    className="mention-list"
+                    className="mention-list absolute bottom-[calc(100%+6px)] left-0 z-5 m-0 max-h-[220px] min-w-[220px] max-w-[calc(100%-24px)] list-none overflow-y-auto rounded-xl border border-line bg-surface p-1.5 shadow-[0_10px_30px_#0003]"
                     id={mentionList}
                     role="listbox"
                     aria-label="Assistants in this group"
@@ -622,6 +625,7 @@ export function GroupRoomView({
                       <li
                         key={member.member_id}
                         id={`${mentionList}-${member.member_id}`}
+                        className="flex cursor-pointer items-baseline gap-2 rounded-lg px-2.5 py-2 text-sm aria-selected:bg-accent-soft [&_small]:text-muted-text"
                         role="option"
                         aria-selected={member === chosen}
                         onPointerDown={(event) => event.preventDefault()}
@@ -694,12 +698,16 @@ export function GroupRoomView({
                   }}
                   enterKeyHint={enterSends ? "send" : "enter"}
                 />
-                <div className="composer-tools">
-                  <span id="group-status" role="status" className="group-status">
+                <div className="composer-tools flex items-center gap-1 justify-self-start [grid-area:lead]">
+                  <span
+                    id="group-status"
+                    role="status"
+                    className="group-status text-[0.8125rem] text-muted-text"
+                  >
                     {status}
                   </span>
                   {pending ? (
-                    <div className="group-retry-actions">
+                    <div className="group-retry-actions flex flex-wrap gap-2">
                       <button type="submit" className="primary" disabled={busy || !writable}>
                         Retry same saved message
                       </button>
@@ -720,7 +728,7 @@ export function GroupRoomView({
                   ) : (
                     <button
                       type="submit"
-                      className="send-button"
+                      className="send-button grid h-[44px] w-[44px] shrink-0 place-items-center rounded-full border-0 bg-brand p-0 text-surface hover:enabled:bg-brand hover:enabled:brightness-110 disabled:bg-line disabled:text-muted-text disabled:opacity-100"
                       aria-label={busy ? "Sending…" : "Send to group"}
                       disabled={busy || !writable || !draft.trim()}
                     >

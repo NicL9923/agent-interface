@@ -134,7 +134,7 @@ describe("SQLite retention, read-path non-mutation, and batched queries", () => 
   it("prunes 90-day settled history while keeping recent rows, uncertain submissions, and live participants", () => {
     const store = new Store(":memory:");
     cleanups.push(async () => store.close());
-    store.user({ id: "one", name: "One", email: "one@example.invalid" });
+    store.accounts.user({ id: "one", name: "One", email: "one@example.invalid" });
     const db = (
       store as unknown as {
         db: {
@@ -209,16 +209,18 @@ describe("SQLite retention, read-path non-mutation, and batched queries", () => 
       recentTs,
     );
 
-    store.pruneRetention(now);
+    store.retention.pruneRetention(now);
 
-    expect(store.submission("old-settled")).toBeUndefined();
-    expect(store.submission("old-uncertain")?.receipt.status).toBe("uncertain");
-    expect(store.submission("recent-settled")?.receipt.status).toBe("accepted");
-    expect(store.groupSenders("g1", ["gm-old", "gm-new"])).toEqual(new Map([["gm-new", "one"]]));
-    expect(store.groupSenders("g1", [])).toEqual(new Map());
-    expect(store.participants("run-old")).toEqual([]);
-    expect(store.participants("run-uncertain")).toEqual(["one"]);
-    expect(store.participants("run-event")).toEqual(["one"]);
+    expect(store.submissions.submission("old-settled")).toBeUndefined();
+    expect(store.submissions.submission("old-uncertain")?.receipt.status).toBe("uncertain");
+    expect(store.submissions.submission("recent-settled")?.receipt.status).toBe("accepted");
+    expect(store.submissions.groupSenders("g1", ["gm-old", "gm-new"])).toEqual(
+      new Map([["gm-new", "one"]]),
+    );
+    expect(store.submissions.groupSenders("g1", [])).toEqual(new Map());
+    expect(store.submissions.participants("run-old")).toEqual([]);
+    expect(store.submissions.participants("run-uncertain")).toEqual(["one"]);
+    expect(store.submissions.participants("run-event")).toEqual(["one"]);
     const remainingApprovals = db
       .prepare("SELECT COUNT(*) AS n FROM approval_attribution")
       .get() as { n: number };
@@ -261,7 +263,7 @@ describe("SQLite retention, read-path non-mutation, and batched queries", () => 
     key("groupXsend:g1:req-other", "m-old");
     key("settlement_backfill", "m-old");
 
-    store.pruneRetention(now);
+    store.retention.pruneRetention(now);
 
     expect(
       (
@@ -277,12 +279,24 @@ describe("SQLite retention, read-path non-mutation, and batched queries", () => 
   it("filters expired native sessions on read without mutating native_sessions until pruneRetention", () => {
     const store = new Store(":memory:");
     cleanups.push(async () => store.close());
-    store.user({ id: "one", name: "One", email: "one@example.invalid" });
+    store.accounts.user({ id: "one", name: "One", email: "one@example.invalid" });
     const now = Date.now();
-    store.nativeSession("live-hash", "one", now + 60_000);
-    store.nativeSession("expired-hash", "one", now + 60_000);
-    store.registerNativeDevice("one", "live-hash", "dev-live", "a".repeat(64), "production");
-    store.registerNativeDevice("one", "expired-hash", "dev-old", "b".repeat(64), "production");
+    store.accounts.nativeSession("live-hash", "one", now + 60_000);
+    store.accounts.nativeSession("expired-hash", "one", now + 60_000);
+    store.devices.registerNativeDevice(
+      "one",
+      "live-hash",
+      "dev-live",
+      "a".repeat(64),
+      "production",
+    );
+    store.devices.registerNativeDevice(
+      "one",
+      "expired-hash",
+      "dev-old",
+      "b".repeat(64),
+      "production",
+    );
 
     const db = (
       store as unknown as {
@@ -300,15 +314,19 @@ describe("SQLite retention, read-path non-mutation, and batched queries", () => 
     );
 
     // Read-path queries must exclude expired devices without deleting the session row.
-    expect(store.nativeDevices("one", "production").map((d) => d.deviceId)).toEqual(["dev-live"]);
-    expect(store.allNativeDevices("production").map((d) => d.deviceId)).toEqual(["dev-live"]);
+    expect(store.devices.nativeDevices("one", "production").map((d) => d.deviceId)).toEqual([
+      "dev-live",
+    ]);
+    expect(store.devices.allNativeDevices("production").map((d) => d.deviceId)).toEqual([
+      "dev-live",
+    ]);
     const beforePrune = db
       .prepare("SELECT COUNT(*) AS n FROM native_sessions WHERE hash=?")
       .get("expired-hash") as { n: number };
     expect(beforePrune.n).toBe(1);
 
     // Retention sweep actually removes the expired native session and device.
-    store.pruneRetention(now);
+    store.retention.pruneRetention(now);
     const afterPrune = db
       .prepare("SELECT COUNT(*) AS n FROM native_sessions WHERE hash=?")
       .get("expired-hash") as { n: number };
@@ -430,7 +448,7 @@ describe("per-user SSE stream cap and bounded computer viewers", () => {
     await app.register(cookie);
     await app.register(websocket);
     await installAuth(app, store, config);
-    await installComputerRoutes(app, config, store, runtime, () => false);
+    await installComputerRoutes(app, config, store, runtime);
     cleanups.push(async () => {
       await app.close();
       store.close();

@@ -12,8 +12,8 @@ afterEach(() => stores.splice(0).forEach((store) => store.close()));
 function setup() {
   const store = new Store(":memory:");
   stores.push(store);
-  store.user({ id: "one", name: "One", email: "one@example.test" });
-  store.user({ id: "two", name: "Two", email: "two@example.test" });
+  store.accounts.user({ id: "one", name: "One", email: "one@example.test" });
+  store.accounts.user({ id: "two", name: "Two", email: "two@example.test" });
   return store;
 }
 it("stores account-specific pointers and deduplicates original references without copying answers", () => {
@@ -24,13 +24,13 @@ it("stores account-specific pointers and deduplicates original references withou
     sessionId: "session-1",
     title: "Dinners",
   };
-  const item = store.saveItem("one", pointer);
-  expect(store.saveItem("one", pointer).id).toBe(item.id);
-  expect(store.savedItems("two")).toEqual([]);
-  store.deleteSavedItem("two", item.id);
-  expect(store.savedItems("one")).toHaveLength(1);
-  store.deleteSavedItem("one", item.id);
-  expect(store.savedItems("one")).toEqual([]);
+  const item = store.personalState.saveItem("one", pointer);
+  expect(store.personalState.saveItem("one", pointer).id).toBe(item.id);
+  expect(store.personalState.savedItems("two")).toEqual([]);
+  store.personalState.deleteSavedItem("two", item.id);
+  expect(store.personalState.savedItems("one")).toHaveLength(1);
+  store.personalState.deleteSavedItem("one", item.id);
+  expect(store.personalState.savedItems("one")).toEqual([]);
 });
 it("handles overnight quiet windows in the person’s timezone, including DST transitions", () => {
   const settings = {
@@ -52,13 +52,13 @@ it("handles overnight quiet windows in the person’s timezone, including DST tr
 });
 it("keeps a fixed digest across retries and acknowledges each device independently", async () => {
   const store = setup();
-  store.savePreferences("one", {
+  store.personalState.savePreferences("one", {
     ...defaultPreferences,
     notifications: { timezone: "UTC", batchMinutes: 5 },
   });
-  store.participate("run", "one");
+  store.submissions.participate("run", "one");
   for (const id of ["first", "second"])
-    store.recordEvents(
+    store.events.recordEvents(
       [
         {
           id,
@@ -72,7 +72,7 @@ it("keeps a fixed digest across retries and acknowledges each device independent
       id,
     );
   for (const endpoint of ["https://push.test/ok", "https://push.test/retry"])
-    store.subscribe("one", { endpoint, keys: { p256dh: "key", auth: "key" } });
+    store.notifications.subscribe("one", { endpoint, keys: { p256dh: "key", auth: "key" } });
   const payloads: { endpoint: string; payload: string }[] = [];
   const runtime = fakeRuntime({
     capabilities: async () =>
@@ -102,7 +102,7 @@ it("keeps a fixed digest across retries and acknowledges each device independent
   await worker.tick();
   expect(payloads).toHaveLength(2);
   const tag = JSON.parse(payloads[0].payload).tag;
-  store.recordEvents(
+  store.events.recordEvents(
     [
       {
         id: "new",
@@ -120,7 +120,7 @@ it("keeps a fixed digest across retries and acknowledges each device independent
   expect(payloads).toHaveLength(3);
   expect(JSON.parse(payloads[2].payload).tag).toBe(tag);
   expect(JSON.parse(payloads[2].payload).title).toBe("2 updates from 2 assistants");
-  expect(store.outbox()).toHaveLength(1);
+  expect(store.notifications.outbox()).toHaveLength(1);
 });
 it("defers approval notifications through quiet hours without marking them delivered", async () => {
   const store = setup();
@@ -131,7 +131,7 @@ it("defers approval notifications through quiet hours without marking them deliv
     minute: "2-digit",
     hourCycle: "h23",
   }).format(now);
-  store.savePreferences("one", {
+  store.personalState.savePreferences("one", {
     ...defaultPreferences,
     notifications: {
       timezone: "UTC",
@@ -140,8 +140,8 @@ it("defers approval notifications through quiet hours without marking them deliv
       batchMinutes: 0,
     },
   });
-  store.participate("run", "one");
-  store.recordEvents(
+  store.submissions.participate("run", "one");
+  store.events.recordEvents(
     [
       {
         id: "decision",
@@ -154,7 +154,7 @@ it("defers approval notifications through quiet hours without marking them deliv
     ],
     "1",
   );
-  store.subscribe("one", {
+  store.notifications.subscribe("one", {
     endpoint: "https://push.test/one",
     keys: { p256dh: "key", auth: "key" },
   });
@@ -176,11 +176,11 @@ it("defers approval notifications through quiet hours without marking them deliv
   );
   await worker.tick();
   expect(sends).toBe(0);
-  expect(store.outbox()).toHaveLength(1);
-  store.savePreferences("one", defaultPreferences);
+  expect(store.notifications.outbox()).toHaveLength(1);
+  store.personalState.savePreferences("one", defaultPreferences);
   await worker.tick();
   expect(sends).toBe(1);
-  expect(store.outbox()).toHaveLength(0);
+  expect(store.notifications.outbox()).toHaveLength(0);
 });
 it("does not mistake completed transport or shell exit zero for a confirmed external action", () => {
   const call: ToolCall = {
@@ -208,12 +208,12 @@ it("keeps the end of long tool output available inside a scrollable receipt", ()
 });
 it("does not lose an accessible update when another member’s bot is revoked from its digest", async () => {
   const store = setup();
-  store.savePreferences("one", {
+  store.personalState.savePreferences("one", {
     ...defaultPreferences,
     notifications: { timezone: "UTC", batchMinutes: 5 },
   });
-  store.participate("run", "one");
-  store.recordEvents(
+  store.submissions.participate("run", "one");
+  store.events.recordEvents(
     [
       {
         id: "public",
@@ -237,9 +237,9 @@ it("does not lose an accessible update when another member’s bot is revoked fr
   store.db
     .prepare("UPDATE outbox SET payload=json_set(payload,'$.queuedAt',?)")
     .run(Date.now() - 600000);
-  store.deliveryGroups();
-  store.savePresentation("private", { ownerId: "two", shared: false });
-  store.subscribe("one", {
+  store.notifications.deliveryGroups();
+  store.presentations.savePresentation("private", { ownerId: "two", shared: false });
+  store.notifications.subscribe("one", {
     endpoint: "https://push.test/one",
     keys: { p256dh: "key", auth: "key" },
   });
@@ -263,7 +263,7 @@ it("does not lose an accessible update when another member’s bot is revoked fr
   expect(payloads).toHaveLength(1);
   expect(payloads[0]).toContain("Public update");
   expect(payloads[0]).not.toContain("Private secret title");
-  expect(store.outbox()).toHaveLength(0);
+  expect(store.notifications.outbox()).toHaveLength(0);
 });
 
 it("labels familiar routine results and keeps unfamiliar Hermes outcomes visible", () => {

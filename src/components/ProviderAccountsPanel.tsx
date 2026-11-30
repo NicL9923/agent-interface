@@ -12,7 +12,7 @@ import { FormMessage } from "./ui/form-message";
 import { Icon } from "./Icon";
 import { ProviderIcon } from "./ProviderIcon";
 import { ProviderConnectDialog } from "./ProviderConnectDialog";
-import "./provider-accounts.css";
+import { cn } from "../lib/utils";
 
 const stateLabels: Record<ProviderAccount["state"], string> = {
   connected: "Connected",
@@ -169,21 +169,31 @@ export function ProviderAccountsPanel({ onChanged }: { onChanged?: () => void })
   const methods = data?.methods ?? [];
   const featuredHarnesses: NativeHarnessKind[] = ["codex", "claude-code"];
 
+  const statePill = (state: string) =>
+    cn(
+      "provider-state-pill inline-flex items-center gap-[5px] whitespace-nowrap rounded-full border border-line px-2 py-0.5 text-xs font-semibold text-muted-text",
+      (state === "connected" || state === "update") && "border-brand bg-accent-soft text-brand",
+      (state === "invalid" || state === "unavailable") && "border-current text-danger",
+    );
+
   const renderAccount = (account: ProviderAccount) => {
     const busy = busyAction?.id === account.id;
     const busyKind = busy ? busyAction.kind : null;
     return (
-      <article className="provider-account-card" key={account.id}>
-        <div className="provider-account-head">
-          <div className="provider-account-title">
+      <article
+        className="provider-account-card grid gap-2.5 rounded-xl border border-line bg-surface px-3.5 py-3"
+        key={account.id}
+      >
+        <div className="provider-account-head flex items-center justify-between gap-2.5">
+          <div className="provider-account-title flex min-w-0 items-center gap-2 [&_strong]:[overflow-wrap:anywhere]">
             <ProviderIcon provider={account.vendor} harness={account.harnesses[0]} size={18} />
             <strong>{account.label}</strong>
           </div>
-          <span className="provider-state-pill" data-state={account.state}>
+          <span className={statePill(account.state)} data-state={account.state}>
             {stateLabels[account.state]}
           </span>
         </div>
-        <div className="provider-account-meta">
+        <div className="provider-account-meta flex flex-wrap gap-x-3 gap-y-1.5 text-[0.8125rem] text-muted-text">
           <span>{account.harnesses.map(harnessLabel).join(", ")}</span>
           <span>{sourceSummary(account)}</span>
           {account.accountLabel && <span>{account.accountLabel}</span>}
@@ -193,7 +203,7 @@ export function ProviderAccountsPanel({ onChanged }: { onChanged?: () => void })
         </div>
         {account.detail && <p className="muted">{account.detail}</p>}
         {removingId === account.id ? (
-          <div className="provider-account-actions">
+          <div className="provider-account-actions flex flex-wrap gap-2 [&_button]:inline-flex [&_button]:items-center [&_button]:justify-center [&_button]:gap-1.5">
             <Button
               ref={confirmRemoveRef}
               type="button"
@@ -220,7 +230,7 @@ export function ProviderAccountsPanel({ onChanged }: { onChanged?: () => void })
             </Button>
           </div>
         ) : (
-          <div className="provider-account-actions">
+          <div className="provider-account-actions flex flex-wrap gap-2 [&_button]:inline-flex [&_button]:items-center [&_button]:justify-center [&_button]:gap-1.5">
             {account.canManage &&
               account.source === "cli_login" &&
               account.state !== "connected" && (
@@ -291,7 +301,7 @@ export function ProviderAccountsPanel({ onChanged }: { onChanged?: () => void })
         )}
         {renamingId === account.id && (
           <form
-            className="provider-rotate-form"
+            className="provider-rotate-form flex flex-wrap items-center gap-2 border-t border-line pt-1.5 [&_input]:min-w-[180px] [&_input]:flex-1"
             onSubmit={(event) => void renameAccount(event, account)}
           >
             <Input
@@ -314,7 +324,7 @@ export function ProviderAccountsPanel({ onChanged }: { onChanged?: () => void })
         )}
         {rotatingId === account.id && (
           <form
-            className="provider-rotate-form"
+            className="provider-rotate-form flex flex-wrap items-center gap-2 border-t border-line pt-1.5 [&_input]:min-w-[180px] [&_input]:flex-1"
             onSubmit={(event) => void rotateKey(event, account)}
           >
             <Input
@@ -340,8 +350,8 @@ export function ProviderAccountsPanel({ onChanged }: { onChanged?: () => void })
   };
 
   return (
-    <div className="provider-accounts-panel">
-      <div className="provider-toolbar">
+    <div className="provider-accounts-panel grid gap-4 [&>div>button]:inline-flex [&>div>button]:items-center [&>div>button]:justify-center [&>div>button]:gap-1.5">
+      <div className="provider-toolbar flex items-start justify-between gap-3 [&_p]:m-0">
         <p className="muted">
           Connect Codex, Claude Code, and other model providers using CLI sign-ins or encrypted API
           keys.
@@ -366,15 +376,18 @@ export function ProviderAccountsPanel({ onChanged }: { onChanged?: () => void })
       )}
       {data && (
         <>
-          <div className="provider-quick-grid">
+          <div className="provider-quick-grid grid grid-cols-[repeat(auto-fit,minmax(180px,1fr))] gap-2.5">
             {featuredHarnesses.map((harnessId) => {
               const info = methods.find((item) => item.harness === harnessId);
               const connectedCount = accounts.filter(
                 (item) => item.harnesses.includes(harnessId) && item.state === "connected",
               ).length;
               return (
-                <div className="provider-quick-card" key={harnessId}>
-                  <div className="provider-quick-card-head">
+                <div
+                  className="provider-quick-card grid grid-rows-[auto_1fr_auto] gap-2.5 rounded-xl border border-line bg-surface px-3.5 py-3 [&_button]:inline-flex [&_button]:min-h-10 [&_button]:w-full [&_button]:items-center [&_button]:justify-center [&_button]:gap-1.5 [&_button]:px-2.5 [&_button]:py-2 [&_p]:m-0 [&_p]:text-[0.8125rem] [&_p]:leading-[1.45] [&_p]:text-muted-text"
+                  key={harnessId}
+                >
+                  <div className="provider-quick-card-head flex items-center gap-2 [&_strong]:text-[0.9375rem]">
                     <ProviderIcon harness={harnessId} size={18} />
                     <strong>{info?.displayName ?? harnessLabel(harnessId)}</strong>
                   </div>
@@ -405,9 +418,9 @@ export function ProviderAccountsPanel({ onChanged }: { onChanged?: () => void })
             </Button>
           </div>
           {methods.length > 0 && (
-            <section className="provider-cli-section" aria-label="Provider CLIs">
+            <section className="provider-cli-section grid gap-2.5" aria-label="Provider CLIs">
               <h3 className="settings-heading">Provider CLIs</h3>
-              <div className="provider-cli-list">
+              <div className="provider-cli-list grid gap-2">
                 {methods.map((method) => {
                   const update = method.update;
                   const updating =
@@ -419,9 +432,12 @@ export function ProviderAccountsPanel({ onChanged }: { onChanged?: () => void })
                     update.canUpdate,
                   );
                   return (
-                    <div className="provider-cli-row" key={method.harness}>
-                      <div className="provider-cli-info">
-                        <div className="provider-account-title">
+                    <div
+                      className="provider-cli-row flex flex-wrap items-center justify-between gap-3 rounded-xl border border-line bg-surface px-3.5 py-2.5"
+                      key={method.harness}
+                    >
+                      <div className="provider-cli-info grid min-w-0 gap-0.5">
+                        <div className="provider-account-title flex min-w-0 items-center gap-2 [&_strong]:[overflow-wrap:anywhere]">
                           <ProviderIcon
                             provider={method.vendor}
                             harness={method.harness}
@@ -429,7 +445,9 @@ export function ProviderAccountsPanel({ onChanged }: { onChanged?: () => void })
                           />
                           <strong>{method.displayName}</strong>
                           {method.cliVersion && (
-                            <span className="provider-cli-version">v{method.cliVersion}</span>
+                            <span className="provider-cli-version font-mono text-xs text-muted-text">
+                              v{method.cliVersion}
+                            </span>
                           )}
                         </div>
                         <small className="muted">
@@ -442,7 +460,7 @@ export function ProviderAccountsPanel({ onChanged }: { onChanged?: () => void })
                                 : "Installed"}
                         </small>
                       </div>
-                      <div className="provider-cli-actions">
+                      <div className="provider-cli-actions flex items-center gap-2">
                         {canUpdate && (
                           <Button
                             type="button"
@@ -460,17 +478,17 @@ export function ProviderAccountsPanel({ onChanged }: { onChanged?: () => void })
                           </Button>
                         )}
                         {!canUpdate && update?.updateAvailable && update.latestVersion && (
-                          <span className="provider-state-pill" data-state="update">
+                          <span className={statePill("update")} data-state="update">
                             v{update.latestVersion} available
                           </span>
                         )}
                         {!update?.updateAvailable && method.cliAvailable && (
-                          <span className="provider-state-pill" data-state="connected">
+                          <span className={statePill("connected")} data-state="connected">
                             {update?.latestVersion ? "Up to date" : "Ready"}
                           </span>
                         )}
                         {!method.cliAvailable && (
-                          <span className="provider-state-pill" data-state="unavailable">
+                          <span className={statePill("unavailable")} data-state="unavailable">
                             Unavailable
                           </span>
                         )}
@@ -482,13 +500,13 @@ export function ProviderAccountsPanel({ onChanged }: { onChanged?: () => void })
             </section>
           )}
           {personal.length > 0 && (
-            <section className="provider-account-list" aria-label="Your accounts">
+            <section className="provider-account-list grid gap-2.5" aria-label="Your accounts">
               <h3 className="settings-heading">Yours</h3>
               {personal.map(renderAccount)}
             </section>
           )}
           {household.length > 0 && (
-            <section className="provider-account-list" aria-label="Household accounts">
+            <section className="provider-account-list grid gap-2.5" aria-label="Household accounts">
               <h3 className="settings-heading">Household</h3>
               {household.map(renderAccount)}
             </section>

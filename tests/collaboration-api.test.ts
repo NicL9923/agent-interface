@@ -301,7 +301,7 @@ it("names the household member who sent each group message, and nobody for messa
   sent = s.groupRequest.mock.calls
     .map(([input]) => input)
     .find((input) => input.operation === "send").requestId;
-  s.store.user({ id: "one", name: "Nicolas", email: "one@example.invalid" });
+  s.store.accounts.user({ id: "one", name: "Nicolas", email: "one@example.invalid" });
   for (const tail of ["", "&state=1"]) {
     const events = (
       await s.app.inject({ url: `/api/groups/shared/log?since=0${tail}`, headers: s.headers })
@@ -315,7 +315,7 @@ it("names the household member who sent each group message, and nobody for messa
 });
 it("previews each room by its newest message, reading a room again only when it moves", async () => {
   const s = await fixture();
-  s.store.user({ id: "one", name: "Nicolas", email: "one@example.invalid" });
+  s.store.accounts.user({ id: "one", name: "Nicolas", email: "one@example.invalid" });
   const event = (seq: number, kind: string, actorId: string, text: string, extra: object = {}) => ({
     event_id: `e${seq}`,
     seq,
@@ -373,7 +373,7 @@ it("previews each room by its newest message, reading a room again only when it 
     { text: "Thanks!", at: new Date(1_790_000_005_000).toISOString(), author: "Household member" },
     undefined,
   ]);
-  s.store.attributeGroupMessage("shared", "e5", "one");
+  s.store.submissions.attributeGroupMessage("shared", "e5", "one");
   expect(
     (await s.app.inject({ url: "/api/groups", headers: s.headers })).json().rooms[0].latest.author,
   ).toBe("You");

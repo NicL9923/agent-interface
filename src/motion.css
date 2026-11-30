@@ -342,6 +342,7 @@
 }
 
 @keyframes palette-in { from { opacity: 0; transform: translateY(-8px) scale(0.98); } }
+@keyframes palette-up { from { transform: translateY(30%); opacity: 0.5; } }
 @keyframes settings-in { from { opacity: 0; transform: translateY(16px) scale(0.98); } }
 @keyframes bot-menu-in { from { opacity: 0; transform: scale(0.96); } }
 @keyframes dock-in { from { opacity: 0; transform: translateY(6px); } }
@@ -393,4 +394,18 @@
 @keyframes nav-recede { to { transform: translateX(-28%); opacity: 0.6; } }
 @keyframes nav-leave { to { transform: translateX(100%); } }
 @keyframes nav-return { from { transform: translateX(-28%); opacity: 0.6; } }
+@keyframes talk-level { 0%, 100% { height: 6px; } 50% { height: 20px; } }
+@keyframes talk-wait { 0%, 100% { opacity: 0.35; } 50% { opacity: 1; } }
+@keyframes run-pulse { 50% { box-shadow: inset 0 0 0 5px var(--run-color); } }
+@keyframes attachment-in { from { opacity: 0; transform: scale(0.92); } }
+@keyframes attachment-fade { from { opacity: 0; } }
+@keyframes message-found {
+  0%, 40% { box-shadow: 0 0 0 3px var(--accent); background-color: var(--accent-soft); }
+  100% { box-shadow: 0 0 0 3px transparent; }
+}
+@keyframes voice-pulse { 50% { opacity: 0.3; transform: scale(1.1); } }
+@keyframes settings-up { from { transform: translateY(40%); opacity: 0.4; } }
+@keyframes skeleton-sweep { from { background-position: 100% 0; } to { background-position: 0 0; } }
+@keyframes activity-breathe { 50% { opacity: 0.35; } }
+@keyframes panel-loading-in { from { opacity: 0; } }
 }

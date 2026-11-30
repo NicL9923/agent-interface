@@ -4,7 +4,6 @@ import XCTest
 /// and Hermes; they establish native behavior, not a provider's real limits.
 @MainActor final class UsageFlowTests: XCTestCase {
   override func setUp() { continueAfterFailure = false }
-  private let chatgptKey = String(repeating: "c", count: 32)
   private func launch(dark: Bool = false) -> XCUIApplication {
     let app = XCUIApplication()
     if dark { app.launchEnvironment["AGENT_INTERFACE_UI_THEME"] = "dark" }
@@ -27,11 +26,6 @@ import XCTest
   private func dismissDialog(_ app: XCUIApplication) {
     app.otherElements["PopoverDismissRegion"].coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.95)).tap()
     XCTAssertTrue(app.popovers.firstMatch.waitForDisappearance(timeout: 5), app.debugDescription)
-  }
-  private func openUsage(_ app: XCUIApplication) {
-    app.profileMenu.tapWhenReady(timeout: 15)
-    app.profileMenuItem("Usage").tapWhenReady()
-    XCTAssertTrue(app.staticTexts["ChatGPT"].waitForExistence(timeout: 10), app.debugDescription)
   }
 
   func testProfileMenuListsUsageSettingsAndSignOutAndUsageShowsTheAccounts() throws {
@@ -67,25 +61,6 @@ import XCTest
     app.profileMenuItem("Usage").tapWhenReady()
     XCTAssertTrue(app.staticTexts["ChatGPT"].waitForExistence(timeout: 10), app.debugDescription)
     try capture("usage-sheet-dark")
-  }
-
-  func testSpendingABankedResetAsksFirstAndReportsTheOutcome() throws {
-    let app = launch()
-    openUsage(app)
-    let reset = app.buttons["usage.reset.\(chatgptKey)"]
-    XCTAssertTrue(app.staticTexts["2 banked resets"].exists)
-    reset.tapWhenReady()
-    XCTAssertTrue(app.staticTexts["Use a banked reset?"].waitForExistence(timeout: 5), app.debugDescription)
-    XCTAssertTrue(app.staticTexts["This restores this account's session and weekly limits now. You'll have 1 left."].exists)
-    try capture("usage-reset-confirm")
-    dismissDialog(app)
-    XCTAssertTrue(app.staticTexts["2 banked resets"].waitForExistence(timeout: 5), "Cancel spends nothing")
-    XCTAssertFalse(app.staticTexts["usage.outcome.\(chatgptKey)"].exists)
-    reset.tapWhenReady()
-    app.popovers.buttons["usage.confirmReset"].firstMatch.tapWhenReady()
-    XCTAssertTrue(app.staticTexts["Limits reset. 1 banked reset left."].waitForExistence(timeout: 10), app.debugDescription)
-    XCTAssertTrue(app.staticTexts["1 banked reset"].exists, "The account is replaced by the one the server returned")
-    try capture("usage-reset-done")
   }
 
   func testSignOutFromTheProfileMenuAsksBeforeSigningOut() throws {

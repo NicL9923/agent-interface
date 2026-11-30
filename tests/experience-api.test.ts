@@ -1,5 +1,4 @@
 import {
-  approvalFixture,
   botFixture,
   experienceRequester,
   memoryFixture,
@@ -52,10 +51,6 @@ async function setup(etags = false) {
         },
       ],
       activity: { state: "blocked" },
-      approvals: [
-        approvalFixture({ id: "pending" }),
-        approvalFixture({ id: "resolved", status: "approved" }),
-      ],
       attention: [
         { id: "clarify", kind: "clarify", title: "Which day?", detail: "Confirm Saturday" },
       ],
@@ -166,7 +161,7 @@ it("authenticates profile memory reads, protects edits and validates native prof
 it("builds Today from canonical activity and attention without hiding unavailable assistants", async () => {
   const s = await setup();
   const since = new Date(Date.now() - 3600000).toISOString();
-  s.store.recordEvents(
+  s.store.events.recordEvents(
     [
       {
         id: "event",
@@ -196,7 +191,6 @@ it("builds Today from canonical activity and attention without hiding unavailabl
   expect(today.events.map((x: { id: string }) => x.id)).toEqual(["event"]);
   // Web and iOS show a result as one plain line.
   expect(today.events[0].body).toBe("Fence Post · State · North · Set");
-  expect(today.items[0].approvals.map((x: { id: string }) => x.id)).toEqual(["pending"]);
   expect(today.items[0].attention[0].id).toBe("clarify");
   expect(today.items[0].files[0].name).toBe("plan.pdf");
   expect(today.unavailableBots).toEqual(["offline"]);
@@ -234,7 +228,6 @@ it("builds a recap from a recent window and its earlier file context, reading ev
     botId: "ranch",
     messages: [{ id: "reply", role: "assistant", text: "Fence is up.", createdAt: at }],
     activity: { state: "idle" },
-    approvals: [],
     files: [],
     window: {
       earlier: 40,
@@ -333,7 +326,6 @@ describe("an assistant whose read outlasts TODAY_WAIT_MS", () => {
       botId: "ranch",
       botName: "Ranch",
       activity: { state: "idle" },
-      approvals: [],
       attention: [],
       files: [],
       pending: true,
@@ -344,7 +336,6 @@ describe("an assistant whose read outlasts TODAY_WAIT_MS", () => {
     const next = await s.app.inject({ url: "/api/today", headers: s.first });
     expect(ranch(next.json())).toMatchObject({
       activity: { state: "blocked" },
-      approvals: [{ id: "pending" }],
       files: [{ name: "plan.pdf" }],
     });
     expect(ranch(next.json())).not.toHaveProperty("pending");
@@ -372,7 +363,6 @@ describe("an assistant whose read outlasts TODAY_WAIT_MS", () => {
     // The settled recap is reused, but even its light read of the current state is slow.
     expect(ranch(await today(s))).toMatchObject({
       activity: { state: "working" },
-      approvals: [],
       pending: true,
       files: [{ name: "plan.pdf" }],
       latestMessage: { id: "reply" },
@@ -436,7 +426,6 @@ it("shows the latest reply on Today, never a progress line that came after it", 
       ({
         botId: "ranch",
         activity: { state: "working" },
-        approvals: [],
         files: [],
         messages: [
           { id: "reply", role: "assistant", text: "Fence is up.", createdAt: at },
@@ -504,11 +493,11 @@ it("never reuses a recap redacted under privacy that changed while it was read",
   const lastMessage = { text: "Done", at: new Date(Date.now() - 60000).toISOString() };
   // One assistant is already private, so the redactor waits for roster names after deciding
   // what to hide. Another becomes private during that wait.
-  s.store.savePresentation("secret", { shared: false, ownerId: "someone-else" });
+  s.store.presentations.savePresentation("secret", { shared: false, ownerId: "someone-else" });
   let lists = 0;
   s.runtime.listBots = vi.fn(async () => {
     if (++lists === 2)
-      s.store.savePresentation("ledger", { shared: false, ownerId: "someone-else" });
+      s.store.presentations.savePresentation("ledger", { shared: false, ownerId: "someone-else" });
     return [
       {
         id: "ranch",
@@ -542,7 +531,6 @@ it("revalidates an unchanged Today as 304 although each read has a new check tim
     botId: id,
     messages: [{ id: "reply", role: "assistant", text: "Gate fixed", createdAt }],
     activity: { state: "idle" },
-    approvals: [],
     attention: [],
     files: [],
   }));
@@ -567,7 +555,7 @@ it("revalidates an unchanged Today as 304 although each read has a new check tim
   });
   expect(unchanged.statusCode).toBe(304);
   expect(unchanged.body).toBe("");
-  s.store.recordEvents(
+  s.store.events.recordEvents(
     [
       {
         id: "late",
@@ -677,14 +665,14 @@ it("fences routine edits during a trial and stops rereading terminal trial histo
   const { assertRoutineEditable } = await import("../src/server/experience.js");
   const s = await setup(),
     requestId = randomUUID();
-  s.store.rememberRoutineTrial(requestId, "first", "routine", "ranch");
+  s.store.routines.rememberRoutineTrial(requestId, "first", "routine", "ranch");
   s.receipt.mockReturnValueOnce(runReceiptFixture({ status: "accepted", requestId }));
   await expect(assertRoutineEditable(s.runtime, s.store, "routine", "ranch")).rejects.toMatchObject(
     { statusCode: 409 },
   );
   s.receipt.mockReturnValueOnce(runReceiptFixture({ status: "completed", requestId }));
   await assertRoutineEditable(s.runtime, s.store, "routine", "ranch");
-  expect(s.store.routineTrials("routine")).toEqual([]);
+  expect(s.store.routines.routineTrials("routine")).toEqual([]);
   const count = s.experienceRequest.mock.calls.length;
   await assertRoutineEditable(s.runtime, s.store, "routine", "ranch");
   expect(s.experienceRequest.mock.calls.length).toBe(count);
@@ -693,7 +681,7 @@ it("fences only the assistant whose routine runs a trial, when another assistant
   const { assertRoutineEditable } = await import("../src/server/experience.js");
   const s = await setup(),
     requestId = randomUUID();
-  s.store.rememberRoutineTrial(requestId, "first", "routine", "private");
+  s.store.routines.rememberRoutineTrial(requestId, "first", "routine", "private");
   s.receipt.mockReturnValue(runReceiptFixture({ status: "accepted", requestId }));
   await assertRoutineEditable(s.runtime, s.store, "routine", "ranch");
   await expect(
@@ -714,7 +702,7 @@ it("shows late native completions and their attributed artifacts after a catch-u
     ).statusCode,
   ).toBe(200);
   const oldTime = new Date(Date.now() - 2 * 86400000).toISOString();
-  s.store.recordEvents(
+  s.store.events.recordEvents(
     [
       {
         id: "delayed",
@@ -730,7 +718,6 @@ it("shows late native completions and their attributed artifacts after a catch-u
   s.runtime.conversation = async (botId) => ({
     botId,
     activity: { state: "done" },
-    approvals: [],
     files: [],
     messages: [
       {
@@ -768,7 +755,7 @@ it("does not acknowledge completion events arriving during native snapshot reads
   s.runtime.listBots = async () => {
     if (!inserted) {
       inserted = true;
-      s.store.recordEvents(
+      s.store.events.recordEvents(
         [
           {
             id: "during-read",
@@ -801,7 +788,7 @@ it("does not acknowledge completion events arriving during native snapshot reads
 it("acknowledges only presented pages and keeps the durable frontier through retention", async () => {
   const s = await setup(),
     occurredAt = new Date().toISOString();
-  s.store.recordEvents(
+  s.store.events.recordEvents(
     Array.from({ length: 102 }, (_, index) => ({
       id: `event-${index}`,
       botId: "ranch",
@@ -832,7 +819,7 @@ it("acknowledges only presented pages and keeps the durable frontier through ret
     payload: { seenAt: next.generatedAt, frontier: next.frontier },
   });
   s.store.db.exec("DELETE FROM notification_events");
-  s.store.recordEvents(
+  s.store.events.recordEvents(
     [
       {
         id: "after-retention",
@@ -861,7 +848,7 @@ it("acknowledges only presented pages and keeps the durable frontier through ret
 it("filters departed profiles before pagination so their backlog cannot hide household results", async () => {
   const s = await setup(),
     occurredAt = new Date().toISOString();
-  s.store.recordEvents(
+  s.store.events.recordEvents(
     [
       ...Array.from({ length: 105 }, (_, index) => ({
         id: `departed-${index}`,

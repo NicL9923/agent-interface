@@ -6,23 +6,13 @@ import { assertRoutineEditable } from "./experience.js";
 import { signedIn } from "./auth.js";
 import type { Routine, Runtime } from "../shared/types.js";
 import { mapLimit } from "./concurrency.js";
-import type { AutomationOverview, SearchHit, Starter, UsageSummary } from "../shared/discovery.js";
+import type { AutomationOverview, SearchHit, UsageSummary } from "../shared/discovery.js";
 import type { Store } from "./store.js";
-import {
-  assertNothingOmittedFor,
-  notFound,
-  redactAgents,
-  Roster,
-  routineById,
-  visibleBots,
-} from "./bot-access.js";
-import { isIncomplete } from "./unknown-roster.js";
+import { notFound, redactAgents, Roster, routineById, visibleBots } from "./bot-access.js";
 import { httpError } from "./http-error.js";
 import { snippetPlain } from "../shared/plain-text.js";
 import { id } from "./schemas.js";
-import { assertDeliveryPrivate, routinesFor } from "./collaboration.js";
-import { routineTargets } from "./delivery-targets.js";
-import { serialDelivery } from "./routine-delivery.js";
+import { assertDeliveryPrivate, routinesFor, serialDelivery } from "./collaboration.js";
 export async function installDiscoveryRoutes(
   app: FastifyInstance,
   runtime: Runtime,
@@ -139,7 +129,7 @@ export async function installDiscoveryRoutes(
       messages: page.messages
         .map((message) => {
           const senderId = (message as typeof message & { app_sender_id?: string }).app_sender_id;
-          const user = senderId && store.getUser(senderId);
+          const user = senderId && store.accounts.getUser(senderId);
           return user
             ? { ...message, origin: undefined, sender: { id: user.id, name: user.name } }
             : message;
@@ -149,7 +139,9 @@ export async function installDiscoveryRoutes(
   });
   apiRoute(app, "GET /saved", {}, async (req) => {
     const allowed = new Set((await visible(signedIn(req).id)).map((bot) => bot.id));
-    return store.savedItems(signedIn(req).id).filter((item) => allowed.has(item.botId));
+    return store.personalState
+      .savedItems(signedIn(req).id)
+      .filter((item) => allowed.has(item.botId));
   });
   apiRoute(
     app,
@@ -205,11 +197,11 @@ export async function installDiscoveryRoutes(
         if (!runtime.routineOutput) throw httpError(409, "Routine outputs unavailable");
         await runtime.routineOutput(body.botId, body.routineId, body.resultId);
       }
-      return store.saveItem(userId, body);
+      return store.personalState.saveItem(userId, body);
     },
   );
   apiRoute(app, "DELETE /saved/:id", {}, async (req) => {
-    store.deleteSavedItem(signedIn(req).id, z.object({ id }).parse(req.params).id);
+    store.personalState.deleteSavedItem(signedIn(req).id, z.object({ id }).parse(req.params).id);
     return { ok: true };
   });
   apiRoute(
@@ -226,15 +218,13 @@ export async function installDiscoveryRoutes(
       await assertRoutineEditable(runtime, store, routineId, row.botId);
       if (!runtime.setRoutineEnabled)
         throw httpError(409, "This integration cannot change routine state independently.");
-      // Resuming lets it deliver, so its rooms are checked as Hermes has them now; pausing always goes ahead.
       await serialDelivery(store, async () => {
         if (enabled) {
-          // The same assistant's routine Hermes is told to resume, read again in this turn.
           const current = (await runtime.routines(row.botId)).find(
             (other) => other.id === routineId && other.botId === row.botId,
           );
           if (!current) throw httpError(404, "Routine not found");
-          await assertDeliveryPrivate(runtime, store, current.botId, routineTargets(current));
+          await assertDeliveryPrivate(runtime, store, current.botId, current.roomIds ?? []);
         }
         await runtime.setRoutineEnabled!(row.botId, routineId, enabled);
       });
@@ -265,10 +255,7 @@ export async function installDiscoveryRoutes(
     const bots = await visible(signedIn(req).id);
     const allowed = new Set(bots.map((bot) => bot.id));
     const all = await runtime.routines();
-    // A list missing someone's routines because their runtime failed is refused, never shown as everything.
-    await assertNothingOmittedFor(all, runtime, store, signedIn(req).id);
-    // Adoption settles which assistants hold a legacy routine ID, so it waits for a list from every runtime.
-    if (!isIncomplete(all)) store.adoptLegacyRecipients(all);
+    store.routines.adoptLegacyRecipients(all);
     const routines = await routinesFor(
       runtime,
       store,
@@ -280,7 +267,7 @@ export async function installDiscoveryRoutes(
           const managed = managedRoutineKind(store, row);
           return {
             ...row,
-            recipientIds: store.getRoutineRecipients(row.botId, row.id),
+            recipientIds: store.routines.getRoutineRecipients(row.botId, row.id),
             ...(managed ? { managed } : {}),
           };
         }),
@@ -297,42 +284,5 @@ export async function installDiscoveryRoutes(
       })
     ).flat();
     return { routines, usage, unavailableBots } satisfies AutomationOverview;
-  });
-  apiRoute(app, "GET /bots/:id/starters", {}, async (req) => {
-    const botId = z.object({ id }).parse(req.params).id;
-    if (!(await runtime.listBots()).some((row) => row.id === botId))
-      throw httpError(404, notFound.error, { code: notFound.code });
-    const tools = await runtime.tools(botId);
-    const enabled = new Set(tools.filter((tool) => tool.enabled).map((tool) => tool.id));
-    const starters: Starter[] = [
-      {
-        id: "meals",
-        title: "Plan dinners",
-        prompt:
-          "Help me plan five easy dinners. Ask about our preferences, budget and what we already have before making the plan.",
-      },
-    ];
-    if ((await runtime.capabilities(botId)).uploads.supported)
-      starters.push({
-        id: "document",
-        title: "Explain a document",
-        prompt:
-          "Help me understand the document I attach. Summarize its key points and highlight questions I should ask.",
-      });
-    if (enabled.has("terminal"))
-      starters.push({
-        id: "server",
-        title: "Check a server",
-        prompt:
-          "Help me review my server health. First confirm which server and connection to use. Inspect only, then show findings and ask before making changes.",
-      });
-    if (enabled.has("web") || enabled.has("browser"))
-      starters.push({
-        id: "research",
-        title: "Research a question",
-        prompt:
-          "Research this question using current primary sources, link them and explain any uncertainty: ",
-      });
-    return starters;
   });
 }

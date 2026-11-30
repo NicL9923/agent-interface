@@ -2,7 +2,7 @@ import { Component, lazy, Suspense, useState } from "react";
 import type { ReactNode } from "react";
 import { useDelayedStatus } from "./use-delayed-status";
 
-// Raw chunk loaders, shared with intent-prefetch.ts so preloaded chunks hit the exact same graph.
+// Lazy screen chunk loaders.
 export const loadBotSettings = () => import("../BotSettings");
 export const loadRoutineResults = () => import("../components/RoutineResults");
 export const loadUsagePanel = () => import("../components/UsagePanel");
@@ -107,7 +107,10 @@ class LoadFailure extends Component<
   render() {
     return this.state.failed
       ? (this.props.fallback ?? (
-          <div className="notice error panel-failure" role="alert">
+          <div
+            className="notice error panel-failure fixed bottom-[max(24px,env(safe-area-inset-bottom))] left-1/2 z-30 m-0 box-border max-w-[min(420px,calc(100vw-32px))] -translate-x-1/2 rounded-xl border border-line shadow-[0_6px_24px_#0002]"
+            role="alert"
+          >
             <span>
               This screen could not load. The app may have been updated, or the connection dropped.
               Reload to try again.
@@ -124,7 +127,10 @@ class LoadFailure extends Component<
 function DelayedOpening({ fill = false }: { fill?: boolean }) {
   const shown = useDelayedStatus(true);
   const status = shown ? (
-    <p className="panel-loading" role="status">
+    <p
+      className="panel-loading fixed bottom-[max(24px,env(safe-area-inset-bottom))] left-1/2 z-30 m-0 box-border max-w-[min(420px,calc(100vw-32px))] -translate-x-1/2 rounded-xl border border-line bg-raised px-3.5 py-2 text-xs text-muted-text shadow-[0_6px_24px_#0002] [animation:panel-loading-in_200ms_ease_250ms_backwards] motion-reduce:[animation-duration:1ms]"
+      role="status"
+    >
       Opening…
     </p>
   ) : null;

@@ -1,16 +1,17 @@
 import type { FastifyBaseLogger, FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import { Deferred, Effect, Exit, Option } from "effect";
 import WebSocket, { type RawData } from "ws";
 import { z } from "zod";
 import { apiRoute } from "./api-route.js";
 import { signedIn } from "./auth.js";
 import { allowedIdentity, type Config } from "./config.js";
+import { makeManagedScope, withTimeout, type ManagedScope } from "./effect-support.js";
 import { httpError } from "./http-error.js";
 import type { Store } from "./store.js";
 import type { MacDevice } from "./store-macs.js";
 import type { LinkedMacs } from "../shared/mac.js";
 import { MAX_MACS } from "./store-macs.js";
 import { rawDataText } from "./raw-data-text.js";
-import { timingSafeEqualText } from "./timing-safe.js";
 
 /**
  * WildBots for Mac: linked Macs that personal assistants can ask to act, unattended when the
@@ -123,8 +124,7 @@ interface Link {
 }
 interface Pending {
   deviceId: string;
-  resolve(outcome: LinkOutcome): void;
-  timer: NodeJS.Timeout;
+  deferred: Deferred.Deferred<LinkOutcome>;
 }
 
 const enrollment = z
@@ -164,22 +164,23 @@ export const directLoopback = (req: FastifyRequest) =>
     (name) => name === "forwarded" || name.startsWith("x-forwarded-") || name === "x-real-ip",
   );
 
-const sameKey = (supplied: string, expected: string) => timingSafeEqualText(supplied, expected);
-
 /** The live links and the invocations waiting on them. One instance per app. */
 export class MacBroker {
   private readonly links = new Map<string, Link>();
   private readonly pending = new Map<string, Pending>();
   private generation = 0;
-  private readonly timer: NodeJS.Timeout;
+  private readonly scope: ManagedScope = makeManagedScope();
   constructor(
     private readonly store: Store,
     private readonly config: Config,
     private readonly log: FastifyBaseLogger,
     private readonly now: () => number = Date.now,
   ) {
-    this.timer = setInterval(() => this.heartbeat(), HEARTBEAT_MS);
-    this.timer.unref();
+    this.scope.forkPeriodic(
+      HEARTBEAT_MS,
+      Effect.sync(() => this.heartbeat()),
+      { immediate: false, mode: "fixed", unref: true },
+    );
   }
 
   online(deviceId: string) {
@@ -302,14 +303,13 @@ export class MacBroker {
     const pending = this.pending.get(id);
     if (!pending) return;
     this.pending.delete(id);
-    clearTimeout(pending.timer);
-    pending.resolve(outcome);
+    Deferred.doneUnsafe(pending.deferred, Exit.succeed(outcome));
   }
 
   /** Drops links that went quiet, links whose person left the household, and pings the rest. */
   heartbeat() {
     for (const link of [...this.links.values()]) {
-      const user = this.store.getUser(link.device.userId);
+      const user = this.store.accounts.getUser(link.device.userId);
       if (
         !user ||
         !allowedIdentity(this.config, user) ||
@@ -360,10 +360,10 @@ export class MacBroker {
 
   /** Answers one request from the Hermes add-on. Never throws for a refusal; refusals are outcomes. */
   async invoke(request: Invocation): Promise<LinkOutcome> {
-    const presentation = this.store.presentation(request.assistantId);
+    const presentation = this.store.presentations.presentation(request.assistantId);
     const owner =
       presentation.shared === false && presentation.ownerId
-        ? this.store.getUser(presentation.ownerId)
+        ? this.store.accounts.getUser(presentation.ownerId)
         : undefined;
     if (!owner || !allowedIdentity(this.config, owner))
       return failure(
@@ -435,21 +435,8 @@ export class MacBroker {
       );
     if (this.pending.has(request.invocationId))
       return failure("invalid_arguments", "This invocation ID is already in use.");
-    const outcome = new Promise<LinkOutcome>((resolve) => {
-      const timer = setTimeout(
-        () =>
-          this.settle(
-            request.invocationId,
-            failure(
-              "uncertain",
-              `${mac!.name} did not report back in time. The action may or may not have run; check before repeating anything that changes files.`,
-            ),
-          ),
-        timeout + GRACE_MS,
-      );
-      timer.unref();
-      this.pending.set(request.invocationId, { deviceId: mac!.id, resolve, timer });
-    });
+    const deferred = Deferred.makeUnsafe<LinkOutcome>();
+    this.pending.set(request.invocationId, { deviceId: mac.id, deferred });
     const sent = this.send(link, {
       type: "invoke",
       id: request.invocationId,
@@ -469,7 +456,26 @@ export class MacBroker {
           { lastSeenAt: new Date(this.now()).toISOString() },
         ),
       );
-    const result = await outcome;
+    const waitEffect = withTimeout(Deferred.await(deferred), timeout + GRACE_MS, {
+      unref: true,
+    }).pipe(
+      Effect.map((outcome) =>
+        Option.getOrElse(outcome, () =>
+          failure(
+            "uncertain",
+            `${mac.name} did not report back in time. The action may or may not have run; check before repeating anything that changes files.`,
+          ),
+        ),
+      ),
+      Effect.ensuring(
+        Effect.sync(() => {
+          if (this.pending.get(request.invocationId)?.deferred === deferred) {
+            this.pending.delete(request.invocationId);
+          }
+        }),
+      ),
+    );
+    const result = await Effect.runPromise(waitEffect);
     this.log.info(
       {
         deviceId: mac.id,
@@ -505,7 +511,7 @@ export class MacBroker {
   }
 
   close() {
-    clearInterval(this.timer);
+    void this.scope.close();
     for (const link of this.links.values()) link.socket.close(1001, "Server is shutting down");
     this.links.clear();
     for (const id of [...this.pending.keys()])
@@ -539,7 +545,7 @@ export function installMacLink(app: FastifyInstance, config: Config, store: Stor
     if (!req.nativeSessionHash)
       throw httpError(403, "Link a Mac from WildBots for Mac.", { code: "native_required" });
     if (!available()) throw httpError(409, unavailable, { code: "link_unavailable" });
-    const confirmed = store.nativeSessionConfirmedAt(req.nativeSessionHash);
+    const confirmed = store.accounts.nativeSessionConfirmedAt(req.nativeSessionHash);
     if (!confirmed || Date.now() - confirmed > CONFIRMATION_WINDOW)
       throw httpError(403, "Sign in again to link this Mac.", { code: "confirmation_required" });
     const body = enrollment.parse(req.body);
@@ -632,7 +638,7 @@ export function installMacLink(app: FastifyInstance, config: Config, store: Stor
       socket.close(4401, "This Mac is not linked");
       return;
     }
-    const user = store.getUser(device.userId);
+    const user = store.accounts.getUser(device.userId);
     if (!user || !allowedIdentity(config, user)) {
       socket.close(4403, "This Mac's owner is not a household member");
       return;
@@ -655,30 +661,6 @@ export function installMacLink(app: FastifyInstance, config: Config, store: Stor
     broker.revoked(device.id);
     app.log.info({ deviceId: device.id, userId: device.userId }, "Mac unlinked itself");
     return { ok: true };
-  });
-
-  app.post("/api/agent-link/mac", { bodyLimit: 2 * 1024 * 1024 }, async (req, reply) => {
-    const key = config.macLinkKey;
-    const supplied = /^Bearer ([A-Za-z0-9_-]{43})$/.exec(req.headers.authorization ?? "")?.[1];
-    if (
-      !key ||
-      !supplied ||
-      !directLoopback(req) ||
-      req.headers.origin !== undefined ||
-      req.headers.cookie !== undefined ||
-      !sameKey(supplied, key)
-    )
-      return reply
-        .code(401)
-        .send({ error: "Mac link authentication required", code: "link_auth_required" });
-    const parsed = invocation.safeParse(req.body);
-    if (!parsed.success)
-      return reply.code(400).send({
-        error: "Invalid Mac link request",
-        code: "invalid_request",
-        issues: parsed.error.issues.map((issue) => issue.path.join(".")),
-      });
-    return broker.invoke(parsed.data);
   });
 
   app.addHook("onClose", async () => broker.close());

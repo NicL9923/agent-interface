@@ -414,13 +414,16 @@ describe("typed route requests", () => {
     });
     expect(fetch.mock.calls[0][0]).toBe("/api/bots/a%20b%2Fc/conversation?turns=20");
     expect(fetch.mock.calls[0][1].method).toBeUndefined();
-    await request("POST /bots/:id/approvals/:approvalId", {
-      params: { id: "bot", approvalId: "ap/1" },
-      body: { decision: "approved" },
+    await request("POST /bots/:id/requests/:approvalId", {
+      params: { id: "bot", approvalId: "req/1" },
+      body: { answers: { q1: "yes" } },
     });
     const [path, init] = fetch.mock.calls[1];
-    expect(path).toBe("/api/bots/bot/approvals/ap%2F1");
-    expect(init).toMatchObject({ method: "POST", body: JSON.stringify({ decision: "approved" }) });
+    expect(path).toBe("/api/bots/bot/requests/req%2F1");
+    expect(init).toMatchObject({
+      method: "POST",
+      body: JSON.stringify({ answers: { q1: "yes" } }),
+    });
     expect(new Headers(init.headers).get("X-CSRF-Token")).toBe("current-session-csrf");
     await request("GET /bots");
     expect(fetch.mock.calls[2][0]).toBe("/api/bots");
@@ -443,12 +446,9 @@ describe("typed route requests", () => {
     vi.stubGlobal("fetch", fetch);
     await request("PATCH /preferences", { body: { theme: "dark" } });
     await request("PUT /preferences/models", { body: { modelFavorites: [] } });
-    // A server from before partial saves gets the save whole, as plain JSON.
-    await request("PATCH /preferences", { body: { theme: "dark" }, plainJson: true });
     const sent = fetch.mock.calls.map(([, init]) => new Headers(init.headers));
     expect(sent.map((headers) => headers.get("Content-Type"))).toEqual([
       "application/merge-patch+json",
-      "application/json",
       "application/json",
     ]);
     expect(sent[0].get("X-CSRF-Token")).toBe("current-session-csrf");
@@ -472,19 +472,9 @@ function checkFeatureRouteTypes() {
     "GET /bots/:id/memory",
     { params: { id: "ranch" } },
   );
-  const task: Promise<import("../src/shared/automation").AutomationTask> = request(
-    "POST /bots/:id/automation/tasks",
-    { params: { id: "ranch" }, body: { requestId: "request", title: "Fix fence" } },
-  );
   void memory;
-  void task;
   // @ts-expect-error Search requires its query, even when an options object is supplied.
   void request("GET /search", {});
-  void request("PUT /bots/:id/automation/goal", {
-    params: { id: "ranch" },
-    // @ts-expect-error Each operation has its own body, not an arbitrary suffix and payload.
-    body: { enabled: true },
-  });
   // @ts-expect-error A routine saved item needs its native output locator.
   void request("POST /saved", { body: { kind: "routine", botId: "ranch", title: "Output" } });
 }

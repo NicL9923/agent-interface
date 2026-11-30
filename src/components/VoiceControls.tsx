@@ -6,7 +6,6 @@ import { Icon } from "./Icon.js";
 import { talkLive } from "../app/talk-live.js";
 import { MAX_RECORDING_SECONDS, MAX_VOICE_BYTES, STOP_SPEECH } from "../shared/voice.js";
 import type { VoiceState, VoiceTranscript } from "../shared/voice.js";
-import "./voice-controls.css";
 
 export interface VoiceControlsProps {
   avatar?: AvatarConfig;
@@ -244,12 +243,15 @@ export function VoiceControls({
     typeof navigator.mediaDevices?.getUserMedia === "function" &&
     typeof MediaRecorder !== "undefined";
   return (
-    <div className="voice-controls" data-voice-state={state}>
-      <div className="voice-actions">
+    <div
+      className="voice-controls flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 [.composer>&]:contents"
+      data-voice-state={state}
+    >
+      <div className="voice-actions flex flex-nowrap items-center gap-1 [&_button]:flex [&_button]:min-h-[44px] [&_button]:min-w-[44px] [&_button]:items-center [&_button]:justify-center [&_button]:gap-1.5 [&_button]:border-0 [&_button]:p-2 [&_button]:text-xs [&_button]:text-muted-text [&_button:hover:enabled]:text-ink [&_.tool-label]:hidden">
         {state === "recording" ? (
           <button
             type="button"
-            className="voice-recording"
+            className="voice-recording !text-danger"
             aria-label={`Stop recording, ${elapsed} seconds`}
             onClick={stopRecording}
           >
@@ -275,9 +277,11 @@ export function VoiceControls({
         )}
         {extra}
       </div>
-      <div className="voice-panel">
+      <div className="voice-panel flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5 px-2 py-1.5 empty:hidden [&_button]:min-h-[44px] [&_button]:text-[0.8125rem]">
         {busy && (
-          <span className={`voice-avatar voice-${state}`}>
+          <span
+            className={`voice-avatar voice-${state} relative inline-flex rounded-full${state === "recording" ? " after:absolute after:-inset-1 after:rounded-full after:border-2 after:border-brand after:content-[''] motion-safe:after:animate-[voice-pulse_1.4s_ease-in-out_infinite] motion-reduce:after:animate-none" : ""}`}
+          >
             <Avatar avatar={avatar} name={name} state="idle" size={24} reducedMotion />
           </span>
         )}
@@ -307,12 +311,18 @@ export function VoiceControls({
           </>
         )}
         {(busy || notice) && (
-          <p className="voice-status" role="status">
+          <p
+            className="voice-status m-0 basis-full text-[0.8125rem] leading-[1.4] text-muted-text [overflow-wrap:anywhere]"
+            role="status"
+          >
             {busy ? labels[state] : notice}
           </p>
         )}
         {error && (
-          <p className="voice-error" role="alert">
+          <p
+            className="voice-error m-0 basis-full text-[0.8125rem] leading-[1.4] text-danger [overflow-wrap:anywhere]"
+            role="alert"
+          >
             {error}
           </p>
         )}

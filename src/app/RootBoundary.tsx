@@ -17,7 +17,10 @@ export class RootBoundary extends Component<{ children: ReactNode }, { failed: b
   render() {
     if (!this.state.failed) return this.props.children;
     return (
-      <main className="welcome" role="alert">
+      <main
+        className="welcome m-0 flex min-h-dvh w-full flex-col justify-center [padding:max(35px,env(safe-area-inset-top))_max(35px,env(safe-area-inset-right))_max(35px,env(safe-area-inset-bottom))_max(35px,env(safe-area-inset-left))] phone:[padding:max(28px,env(safe-area-inset-top))_max(28px,env(safe-area-inset-right))_max(28px,env(safe-area-inset-bottom))_max(28px,env(safe-area-inset-left))] [&>*]:mx-auto [&>*]:w-full [&>*]:max-w-[500px] [&_h1]:mt-8 [&_h1]:text-[2.625rem] [&_h1]:leading-[1.12] [&_h1]:tracking-[-1px] phone:[&_h1]:text-4xl [&_p]:text-[0.9375rem] [&_p]:text-muted-text"
+        role="alert"
+      >
         <p className="eyebrow">WildBots</p>
         <h1>Something went wrong</h1>
         <p>Reload to try again. Your message drafts are kept.</p>

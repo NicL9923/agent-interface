@@ -71,7 +71,6 @@ beforeEach(() => {
   conversation = {
     botId: "shared",
     messages: [{ id: "answer-one", role: "assistant", text: "Existing canonical answer" }],
-    approvals: [],
     files: [],
     activity: { state: "idle" },
   };
@@ -540,33 +539,6 @@ describe("setup and recovery interface", () => {
     expect(container.querySelector('[role="alert"]')).toBeNull();
   });
 
-  it("preserves the selected bot, unsent draft and existing transcript during a same-user empty-roster outage", async () => {
-    await renderApp();
-    expect(container.querySelector("textarea")?.value).toBe("My unsent draft");
-    expect(container.querySelector(".transcript")?.textContent).toContain(
-      "Existing canonical answer",
-    );
-    hermesDown = true;
-    boot = { ...boot, bots: [], connection: { connected: false, code: "unreachable" } };
-    await advance(45_000);
-    expect(new URL(location.href).searchParams.get("bot")).toBe("shared");
-    expect(container.querySelector("textarea")?.value).toBe("My unsent draft");
-    expect(container.querySelector(".transcript")?.textContent).toContain(
-      "Existing canonical answer",
-    );
-    expect(
-      container.querySelector<HTMLButtonElement>('[aria-label="Send message"]')?.disabled,
-    ).toBe(true);
-    // Live updates had been down for 20 seconds, so nothing is left to wait out: the notice names what
-    // is down at once and, because the message box holds words, that they are kept.
-    const notice = container.querySelector('[aria-label="Assistant connection"]')!;
-    expect(notice.querySelector("h2")!.textContent).toBe("Your assistants aren't answering");
-    expect(notice.querySelector("p")!.textContent).toContain("Your draft is kept.");
-    expect(JSON.parse(localStorage.getItem("agent-interface:draft:one:shared")!).text).toBe(
-      "My unsent draft",
-    );
-  });
-
   // Nothing is waited out when there is nothing to wait for. A grace period here would show the
   // "create an assistant" welcome for three seconds first.
   it("shows a household whose first bootstrap finds Hermes down at once, with its reason", async () => {
@@ -1016,6 +988,8 @@ describe("setup and recovery interface", () => {
             botId: "shared",
             userId: "one",
             dirty: true,
+            sentHash: JSON.stringify(["My unsent draft", []]),
+            sentSeq: 0,
           }),
         );
         localStorage.setItem(
@@ -1310,7 +1284,10 @@ describe("pushed conversation updates", () => {
     await act(async () => stream.drop());
     await advance(30_000);
     expect(reads()).toBe(first + 3);
-    const replacement = [...FakeEventSource.streams].find((item) => item.url.includes("/bots/"))!;
+    const findReplacement = () =>
+      [...FakeEventSource.streams].find((item) => item.url.includes("/bots/"));
+    while (!findReplacement()) await advance(1_000);
+    const replacement = findReplacement()!;
     expect(replacement).not.toBe(stream);
     await act(async () => {
       replacement.connect();

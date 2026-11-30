@@ -31,18 +31,6 @@
           "runId": "run-dinner",
           "updatedAt": "2026-10-01T11:59:00.000Z"
         },
-        "approvals": [
-          {
-            "id": "approval-order",
-            "title": "Place grocery order",
-            "detail": "Order 12 items from Grocer.",
-            "status": "pending",
-            "expiresAt": "2026-10-01T13:00:00.000Z",
-            "choices": ["once", "session", "always", "deny"],
-            "patterns": ["grocery order"],
-            "command": "grocer order --items 12"
-          }
-        ],
         "attention": [
           {
             "id": "clarify-store",
@@ -59,8 +47,7 @@
                 "id": "extras",
                 "prompt": "Anything else?",
                 "options": ["Basil (Recommended)", "Bread"],
-                "multiple": true,
-                "recommended": 0
+                "multiple": true
               }
             ]
           },
@@ -68,7 +55,7 @@
             "id": "secure-login",
             "kind": "secure",
             "title": "Save the grocery login",
-            "detail": "Hermes asks to save a login.",
+            "detail": "Assistant asks to save a login.",
             "secure": {
               "epoch": "epoch-1",
               "sessionId": "session-household",
@@ -81,7 +68,7 @@
             "id": "secure-code",
             "kind": "secure",
             "title": "Enter the code",
-            "detail": "Hermes needs a sign-in code.",
+            "detail": "Assistant needs a sign-in code.",
             "secure": {
               "epoch": "epoch-1",
               "sessionId": "session-household",
@@ -91,23 +78,10 @@
             }
           },
           {
-            "id": "secure-unlock",
-            "kind": "secure",
-            "title": "Unlock Bitwarden",
-            "detail": "Hermes needs the vault unlocked.",
-            "secure": {
-              "epoch": "epoch-1",
-              "sessionId": "session-household",
-              "method": "vault.unlock_prompt",
-              "backend": "bitwarden",
-              "displayName": "Bitwarden"
-            }
-          },
-          {
             "id": "secure-secret",
             "kind": "secure",
             "title": "Add an API key",
-            "detail": "Hermes needs a key.",
+            "detail": "Assistant needs a key.",
             "secure": {
               "epoch": "epoch-1",
               "sessionId": "session-household",
@@ -154,7 +128,6 @@
         "activity": {
           "state": "waiting"
         },
-        "approvals": [],
         "attention": [],
         "files": []
       },
@@ -164,7 +137,6 @@
         "activity": {
           "state": "disconnected"
         },
-        "approvals": [],
         "attention": [],
         "files": [],
         "error": "Could not read this conversation. Open it to reconnect."

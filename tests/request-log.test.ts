@@ -78,7 +78,7 @@ describe("request log", () => {
     // A read that finishes after its assistant turned private to the reader is answered 503 by an onSend hook.
     const s = await setup({
       routines: async () => {
-        s.store.savePresentation("family", { shared: false, ownerId: "local-one" });
+        s.store.presentations.savePresentation("family", { shared: false, ownerId: "local-one" });
         return [];
       },
     });

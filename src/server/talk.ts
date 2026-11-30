@@ -227,8 +227,7 @@ export function talkAnswer(
   const active = ["waiting", "blocked", ...running].includes(activity.state);
   // Without a run ID, as from an older add-on, any work may be this request's.
   const ours = receipt.runId ? activity.runId === receipt.runId : active;
-  if (ours && activity.state === "waiting")
-    return { state: "needsApproval", text: conversation.approvals[0]?.title };
+  if (ours && activity.state === "waiting") return { state: "needsApproval" };
   if (ours && activity.state === "blocked")
     return { state: "needsAnswer", text: conversation.attention?.[0]?.title };
   if (ours && activity.state === "interrupted") return { state: "interrupted" };
@@ -362,7 +361,7 @@ export function installTalkRoutes(
         if (!idempotent || !["accepted", "uncertain"].includes(receipt.status)) return;
         const known = await runtime.lookupSubmission(requestId, botId).catch(() => null);
         if (known && known.status !== "uncertain") {
-          store.receipt(known);
+          store.submissions.receipt(known);
           receipt = withAdmission(known, receipt);
         }
       };
@@ -388,7 +387,7 @@ export function installTalkRoutes(
             receipt,
             conversation,
             redact.message,
-            receipt.runId ? store.runOutcome(botId, receipt.runId) : undefined,
+            receipt.runId ? store.events.runOutcome(botId, receipt.runId) : undefined,
           );
           // Each wait counts only while its condition holds without a break.
           if (answer !== "missing") missing.delete(requestId);

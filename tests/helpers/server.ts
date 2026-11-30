@@ -12,12 +12,12 @@ export function signIn(
   id: string,
   options: { email?: string; csrf?: string; now?: number; confirmed?: boolean } = {},
 ) {
-  store.user({ id, name: id, email: options.email ?? `${id}@example.invalid` });
+  store.accounts.user({ id, name: id, email: options.email ?? `${id}@example.invalid` });
   const token = randomBytes(32).toString("hex"),
     csrf = options.csrf ?? randomBytes(32).toString("hex");
   const now = options.now ?? Date.now();
-  store.session(hash(token), id, csrf, now + 600_000);
-  if (options.confirmed) store.confirmSession(hash(token), now);
+  store.accounts.session(hash(token), id, csrf, now + 600_000);
+  if (options.confirmed) store.accounts.confirmSession(hash(token), now);
   return { origin, cookie: `session=${token}`, "x-csrf-token": csrf };
 }
 

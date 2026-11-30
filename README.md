@@ -132,7 +132,7 @@ The SwiftUI app lives in [`ios/`](ios/). It uses the same authenticated API, bot
 ## Web UI architecture & offline cache
 
 - **Shared controls:** `src/components/ui` (Tailwind 4 with `tw:` prefix + shadcn tokens mapped to WildBots CSS variables; Base UI menus stay lazily loaded outside the initial bundle).
-- **Drawn avatars:** 54 flat-silhouette shapes across Classic, Objects, Creatures, and Seasonal, shared across web and iOS ([docs/AvatarShapes.md](docs/AvatarShapes.md)). Standalone specimen at `/avatar-specimen/` in Vite dev.
+- **Drawn avatars:** 54 flat-silhouette shapes across Classic, Objects, Creatures, and Seasonal, shared across web and iOS ([docs/AvatarShapes.md](docs/AvatarShapes.md)).
 - **Service worker & fast boot:** `public/boot.js` starts `/api/bootstrap` and applies the saved theme before app JS loads; `scripts/service-worker.js` caches the app shell, warms lazy chunks in the background, serves retired assets from `dist/previous-release.json` across deploys, and offers **Refresh** when a new release installs.
 - **Crash reports:** Web render/runtime errors and iOS MetricKit crashes/hangs report to `POST /api/client-errors`.
 
@@ -149,4 +149,4 @@ pnpm run test:e2e           # Playwright Chromium + WebKit smoke suite
 - `pnpm run typecheck` uses pinned Oxc `tsrs --noEmit`.
 - Vitest runs all application tests with `isolate: false` in shared workers. Replay file order with `pnpm test --sequence.shuffle.files --sequence.seed=731 --maxWorkers=1`.
 - Direct-route tests listen on `127.0.0.2` (built-in on Linux; on macOS add `sudo ifconfig lo0 alias 127.0.0.2 up`).
-- See [docs/ledger/README.md](docs/ledger/README.md) for validation logs and red-run proofs, and [docs/Dependencies.md](docs/Dependencies.md) for tool versions.
+- See [docs/Dependencies.md](docs/Dependencies.md) for tool versions.

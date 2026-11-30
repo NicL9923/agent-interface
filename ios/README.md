@@ -1,14 +1,14 @@
 # Native iOS client
 
 WildBots' native SwiftUI client supports iPhone and iPad on iOS 17 or
-later. It uses the same authenticated app server and canonical Hermes
+later. It uses the same authenticated app server and persistent SQLite
 conversations as the web client. There are no third-party dependencies or embedded
 web views. Household sign-in opens Apple's system authentication browser.
 
 Open `AgentInterface.xcodeproj` in Xcode and choose the shared `AgentInterface`
 scheme. Connect to the self-hosted **app server**, for example
 `https://agentui.wildflowersranch.com`. A bare host defaults to HTTPS. HTTP is
-accepted only for localhost development. Hermes and provider credentials stay on
+accepted only for localhost development. Provider credentials stay on
 the server. When the server offers LAN or tailnet routes, the app uses the best one
 it can reach, pinned to the certificate the server advertised, and falls back to
 that address; see `docs/native-api.md`.
@@ -23,7 +23,7 @@ device, and a **⋯** menu with trackpad mode, Recenter pointer and Reset zoom;
 **?** explains the touch controls.
 
 The **Terminal** button on that screen opens the household's system terminal, a
-real shell on the Hermes host, in a sheet over the desktop. Only terminal
+real shell on the host, in a sheet over the desktop. Only terminal
 administrators can open it; anyone else sees the server's reason. It asks you to
 **Confirm it's you** with Google whenever your sign-in is older than 2 hours: the
 same system sign-in browser, then the app posts the code to
@@ -155,7 +155,7 @@ An open chat advertises Handoff: another device on the same Apple Account picks 
 in WildBots, or a Mac opens the household's web page for it. On iOS 18.2 and later it also
 names the assistant on screen for Siri. Chat and Today links on the household server, such as
 `https://agentui.wildflowersranch.com/?bot=ID`, open the app; Safari pages for them hand off
-to it too. The domain comes from `LINK_DOMAIN` in `tools/generate-project.py`; another household
+to it too. The domain comes from `LINK_DOMAIN` in `tools/generate-project.mjs`; another household
 sets its own server there before building. A link for a different server shows a notice.
 
 Haptics are subtle: a light tap when a send is accepted, a soft success when a reply
@@ -262,7 +262,7 @@ xcodebuild -project ios/AgentInterface.xcodeproj \
 changes, offline sign-out and change server, launch recovery, discarding unconfirmed sends, Markdown, avatar geometry and motion, notification routing, the Siri, Spotlight and widget-selection surfaces, background widget refresh, the Live Activity's Stop and Decline, the Focus filter, and Handoff and universal-link routing.
 `AgentInterfaceUITests` exercises native controls with an explicit Debug-only
 transport fixture. These tests establish client behavior; they do not establish
-Hermes execution or delivery from APNs. Release builds omit the fixture code.
+live provider execution or delivery from APNs. Release builds omit the fixture code.
 `AutomationTests` holds transport responses until account/client changes, cancellation,
 backgrounding or view dismissal occur. It checks that stale responses cannot publish
 controls, notices, learning details or signing secrets, start follow-up reads, or replay
@@ -270,8 +270,8 @@ writes. Resume tests also check that unconfirmed request IDs survive reopening a
 confirmed receipts retire only their matching intent.
 
 Server contract fixtures keep the app and server in step.
-`tests/native-contract.test.ts` builds the real app server with a fully populated
-Hermes test double, requests every endpoint the app decodes, and compares the
+`tests/native-contract.test.ts` builds the real app server with a fake
+runtime, requests every endpoint the app decodes, and compares the
 normalized responses with `ios/AgentInterfaceTests/Contract/*.json`.
 `ContractFixtureTests` decodes each file into the app's own types and fails when a
 fixture has no decoding check. After an intended API change, regenerate the files
@@ -279,15 +279,12 @@ with `UPDATE_CONTRACT=1 pnpm exec vitest run tests/native-contract.test.ts`, rev
 diff, update the Swift types and checks, and run
 `bash .agents/tools/validate-ios.sh SIMULATOR_UUID test -only-testing:AgentInterfaceTests/ContractFixtureTests`
 on the Mac mini. Without the variable the Vitest test fails on any changed, missing or
-extra fixture, so a server change that would break iOS decoding stops in `pnpm test`. GitHub CI runs `pnpm test` and the
-Python checks. The native unit and UI tests run on the Mac mini that archives every
+extra fixture, so a server change that would break iOS decoding stops in `pnpm test`. GitHub CI runs `pnpm test`. The native unit and UI tests run on the Mac mini that archives every
 TestFlight build, with its own Xcode and iOS, through `.agents/tools/validate-ios.sh`;
 an iOS change records those runs in its pull request. GitHub's macOS image runs an
 older Xcode and iOS than the one we ship with, so `.github/workflows/ui-tests.yml` is
 only a manual second opinion: `gh workflow run "iOS UI tests" --ref BRANCH -f
-only=ClassName,ClassName/testMethod` runs just those tests. The UI tests skip
-`LiveConnectionTests`, which compiles out without `LIVE_HERMES_UI_TESTS` and needs a
-real local server, and `ScreenshotTourTests`, which only produces evidence. An activity state this app version does not
+only=ClassName,ClassName/testMethod` runs just those tests. An activity state this app version does not
 know decodes as "Status unknown" instead of failing the response.
 
 Set `MARKETING_VERSION` and `CURRENT_PROJECT_VERSION` in `ios/tools/generate-project.mjs`;
@@ -300,7 +297,7 @@ renders again only when a property it read changes. Bookkeeping no view reads, s
 tasks, ETags and caches, is marked `@ObservationIgnored`. Transcript rows read the
 connection and the assistant's name from the environment and use the store only in
 their actions, so typing renders the composer, not the messages. Attachment uploads
-(`AttachmentUploads`), the Hermes update panel (`HermesUpgrade`) and text waiting for a
+(`AttachmentUploads`) and text waiting for a
 draft (`DraftAdditions.swift`) live in their own files. `ObservedChanges.swift` in the
 unit tests counts which store properties an action changed, and fails when a new
 observed property is missing from its list.

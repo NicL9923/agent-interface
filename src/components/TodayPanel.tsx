@@ -1,5 +1,5 @@
 import { routeUrl } from "../shared/api";
-import { lazy, Suspense, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { pollWhileVisible, request } from "../client-api";
 import { useAction } from "../app/use-action";
 import { useResource } from "../app/use-resource";
@@ -8,16 +8,10 @@ import { ActionConfirmationCard } from "./ActionConfirmationCard";
 import { Avatar, stateLabels } from "./Avatar";
 import { Icon } from "./Icon";
 import { When } from "./When";
-
-const LazyMessageMarkdown = lazy(() =>
-  import("./MessageMarkdown").then((mod) => ({ default: mod.MessageMarkdown })),
-);
-const LazyEmailDraftCard = lazy(() =>
-  import("./EmailDraftCard").then((mod) => ({ default: mod.EmailDraftCard })),
-);
-const LazyAttentionCard = lazy(() =>
-  import("../app/AttentionCard").then((mod) => ({ default: mod.AttentionCard })),
-);
+import { MessageMarkdown } from "./MessageMarkdown";
+import { EmailDraftCard } from "./EmailDraftCard";
+import { AttentionCard } from "../app/AttentionCard";
+import { downloadIcs } from "../lib/ics";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import { NativeSelect } from "./ui/native-select";
@@ -27,22 +21,24 @@ import { eventCalendarFile, eventGoogleCalendarUrl } from "../shared/reply-cards
 import { TASK_STATUS_LABELS, type NativeTask } from "../shared/tasks";
 import type { Bootstrap, Bot } from "../shared/types";
 import type { TodayItem, TodayLearningProposal } from "../shared/experience";
-import "./experience.css";
 
-function downloadEventIcs(title: string, content: string) {
-  const blob = new Blob([content], { type: "text/calendar;charset=utf-8" });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = `${
-    title
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, "-")
-      .slice(0, 40) || "event"
-  }.ics`;
-  link.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
+const TODAY_SECTION_CLASS =
+  "today-section mt-7 [&>h3]:mb-3 [&_h3]:m-0 [&_h3]:text-xs [&_h3]:leading-[1.5] [&_h3]:font-[650] [&_h3]:tracking-[0.07em] [&_h3]:text-muted-text [&_h3]:uppercase [&_h3>span]:ml-1 [&_h3>span]:tabular-nums";
+const TODAY_HEADING_CLASS =
+  "today-section-heading flex flex-wrap items-center justify-between gap-x-4 gap-y-1 [&_button]:min-h-9 [&_button]:border-0 [&_button]:px-0 [&_button]:py-2 [&_button]:text-left [&_button]:text-[0.8125rem] [&_button]:text-brand phone:[&_button]:min-h-[44px]";
+const TODAY_ROW_CLASS =
+  "today-row flex min-h-[72px] w-full items-center gap-3 rounded-[10px] border-0 px-3 py-3.5 text-left phone:px-2 [&>.icon]:text-muted-text [&_small]:mt-1 [&_small]:block [&_small]:text-[0.8125rem] [&_small]:leading-[1.5] [&_small]:text-muted-text [&_small]:[overflow-wrap:anywhere] [&_strong]:block [&_strong]:text-[0.9375rem] [&_strong]:leading-[1.5] [&_strong]:font-semibold [&_strong]:[overflow-wrap:anywhere]";
+const TODAY_TRIAGE_CARD_CLASS =
+  "today-triage-card grid gap-2 rounded-2xl border border-line bg-raised px-4 py-3.5";
+const TODAY_TRIAGE_TOP_CLASS =
+  "today-triage-top flex items-center justify-between gap-2 text-[0.8125rem] text-muted-text";
+const TODAY_PILL_CLASS =
+  "today-pill inline-flex items-center rounded-full bg-accent-soft px-[9px] py-0.5 text-xs font-semibold text-brand";
+const TODAY_SUMMARY_TEXT_CLASS =
+  "today-triage-summary m-0 text-sm leading-[1.55] whitespace-pre-wrap [overflow-wrap:anywhere]";
+const TODAY_PREVIEW_CLASS =
+  "today-triage-preview preserve-lines m-0 rounded-[10px] bg-surface px-2.5 py-2 text-sm leading-[1.55] whitespace-pre-wrap text-muted-text [overflow-wrap:anywhere]";
+const TODAY_EMPTY_CLASS = "today-empty my-4 text-sm leading-[1.6] text-muted-text";
 
 function attentionCopy(item: TodayItem) {
   if (item.error)
@@ -51,15 +47,6 @@ function attentionCopy(item: TodayItem) {
       reason: "Disconnected",
       action: "Reconnect",
       failed: true,
-      inlineClarify: false,
-    };
-  const approval = item.approvals.find((value) => value.status === "pending");
-  if (approval)
-    return {
-      title: approval.title,
-      reason: "Approval",
-      action: "Review",
-      failed: false,
       inlineClarify: false,
     };
   const question = item.attention[0];
@@ -73,11 +60,7 @@ function attentionCopy(item: TodayItem) {
             ? "Secure request"
             : question.kind === "computer"
               ? "Computer"
-              : question.kind === "terminal"
-                ? "Terminal"
-                : question.kind === "connection"
-                  ? "Connection"
-                  : "Needs your help",
+              : "Needs your help",
       action: question.kind === "clarify" ? "Answer" : "Review",
       failed: false,
       inlineClarify: question.kind === "clarify",
@@ -130,9 +113,9 @@ function LearningProposalCard({
     }
   }
   return (
-    <article className="today-triage-card">
-      <div className="today-triage-top">
-        <span className="today-pill">
+    <article className={TODAY_TRIAGE_CARD_CLASS}>
+      <div className={TODAY_TRIAGE_TOP_CLASS}>
+        <span className={TODAY_PILL_CLASS}>
           {item.revision.target === "memory" ? "Memory update" : "Skill update"}
         </span>
         <small>
@@ -140,19 +123,19 @@ function LearningProposalCard({
         </small>
       </div>
       <strong>{item.revision.next.title || item.revision.name}</strong>
-      {item.revision.reason && <p className="today-triage-summary">{item.revision.reason}</p>}
+      {item.revision.reason && <p className={TODAY_SUMMARY_TEXT_CLASS}>{item.revision.reason}</p>}
       {expanded && previousText && (
-        <div className="today-proposal-diff">
+        <div className="today-proposal-diff m-0 rounded-[10px] bg-surface px-2.5 py-2 text-[0.8125rem] leading-[1.5] whitespace-pre-wrap [overflow-wrap:anywhere]">
           <small className="muted">Previous:</small>
-          <p className="today-triage-preview preserve-lines">{previousText}</p>
+          <p className={TODAY_PREVIEW_CLASS}>{previousText}</p>
           <small className="muted">Proposed:</small>
         </div>
       )}
-      <p className="today-triage-preview preserve-lines">
+      <p className={TODAY_PREVIEW_CLASS}>
         {expanded ? fullText : fullText.slice(0, 260)}
         {!expanded && fullText.length > 260 ? "…" : ""}
       </p>
-      <div className="today-triage-buttons">
+      <div className="today-triage-buttons flex flex-wrap items-center gap-2">
         <Button className="primary" disabled={busy} onClick={() => void decide("approve")}>
           Approve
         </Button>
@@ -235,9 +218,11 @@ function TaskCard({
   const canReply = task.status === "ready_for_review" || task.status === "needs_input";
 
   return (
-    <article className={`today-triage-card today-task-card status-${task.status}`}>
-      <div className="today-triage-top">
-        <span className={`today-pill status-${task.status}`}>
+    <article className={`${TODAY_TRIAGE_CARD_CLASS} today-task-card status-${task.status}`}>
+      <div className={TODAY_TRIAGE_TOP_CLASS}>
+        <span
+          className={`${TODAY_PILL_CLASS} status-${task.status}${task.status === "needs_input" ? " bg-[color-mix(in_srgb,var(--attention)_16%,transparent)] text-attention" : ""}`}
+        >
           {TASK_STATUS_LABELS[task.status]}
         </span>
         <small>
@@ -246,7 +231,7 @@ function TaskCard({
       </div>
       {editing ? (
         <form
-          className="today-triage-controls"
+          className="today-triage-controls grid gap-2"
           onSubmit={(event) => {
             event.preventDefault();
             if (!editTitle.trim()) return;
@@ -267,7 +252,7 @@ function TaskCard({
             disabled={busy}
             onChange={(event) => setEditNotes(event.target.value)}
           />
-          <div className="today-triage-buttons">
+          <div className="today-triage-buttons flex flex-wrap items-center gap-2">
             <Button type="submit" className="primary" disabled={busy || !editTitle.trim()}>
               Save
             </Button>
@@ -287,10 +272,12 @@ function TaskCard({
       ) : (
         <>
           <strong>{task.title}</strong>
-          {task.summary && <p className="today-triage-summary">{task.summary}</p>}
-          {task.notes && <p className="today-triage-summary muted preserve-lines">{task.notes}</p>}
+          {task.summary && <p className={TODAY_SUMMARY_TEXT_CLASS}>{task.summary}</p>}
+          {task.notes && (
+            <p className={`${TODAY_SUMMARY_TEXT_CLASS} muted preserve-lines`}>{task.notes}</p>
+          )}
           {askingChanges && (
-            <div className="today-triage-controls">
+            <div className="today-triage-controls grid gap-2">
               <Input
                 placeholder={
                   task.status === "needs_input" ? "Reply to continue…" : "What needs changes?"
@@ -299,7 +286,7 @@ function TaskCard({
                 disabled={busy}
                 onChange={(event) => setFeedback(event.target.value)}
               />
-              <div className="today-triage-buttons">
+              <div className="today-triage-buttons flex flex-wrap items-center gap-2">
                 <Button
                   className="primary"
                   disabled={busy || !feedback.trim()}
@@ -320,7 +307,7 @@ function TaskCard({
             </div>
           )}
           {!askingChanges && (
-            <div className="today-triage-buttons">
+            <div className="today-triage-buttons flex flex-wrap items-center gap-2">
               {task.status !== "done" && (
                 <Button
                   className={task.status === "ready_for_review" ? "primary" : undefined}
@@ -422,7 +409,6 @@ export function TodayPanel({
   const attention = items.filter(
     (item) =>
       item.error ||
-      item.approvals.some((approval) => approval.status === "pending") ||
       item.attention.length ||
       ["blocked", "interrupted", "failed"].includes(item.activity.state),
   );
@@ -438,7 +424,7 @@ export function TodayPanel({
   const completed = overview?.events.filter((event) => event.kind === "completed") || [];
   const bot = (id: string) => bootstrap.bots.find((value) => value.id === id);
   const avatar = (id: string, name: string) => (
-    <span className="today-avatar" aria-hidden="true">
+    <span className="today-avatar flex h-9 w-9 flex-[0_0_36px]" aria-hidden="true">
       <Avatar avatar={bot(id)?.avatar} name={name} state="idle" size={36} reducedMotion />
     </span>
   );
@@ -492,11 +478,11 @@ export function TodayPanel({
   }
 
   return (
-    <div className="today-panel">
-      <div className="today-content">
-        <div className="today-status">
+    <div className="today-panel min-h-0 flex-1 overflow-y-auto px-8 pt-6 pb-12 phone:px-4 phone:pt-5 phone:pb-9">
+      <div className="today-content mx-auto w-full max-w-[720px]">
+        <div className="today-status mb-5 flex items-center justify-between gap-3 phone:mb-4 [&>button]:inline-flex [&>button]:min-h-9 [&>button]:shrink-0 [&>button]:items-center [&>button]:gap-1.5 [&>button]:px-2.5 [&>button]:py-[7px] [&>button]:text-[0.8125rem] phone:[&>button]:min-h-[44px]">
           <p
-            className="muted today-timestamp"
+            className="muted today-timestamp m-0 leading-[1.5]"
             role={overview ? undefined : "status"}
             title="Updates every 30 seconds"
           >
@@ -510,7 +496,7 @@ export function TodayPanel({
               "Today is unavailable right now."
             )}
           </p>
-          <div className="today-status-actions">
+          <div className="today-status-actions inline-flex flex-wrap items-center gap-2 [&>button]:inline-flex [&>button]:min-h-9 [&>button]:items-center [&>button]:gap-1.5 [&>button]:px-2.5 [&>button]:py-[7px] [&>button]:text-[0.8125rem]">
             {main && onBrainDump && (
               <button type="button" onClick={onBrainDump}>
                 <Icon name="sparkle" size={16} />
@@ -534,9 +520,13 @@ export function TodayPanel({
         )}
         {overview && (
           <>
-            <div className="today-summary" role="group" aria-label="Household activity">
+            <div
+              className="today-summary mb-7 flex flex-wrap items-center gap-x-5 gap-y-2 text-[0.8125rem] leading-[1.5] text-muted-text phone:mb-6 phone:gap-x-4 [&_strong]:font-[650] [&_strong]:text-ink [&_strong]:tabular-nums"
+              role="group"
+              aria-label="Household activity"
+            >
               {!totalNeedsYou && (
-                <span className="today-clear">
+                <span className="today-clear inline-flex items-center gap-1.5 font-semibold text-brand">
                   <Icon name="check" size={18} />
                   {overview.unavailableBots.length
                     ? "No requests in checked assistants"
@@ -562,8 +552,11 @@ export function TodayPanel({
             </div>
 
             {morningBrief && (
-              <section className="today-section today-brief" aria-labelledby="today-brief-title">
-                <div className="today-section-heading">
+              <section
+                className={`${TODAY_SECTION_CLASS} today-brief`}
+                aria-labelledby="today-brief-title"
+              >
+                <div className={TODAY_HEADING_CLASS}>
                   <h3 id="today-brief-title">Morning brief</h3>
                   <button
                     type="button"
@@ -572,23 +565,21 @@ export function TodayPanel({
                     Open {morningBrief.botName}
                   </button>
                 </div>
-                <article className="today-triage-card">
-                  <div className="today-triage-top">
-                    <span className="today-pill">{morningBrief.botName}</span>
+                <article className={TODAY_TRIAGE_CARD_CLASS}>
+                  <div className={TODAY_TRIAGE_TOP_CLASS}>
+                    <span className={TODAY_PILL_CLASS}>{morningBrief.botName}</span>
                     <small>
                       <When value={morningBrief.createdAt} inline />
                     </small>
                   </div>
-                  <div className="today-brief-body">
-                    <Suspense fallback={<p className="today-brief-body">{morningBrief.text}</p>}>
-                      <LazyMessageMarkdown
-                        text={morningBrief.text}
-                        botId={morningBrief.botId}
-                        messageId={morningBrief.messageId}
-                        userId={bootstrap.user.id}
-                        inlineUi
-                      />
-                    </Suspense>
+                  <div className="today-brief-body m-0 text-sm leading-[1.55] whitespace-pre-wrap [overflow-wrap:anywhere]">
+                    <MessageMarkdown
+                      text={morningBrief.text}
+                      botId={morningBrief.botId}
+                      messageId={morningBrief.messageId}
+                      userId={bootstrap.user.id}
+                      inlineUi
+                    />
                   </div>
                 </article>
               </section>
@@ -596,7 +587,7 @@ export function TodayPanel({
 
             {!!(attention.length + confirmations.length + learningProposals.length) && (
               <section
-                className="today-section today-attention"
+                className={`${TODAY_SECTION_CLASS} today-attention`}
                 aria-labelledby="today-attention-title"
               >
                 <h3 id="today-attention-title">
@@ -604,7 +595,7 @@ export function TodayPanel({
                   <span>{attention.length + confirmations.length + learningProposals.length}</span>
                 </h3>
                 {confirmations.length > 0 && (
-                  <div className="today-triage-stack">
+                  <div className="today-triage-stack mb-3 grid gap-2.5">
                     {confirmations.map((item) => (
                       <ActionConfirmationCard
                         key={item.id}
@@ -618,7 +609,7 @@ export function TodayPanel({
                   </div>
                 )}
                 {!!attention.length && (
-                  <div className="today-attention-list">
+                  <div className="today-attention-list rounded-2xl border border-line bg-raised px-[11px] phone:px-[7px] [&_.today-attention-entry+.today-attention-entry_.today-row]:before:absolute [&_.today-attention-entry+.today-attention-entry_.today-row]:before:top-0 [&_.today-attention-entry+.today-attention-entry_.today-row]:before:right-0 [&_.today-attention-entry+.today-attention-entry_.today-row]:before:left-12 [&_.today-attention-entry+.today-attention-entry_.today-row]:before:h-px [&_.today-attention-entry+.today-attention-entry_.today-row]:before:bg-line [&_.today-attention-entry+.today-attention-entry_.today-row]:before:content-['']">
                     {attention.map((item) => {
                       const copy = attentionCopy(item);
                       const clarify = copy.inlineClarify
@@ -629,7 +620,7 @@ export function TodayPanel({
                       return (
                         <div key={item.botId} className="today-attention-entry">
                           <button
-                            className="today-row"
+                            className={`${TODAY_ROW_CLASS} relative rounded-none px-0 py-4 hover:enabled:bg-[color-mix(in_srgb,var(--accent-soft)_45%,var(--raised))] focus-visible:rounded-[10px] focus-visible:outline-offset-[-3px] phone:gap-3 phone:px-0`}
                             type="button"
                             onClick={() =>
                               clarify
@@ -640,34 +631,36 @@ export function TodayPanel({
                             }
                           >
                             {avatar(item.botId, item.botName)}
-                            <span className="today-row-copy">
+                            <span className="today-row-copy min-w-0 flex-1">
                               <strong>{copy.title}</strong>
                               <small>
                                 {item.botName} ·{" "}
                                 <span
-                                  className={copy.failed ? "today-reason failed" : "today-reason"}
+                                  className={
+                                    copy.failed
+                                      ? "today-reason failed text-danger"
+                                      : "today-reason text-attention"
+                                  }
                                 >
                                   {copy.reason}
                                 </span>
                               </small>
                             </span>
-                            <span className="today-row-action">
+                            <span className="today-row-action flex-none rounded-full bg-accent-soft px-[9px] py-[5px] text-xs leading-[1.5] font-semibold text-brand">
                               {clarify ? (isExpanded ? "Hide" : "Answer inline") : copy.action}
                             </span>
                           </button>
                           {isExpanded && clarify && (
-                            <div className="today-inline-question">
-                              <Suspense fallback={<p className="muted">Loading question…</p>}>
-                                <LazyAttentionCard
-                                  request={clarify}
-                                  botId={item.botId}
-                                  report={(message) => {
-                                    setTriageError(message);
-                                    if (!message) void today.reload();
-                                  }}
-                                />
-                              </Suspense>
-                              <div className="today-inline-question-footer">
+                            <div className="today-inline-question grid gap-2 px-1 pt-0 pb-3">
+                              <AttentionCard
+                                request={clarify}
+                                botId={item.botId}
+                                report={(message) => {
+                                  setTriageError(message);
+                                  if (!message) void today.reload();
+                                }}
+                              />
+                              <div className="today-inline-question-footer flex justify-end">
                                 <Button onClick={() => onOpen(item.botId)}>
                                   Open {item.botName}
                                 </Button>
@@ -680,7 +673,7 @@ export function TodayPanel({
                   </div>
                 )}
                 {learningProposals.length > 0 && (
-                  <div className="today-triage-stack">
+                  <div className="today-triage-stack mb-3 grid gap-2.5">
                     {learningProposals.map((item) => {
                       const targetBot = bot(item.botId);
                       return (
@@ -703,12 +696,12 @@ export function TodayPanel({
             )}
 
             {(tasks.length > 0 || addingTask || bootstrap.bots.length > 0) && (
-              <section className="today-section" aria-labelledby="today-tasks-title">
-                <div className="today-section-heading">
+              <section className={TODAY_SECTION_CLASS} aria-labelledby="today-tasks-title">
+                <div className={TODAY_HEADING_CLASS}>
                   <h3 id="today-tasks-title">
                     Tasks {tasks.length > 0 && <span>{tasks.length}</span>}
                   </h3>
-                  <div className="today-status-actions">
+                  <div className="today-status-actions inline-flex flex-wrap items-center gap-2 [&>button]:inline-flex [&>button]:min-h-9 [&>button]:items-center [&>button]:gap-1.5 [&>button]:px-2.5 [&>button]:py-[7px] [&>button]:text-[0.8125rem]">
                     <button type="button" onClick={() => setShowCompleted((visible) => !visible)}>
                       {showCompleted ? "Hide completed" : "Completed"}
                     </button>
@@ -720,14 +713,17 @@ export function TodayPanel({
                   </div>
                 </div>
                 {addingTask && (
-                  <form className="today-task-form" onSubmit={(event) => void submitNewTask(event)}>
+                  <form
+                    className="today-task-form mb-3 grid gap-2 rounded-[14px] border border-line bg-raised px-3.5 py-3"
+                    onSubmit={(event) => void submitNewTask(event)}
+                  >
                     <Input
                       placeholder="Task title"
                       value={taskTitle}
                       maxLength={200}
                       onChange={(event) => setTaskTitle(event.target.value)}
                     />
-                    <div className="today-task-form-row">
+                    <div className="today-task-form-row grid items-center gap-2 [grid-template-columns:minmax(120px,180px)_1fr_auto] max-[720px]:grid-cols-1">
                       <NativeSelect
                         aria-label="Assign assistant"
                         value={taskBotId}
@@ -755,7 +751,7 @@ export function TodayPanel({
                   </form>
                 )}
                 {tasks.length > 0 && (
-                  <div className="today-triage-stack">
+                  <div className="today-triage-stack mb-3 grid gap-2.5">
                     {tasks.map((task) => (
                       <TaskCard
                         key={task.id}
@@ -768,12 +764,12 @@ export function TodayPanel({
                   </div>
                 )}
                 {!tasks.length && !addingTask && (
-                  <p className="today-empty">
+                  <p className={TODAY_EMPTY_CLASS}>
                     No open tasks. Assistants add background tasks here for your sign-off.
                   </p>
                 )}
                 {showCompleted && (
-                  <div className="today-triage-stack">
+                  <div className="today-triage-stack mb-3 grid gap-2.5">
                     {completedTasks.length ? (
                       completedTasks.map((task) => (
                         <TaskCard
@@ -785,7 +781,7 @@ export function TodayPanel({
                         />
                       ))
                     ) : (
-                      <p className="today-empty">No completed tasks yet.</p>
+                      <p className={TODAY_EMPTY_CLASS}>No completed tasks yet.</p>
                     )}
                   </div>
                 )}
@@ -793,26 +789,24 @@ export function TodayPanel({
             )}
 
             {readyDrafts.length > 0 && (
-              <section className="today-section" aria-labelledby="today-drafts-title">
+              <section className={TODAY_SECTION_CLASS} aria-labelledby="today-drafts-title">
                 <h3 id="today-drafts-title">
                   Ready to review <span>{readyDrafts.length}</span>
                 </h3>
-                <div className="today-triage-stack">
+                <div className="today-triage-stack mb-3 grid gap-2.5">
                   {readyDrafts.map((entry) => (
                     <article
-                      className="today-triage-card"
+                      className={TODAY_TRIAGE_CARD_CLASS}
                       key={`${entry.botId}:${entry.messageId}:${entry.card.id}`}
                     >
-                      <div className="today-triage-top">
-                        <span className="today-pill">
+                      <div className={TODAY_TRIAGE_TOP_CLASS}>
+                        <span className={TODAY_PILL_CLASS}>
                           {entry.card.type === "email" ? "Email draft" : "Calendar event"}
                         </span>
                         <small>{entry.botName}</small>
                       </div>
                       {entry.card.type === "email" ? (
-                        <Suspense fallback={<p className="muted">Loading draft…</p>}>
-                          <LazyEmailDraftCard card={entry.card} />
-                        </Suspense>
+                        <EmailDraftCard card={entry.card} />
                       ) : (
                         <div className="today-event-draft">
                           <strong>{entry.card.title}</strong>
@@ -820,7 +814,7 @@ export function TodayPanel({
                             <When value={entry.card.start} relative={false} inline />
                             {entry.card.location ? ` · ${entry.card.location}` : ""}
                           </p>
-                          <div className="today-triage-buttons">
+                          <div className="today-triage-buttons flex flex-wrap items-center gap-2">
                             <a
                               className="button primary"
                               href={eventGoogleCalendarUrl(entry.card)}
@@ -831,7 +825,7 @@ export function TodayPanel({
                             </a>
                             <Button
                               onClick={() =>
-                                downloadEventIcs(
+                                downloadIcs(
                                   entry.card.title,
                                   eventCalendarFile(entry.card as never),
                                 )
@@ -851,24 +845,24 @@ export function TodayPanel({
               </section>
             )}
 
-            <section className="today-section" aria-labelledby="today-recap-title">
-              <div className="today-section-heading">
+            <section className={TODAY_SECTION_CLASS} aria-labelledby="today-recap-title">
+              <div className={TODAY_HEADING_CLASS}>
                 <h3 id="today-recap-title">Since you were away</h3>
                 <button type="button" disabled={seen.busy} onClick={() => void caughtUp()}>
                   {overview.hasMore ? "Mark this page caught up" : "Mark caught up"}
                 </button>
               </div>
-              <p className="today-section-note">
+              <p className="today-section-note mt-1 mb-3 text-xs leading-[1.5] text-muted-text">
                 Since <When value={overview.since} inline />
               </p>
               {!overview.events.length && (
-                <p className="today-empty">You're caught up. New results will appear here.</p>
+                <p className={TODAY_EMPTY_CLASS}>You're caught up. New results will appear here.</p>
               )}
               {overview.events.map((event) => {
                 const name = bot(event.botId)?.name || "Assistant";
                 return (
                   <button
-                    className="today-row"
+                    className={TODAY_ROW_CLASS}
                     type="button"
                     key={event.id}
                     onClick={() =>
@@ -876,7 +870,7 @@ export function TodayPanel({
                     }
                   >
                     {avatar(event.botId, name)}
-                    <span className="today-row-copy">
+                    <span className="today-row-copy min-w-0 flex-1">
                       <strong>{eventHeadline(event)}</strong>
                       <small>
                         {name} · <When value={event.occurredAt} />
@@ -887,23 +881,23 @@ export function TodayPanel({
                 );
               })}
               {overview.hasMore && (
-                <p className="today-section-note today-more">
+                <p className="today-section-note today-more mt-2 mr-3 mb-0 ml-[60px] text-xs leading-[1.5] text-muted-text phone:ml-14">
                   More results are waiting. Mark this page caught up to see them.
                 </p>
               )}
             </section>
             {(!!working.length || !!overview.upcoming?.length) && (
-              <section className="today-section" aria-labelledby="today-next-title">
+              <section className={TODAY_SECTION_CLASS} aria-labelledby="today-next-title">
                 <h3 id="today-next-title">Up next</h3>
                 {working.map((item) => (
                   <button
-                    className="today-row"
+                    className={TODAY_ROW_CLASS}
                     type="button"
                     key={item.botId}
                     onClick={() => onOpen(item.botId)}
                   >
                     {avatar(item.botId, item.botName)}
-                    <span className="today-row-copy">
+                    <span className="today-row-copy min-w-0 flex-1">
                       <strong>{item.activity.detail || item.botName}</strong>
                       <small>
                         {item.activity.detail && <>{item.botName} · </>}
@@ -917,13 +911,13 @@ export function TodayPanel({
                   const name = bot(row.botId)?.name || "Assistant";
                   return (
                     <button
-                      className="today-row"
+                      className={TODAY_ROW_CLASS}
                       type="button"
                       key={row.id}
                       onClick={() => onOpen(row.botId, row.id)}
                     >
                       {avatar(row.botId, name)}
-                      <span className="today-row-copy">
+                      <span className="today-row-copy min-w-0 flex-1">
                         <strong>{row.name}</strong>
                         <small>
                           {name} · Scheduled
@@ -942,8 +936,8 @@ export function TodayPanel({
               </section>
             )}
             {!!files.length && (
-              <section className="today-section" aria-labelledby="today-files-title">
-                <div className="today-section-heading">
+              <section className={TODAY_SECTION_CLASS} aria-labelledby="today-files-title">
+                <div className={TODAY_HEADING_CLASS}>
                   <h3 id="today-files-title">Recent files</h3>
                   {onOutputs && (
                     <button type="button" onClick={onOutputs}>
@@ -953,16 +947,19 @@ export function TodayPanel({
                 </div>
                 {files.map((item) => (
                   <button
-                    className="today-row"
+                    className={TODAY_ROW_CLASS}
                     type="button"
                     key={item.botId}
                     onClick={() => onOpen(item.botId)}
                   >
                     {avatar(item.botId, item.botName)}
-                    <span className="today-row-copy">
-                      <span className="today-file-list">
+                    <span className="today-row-copy min-w-0 flex-1">
+                      <span className="today-file-list flex flex-wrap gap-1.5">
                         {item.files.slice(-3).map((file) => (
-                          <span className="today-file" key={file.id}>
+                          <span
+                            className="today-file inline-flex max-w-full items-center gap-[5px] rounded-md border border-line px-[7px] py-1 text-[0.8125rem] [overflow-wrap:anywhere] [&_.icon]:shrink-0 [&_.icon]:text-muted-text"
+                            key={file.id}
+                          >
                             <Icon name="file" size={14} />
                             {file.name}
                           </span>

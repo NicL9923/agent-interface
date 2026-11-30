@@ -7,7 +7,6 @@ import {
   needsSetup,
   RESTORED_MS,
 } from "../src/components/ConnectionPanel";
-import type { StreamsLive } from "../src/app/stream-health";
 import type { RuntimeStatus } from "../src/shared/types";
 import { advance, mountRoot, type Mount } from "./ui-harness";
 
@@ -99,9 +98,7 @@ describe("what the connection notice says", () => {
   });
 });
 
-// Live updates whose notice ended while one stream had still to be heard from are announced as back
-// once it is, but only for the same streams, still open, with no warning said in between.
-describe("what the live region says when live updates return in parts", () => {
+describe("what the live region says on outage and recovery", () => {
   let mount: Mount;
   beforeEach(() => {
     vi.useFakeTimers();
@@ -110,40 +107,22 @@ describe("what the live region says when live updates return in parts", () => {
   afterEach(() => {
     vi.useRealTimers();
   });
-  const say = (props: { shown?: boolean; live: StreamsLive; scope?: string; ends?: number }) =>
+  const say = (props: { shown: boolean; recoveries?: number }) =>
     mount.render(
       createElement(ConnectionAnnouncer, {
-        shown: props.shown ?? false,
-        liveRecoveries: props.ends ?? 1,
-        live: props.live,
-        liveScope: props.scope ?? "household chat:a",
-        connection: { connected: true } as RuntimeStatus,
-        liveOnly: true,
+        shown: props.shown,
+        recoveries: props.recoveries ?? 0,
+        connection: { connected: !props.shown } as RuntimeStatus,
       }),
     );
   const said = () => mount.container.querySelector("[data-connection-announcer]")!.textContent;
-  const partReturn = async () => {
-    await say({ shown: true, live: "waiting", ends: 0 });
-    await say({ live: "waiting" });
-    expect(said()).toBe("");
-  };
 
-  it("says they are back when the last stream is", async () => {
-    await partReturn();
-    await say({ live: "up" });
-    expect(said()).toBe("Live updates are back.");
+  it("announces recovery briefly and then clears", async () => {
+    await say({ shown: true, recoveries: 0 });
+    expect(said()).toBe("Reconnecting…");
+    await say({ shown: false, recoveries: 1 });
+    expect(said()).toBe("Connected again.");
     await advance(RESTORED_MS);
-    expect(said()).toBe("");
-  });
-
-  it.each<[string, { shown?: boolean; live: StreamsLive; scope?: string }]>([
-    ["a stream closes, as when the page hides", { live: "closed" }],
-    ["the person opens another chat", { live: "waiting", scope: "household chat:b" }],
-    ["another warning is said", { shown: true, live: "waiting" }],
-  ])("says nothing once %s before the rest return", async (_name, between) => {
-    await partReturn();
-    await say(between);
-    await say({ live: "up", scope: between.scope });
     expect(said()).toBe("");
   });
 });

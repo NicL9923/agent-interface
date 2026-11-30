@@ -2,12 +2,12 @@
 # Run on the Mac mini, using a simulator reserved for this task.
 set -euo pipefail
 if [[ $# -lt 1 ]]; then
-  echo 'Usage: bash .agents/tools/validate-ios.sh SIMULATOR_UUID [test [--allow-full-suite]|build|live] [xcodebuild options...]' >&2
+  echo 'Usage: bash .agents/tools/validate-ios.sh SIMULATOR_UUID [test [--allow-full-suite]|build] [xcodebuild options...]' >&2
   exit 2
 fi
 simulator_id=$1
 operation=${2:-test}
-case "$operation" in test|build|live) ;; *) echo 'Choose test, build, or live' >&2; exit 2 ;; esac
+case "$operation" in test|build) ;; *) echo 'Choose test or build' >&2; exit 2 ;; esac
 repo_dir=$(cd "$(dirname "$0")/../.." && pwd)
 if [[ $# -ge 2 ]]; then shift 2; else shift; fi
 allow_full_suite=()
@@ -18,10 +18,6 @@ fi
 request_options=("$@")
 build_options=(CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM=)
 test_options=()
-if [[ "$operation" == live ]]; then
-  build_options+=('SWIFT_ACTIVE_COMPILATION_CONDITIONS=DEBUG LIVE_HERMES_UI_TESTS')
-  test_options+=(-only-testing:AgentInterfaceUITests/LiveConnectionTests)
-fi
 # Test selection, repetition and parallelism options apply when the tests run; everything else is a build option.
 has_test_selection=0
 explicit_parallel=""
@@ -68,15 +64,6 @@ if [[ $operation == test && ${allow_full_suite[0]-} == --allow-full-suite && $ha
   default_parallel=1
 fi
 cd "$repo_dir"
-# Forward shared fixtures to XCTest, while allowing callers to select an alternate fixture.
-for fixture in "$repo_dir"/.agents/fixtures/*.json; do
-  [[ -f "$fixture" ]] || continue
-  name=$(basename "$fixture" .json)
-  name=${name%-design}
-  name=$(printf '%s' "$name" | tr '[:lower:]-' '[:upper:]_')
-  variable="TEST_RUNNER_AGENT_INTERFACE_DESIGN_${name}_PATH"
-  if [[ ! ${!variable+x} ]]; then export "$variable=$fixture"; fi
-done
 state_tool="$repo_dir/.agents/tools/ios-validation-state.mjs"
 source_before=$(node "$state_tool" source)
 inputs_before=$(node "$state_tool" key "$operation" "$simulator_id" ${request_options[@]+"${request_options[@]}"})
@@ -86,8 +73,8 @@ if node "$state_tool" eligible "$operation" ${request_options[@]+"${request_opti
   if [[ ${IOS_VALIDATION_FRESH:-0} != 1 ]] && node "$state_tool" lookup "$inputs_before"; then exit 0; fi
 fi
 # The machine lock shares the Mac with a job that says what it uses. A test confined to this simulator names it, and
-# a build boots nothing. A live run binds a fixed port, and parallel testing or another destination boots devices
-# this helper cannot name, so those runs keep the whole Mac.
+# a build boots nothing. Parallel testing or another destination boots devices this helper cannot name, so those runs
+# keep the whole Mac.
 lock_scope=()
 case "$operation" in
   test) lock_scope=(--sim "$simulator_id") ;;
@@ -148,7 +135,7 @@ result_path=".private/ios-${run_id}.xcresult"
 # Two runs that share derived data delete each other's test plans and overwrite each other's products. The machine
 # lock runs tests on different simulators together, so a test builds in its own simulator's directory. Linked git
 # worktrees share the main checkout's per-simulator directory so fresh worktrees reuse incremental Swift builds
-# under the same simulator lock. Builds run one at a time on the Mac, and a live run has the Mac to itself.
+# under the same simulator lock. Builds run one at a time on the Mac.
 # IOS_DERIVED_DATA overrides the choice.
 git_common=$(git rev-parse --git-common-dir 2>/dev/null || true)
 common_root="$repo_dir"
@@ -163,7 +150,6 @@ else
 fi
 case "$operation" in
   test) derived_data=${IOS_DERIVED_DATA:-$derived_base/ios-build-$simulator_id} ;;
-  live) derived_data=${IOS_DERIVED_DATA:-$derived_base/ios-live-build} ;;
   *) derived_data=${IOS_DERIVED_DATA:-$derived_base/ios-build} ;;
 esac
 destination="platform=iOS Simulator,id=$simulator_id"
@@ -175,10 +161,6 @@ if [[ "$operation" == build ]]; then
   exit 0
 fi
 
-if [[ "$operation" == live ]]; then
-  # This smoke check refuses non-loopback hosts and servers without explicit local test auth.
-  node .agents/tools/native-smoke.mjs http://127.0.0.1:3004
-fi
 # Respect explicit caller settings. Full-suite runs fan out across cloned simulators by default; focused
 # runs stay serial to avoid simulator clone overhead and keep per-simulator lock sharing. Enable Xcode's
 # built-in per-test allowance instead of choosing an unmeasured custom limit for legitimate long tests.

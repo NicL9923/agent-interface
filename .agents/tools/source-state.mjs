@@ -14,15 +14,12 @@ const paths = execFileSync(
   { cwd: root, encoding: "utf8" },
 ).split("\0");
 
-// The ledger records fingerprints of this state, so it cannot be part of it.
-const LEDGER_ARCHIVE = "docs/ValidationLedger.md";
-const LEDGER_DIR = "docs/ledger/";
 const prefixes = process.argv.slice(2);
 const digest = createHash("sha256");
 let count = 0;
 
 for (const relative of [...new Set(paths)].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))) {
-  if (!relative || relative === LEDGER_ARCHIVE || relative.startsWith(LEDGER_DIR)) continue;
+  if (!relative) continue;
   if (prefixes.length && !prefixes.some((prefix) => relative.startsWith(prefix))) continue;
   const full = join(root, relative);
   let info;

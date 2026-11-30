@@ -7,9 +7,7 @@ import { useResource } from "../app/use-resource";
 import { FormMessage } from "./ui/form-message";
 import { SettingsConfirmation } from "./SettingsConfirmation";
 import { Icon } from "./Icon";
-import { observeResize } from "../lib/observers";
 import type { MemoryDocument, MemoryEntry, ProfileMemory } from "../shared/experience";
-import "./experience.css";
 
 /** Hermes counts Unicode scalars and includes its entry delimiter. Infer only known overhead. */
 export function memoryDraftSize(
@@ -49,19 +47,22 @@ function MemoryText({
   }, []);
   useLayoutEffect(fit, [value, fit]);
   useEffect(() => {
-    let width = field.current?.clientWidth;
-    const stopResize = field.current
-      ? observeResize(field.current, () => {
-          const next = field.current?.clientWidth;
-          if (next !== width) {
-            width = next;
-            fit();
-          }
-        })
-      : undefined;
+    const element = field.current;
+    let width = element?.clientWidth;
+    let observer: ResizeObserver | undefined;
+    if (element && typeof ResizeObserver !== "undefined") {
+      observer = new ResizeObserver(() => {
+        const next = field.current?.clientWidth;
+        if (next !== width) {
+          width = next;
+          fit();
+        }
+      });
+      observer.observe(element);
+    }
     window.addEventListener("resize", fit);
     return () => {
-      stopResize?.();
+      observer?.disconnect();
       window.removeEventListener("resize", fit);
     };
   }, [fit]);
@@ -77,7 +78,7 @@ function MemoryText({
           .join(" ")}
       />
       {clipped && (
-        <span id={hint} className="memory-scroll-hint">
+        <span id={hint} className="memory-scroll-hint text-sm leading-[1.5] text-muted-text">
           Scroll within this entry to read more.
         </span>
       )}
@@ -185,15 +186,27 @@ function MemoryEditor({
   return (
     <section
       ref={sectionRef}
-      className="memory-document"
+      className="memory-document border-t border-line py-6 [&_.memory-heading+.form-error]:mt-0 [&_.memory-heading+.form-error]:mb-4"
       data-memory-target={document.target}
       aria-labelledby={headingId}
     >
-      <div className="memory-heading">
-        <h3 id={headingId} ref={headingRef} tabIndex={-1}>
+      <div className="memory-heading mb-4 flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1.5">
+        <h3
+          id={headingId}
+          ref={headingRef}
+          tabIndex={-1}
+          className="m-0 text-[1.0625rem] leading-[1.5]"
+        >
           {label}
         </h3>
-        <small id={countId} className={over ? "memory-count-over" : undefined}>
+        <small
+          id={countId}
+          className={
+            over
+              ? "memory-count-over text-sm leading-[1.5] text-danger tabular-nums"
+              : "text-sm leading-[1.5] text-muted-text tabular-nums"
+          }
+        >
           {size === undefined
             ? `Saved size: ${document.charCount.toLocaleString()}`
             : size.toLocaleString()}{" "}
@@ -209,17 +222,17 @@ function MemoryEditor({
         </FormMessage>
       )}
       {!document.enabled && (
-        <p className="memory-note">
+        <p className="memory-note mt-0 mb-4 text-sm leading-[1.6] text-muted-text">
           Editing is disabled for this assistant. You can still read and copy these notes.
         </p>
       )}
       {changed && !locked && (
-        <p id={dirtyHintId} className="memory-note">
+        <p id={dirtyHintId} className="memory-note mt-0 mb-4 text-sm leading-[1.6] text-muted-text">
           Save or discard your edits before forgetting a saved entry.
         </p>
       )}
       {!entries.length && (
-        <p className="memory-empty">
+        <p className="memory-empty mt-0 mb-4 text-sm leading-[1.6] text-muted-text">
           Nothing saved here yet. Add a fact you want this profile to remember.
         </p>
       )}
@@ -227,7 +240,10 @@ function MemoryEditor({
         const needle = filter.trim().toLowerCase();
         if (needle && entry.id && !entry.text.toLowerCase().includes(needle)) return null;
         return (
-          <div className="memory-entry" key={entry.id || `new-${index}`}>
+          <div
+            className="memory-entry mt-0 mb-5 [&>button]:mt-1.5 [&_label]:flex [&_label]:flex-col [&_label]:gap-2 [&_label]:text-sm [&_label]:leading-[1.5] [&_textarea]:max-h-[min(32rem,50dvh)] [&_textarea]:min-h-[112px] [&_textarea]:w-full [&_textarea]:resize-y [&_textarea]:p-3 [&_textarea]:text-base [&_textarea]:leading-[1.55] [&_textarea[readonly]]:cursor-text [&_textarea[readonly]]:resize-none [&_textarea[readonly]]:border-dashed [&_textarea[readonly]]:bg-rail [&_textarea[readonly]]:text-ink"
+            key={entry.id || `new-${index}`}
+          >
             <label>
               {document.target === "user" ? "Profile fact" : "Assistant note"} {index + 1}
               <MemoryText
@@ -246,7 +262,7 @@ function MemoryEditor({
             </label>
             {entry.id && forget === entry.id ? (
               <div
-                className="memory-forget"
+                className="memory-forget mt-2.5 rounded-[10px] border border-line p-3 [&_p]:mt-0 [&_p]:mb-2 [&_p]:text-sm [&_p]:leading-[1.5]"
                 role="group"
                 aria-label="Confirm forgetting this entry"
               >
@@ -283,7 +299,7 @@ function MemoryEditor({
             ) : (
               <button
                 type="button"
-                className="memory-entry-action"
+                className="memory-entry-action text-sm text-muted-text"
                 aria-describedby={changed && !locked && entry.id ? dirtyHintId : undefined}
                 disabled={locked || (!!entry.id && changed)}
                 onClick={() => {
@@ -301,12 +317,12 @@ function MemoryEditor({
         );
       })}
       {size !== undefined && over && (
-        <p className="memory-limit" id={limitId}>
+        <p className="memory-limit my-3 text-sm leading-[1.6] text-danger" id={limitId}>
           This document is {(size - document.charLimit).toLocaleString()} characters over the limit.
           Shorten or remove an entry before saving.
         </p>
       )}
-      <div className="actions memory-actions">
+      <div className="actions memory-actions gap-2 [&>button]:min-h-[44px] [&>button:first-child]:inline-flex [&>button:first-child]:items-center [&>button:first-child]:gap-1.5">
         <button
           type="button"
           disabled={locked || entries.length >= 100}
@@ -353,7 +369,10 @@ function MemoryEditor({
           </button>
         )}
       </div>
-      <p role="status" className="memory-progress">
+      <p
+        role="status"
+        className="memory-progress m-0 text-sm leading-[1.6] text-muted-text not-empty:mt-3"
+      >
         {saving ? "Saving memories..." : ""}
       </p>
       {error && !conflict && (
@@ -454,15 +473,15 @@ export function MemoryPanel({
   };
   const requestReload = () => (changed ? setConfirmReload(true) : reload());
   return (
-    <div className="memory-panel">
-      <header className="memory-intro">
+    <div className="memory-panel mx-auto max-w-[720px] [&>button]:mt-[18px] [&_.actions]:flex-wrap [&_.form-error]:mt-3 [&_.form-error]:mb-0 [&_.form-error]:scroll-mt-3 [&_.form-error]:text-sm [&_.form-error]:leading-[1.6] [&_.form-notice]:mt-3 [&_.form-notice]:mb-0 [&_.form-notice]:text-sm [&_.form-notice]:leading-[1.6]">
+      <header className="memory-intro mb-5 [&_h2]:mt-0 [&_h2]:mb-1.5 [&_h2]:text-[1.375rem] [&_h2]:leading-[1.35] [&_p]:m-0 [&_p]:text-sm [&_p]:leading-[1.6] [&_p]:text-muted-text">
         <h2 ref={heading} tabIndex={-1}>
           What this assistant remembers
         </h2>
         <p>Review and correct the facts saved for this assistant.</p>
       </header>
       {memory && (
-        <div className="memory-scope">
+        <div className="memory-scope mb-6 border-l-[3px] border-line pl-3.5 [&_p]:m-0 [&_p]:text-sm [&_p]:leading-[1.6] [&_p]:text-muted-text [&_p+p]:mt-1.5 [&_strong]:mb-1 [&_strong]:block [&_strong]:text-sm [&_strong]:leading-[1.6]">
           <strong>Assistant: {memory.profile}</strong>
           <p>Changes apply at the next safe turn boundary. Chat history stays unchanged.</p>
           <p>Anyone with access to this assistant can reach its memory.</p>
@@ -471,6 +490,7 @@ export function MemoryPanel({
               <span className="sr-only">Filter memories</span>
               <input
                 type="search"
+                className="mt-2 w-full"
                 value={filter}
                 onChange={(event) => setFilter(event.target.value)}
                 placeholder="Filter saved facts and notes…"
@@ -481,7 +501,7 @@ export function MemoryPanel({
       )}
       {loading && <p role="status">Loading profile memory...</p>}
       {error && (
-        <div className="memory-load-error">
+        <div className="memory-load-error mb-6 grid justify-items-start gap-2.5 [&>button]:min-h-[44px]">
           <FormMessage tone="error">{error}</FormMessage>
           <button
             type="button"

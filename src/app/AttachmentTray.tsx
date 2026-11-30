@@ -5,8 +5,7 @@ import type { FileRef } from "../shared/types";
 import { formatBytes, MAX_UPLOAD_BYTES } from "../shared/uploads";
 import { Icon } from "../components/Icon";
 import type { LocalUpload } from "./storage";
-import { rememberImageSize } from "./image-sizes";
-import "./attachments.css";
+import { cn } from "../lib/utils";
 
 type Preview = { name: string; url: string; size?: number };
 const kindLabel = (name: string, mime: string) =>
@@ -53,18 +52,19 @@ export function AttachmentTray({
   const failed = uploads.filter((item) => item.status === "failed");
   const busy = uploads.length - failed.length;
   return (
-    <div className="attachment-tray">
-      <ul className="attachment-list" aria-label="Attachments">
+    <div className="attachment-tray mt-[-2px] mb-2.5">
+      <ul
+        className="attachment-list m-0 flex list-none flex-wrap gap-2.5 pt-1.5"
+        aria-label="Attachments"
+      >
         {attachments.map((file) => {
           const url = urlOf(file);
-          // Its size, known from the preview, lets the sent message reserve the image's space in the transcript.
           return (
             <AttachmentChip
               key={file.id}
               name={file.name}
               mime={file.mime}
               url={url}
-              onImageLoad={(image) => rememberImageSize(file.id, image)}
               meta={[
                 kindLabel(file.name, file.mime),
                 file.size !== undefined && formatBytes(file.size),
@@ -119,7 +119,11 @@ export function AttachmentTray({
         ))}
       </ul>
       {failed.map((item) => (
-        <p className="attachment-error" role="alert" key={item.id}>
+        <p
+          className="attachment-error mt-4 mb-0 flex items-start gap-1.5 text-xs leading-[1.45] text-danger [overflow-wrap:anywhere] [&_.icon]:mt-0.5 [&_.icon]:shrink-0 [&_strong]:font-semibold"
+          role="alert"
+          key={item.id}
+        >
           <Icon name="alert" size={14} />
           <span>
             <strong>{item.file.name}</strong> didn't upload. {item.error} Retry or remove it to
@@ -145,7 +149,6 @@ function AttachmentChip({
   onRetry,
   onRemove,
   removeLabel,
-  onImageLoad,
 }: {
   name: string;
   mime: string;
@@ -156,10 +159,18 @@ function AttachmentChip({
   onRetry?: () => void;
   onRemove: () => void;
   removeLabel: string;
-  onImageLoad?: (image: HTMLImageElement) => void;
 }) {
   const image = mime.startsWith("image/") && !!url;
   const state = upload?.status ?? "ready";
+  const inProgress =
+    state === "queued" || state === "preparing" || state === "uploading" || state === "processing";
+  const thumbClass = cn(
+    "attachment-thumb relative grid h-[58px] w-[58px] shrink-0 place-items-center overflow-hidden rounded-[11px] border-0 bg-rail p-0 text-muted-text focus-visible:outline-2 focus-visible:outline-brand focus-visible:outline-offset-2 phone:h-[52px] phone:w-[52px]",
+    onOpen &&
+      (image
+        ? "cursor-zoom-in hover:enabled:bg-accent-soft"
+        : "cursor-pointer hover:enabled:bg-accent-soft"),
+  );
   const thumb = (
     <>
       {image ? (
@@ -168,27 +179,41 @@ function AttachmentChip({
           alt=""
           draggable={false}
           decoding="async"
-          onLoad={(event) => onImageLoad?.(event.currentTarget)}
+          className={cn("block h-full w-full object-cover", inProgress && "saturate-60")}
         />
       ) : (
-        <span className="attachment-badge">
+        <span className="attachment-badge grid justify-items-center gap-0.5">
           <Icon name="file" size={20} />
-          <small>{kindLabel(name, mime)}</small>
+          <small className="text-[0.5625rem] font-semibold tracking-[0.04em]">
+            {kindLabel(name, mime)}
+          </small>
         </span>
       )}
       {upload && upload.status !== "failed" && (
-        <span className="attachment-progress" aria-hidden="true">
+        <span
+          className={cn(
+            "attachment-progress absolute inset-0 grid place-items-center text-brand",
+            image ? "bg-[color-mix(in_srgb,var(--surface)_62%,transparent)]" : "bg-rail",
+          )}
+          aria-hidden="true"
+        >
           {upload.status === "processing" || upload.status === "preparing" ? (
             <Icon name="spinner" className="spin" size={22} />
           ) : (
             <svg viewBox="0 0 36 36" width={30} height={30}>
-              <circle cx="18" cy="18" r="15" pathLength={100} className="track" />
               <circle
                 cx="18"
                 cy="18"
                 r="15"
                 pathLength={100}
-                className="bar"
+                className="track fill-none stroke-[color-mix(in_srgb,var(--accent)_22%,transparent)] [stroke-width:3.5]"
+              />
+              <circle
+                cx="18"
+                cy="18"
+                r="15"
+                pathLength={100}
+                className="bar origin-center -rotate-90 fill-none stroke-current [stroke-linecap:round] [stroke-width:3.5] transition-[stroke-dasharray] duration-160 ease-linear motion-reduce:transition-none"
                 strokeDasharray={`${Math.max(upload.progress * 100, 2)} 100`}
               />
             </svg>
@@ -196,7 +221,13 @@ function AttachmentChip({
         </span>
       )}
       {state === "failed" && (
-        <span className="attachment-progress failed" aria-hidden="true">
+        <span
+          className={cn(
+            "attachment-progress failed absolute inset-0 grid place-items-center text-danger",
+            image ? "bg-[color-mix(in_srgb,var(--surface)_62%,transparent)]" : "bg-rail",
+          )}
+          aria-hidden="true"
+        >
           <Icon name="alert" size={22} />
         </span>
       )}
@@ -204,25 +235,37 @@ function AttachmentChip({
   );
   return (
     <li
-      className={`attachment attachment-${state}${image ? " attachment-image" : ""}`}
+      className={cn(
+        `attachment attachment-${state} relative flex min-w-0 max-w-full items-center gap-2.5 rounded-xl border border-line bg-surface motion-safe:animate-[attachment-in_180ms_ease-out]`,
+        image ? "attachment-image" : "max-w-[min(250px,100%)] pr-3.5",
+        state === "failed" && "border-[color-mix(in_srgb,var(--danger)_55%,var(--line))]",
+        state === "failed" && !image && "max-w-[min(320px,100%)]",
+      )}
       title={`${name}\n${meta}`}
     >
       {onOpen ? (
         <Button
           type="button"
-          className="attachment-thumb"
+          className={thumbClass}
           aria-label={`Preview ${name}`}
           onClick={onOpen}
         >
           {thumb}
         </Button>
       ) : (
-        <span className="attachment-thumb">{thumb}</span>
+        <span className={thumbClass}>{thumb}</span>
       )}
       {!image && (
-        <span className="attachment-label">
-          <span>{name}</span>
-          <small>{meta}</small>
+        <span className="attachment-label grid min-w-0 gap-[3px] text-xs">
+          <span className="truncate">{name}</span>
+          <small
+            className={cn(
+              "whitespace-nowrap text-[0.6875rem] tabular-nums text-muted-text",
+              state === "failed" && "text-danger",
+            )}
+          >
+            {meta}
+          </small>
         </span>
       )}
       {image && upload && (
@@ -233,7 +276,11 @@ function AttachmentChip({
       {onRetry && (
         <Button
           type="button"
-          className="attachment-retry"
+          className={cn(
+            "attachment-retry inline-flex shrink-0 items-center gap-1 rounded-lg px-[9px] py-[5px] text-[0.6875rem] phone:min-h-8",
+            image &&
+              "absolute bottom-[-12px] left-1/2 -translate-x-1/2 bg-raised px-2 py-[3px] hover:enabled:bg-accent-soft active:enabled:translate-y-px active:enabled:-translate-x-1/2",
+          )}
           aria-label={`Retry uploading ${name}`}
           onClick={onRetry}
         >
@@ -243,7 +290,7 @@ function AttachmentChip({
       )}
       <Button
         type="button"
-        className="attachment-remove"
+        className="attachment-remove absolute top-[-7px] right-[-7px] grid h-[22px] w-[22px] place-items-center rounded-full border-2 border-raised bg-ink p-0 text-surface shadow-[0_1px_4px_#0002] after:absolute after:inset-[-9px] after:content-[''] hover:enabled:bg-danger phone:h-6 phone:w-6"
         aria-label={removeLabel}
         onClick={onRemove}
       >
@@ -256,7 +303,7 @@ function AttachmentChip({
 function AttachmentPreview({ preview, onClose }: { preview: Preview; onClose: () => void }) {
   return (
     <Dialog
-      className="attachment-preview"
+      className="attachment-preview max-h-[92dvh] max-w-[min(92vw,1100px)] overflow-hidden rounded-2xl border-0 bg-raised p-0 text-ink backdrop:bg-[#0b100dcc] open:flex open:flex-col"
       aria-label={`Preview of ${preview.name}`}
       onCancel={onClose}
       onClose={onClose}
@@ -264,13 +311,24 @@ function AttachmentPreview({ preview, onClose }: { preview: Preview; onClose: ()
         if (event.target === event.currentTarget) onClose();
       }}
     >
-      <img src={preview.url} alt={preview.name} />
-      <footer>
-        <span>
+      <img
+        src={preview.url}
+        alt={preview.name}
+        className="block max-h-[calc(92dvh-52px)] min-h-0 max-w-full bg-rail object-contain"
+      />
+      <footer className="flex items-center justify-between gap-3 py-2 pr-2 pl-4 text-[0.8125rem]">
+        <span className="truncate">
           {preview.name}
-          {preview.size !== undefined && <small> · {formatBytes(preview.size)}</small>}
+          {preview.size !== undefined && (
+            <small className="text-muted-text"> · {formatBytes(preview.size)}</small>
+          )}
         </span>
-        <Button type="button" className="icon-button" aria-label="Close preview" onClick={onClose}>
+        <Button
+          type="button"
+          className="icon-button border-0 p-2"
+          aria-label="Close preview"
+          onClick={onClose}
+        >
           <Icon name="close" size={18} />
         </Button>
       </footer>
@@ -281,13 +339,23 @@ function AttachmentPreview({ preview, onClose }: { preview: Preview; onClose: ()
 // Covers the conversation while files are dragged over it, so it is obvious where to drop them.
 export function DropOverlay({ botName, unavailable }: { botName: string; unavailable?: string }) {
   return (
-    <div className={`drop-overlay${unavailable ? " drop-unavailable" : ""}`} aria-hidden="true">
-      <div>
-        <Icon name={unavailable ? "alert" : "attach"} size={28} />
-        <strong>
+    <div
+      className={cn(
+        "drop-overlay pointer-events-none absolute inset-2.5 z-30 grid place-items-center rounded-[22px] border-2 border-dashed border-brand bg-[color-mix(in_srgb,var(--surface)_84%,transparent)] backdrop-blur-[3px] motion-safe:animate-[attachment-fade_140ms_ease-out]",
+        unavailable && "drop-unavailable border-muted-text",
+      )}
+      aria-hidden="true"
+    >
+      <div className="grid justify-items-center gap-2 rounded-[18px] bg-raised px-[34px] py-[26px] text-center shadow-[0_10px_34px_#1b251a1f]">
+        <Icon
+          name={unavailable ? "alert" : "attach"}
+          size={28}
+          className={unavailable ? "text-attention" : "text-brand"}
+        />
+        <strong className="text-base font-semibold">
           {unavailable ? "Attachments are unavailable" : `Drop to attach for ${botName}`}
         </strong>
-        <span>
+        <span className="text-xs text-muted-text">
           {unavailable || `Images, PDFs, or text · up to ${formatBytes(MAX_UPLOAD_BYTES)} each`}
         </span>
       </div>

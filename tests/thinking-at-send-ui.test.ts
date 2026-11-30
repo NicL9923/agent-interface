@@ -111,7 +111,6 @@ beforeEach(() => {
   conversation = {
     botId: "shared",
     messages: [prompt, answer],
-    approvals: [],
     files: [],
     activity: { state: "idle" },
   };
@@ -124,7 +123,6 @@ beforeEach(() => {
         return {
           botId: "corral",
           messages: [],
-          approvals: [],
           files: [],
           activity: { state: "idle" },
         } as T;

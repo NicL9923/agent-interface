@@ -321,7 +321,7 @@ describe("groups notices on the household stream", () => {
       HOUSEHOLD_EMAILS: "one@example.invalid,two@example.invalid",
     });
     const { app, store } = await createApp(config, runtime, { background: false });
-    store.savePresentation("secret", { shared: false, ownerId: "one" });
+    store.presentations.savePresentation("secret", { shared: false, ownerId: "one" });
     const base = await app.listen({ port: 0, host: "127.0.0.1" });
     const one = signIn(store, origin, "one"),
       two = signIn(store, origin, "two");

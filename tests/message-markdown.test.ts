@@ -4,40 +4,17 @@ import type { Root } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  MAX_CHECKED_REPLY,
   MessageMarkdown,
   ReplyMarkdown,
   openableHref,
   StreamingMarkdown,
-  blocksAgree,
   bubbleRuns,
   fadeSides,
   parseBlock,
   sameBlock,
   streamingBlocks,
 } from "../src/components/MessageMarkdown";
-import { fromMarkdown } from "mdast-util-from-markdown";
-import { gfmFromMarkdown } from "mdast-util-gfm";
-import { gfm } from "micromark-extension-gfm";
-import { HOLD_LIMIT, streamingHoldBack } from "../src/components/streaming-hold-back";
 import { mountRoot, stubMatchMedia } from "./ui-harness";
-
-type MdastNode = {
-  type: string;
-  children?: MdastNode[];
-  position?: { start: { line: number } };
-};
-/** Whether `markdown` holds a table whose header row is the last line of `upTo`, as React Markdown's parser reads it. */
-function headedAt(markdown: string, upTo: string) {
-  const row = upTo.split(/\r\n|\r|\n/).length - 1;
-  const headed = (node: MdastNode): boolean =>
-    node.type === "table"
-      ? node.children?.[0]?.position?.start.line === row
-      : !!node.children?.some(headed);
-  return headed(
-    fromMarkdown(markdown, { extensions: [gfm()], mdastExtensions: [gfmFromMarkdown()] }),
-  );
-}
 
 let container: HTMLDivElement;
 let root: Root;
@@ -356,61 +333,6 @@ describe("streaming Markdown", () => {
       expect(await renderAs(StreamingMarkdown, text)).toBe(await renderAs(MessageMarkdown, text));
   });
 
-  it("holds a half-written strong marker back until it closes, while the saved reply shows it as typed", async () => {
-    await renderAs(StreamingMarkdown, "Feed the **bo");
-    expect(container.textContent).toBe("Feed the");
-    await renderAs(StreamingMarkdown, "Feed the **bold**");
-    expect(container.querySelector("strong")?.textContent).toBe("bold");
-    await renderAs(MessageMarkdown, "Feed the **bo");
-    expect(container.querySelector("strong")).toBeNull();
-    expect(container.textContent).toBe("Feed the **bo");
-  });
-
-  /** What the live view shows: the reply less what the hold-back keeps from its last block. */
-  const shownPrefix = (text: string) => {
-    const last = streamingBlocks(text)?.at(-1) ?? text;
-    return text.slice(0, text.length - last.length + streamingHoldBack(last).length);
-  };
-  // React Markdown takes seconds to tens of seconds to parse these huge single-block inputs twice, so
-  // only their prefix/hold-back contract is checked on the full size, alongside compact same-shape inputs below.
-  const slowToRender = new Set([
-    "![".repeat(20000) + "[a](b)".repeat(10000),
-    "[a ".repeat(8000),
-    "*a ".repeat(16000) + "b_ ".repeat(16000),
-  ]);
-  // Inputs from both review rounds where the old repair invented content. The live view must now be
-  // exactly what the reply's own prefix renders.
-  it.each([
-    "![".repeat(20000) + "[a](b)".repeat(10000),
-    "![".repeat(200) + "[a](b)".repeat(100),
-    "- Code:\n\n    ```\n\n  **literal",
-    "[---](https://x.test",
-    "[# Heading](https://x.test",
-    "[r]: https://x.test\n\nRun `[r]",
-    "Intro\r\r    **code",
-    "Compute 2 **3",
-    "Pass **kwargs",
-    "Exclude **test.ts",
-    "[a ".repeat(8000),
-    "[a ".repeat(200),
-    "See [docs][r].\n\n[r]: https://example.test/_private",
-    "https://example.test/a_[b",
-    "- ```\n  **literal",
-    "> ~~~\n> **literal",
-    "| this is a paragraph",
-    "    | literal code",
-    "Use *.ts files",
-    "*a ".repeat(16000) + "b_ ".repeat(16000),
-    // The same shape, short enough for the hold-back to read and for React Markdown to render.
-    "*a ".repeat(200) + "b_ ".repeat(200),
-  ])("renders a reviewed input live as its own prefix: %#", (text) => {
-    const shown = shownPrefix(text);
-    expect(text.startsWith(shown)).toBe(true);
-    expect(text.length - shown.length).toBeLessThanOrEqual(HOLD_LIMIT);
-    if (!slowToRender.has(text))
-      expect(renderStatic(StreamingMarkdown, text)).toBe(renderStatic(MessageMarkdown, shown));
-  });
-
   it("clears copy feedback when a growing code block changes, even mid-copy", async () => {
     const status = () => container.querySelector('[role="status"]')?.textContent;
     await renderAs(StreamingMarkdown, "```ts\nconst x = 1;");
@@ -531,18 +453,7 @@ describe("streaming Markdown", () => {
       ).join("");
       const text = `See [docs][a] and [x][a b], note[^a].\n\nIntro.\n\n${body}`;
       const live = renderStatic(StreamingMarkdown, text);
-      if (live === renderStatic(MessageMarkdown, text)) continue;
-      // The one difference allowed: what the hold-back held of the last block is the reply's whole last line, it
-      // starts with a pipe as every header the hold-back holds does, and the parser reads it as a table's header
-      // row once a delimiter row of some width follows it.
-      const last = streamingBlocks(text)?.at(-1) ?? text;
-      const held = last.slice(streamingHoldBack(last).length);
-      const before = text.slice(0, text.length - held.length);
-      const header =
-        before.endsWith("\n") &&
-        /^ {0,3}\|[^\n]*\n$/.test(held) &&
-        [1, 2, 3, 4, 5, 6].some((cells) => headedAt(`${text}|${"-|".repeat(cells)}`, text));
-      if (!header || live !== renderStatic(MessageMarkdown, before)) diverged.push(text);
+      if (live !== renderStatic(MessageMarkdown, text)) diverged.push(text);
     }
     expect(diverged).toEqual([]);
   }, 60_000);
@@ -773,16 +684,9 @@ describe("a streamed reply once saved", () => {
     expect(await streamedThenSaved(text)).toBe(await openedFresh(text));
   });
 
-  it("shows a table header whose delimiter row never came once the reply is saved", async () => {
-    const text = "The schedule:\n\n| Day | Meal |\n";
-    // While it streams, the header waits for a delimiter row.
-    expect(await renderAs(createElement(StreamingMarkdown, { text }))).not.toContain("Day");
-    expect(await streamedThenSaved(text)).toContain("| Day | Meal |");
-  });
-
   it("shows the two inputs this round found in blocks as the whole parse does", async () => {
     for (const text of reported.slice(0, 2))
-      expect(await renderAs(createElement(StreamingMarkdown, { text, holdBack: false }))).toBe(
+      expect(await renderAs(createElement(StreamingMarkdown, { text }))).toBe(
         await openedFresh(text),
       );
   });
@@ -840,42 +744,6 @@ describe("a streamed reply once saved", () => {
     }
     expect(diverged).toEqual([]);
   }, 60_000);
-
-  // The check parses the reply twice, which costs more than a person should wait at the save past
-  // MAX_CHECKED_REPLY characters, so a longer reply parses whole, as a rebuilt row does.
-  it.each([
-    ["at the longest checked length keeps its nodes", MAX_CHECKED_REPLY, true],
-    ["one character longer parses whole", MAX_CHECKED_REPLY + 1, false],
-  ])(
-    "a saved reply %s, and shows as it does opened fresh",
-    async (_case, length, kept) => {
-      const paragraph = "The north gate is **latched** and the east gate is open.\n\n";
-      const body = paragraph.repeat(Math.floor((length - 20) / paragraph.length));
-      // Padded to exactly `length` characters.
-      const text = body + "Done".padEnd(length - body.length, ".");
-      await act(async () => root.render(createElement("div")));
-      await renderAs(createElement(ReplyMarkdown, { text, live: true }));
-      const first = container.querySelector("p");
-      const saved = await renderAs(createElement(ReplyMarkdown, { text, live: false }));
-      expect(container.querySelector("p") === first).toBe(kept);
-      expect(saved).toBe(await openedFresh(text));
-    },
-    30_000,
-  );
-
-  it("finds where blocks and the whole parse disagree, so a saved reply parses whole there", () => {
-    expect(blocksAgree("First\n\u00a0\nSecond", ["First", "Second"])).toBe(false);
-    expect(
-      blocksAgree("See [docs][a].\n\nMore.\r\r[a]: https://example.test", [
-        "See [docs][a].",
-        "More.\r\r[a]: https://example.test",
-      ]),
-    ).toBe(false);
-    expect(blocksAgree("First\n\nSecond", ["First", "Second"])).toBe(true);
-    expect(
-      blocksAgree("```\ncode\n\nmore\n```\n\nAfter", ["```\ncode\n\nmore\n```", "After"]),
-    ).toBe(true);
-  });
 });
 
 describe("reply bubbles", () => {

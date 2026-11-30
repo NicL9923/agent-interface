@@ -53,7 +53,7 @@ export type SecretInputOutcome =
   | { status: "submitted"; save?: { value: string; createdBy: string } };
 
 export interface WildbotsMcpOptions {
-  store: Pick<Store, "transcripts" | "managedBots" | "presentation">;
+  store: Pick<Store, "transcripts" | "managedBots" | "presentations">;
   secrets: SecretRepository;
   onSecretRequest?: (
     request: SecretInputRequest,
@@ -112,11 +112,11 @@ function textResult(value: unknown): McpToolResult {
 
 /** Throws when the bot a session was opened for was archived, privatized, shared or re-owned since. */
 export function assertBotSession(
-  store: Pick<Store, "managedBots" | "presentation">,
+  store: Pick<Store, "managedBots" | "presentations">,
   ctx: McpBotContext,
 ) {
   const bot = store.managedBots.getManagedBot(ctx.botId);
-  const presentation = store.presentation(ctx.botId);
+  const presentation = store.presentations.presentation(ctx.botId);
   if (
     !bot ||
     bot.archivedAt != null ||
@@ -227,7 +227,7 @@ function builtInTools(options: WildbotsMcpOptions, assertSession: (ctx: McpBotCo
           !target ||
           target.archivedAt != null ||
           !visible(target, sourceOwner) ||
-          !visible(store.presentation(botId), sourceOwner)
+          !visible(store.presentations.presentation(botId), sourceOwner)
         )
           throw new NotFound("Assistant not found.");
         const credential = target.credentialId

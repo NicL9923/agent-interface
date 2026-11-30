@@ -32,7 +32,6 @@ const conversation = (
 ): SavedConversation => ({
   botId: "bot",
   messages,
-  approvals: [],
   files: [],
   activity: { state },
   draft: null,
@@ -159,7 +158,14 @@ describe("sent message echo", () => {
   });
 
   it("hands the composer back only while the sent copy is the draft", () => {
-    const draft = { text: "Hello there", attachments: [], botId: "bot", userId: "one" };
+    const draft = {
+      text: "Hello there",
+      attachments: [],
+      botId: "bot",
+      userId: "one",
+      sentHash: "h",
+      sentSeq: 0,
+    };
     expect(sendingDraft(draft, request, true)).toBe(true);
     expect(sendingDraft(draft, request, false)).toBe(false);
     expect(sendingDraft({ ...draft, text: "Something new" }, request, true)).toBe(false);

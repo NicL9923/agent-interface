@@ -18,8 +18,10 @@ import type {
 } from "../shared/reply-cards";
 import { EmailDraftCard, useRevisedDraft } from "./EmailDraftCard";
 import { FormReplyCard } from "./FormReplyCard";
-import "./experience.css";
 import { When } from "./When";
+
+const REPLY_CARD_CLASS =
+  "reply-card rounded-[14px] border border-line bg-raised p-[18px] phone:p-3.5 [&_h3]:mt-[7px] [&_h3]:mb-3.5 [&_h3]:text-[1.1875rem] [&_h4]:my-[5px] [&_small]:block [&_small]:leading-[1.5] [&_.actions]:my-3.5 [&_.actions]:mb-2.5 [&_.actions]:flex [&_.actions]:flex-wrap [&_.actions]:gap-2.5 [&_.actions_button]:inline-flex [&_.actions_button]:min-h-10 [&_.actions_button]:items-center [&_.actions_button]:gap-[7px] [&_.button-link]:inline-flex [&_.button-link]:min-h-10 [&_.button-link]:items-center [&_.button-link]:gap-[7px]";
 
 const emptyState = (): ReplyCardState => ({ checkedIds: [], notes: {} });
 function CalendarProposal({ card }: { card: EventCard }) {
@@ -52,7 +54,7 @@ function CalendarProposal({ card }: { card: EventCard }) {
       </Button>
       <Dialog
         open={open}
-        className="event-proposal-dialog"
+        className="event-proposal-dialog w-[calc(100vw-32px)] max-w-[540px] rounded-[18px] border border-line bg-raised p-6 text-ink backdrop:bg-[#0007] [&_.actions]:flex [&_.actions]:flex-wrap [&_.actions]:gap-2.5 [&_dd]:mt-1 [&_dd]:mb-4 [&_dt]:text-[0.8125rem] [&_dt]:text-muted-text [&_h2]:m-0 [&_header]:flex [&_header]:items-start [&_header]:justify-between [&_header]:gap-4 [&_header_button]:shrink-0 [&_header_button]:whitespace-nowrap"
         aria-labelledby={titleId}
         onCancel={() => setOpen(false)}
         onClose={() => setOpen(false)}
@@ -83,13 +85,17 @@ function CalendarProposal({ card }: { card: EventCard }) {
             </>
           )}
         </dl>
-        {card.description && <p className="preserve-lines">{card.description}</p>}
+        {card.description && (
+          <p className="preserve-lines whitespace-pre-wrap [overflow-wrap:anywhere]">
+            {card.description}
+          </p>
+        )}
         <p className="muted">
           Review the details before saving. This proposal has not added anything to your calendar.
         </p>
         <div className="actions">
           <a
-            className="button-link"
+            className="button-link inline-flex items-center rounded-[10px] border border-line px-3.5 py-2.5 text-ink no-underline"
             href={eventGoogleCalendarUrl(card)}
             target="_blank"
             rel="noopener noreferrer"
@@ -122,8 +128,8 @@ const eyebrows: Record<ReplyCard["type"], string> = {
 function PlainCard({ card, botId, messageId, userId, unavailable }: CardProps) {
   const previous = useRevisedDraft(messageId, card.id);
   return (
-    <section className={`reply-card reply-card-${card.type}`} aria-label={card.title}>
-      <div className="reply-card-heading">
+    <section className={`${REPLY_CARD_CLASS} reply-card-${card.type}`} aria-label={card.title}>
+      <div className="reply-card-heading flex items-center justify-between gap-3.5">
         <span className="eyebrow">{eyebrows[card.type]}</span>
       </div>
       <h3>{card.title}</h3>
@@ -209,8 +215,8 @@ function SavedCard({
   const checklistDisabled = stored.loading || unavailable || !path || !!stored.error;
   const failedSave = !!saving.error && JSON.stringify(saved) !== JSON.stringify(draft);
   return (
-    <section className={`reply-card reply-card-${card.type}`} aria-label={card.title}>
-      <div className="reply-card-heading">
+    <section className={`${REPLY_CARD_CLASS} reply-card-${card.type}`} aria-label={card.title}>
+      <div className="reply-card-heading flex items-center justify-between gap-3.5">
         <span className="eyebrow">{eyebrows[card.type]}</span>
         {card.type === "checklist" && (
           <span className="muted">
@@ -220,12 +226,13 @@ function SavedCard({
       </div>
       <h3>{card.title}</h3>
       {card.type === "checklist" && (
-        <ul className="reply-checklist">
+        <ul className="reply-checklist m-0 mb-4 list-none p-0">
           {card.items.map((item) => (
-            <li key={item.id}>
-              <label>
+            <li key={item.id} className="m-0">
+              <label className="flex flex-row items-start gap-2.5 py-[9px] has-[input:checked]:[&_span]:text-muted-text has-[input:checked]:[&_span]:line-through">
                 <Input
                   type="checkbox"
+                  className="mt-0.5 h-5 w-5 shrink-0 accent-brand"
                   checked={draft.checkedIds.includes(item.id)}
                   disabled={checklistDisabled}
                   onChange={(e) =>
@@ -244,14 +251,16 @@ function SavedCard({
         </ul>
       )}
       {card.type === "itinerary" && (
-        <ol className="reply-itinerary">
+        <ol className="reply-itinerary mb-[18px] pl-5 [&_a]:my-[5px] [&_a]:mr-3 [&_a]:ml-0 [&_a]:inline-block [&_li]:pt-2 [&_li]:pr-0 [&_li]:pb-3.5 [&_li]:pl-1 [&_li+li]:border-t [&_li+li]:border-line [&_p]:my-2">
           {card.items.map((item) => (
             <li key={item.id}>
               {item.time && <span className="eyebrow">{item.time}</span>}
               <h4>{item.title}</h4>
               {item.detail && <p>{item.detail}</p>}
               {draft.notes[item.id] && editing !== item.id && (
-                <p className="preserve-lines">Your note: {draft.notes[item.id]}</p>
+                <p className="preserve-lines whitespace-pre-wrap [overflow-wrap:anywhere]">
+                  Your note: {draft.notes[item.id]}
+                </p>
               )}
               {item.url && (
                 <a href={item.url} target="_blank" rel="noopener noreferrer">
@@ -259,7 +268,7 @@ function SavedCard({
                 </a>
               )}
               {editing === item.id ? (
-                <div className="itinerary-edit">
+                <div className="itinerary-edit [&_.actions]:mt-2 [&_label]:flex [&_label]:flex-col [&_label]:gap-[7px] [&_textarea]:w-full">
                   <label>
                     Your itinerary note
                     <Textarea
@@ -291,7 +300,7 @@ function SavedCard({
               ) : (
                 <Button
                   type="button"
-                  className="itinerary-note-button"
+                  className="itinerary-note-button px-[9px] py-[5px] text-[0.8125rem]"
                   disabled={busy || !!error}
                   onClick={() => setEditing(item.id)}
                 >
@@ -338,7 +347,7 @@ export function ReplyCards({
   unavailable?: boolean;
 }) {
   return (
-    <div className="reply-cards">
+    <div className="reply-cards my-3.5 grid gap-4">
       {document.cards.map((card) => (
         <InteractiveCard
           key={`${userId}:${botId}:${messageId}:${card.id}`}

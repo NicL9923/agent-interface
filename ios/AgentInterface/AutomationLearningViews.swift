@@ -41,8 +41,6 @@ import SwiftUI
   }
 }
 
-let hermesSkillLockedNote = "Assistants can't change this skill while it's locked."
-
 private func hermesSkillSource(_ origin: String) -> String {
   "Source: " + (origin.isEmpty ? "Not reported" : origin.prefix(1).uppercased() + String(origin.dropFirst()))
 }
@@ -70,7 +68,7 @@ struct HermesLearningView: View {
         }
       }
     }.householdListBackground().accessibilityIdentifier("automation.learning")
-      .task { control.appear(foreground: false); await control.refresh(store) }
+      .task { control.appear(); await control.refresh(store) }
       .onDisappear { control.disappear() }
       .sheet(item: $pending) { item in HermesSkillReview(control: control, pending: item) }
       .confirmationDialog("Allow skill changes without review?", isPresented: $allowingWrites, titleVisibility: .visible) {
@@ -110,7 +108,7 @@ struct HermesLearningView: View {
   }
 }
 
-/// One installed skill's content and lock, opened from Behavior's skill rows.
+/// One installed skill's content, opened from Behavior's skill rows.
 struct HermesSkillReader: View {
   var control: HermesAutomationControls
   var skill: HermesInstalledSkill
@@ -131,7 +129,6 @@ struct HermesSkillReader: View {
           if let error = loader.error { ErrorBanner(message: error) }
           Button("Reload skill") { Task { await load() } }.disabled(loader.loading)
         }
-        if control.value?.skills.lockSupported == true, let locked = current?.locked { lockSection(locked) }
         if let value = loader.value {
           Section("Skill content") {
             HermesAutomationDocument(text: value.content.isEmpty ? "This skill has no content." : value.content)
@@ -143,29 +140,6 @@ struct HermesSkillReader: View {
         .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } } }
         .task { loader.lifetime.appear(); await load() }
         .onDisappear { loader.lifetime.disappear() }
-    }
-  }
-  /// The skill as the latest status reports it, so the lock reflects what Hermes saved.
-  private var current: HermesInstalledSkill? { control.value?.skills.installed.first { $0.name == skill.name } }
-  private func lockSection(_ locked: Bool) -> some View {
-    Section {
-      if let error = control.error { ErrorBanner(message: error) }
-      if let notice = control.notice { Text(notice).font(.footnote).accessibilityAddTraits(.updatesFrequently) }
-      Toggle("Lock skill", isOn: Binding(get: { locked }, set: { setLock($0) }))
-        .disabled(control.disabled || !store.connected || control.value?.canManageLearningPolicy == false)
-        .accessibilityIdentifier("automation.skillLock")
-    } footer: {
-      VStack(alignment: .leading, spacing: 4) {
-        Text(locked ? hermesSkillLockedNote : "Lock this skill to keep assistants from changing it.")
-        if control.value?.canManageLearningPolicy == false { Text("Only an integration administrator can lock or unlock skills.") }
-      }.font(.footnote).foregroundStyle(Palette.muted)
-    }
-  }
-  private func setLock(_ locked: Bool) {
-    let alive = loader.lifetime.current
-    Task {
-      let _: HermesSkillLock? = await control.change(
-        store, "/skills/lock", HermesSkillLockInput(name: skill.name, locked: locked), method: "PUT", current: alive)
     }
   }
   @MainActor private func load() async {

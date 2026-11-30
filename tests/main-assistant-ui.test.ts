@@ -10,7 +10,6 @@ import { MainAssistantPicker } from "../src/app/MainAssistantPicker";
 import { CommandPalette } from "../src/app/CommandPalette";
 import { AgentExchange, ExchangeBots, OPEN_CHAT_EVENT } from "../src/components/AgentExchange";
 import { chooseMain, saveCheckIns } from "../src/app/main-assistant";
-import { preloadBotMenu } from "../src/app/BotMenu";
 import {
   defaultPreferences,
   type Bootstrap,
@@ -110,9 +109,6 @@ const sidebar = async (preferences: Partial<Preferences>, more: object = {}) => 
     ...more,
   };
   await act(async () => root.render(createElement(Sidebar, props)));
-  await act(async () => {
-    await preloadBotMenu();
-  });
   return props;
 };
 
@@ -234,23 +230,17 @@ describe("in the main assistant's details", () => {
       ),
     );
   };
-  it("shows what the server saved when it saved a change Hermes hasn't finished, and says why", async () => {
+  it("applies returned preferences on error and shows server refusal messages", async () => {
     await details({ mainBotId: "sage" });
     const cleared = { ...boot.preferences, mainBotId: undefined };
     vi.mocked(write).mockRejectedValueOnce(
-      new ApiError(
-        "Your previous main assistant still has a check-in in Hermes.",
-        502,
-        "main_clear_pending",
-        undefined,
-        { code: "main_clear_pending", preferences: cleared },
-      ),
+      new ApiError("Could not clear main assistant cleanly.", 502, undefined, undefined, {
+        preferences: cleared,
+      }),
     );
     await act(async () => button("Main").click());
     expect(apply).toHaveBeenCalledWith(cleared);
-    expect(container.textContent).toContain(
-      "Your previous main assistant still has a check-in in Hermes.",
-    );
+    expect(container.textContent).toContain("Could not clear main assistant cleanly.");
     await details({
       mainBotId: "sage",
       checkIns: { enabled: true, everyHours: 2, timezone: "America/Chicago" },
@@ -261,23 +251,19 @@ describe("in the main assistant's details", () => {
       checkIns: { enabled: false, everyHours: 2, timezone: "America/Chicago" },
     };
     vi.mocked(write).mockRejectedValueOnce(
-      new ApiError(
-        "Check-ins are off, but Hermes hasn't removed the routine yet.",
-        502,
-        "check_in_removal_pending",
-        undefined,
-        { code: "check_in_removal_pending", preferences: off },
-      ),
+      new ApiError("Check-ins are off, but cleanup failed.", 502, undefined, undefined, {
+        preferences: off,
+      }),
     );
     apply.mockClear();
     await act(async () =>
       container.querySelector<HTMLInputElement>('.main-check-ins [role="switch"]')!.click(),
     );
     expect(apply).toHaveBeenCalledWith(off);
-    expect(container.textContent).toContain("Hermes hasn't removed the routine yet.");
+    expect(container.textContent).toContain("Check-ins are off, but cleanup failed.");
     // A refusal that saved nothing changes nothing on screen.
     vi.mocked(write).mockRejectedValueOnce(
-      new ApiError("Sage can't be your main assistant.", 409, "main_routine_busy"),
+      new ApiError("Sage can't be your main assistant.", 409, "main_not_personal"),
     );
     apply.mockClear();
     await details({});
@@ -325,9 +311,9 @@ describe("in the main assistant's details", () => {
     });
     expect(vi.mocked(write).mock.calls.at(-1)![1]).toMatchObject({ enabled: true, everyHours: 4 });
   });
-  it("shows Hermes's refusal under the switch", async () => {
+  it("shows server refusal under the switch", async () => {
     vi.mocked(write).mockRejectedValueOnce(
-      new ApiError("Hermes couldn't set up check-ins. Try again.", 502, "check_in_unavailable"),
+      new ApiError("Couldn't set up check-ins. Try again.", 502),
     );
     await details({ mainBotId: "sage" });
     await act(async () =>
@@ -335,7 +321,7 @@ describe("in the main assistant's details", () => {
     );
     expect(
       container.querySelector(".form-message, [role='alert'], .settings-footnote")!.textContent,
-    ).toContain("Hermes couldn't set up check-ins.");
+    ).toContain("Couldn't set up check-ins.");
   });
 });
 

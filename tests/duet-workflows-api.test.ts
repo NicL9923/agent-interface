@@ -105,13 +105,11 @@ async function setupApp() {
       botId,
       messages: [],
       activity: { state: "idle" },
-      approvals: [],
       attention: [],
       files: [],
     }),
     routines: async (botId) =>
       [...routines.values()].filter((row) => !botId || row.botId === botId),
-    routineDeliveries: async () => [],
     saveRoutine: async (input, id) => {
       const routineId = id ?? `routine-${++routineSeq}`;
       const saved: Routine = { ...input, id: routineId };
@@ -121,7 +119,6 @@ async function setupApp() {
     deleteRoutine: async (id) => {
       routines.delete(id);
     },
-    delegationPolicy: async () => 2,
     close: async () => {},
   }) as Runtime;
 
@@ -134,9 +131,12 @@ async function setupApp() {
 
   const one = await localLogin(created.app, origin, "one");
   const two = await localLogin(created.app, origin, "two");
-  created.store.savePresentation("sage", { shared: false, ownerId: "local-one" });
-  created.store.savePresentation("ranch", { shared: true });
-  created.store.savePresentation("kim-private", { shared: false, ownerId: "local-two" });
+  created.store.presentations.savePresentation("sage", { shared: false, ownerId: "local-one" });
+  created.store.presentations.savePresentation("ranch", { shared: true });
+  created.store.presentations.savePresentation("kim-private", {
+    shared: false,
+    ownerId: "local-two",
+  });
 
   return { ...created, one, two, bots, routines };
 }
@@ -398,9 +398,9 @@ describe("MCP action confirmations for external side effects", () => {
 describe("Card-emitting check-ins, Morning Brief & inline Today triage", () => {
   it("schedules Morning Brief, upgrades checkInPrompt, and enriches Today additively", async () => {
     const { app, store, one, routines } = await setupApp();
-    expect(
-      checkInPrompt({ marker: "[m]", member: "Nic", timezone: "America/Chicago", everyHours: 2 }),
-    ).toContain("agent-ui");
+    expect(checkInPrompt({ member: "Nic", timezone: "America/Chicago", everyHours: 2 })).toContain(
+      "agent-ui",
+    );
 
     // Cannot turn on Morning Brief without a Main Assistant
     const noMain = await app.inject({

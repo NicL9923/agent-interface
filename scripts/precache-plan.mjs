@@ -10,8 +10,6 @@ const onDemandPublic = /^fonts\//;
 // with Range requests, which a cached full response would answer wrongly in Safari, so the worker
 // leaves them to the network.
 const networkOnly = /^voice-previews\//;
-// The context menu's popup library: its production build names its error page and tags its markup.
-const popupLibraryMarkers = /base-ui\.com\/production-error|data-base-ui-/;
 
 const reach = (manifest, keys) => {
   const seen = new Set();
@@ -40,21 +38,6 @@ const eagerFiles = (manifest) =>
       Object.keys(manifest).filter((key) => manifest[key].isEntry),
     ),
   );
-
-/**
- * Fails the build when the popup library is back in what every page load downloads. It is only
- * needed once someone opens a menu, so it loads on first use; a stray static import of a Base UI
- * component would quietly put it back in front of first paint. `read` returns a built file's text.
- */
-export function assertPopupLibraryIsLazy(manifest, read) {
-  const offenders = [...eagerFiles(manifest)].filter(
-    (file) => file.endsWith(".js") && popupLibraryMarkers.test(read(file)),
-  );
-  if (offenders.length)
-    throw new Error(
-      `The popup library (Base UI) is in the entry's static imports (${offenders.join(", ")}). Import its components only from lazily loaded modules.`,
-    );
-}
 
 /**
  * Sorts built files by when a device fetches them. `manifest` is Vite's build manifest.

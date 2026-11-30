@@ -382,10 +382,11 @@ private final class SentReply: @unchecked Sendable {
       recordOutcome(id: action.id, ok: result.ok, message: result.message, now: now)
       return WatchActionReply(ok: result.ok, message: result.message)
 
-    case .decline(let botId, let name, let approvalId):
-      let result = await actHandler(ActivityAction(kind: .decline(approvalId: approvalId), botId: botId, scope: activeScope, name: name))
-      recordOutcome(id: action.id, ok: result.ok, message: result.message, now: now)
-      return WatchActionReply(ok: result.ok, message: result.message)
+    case .decline(let botId, _, _):
+      await openHandler(DeepLink.bot(botId))
+      let msg = "Open WildBots on iPhone to review."
+      recordOutcome(id: action.id, ok: false, message: msg, now: now)
+      return WatchActionReply(ok: false, message: msg)
 
     case .review(let botId):
       await openHandler(DeepLink.bot(botId))

@@ -16,7 +16,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { arch } from "node:os";
-import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -36,37 +36,12 @@ function digest(value) {
   return createHash("sha256").update(stableStringify(value)).digest("hex");
 }
 
-function designFixtures() {
-  const dir = join(ROOT, ".agents", "fixtures");
-  let names = [];
-  try {
-    names = readdirSync(dir).sort();
-  } catch {
-    return [];
-  }
-  const files = [];
-  for (const name of names) {
-    if (!name.endsWith(".json") || name.startsWith(".")) continue;
-    const full = join(dir, name);
-    try {
-      if (statSync(full).isFile()) files.push(full);
-    } catch {
-      /* Ignore unreadable entries. */
-    }
-  }
-  return files;
-}
-
 export function sourceState() {
   const listed = execFileSync(
     "git",
     ["ls-files", "--cached", "--others", "--exclude-standard", "-z"],
     { cwd: ROOT, encoding: "utf8" },
   ).split("\0");
-  // The runner exports every default JSON fixture, including locally ignored files.
-  for (const fixture of designFixtures()) {
-    listed.push(relative(ROOT, fixture));
-  }
   const unique = [...new Set(listed.filter(Boolean))].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
   const entries = [];
   const toolFiles = new Set([
@@ -77,10 +52,10 @@ export function sourceState() {
   ]);
 
   for (const rel of unique) {
-    if (!(rel.startsWith("ios/") || rel.startsWith(".agents/fixtures/") || toolFiles.has(rel))) {
+    if (!(rel.startsWith("ios/") || toolFiles.has(rel))) {
       continue;
     }
-    if (rel.endsWith(".md") || rel.startsWith("ios/evidence/")) continue;
+    if (rel.endsWith(".md")) continue;
     const full = join(ROOT, rel);
     let lst;
     try {
@@ -120,18 +95,7 @@ export function sourceState() {
 
 export function cacheable(operation, options) {
   if (operation !== "test") return false;
-  // The runner exports the repository's default design fixtures on every run.
-  // Their contents are fingerprinted above. Custom files, capture switches and
-  // variant selections must still run fresh and cannot certify the default suite.
-  const fixtures = new Map();
-  for (const full of designFixtures()) {
-    const stem = basename(full, ".json")
-      .replace(/-design$/, "")
-      .toUpperCase()
-      .replaceAll("-", "_");
-    const envName = `TEST_RUNNER_AGENT_INTERFACE_DESIGN_${stem}_PATH`;
-    if (!fixtures.has(envName)) fixtures.set(envName, full);
-  }
+  // Custom files, capture switches and variant selections must run fresh and cannot certify the default suite.
   const blockedPrefixes = [
     "AGENT_INTERFACE_",
     "TEST_RUNNER_",
@@ -142,19 +106,7 @@ export function cacheable(operation, options) {
   ];
   const blockedExact = new Set(["CFLAGS", "CXXFLAGS", "LDFLAGS"]);
   for (const [key, value] of Object.entries(process.env)) {
-    if (fixtures.has(key)) {
-      try {
-        if (
-          !value ||
-          !isAbsolute(value) ||
-          realpathSync(value) !== realpathSync(fixtures.get(key))
-        ) {
-          return false;
-        }
-      } catch {
-        return false;
-      }
-    } else if (
+    if (
       value &&
       (blockedPrefixes.some((prefix) => key.startsWith(prefix)) || blockedExact.has(key))
     ) {

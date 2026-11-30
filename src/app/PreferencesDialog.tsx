@@ -28,10 +28,10 @@ import {
 import type { Section } from "./preferences-editing";
 import { PREFERENCE_FIELDS, type PreferenceField } from "./preference-queue";
 import type { EditPreferences } from "./use-preference-edits";
-import "./home.css";
 import { SettingsConfirmation } from "../components/SettingsConfirmation";
 import { MacSettings } from "./MacSettings";
 import { Loading, ProviderAccountsPanel } from "./panels";
+import { initials } from "./AccountMenu";
 import { formatCombo, shortcuts } from "./shortcuts";
 
 type Page =
@@ -56,7 +56,6 @@ export function PreferencesDialog({
   destination,
   onClose,
   onSignOut,
-  signOutOnDeviceOnly = false,
   onComputer,
   onIntegrations,
   onChooseMain,
@@ -79,7 +78,6 @@ export function PreferencesDialog({
   notice: string;
   onClose: () => void;
   onSignOut: () => Promise<void>;
-  signOutOnDeviceOnly?: boolean;
   onComputer: () => void;
   onIntegrations?: () => void;
   onChooseMain?: () => void;
@@ -109,7 +107,7 @@ export function PreferencesDialog({
     );
   const [quietError, setQuietError] = useState("");
   // Sign out from the profile menu or the palette opens straight to its confirmation.
-  const signOutLabel = signOutOnDeviceOnly ? "Sign out of this device" : "Sign out";
+  const signOutLabel = "Sign out";
   const [confirmSignOut, setConfirmSignOut] = useState(destination?.kind === "signout");
   const changeQuietTime = (field: "quietStart" | "quietEnd", value: string) => {
     const other =
@@ -223,18 +221,15 @@ export function PreferencesDialog({
           />
         ) : (
           <>
-            <div className="settings-group settings-account">
-              <span className="account-avatar" aria-hidden="true">
+            <div className="settings-group settings-account flex items-center gap-3.5 px-4 py-3.5 [&_small]:text-[0.8125rem] [&_small]:text-muted-text [&_small]:[overflow-wrap:anywhere] [&_strong]:text-base">
+              <span
+                className="account-avatar grid h-12 w-12 shrink-0 place-items-center overflow-hidden rounded-full bg-accent-soft font-[650] text-brand [&_img]:h-full [&_img]:w-full [&_img]:object-cover"
+                aria-hidden="true"
+              >
                 {boot.user.picture ? (
                   <img src={boot.user.picture} alt="" referrerPolicy="no-referrer" />
                 ) : (
-                  boot.user.name
-                    .split(/\s+/)
-                    .filter(Boolean)
-                    .slice(0, 2)
-                    .map((word) => word[0])
-                    .join("")
-                    .toUpperCase()
+                  initials(boot.user.name)
                 )}
               </span>
               <span className="row-text">
@@ -362,7 +357,7 @@ export function PreferencesDialog({
 
             <h3 className="settings-heading">Notifications</h3>
             <div className="settings-group">
-              <div className="settings-row settings-notifications">
+              <div className="settings-row settings-notifications block [&_.notification-settings]:m-0 [&_.notification-settings]:border-0 [&_.notification-settings]:bg-transparent [&_.notification-settings]:p-0 [&_.notification-settings-header]:flex [&_.notification-settings-header]:items-center [&_.notification-settings-header]:justify-between [&_.notification-settings-header]:gap-3 [&_.notification-settings-header_h3]:m-0 [&_.notification-settings-header_h3]:text-[0.9375rem] [&_.notification-settings-header_h3]:font-normal [&_.notification-settings_p]:mt-1.5 [&_.notification-settings_p]:mb-0 [&_.notification-settings_p]:text-xs [&_.notification-settings_.notification-toggle]:m-0 [&_.notification-settings_.notification-toggle]:flex-row [&_.notification-settings_.notification-toggle]:items-center [&_.notification-settings_.notification-toggle]:gap-2.5 [&_.notification-settings_.notification-toggle]:text-[0.8125rem] [&_.notification-settings_.notification-toggle]:text-muted-text [&_.notification-settings.is-blocked_.notification-toggle]:text-attention [&_.notification-settings.is-blocked_input:disabled]:opacity-100 [&_.notification-toggle_input]:before:hidden">
                 <NotificationSettings
                   notifications={notifications}
                   title="This device"
@@ -372,7 +367,7 @@ export function PreferencesDialog({
             </div>
             <h3 className="settings-heading">Notifications on all your devices</h3>
             <div className="settings-group">
-              <div className="notification-batching">
+              <div className="notification-batching block [&_.settings-footnote]:mx-4 [&_.settings-footnote]:mt-0 [&_.settings-footnote]:mb-2.5">
                 <label className="settings-row">
                   <span className="row-label">Batching</span>
                   <NativeSelect
@@ -437,7 +432,11 @@ export function PreferencesDialog({
                     />
                   </label>
                   {quietError && (
-                    <p id="quiet-hours-error" className="quiet-hours-error" role="alert">
+                    <p
+                      id="quiet-hours-error"
+                      className="quiet-hours-error mx-4 mt-0 mb-3 text-[0.8125rem] text-danger"
+                      role="alert"
+                    >
                       {quietError}
                     </p>
                   )}
@@ -486,8 +485,11 @@ export function PreferencesDialog({
                 {notice}
               </p>
             )}
-            <footer className="settings-footer">
-              <span className="brand-mark" aria-hidden="true">
+            <footer className="settings-footer grid justify-items-center gap-1.5 pt-2.5 pb-2 text-muted-text [&_small]:text-xs [&_strong]:text-[1.0625rem] [&_strong]:text-ink">
+              <span
+                className="brand-mark h-[44px] w-[44px] rounded-[14px] text-[36px] leading-[38px]"
+                aria-hidden="true"
+              >
                 w.
               </span>
               <strong>WildBots</strong>
@@ -498,11 +500,7 @@ export function PreferencesDialog({
       {confirmSignOut && (
         <SettingsConfirmation
           title={`${signOutLabel}?`}
-          detail={
-            signOutOnDeviceOnly
-              ? "This removes your saved data and signs you out here. To finish signing out, update this browser and open WildBots over HTTPS."
-              : "You will need to sign in again to use this workspace."
-          }
+          detail="You will need to sign in again to use this workspace."
           confirmLabel={signOutLabel}
           cancelLabel="Stay signed in"
           danger
@@ -510,7 +508,6 @@ export function PreferencesDialog({
           fallbackFocus="#settings-signout"
           onCancel={() => setConfirmSignOut(false)}
           onConfirm={() => {
-            if (signOutOnDeviceOnly) setConfirmSignOut(false);
             void onSignOut();
           }}
         />
@@ -665,7 +662,7 @@ function SectionList({
           <>
             {" "}
             ·{" "}
-            <span className="section-pinned-count">
+            <span className="section-pinned-count whitespace-nowrap">
               {pinned === known.length ? "All pinned" : `${pinned} pinned`}
             </span>
           </>
@@ -679,10 +676,10 @@ function SectionList({
     <>
       <div className="settings-group">
         {sections.map((section, index) => (
-          <div className="settings-row section-row" key={section.id}>
+          <div className="settings-row section-row gap-0 py-0 pr-2 pl-0" key={section.id}>
             <Button
               type="button"
-              className="section-open"
+              className="section-open flex min-h-[inherit] min-w-0 flex-1 items-center gap-3 rounded-none border-0 py-2.5 pr-3 pl-4 text-left text-inherit hover:enabled:bg-[color-mix(in_srgb,var(--accent-soft)_45%,transparent)]"
               data-opens={`section:${section.id}`}
               onClick={() => onOpen(section.id)}
             >
@@ -696,7 +693,7 @@ function SectionList({
               <Icon name="chevron" size={16} className="row-chevron" />
             </Button>
             {sections.length > 1 && (
-              <span className="section-order">
+              <span className="section-order flex gap-0.5 border-l border-line pl-1 [&_.icon-button]:h-9 [&_.icon-button]:w-9 coarse:[&_.icon-button]:h-[44px] coarse:[&_.icon-button]:w-[44px] phone:[&_.icon-button]:h-[44px] phone:[&_.icon-button]:w-[44px]">
                 <Button
                   type="button"
                   className="icon-button"
@@ -833,7 +830,7 @@ function SectionPage({
   return (
     <>
       <form
-        className="settings-group settings-row section-add section-rename"
+        className="settings-group settings-row section-add section-rename rounded-[20px] [&_input[aria-invalid='true']:focus-visible]:outline-danger"
         onSubmit={(event) => {
           event.preventDefault();
           saveName();
@@ -861,7 +858,7 @@ function SectionPage({
           {error}
         </p>
       )}
-      <div className="section-name-help">
+      <div className="section-name-help mx-4 mt-1 mb-3 flex items-center justify-between gap-3 [&_.settings-footnote]:m-0 [&_button]:min-h-[44px] [&_button]:shrink-0 [&_button]:text-[0.8125rem]">
         <p className="settings-footnote">Valid names save with Rename or Back.</p>
         {changed && (
           <Button

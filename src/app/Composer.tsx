@@ -1,9 +1,3 @@
-import {
-  cssSizesField,
-  shouldStackComposer,
-  textWidth,
-  type ComposerSlot,
-} from "./composer-layout";
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { ActivityState, Bootstrap, Bot, Message, SubmissionReceipt } from "../shared/types";
@@ -25,10 +19,8 @@ import { StatusDock, type DockItem } from "./StatusDock";
 import { ownPrompts, recallStep, type Recall } from "./prompt-recall";
 import { largePasteFile } from "./large-paste";
 import { formatBytes } from "../shared/uploads";
-import { clearDecline, useDeclined } from "./decline-handoff";
 import { imeKey } from "./ime";
 import { sendsOnKey, useEnterSends } from "./enter-key";
-import { observeResize } from "../lib/observers";
 import {
   CHECKING_CONNECTION,
   NOT_SENT_CHECKING,
@@ -90,75 +82,35 @@ export function useOwnPrompts(
 // Fits on mount too, so a restored multi-line draft is sized when returning from another view.
 function useComposerInput(text: string, botId: string, voiceState: VoiceState) {
   const composerInput = useRef<HTMLTextAreaElement>(null);
-  // Where CSS grows the field with its text, a keystroke reads no layout at all.
-  const [cssSized] = useState(cssSizesField);
-  // Changes with the window, the controls beside the field, and the assistant, never with typing.
-  const slot = useRef<ComposerSlot | null>(null);
   const fitComposer = useCallback(() => {
     const input = composerInput.current;
     if (!input) return;
-    const form = input.closest<HTMLFormElement>("form");
-    if (form) {
-      const measured = (slot.current ??= readSlot(form, input));
-      const layout = shouldStackComposer(input.value, measured.available, () =>
-        textWidth(input.value, measured, form.querySelector<HTMLElement>(".composer-measure")),
-      )
-        ? "stacked"
-        : "inline";
-      if (form.dataset.layout !== layout) form.dataset.layout = layout;
-    }
-    if (cssSized) return;
-    // Grow the composer with its draft up to the CSS max-height, then scroll.
     input.style.height = input.value ? "auto" : "";
     if (input.value) input.style.height = `${input.scrollHeight}px`;
-  }, [cssSized]);
-  const refit = useCallback(() => {
-    slot.current = null;
-    fitComposer();
-  }, [fitComposer]);
-  // Another assistant or a voice state change can resize the controls, so the slot is read again first.
-  useLayoutEffect(() => {
-    slot.current = null;
-  }, [botId, voiceState]);
+    const form = input.closest<HTMLFormElement>("form");
+    if (form) {
+      const stacked = input.value.includes("\n") || input.scrollHeight > 44;
+      const layout = stacked ? "stacked" : "inline";
+      if (form.dataset.layout !== layout) form.dataset.layout = layout;
+    }
+  }, []);
   useLayoutEffect(fitComposer, [text, botId, voiceState, fitComposer]);
   const ref = useCallback(
     (input: HTMLTextAreaElement | null) => {
       composerInput.current = input;
-      if (!input) return;
-      // Observe the fixed controls and form, not the textarea width that stacking itself changes.
-      const stops: (() => void)[] = [];
+      if (!input || typeof ResizeObserver === "undefined") return;
       const form = input.closest("form");
-      if (form) {
-        stops.push(observeResize(form, refit));
-        for (const controls of form.querySelectorAll(".composer-tools, .voice-actions"))
-          stops.push(observeResize(controls, refit));
-      }
+      if (!form) return;
+      const observer = new ResizeObserver(fitComposer);
+      observer.observe(form);
       return () => {
-        for (const stop of stops) stop();
+        observer.disconnect();
         composerInput.current = null;
       };
     },
-    [refit],
+    [fitComposer],
   );
   return { ref };
-}
-/** The width the inline slot leaves for the field, and the field's font. Reading these forces a layout. */
-function readSlot(form: HTMLFormElement, input: HTMLTextAreaElement): ComposerSlot {
-  const lead = form.querySelector<HTMLElement>(".composer-tools");
-  const voice = form.querySelector<HTMLElement>(".voice-actions");
-  const send = form.querySelector<HTMLElement>(".send-button");
-  const style = getComputedStyle(input);
-  return {
-    available:
-      form.clientWidth -
-      8 -
-      (lead?.offsetWidth ?? 0) -
-      (voice?.offsetWidth ?? 0) -
-      (send?.offsetWidth ?? 44) -
-      12,
-    font: `${style.fontStyle} ${style.fontWeight} ${style.fontSize} ${style.fontFamily}`,
-    letterSpacing: style.letterSpacing,
-  };
 }
 // On a phone the transcript runs under the message box, which floats over it (see "floats over the
 // transcript" in styles.css). The panel carries the area's height, so the transcript can end just above it.
@@ -170,9 +122,13 @@ function useComposerOverlap(footer: React.RefObject<HTMLElement | null>) {
     const measure = () =>
       panel.style.setProperty("--composer-overlap", `${area.getBoundingClientRect().height}px`);
     measure();
-    const stopResize = observeResize(area, measure);
+    let observer: ResizeObserver | undefined;
+    if (typeof ResizeObserver !== "undefined") {
+      observer = new ResizeObserver(measure);
+      observer.observe(area);
+    }
     return () => {
-      stopResize();
+      observer?.disconnect();
       panel.style.removeProperty("--composer-overlap");
     };
   }, [footer]);
@@ -392,18 +348,6 @@ export const Composer = memo(function Composer({
   const footer = useRef<HTMLElement>(null);
   const drop = useFileDrop(footer, addFiles);
   useComposerOverlap(footer);
-  // After a declined approval the message box asks what to do instead, until Hermes accepts the next message.
-  const declinedStep = useDeclined(botId);
-  const declinedRef = useRef(declinedStep);
-  declinedRef.current = declinedStep;
-  const botIdRef = useRef(botId);
-  botIdRef.current = botId;
-  // Only a receipt arriving after the decline counts: the one already showing belongs to an earlier message. A typed
-  // stop phrase that ended Hermes's voice chat reached no one, so the question stays.
-  useEffect(() => {
-    if (declinedRef.current && receipt?.status === "accepted" && receipt.turn !== "none")
-      clearDecline(botIdRef.current);
-  }, [receipt?.requestId, receipt?.status, receipt?.turn]);
   // Up and Down in an empty composer browse this person's earlier messages here, newest first.
   const [recall, setRecall] = useState<Recall>(null);
   const caret = useRef<"start" | "end" | null>(null);
@@ -472,7 +416,7 @@ export const Composer = memo(function Composer({
           ) : (
             <span>Checking whether your last message arrived…</span>
           )}
-          <span className="notice-actions">
+          <span className="notice-actions flex flex-wrap justify-end gap-1.5">
             {confirmDiscard ? (
               <>
                 <button
@@ -544,7 +488,7 @@ export const Composer = memo(function Composer({
       id: "interrupted",
       kind: "interrupted",
       node: (
-        <label className="interruption-review">
+        <label className="interruption-review flex flex-row items-start text-xs leading-[1.4] text-muted-text">
           <input
             type="checkbox"
             checked={reviewed}
@@ -572,9 +516,12 @@ export const Composer = memo(function Composer({
           if (!textTooLong) void send();
         }}
       >
-        <div className="composer-extras">
+        <div className="composer-extras min-h-0 min-w-0 self-stretch overflow-y-auto overscroll-contain [grid-area:extras] has-[>:not(:empty)]:px-2 has-[>:not(:empty)]:py-1">
           {!!attachProblems.length && (
-            <div className="attachment-notice" role="alert">
+            <div
+              className="attachment-notice m-0 mb-3 flex items-start gap-2 rounded-[10px] bg-[color-mix(in_srgb,var(--danger)_9%,var(--raised))] py-[9px] pr-1.5 pl-3 text-xs leading-[1.45] text-danger [&>.icon]:mt-0.5 [&>.icon]:shrink-0 [&>div]:min-w-0 [&>div]:flex-1 [&>div]:[overflow-wrap:anywhere] [&_p]:m-0 [&_p+p]:mt-1 [&_.icon-button]:h-7 [&_.icon-button]:w-7 [&_.icon-button]:shrink-0 [&_.icon-button]:border-0 [&_.icon-button]:p-1 [&_.icon-button]:text-inherit [&_.icon-button:hover:enabled]:text-ink"
+              role="alert"
+            >
               <Icon name="alert" size={15} />
               <div>
                 {attachProblems.map((problem) => (
@@ -594,7 +541,11 @@ export const Composer = memo(function Composer({
               </button>
             </div>
           )}
-          <p id="composer-paste-status" className="composer-status" role="status">
+          <p
+            id="composer-paste-status"
+            className="composer-status m-0 text-xs text-muted-text not-empty:mb-2"
+            role="status"
+          >
             {textTooLong
               ? `Message is ${overLimitBy.toLocaleString("en-US")} characters over the ${MAX_MESSAGE_TEXT.toLocaleString("en-US")}-character limit.`
               : draft.text.length >= MAX_MESSAGE_TEXT - 5_000
@@ -617,12 +568,12 @@ export const Composer = memo(function Composer({
             onRetry={retryUpload}
           />
         </div>
-        <div className="composer-tools">
+        <div className="composer-tools flex items-center gap-1 justify-self-start [grid-area:lead] [&_.tool-label]:hidden">
           {/* A real button opens a hidden picker. An invisible file input overlay
               won iOS touch adjustment for taps meant for the model button beside it. */}
           <button
             type="button"
-            className="composer-tool"
+            className="composer-tool flex min-h-[44px] min-w-[44px] items-center gap-1.5 border-0 p-2 text-xs text-muted-text hover:enabled:bg-accent-soft hover:enabled:text-ink aria-expanded:bg-accent-soft aria-expanded:text-ink phone:justify-center"
             aria-label="Attach images, PDFs, or text"
             title={
               attachUnavailable ||
@@ -646,9 +597,6 @@ export const Composer = memo(function Composer({
             }}
           />
         </div>
-        <span className="composer-measure-box" aria-hidden="true">
-          <span className="composer-measure" />
-        </span>
         <label className="sr-only" htmlFor="message">
           Message {selected.name}
         </label>
@@ -660,13 +608,7 @@ export const Composer = memo(function Composer({
             handedOff
               ? "Sending…"
               : (waiting ??
-                (declinedStep
-                  ? `Tell ${selected.name} what to do instead`
-                  : queueOnlyActive
-                    ? "Queue for next turn…"
-                    : active
-                      ? "Guide…"
-                      : "Message…"))
+                (queueOnlyActive ? "Queue for next turn…" : active ? "Guide…" : "Message…"))
           }
           aria-describedby={status || textTooLong ? "composer-paste-status" : undefined}
           // Read-only rather than disabled, so focus stays here for the next message.
@@ -775,7 +717,7 @@ export const Composer = memo(function Composer({
             liveVoice && (
               <button
                 type="button"
-                className="talk-start"
+                className="talk-start aria-pressed:!text-brand"
                 aria-label={`Talk live with ${selected.name}`}
                 aria-pressed={talking}
                 disabled={(connectionLost && !talking) || voiceState !== "idle"}
@@ -811,7 +753,7 @@ export const Composer = memo(function Composer({
         {showStopAlongsideSend && (
           <button
             type="button"
-            className="send-button secondary-stop"
+            className="send-button secondary-stop grid h-[44px] w-[44px] shrink-0 place-items-center rounded-full border-0 bg-brand p-0 text-surface [grid-area:send] hover:enabled:bg-brand hover:enabled:brightness-110 disabled:bg-line disabled:text-muted-text disabled:opacity-100"
             aria-label="Stop response"
             onMouseDown={keepFocus}
             disabled={stopping || connectionLost || !stopCap.supported}
@@ -828,7 +770,7 @@ export const Composer = memo(function Composer({
         {stopOnly ? (
           <button
             type="button"
-            className="send-button"
+            className="send-button grid h-[44px] w-[44px] shrink-0 place-items-center rounded-full border-0 bg-brand p-0 text-surface [grid-area:send] hover:enabled:bg-brand hover:enabled:brightness-110 disabled:bg-line disabled:text-muted-text disabled:opacity-100"
             aria-label="Stop response"
             onMouseDown={keepFocus}
             disabled={stopping || connectionLost || !stopCap.supported}
@@ -843,7 +785,7 @@ export const Composer = memo(function Composer({
           </button>
         ) : (
           <button
-            className="send-button"
+            className="send-button grid h-[44px] w-[44px] shrink-0 place-items-center rounded-full border-0 bg-brand p-0 text-surface [grid-area:send] hover:enabled:bg-brand hover:enabled:brightness-110 disabled:bg-line disabled:text-muted-text disabled:opacity-100"
             aria-label={
               queueOnlyActive ? "Queue message" : active ? "Send guidance" : "Send message"
             }

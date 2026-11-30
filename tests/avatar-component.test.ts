@@ -4,7 +4,6 @@ import type { Root } from "react-dom/client";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { mountRoot, stubMatchMedia } from "./ui-harness";
 import { Avatar, motionOwner } from "../src/components/Avatar";
-import { flattenOutline } from "../src/components/avatar-outline";
 import { shapes } from "../src/components/avatar-shapes";
 import {
   avatarShapes,
@@ -60,6 +59,75 @@ const drawnEyes = (halfWidth = 5.5, halfHeight = 12.5) =>
     })
     .sort((a, b) => a.x - b.x);
 const eyeXs = () => drawnEyes().map((eye) => eye.x);
+/** Samples the first closed SVG contour (absolute M L H V Q C Z) into a test polygon. */
+function flattenOutline(path: string): [number, number][] {
+  const tokens = path.match(/[MLHVQCZ]|-?\d*\.?\d+/g) ?? [];
+  const points: [number, number][] = [];
+  let i = 0,
+    x = 0,
+    y = 0,
+    sx = 0,
+    sy = 0,
+    cmd = "";
+  const num = () => Number(tokens[i++]);
+  while (i < tokens.length) {
+    if (/^[A-Z]$/.test(tokens[i]!)) cmd = tokens[i++]!;
+    if (cmd === "M") {
+      if (points.length) break;
+      x = sx = num();
+      y = sy = num();
+      points.push([x, y]);
+      cmd = "L";
+    } else if (cmd === "L") {
+      x = num();
+      y = num();
+      points.push([x, y]);
+    } else if (cmd === "H") {
+      x = num();
+      points.push([x, y]);
+    } else if (cmd === "V") {
+      y = num();
+      points.push([x, y]);
+    } else if (cmd === "Q") {
+      const cx = num(),
+        cy = num(),
+        ex = num(),
+        ey = num();
+      for (let s = 1; s <= 12; s++) {
+        const t = s / 12,
+          u = 1 - t;
+        points.push([
+          u * u * x + 2 * u * t * cx + t * t * ex,
+          u * u * y + 2 * u * t * cy + t * t * ey,
+        ]);
+      }
+      x = ex;
+      y = ey;
+    } else if (cmd === "C") {
+      const c1x = num(),
+        c1y = num(),
+        c2x = num(),
+        c2y = num(),
+        ex = num(),
+        ey = num();
+      for (let s = 1; s <= 12; s++) {
+        const t = s / 12,
+          u = 1 - t;
+        points.push([
+          u * u * u * x + 3 * u * u * t * c1x + 3 * u * t * t * c2x + t * t * t * ex,
+          u * u * u * y + 3 * u * u * t * c1y + 3 * u * t * t * c2y + t * t * t * ey,
+        ]);
+      }
+      x = ex;
+      y = ey;
+    } else if (cmd === "Z") {
+      points.push([sx, sy]);
+      break;
+    }
+  }
+  return points;
+}
+
 /** Whether a point is on a shape's body: inside its outside contour, by the even-odd crossing count. */
 function onBody(shape: AvatarShape, x: number, y: number) {
   const line = flattenOutline(shapes[shape].path);
@@ -339,18 +407,6 @@ describe("avatar shapes", () => {
     const [left, right] = drawnEyes(10, 4.5);
     expect(right.x - left.x).toBeCloseTo(45, 6);
     expect(left.reach).toBeGreaterThan(13);
-  });
-
-  it("morphs through 72 samples and lands on the real outline, hole and all", async () => {
-    await render("idle", shaped("blob"));
-    await render("idle", shaped("mug"));
-    await advance(0.1);
-    // Mid-morph the body is the samples on their way from one outside to the other.
-    expect(body().split(" L")).toHaveLength(72);
-    await advance(0.4);
-    // The mug's second contour is its handle's hole, which the samples never carried.
-    expect(shapes.mug.path.match(/M/g)).toHaveLength(2);
-    expect(body()).toBe(shapes.mug.path);
   });
 
   it("draws an eye style it does not have as oval eyes instead of none", async () => {

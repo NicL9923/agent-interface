@@ -98,7 +98,7 @@ it("passes the all-harness scope, a pending harness, an account and a refresh wi
 
 it("keeps model favorites per user and preserves unrelated preferences including older-client updates", async () => {
   const s = await setup();
-  s.store.savePreferences("one", {
+  s.store.personalState.savePreferences("one", {
     ...defaultPreferences,
     theme: "dark",
     favorites: ["assistant"],
@@ -114,12 +114,12 @@ it("keeps model favorites per user and preserves unrelated preferences including
       })
     ).json(),
   ).toEqual({ modelFavorites });
-  expect(s.store.preferences("one")).toMatchObject({
+  expect(s.store.personalState.preferences("one")).toMatchObject({
     theme: "dark",
     favorites: ["assistant"],
     modelFavorites,
   });
-  expect(s.store.preferences("two").modelFavorites).toBeUndefined();
+  expect(s.store.personalState.preferences("two").modelFavorites).toBeUndefined();
   expect(
     (
       await s.app.inject({
@@ -130,7 +130,10 @@ it("keeps model favorites per user and preserves unrelated preferences including
       })
     ).statusCode,
   ).toBe(200);
-  expect(s.store.preferences("one")).toMatchObject({ theme: "light", modelFavorites });
+  expect(s.store.personalState.preferences("one")).toMatchObject({
+    theme: "light",
+    modelFavorites,
+  });
 });
 
 it("rejects favorite writes without Origin/CSRF and validates bounded provider/model pairs", async () => {
@@ -164,7 +167,7 @@ it("rejects favorite writes without Origin/CSRF and validates bounded provider/m
       })
     ).statusCode,
   ).toBe(400);
-  expect(s.store.preferences("one").modelFavorites).toBeUndefined();
+  expect(s.store.personalState.preferences("one").modelFavorites).toBeUndefined();
 });
 
 it("protects inference settings with sign-in and CSRF and only accepts native reasoning and tier values", async () => {
@@ -220,7 +223,7 @@ it("saves the chat style per person, rejects unknown values by field and keeps t
     s.app.inject({ method: "PATCH", url: "/api/preferences", headers: s.one, payload });
   const saved = await save({ ...defaultPreferences, chatStyle: "classic", ownBubble: "solid" });
   expect(saved.json()).toMatchObject({ chatStyle: "classic", ownBubble: "solid" });
-  expect(s.store.preferences("two").chatStyle).toBeUndefined();
+  expect(s.store.personalState.preferences("two").chatStyle).toBeUndefined();
   for (const [field, value] of [
     ["chatStyle", "compact"],
     ["chatStyle", null],

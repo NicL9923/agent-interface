@@ -11,7 +11,6 @@ import type { GroupRoom } from "../shared/collaboration";
 import { Avatar } from "./Avatar";
 import { Button } from "./ui/button";
 import { Icon } from "./Icon";
-import "./collaboration.css";
 
 /**
  * Starts a group chat from home's New menu. The request is saved before it is sent and kept
@@ -113,7 +112,7 @@ export function GroupCreate({
         <h2 id={titleId}>{saved ? "Finish creating group" : "New group chat"}</h2>
       </header>
       <form
-        className="sheet-body group-create"
+        className="sheet-body group-create flex flex-col gap-3.5 pt-1 [&_.actions]:mb-0 [&_.actions]:justify-end [&_.actions_button]:min-h-[44px] [&_fieldset]:m-0 [&_fieldset_label]:mb-2.5 [&_fieldset_label]:flex [&_fieldset_label]:flex-row [&_fieldset_label]:items-center [&_fieldset_label]:gap-2.5 [&_fieldset_label:has(input:disabled)]:opacity-55"
         onSubmit={(event) => {
           event.preventDefault();
           void create();

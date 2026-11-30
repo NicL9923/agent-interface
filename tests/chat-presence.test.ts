@@ -32,14 +32,15 @@ function household() {
   const store = new Store(":memory:");
   const config = loadConfig({ HOUSEHOLD_EMAILS: "one@example.test,two@example.test" });
   config.apns = apns();
-  for (const id of ["one", "two"]) store.user({ id, name: id, email: `${id}@example.test` });
-  store.participate("run", "one");
-  store.subscribe("one", {
+  for (const id of ["one", "two"])
+    store.accounts.user({ id, name: id, email: `${id}@example.test` });
+  store.submissions.participate("run", "one");
+  store.notifications.subscribe("one", {
     endpoint: "https://push.test/one",
     keys: { p256dh: "key", auth: "auth" },
   });
-  store.nativeSession("phone-session", "one", Date.now() + 100000);
-  store.registerNativeDevice("one", "phone-session", "phone", "ab".repeat(32), "sandbox");
+  store.accounts.nativeSession("phone-session", "one", Date.now() + 100000);
+  store.devices.registerNativeDevice("one", "phone-session", "phone", "ab".repeat(32), "sandbox");
   const web: string[] = [],
     native: string[] = [],
     clears: { device: string; tags: string[] }[] = [];
@@ -67,14 +68,14 @@ function household() {
 it("sends nothing anywhere while the person is reading that chat on any device", async () => {
   const { store, worker, web, native } = household();
   try {
-    store.chatPresence("one", "shared", "desk-tab", "active");
-    store.recordEvents([reply("seen")], "cursor");
+    store.notifications.chatPresence("one", "shared", "desk-tab", "active");
+    store.events.recordEvents([reply("seen")], "cursor");
     await worker.tick();
     expect([web, native]).toEqual([[], []]);
-    expect(store.outbox()).toHaveLength(0);
+    expect(store.notifications.outbox()).toHaveLength(0);
     // Another chat and a routine result still notify while this one is open.
-    store.routineRecipients("shared", "routine", ["one"]);
-    store.recordEvents(
+    store.routines.routineRecipients("shared", "routine", ["one"]);
+    store.events.recordEvents(
       [reply("other-chat", { botId: "elsewhere" }), reply("routine", { routineId: "routine" })],
       "cursor",
     );
@@ -84,7 +85,7 @@ it("sends nothing anywhere while the person is reading that chat on any device",
     store.db.exec(
       `UPDATE chat_presence SET updated_at=${Date.now() - presenceTtl - 1}; UPDATE chat_reads SET read_at=0`,
     );
-    store.recordEvents([reply("after-leaving")], "cursor");
+    store.events.recordEvents([reply("after-leaving")], "cursor");
     await worker.tick();
     expect(web).toHaveLength(3);
     expect(native).toHaveLength(3);
@@ -97,29 +98,29 @@ it("sends nothing anywhere while the person is reading that chat on any device",
 it("counts leaving after reading as read, but not walking away from an open chat or reading before the reply", async () => {
   const { store, worker, web } = household();
   try {
-    store.chatPresence("one", "shared", "desk-tab", "left", Date.now() - 1000);
-    store.recordEvents([reply("after-reading")], "cursor");
+    store.notifications.chatPresence("one", "shared", "desk-tab", "left", Date.now() - 1000);
+    store.events.recordEvents([reply("after-reading")], "cursor");
     await worker.tick();
     expect(web).toHaveLength(1);
-    store.chatPresence("one", "shared", "desk-tab", "active", Date.now() - 60000);
-    store.chatPresence("one", "shared", "desk-tab", "idle");
+    store.notifications.chatPresence("one", "shared", "desk-tab", "active", Date.now() - 60000);
+    store.notifications.chatPresence("one", "shared", "desk-tab", "idle");
     // Idle at this moment would have marked the chat read had it counted.
-    store.recordEvents(
+    store.events.recordEvents(
       [reply("while-idle", { occurredAt: new Date(Date.now() - 500).toISOString() })],
       "cursor",
     );
     await worker.tick();
     expect(web).toHaveLength(2);
     // Hermes stamped this reply before the person left, though discovery found it only after an outage.
-    store.chatPresence("one", "shared", "phone", "left", Date.now() - 60000);
-    store.recordEvents(
+    store.notifications.chatPresence("one", "shared", "phone", "left", Date.now() - 60000);
+    store.events.recordEvents(
       [reply("before-leaving", { occurredAt: new Date(Date.now() - 120000).toISOString() })],
       "cursor",
     );
     await worker.tick();
     expect(web).toHaveLength(2);
     // A Hermes clock running ahead cannot make a later reply look read.
-    store.recordEvents(
+    store.events.recordEvents(
       [reply("from-the-future", { occurredAt: new Date(Date.now() + 120000).toISOString() })],
       "cursor",
     );
@@ -135,14 +136,14 @@ it("stops retrying other devices once the chat is read on one", async () => {
   const { store, worker, web, native, failing } = household();
   try {
     failing.add("https://push.test/one");
-    store.recordEvents([reply("retry")], "cursor");
+    store.events.recordEvents([reply("retry")], "cursor");
     await worker.tick();
     expect([web.length, native.length]).toEqual([1, 1]);
-    store.chatPresence("one", "shared", "phone", "left");
+    store.notifications.chatPresence("one", "shared", "phone", "left");
     store.db.prepare("UPDATE outbox SET next_attempt=0").run();
     await worker.tick();
     expect(web).toHaveLength(1);
-    expect(store.outbox()).toHaveLength(0);
+    expect(store.notifications.outbox()).toHaveLength(0);
   } finally {
     await worker.stop();
     store.close();
@@ -152,25 +153,25 @@ it("stops retrying other devices once the chat is read on one", async () => {
 it("clears iPhone notifications once read elsewhere, once, and never back to the device that read them", async () => {
   const { store, worker, clears } = household();
   try {
-    store.nativeSession("pad-session", "one", Date.now() + 100000);
-    store.registerNativeDevice("one", "pad-session", "pad", "cd".repeat(32), "sandbox");
-    store.recordEvents([reply("first")], "cursor");
+    store.accounts.nativeSession("pad-session", "one", Date.now() + 100000);
+    store.devices.registerNativeDevice("one", "pad-session", "pad", "cd".repeat(32), "sandbox");
+    store.events.recordEvents([reply("first")], "cursor");
     await worker.tick();
     expect(clears).toEqual([]);
-    store.chatPresence("one", "shared", "desk-tab", "left");
+    store.notifications.chatPresence("one", "shared", "desk-tab", "left");
     await worker.tick();
     expect(clears).toEqual([
       { device: "phone", tags: ["first"] },
       { device: "pad", tags: ["first"] },
     ]);
-    store.chatPresence("one", "shared", "desk-tab", "active");
+    store.notifications.chatPresence("one", "shared", "desk-tab", "active");
     await worker.tick();
     expect(clears).toHaveLength(2);
     // Read on the phone itself: only the iPad needs telling.
     store.db.exec("DELETE FROM chat_presence; UPDATE chat_reads SET read_at=0");
-    store.recordEvents([reply("second")], "cursor");
+    store.events.recordEvents([reply("second")], "cursor");
     await worker.tick();
-    store.chatPresence("one", "shared", "phone", "left");
+    store.notifications.chatPresence("one", "shared", "phone", "left");
     await worker.tick();
     // A clear names notifications, so one arriving late never removes a newer unread one.
     expect(clears.slice(2)).toEqual([{ device: "pad", tags: ["second"] }]);
@@ -182,8 +183,8 @@ it("clears iPhone notifications once read elsewhere, once, and never back to the
 
 it("forgets presence and reads with a deleted assistant", () => {
   const store = new Store(":memory:");
-  store.user({ id: "one", name: "one", email: "one@example.test" });
-  store.chatPresence("one", "shared", "tab", "active");
+  store.accounts.user({ id: "one", name: "one", email: "one@example.test" });
+  store.notifications.chatPresence("one", "shared", "tab", "active");
   store.forgetBot("shared");
   expect(
     store.db
@@ -196,8 +197,8 @@ it("forgets presence and reads with a deleted assistant", () => {
 it("records a queued notification suppressed by reading separately from delivery", async () => {
   const { store, worker, web, native } = household();
   try {
-    store.recordEvents([reply("queued-before-reading")], "cursor");
-    store.chatPresence("one", "shared", "desk-tab", "active");
+    store.events.recordEvents([reply("queued-before-reading")], "cursor");
+    store.notifications.chatPresence("one", "shared", "desk-tab", "active");
     await worker.tick();
     expect([web, native]).toEqual([[], []]);
     expect(

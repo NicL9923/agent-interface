@@ -25,30 +25,31 @@ const event: RuntimeEvent = {
 };
 function storeWithUsers() {
   const store = new Store(":memory:");
-  for (const id of ["one", "two"]) store.user({ id, name: id, email: `${id}@example.test` });
+  for (const id of ["one", "two"])
+    store.accounts.user({ id, name: id, email: `${id}@example.test` });
   return store;
 }
 it("persists durable event discovery with participant/routine recipient semantics and deduplicates replay", () => {
   const store = storeWithUsers();
-  store.participate("run", "one");
-  store.recordEvents([event], "cursor-1");
-  store.recordEvents([event], "cursor-1");
-  expect(store.cursor()).toBe("cursor-1");
-  expect(store.outbox()).toHaveLength(1);
-  store.routineRecipients("shared", "routine", ["two"]);
-  store.recordEvents([{ ...event, id: "routine-event", routineId: "routine" }], "cursor-2");
-  expect(store.outbox().map((x) => x.user_id)).toEqual(["one", "two"]);
-  expect(JSON.parse(store.outbox().find((x) => x.user_id === "two")!.payload).url).toBe(
-    "/?bot=shared&routine=routine",
-  );
+  store.submissions.participate("run", "one");
+  store.events.recordEvents([event], "cursor-1");
+  store.events.recordEvents([event], "cursor-1");
+  expect(store.events.cursor()).toBe("cursor-1");
+  expect(store.notifications.outbox()).toHaveLength(1);
+  store.routines.routineRecipients("shared", "routine", ["two"]);
+  store.events.recordEvents([{ ...event, id: "routine-event", routineId: "routine" }], "cursor-2");
+  expect(store.notifications.outbox().map((x) => x.user_id)).toEqual(["one", "two"]);
+  expect(
+    JSON.parse(store.notifications.outbox().find((x) => x.user_id === "two")!.payload).url,
+  ).toBe("/?bot=shared&routine=routine");
   store.close();
 });
 it("names the assistant and quotes the reply in queued notifications", () => {
   const store = storeWithUsers();
-  store.participate("run", "one");
+  store.submissions.participate("run", "one");
   store.botNames = new Map([["shared", "Nic's Chief"]]);
   // A reply's Markdown reaches the notification as its words; inline code keeps its contents.
-  store.recordEvents(
+  store.events.recordEvents(
     [
       {
         ...event,
@@ -58,7 +59,7 @@ it("names the assistant and quotes the reply in queued notifications", () => {
     ],
     "cursor-1",
   );
-  expect(JSON.parse(store.outbox()[0].payload)).toMatchObject({
+  expect(JSON.parse(store.notifications.outbox()[0].payload)).toMatchObject({
     title: "Nic's Chief",
     body: "Tailscale is up on the NAS. Run tailscale __status__.",
   });
@@ -66,8 +67,8 @@ it("names the assistant and quotes the reply in queued notifications", () => {
 });
 it("keeps completion pending without a subscription and retries failed delivery without resending successful endpoints", async () => {
   const store = storeWithUsers();
-  store.participate("run", "one");
-  store.recordEvents([event], "cursor-1");
+  store.submissions.participate("run", "one");
+  store.events.recordEvents([event], "cursor-1");
   const seen: string[] = [];
   const runtime = fakeRuntime({
     capabilities: async () =>
@@ -90,21 +91,21 @@ it("keeps completion pending without a subscription and retries failed delivery 
     },
   );
   await worker.tick();
-  expect(store.outbox()).toHaveLength(1);
+  expect(store.notifications.outbox()).toHaveLength(1);
   for (const endpoint of ["https://push.example.test/ok", "https://push.example.test/retry"])
-    store.subscribe("one", { endpoint, keys: { p256dh: "key", auth: "auth" } });
+    store.notifications.subscribe("one", { endpoint, keys: { p256dh: "key", auth: "auth" } });
   await worker.tick();
   expect(seen).toHaveLength(2);
   store.db.prepare("UPDATE outbox SET next_attempt=0").run();
   await worker.tick();
   expect(seen.filter((x) => x.endsWith("/ok"))).toHaveLength(1);
   expect(seen.filter((x) => x.endsWith("/retry"))).toHaveLength(2);
-  expect(store.outbox()).toHaveLength(0);
+  expect(store.notifications.outbox()).toHaveLength(0);
   store.close();
 });
 it("recovers admission receipts before event discovery so recovered completions notify their sender", async () => {
   const store = storeWithUsers();
-  store.intent({
+  store.submissions.intent({
     requestId: "request",
     botId: "shared",
     senderId: "one",
@@ -130,26 +131,26 @@ it("recovers admission receipts before event discovery so recovered completions 
     loadConfig({ HOUSEHOLD_EMAILS: "one@example.test,two@example.test" }),
   );
   await worker.tick();
-  expect(store.submission("request")!.receipt.status).toBe("accepted");
-  expect(store.outbox()[0].user_id).toBe("one");
-  expect(store.cursor()).toBe("recovered");
+  expect(store.submissions.submission("request")!.receipt.status).toBe("accepted");
+  expect(store.notifications.outbox()[0].user_id).toBe("one");
+  expect(store.events.cursor()).toBe("recovered");
   store.close();
 });
 it("retains a discovered completion until admission attribution arrives, even after its cursor advances", () => {
   const store = storeWithUsers();
-  store.recordEvents([event], "advanced");
-  expect(store.outbox()).toHaveLength(0);
-  store.participate("run", "one");
-  store.enqueueKnownEvents();
-  expect(store.outbox()[0].user_id).toBe("one");
-  expect(store.cursor()).toBe("advanced");
+  store.events.recordEvents([event], "advanced");
+  expect(store.notifications.outbox()).toHaveLength(0);
+  store.submissions.participate("run", "one");
+  store.events.enqueueKnownEvents();
+  expect(store.notifications.outbox()[0].user_id).toBe("one");
+  expect(store.events.cursor()).toBe("advanced");
   store.close();
 });
 it("delivers an existing outbox while Hermes is offline", async () => {
   const store = storeWithUsers();
-  store.participate("run", "one");
-  store.recordEvents([event], "cursor");
-  store.subscribe("one", {
+  store.submissions.participate("run", "one");
+  store.events.recordEvents([event], "cursor");
+  store.notifications.subscribe("one", {
     endpoint: "https://push.example.test/device",
     keys: { p256dh: "key", auth: "auth" },
   });
@@ -169,14 +170,17 @@ it("delivers an existing outbox while Hermes is offline", async () => {
   );
   await worker.tick();
   expect(deliveries).toBe(1);
-  expect(store.outbox()).toHaveLength(0);
+  expect(store.notifications.outbox()).toHaveLength(0);
   store.close();
 });
 it("delivers durable alerts while receipt recovery waits, then delivers recovered completions to their sender", async () => {
   const store = storeWithUsers();
-  store.participate("previous-run", "two");
-  store.recordEvents([{ ...event, id: "previous", runId: "previous-run" }], "previous-cursor");
-  store.intent({
+  store.submissions.participate("previous-run", "two");
+  store.events.recordEvents(
+    [{ ...event, id: "previous", runId: "previous-run" }],
+    "previous-cursor",
+  );
+  store.submissions.intent({
     requestId: "request",
     botId: "shared",
     senderId: "one",
@@ -184,7 +188,7 @@ it("delivers durable alerts while receipt recovery waits, then delivers recovere
     attachments: [],
   });
   for (const user of ["one", "two"])
-    store.subscribe(user, {
+    store.notifications.subscribe(user, {
       endpoint: `https://push.example.test/${user}`,
       keys: { p256dh: "key", auth: "auth" },
     });
@@ -213,29 +217,29 @@ it("delivers durable alerts while receipt recovery waits, then delivers recovere
     // Recovery is still waiting; delivery reads the roster for the badge first.
     await vi.waitFor(() => expect([...sent]).toEqual(["https://push.example.test/two"]));
     expect(discoverEvents).not.toHaveBeenCalled();
-    expect(store.cursor()).toBe("previous-cursor");
+    expect(store.events.cursor()).toBe("previous-cursor");
   } finally {
     release.resolve();
     await tick;
     await worker.stop();
   }
   expect(sent).toEqual(["https://push.example.test/two", "https://push.example.test/one"]);
-  expect(store.submission("request")!.receipt.status).toBe("accepted");
-  expect(store.cursor()).toBe("recovered");
-  expect(store.outbox()).toHaveLength(0);
+  expect(store.submissions.submission("request")!.receipt.status).toBe("accepted");
+  expect(store.events.cursor()).toBe("recovered");
+  expect(store.notifications.outbox()).toHaveLength(0);
   expect(submit).not.toHaveBeenCalled();
   store.close();
 });
 it("keeps each job nonoverlapping across repeated ticks while other jobs are stalled", async () => {
   const store = storeWithUsers();
-  store.intent({
+  store.submissions.intent({
     requestId: "request",
     botId: "shared",
     senderId: "one",
     text: "Hello",
     attachments: [],
   });
-  store.subscribe("one", {
+  store.notifications.subscribe("one", {
     endpoint: "https://push.example.test/one",
     keys: { p256dh: "key", auth: "auth" },
   });
@@ -279,7 +283,7 @@ it("keeps each job nonoverlapping across repeated ticks while other jobs are sta
     // The pass also read the default runtime's capabilities for discovery; no later pass reads any.
     const reads = capabilities.mock.calls.length;
     delivery.resolve();
-    await vi.waitFor(() => expect(store.outbox()).toHaveLength(0));
+    await vi.waitFor(() => expect(store.notifications.outbox()).toHaveLength(0));
     queue(store, "second", Date.now());
     ticks.push(worker.tick());
     await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(2));
@@ -296,21 +300,21 @@ it("keeps each job nonoverlapping across repeated ticks while other jobs are sta
     liveTick.mockRestore();
   }
   expect(send).toHaveBeenCalledTimes(2);
-  expect(store.outbox()).toHaveLength(0);
-  expect(store.cursor()).toBe("advanced");
+  expect(store.notifications.outbox()).toHaveLength(0);
+  expect(store.events.cursor()).toBe("advanced");
   store.close();
 });
 it("continues scheduled delivery during slow recovery without overlapping recovery passes", async () => {
   vi.useFakeTimers();
   const store = storeWithUsers();
-  store.intent({
+  store.submissions.intent({
     requestId: "request",
     botId: "shared",
     senderId: "one",
     text: "Hello",
     attachments: [],
   });
-  store.subscribe("one", {
+  store.notifications.subscribe("one", {
     endpoint: "https://push.example.test/one",
     keys: { p256dh: "key", auth: "auth" },
   });
@@ -360,7 +364,7 @@ it.each(["runtime", "outbox", "live"] as const)(
   "drains every job before closing APNs when %s settles last",
   async (last) => {
     const store = storeWithUsers();
-    store.intent({
+    store.submissions.intent({
       requestId: "request",
       botId: "shared",
       senderId: "one",
@@ -368,8 +372,8 @@ it.each(["runtime", "outbox", "live"] as const)(
       attachments: [],
     });
     queue(store, "existing", Date.now());
-    store.nativeSession("session", "one", Date.now() + 60_000);
-    store.registerNativeDevice("one", "session", "phone", "ab".repeat(32), "sandbox");
+    store.accounts.nativeSession("session", "one", Date.now() + 60_000);
+    store.devices.registerNativeDevice("one", "session", "phone", "ab".repeat(32), "sandbox");
     const gates = { runtime: deferred(), outbox: deferred(), live: deferred() };
     const finished = { runtime: deferred(), outbox: deferred(), live: deferred() };
     const close = vi.fn();
@@ -440,8 +444,8 @@ it.each(["runtime", "outbox", "live"] as const)(
       await stopping;
       await tick;
       expect(sender).toHaveBeenCalledTimes(2);
-      expect(store.outbox()).toHaveLength(0);
-      expect(store.cursor()).toBe("recovered");
+      expect(store.notifications.outbox()).toHaveLength(0);
+      expect(store.events.cursor()).toBe("recovered");
       expect(close).toHaveBeenCalledTimes(1);
       await worker.stop();
       await worker.tick();
@@ -460,16 +464,19 @@ it.each(["runtime", "outbox", "live"] as const)(
 );
 it("lists explicit routine recipients without adding bot followers", () => {
   const store = storeWithUsers();
-  store.routineRecipients("shared", "routine", ["one"]);
-  store.savePreferences("two", {
+  store.routines.routineRecipients("shared", "routine", ["one"]);
+  store.personalState.savePreferences("two", {
     presentation: "simple",
     theme: "system",
     favorites: [],
     sections: [],
     followBots: ["shared"],
   });
-  expect(store.getRoutineRecipients("shared", "routine")).toEqual(["one"]);
-  expect(store.recipients({ ...event, routineId: "routine" })).toEqual(["one", "two"]);
+  expect(store.routines.getRoutineRecipients("shared", "routine")).toEqual(["one"]);
+  expect(store.notifications.recipients({ ...event, routineId: "routine" })).toEqual([
+    "one",
+    "two",
+  ]);
   store.close();
 });
 const day = 86400000;
@@ -497,7 +504,7 @@ function queue(store: Store, id: string, createdAt: number, state = "pending", u
 }
 it("gives up after 12 attempts and keeps the last delivery error", async () => {
   const store = storeWithUsers();
-  store.subscribe("one", {
+  store.notifications.subscribe("one", {
     endpoint: "https://push.example.test/down",
     keys: { p256dh: "key", auth: "auth" },
   });
@@ -538,7 +545,7 @@ it("expires day-old pending notifications even when partly delivered or never de
   const store = storeWithUsers();
   const old = Date.now() - day - 3600000;
   queue(store, "partly-delivered", old);
-  store.markDelivered("partly-delivered", "https://push.example.test/first");
+  store.notifications.markDelivered("partly-delivered", "https://push.example.test/first");
   queue(store, "no-subscription", old, "pending", "two");
   queue(store, "recent", Date.now() - day + 3600000);
   queue(store, "unknown-age", 0);
@@ -563,12 +570,12 @@ it("expires day-old pending notifications even when partly delivered or never de
 });
 it("delivers notifications without an assistant, and one failing notification never blocks the rest", async () => {
   const store = storeWithUsers();
-  store.subscribe("one", {
+  store.notifications.subscribe("one", {
     endpoint: "https://push.example.test/one",
     keys: { p256dh: "key", auth: "auth" },
   });
   const push = (id: string, botId?: string) =>
-    store.queueNotification(id, "one", {
+    store.notifications.queueNotification(id, "one", {
       title: id,
       body: "",
       url: "/",
@@ -578,8 +585,8 @@ it("delivers notifications without an assistant, and one failing notification ne
   push("test-push");
   push("poisoned", "poison");
   push("after-poison", "shared");
-  const presentation = store.presentation.bind(store);
-  vi.spyOn(store, "presentation").mockImplementation((botId) => {
+  const presentation = store.presentations.presentation.bind(store.presentations);
+  vi.spyOn(store.presentations, "presentation").mockImplementation((botId) => {
     if (botId === "poison") throw new Error("boom");
     return presentation(botId);
   });
@@ -596,7 +603,7 @@ it("delivers notifications without an assistant, and one failing notification ne
 });
 it("re-sweeps only events from the last day for new recipients", () => {
   const store = storeWithUsers();
-  store.recordEvents(
+  store.events.recordEvents(
     [
       { ...event, id: "old" },
       { ...event, id: "recent" },
@@ -606,14 +613,14 @@ it("re-sweeps only events from the last day for new recipients", () => {
   store.db
     .prepare("UPDATE notification_events SET created_at=? WHERE id='old'")
     .run(Date.now() - 2 * day);
-  store.savePreferences("two", {
+  store.personalState.savePreferences("two", {
     presentation: "simple",
     theme: "system",
     favorites: [],
     sections: [],
     followBots: ["shared"],
   });
-  store.enqueueKnownEvents();
+  store.events.enqueueKnownEvents();
   expect(store.db.prepare("SELECT event_id FROM outbox WHERE user_id='two'").all()).toEqual([
     { event_id: "recent" },
   ]);
@@ -622,9 +629,9 @@ it("re-sweeps only events from the last day for new recipients", () => {
 it("prunes expired sessions and month-old settled notifications without breaking a pending batch", () => {
   const store = storeWithUsers();
   const old = Date.now() - 31 * day;
-  store.session("expired", "one", "csrf", Date.now() - 1);
+  store.accounts.session("expired", "one", "csrf", Date.now() - 1);
   store.db.prepare("INSERT INTO session_confirmations VALUES('expired',?)").run(Date.now() - day);
-  store.session("current", "one", "csrf", Date.now() + day);
+  store.accounts.session("current", "one", "csrf", Date.now() + day);
   queue(store, "old-in-shared-batch", old, "delivered");
   queue(store, "waiting-in-shared-batch", Date.now());
   queue(store, "old-alone", old, "expired");
@@ -634,7 +641,7 @@ it("prunes expired sessions and month-old settled notifications without breaking
     .prepare("INSERT INTO notification_events VALUES('event-old-event-still-known','{}',?)")
     .run(Date.now());
   for (const id of ["old-in-shared-batch", "old-alone", "old-event-still-known"])
-    store.markDelivered(id, "https://push.example.test/device");
+    store.notifications.markDelivered(id, "https://push.example.test/device");
   const batch = (id: string, ...items: string[]) => {
     store.db
       .prepare("INSERT INTO notification_batches VALUES(?,?,?)")
@@ -644,7 +651,7 @@ it("prunes expired sessions and month-old settled notifications without breaking
   };
   batch("shared", "old-in-shared-batch", "waiting-in-shared-batch");
   batch("emptied", "old-alone");
-  expect(store.pruneRetention()).toEqual({ sessions: 1, notifications: 2 });
+  expect(store.retention.pruneRetention()).toEqual({ sessions: 1, notifications: 2 });
   const ids = (sql: string) =>
     (store.db.prepare(sql).all() as { id: string }[]).map((row) => row.id).sort();
   expect(ids("SELECT id FROM outbox")).toEqual([
@@ -658,7 +665,7 @@ it("prunes expired sessions and month-old settled notifications without breaking
   expect(store.db.prepare("SELECT count(*) AS count FROM session_confirmations").get()).toEqual({
     count: 0,
   });
-  const groups = store.deliveryGroups();
+  const groups = store.notifications.deliveryGroups();
   expect(groups.find((group) => group.id === "shared")!.items.map((row) => row.id)).toEqual([
     "waiting-in-shared-batch",
   ]);
@@ -668,15 +675,15 @@ it("delivers security alerts at once, through quiet hours and digest batching, a
   const store = storeWithUsers();
   const hour = new Date().getUTCHours(),
     at = (offset: number) => `${String((hour + offset + 24) % 24).padStart(2, "0")}:00`;
-  store.savePreferences("one", {
-    ...store.preferences("one"),
+  store.personalState.savePreferences("one", {
+    ...store.personalState.preferences("one"),
     notifications: { timezone: "UTC", quietStart: at(-1), quietEnd: at(1), batchMinutes: 10 },
   });
-  store.subscribe("one", {
+  store.notifications.subscribe("one", {
     endpoint: "https://push.example.test/one",
     keys: { p256dh: "key", auth: "auth" },
   });
-  store.queueNotification("evt-quiet", "one", {
+  store.notifications.queueNotification("evt-quiet", "one", {
     title: "Work complete",
     body: "",
     url: "/?bot=shared",
@@ -693,8 +700,8 @@ it("delivers security alerts at once, through quiet hours and digest batching, a
     kind: "security",
     queuedAt: Date.now(),
   };
-  expect(store.queueNotification("terminal-open:abc:1", "one", alert)).toBe(true);
-  expect(store.queueNotification("terminal-open:abc:1", "one", alert)).toBe(false);
+  expect(store.notifications.queueNotification("terminal-open:abc:1", "one", alert)).toBe(true);
+  expect(store.notifications.queueNotification("terminal-open:abc:1", "one", alert)).toBe(false);
   const sent: string[] = [];
   const runtime = fakeRuntime({
     capabilities: async () =>
@@ -713,13 +720,15 @@ it("delivers security alerts at once, through quiet hours and digest batching, a
   );
   await worker.tick();
   expect(sent).toEqual(["System terminal opened"]);
-  expect(store.outbox().map((row) => JSON.parse(row.payload).kind)).toEqual(["completed"]);
+  expect(store.notifications.outbox().map((row) => JSON.parse(row.payload).kind)).toEqual([
+    "completed",
+  ]);
   store.close();
 });
 
 it("drains the worker before closing its runtime and database", async () => {
   const store = storeWithUsers();
-  store.intent({
+  store.submissions.intent({
     requestId: "shutdown",
     botId: "shared",
     senderId: "one",
@@ -752,20 +761,20 @@ it("drains the worker before closing its runtime and database", async () => {
   try {
     await vi.waitFor(() => expect(stop).toHaveBeenCalledTimes(1));
     expect(close).not.toHaveBeenCalled();
-    expect(store.users()).toHaveLength(2);
+    expect(store.accounts.users()).toHaveLength(2);
   } finally {
     release.resolve();
     await Promise.all([tick, closing]);
   }
   expect(close).toHaveBeenCalledTimes(1);
-  expect(() => store.users()).toThrow();
+  expect(() => store.accounts.users()).toThrow();
 });
 
 it("never replaces settled admission with a delayed uncertain or conflicting receipt", () => {
   const store = storeWithUsers();
   try {
     for (const status of ["accepted", "rejected", "interrupted"] as const) {
-      store.intent({
+      store.submissions.intent({
         requestId: status,
         botId: "shared",
         senderId: "one",
@@ -777,10 +786,13 @@ it("never replaces settled admission with a delayed uncertain or conflicting rec
         status,
         messageId: status === "accepted" ? "message" : undefined,
       };
-      store.receipt(settled);
-      store.receipt({ requestId: status, status: "uncertain" });
-      store.receipt({ requestId: status, status: status === "accepted" ? "rejected" : "accepted" });
-      expect(store.submission(status)?.receipt).toEqual(settled);
+      store.submissions.receipt(settled);
+      store.submissions.receipt({ requestId: status, status: "uncertain" });
+      store.submissions.receipt({
+        requestId: status,
+        status: status === "accepted" ? "rejected" : "accepted",
+      });
+      expect(store.submissions.submission(status)?.receipt).toEqual(settled);
     }
   } finally {
     store.close();
@@ -790,17 +802,24 @@ it("never replaces settled admission with a delayed uncertain or conflicting rec
 it("preserves a reviewed interruption retry as the only explicit reopening of rejection", () => {
   const store = storeWithUsers();
   try {
-    store.intent({
+    store.submissions.intent({
       requestId: "reviewed",
       botId: "shared",
       senderId: "one",
       text: "Hello",
       attachments: [],
     });
-    store.receipt({ requestId: "reviewed", status: "rejected" }, "interruption_pending");
-    store.receipt({ requestId: "reviewed", status: "accepted", runId: "run" }, undefined, true);
-    expect(store.submission("reviewed")?.receipt.status).toBe("accepted");
-    expect(store.participants("run")).toEqual(["one"]);
+    store.submissions.receipt(
+      { requestId: "reviewed", status: "rejected" },
+      "interruption_pending",
+    );
+    store.submissions.receipt(
+      { requestId: "reviewed", status: "accepted", runId: "run" },
+      undefined,
+      true,
+    );
+    expect(store.submissions.submission("reviewed")?.receipt.status).toBe("accepted");
+    expect(store.submissions.participants("run")).toEqual(["one"]);
   } finally {
     store.close();
   }
@@ -810,8 +829,11 @@ it.each([404, 410, 500])("handles web push status %i for queued notifications", 
   const store = storeWithUsers();
   const endpoint = "https://push.example.test/device",
     healthy = "https://push.example.test/healthy";
-  store.subscribe("one", { endpoint, keys: { p256dh: "key", auth: "auth" } });
-  store.subscribe("one", { endpoint: healthy, keys: { p256dh: "key", auth: "auth" } });
+  store.notifications.subscribe("one", { endpoint, keys: { p256dh: "key", auth: "auth" } });
+  store.notifications.subscribe("one", {
+    endpoint: healthy,
+    keys: { p256dh: "key", auth: "auth" },
+  });
   queue(store, "first-push", Date.now());
   queue(store, "second-push", Date.now());
   store.db
@@ -831,16 +853,16 @@ it.each([404, 410, 500])("handles web push status %i for queued notifications", 
       [endpoint, healthy].sort(),
     );
     expect(
-      store
+      store.notifications
         .subscriptions("one")
         .map((item) => item.endpoint)
         .sort(byText),
     ).toEqual((status === 500 ? [endpoint, healthy] : [healthy]).sort());
     for (const id of ["first-push", "second-push"]) {
-      expect(store.delivered(id, healthy)).toBe(true);
+      expect(store.notifications.delivered(id, healthy)).toBe(true);
       // A dead endpoint is recorded apart, so it never reads as having shown the notification.
-      expect(store.delivered(id, endpoint)).toBe(false);
-      expect(store.delivered(id, `dead:${endpoint}`)).toBe(status !== 500);
+      expect(store.notifications.delivered(id, endpoint)).toBe(false);
+      expect(store.notifications.delivered(id, `dead:${endpoint}`)).toBe(status !== 500);
       expect(outboxRow(store, id)?.state).toBe(status === 500 ? "pending" : "delivered");
     }
   } finally {
@@ -855,12 +877,12 @@ it("sends nothing of one member to an endpoint another member has taken over, an
   const store = storeWithUsers();
   const shared = "https://push.example.test/shared",
     elsewhere = "https://push.example.test/elsewhere";
-  store.subscribe("one", { endpoint: shared, keys: sharedKeys });
-  store.subscribe("one", {
+  store.notifications.subscribe("one", { endpoint: shared, keys: sharedKeys });
+  store.notifications.subscribe("one", {
     endpoint: elsewhere,
     keys: { p256dh: "other-key", auth: "other-auth" },
   });
-  store.subscribe("two", { endpoint: shared, keys: sharedKeys });
+  store.notifications.subscribe("two", { endpoint: shared, keys: sharedKeys });
   queue(store, "for-one", Date.now(), "pending", "one");
   queue(store, "for-two", Date.now(), "pending", "two");
   const sent: [string, string][] = [];
@@ -884,25 +906,28 @@ it("stops a push already being delivered to a member's endpoints when another me
   const store = storeWithUsers();
   const first = "https://push.example.test/first",
     shared = "https://push.example.test/shared";
-  store.subscribe("one", { endpoint: first, keys: { p256dh: "first-key", auth: "first-auth" } });
-  store.subscribe("one", { endpoint: shared, keys: sharedKeys });
+  store.notifications.subscribe("one", {
+    endpoint: first,
+    keys: { p256dh: "first-key", auth: "first-auth" },
+  });
+  store.notifications.subscribe("one", { endpoint: shared, keys: sharedKeys });
   queue(store, "for-one", Date.now(), "pending", "one");
   const sent: string[] = [];
   // Member two signs in on the shared browser while member one's push is on its way to the first.
   const sender = vi.fn(async (subscription: { endpoint: string }) => {
     sent.push(subscription.endpoint);
     if (subscription.endpoint === first)
-      store.subscribe("two", { endpoint: shared, keys: sharedKeys });
+      store.notifications.subscribe("two", { endpoint: shared, keys: sharedKeys });
   });
   try {
     await new BackgroundWorker(store, offline, household(), sender).tick();
     expect(sent).toEqual([first]);
-    expect(store.subscriptions("two").map((item) => item.endpoint)).toEqual([shared]);
+    expect(store.notifications.subscriptions("two").map((item) => item.endpoint)).toEqual([shared]);
     // Nothing is left to retry: the push reached member one's other browser, and the taken one is recorded apart.
     expect(outboxRow(store, "for-one")?.state).toBe("delivered");
-    expect(store.delivered("for-one", shared)).toBe(false);
-    expect(store.delivered("for-one", `dead:${shared}`)).toBe(true);
-    expect(store.delivered("for-one", first)).toBe(true);
+    expect(store.notifications.delivered("for-one", shared)).toBe(false);
+    expect(store.notifications.delivered("for-one", `dead:${shared}`)).toBe(true);
+    expect(store.notifications.delivered("for-one", first)).toBe(true);
   } finally {
     store.close();
   }
@@ -911,7 +936,7 @@ it("stops a push already being delivered to a member's endpoints when another me
 it("coalesces BackgroundWorker.wake() bursts to WORKER_WAKE_MS and ignores wakes after stop", async () => {
   vi.useFakeTimers();
   const store = storeWithUsers();
-  store.subscribe("one", {
+  store.notifications.subscribe("one", {
     endpoint: "https://push.example.test/one",
     keys: { p256dh: "key", auth: "auth" },
   });

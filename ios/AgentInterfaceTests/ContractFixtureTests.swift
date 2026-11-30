@@ -44,70 +44,21 @@ private typealias Check = @MainActor (Data) throws -> Void
       XCTAssertEqual($0[capability: .imageGeneration]?.supported, false); XCTAssertNotNil($0[capability: .imageGeneration]?.reason)
       XCTAssertEqual(Set($0.capabilities.keys), Set(CapabilityKey.allCases.map(\.rawValue)), "CapabilityKey must list exactly the names the server reports")
       XCTAssertEqual($0.connection.code, "ready"); XCTAssertNotNil($0.connection.lastConnectedAt)
-      // A fresh roster says it is known, so the app may act on who it leaves out.
-      XCTAssertEqual($0.rosterUnknown, false); XCTAssertFalse($0.servedFromCache)
+      XCTAssertFalse($0.servedFromCache)
       XCTAssertEqual($0.preferences.pinnedAssistants($0.bots).map(\.id), $0.preferences.favorites)
       XCTAssertEqual($0.nativeApp, NativeAppInfo(latestBuild: 12, updateUrl: "https://testflight.apple.com/join/CONTRACT"))
       XCTAssertEqual(AppUpdate.evaluate($0.nativeApp, installedBuild: 11), .available(URL(string: "https://testflight.apple.com/join/CONTRACT")!))
     },
     "bot-avatar": check(AvatarConfig.self) { XCTAssertEqual($0.shape, .pebble); XCTAssertEqual($0.accessory, .glasses) },
-    "bot-automation": check(HermesAutomationOverview.self) {
-      XCTAssertEqual($0.botId, "household"); XCTAssertEqual($0.owner, "Hermes"); XCTAssertEqual($0.canManageTriggers, true)
-      XCTAssertEqual($0.goals.goal?.status, "paused"); XCTAssertEqual($0.goals.goal?.maxTurns, 20)
-      XCTAssertEqual($0.goals.goal?.pausedReason, "Waiting for your approval.")
-      XCTAssertEqual($0.goals.resume?.status, "accepted"); XCTAssertEqual($0.goals.resume?.runId, "run-goal")
-      XCTAssertEqual($0.tasks.items.first?.dependencies, ["task-supplies"])
-      XCTAssertFalse($0.triggers.platformEnabled); XCTAssertEqual($0.triggers.items.first?.revision, String(repeating: "b", count: 64))
-      XCTAssertTrue($0.skills.approvalRequired); XCTAssertEqual($0.skills.installed.first?.name, "ranch/fences")
-      XCTAssertEqual($0.skills.lockSupported, true); XCTAssertEqual($0.skills.installed.map(\.locked), [true, false])
-      XCTAssertEqual($0.skills.pending.first?.revision, String(repeating: "c", count: 64))
-    },
-    "bot-goal-resume": check(HermesAutomationOverview.self) {
-      XCTAssertEqual($0.goals.resume?.requestId, "7d9e0f1a-2b3c-4d5e-8f60-718293a4b5c6")
-      XCTAssertEqual($0.goals.resume?.status, "accepted"); XCTAssertEqual($0.canManageTriggers, true)
-    },
-    "bot-task": check(HermesTask.self) {
-      XCTAssertEqual($0.id, "task-fence"); XCTAssertEqual($0.status, "blocked"); XCTAssertEqual($0.priority, 5)
-      XCTAssertEqual($0.assignee, "garden"); XCTAssertEqual($0.owner, "household")
-      XCTAssertEqual($0.body, "Inspect the latch before opening the pasture.")
-      XCTAssertEqual($0.dependencies, ["task-supplies"]); XCTAssertEqual($0.blockedReason, "Waiting for supplies.")
-    },
-    "bot-trigger-create": check(HermesTriggerResult.self) {
-      XCTAssertEqual($0.subscription.id, "gate-event"); XCTAssertFalse($0.subscription.enabled)
-      XCTAssertEqual($0.subscription.events, ["gate.open", "gate.closed"])
-      XCTAssertEqual($0.subscription.routineId, "routine-morning"); XCTAssertTrue($0.subscription.secretSet)
-      XCTAssertEqual($0.subscription.revision, String(repeating: "b", count: 64))
-      var secret = HermesTransientSecret(); secret.receive($0)
-      XCTAssertEqual(secret.value, "one-time-contract-fixture"); XCTAssertFalse(secret.revealed)
-      secret.clear(); XCTAssertNil(secret.value)
-    },
-    "bot-skill-content": check(HermesSkillContent.self) {
-      XCTAssertEqual($0.name, "ranch/fences"); XCTAssertTrue($0.content.contains("Check the north gate.")); XCTAssertFalse($0.truncated)
-    },
-    "approval-settings": check(ApprovalSettings.self) {
-      XCTAssertTrue($0.supported); XCTAssertEqual($0.allowlist, ["grocery order", "recursive delete"])
-      XCTAssertEqual($0.mode, "manual"); XCTAssertTrue($0.canManageAutoReview)
-    },
-    "approval-settings-remove": check(ApprovalSettings.self) { XCTAssertEqual($0.allowlist, ["grocery order"]) },
-    "bot-skill-lock": check(HermesSkillLock.self) {
-      XCTAssertTrue($0.ok); XCTAssertEqual($0.name, "ranch/fences"); XCTAssertFalse($0.locked)
-    },
-    "bot-skill-diff": check(HermesSkillDiff.self) {
-      XCTAssertEqual($0.id, "deadbeef"); XCTAssertTrue($0.diff.contains("+Check the north gate.")); XCTAssertFalse($0.truncated)
-      XCTAssertEqual($0.decision(.approve)?.revision, String(repeating: "d", count: 64))
-    },
     "bot-draft": check(SavedDraft?.self) { XCTAssertEqual($0?.text, "Add basil"); XCTAssertEqual($0?.revision, 2); XCTAssertEqual($0?.reason, "edit") },
     "bot-draft-conflict": check(DraftConflict.self) { XCTAssertEqual($0.draft.revision, 2); XCTAssertEqual($0.draft.sentRevision, 1) },
     "bot-draft-save": check(SavedDraft.self) { XCTAssertEqual($0.attachments.first?.id, "pantry.signature"); XCTAssertEqual($0.revision, 2) },
     "bot-files": check(EarlierFiles.self) {
       XCTAssertEqual($0.messages.map(\.id), ["message-user"]); XCTAssertEqual($0.messages.first?.files?.first?.id, "pantry.signature")
     },
-    "bot-portrait": check(FileRef.self) { XCTAssertEqual($0.url, "/api/files/portrait.signature") },
     "bot-presence": check(EmptyResponse.self) { XCTAssertEqual($0.ok, true) },
     "bot-read-position": check(ReadPosition.self) { XCTAssertEqual($0.messageId, "message-assistant"); XCTAssertEqual($0.scrollTop, 240.5) },
     "bot-skills": check([CapabilityItem].self) { XCTAssertEqual($0.first?.required, true) },
-    "bot-starters": check([Starter].self) { XCTAssertEqual($0.first?.id, "meals") },
-    "bot-tools": check([CapabilityItem].self) { XCTAssertEqual($0.map(\.id), ["terminal", "web"]) },
     "bot-update": check(Bot.self) { XCTAssertEqual($0.enabledMcpServers, ["calendar"]); XCTAssertEqual($0.activity, .working) },
     "bot-upload": check(FileRef.self) { XCTAssertEqual($0.mime, "text/plain"); XCTAssertNotNil($0.size) },
     "card-state": check(ReplyCardState.self) { XCTAssertEqual($0.checkedIds, ["milk"]) },
@@ -120,13 +71,10 @@ private typealias Check = @MainActor (Data) throws -> Void
     "conversation": check(Conversation.self) {
       XCTAssertEqual($0.messages.first?.sender?.name, "Local member one")
       XCTAssertEqual($0.activity.state, .working); XCTAssertEqual($0.activity.runId, "run-dinner")
-      XCTAssertEqual($0.attention?.compactMap(\.secure).filter(\.supported).count, 4)
+      XCTAssertEqual($0.attention?.compactMap(\.secure).filter(\.supported).count, 3)
       XCTAssertEqual($0.attention?.first?.questions?.first?.options, ["Market", "Co-op"])
       let extras = try XCTUnwrap($0.attention?.first?.questions?.last)
-      XCTAssertEqual([extras.multiple, extras.recommended.map { $0 == 0 }], [true, true]); XCTAssertEqual(extras.label(0), "Basil")
-      XCTAssertNotNil($0.approvals.first?.expiresAt.flatMap(ServerDate.parse))
-      XCTAssertEqual($0.approvals.first?.choices, ["once", "session", "always", "deny"])
-      XCTAssertEqual($0.approvals.first?.patterns, ["grocery order"]); XCTAssertEqual($0.approvals.first?.command, "grocer order --items 12")
+      XCTAssertEqual(extras.multiple, true); XCTAssertEqual(extras.options?.first, "Basil (Recommended)")
       XCTAssertEqual($0.messages.filter { $0.steered == true }.map(\.id), ["message-steer"])
       XCTAssertEqual($0.activityMessages.compactMap(\.toolCall).map(\.id), ["call-search", "call-calendar"])
       XCTAssertEqual($0.toolCalls?.last?.error, "Calendar access expired.")
@@ -149,7 +97,6 @@ private typealias Check = @MainActor (Data) throws -> Void
       XCTAssertEqual(state.compactLabel(stale: false), "Approval")
     },
     "live-activity-register": check(EmptyResponse.self) { XCTAssertEqual($0.ok, true) },
-    "group-approve": check(GroupApproved.self) { XCTAssertTrue($0.approved) },
     "group-context": check(GroupContextSaved.self) {
       XCTAssertEqual($0.context, GroupContext(purpose: "Plan the week's dinners.", notes: "No mushrooms.", routing: "lead", lead_member_id: "garden"))
     },
@@ -254,22 +201,13 @@ private typealias Check = @MainActor (Data) throws -> Void
     },
     "today-seen": check([String: Bool].self) { XCTAssertEqual($0["ok"], true) },
     "usage-accounts": check(UsageOverview.self) {
-      XCTAssertEqual($0.accounts.map(\.provider), ["openai-codex", "openrouter", "custom"]); XCTAssertEqual($0.unavailableBots, ["archive"])
-      XCTAssertEqual($0.accounts[0].plan, "Pro"); XCTAssertEqual($0.accounts[0].bankedResets, 2); XCTAssertEqual($0.accounts[0].botIds, ["household", "garden"])
-      XCTAssertFalse($0.accounts[0].fallbackOnly); XCTAssertTrue($0.accounts[1].fallbackOnly)
-      XCTAssertEqual($0.accounts[0].windows.map(\.usedPercent), [100, 62.5]); XCTAssertNotNil($0.accounts[0].windows[0].resetsAt.flatMap(ServerDate.parse))
-      XCTAssertNil($0.accounts[1].windows[1].usedPercent); XCTAssertEqual($0.accounts[1].windows[1].scope, .model)
-      XCTAssertEqual($0.accounts[1].windows[0].detail, "$15.00 of $20.00 remaining"); XCTAssertNil($0.accounts[1].plan)
-      XCTAssertEqual($0.accounts[0].details, ["Credits balance: $4.00"])
-      XCTAssertTrue($0.accounts[2].windows.isEmpty); XCTAssertNotNil($0.accounts[2].unavailableReason)
-      XCTAssertEqual(AccountUsage.summary($0.accounts), "ChatGPT \u{B7} 100% of session")
+      XCTAssertEqual($0.accounts.map(\.provider), ["openai-codex"]); XCTAssertEqual($0.unavailableBots, [])
+      XCTAssertEqual($0.accounts[0].plan, "Household Codex"); XCTAssertEqual($0.accounts[0].title, "Household Codex")
+      XCTAssertFalse($0.accounts[0].fallbackOnly)
+      XCTAssertTrue($0.accounts[0].windows.isEmpty)
+      XCTAssertEqual($0.accounts[0].details.first, "CLI sign-in \u{B7} Household")
     },
-    "usage-reset": check(ResetResult.self) {
-      XCTAssertEqual($0.status, .reset); XCTAssertEqual($0.availableCount, 1); XCTAssertEqual($0.windowsReset, 2)
-      XCTAssertEqual($0.account?.key, String(repeating: "c", count: 32)); XCTAssertEqual($0.account?.bankedResets, 2)
-      XCTAssertEqual(AccountUsage.resetOutcome($0), "Limits reset. 1 banked reset left.")
-    },
-    "vault": check(ProfileVault.self) { XCTAssertEqual($0.items.first?.hasOtp, true); XCTAssertEqual($0.sources.map(\.name), ["local", "bitwarden"]) },
+    "vault": check(ProfileVault.self) { XCTAssertEqual($0.items.first?.hasOtp, true); XCTAssertEqual($0.sources.map(\.name), ["local"]) },
     "vault-login-add": check(AddedVaultLogin.self) { XCTAssertEqual($0.id, "login-new") },
     "vault-login-remove": check(RemovedVaultLogin.self) { XCTAssertTrue($0.removed) },
     "vault-secure-answer": check(SecureRequestResult.self) { XCTAssertEqual($0.status, "ok") },

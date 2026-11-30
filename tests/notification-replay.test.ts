@@ -14,7 +14,7 @@ function seeded() {
   const store = new Store(":memory:");
   stores.push(store);
   for (const id of ["one", "two", "three"])
-    store.user({ id, name: id, email: `${id}@example.test` });
+    store.accounts.user({ id, name: id, email: `${id}@example.test` });
   return store;
 }
 const done = (id: string, extra: Partial<RuntimeEvent> = {}): RuntimeEvent => ({
@@ -28,7 +28,7 @@ const done = (id: string, extra: Partial<RuntimeEvent> = {}): RuntimeEvent => ({
   ...extra,
 });
 const follow = (store: Store, userId: string, ...botIds: string[]) =>
-  store.savePreferences(userId, { ...defaultPreferences, followBots: botIds });
+  store.personalState.savePreferences(userId, { ...defaultPreferences, followBots: botIds });
 const outbox = (store: Store) =>
   store.db
     .prepare(
@@ -42,10 +42,10 @@ const age = (store: Store, eventId: string, ms: number) =>
 
 it("queues a recent event for a participant who joins its run after it was discovered", () => {
   const store = seeded();
-  store.recordEvents([done("e1")], "c");
+  store.events.recordEvents([done("e1")], "c");
   expect(outbox(store)).toEqual([]);
-  store.participate("run-e1", "one");
-  store.enqueueKnownEvents();
+  store.submissions.participate("run-e1", "one");
+  store.events.enqueueKnownEvents();
   expect(outbox(store)).toEqual([{ eventId: "e1", userId: "one", state: "pending" }]);
   // The row a replay writes is the notification the event would have made on first sight.
   const payload = JSON.parse(
@@ -64,11 +64,11 @@ it("queues a recent event for a participant who joins its run after it was disco
 
 it("queues the last day for a new follower, and nothing older", () => {
   const store = seeded();
-  store.recordEvents([done("old"), done("recent"), done("edge")], "c");
+  store.events.recordEvents([done("old"), done("recent"), done("edge")], "c");
   age(store, "old", day + 60_000);
   age(store, "edge", day - 60_000);
   follow(store, "two", "shared");
-  store.enqueueKnownEvents();
+  store.events.enqueueKnownEvents();
   expect(outbox(store)).toEqual([
     { eventId: "edge", userId: "two", state: "pending" },
     { eventId: "recent", userId: "two", state: "pending" },
@@ -77,15 +77,15 @@ it("queues the last day for a new follower, and nothing older", () => {
 
 it("never queues a private assistant's event for anyone but its owner, whoever follows or joined in", () => {
   const store = seeded();
-  store.savePresentation("secret", { shared: false, ownerId: "one" });
-  store.recordEvents([done("e1", { botId: "secret" })], "c");
+  store.presentations.savePresentation("secret", { shared: false, ownerId: "one" });
+  store.events.recordEvents([done("e1", { botId: "secret" })], "c");
   follow(store, "one", "secret");
   follow(store, "two", "secret");
-  store.participate("run-e1", "three");
-  store.enqueueKnownEvents();
+  store.submissions.participate("run-e1", "three");
+  store.events.enqueueKnownEvents();
   expect(outbox(store)).toEqual([{ eventId: "e1", userId: "one", state: "pending" }]);
   // Replaying again must not change that, with the other two now holding the same claims.
-  store.enqueueKnownEvents();
+  store.events.enqueueKnownEvents();
   expect(outbox(store)).toHaveLength(1);
 });
 
@@ -95,7 +95,7 @@ it("keeps a quiet check-in run out of the outbox on every replay, and still noti
   follow(store, "one", "main");
   const checkIn = (id: string, body?: string) =>
     done(id, { botId: "main", routineId: "job", body });
-  store.recordEvents(
+  store.events.recordEvents(
     [
       checkIn("silent", "[SILENT]"),
       checkIn("empty", "  "),
@@ -104,24 +104,24 @@ it("keeps a quiet check-in run out of the outbox on every replay, and still noti
     ],
     "c",
   );
-  store.enqueueKnownEvents();
-  store.enqueueKnownEvents();
+  store.events.enqueueKnownEvents();
+  store.events.enqueueKnownEvents();
   expect(outbox(store)).toEqual([{ eventId: "found", userId: "one", state: "pending" }]);
 });
 
 it("does not queue a delivered or failed event again, or change its state", () => {
   const store = seeded();
   follow(store, "one", "shared");
-  store.recordEvents([done("e1"), done("e2")], "c");
+  store.events.recordEvents([done("e1"), done("e2")], "c");
   const [first, second] = (
     store.db.prepare("SELECT id FROM outbox ORDER BY event_id").all() as { id: string }[]
   ).map((row) => row.id);
-  store.markDelivered(first, "apns:device");
-  store.finishDelivery(first);
-  store.retryDelivery(second, 12, "gone");
+  store.notifications.markDelivered(first, "apns:device");
+  store.notifications.finishDelivery(first);
+  store.notifications.retryDelivery(second, 12, "gone");
   const names = vi.spyOn(store.notifications.botNames, "get");
-  store.enqueueKnownEvents();
-  store.enqueueKnownEvents();
+  store.events.enqueueKnownEvents();
+  store.events.enqueueKnownEvents();
   // A row in any state is a row: the replay has nothing to build for it.
   expect(names).not.toHaveBeenCalled();
   expect(outbox(store)).toEqual([
@@ -133,13 +133,13 @@ it("does not queue a delivered or failed event again, or change its state", () =
 it("builds a notification's copy only when a replay will queue it for someone new", () => {
   const store = seeded();
   follow(store, "one", "shared");
-  store.recordEvents([done("e1"), done("e2")], "c");
+  store.events.recordEvents([done("e1"), done("e2")], "c");
   // The copy starts with the assistant's name, so a read of it is a build.
   const names = vi.spyOn(store.notifications.botNames, "get");
-  store.enqueueKnownEvents();
+  store.events.enqueueKnownEvents();
   expect(names).not.toHaveBeenCalled();
   follow(store, "two", "shared");
-  store.enqueueKnownEvents();
+  store.events.enqueueKnownEvents();
   expect(names.mock.calls).toEqual([["shared"], ["shared"]]);
   expect(outbox(store).map((row) => `${row.eventId}:${row.userId}`)).toEqual([
     "e1:one",
@@ -152,13 +152,13 @@ it("builds a notification's copy only when a replay will queue it for someone ne
 it("keeps a recipient who already has a row out of the copy when a new one joins the same event", () => {
   const store = seeded();
   follow(store, "one", "shared");
-  store.recordEvents([done("e1")], "c");
+  store.events.recordEvents([done("e1")], "c");
   const original = store.db.prepare("SELECT id,payload FROM outbox").get() as {
     id: string;
     payload: string;
   };
   follow(store, "two", "shared");
-  store.enqueueKnownEvents();
+  store.events.enqueueKnownEvents();
   expect(outbox(store).map((row) => row.userId)).toEqual(["one", "two"]);
   expect(store.db.prepare("SELECT payload FROM outbox WHERE id=?").get(original.id)).toEqual({
     payload: original.payload,

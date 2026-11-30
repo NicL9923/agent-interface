@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { Conflict, InvalidInput, NotFound } from "../src/shared/errors.js";
+import { InvalidInput, NotFound } from "../src/shared/errors.js";
 import type { ManagedBotRecord } from "../src/shared/harness.js";
 import type {
   GroupCatalog,
@@ -27,8 +27,8 @@ function setup(
 ) {
   let clock = 1_790_000_000_000;
   const store = new Store(":memory:");
-  store.user({ id: "one", email: "one@example.test", name: "Alice" });
-  store.user({ id: "two", email: "two@example.test", name: "Bob" });
+  store.accounts.user({ id: "one", email: "one@example.test", name: "Alice" });
+  store.accounts.user({ id: "two", email: "two@example.test", name: "Bob" });
   store.managedBots.upsertCredential({
     id: "cred-1",
     label: "Test key",
@@ -391,18 +391,6 @@ describe("native group adapter", () => {
       const state = (await adapter.handle({ operation: "state", roomId: "r3" })) as GroupState;
       return !state.driver_status?.running;
     }, "idle state after stop");
-
-    await expect(
-      adapter.handle({
-        operation: "approve",
-        roomId: "r3",
-        taskId: "t1",
-        memberId: "alpha",
-        generation: 1,
-        choice: "once",
-        requestId: randomUUID(),
-      }),
-    ).rejects.toThrow(Conflict);
 
     await expect(adapter.handle({ operation: "state", roomId: "missing" })).rejects.toThrow(
       NotFound,

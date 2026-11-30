@@ -1,14 +1,23 @@
-import { spawn, type ChildProcess } from "node:child_process";
+import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { existsSync, mkdirSync } from "node:fs";
 import { createConnection, type Socket } from "node:net";
 import { join } from "node:path";
+import { Deferred, Effect, Exit, Fiber, Option, Scope } from "effect";
 import WebSocket, { type RawData } from "ws";
 import { Conflict, InvalidInput } from "../../shared/errors.js";
 import type { ComputerAttachment, ComputerRequest, ComputerStatus } from "../../shared/computer.js";
 import type { AttentionRequest } from "../../shared/types.js";
 import type { ComputerDesktopConfig } from "../config.js";
+import {
+  fromPromise,
+  makeManagedScope,
+  runPromiseWithSignal,
+  sleepUnref,
+  toPromise,
+  withTimeout,
+} from "../effect-support.js";
 import type {
   ComputerAction,
   ComputerBackend,
@@ -21,6 +30,7 @@ import {
   isBlockedOrPrivateHost,
   type DnsLookup,
 } from "../net/safe-http.js";
+import { acquireProcess } from "./process-spawn.js";
 
 const DEFAULT_CHROME_BINS = [
   "/usr/bin/google-chrome",
@@ -353,56 +363,23 @@ function isTcpPortOpen(port: number, host = "127.0.0.1"): Promise<boolean> {
   });
 }
 
-async function waitFor(
+function waitForEffect(
   check: () => Promise<boolean>,
   timeoutMs: number,
   shouldStop?: () => boolean,
-): Promise<boolean> {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    if (shouldStop?.()) return false;
-    if (await check()) return true;
-    if (shouldStop?.()) return false;
-    await new Promise((resolve) => setTimeout(resolve, 150));
-  }
-  return false;
-}
-
-async function terminateChildProcess(
-  proc: ChildProcess | undefined,
-  graceMs = 2_000,
-): Promise<void> {
-  if (!proc || proc.exitCode !== null || proc.signalCode !== null) return;
-  const exited = new Promise<void>((resolve) => {
-    proc.once("exit", () => resolve());
-    proc.once("error", () => resolve());
-  });
-  try {
-    proc.kill("SIGTERM");
-  } catch {
-    return;
-  }
-  const finished = await Promise.race([
-    exited.then(() => true),
-    new Promise<false>((resolve) => {
-      const timer = setTimeout(() => resolve(false), graceMs);
-      timer.unref?.();
-    }),
-  ]);
-  if (!finished && proc.exitCode === null && proc.signalCode === null) {
-    try {
-      proc.kill("SIGKILL");
-    } catch {
-      return;
+): Effect.Effect<boolean> {
+  const poll = Effect.gen(function* () {
+    while (true) {
+      if (shouldStop?.()) return false;
+      const ready = yield* Effect.promise(check);
+      if (ready) return true;
+      if (shouldStop?.()) return false;
+      yield* sleepUnref(150);
     }
-    await Promise.race([
-      exited,
-      new Promise<void>((resolve) => {
-        const timer = setTimeout(resolve, 1_000);
-        timer.unref?.();
-      }),
-    ]);
-  }
+  });
+  return withTimeout(poll, timeoutMs, { unref: true }).pipe(
+    Effect.map((result) => Option.getOrElse(result, () => false)),
+  );
 }
 
 function findChromeBinary(configured?: string): string | undefined {
@@ -812,8 +789,7 @@ export function createNativeComputerService(
   } = {},
 ): NativeComputerService {
   const cdp = config ? new CdpClient(config.cdpPort) : undefined;
-  let vncProc: ChildProcess | undefined;
-  let chromeProc: ChildProcess | undefined;
+  const serviceScope = makeManagedScope("sequential");
   let starting: Promise<void> | undefined;
   let closed = false;
   let control: ControlState = { kind: "idle" };
@@ -916,112 +892,124 @@ export function createNativeComputerService(
     if (closed) throw new Conflict("The shared desktop service is closed.");
     if (options.externalProcesses) return;
     if (starting) return starting;
-    starting = (async () => {
-      let startedVnc: ChildProcess | undefined;
-      let startedChrome: ChildProcess | undefined;
-      try {
-        mkdirSync(config.stateDirectory, { recursive: true, mode: 0o700 });
-        const profileDir = join(config.stateDirectory, "browser-profile");
+    const cfg = config;
+    const startupEffect = Effect.gen(function* () {
+      const startupScope = Scope.makeUnsafe("sequential");
+      let committed = false;
+      const runInStartup = Effect.gen(function* () {
+        mkdirSync(cfg.stateDirectory, { recursive: true, mode: 0o700 });
+        const profileDir = join(cfg.stateDirectory, "browser-profile");
         mkdirSync(profileDir, { recursive: true, mode: 0o700 });
 
-        if (!(await isTcpPortOpen(config.vncPort))) {
-          if (closed) throw new Conflict("The shared desktop service is closed.");
-          const proc = spawn(
-            vncBin,
-            [
-              config.display,
-              "-rfbport",
-              String(config.vncPort),
-              "-localhost",
-              "yes",
-              "-SecurityTypes",
-              "None",
-              "-geometry",
-              config.geometry,
-              "-depth",
-              "24",
-              "-AlwaysShared",
-            ],
-            {
-              stdio: "ignore",
-              env: { ...process.env, HOME: config.stateDirectory },
-            },
+        if (!(yield* fromPromise(() => isTcpPortOpen(cfg.vncPort)))) {
+          if (closed)
+            return yield* Effect.fail(new Conflict("The shared desktop service is closed."));
+          const proc = yield* acquireProcess(
+            () =>
+              spawn(
+                vncBin,
+                [
+                  cfg.display,
+                  "-rfbport",
+                  String(cfg.vncPort),
+                  "-localhost",
+                  "yes",
+                  "-SecurityTypes",
+                  "None",
+                  "-geometry",
+                  cfg.geometry,
+                  "-depth",
+                  "24",
+                  "-AlwaysShared",
+                ],
+                {
+                  stdio: "ignore",
+                  env: { ...process.env, HOME: cfg.stateDirectory },
+                },
+              ),
+            { graceMs: shutdownGraceMs },
           );
-          startedVnc = proc;
-          vncProc = proc;
-          proc.once("error", () => {
-            if (vncProc === proc) vncProc = undefined;
-          });
-          proc.once("exit", () => {
-            if (vncProc === proc) vncProc = undefined;
-          });
-          const ready = await waitFor(
-            () => isTcpPortOpen(config.vncPort),
+          proc.on("error", () => {});
+          const ready = yield* waitForEffect(
+            () => isTcpPortOpen(cfg.vncPort),
             vncReadyTimeoutMs,
             () => closed || proc.exitCode !== null || proc.signalCode !== null,
           );
-          if (closed) throw new Conflict("The shared desktop service is closed.");
-          if (!ready) throw new Conflict("Could not start the shared desktop display server.");
+          if (closed)
+            return yield* Effect.fail(new Conflict("The shared desktop service is closed."));
+          if (!ready)
+            return yield* Effect.fail(
+              new Conflict("Could not start the shared desktop display server."),
+            );
         }
 
-        if (cdp && !(await cdp.isReady()) && chromeBin) {
-          if (closed) throw new Conflict("The shared desktop service is closed.");
-          const [width, height] = config.geometry.split("x");
-          const xdgConfig = join(config.stateDirectory, "xdg", "config");
-          const xdgCache = join(config.stateDirectory, "xdg", "cache");
+        if (cdp && !(yield* fromPromise(() => cdp.isReady())) && chromeBin) {
+          if (closed)
+            return yield* Effect.fail(new Conflict("The shared desktop service is closed."));
+          const [width, height] = cfg.geometry.split("x");
+          const xdgConfig = join(cfg.stateDirectory, "xdg", "config");
+          const xdgCache = join(cfg.stateDirectory, "xdg", "cache");
           mkdirSync(xdgConfig, { recursive: true, mode: 0o700 });
           mkdirSync(xdgCache, { recursive: true, mode: 0o700 });
-          const proc = spawn(
-            chromeBin,
-            [
-              `--remote-debugging-port=${config.cdpPort}`,
-              `--user-data-dir=${profileDir}`,
-              "--no-first-run",
-              "--no-default-browser-check",
-              "--no-sandbox",
-              "--disable-gpu",
-              "--disable-dev-shm-usage",
-              "--window-position=0,0",
-              `--window-size=${width},${height}`,
-              "about:blank",
-            ],
-            {
-              stdio: "ignore",
-              env: {
-                ...process.env,
-                DISPLAY: config.display,
-                HOME: config.stateDirectory,
-                XDG_CONFIG_HOME: xdgConfig,
-                XDG_CACHE_HOME: xdgCache,
-              },
-            },
+          const proc = yield* acquireProcess(
+            () =>
+              spawn(
+                chromeBin,
+                [
+                  `--remote-debugging-port=${cfg.cdpPort}`,
+                  `--user-data-dir=${profileDir}`,
+                  "--no-first-run",
+                  "--no-default-browser-check",
+                  "--no-sandbox",
+                  "--disable-gpu",
+                  "--disable-dev-shm-usage",
+                  "--window-position=0,0",
+                  `--window-size=${width},${height}`,
+                  "about:blank",
+                ],
+                {
+                  stdio: "ignore",
+                  env: {
+                    ...process.env,
+                    DISPLAY: cfg.display,
+                    HOME: cfg.stateDirectory,
+                    XDG_CONFIG_HOME: xdgConfig,
+                    XDG_CACHE_HOME: xdgCache,
+                  },
+                },
+              ),
+            { graceMs: shutdownGraceMs },
           );
-          startedChrome = proc;
-          chromeProc = proc;
-          proc.once("error", () => {
-            if (chromeProc === proc) chromeProc = undefined;
-          });
-          proc.once("exit", () => {
-            if (chromeProc === proc) chromeProc = undefined;
-          });
-          const ready = await waitFor(
+          proc.on("error", () => {});
+          const ready = yield* waitForEffect(
             () => cdp.isReady(),
             chromeReadyTimeoutMs,
             () => closed || proc.exitCode !== null || proc.signalCode !== null,
           );
-          if (closed) throw new Conflict("The shared desktop service is closed.");
-          if (!ready) throw new Conflict("Could not start the shared browser.");
+          if (closed)
+            return yield* Effect.fail(new Conflict("The shared desktop service is closed."));
+          if (!ready)
+            return yield* Effect.fail(new Conflict("Could not start the shared browser."));
         }
-      } catch (error) {
-        await Promise.all([
-          terminateChildProcess(startedChrome, shutdownGraceMs),
-          terminateChildProcess(startedVnc, shutdownGraceMs),
-        ]);
-        if (startedChrome && chromeProc === startedChrome) chromeProc = undefined;
-        if (startedVnc && vncProc === startedVnc) vncProc = undefined;
-        throw error;
-      }
-    })().finally(() => {
+
+        if (closed)
+          return yield* Effect.fail(new Conflict("The shared desktop service is closed."));
+        committed = true;
+        serviceScope.addFinalizer(Scope.close(startupScope, Exit.void));
+      });
+
+      return yield* Scope.provide(runInStartup, startupScope).pipe(
+        Effect.onExit((exit) =>
+          committed && Exit.isSuccess(exit) ? Effect.void : Scope.close(startupScope, Exit.void),
+        ),
+      );
+    });
+
+    const fiber = serviceScope.fork(startupEffect);
+    starting = toPromise(
+      Fiber.join(fiber),
+      () => new Conflict("The shared desktop service is closed."),
+    ).finally(() => {
       starting = undefined;
     });
     return starting;
@@ -1120,8 +1108,6 @@ export function createNativeComputerService(
         entry.settle("declined");
         return { status: "ok" } as unknown as ComputerStatus;
       }
-      case "terminal_request":
-        return { status: "expired" } as unknown as ComputerStatus;
     }
   }
 
@@ -1379,45 +1365,45 @@ export function createNativeComputerService(
     if (signal.aborted) return Promise.resolve("cancelled");
     const id = `handoff_${randomBytes(8).toString("hex")}`;
     const epoch = `ep_${randomBytes(6).toString("hex")}`;
-    return new Promise<ComputerHandoffOutcome>((resolve) => {
-      let settled = false;
-      const cleanup = () => {
-        clearTimeout(timer);
-        signal.removeEventListener("abort", onAbort);
+    const deferred = Deferred.makeUnsafe<ComputerHandoffOutcome>();
+    const settle = (outcome: ComputerHandoffOutcome) => {
+      if (Deferred.doneUnsafe(deferred, Exit.succeed(outcome))) {
         handoffs.delete(id);
-      };
-      const settle = (outcome: ComputerHandoffOutcome) => {
-        if (settled) return;
-        settled = true;
-        cleanup();
         options.onHandoffChanged?.(input.botId);
-        resolve(outcome);
-      };
-      const onAbort = () => settle("cancelled");
-      const timer = setTimeout(() => settle("timed_out"), handoffTimeoutMs);
-      signal.addEventListener("abort", onAbort, { once: true });
-      handoffs.set(id, {
+      }
+    };
+    handoffs.set(id, {
+      id,
+      botId: input.botId,
+      epoch,
+      sessionId: input.sessionId,
+      taken: false,
+      attention: {
         id,
-        botId: input.botId,
-        epoch,
-        sessionId: input.sessionId,
-        taken: false,
-        attention: {
-          id,
-          kind: "computer",
-          title: input.reason,
-          detail: input.whatToDo,
-          computer: {
-            epoch,
-            sessionId: input.sessionId,
-            reason: input.reason,
-            whatToDo: input.whatToDo,
-          },
+        kind: "computer",
+        title: input.reason,
+        detail: input.whatToDo,
+        computer: {
+          epoch,
+          sessionId: input.sessionId,
+          reason: input.reason,
+          whatToDo: input.whatToDo,
         },
-        settle,
-      });
-      options.onHandoffChanged?.(input.botId);
+      },
+      settle,
     });
+    options.onHandoffChanged?.(input.botId);
+    const waitEffect = withTimeout(Deferred.await(deferred), handoffTimeoutMs, {
+      unref: true,
+    }).pipe(
+      Effect.map((outcome) => Option.getOrElse(outcome, () => "timed_out" as const)),
+      Effect.ensuring(
+        Effect.sync(() => {
+          if (handoffs.delete(id)) options.onHandoffChanged?.(input.botId);
+        }),
+      ),
+    );
+    return runPromiseWithSignal(waitEffect, signal).catch(() => "cancelled" as const);
   }
 
   function listHandoffs(botId: string): AttentionRequest[] {
@@ -1437,17 +1423,10 @@ export function createNativeComputerService(
   async function close(): Promise<void> {
     closed = true;
     for (const entry of [...handoffs.values()]) entry.settle("cancelled");
+    await serviceScope.close();
     if (starting) {
       await starting.catch(() => undefined);
     }
-    const chrome = chromeProc;
-    const vnc = vncProc;
-    chromeProc = undefined;
-    vncProc = undefined;
-    await Promise.all([
-      terminateChildProcess(chrome, shutdownGraceMs),
-      terminateChildProcess(vnc, shutdownGraceMs),
-    ]);
     control = { kind: "idle" };
   }
 

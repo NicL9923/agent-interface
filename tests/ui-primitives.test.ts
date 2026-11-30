@@ -255,12 +255,12 @@ it.each([false, true])(
     const popup = document.querySelector('[data-slot="popover-content"]')!;
     expect(popup).not.toBeNull();
     expect(popup.closest("dialog")).toBe(nested ? container.querySelector("dialog") : null);
-    expect(popup.parentElement?.classList.contains("tw:z-30")).toBe(true);
+    expect(popup.parentElement?.classList.contains("z-30")).toBe(true);
   },
 );
 
-it("merges prefixed utilities while preserving existing semantic classes", () => {
-  expect(cn("inline tw:z-20", "block tw:z-30")).toBe("inline block tw:z-30");
+it("merges Tailwind utilities while preserving semantic classes", () => {
+  expect(cn("today-row z-20 p-2", "z-30 p-4")).toBe("today-row z-30 p-4");
 });
 
 it("announces an error as an alert and a notice as a status, keeping layout classes", async () => {

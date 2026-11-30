@@ -22,7 +22,7 @@ import {
 } from "../app/model-cache";
 import { ProviderConnectDialog } from "../app/panels";
 import { Icon } from "./Icon";
-import { ModelChipFace, modelChipTitle } from "./ModelChip";
+import { MODEL_CHIP_CLASS, ModelChipFace, modelChipTitle } from "./ModelChip";
 import { ModelSelector } from "./ModelSelector";
 import { Popover, PopoverContent, PopoverTrigger } from "./ui/popover";
 import { Button } from "./ui/button";
@@ -297,12 +297,12 @@ export function ChatModelPicker({
         if (!confirm && !connectHarness) setOpen(next);
       }}
     >
-      <div className="chat-model">
+      <div className="chat-model min-w-0">
         <PopoverTrigger
           render={
             <Button
               ref={trigger}
-              className="model-chip"
+              className={MODEL_CHIP_CLASS}
               aria-label={`Model: ${displayName}. Change the model, reasoning and speed.`}
               disabled={blocked}
               title={
@@ -323,17 +323,17 @@ export function ChatModelPicker({
               ? popup.current
               : popup.current?.querySelector("input[type=search]") || true
           }
-          className="model-popover"
+          className="model-popover max-h-[min(680px,75dvh,var(--available-height))] w-[min(440px,calc(100vw-24px))] overflow-y-auto overscroll-contain scroll-pt-[calc(3.5rem+12px)] rounded-[14px] border border-line bg-raised p-3 shadow-[0_12px_32px_#0000002e] [&_.actions]:mt-2.5 [&_.actions]:mb-0 [&>p]:mx-0.5 [&>p]:mt-2.5 [&>p]:mb-0"
           aria-label="Choose a model"
           side="bottom"
           align="start"
           sideOffset={8}
           positionerProps={{ collisionPadding: 12 }}
         >
-          <header className="model-popover-header">
-            <h2>Choose a model</h2>
+          <header className="model-popover-header sticky top-[-12px] z-1 -mt-2 mb-3 flex items-center justify-between gap-3 border-b border-line bg-raised py-2">
+            <h2 className="m-0 text-lg [overflow-wrap:anywhere]">Choose a model</h2>
             <Button
-              className="icon-button"
+              className="icon-button h-[44px] min-h-[44px] w-[44px] min-w-[44px] shrink-0"
               aria-label="Close model picker"
               onClick={() => setOpen(false)}
             >
@@ -341,9 +341,14 @@ export function ChatModelPicker({
             </Button>
           </header>
           {showInferenceBody && (
-            <div className="inference-controls" aria-busy={settingsBusy}>
-              <div className="inference-controls-head">
-                <p className="inference-scope">This conversation</p>
+            <div
+              className="inference-controls mb-3 flex flex-col gap-2.5 rounded-[10px] border border-line bg-surface px-3 py-2.5 [&>p]:m-0 [&>p]:text-[0.8125rem] [&>p]:leading-normal [&>small]:m-0 [&>small]:text-[0.8125rem] [&>small]:leading-normal"
+              aria-busy={settingsBusy}
+            >
+              <div className="inference-controls-head flex items-center justify-between gap-2">
+                <p className="inference-scope m-0 text-xs font-semibold tracking-[0.02em] text-muted-text">
+                  This conversation
+                </p>
                 {settingsBusy && (
                   <span role="status" className="muted">
                     <Icon name="spinner" className="spin" size={14} /> Saving…
@@ -354,7 +359,7 @@ export function ChatModelPicker({
                 <>
                   {showReasoning &&
                     (hasServerOptions && availableReasoning.length > 5 ? (
-                      <label className="inference-select-field">
+                      <label className="inference-select-field grid gap-1.5 text-sm font-semibold">
                         <span>Reasoning</span>
                         <NativeSelect
                           aria-label="Reasoning"
@@ -386,7 +391,7 @@ export function ChatModelPicker({
                     <FormMessage
                       ref={inferenceError}
                       tabIndex={-1}
-                      className="model-update-error"
+                      className="model-update-error focus-visible:outline-[3px] focus-visible:outline-brand focus-visible:outline-offset-2 [&_span]:block [&_strong]:mb-1 [&_strong]:block"
                       tone="error"
                     >
                       <strong>Reasoning</strong>
@@ -406,7 +411,7 @@ export function ChatModelPicker({
                     <FormMessage
                       ref={inferenceError}
                       tabIndex={-1}
-                      className="model-update-error"
+                      className="model-update-error focus-visible:outline-[3px] focus-visible:outline-brand focus-visible:outline-offset-2 [&_span]:block [&_strong]:mb-1 [&_strong]:block"
                       tone="error"
                     >
                       <strong>Speed</strong>
@@ -430,7 +435,7 @@ export function ChatModelPicker({
                 <FormMessage
                   ref={inferenceError}
                   tabIndex={-1}
-                  className="model-update-error"
+                  className="model-update-error focus-visible:outline-[3px] focus-visible:outline-brand focus-visible:outline-offset-2 [&_span]:block [&_strong]:mb-1 [&_strong]:block"
                   tone="error"
                 >
                   <span>{settingsError}</span>
@@ -438,14 +443,17 @@ export function ChatModelPicker({
               )}
             </div>
           )}
-          <div className="model-selection-heading">
-            <p>
+          <div className="model-selection-heading mb-3">
+            <p className="m-0 text-sm leading-normal text-muted-text">
               {bot.shared
                 ? "Shared assistant. Changes for everyone."
                 : "Applies to this assistant."}
             </p>
           </div>
-          <p role="status" className={busy ? "model-save-status muted" : "sr-only"}>
+          <p
+            role="status"
+            className={busy ? "model-save-status muted text-sm leading-normal" : "sr-only"}
+          >
             {busy ? "Saving model…" : ""}
           </p>
           <ModelSelector

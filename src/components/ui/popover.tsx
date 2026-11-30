@@ -23,7 +23,7 @@ export function PopoverContent({
   return (
     <Primitive.Portal container={container ?? inherited ?? undefined}>
       <Primitive.Positioner
-        className="tw:z-30"
+        className="z-30"
         positionMethod="fixed"
         align={align}
         side={side}

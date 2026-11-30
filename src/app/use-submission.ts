@@ -240,10 +240,5 @@ export function useSubmission({
     setReceipt(null);
     localRemove(submissionKey(userId, pending.botId));
   };
-  const reset = () => {
-    setInFlight({});
-    setPending(null);
-    setReceipt(null);
-  };
-  return { pending, receipt, sending, send, retry, discard, reset };
+  return { pending, receipt, sending, send, retry, discard };
 }

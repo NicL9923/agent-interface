@@ -20,17 +20,6 @@ async function useTheme(page: Page, theme: string) {
   expect(saved).toBe(200);
 }
 
-// A local noon inside each season's window in src/app/season.ts. The calendar decides the season, so the
-// screen scans above cover only whichever season the run date falls in.
-const seasonDays = {
-  winter: "2026-12-15",
-  clover: "2027-03-15",
-  spring: "2027-03-25",
-  stars: "2027-07-01",
-  spooky: "2026-10-20",
-  harvest: "2026-11-20",
-};
-
 for (const [width, height] of [
   [390, 844],
   [1280, 800],
@@ -92,33 +81,6 @@ for (const [width, height] of [
   }
 }
 
-for (const theme of ["light", "dark"]) {
-  test(`seasonal home keeps WCAG contrast in every season in ${theme}`, async ({ page }) => {
-    await page.setViewportSize({ width: 1280, height: 800 });
-    await page.emulateMedia({ colorScheme: "light", reducedMotion: "reduce" });
-    await signIn(page);
-    await useTheme(page, theme);
-    for (const [season, day] of Object.entries(seasonDays)) {
-      await page.clock.setFixedTime(new Date(`${day}T12:00:00`));
-      await page.goto("/");
-      await expect
-        .poll(() => page.evaluate(() => document.documentElement.dataset.theme))
-        .toBe(theme);
-      await page.addStyleTag({
-        content:
-          "*, *::before, *::after { transition: none !important; animation: none !important; }",
-      });
-      await expect(page.locator(`.bot-rail[data-season="${season}"]`)).toBeVisible();
-      await expect(assistants(page).getByRole("button", { name: /Ranch Hand/ })).toBeVisible();
-      const result = await new AxeBuilder({ page })
-        .include(".bot-rail")
-        .withRules(["color-contrast"])
-        .analyze();
-      expect(result.violations, season).toEqual([]);
-    }
-  });
-}
-
 // The contrast of an element's text against its own fill and those of its ancestors, laid over white where none is
 // opaque. `ink` names another of the element's colors to read in place of its text, such as a border.
 const contrastOnFill = (text: Locator, ink: "color" | "borderLeftColor" = "color") =>
@@ -126,7 +88,6 @@ const contrastOnFill = (text: Locator, ink: "color" | "borderLeftColor" = "color
     const canvas = document.createElement("canvas");
     canvas.width = canvas.height = 1;
     const context = canvas.getContext("2d", { willReadFrequently: true })!;
-    // The canvas turns any CSS color, color-mix and oklab included, into sRGB bytes.
     const bytes = (color: string) => {
       context.clearRect(0, 0, 1, 1);
       context.fillStyle = color;
@@ -151,85 +112,14 @@ const contrastOnFill = (text: Locator, ink: "color" | "borderLeftColor" = "color
     return (upper + 0.05) / (lower + 0.05);
   }, ink);
 
-// A hover fill sits under text that keeps its own color. Two of them once took that text under 4.5:1: the selected
-// avatar preview state, whose light text met the pale hover fill at 1.18:1, and a routine card whose status word, in
-// the attention color, met the app's hover fill at 3.83:1. Bare elements with the components' classes carry the
-// cascade's answer; they sit inside the settings dialog because the page behind a modal cannot be hovered.
 test.describe("hover fills under text", () => {
   // The route below changes an API answer. With the service worker registered it does not take effect in
   // Playwright's WebKit; blocking it restores page routing.
   test.use({ serviceWorkers: "block" });
   for (const colorScheme of ["light", "dark"] as const) {
-    hoverContrast(colorScheme);
     attentionRowContrast(colorScheme);
   }
 });
-
-function hoverContrast(colorScheme: "light" | "dark") {
-  test(`hovered routine cards and the selected avatar state keep readable text, ${colorScheme}`, async ({
-    page,
-  }) => {
-    await page.emulateMedia({ colorScheme, reducedMotion: "reduce" });
-    // The e2e runtime's assistant has no instructions, which the settings read requires.
-    await page.route(/\/api\/bots\/ranch$/, async (route) => {
-      const headers = { ...route.request().headers() };
-      delete headers["if-none-match"];
-      const body = await (await route.fetch({ headers })).json();
-      await route.fulfill({ json: { ...body, instructions: "Keep the gates latched." } });
-    });
-    await signIn(page);
-    // The chat loads the routine card's stylesheet and the settings load the avatar editor's.
-    await assistants(page)
-      .getByRole("button", { name: /Ranch Hand/ })
-      .click();
-    await page.getByText("Morning. The north fence is fixed.").waitFor();
-    await assistants(page)
-      .getByRole("button", { name: /Ranch Hand/ })
-      .click({ button: "right" });
-    await page.getByRole("menuitem", { name: /Assistant settings/ }).click();
-    await page
-      .locator(".settings-dialog[open] .settings-content:not(.settings-load-state)")
-      .waitFor();
-    // A hovered control eases toward its hover fill, and a value read mid-ease is the fill it left.
-    await page.addStyleTag({
-      content:
-        "*, *::before, *::after { transition: none !important; animation: none !important; }",
-    });
-    const loaded = await page.evaluate(() => {
-      const card = (tone: string, state: string) =>
-        `<div class="routine-run run-${tone}" data-probe="${tone}"><button type="button" class="routine-run-summary">` +
-        `<span class="run-dot"></span><span class="routine-run-heading"><span class="routine-run-name">Feed inventory</span>` +
-        `<span class="routine-run-meta"><span class="routine-run-state">${state}</span></span></span></button></div>`;
-      const probe = document.createElement("div");
-      probe.innerHTML =
-        `<div class="avatar-stage-states"><button type="button" aria-pressed="true" data-probe="avatar">Working</button></div>` +
-        card("warning", "Finished, not delivered") +
-        card("running", "Running");
-      document.querySelector(".settings-dialog[open]")!.prepend(probe);
-      // Each value comes from the component's own stylesheet, so a sheet that never loaded fails here, not below.
-      return {
-        avatar: getComputedStyle(probe.querySelector('[data-probe="avatar"]')!).borderTopLeftRadius,
-        card: getComputedStyle(probe.querySelector(".routine-run-summary")!).display,
-      };
-    });
-    expect(loaded).toEqual({ avatar: "999px", card: "grid" });
-    const hoveredContrast = async (hover: string, text: string) => {
-      await page.locator(hover).hover();
-      return contrastOnFill(page.locator(text));
-    };
-    const avatar = '[data-probe="avatar"]';
-    expect(await hoveredContrast(avatar, avatar), "selected avatar state").toBeGreaterThanOrEqual(
-      4.5,
-    );
-    for (const tone of ["warning", "running"]) {
-      const card = `[data-probe="${tone}"]`;
-      expect(
-        await hoveredContrast(`${card} .routine-run-summary`, `${card} .routine-run-state`),
-        `${tone} routine card`,
-      ).toBeGreaterThanOrEqual(4.5);
-    }
-  });
-}
 
 // An assistant that needs its person says so on its row in the attention color, which met the light theme's row fills
 // at 3.84:1 to 4.14:1 before the token darkened (#459). The selected row's soft accent is the darkest fill it meets.

@@ -333,7 +333,6 @@ extension AppStore {
     activityHeld = true
     cachedChats.removeAll()
     unconfirmedDepartures = [:]
-    declinedApprovals = [:]
     leftBotId = nil
     deletedBotId = nil
     openedFile = nil

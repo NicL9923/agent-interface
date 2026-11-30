@@ -319,14 +319,14 @@ export class HealthMonitor {
       ...(config.computerTerminalAdmins ?? []),
     ]);
     try {
-      const recipients = store
+      const recipients = store.accounts
         .users()
         .filter((user) => admins.has(user.email.toLowerCase()) && allowedIdentity(config, user));
       if (!recipients.length)
         log.warn({ eventId }, "No signed-in administrator can receive health alerts");
       // kind "failed" skips digest batching.
       for (const user of recipients)
-        store.queueNotification(eventId, user.id, {
+        store.notifications.queueNotification(eventId, user.id, {
           title,
           body: body.slice(0, 300),
           url: "/",

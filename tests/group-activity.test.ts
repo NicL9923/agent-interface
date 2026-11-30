@@ -14,7 +14,7 @@ import {
   type GroupRoom,
 } from "../src/shared/collaboration";
 import { GroupLatestCache, previewOf } from "../src/server/group-latest";
-import { redactRooms, roomLeaks } from "../src/server/routine-delivery";
+import { redactRooms, roomLeaks } from "../src/server/collaboration";
 
 it("names a routine's post in a room by its routine, never as a household member", () => {
   const post = (actor: Record<string, string>, extra: Partial<GroupEvent> = {}) =>

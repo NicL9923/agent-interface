@@ -47,11 +47,6 @@ export interface AutomationOverview {
   usage: UsageSummary[];
   unavailableBots: string[];
 }
-export interface Starter {
-  id: string;
-  title: string;
-  prompt: string;
-}
 export function receipt(call: ToolCall) {
   let result: unknown = call.result;
   if (typeof result === "string") {

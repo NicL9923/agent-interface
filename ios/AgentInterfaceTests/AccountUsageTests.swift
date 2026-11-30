@@ -10,10 +10,7 @@ import XCTest
   }
   private func account(_ provider: String = "openai-codex", windows: [UsageWindow] = [], bots: [String] = [], fetched: String = "2026-10-01T11:59:00.000Z") -> UsageAccount {
     UsageAccount(key: provider + "-key", provider: provider, plan: nil, title: "Account limits", fetchedAt: fetched, windows: windows, details: [],
-      unavailableReason: nil, bankedResets: 0, botIds: bots, fallbackOnly: false)
-  }
-  private func result(_ status: ResetStatus, message: String = "", available: Int = 1) -> ResetResult {
-    ResetResult(status: status, message: message, availableCount: available, windowsReset: 0, account: nil)
+      unavailableReason: nil, botIds: bots, fallbackOnly: false)
   }
 
   // MARK: Reset phrase
@@ -56,13 +53,6 @@ import XCTest
     XCTAssertNil(AccountUsage.tightestWindow(account(windows: [window("Quota", nil)])))
     XCTAssertNil(AccountUsage.tightestWindow(account()))
   }
-  func testAResetWouldBeWastedUnlessAnAccountWideLimitIsUsedUp() {
-    XCTAssertFalse(AccountUsage.resetWouldBeWasted(account(windows: [window("Session", 100), window("Weekly", 10)])))
-    XCTAssertTrue(AccountUsage.resetWouldBeWasted(account(windows: [window("Opus week", 100, .model)])), "A model-only limit does not stop the account")
-    XCTAssertTrue(AccountUsage.resetWouldBeWasted(account(windows: [window("Session", 99.9)])), "Just short of full")
-    XCTAssertTrue(AccountUsage.resetWouldBeWasted(account(windows: [window("Session", nil)])), "An unreported percentage is not full")
-    XCTAssertTrue(AccountUsage.resetWouldBeWasted(account()))
-  }
 
   // MARK: Names and the menu summary
 
@@ -78,27 +68,6 @@ import XCTest
     XCTAssertEqual(AccountUsage.summary([openrouter, chatgpt]), "ChatGPT · 63% of weekly", "62.5 rounds up, and the label is lowercased")
     let tied = account("anthropic", windows: [window("Session", 62.5)])
     XCTAssertEqual(AccountUsage.summary([tied, chatgpt]), "Claude · 63% of session", "A tie keeps the earlier account")
-  }
-
-  // MARK: Reset outcome
-
-  func testResetOutcomeSaysWhatHappenedForEveryStatus() {
-    XCTAssertEqual(AccountUsage.resetOutcome(result(.reset, available: 1)), "Limits reset. 1 banked reset left.")
-    XCTAssertEqual(AccountUsage.resetOutcome(result(.reset, available: 0)), "Limits reset. 0 banked resets left.")
-    XCTAssertEqual(AccountUsage.resetOutcome(result(.reset, available: 2)), "Limits reset. 2 banked resets left.")
-    XCTAssertEqual(AccountUsage.resetOutcome(ResetResult(status: .reset, message: "", availableCount: nil, windowsReset: 2, account: nil)), "Limits reset.", "An unread count is never shown as zero")
-    XCTAssertEqual(AccountUsage.resetOutcome(result(.nothingToReset)), "Nothing needed resetting, so no reset was used.")
-    XCTAssertEqual(AccountUsage.resetOutcome(result(.alreadyRedeemed)), "That reset was already used. No other reset was spent.")
-    XCTAssertEqual(AccountUsage.resetOutcome(result(.noCredit)), "This account has no banked resets.")
-    XCTAssertEqual(AccountUsage.resetOutcome(result(.noCreditsBanked)), "This account has no banked resets.")
-    XCTAssertEqual(AccountUsage.resetOutcome(result(.notExhausted)), "Not reset: no limit is used up yet, so a reset would be wasted.")
-  }
-  func testResetOutcomeNeverRepeatsWordsForAStatusTheAppKnows() {
-    XCTAssertEqual(AccountUsage.resetOutcome(result(.unavailable, message: "Unexpected response: {'account_id': 'private'}")),
-      "ChatGPT did not confirm the reset. Refresh to see whether it went through before trying again.")
-    XCTAssertEqual(AccountUsage.resetOutcome(result(.uncertain)),
-      "ChatGPT did not answer after the reset was sent. Try again: it goes as the same request, so it cannot spend a second reset.")
-    XCTAssertEqual(AccountUsage.resetOutcome(result(.reset, message: "Reset redeemed.")), "Limits reset. 1 banked reset left.", "A status the app has copy for ignores Hermes's message")
   }
 
   // MARK: Rows
@@ -121,12 +90,9 @@ import XCTest
 
   // MARK: Decoding
 
-  func testAScopeOrStatusTheAppDoesNotKnowDegradesInsteadOfFailingTheResponse() throws {
+  func testAScopeTheAppDoesNotKnowDegradesInsteadOfFailingTheResponse() throws {
     let decoded = try JSONDecoder().decode(UsageWindow.self, from: Data(#"{"label":"Pool","usedPercent":null,"resetsAt":null,"detail":null,"scope":"team"}"#.utf8))
     XCTAssertEqual(decoded.scope, .model, "An unknown scope never raises an account-wide alarm")
-    let outcome = try JSONDecoder().decode(ResetResult.self, from: Data(#"{"status":"queued","message":"Hermes is working on it.","availableCount":1,"windowsReset":0}"#.utf8))
-    XCTAssertEqual(outcome.status, .unknown)
-    XCTAssertEqual(AccountUsage.resetOutcome(outcome), "Hermes is working on it.", "The reset may have been spent, so the person reads Hermes's words")
   }
 
   // MARK: Store
@@ -155,55 +121,11 @@ import XCTest
     server.reply = .init(body: try Self.fixtureResponse("usage-accounts"))
     let failure = await value.refreshAccountUsage()
     XCTAssertNil(failure)
-    XCTAssertEqual(value.accountUsage?.accounts.map(\.provider), ["openai-codex", "openrouter", "custom"])
+    XCTAssertEqual(value.accountUsage?.accounts.map(\.provider), ["openai-codex"])
     XCTAssertEqual(server.lastRequest?.url?.query, nil)
     _ = await value.refreshAccountUsage(refresh: true)
     XCTAssertEqual(server.lastRequest?.url?.path, "/api/usage/accounts")
     XCTAssertEqual(server.lastRequest?.url?.query, "refresh=1")
-  }
-  func testAReadThatStartedBeforeAResetNeverReplacesTheAccountItChanged() async throws {
-    let server = FakeServer(), value = try store(server)
-    defer { clean(server, value) }
-    server.reply = .init(body: try Self.fixtureResponse("usage-accounts"))
-    _ = await value.refreshAccountUsage()
-    let chatgpt = try XCTUnwrap(value.accountUsage?.accounts.first)
-    XCTAssertEqual(chatgpt.bankedResets, 2)
-    // A Refresh goes out first and is answered with the limits from before the reset, but lands last.
-    let release = server.hold(path: "/api/usage/accounts")
-    let seen = server.requests.count
-    let late = Task { await value.refreshAccountUsage(refresh: true) }
-    try await until { server.requests.count > seen }
-    var after = try JSONSerialization.jsonObject(with: Data(try Self.fixtureResponse("usage-reset").utf8)) as! [String: Any]
-    var updated = after["account"] as! [String: Any]; updated["bankedResets"] = 1; after["account"] = updated
-    server.reply = .init(body: String(decoding: try JSONSerialization.data(withJSONObject: after), as: UTF8.self))
-    _ = try await value.resetAccountUsage(chatgpt, force: false, requestId: UUID().uuidString)
-    release()
-    _ = await late.value
-    XCTAssertEqual(value.accountUsage?.accounts.first?.bankedResets, 1, "The reset's answer stands")
-  }
-  func testAReadThatStartsDuringAResetAndLandsAfterItNeverReplacesTheAccountItChanged() async throws {
-    let before = try Self.fixtureResponse("usage-accounts")
-    var after = try JSONSerialization.jsonObject(with: Data(try Self.fixtureResponse("usage-reset").utf8)) as! [String: Any]
-    var updated = after["account"] as! [String: Any]; updated["bankedResets"] = 1; after["account"] = updated
-    let resetBody = String(decoding: try JSONSerialization.data(withJSONObject: after), as: UTF8.self)
-    let server = FakeServer { request in .init(body: request.httpMethod == "POST" ? resetBody : before) }
-    let value = try store(server)
-    defer { clean(server, value) }
-    _ = await value.refreshAccountUsage()
-    let chatgpt = try XCTUnwrap(value.accountUsage?.accounts.first)
-    func waitFor(_ count: Int) async throws { try await until { server.requests.count >= count } }
-    // The reset goes out first; a Refresh starts while it is out, with the limits from before; the reset answers first.
-    let releaseReset = server.hold(path: "/api/usage/accounts/\(chatgpt.key)/reset")
-    let reset = Task { try await value.resetAccountUsage(chatgpt, force: false, requestId: UUID().uuidString) }
-    try await waitFor(2)
-    let releaseRead = server.hold(path: "/api/usage/accounts")
-    let late = Task { await value.refreshAccountUsage(refresh: true) }
-    try await waitFor(3)
-    releaseReset()
-    _ = try await reset.value
-    releaseRead()
-    _ = await late.value
-    XCTAssertEqual(value.accountUsage?.accounts.first?.bankedResets, 1, "The reset's answer stands")
   }
   func testTheMenuReadsAgainOnlyOnceTheLastReadIsAMinuteOld() async throws {
     let server = FakeServer(), value = try store(server)
@@ -221,30 +143,9 @@ import XCTest
     defer { clean(server, value) }
     server.reply = .init(body: try Self.fixtureResponse("usage-accounts"))
     _ = await value.refreshAccountUsage()
-    server.reply = .init(status: 502, body: #"{"error":"Hermes is not reachable."}"#)
+    server.reply = .init(status: 502, body: #"{"error":"WildBots is not reachable."}"#)
     let failure = await value.refreshAccountUsage(refresh: true)
-    XCTAssertEqual(failure, "Hermes is not reachable.")
-    XCTAssertEqual(value.accountUsage?.accounts.count, 3, "The last good read stays on screen")
-  }
-  func testSpendingAResetConfirmsAndForcesOnlyWhenAskedAndReplacesThatAccount() async throws {
-    let server = FakeServer(), value = try store(server)
-    defer { clean(server, value) }
-    server.reply = .init(body: try Self.fixtureResponse("usage-accounts"))
-    _ = await value.refreshAccountUsage()
-    let chatgpt = try XCTUnwrap(value.accountUsage?.accounts.first)
-    var after = try JSONSerialization.jsonObject(with: Data(try Self.fixtureResponse("usage-reset").utf8)) as! [String: Any]
-    var updated = after["account"] as! [String: Any]; updated["bankedResets"] = 1; after["account"] = updated
-    server.reply = .init(body: String(decoding: try JSONSerialization.data(withJSONObject: after), as: UTF8.self))
-    let outcome = try await value.resetAccountUsage(chatgpt, force: true, requestId: "6f1d2c3b-4a59-4e7d-8c1b-2a3f4e5d6c7b")
-    XCTAssertEqual(server.lastRequest?.httpMethod, "POST")
-    XCTAssertEqual(server.lastRequest?.url?.path, "/api/usage/accounts/\(chatgpt.key)/reset")
-    let sent = try server.lastJSON()
-    XCTAssertEqual(sent["confirmed"] as? Bool, true)
-    XCTAssertEqual(sent["force"] as? Bool, true)
-    XCTAssertEqual(sent["requestId"] as? String, "6f1d2c3b-4a59-4e7d-8c1b-2a3f4e5d6c7b", "The ID the caller keeps for a retry is the one sent")
-    XCTAssertEqual(outcome.status, .reset)
-    XCTAssertEqual(value.accountUsage?.accounts.map(\.bankedResets), [1, 0, 0], "Only the reset account changed")
-    _ = try await value.resetAccountUsage(chatgpt, force: false, requestId: UUID().uuidString)
-    XCTAssertEqual(try server.lastJSON()["force"] as? Bool, false)
+    XCTAssertEqual(failure, "WildBots is not reachable.")
+    XCTAssertEqual(value.accountUsage?.accounts.count, 1, "The last good read stays on screen")
   }
 }

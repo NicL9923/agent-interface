@@ -1,5 +1,5 @@
 import { prepareUpload, tooLarge, MAX_UPLOAD_BYTES } from "./shared/uploads";
-import type { ImageSize } from "./app/image-sizes";
+export type ImageSize = { width: number; height: number };
 
 // Phone photos are 3 to 12 MB and 4000 px wide, and the transcript shows them at most a few hundred px wide. The
 // composer shrinks them before they upload, which is most of the upload time and all of the later load time.

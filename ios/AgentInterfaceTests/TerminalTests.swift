@@ -168,39 +168,12 @@ import XCTest
     }
     XCTAssertNil(TerminalView.confirmMessage(ASWebAuthenticationSessionError(.canceledLogin)), "Closing the browser is not an error to show")
   }
-  // MARK: The assistant's request
-
-  private func waiting(_ attention: String) throws -> Conversation {
-    let json = #"{"botId":"kitchen","messages":[],"activity":{"state":"blocked"},"approvals":[],"files":[],"attention":[\#(attention)]}"#
-    return try JSONDecoder().decode(Conversation.self, from: Data(json.utf8))
-  }
-  func testTerminalRequestDecodesAndAMessageStillClosesIt() throws {
-    let json = #"{"id":"t1","kind":"terminal","title":"Use the terminal?","detail":"Sign in.","terminal":{"epoch":"e","sessionId":"s","reason":"Sign in.","whatToDo":"Run it.","command":"sudo tailscale up"}}"#
-    let conversation = try waiting(json)
-    let request = try XCTUnwrap(conversation.attention?.first)
-    XCTAssertEqual(request.kind, "terminal")
-    XCTAssertEqual(request.terminal, TerminalRequest(epoch: "e", sessionId: "s", reason: "Sign in.", whatToDo: "Run it.", command: "sudo tailscale up"))
-    XCTAssertNil(request.computer); XCTAssertNil(request.connection)
-    XCTAssertTrue(WaitingInput.closes(request, userId: "one"))
-    XCTAssertEqual(WaitingInput.placeholder(conversation, userId: "one"), "Or reply here instead…")
-    let bare = try waiting(#"{"id":"t2","kind":"terminal","title":"t","detail":"d","terminal":{"epoch":"e","sessionId":"s","reason":"r","whatToDo":"w"}}"#)
-    XCTAssertNil(bare.attention?.first?.terminal?.command, "The command is optional")
-  }
   func testOnlyOneVisibleLineIsEverPastedAtThePrompt() {
-    XCTAssertEqual(TerminalRequest.pasteable("sudo tailscale up --ssh"), "sudo tailscale up --ssh")
-    XCTAssertEqual(TerminalRequest.pasteable("echo 'héllo 🤠'"), "echo 'héllo 🤠'")
+    XCTAssertEqual(TerminalLink.pasteable("sudo tailscale up --ssh"), "sudo tailscale up --ssh")
+    XCTAssertEqual(TerminalLink.pasteable("echo 'héllo 🤠'"), "echo 'héllo 🤠'")
     for refused in [
       nil, "", "   ", "ls\nrm -rf ~", "ls\r", "ls\u{1B}[2J", "ls\u{7}", "ls\ttab", "ls\u{200B}", "ls\u{202E}gnp.exe", "ls\u{2028}x", "ls\u{2029}x", "ls\u{0}", "ls\u{7F}",
-    ] { XCTAssertNil(TerminalRequest.pasteable(refused), String(describing: refused)) }
-  }
-  func testDecisionCarriesTheRequestsEpochAndSession() throws {
-    let request = TerminalRequest(epoch: "e", sessionId: "s", reason: "r", whatToDo: "w")
-    for decision in [TerminalDecision.done, TerminalDecision.decline] {
-      let body = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(TerminalDecision(decision, for: request))) as? [String: String])
-      XCTAssertEqual(body, ["decision": decision, "epoch": "e", "sessionId": "s"])
-    }
-    XCTAssertEqual(TerminalDecision.done, "done"); XCTAssertEqual(TerminalDecision.decline, "decline")
-    XCTAssertEqual(try JSONDecoder().decode(TerminalRequestResult.self, from: Data(#"{"status":"expired"}"#.utf8)).status, "expired")
+    ] { XCTAssertNil(TerminalLink.pasteable(refused), String(describing: refused)) }
   }
   func testATicketDecodesWithItsShellSessionAndWaitsOutItsLife() throws {
     let ended = try JSONDecoder().decode(TerminalTicket.self, from: Data(#"{"path":"/p","expiresAt":"2026-11-07T12:00:30.000Z","sessionId":"abc","target":"u@h"}"#.utf8))

@@ -25,12 +25,8 @@ export default defineConfig({
     {
       name: "webkit",
       use: { ...devices["Desktop Safari"] },
-      // Engine-independent CSS cascade, stylesheet-order and axe contrast specs run in Chromium only.
-      testIgnore: [
-        "**/cascade-layers.spec.ts",
-        "**/stylesheet-order.spec.ts",
-        "**/accessibility.spec.ts",
-      ],
+      // Engine-independent axe contrast specs run in Chromium only.
+      testIgnore: ["**/accessibility.spec.ts"],
     },
   ],
 });

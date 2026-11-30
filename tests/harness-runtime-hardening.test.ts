@@ -129,7 +129,7 @@ function createEnv(
 ) {
   const dir = mkdtempSync(join(tmpdir(), "wildbots-runtime-hardening-"));
   const store = new Store(":memory:");
-  const files = fileSigner(store.fileKeys(), undefined);
+  const files = fileSigner(store.files.fileKeys());
   const codex = new MockDriver("codex");
   const claude = new MockDriver("claude-code");
   const runtime = createHarnessRuntime({
@@ -147,8 +147,8 @@ function createEnv(
     grantAcl: options.grantAcl,
   });
 
-  store.user({ id: "alice", name: "Alice", email: "alice@example.net" });
-  store.user({ id: "bob", name: "Bob", email: "bob@example.net" });
+  store.accounts.user({ id: "alice", name: "Alice", email: "alice@example.net" });
+  store.accounts.user({ id: "bob", name: "Bob", email: "bob@example.net" });
   store.managedBots.upsertCredential({
     id: "codex-cred",
     label: "Codex Subscription",
@@ -458,7 +458,7 @@ describe("windowed conversation context", () => {
       shared: false,
       ownerId: "alice",
     });
-    store.savePresentation(privateBot.id, { ownerId: "alice", shared: false });
+    store.presentations.savePresentation(privateBot.id, { ownerId: "alice", shared: false });
 
     const secretFile = {
       id: "file-private-1",
@@ -691,12 +691,13 @@ describe("persistent session continuity", () => {
     await vi.waitFor(() => expect(store.sessions.getSession(bot.id)).toBeDefined());
 
     // Mutate memory and tasks.
-    store.memory.importItems(bot.id, {
-      entries: [
-        { kind: "user", key: "alice.tea", content: "Alice drinks oolong tea.", reason: "test" },
-      ],
-      skills: [],
-    });
+    const proposed = store.memory.proposeMemoryEdit(
+      bot.id,
+      { op: "add", kind: "user", key: "alice.tea", content: "Alice drinks oolong tea." },
+      { origin: "learning", reason: "test" },
+    );
+    if (proposed.status === "pending")
+      store.memory.approveProposal(bot.id, proposed.revision.id, "user:test");
     store.tasks.create({
       botId: bot.id,
       title: "Fix greenhouse latch",

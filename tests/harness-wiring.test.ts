@@ -69,7 +69,7 @@ async function setup(appOwnsStore = false) {
       store,
       drivers: { codex, grok },
       workspaceRoot: join(directory, "sandbox"),
-      files: fileSigner(store.fileKeys()),
+      files: fileSigner(store.files.fileKeys()),
       probeTtlMs: 30_000,
       now: () => clock,
     });
@@ -88,7 +88,7 @@ async function nativeBot(
   harnessRuntime: ReturnType<typeof createServerHarnessRuntime>["harnessRuntime"],
   ownerId: string,
 ) {
-  store.user({ id: ownerId, name: ownerId, email: `${ownerId}@example.invalid` });
+  store.accounts.user({ id: ownerId, name: ownerId, email: `${ownerId}@example.invalid` });
   store.managedBots.upsertCredential({
     id: "codex-subscription",
     label: "Codex",

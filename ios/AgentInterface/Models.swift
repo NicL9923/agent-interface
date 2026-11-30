@@ -163,8 +163,8 @@ struct Capability: Codable, Equatable {
 /// decodes and survives an offline-cache round trip; code asks by case, so a typo cannot compile.
 /// ContractFixtureTests checks `allCases` against the server's own bootstrap fixture.
 enum CapabilityKey: String, CaseIterable {
-  case chat, steering, approvals, uploads, generatedFiles, botConfiguration, tools, skills
-  case routines, durableEvents, idempotency, imageGeneration, stop, portraitGeneration
+  case chat, steering, uploads, generatedFiles, botConfiguration, skills
+  case routines, durableEvents, idempotency, imageGeneration, stop
   case avatarMetadata
   /// Live Talk: a spoken conversation through OpenAI's Realtime voice, on the web and in the app.
   case liveVoice
@@ -173,8 +173,8 @@ enum CapabilityKey: String, CaseIterable {
 }
 /// The bot settings tabs that load a catalog from the server; each is named for its capability.
 enum CatalogKind: String, CaseIterable {
-  case tools, skills
-  var capability: CapabilityKey { self == .tools ? .tools : .skills }
+  case skills
+  var capability: CapabilityKey { .skills }
 }
 struct RuntimeStatus: Codable, Equatable {
   var connected: Bool
@@ -396,21 +396,6 @@ struct ToolCall: Codable, Identifiable, Equatable {
   var startedAt: String?
   var completedAt: String?
 }
-struct Approval: Codable, Identifiable, Equatable {
-  var id: String
-  var title: String
-  var detail: String
-  var status: String
-  var expiresAt: String?
-  /// The choices Hermes offered for this request, in its order (once, session, always, deny).
-  /// Nil from an older Hermes, which keeps Approve and Decline.
-  var choices: [String]? = nil
-  /// The command patterns a session or always grant covers, such as "recursive delete".
-  var patterns: [String]? = nil
-  /// The command as Hermes shows it, already redacted, when the description is not the command itself.
-  var command: String? = nil
-  func offers(_ choice: String) -> Bool { (choices ?? ["once", "deny"]).contains(choice) }
-}
 struct Activity: Codable, Equatable {
   var state: ActivityState
   var detail: String?
@@ -445,8 +430,6 @@ struct Attention: Codable, Identifiable, Equatable {
   var questions: [Question]?
   var secure: SecureRequest? = nil
   var computer: ComputerHandoff? = nil
-  var connection: ConnectionRequest? = nil
-  var terminal: TerminalRequest? = nil
 }
 /// What this device reports about the chat on screen: reading it, or gone after reading it.
 struct ChatPresenceReport: Codable, Equatable {
@@ -873,7 +856,6 @@ struct Conversation: Codable, Equatable {
   /// (src/shared/api.ts). A message the history lost answers the latest page without it.
   var before: String?
   var activity: Activity
-  var approvals: [Approval]
   var files: [FileRef]
   var draft: SavedDraft?
   var readPosition: ReadPosition?
@@ -1043,15 +1025,6 @@ struct ComputerStatus: Decodable, Equatable {
     }
   }
 }
-struct UpgradeControlRequest: Encodable {
-  var action: String
-  var operationId: String
-  var requestId: String
-}
-struct UpgradeInstallRequest: Encodable {
-  var candidateRevision: String
-  var requestId: String
-}
 /// Equatable so an unchanged poll leaves the published value, and every view reading it, alone.
 struct Bootstrap: Codable, Equatable {
   var user: Member
@@ -1061,10 +1034,6 @@ struct Bootstrap: Codable, Equatable {
   var capabilities: [String: Capability]
   subscript(capability key: CapabilityKey) -> Capability? { capabilities[key.rawValue] }
   var connection: RuntimeStatus
-  /// True when the server has no roster from its current Hermes connection, so `bots`, empty or the last
-  /// connection's rows, says nothing about who is on it. An older server omits it and lists no one while
-  /// Hermes is down instead.
-  var rosterUnknown: Bool?
   var csrfToken: String?
   /// This person's private key for deriving form request IDs. A server from before form cards omits it.
   var formKey: String?
@@ -1074,12 +1043,11 @@ struct Bootstrap: Codable, Equatable {
   var harnesses: [HarnessOption]? = nil
 }
 extension Bootstrap {
-  /// Whether `bots` is not a roster Hermes just gave: rows marked `disconnected` are the server's cache,
-  /// which can be stale in either direction, and an unknown roster says nothing at all. An
-  /// assistant such a roster leaves out has not been shown to leave. Read on the lean roster only: a full
-  /// roster's detail rows are not marked.
+  /// Whether `bots` is not a fresh live roster: rows marked `disconnected` are the server's cache,
+  /// which can be stale in either direction. An assistant such a roster leaves out has not been
+  /// shown to leave. Read on the lean roster only: a full roster's detail rows are not marked.
   var servedFromCache: Bool {
-    rosterUnknown == true || !connection.connected || bots.contains { $0.activity == .disconnected }
+    !connection.connected || bots.contains { $0.activity == .disconnected }
   }
 }
 struct NativeAppInfo: Codable, Equatable {
@@ -1159,15 +1127,6 @@ struct Routine: Codable, Identifiable {
     Routine(
       id: "", botId: botId, name: "", prompt: "", schedule: "", enabled: true, recipientIds: [], roomIds: [], contextFrom: ["self"])
   }
-}
-/// An assistant's always-allowed command patterns and Hermes's own review of routine commands
-/// (src/shared/types.ts ApprovalSettings). `mode` is Hermes's approvals.mode: manual, smart or off.
-struct ApprovalSettings: Codable, Equatable {
-  var supported: Bool
-  var reason: String? = nil
-  var allowlist: [String]
-  var mode: String
-  var canManageAutoReview: Bool
 }
 struct Receipt: Codable, Equatable {
   var requestId: String

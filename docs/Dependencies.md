@@ -46,8 +46,7 @@ binding and engine (and production runs on the Bun in `.bun-version` via `pnpm r
 components live in this repository. The shadcn CLI is development tooling rather than a
 runtime dependency.
 
-The app contract tests passed under Node 24.22.2 and Node 26.13.0. Integration and
-browser evidence records its actual runtime in the validation ledger (`docs/ledger/`). This does
+The app contract tests passed under Node 24.22.2 and Node 26.13.0. This does
 not claim that every accepted future patch release has been tested.
 
 ## Command-line type checking

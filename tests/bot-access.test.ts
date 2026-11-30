@@ -178,9 +178,9 @@ async function setup() {
   apps.push(created.app);
   const owner = await localLogin(created.app, origin, "one"),
     other = await localLogin(created.app, origin, "two");
-  created.store.savePresentation(secret, { shared: false, ownerId: "local-one" });
-  created.store.savePresentation("family", { shared: true });
-  created.store.savePresentation("legacy", { shared: false });
+  created.store.presentations.savePresentation(secret, { shared: false, ownerId: "local-one" });
+  created.store.presentations.savePresentation("family", { shared: true });
+  created.store.presentations.savePresentation("legacy", { shared: false });
   return {
     ...created,
     calls,
@@ -191,27 +191,27 @@ async function setup() {
 }
 // Kim saved, pinned and followed the assistant while it was shared, before Nicolas made it his.
 function seedMemberHistory(store: Store) {
-  store.savePreferences("local-two", {
+  store.personalState.savePreferences("local-two", {
     ...defaultPreferences,
     favorites: [secret, "family"],
     followBots: [secret],
     sections: [{ id: "work", name: "Work", botIds: [secret, "family"] }],
     defaultBotId: secret,
   });
-  store.saveItem("local-two", {
+  store.personalState.saveItem("local-two", {
     kind: "session",
     botId: secret,
     sessionId: "session",
     title: "Ledger notes",
   });
-  store.saveItem("local-two", {
+  store.personalState.saveItem("local-two", {
     kind: "session",
     botId: "family",
     sessionId: "session",
     title: "Family notes",
   });
-  store.saveDraft("local-two", secret, { text: "Half a thought", attachments: [] });
-  store.recordEvents(
+  store.drafts.saveDraft("local-two", secret, { text: "Half a thought", attachments: [] });
+  store.events.recordEvents(
     [
       {
         id: "e-secret",
@@ -318,7 +318,7 @@ describe("private assistants", () => {
       )
         continue;
       // The owner's pass below may have deleted or reshaped it.
-      s.store.savePresentation(secret, { shared: false, ownerId: "local-one" });
+      s.store.presentations.savePresentation(secret, { shared: false, ownerId: "local-one" });
       s.calls.length = 0;
       // A change stream never ends, so only its status is read.
       const stream = url.endsWith("/events");
@@ -444,7 +444,10 @@ describe("private assistants", () => {
           })
         ).statusCode,
       ).toBe(404);
-    expect(s.store.presentation(secret)).toMatchObject({ shared: false, ownerId: "local-one" });
+    expect(s.store.presentations.presentation(secret)).toMatchObject({
+      shared: false,
+      ownerId: "local-one",
+    });
     // The owner edits their own private assistant without a prompt.
     expect(
       (
@@ -481,7 +484,10 @@ describe("private assistants", () => {
         })
       ).statusCode,
     ).toBe(200);
-    expect(s.store.presentation("family")).toMatchObject({ shared: false, ownerId: "local-two" });
+    expect(s.store.presentations.presentation("family")).toMatchObject({
+      shared: false,
+      ownerId: "local-two",
+    });
     const listed = async (headers: Record<string, string>) =>
       (await s.app.inject({ url: "/api/bots", headers }))
         .json()
@@ -498,7 +504,7 @@ describe("private assistants", () => {
         })
       ).statusCode,
     ).toBe(200);
-    expect(s.store.presentation(secret)).toEqual({
+    expect(s.store.presentations.presentation(secret)).toEqual({
       shared: true,
       ownerId: undefined,
       avatar: undefined,
@@ -509,8 +515,11 @@ describe("private assistants", () => {
   it("forgets the owner and each person's state when an assistant is deleted", async () => {
     const s = await setup();
     seedMemberHistory(s.store);
-    s.store.saveCardState("local-one", secret, "m1", "card", { checkedIds: ["a"], notes: {} });
-    s.store.saveItem("local-one", {
+    s.store.personalState.saveCardState("local-one", secret, "m1", "card", {
+      checkedIds: ["a"],
+      notes: {},
+    });
+    s.store.personalState.saveItem("local-one", {
       kind: "session",
       botId: secret,
       sessionId: "session",
@@ -521,20 +530,22 @@ describe("private assistants", () => {
         .statusCode,
     ).toBe(200);
     expect(s.calls).toContain("deleteBot");
-    expect(s.store.presentation(secret)).toEqual({});
-    expect(s.store.draft("local-two", secret)).toBeNull();
-    expect(s.store.cardState("local-one", secret, "m1", "card")).toEqual({
+    expect(s.store.presentations.presentation(secret)).toEqual({});
+    expect(s.store.drafts.draft("local-two", secret)).toBeNull();
+    expect(s.store.personalState.cardState("local-one", secret, "m1", "card")).toEqual({
       checkedIds: [],
       notes: {},
     });
-    expect(s.store.savedItems("local-one")).toEqual([]);
-    expect(s.store.savedItems("local-two").map((item) => item.botId)).toEqual(["family"]);
-    expect(s.store.preferences("local-two")).toMatchObject({
+    expect(s.store.personalState.savedItems("local-one")).toEqual([]);
+    expect(s.store.personalState.savedItems("local-two").map((item) => item.botId)).toEqual([
+      "family",
+    ]);
+    expect(s.store.personalState.preferences("local-two")).toMatchObject({
       favorites: ["family"],
       followBots: [],
       sections: [{ botIds: ["family"] }],
     });
-    expect(s.store.preferences("local-two").defaultBotId).toBeUndefined();
+    expect(s.store.personalState.preferences("local-two").defaultBotId).toBeUndefined();
   });
 });
 
@@ -546,7 +557,7 @@ const deferred = () => {
   return { wait, release };
 };
 const makePrivate = (store: Store, botId: string, ownerId = "local-one") =>
-  store.savePresentation(botId, { shared: false, ownerId });
+  store.presentations.savePresentation(botId, { shared: false, ownerId });
 
 describe("private assistants under concurrency and side channels", () => {
   it("lets no read that finishes after its assistant turns private carry what it gathered", async () => {
@@ -614,17 +625,28 @@ describe("private assistants under concurrency and side channels", () => {
     });
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(
-      s.store.swapPresentation("family", { shared: true }, { shared: false, ownerId: "local-one" }),
+      s.store.presentations.swapPresentation(
+        "family",
+        { shared: true },
+        { shared: false, ownerId: "local-one" },
+      ),
     ).not.toBe(false);
     gate.release();
     expect((await delayed).statusCode).toBe(404);
-    expect(s.store.presentation("family")).toMatchObject({ shared: false, ownerId: "local-one" });
+    expect(s.store.presentations.presentation("family")).toMatchObject({
+      shared: false,
+      ownerId: "local-one",
+    });
     expect(s.calls).not.toContain("saveBot");
     // A compare-and-set against stale sharing writes nothing.
     expect(
-      s.store.swapPresentation("family", { shared: true }, { shared: false, ownerId: "local-two" }),
+      s.store.presentations.swapPresentation(
+        "family",
+        { shared: true },
+        { shared: false, ownerId: "local-two" },
+      ),
     ).toBe(false);
-    expect(s.store.presentation("family")).toMatchObject({ ownerId: "local-one" });
+    expect(s.store.presentations.presentation("family")).toMatchObject({ ownerId: "local-one" });
   });
 
   it("hides another member's private assistant inside a shared assistant's agent exchanges", async () => {
@@ -740,14 +762,14 @@ describe("private assistants under concurrency and side channels", () => {
   it("keeps the sender's receipts and remembered trials from anyone who cannot see them", async () => {
     const s = await setup();
     const requestId = randomUUID();
-    s.store.intent({
+    s.store.submissions.intent({
       requestId,
       botId: "family",
       senderId: "local-one",
       text: "Hi",
       attachments: [],
     });
-    s.store.receipt({ requestId, status: "accepted", runId: "run-x", messageId: "41" });
+    s.store.submissions.receipt({ requestId, status: "accepted", runId: "run-x", messageId: "41" });
     s.runtime.lookupSubmission = async () => ({
       requestId,
       status: "accepted",
@@ -765,7 +787,7 @@ describe("private assistants under concurrency and side channels", () => {
     expect(theirs).not.toHaveProperty("text");
     // Anyone who sees the assistant can follow a retry's receipt, but only its sender learns its text.
     const retry = randomUUID();
-    s.store.intent({
+    s.store.submissions.intent({
       requestId: retry,
       botId: "family",
       senderId: "local-one",
@@ -773,7 +795,7 @@ describe("private assistants under concurrency and side channels", () => {
       attachments: [],
       retryOf: "m1",
     });
-    s.store.receipt({ requestId: retry, status: "accepted", runId: "run-r" });
+    s.store.submissions.receipt({ requestId: retry, status: "accepted", runId: "run-r" });
     s.runtime.lookupSubmission = async () => null;
     const followed = (
       await s.app.inject({ url: `/api/submissions/${retry}`, headers: s.member })
@@ -785,7 +807,7 @@ describe("private assistants under concurrency and side channels", () => {
     ).toMatchObject({ text: "Try again" });
     // Kim ran a trial while the assistant was shared; it became private and the routine was deleted.
     const trial = randomUUID();
-    s.store.rememberRoutineTrial(trial, "local-two", "r-gone", "family");
+    s.store.routines.rememberRoutineTrial(trial, "local-two", "r-gone", "family");
     makePrivate(s.store, "family");
     s.calls.length = 0;
     const receipt = await s.app.inject({
@@ -839,9 +861,12 @@ describe("private assistant notification history", () => {
     const store = new Store(":memory:");
     apps.push(store);
     for (const id of ["local-one", "local-two"])
-      store.user({ id, name: id, email: `${id}@example.test` });
-    store.participate("run", "local-two");
-    store.savePreferences("local-two", { ...defaultPreferences, followBots: [secret] });
+      store.accounts.user({ id, name: id, email: `${id}@example.test` });
+    store.submissions.participate("run", "local-two");
+    store.personalState.savePreferences("local-two", {
+      ...defaultPreferences,
+      followBots: [secret],
+    });
     makePrivate(store, secret);
     return store;
   }
@@ -854,13 +879,13 @@ describe("private assistant notification history", () => {
 
   it("forgets a deleted assistant's events, runs and notifications so nothing reaches former participants", () => {
     const store = seeded();
-    store.savePresentation(secret, { shared: true });
-    store.recordEvents([event("shared-era")], "1");
+    store.presentations.savePresentation(secret, { shared: true });
+    store.events.recordEvents([event("shared-era")], "1");
     makePrivate(store, secret);
-    store.recordEvents([event("private-era")], "2");
+    store.events.recordEvents([event("private-era")], "2");
     store.forgetBot(secret);
     store.db.prepare("DELETE FROM outbox").run();
-    store.enqueueKnownEvents();
+    store.events.enqueueKnownEvents();
     expect(queuedFor(store, "local-two")).toEqual([]);
     expect(store.db.prepare("SELECT count(*) AS n FROM notification_events").get()).toEqual({
       n: 0,
@@ -875,7 +900,7 @@ describe("private assistant notification history", () => {
     makePrivate(store, secret);
     const version = store.privacyVersion;
     store.forgetBot(secret);
-    expect(store.privateBots().some((bot) => bot.botId === secret)).toBe(false);
+    expect(store.presentations.privateBots().some((bot) => bot.botId === secret)).toBe(false);
     expect(store.privacyVersion).toBeGreaterThan(version);
   });
 
@@ -883,8 +908,8 @@ describe("private assistant notification history", () => {
     const store = new Store(":memory:");
     apps.push(store);
     for (const id of ["alice", "bob", "carol"]) {
-      store.user({ id, name: id, email: `${id}@example.test` });
-      store.savePreferences(id, { ...defaultPreferences, followBots: ["books"] });
+      store.accounts.user({ id, name: id, email: `${id}@example.test` });
+      store.personalState.savePreferences(id, { ...defaultPreferences, followBots: ["books"] });
     }
     const at = (offset: number) => new Date(Date.now() + offset).toISOString();
     // Alice's private period, shared, Bob's private period, shared again.
@@ -895,7 +920,7 @@ describe("private assistant notification history", () => {
           .prepare("INSERT INTO bot_visibility_periods VALUES('books',?,?)")
           .run(Date.now() + offset, owner);
     };
-    store.savePresentation("books", { shared: true });
+    store.presentations.savePresentation("books", { shared: true });
     periods([
       [-100_000, "alice"],
       [-80_000, null],
@@ -911,7 +936,7 @@ describe("private assistant notification history", () => {
       occurredAt,
     });
     // Discovery reports these late, after the last share, so ingestion time would mislead.
-    store.recordEvents(
+    store.events.recordEvents(
       [
         event("alice-era", at(-90_000)),
         event("shared-era", at(-70_000)),
@@ -932,8 +957,8 @@ describe("private assistant notification history", () => {
     expect(queued("carol")).toEqual(["now", "shared-era"]);
     // Today agrees.
     expect(
-      store
-        .eventPage("carol", 0, store.latestEventFrontier(), ["books"])
+      store.events
+        .eventPage("carol", 0, store.events.latestEventFrontier(), ["books"])
         .events.map((row) => row.id),
     ).toEqual(["shared-era", "now"]);
   });
@@ -942,7 +967,9 @@ describe("private assistant notification history", () => {
     const store = seeded();
     // Shared from the beginning until local-one made it theirs.
     expect(
-      store.visibilityPeriods(secret).map((period) => [period.startedAt === 0, period.ownerId]),
+      store.presentations
+        .visibilityPeriods(secret)
+        .map((period) => [period.startedAt === 0, period.ownerId]),
     ).toEqual([
       [true, null],
       [false, "local-one"],
@@ -951,34 +978,38 @@ describe("private assistant notification history", () => {
 
   it("never moves another member's Today frontier for hidden events", () => {
     const store = seeded();
-    store.savePresentation("family", { shared: true });
-    store.recordEvents([event("visible", "family")], "1");
-    const before = store.eventPage("local-two", 0, store.latestEventFrontier(), [
+    store.presentations.savePresentation("family", { shared: true });
+    store.events.recordEvents([event("visible", "family")], "1");
+    const before = store.events.eventPage("local-two", 0, store.events.latestEventFrontier(), [
       "family",
     ]).frontier;
-    store.recordEvents([event("hidden-1"), event("hidden-2")], "2");
-    expect(store.eventPage("local-two", 0, store.latestEventFrontier(), ["family"]).frontier).toBe(
-      before,
-    );
+    store.events.recordEvents([event("hidden-1"), event("hidden-2")], "2");
+    expect(
+      store.events.eventPage("local-two", 0, store.events.latestEventFrontier(), ["family"])
+        .frontier,
+    ).toBe(before);
     expect(
       Number(
-        store.eventPage("local-one", 0, store.latestEventFrontier(), ["family", secret]).frontier,
+        store.events.eventPage("local-one", 0, store.events.latestEventFrontier(), [
+          "family",
+          secret,
+        ]).frontier,
       ),
     ).toBeGreaterThan(Number(before));
   });
 
   it("passes over visible events before the recap start, moving the frontier past them but not past hidden ones", () => {
     const store = seeded();
-    store.savePresentation("family", { shared: true });
-    store.recordEvents([event("old", "family"), event("recent", "family")], "1");
+    store.presentations.savePresentation("family", { shared: true });
+    store.events.recordEvents([event("old", "family"), event("recent", "family")], "1");
     const since = Date.now() - 60_000;
     store.db.prepare("UPDATE notification_events SET created_at=? WHERE id='old'").run(since - 1);
-    const visible = store.latestEventFrontier();
-    store.recordEvents([event("hidden")], "2");
-    const page = store.eventPage(
+    const visible = store.events.latestEventFrontier();
+    store.events.recordEvents([event("hidden")], "2");
+    const page = store.events.eventPage(
       "local-two",
       0,
-      store.latestEventFrontier(),
+      store.events.latestEventFrontier(),
       ["family", secret],
       new Date(since).toISOString(),
     );
@@ -986,8 +1017,8 @@ describe("private assistant notification history", () => {
     expect(page).toMatchObject({ frontier: String(visible), hasMore: false });
     // Without a recap start the same page includes the older event.
     expect(
-      store
-        .eventPage("local-two", 0, store.latestEventFrontier(), ["family"])
+      store.events
+        .eventPage("local-two", 0, store.events.latestEventFrontier(), ["family"])
         .events.map((row) => row.id),
     ).toEqual(["old", "recent"]);
   });
@@ -999,7 +1030,7 @@ describe("private assistant saves and agent traffic", () => {
     const during: unknown[] = [];
     let fail = false;
     s.runtime.saveBot = async (input: { name: string; shared: boolean }) => {
-      during.push(s.store.presentation("night-ledger"));
+      during.push(s.store.presentations.presentation("night-ledger"));
       if (fail) throw Object.assign(new Error("Hermes refused"), { statusCode: 502 });
       return {
         id: "night-ledger",
@@ -1022,7 +1053,7 @@ describe("private assistant saves and agent traffic", () => {
         .statusCode,
     ).toBe(502);
     expect(during[1]).toMatchObject({ shared: false, ownerId: "local-one" });
-    expect(s.store.presentation("night-ledger")).toEqual({});
+    expect(s.store.presentations.presentation("night-ledger")).toEqual({});
     // An existing assistant's record is never overwritten by a create that Hermes would refuse.
     const existing = await s.app.inject({
       method: "POST",
@@ -1031,29 +1062,34 @@ describe("private assistant saves and agent traffic", () => {
       payload: { ...create, name: "Family" },
     });
     expect(existing.statusCode).toBe(409);
-    expect(s.store.presentation("family")).toMatchObject({ shared: true });
+    expect(s.store.presentations.presentation("family")).toMatchObject({ shared: true });
   });
 
   it("rolls back only its own sharing write, never a later save's", () => {
     const store = new Store(":memory:");
     apps.push(store);
-    store.savePresentation("books", { shared: true });
-    const first = store.swapPresentation(
+    store.presentations.savePresentation("books", { shared: true });
+    const first = store.presentations.swapPresentation(
       "books",
       { shared: true },
       { shared: false, ownerId: "one" },
     );
     // A second save writes the same values; Hermes accepts it.
     expect(
-      store.swapPresentation(
+      store.presentations.swapPresentation(
         "books",
         { shared: false, ownerId: "one" },
         { shared: false, ownerId: "one" },
       ),
     ).not.toBe(false);
     // The first save's Hermes call then fails.
-    expect(store.restorePresentation("books", first as number, { shared: true })).toBe(false);
-    expect(store.presentation("books")).toMatchObject({ shared: false, ownerId: "one" });
+    expect(
+      store.presentations.restorePresentation("books", first as number, { shared: true }),
+    ).toBe(false);
+    expect(store.presentations.presentation("books")).toMatchObject({
+      shared: false,
+      ownerId: "one",
+    });
   });
 
   it("hides another member's private assistant in calls still running and after it is renamed", async () => {
@@ -1170,7 +1206,7 @@ describe("private assistant redaction across tools, restarts and failed creation
 
   it("matches a private assistant's names as whole words, however short", async () => {
     const s = await setup();
-    s.store.rememberNames([{ id: secret, name: "Penny" }]);
+    s.store.presentations.rememberNames([{ id: secret, name: "Penny" }]);
     const roster = new Roster(
       {
         listBots: async () => [
@@ -1235,7 +1271,7 @@ describe("private assistant redaction across tools, restarts and failed creation
     });
     expect([failed.statusCode, failed.json().code]).toEqual([502, "created_incomplete"]);
     expect(failed.json().error).toContain("Night Ledger");
-    expect(s.store.presentation("night-ledger")).toMatchObject({
+    expect(s.store.presentations.presentation("night-ledger")).toMatchObject({
       shared: false,
       ownerId: "local-one",
     });

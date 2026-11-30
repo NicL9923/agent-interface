@@ -58,12 +58,15 @@ export function ChannelCreateDialog({
           <Icon name="close" />
         </Button>
       </header>
-      <form className="sheet-body brain-dump-form" onSubmit={(event) => void submit(event)}>
+      <form
+        className="sheet-body brain-dump-form grid gap-3"
+        onSubmit={(event) => void submit(event)}
+      >
         <p className="muted">
           Create a focused space under {main.name}. It inherits your model, integrations, and shared
           personal memory automatically.
         </p>
-        <label htmlFor={topicId} className="channel-field">
+        <label htmlFor={topicId} className="channel-field grid gap-1.5 text-sm">
           <span>Topic</span>
           <Input
             id={topicId}
@@ -73,7 +76,7 @@ export function ChannelCreateDialog({
             onChange={(event) => setTopic(event.target.value)}
           />
         </label>
-        <label className="channel-field">
+        <label className="channel-field grid gap-1.5 text-sm">
           <span>Focus (optional)</span>
           <Textarea
             rows={3}
@@ -84,7 +87,7 @@ export function ChannelCreateDialog({
           />
         </label>
         {error && <FormMessage tone="error">{error}</FormMessage>}
-        <div className="brain-dump-actions">
+        <div className="brain-dump-actions flex flex-wrap justify-end gap-2">
           <Button onClick={onClose}>Cancel</Button>
           <Button type="submit" className="primary" disabled={busy || !topic.trim()}>
             {busy ? "Creating…" : "Create channel"}

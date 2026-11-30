@@ -262,7 +262,7 @@ describe("health", () => {
           statfs: freeSpace(() => free, measured),
         },
       );
-      store.user({ id: "one", name: "One", email: "one@example.test" });
+      store.accounts.user({ id: "one", name: "One", email: "one@example.test" });
       const ready = async () => {
         worker.loop.success();
         const response = await app.inject("/api/health/ready");
@@ -439,7 +439,8 @@ describe("health", () => {
       },
       { lines, statfs: freeSpace(() => free) },
     );
-    for (const id of ["one", "two"]) store.user({ id, name: id, email: `${id}@example.test` });
+    for (const id of ["one", "two"])
+      store.accounts.user({ id, name: id, email: `${id}@example.test` });
     const alerts = () =>
       store.db
         .prepare(
@@ -634,48 +635,5 @@ describe("ETags", () => {
     expect(file.statusCode).toBe(200);
     expect(file.headers.etag).toBeUndefined();
     expect((await app.inject("/api/bootstrap")).headers.etag).toBeUndefined();
-  });
-
-  it("reports where a conversation read spent its time without changing its body or ETag", async () => {
-    let reads = 0;
-    const conversation: Runtime["conversation"] = async (botId, options) => {
-      reads++;
-      Object.assign(
-        options!.timing!,
-        reads === 1
-          ? {
-              shared: false,
-              hermes: 42.25,
-              addon: { wait: 0, activate: 30.5, total: 40 },
-              caches: { decorated: 0, pieces: 12, reused: 11 },
-            }
-          : { shared: true },
-      );
-      return {
-        botId,
-        messages: [{ id: "m1", role: "assistant", text: "Hello" }],
-        activity: { state: "idle" },
-        approvals: [],
-        attention: [],
-        files: [],
-      };
-    };
-    const { app } = await setup({}, { runtime: runtime({ conversation }).value });
-    const headers = await login(app);
-    const first = await app.inject({ url: "/api/bots/shared/conversation?turns=20", headers });
-    expect(first.statusCode).toBe(200);
-    expect(first.headers["server-timing"]).toMatch(
-      /^cache;desc=miss, hermes;dur=42\.3, addon-wait;dur=0, addon-activate;dur=30\.5, addon-total;dur=40, addon-cache;desc="decorated=0 pieces=12 reused=11", transit;dur=2\.3, runtime;dur=[\d.]+, node;dur=[\d.]+, total;dur=[\d.]+$/,
-    );
-    expect(first.body).not.toMatch(/timing|dur=|hermes/i);
-    const second = await app.inject({ url: "/api/bots/shared/conversation?turns=20", headers });
-    expect(second.headers["server-timing"]).toMatch(/^cache;desc=shared, runtime;dur=/);
-    expect([second.body, second.headers.etag]).toEqual([first.body, first.headers.etag]);
-    const unchanged = await app.inject({
-      url: "/api/bots/shared/conversation?turns=20",
-      headers: { ...headers, "if-none-match": first.headers.etag as string },
-    });
-    expect(unchanged.statusCode).toBe(304);
-    expect(unchanged.headers["server-timing"]).toMatch(/^cache;desc=shared, /);
   });
 });

@@ -31,17 +31,6 @@
         "canToggle": false,
         "canUnlock": false,
         "canLock": false
-      },
-      {
-        "name": "bitwarden",
-        "displayName": "Bitwarden",
-        "enabled": true,
-        "needsUnlock": true,
-        "unlocked": false,
-        "installed": true,
-        "canToggle": true,
-        "canUnlock": true,
-        "canLock": false
       }
     ]
   }

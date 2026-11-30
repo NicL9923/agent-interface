@@ -61,7 +61,6 @@ async function setup(
     }),
     store = new Store(":memory:");
   app.setErrorHandler(errorHandler({ production: true }));
-  let maintenance = false;
   const config = loadConfig({
     NODE_ENV: "production",
     APP_ORIGIN: origin,
@@ -98,7 +97,7 @@ async function setup(
   await app.register(cookie);
   await app.register(websocket);
   await installAuth(app, store, config);
-  await installComputerRoutes(app, config, store, runtime, () => maintenance, options.terminals);
+  await installComputerRoutes(app, config, store, runtime, options.terminals);
   const login = (id: string) => ({
     ...signIn(store, origin, id, { csrf: "fixture-csrf", confirmed: true }),
     "user-agent": "fixture-browser",
@@ -118,17 +117,14 @@ async function setup(
     logs,
     one: login("one"),
     two: login("two"),
-    setMaintenance: (value: boolean) => {
-      maintenance = value;
-    },
   };
 }
 const sessionHash = (headers: { cookie: string }) => hash(headers.cookie.slice("session=".length));
 /** Bearer headers for an iOS app session, confirmed now unless told otherwise. */
 function nativeLogin(store: Store, id: string, options: { confirmed?: boolean } = {}) {
   const token = randomBytes(32).toString("base64url");
-  store.nativeSession(hash(token), id, Date.now() + 600_000);
-  if (options.confirmed) store.confirmNativeSession(hash(token), Date.now());
+  store.accounts.nativeSession(hash(token), id, Date.now() + 600_000);
+  if (options.confirmed) store.accounts.confirmNativeSession(hash(token), Date.now());
   return {
     headers: { authorization: `Bearer ${token}`, "user-agent": "fixture-app" },
     hash: hash(token),
@@ -178,13 +174,12 @@ it("defaults terminal administrators to integration administrators and keeps the
     HOUSEHOLD_EMAILS: "one@example.invalid,two@example.invalid",
   };
   expect(
-    loadConfig({ ...household, HERMES_INTEGRATION_ADMINS: "One@example.invalid" })
-      .computerTerminalAdmins,
+    loadConfig({ ...household, INTEGRATION_ADMINS: "One@example.invalid" }).computerTerminalAdmins,
   ).toEqual(["one@example.invalid"]);
   expect(
     loadConfig({
       ...household,
-      HERMES_INTEGRATION_ADMINS: "one@example.invalid",
+      INTEGRATION_ADMINS: "one@example.invalid",
       COMPUTER_TERMINAL_ADMINS: "",
     }).computerTerminalAdmins,
   ).toEqual([]);
@@ -260,7 +255,7 @@ it("keeps its own 256 KiB frame limit although the socket plugin admits a linked
   await app.register(cookie);
   await app.register(websocket, { options: { maxPayload: 8 * 1024 * 1024 } });
   await installAuth(app, store, config);
-  await installComputerRoutes(app, config, store, s.runtime, () => false);
+  await installComputerRoutes(app, config, store, s.runtime);
   cleanups.push(async () => {
     await app.close();
     store.close();
@@ -278,7 +273,7 @@ it("keeps its own 256 KiB frame limit although the socket plugin admits a linked
   expect((await closed)[0]).toBe(1009);
 });
 
-it("revokes an attached stream when its session expires and fences control during maintenance", async () => {
+it("revokes an attached stream when its session expires", async () => {
   const s = await setup(),
     { path, viewerId } = (await attachment(s)).json();
   const control = (headers: typeof s.one, action: string) =>
@@ -289,13 +284,10 @@ it("revokes an attached stream when its session expires and fences control durin
       payload: { action, viewerId },
     });
   expect((await control(s.two, "take")).statusCode).toBe(403);
-  s.setMaintenance(true);
-  expect((await control(s.one, "take")).statusCode).toBe(409);
   expect((await control(s.one, "release")).statusCode).toBe(200);
-  s.setMaintenance(false);
   const ws = await s.app.injectWS(path, { headers: s.one }),
     closed = once(ws, "close");
-  s.store.deleteSession(hash(s.one.cookie.slice("session=".length)));
+  s.store.accounts.deleteSession(hash(s.one.cookie.slice("session=".length)));
   ws.send(Buffer.from("revoked input"));
   expect((await closed)[0]).toBe(4401);
 });
@@ -398,9 +390,9 @@ it("requires a sign-in confirmed within two hours before issuing a terminal tick
     error: "Confirm it's you to open the terminal.",
     code: "reauthentication_required",
   });
-  s.store.confirmSession(sessionHash(s.one), Date.now() - 2 * 3600000 - 1000);
+  s.store.accounts.confirmSession(sessionHash(s.one), Date.now() - 2 * 3600000 - 1000);
   expect((await open()).statusCode).toBe(401);
-  s.store.confirmSession(sessionHash(s.one), Date.now() - 2 * 3600000 + 60000);
+  s.store.accounts.confirmSession(sessionHash(s.one), Date.now() - 2 * 3600000 + 60000);
   expect((await open()).statusCode).toBe(200);
   expect(
     (await s.app.inject({ url: "/api/computer", headers: s.one })).json().terminal
@@ -439,7 +431,7 @@ it("audits terminal use without the ticket and alerts every administrator once p
   const path = await attach();
   await attach();
   expect(alerts().map((row) => row.user_id)).toEqual(["one", "two"]);
-  const confirmedAt = s.store.sessionConfirmedAt(sessionHash(s.one));
+  const confirmedAt = s.store.accounts.sessionConfirmedAt(sessionHash(s.one));
   expect(alerts()[0].event_id).toBe(
     `terminal-open:${sessionHash(s.one).slice(0, 16)}:${confirmedAt}`,
   );
@@ -450,7 +442,7 @@ it("audits terminal use without the ticket and alerts every administrator once p
       url: "/?computer=1",
     }),
   );
-  s.store.confirmSession(sessionHash(s.one), confirmedAt! + 1000);
+  s.store.accounts.confirmSession(sessionHash(s.one), confirmedAt! + 1000);
   await attach();
   expect(alerts()).toHaveLength(4);
   await vi.waitFor(() =>
@@ -479,11 +471,11 @@ it("prunes non-administrator shells at startup only once an administrator is kno
     const app = Fastify(),
       store = new Store(":memory:"),
       terminals = terminalDouble([shellId("one"), shellId("two"), shellId("removed")]);
-    for (const id of users) store.user({ id, name: id, email: `${id}@example.invalid` });
+    for (const id of users) store.accounts.user({ id, name: id, email: `${id}@example.invalid` });
     await app.register(cookie);
     await app.register(websocket);
     await installAuth(app, store, config);
-    await installComputerRoutes(app, config, store, {} as Runtime, () => false, terminals);
+    await installComputerRoutes(app, config, store, {} as Runtime, terminals);
     await app.close();
     store.close();
     return terminals.ended;
@@ -495,7 +487,7 @@ it("prunes non-administrator shells at startup only once an administrator is kno
 it("lets the iOS app attach with its bearer token and its desktop page connect with the ticket alone", async () => {
   const s = await setup();
   const token = randomBytes(32).toString("base64url");
-  s.store.nativeSession(hash(token), "one", Date.now() + 600_000);
+  s.store.accounts.nativeSession(hash(token), "one", Date.now() + 600_000);
   const bearer = { authorization: `Bearer ${token}` };
   const issued = await s.app.inject({
     method: "POST",
@@ -533,7 +525,7 @@ it("lets the iOS app attach with its bearer token and its desktop page connect w
   await expect(s.app.injectWS(path, { headers: { origin } })).rejects.toThrow("401");
   // Signing the app out ends the page's stream like any other.
   const closed = once(ws, "close");
-  s.store.deleteNativeSession(hash(token));
+  s.store.accounts.deleteNativeSession(hash(token));
   ws.send(Buffer.from("revoked input"));
   expect((await closed)[0]).toBe(4401);
   // A browser's ticket still needs its session cookie.
@@ -564,12 +556,12 @@ it("opens the shell for an administrator in the iOS app only after confirming th
     error: "Confirm it's you to open the terminal.",
     code: "reauthentication_required",
   });
-  s.store.confirmNativeSession(native.hash, Date.now() - 2 * 3600000 - 1000);
+  s.store.accounts.confirmNativeSession(native.hash, Date.now() - 2 * 3600000 - 1000);
   expect((await open()).json().code).toBe("reauthentication_required");
   // A browser confirmation for the same person does not stand in for the app's own.
-  s.store.confirmSession(sessionHash(s.one), Date.now());
+  s.store.accounts.confirmSession(sessionHash(s.one), Date.now());
   expect((await open()).statusCode).toBe(401);
-  s.store.confirmNativeSession(native.hash, Date.now() - 2 * 3600000 + 60000);
+  s.store.accounts.confirmNativeSession(native.hash, Date.now() - 2 * 3600000 + 60000);
   expect(await terminal()).toEqual({ available: true, target: "hermes@vps · /workspace" });
   const ticket = await open();
   expect(ticket.statusCode).toBe(200);
@@ -646,7 +638,7 @@ it("lets the iOS terminal page attach with its ticket alone, once, from this Ori
   }
   // Signing the app out ends the page's shell connection like any other.
   const closed = once(ws, "close");
-  s.store.deleteNativeSession(native.hash);
+  s.store.accounts.deleteNativeSession(native.hash);
   ws.send(JSON.stringify({ type: "resize", columns: 80, rows: 24 }));
   expect((await closed)[0]).toBe(4401);
 });
@@ -681,7 +673,7 @@ it("audits and alerts administrators when the iOS page attaches, once per confir
     }[];
   await attach();
   await attach();
-  const confirmedAt = s.store.nativeSessionConfirmedAt(native.hash)!;
+  const confirmedAt = s.store.accounts.nativeSessionConfirmedAt(native.hash)!;
   expect(alerts().map((row) => [row.event_id, row.user_id])).toEqual([
     [`terminal-open:${native.hash.slice(0, 16)}:${confirmedAt}`, "one"],
     [`terminal-open:${native.hash.slice(0, 16)}:${confirmedAt}`, "two"],
@@ -692,7 +684,7 @@ it("audits and alerts administrators when the iOS page attaches, once per confir
       body: "one opened the system terminal.",
     }),
   );
-  s.store.confirmNativeSession(native.hash, confirmedAt + 1000);
+  s.store.accounts.confirmNativeSession(native.hash, confirmedAt + 1000);
   await attach();
   expect(alerts()).toHaveLength(4);
   await vi.waitFor(() =>
@@ -748,7 +740,7 @@ it("declines a handoff only for an assistant the member can see, with a validate
     expect((await decline(s.one, bad)).statusCode).toBe(400);
   expect((await decline(s.one, body, "patch", "bad id")).statusCode).toBe(400);
   expect(s.computerRequest).not.toHaveBeenCalled();
-  s.store.savePresentation("private", { shared: false, ownerId: "two" });
+  s.store.presentations.savePresentation("private", { shared: false, ownerId: "two" });
   expect((await decline(s.one, body, "private")).statusCode).toBe(404);
   const ok = await decline(s.one, body);
   expect(ok.statusCode).toBe(200);
@@ -771,7 +763,7 @@ it("declines a handoff only for an assistant the member can see, with a validate
 it("names the acting assistant on the desktop only to members who can see it, checked by ID", async () => {
   const s = await setup();
   // The assistant's display name is not its ID: the name `Ranch Hand` belongs to the ID `ranch-hand`.
-  s.store.savePresentation("ranch-hand", { shared: false, ownerId: "two" });
+  s.store.presentations.savePresentation("ranch-hand", { shared: false, ownerId: "two" });
   const control = async (headers: typeof s.one, native: ComputerStatus["control"]) => {
     s.computerRequest.mockImplementation(async () => ({
       available: true,
@@ -795,7 +787,7 @@ it("names the acting assistant on the desktop only to members who can see it, ch
   expect(await control(s.one, acting)).toEqual({ kind: "bot" });
   // A native desktop that does not report the ID fails closed, even for a name that is public.
   expect(await control(s.two, { kind: "bot", name: "Ranch Hand" })).toEqual({ kind: "bot" });
-  s.store.savePresentation("porch", { shared: true });
+  s.store.presentations.savePresentation("porch", { shared: true });
   expect(await control(s.one, { kind: "bot", botId: "porch", name: "Porch" })).toEqual({
     kind: "bot",
     botId: "porch",
@@ -805,11 +797,4 @@ it("names the acting assistant on the desktop only to members who can see it, ch
     kind: "human",
     mine: false,
   });
-});
-
-it("refuses terminal commands with line breaks, control characters, or excessive length", async () => {
-  const { terminalCommandPattern } = await import("../src/shared/computer.js");
-  expect(terminalCommandPattern.test("ls -la")).toBe(true);
-  for (const bad of ["", "ls\nrm -rf ~", "ls\r", "ls\u202e", "x".repeat(501)])
-    expect(terminalCommandPattern.test(bad), JSON.stringify(bad)).toBe(false);
 });

@@ -1,6 +1,6 @@
-import { memo, useEffect, useRef, useState, type CSSProperties } from "react";
+import { memo, type CSSProperties } from "react";
 import { Button } from "../components/ui/button";
-import type { ActivityState, Bot } from "../shared/types";
+import type { ActivityState, Bootstrap, Bot } from "../shared/types";
 import type { GroupRoom } from "../shared/collaboration";
 import { Avatar, stateLabels } from "../components/Avatar";
 import { Icon } from "../components/Icon";
@@ -11,46 +11,38 @@ import type { AppUpdate } from "./use-browser";
 import { UpdateNotice } from "./UpdateNotice";
 import { BotMenu } from "./BotMenu";
 import { prefetchFirstPage } from "./conversation-page";
-import {
-  cancelIntentPrefetch,
-  intentPrefetchHandlers,
-  preloadBotSettings,
-  preloadDiscovery,
-  preloadGroupCreate,
-  preloadGroupRoom,
-  preloadOutputs,
-  preloadToday,
-  scheduleIntentPrefetch,
-} from "./intent-prefetch";
 import { NewMenu } from "./NewMenu";
 import { memberNames, roomFaces, roomPreview, type PendingGroup } from "./home-rooms";
 import { isUnread, type ReadThrough } from "./unread";
-import { glanceAtAvatar, reactAvatar } from "../components/avatar-attention";
-import { homeSeason } from "./season";
-import { SeasonalAmbience } from "./SeasonalAmbience";
 import { AccountMenu, initials } from "./AccountMenu";
 import { mainBot } from "../shared/main-assistant";
-import type { HomeSource } from "./saved-roster";
-import "./home.css";
+
+const BOT_ITEM_BASE =
+  "bot-item flex w-full items-center rounded-[14px] border-0 text-left hover:enabled:bg-[color-mix(in_srgb,var(--accent-soft)_55%,transparent)] [&.selected]:bg-accent-soft [&.selected:hover:enabled]:bg-accent-soft [&>span:nth-child(2)]:min-w-0 [&>span:nth-child(2)]:flex-1 [&_small]:mt-[5px] [&_small]:block [&_small]:truncate [&_small]:text-[0.6875rem] [&_small]:text-muted-text [&_small.bot-activity]:flex [&_small.bot-activity]:items-center [&_small.bot-activity]:gap-1.5 [&_small.bot-activity]:font-medium [&_small.bot-activity]:text-brand [&_small.bot-activity.state-blocked]:text-attention [&_small.bot-activity.state-failed]:text-danger [&_small.bot-activity.state-interrupted]:text-muted-text [&_small.bot-activity.state-waiting]:text-muted-text [&_strong]:block [&_strong]:truncate [&_strong]:text-sm [&_strong]:font-semibold";
+const BOT_ROW_CLASS = `${BOT_ITEM_BASE} bot-row mb-0.5 min-h-16 gap-[13px] p-2.5 select-none [-webkit-tap-highlight-color:transparent] [-webkit-touch-callout:none] phone:min-h-[78px] phone:gap-4 phone:px-1.5 phone:py-3 [&.selected]:phone:bg-transparent [&.selected:hover:enabled]:phone:bg-accent-soft [&.unread_small:not(.bot-activity)]:text-ink [&.unread_strong]:font-bold [&.unread_strong]:text-ink [&_small]:text-[0.8125rem] [&_small]:leading-[1.5] phone:[&_small]:mt-1 phone:[&_small]:text-sm [&_small:not(.bot-activity)]:line-clamp-2 [&_small:not(.bot-activity)]:whitespace-normal [&_strong]:block [&_strong]:text-[0.9375rem] [&_strong]:leading-[1.4] [&_strong]:whitespace-normal phone:[&_strong]:text-[1.0625rem]`;
+const BOT_ROW_TOP_CLASS =
+  "bot-row-top flex flex-wrap items-baseline gap-x-2 gap-y-1 [&_strong]:min-w-0 [&_strong]:flex-1 [&_time]:shrink-0 [&_time]:text-[0.6875rem] [&_time]:text-muted-text phone:[&_time]:text-xs";
+const BOT_ROW_META_CLASS =
+  "bot-row-meta inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap";
+const BOT_SECTION_CLASS =
+  "bot-section mb-5 [&_h2]:mt-3 [&_h2]:mb-2 [&_h2]:px-2.5 [&_h2]:text-xs [&_h2]:leading-[1.5] [&_h2]:font-semibold [&_h2]:tracking-[0.07em] [&_h2]:text-muted-text [&_h2]:uppercase";
 
 /** Group chats on home: the rooms in order, what is open, and how to make or finish one. */
 export type HomeGroups = {
   rooms: GroupRoom[];
   /** The room open in the main pane. */
   roomId: string;
-  /** False when Hermes cannot host groups at all, which hides the choice to make one. */
+  /** False when the server cannot host groups at all, which hides the choice to make one. */
   canCreate: boolean;
   /** Why making one is not possible right now, when it is not. */
   hint?: string;
   /** A saved creation whose outcome is unknown. */
   pending: PendingGroup | null;
-  /** The rooms are this device's saved copy, from before the group catalog loaded: no latest message is known. */
-  saved?: boolean;
   onSelect(id: string): void;
   onCreate: () => void;
 };
 
-/** Home without group chats, for a household whose Hermes cannot host them. */
+/** Home without group chats. */
 export const noGroups: HomeGroups = {
   rooms: [],
   roomId: "",
@@ -66,7 +58,6 @@ export const noGroups: HomeGroups = {
  */
 export const Sidebar = memo(function Sidebar({
   boot,
-  saved = false,
   botId,
   shownBotId,
   readThrough,
@@ -93,13 +84,7 @@ export const Sidebar = memo(function Sidebar({
   onBrainDump,
   onNewChannel,
 }: {
-  boot: HomeSource;
-  /**
-   * `boot` is this device's saved copy of home, drawn before bootstrap answers (see saved-roster.ts),
-   * which carries no unread mark, activity or latest message. Rows open chats, which wait for
-   * bootstrap; nothing that needs the server can be used.
-   */
-  saved?: boolean;
+  boot: Bootstrap;
   botId: string;
   /** The chat on screen now, which is never marked unread. */
   shownBotId?: string;
@@ -133,7 +118,7 @@ export const Sidebar = memo(function Sidebar({
   // The main assistant leads home, above the pinned ones, with its topic channels nested underneath.
   const main = mainBot(prefs, boot.bots);
   const channelRecords =
-    main && "channels" in boot && Array.isArray(boot.channels)
+    main && Array.isArray(boot.channels)
       ? boot.channels.filter((ch) => ch.parentBotId === main.id)
       : [];
   const channelById = new Map(channelRecords.map((ch) => [ch.botId, ch]));
@@ -160,67 +145,15 @@ export const Sidebar = memo(function Sidebar({
     connectionLost ? "disconnected" : bot.id === botId ? state : bot.activity;
   const current = (bot: Bot) => bot.id === botId && view === "conversation";
   const unread = (bot: Bot) => isUnread(bot, shownBotId, readThrough);
-  // A pinned assistant that finishes its work hops, and the other pinned ones look over at it.
-  const before = useRef(new Map<string, ActivityState>());
-  const pinnedPairs = pinned.map((bot) => [bot.id, activity(bot)] as const);
-  const pinnedKey = pinnedPairs.map(([id, now]) => `${id}\0${now}`).join("\n");
-  const latestPinned = useRef(pinnedPairs);
-  latestPinned.current = pinnedPairs;
-  useEffect(() => {
-    const seen = before.current,
-      next = new Map<string, ActivityState>();
-    for (const [id, now] of latestPinned.current) {
-      next.set(id, now);
-      const was = seen.get(id);
-      if ((was === "working" || was === "thinking") && (now === "done" || now === "idle")) {
-        reactAvatar(id, "cheer");
-        glanceAtAvatar(id);
-      }
-    }
-    before.current = next;
-  }, [pinnedKey]);
-  // The date is read again every hour while visible, and on return to visible, so a season starts without a reload.
-  const [today, setToday] = useState(() => new Date());
-  useEffect(() => {
-    const sameDay = (a: Date, b: Date) =>
-      a.getFullYear() === b.getFullYear() &&
-      a.getMonth() === b.getMonth() &&
-      a.getDate() === b.getDate();
-    const refreshIfDayChanged = () => {
-      const now = new Date();
-      setToday((previous) => (sameDay(previous, now) ? previous : now));
-    };
-    let timer: ReturnType<typeof setInterval> | undefined;
-    const start = () => {
-      timer ??= setInterval(() => {
-        if (document.visibilityState !== "hidden") refreshIfDayChanged();
-      }, 3_600_000);
-    };
-    const onVisibilityChange = () => {
-      if (document.visibilityState === "hidden") {
-        clearInterval(timer);
-        timer = undefined;
-      } else {
-        refreshIfDayChanged();
-        start();
-      }
-    };
-    if (document.visibilityState !== "hidden") start();
-    document.addEventListener("visibilitychange", onVisibilityChange);
-    return () => {
-      clearInterval(timer);
-      document.removeEventListener("visibilitychange", onVisibilityChange);
-    };
-  }, []);
-  const season = homeSeason(today, pinned);
+
   // Pointing at, pressing or focusing a row reads its chat before the click opens it.
   const intent = (bot: Bot) => {
-    // Before bootstrap no read may start here: the account it would be made for is not yet known.
     const prefetch = () => {
-      if (!saved && !current(bot)) prefetchFirstPage(bot.id);
+      if (!current(bot)) prefetchFirstPage(bot.id);
     };
     return { onPointerEnter: prefetch, onPointerDown: prefetch, onFocus: prefetch };
   };
+
   const row = (bot: Bot) => {
     const botState = activity(bot);
     const working = !connectionLost && botState !== "idle" && botState !== "done";
@@ -229,19 +162,18 @@ export const Sidebar = memo(function Sidebar({
         <BotMenu
           bot={bot}
           preferences={prefs}
-          disabled={saved}
           onPin={() => onPin(bot)}
           onSettings={() => onBotSettings(bot)}
           onMove={(sectionId) => onMoveToSection(bot, sectionId)}
           onNewSection={() => onNewSection(bot)}
         >
           <Button
-            className={`bot-item bot-row${current(bot) ? " selected" : ""}${unread(bot) ? " unread" : ""}`}
+            className={`${BOT_ROW_CLASS}${current(bot) ? " selected" : ""}${unread(bot) ? " unread" : ""}`}
             aria-current={current(bot) ? "page" : undefined}
             {...intent(bot)}
             onClick={() => onSelectBot(bot.id)}
           >
-            <span className="home-row-avatar" aria-hidden="true" data-morph={bot.id}>
+            <span className="home-row-avatar flex shrink-0" aria-hidden="true">
               <Avatar
                 avatar={bot.avatar}
                 state={botState === "done" || botState === "blocked" ? "idle" : botState}
@@ -250,13 +182,13 @@ export const Sidebar = memo(function Sidebar({
                 reducedMotion
               />
             </span>
-            <span className="bot-row-text">
-              <span className="bot-row-top">
-                <span className="bot-row-name">
+            <span className="bot-row-text min-w-0 flex-1">
+              <span className={BOT_ROW_TOP_CLASS}>
+                <span className="bot-row-name flex min-w-0 flex-[1_1_10ch]">
                   <strong>{bot.name}</strong>
                 </span>
                 {(unread(bot) || bot.lastMessage?.at) && (
-                  <span className="bot-row-meta">
+                  <span className={BOT_ROW_META_CLASS}>
                     {unread(bot) && <UnreadMark />}
                     {bot.lastMessage?.at && <ListDate value={bot.lastMessage.at} />}
                   </span>
@@ -274,6 +206,7 @@ export const Sidebar = memo(function Sidebar({
       </li>
     );
   };
+
   // Group chats sit in the same list as the assistants outside any section, so the list is named for both.
   const chatsName = groups.rooms.length || groups.pending ? "chats" : "assistants";
   const roomRow = (room: GroupRoom) => {
@@ -281,55 +214,50 @@ export const Sidebar = memo(function Sidebar({
     return (
       <li key={room.room_id}>
         <Button
-          className={`bot-item bot-row room-row${open ? " selected" : ""}`}
+          className={`${BOT_ROW_CLASS} room-row${open ? " selected" : ""}`}
           aria-current={open ? "page" : undefined}
-          {...intentPrefetchHandlers(preloadGroupRoom, !saved)}
           onClick={() => groups.onSelect(room.room_id)}
         >
           <RoomFaces room={room} bots={boot.bots} cluster={mobile ? 52 : 44} />
-          <span className="bot-row-text">
-            <span className="bot-row-top">
-              <span className="bot-row-name">
+          <span className="bot-row-text min-w-0 flex-1">
+            <span className={BOT_ROW_TOP_CLASS}>
+              <span className="bot-row-name flex min-w-0 flex-[1_1_10ch]">
                 <strong>{room.name}</strong>
               </span>
-              {!groups.saved && room.latest?.at && (
-                <span className="bot-row-meta">
+              {room.latest?.at && (
+                <span className={BOT_ROW_META_CLASS}>
                   <ListDate value={room.latest.at} />
                 </span>
               )}
             </span>
-            {groups.saved ? (
-              <small>Group chat with {memberNames(room)}</small>
-            ) : (
-              <small>
-                <span className="sr-only">Group chat with {memberNames(room)}. </span>
-                {roomPreview(room)}
-              </small>
-            )}
+            <small>
+              <span className="sr-only">Group chat with {memberNames(room)}. </span>
+              {roomPreview(room)}
+            </small>
           </span>
         </Button>
       </li>
     );
   };
+
   const finishRow = groups.pending && (
     <li key="finish-group">
       <Button
-        className="bot-item bot-row room-row room-pending"
-        {...intentPrefetchHandlers(preloadGroupCreate, !saved)}
+        className={`${BOT_ROW_CLASS} room-row room-pending [&_strong]:text-brand`}
         onClick={groups.onCreate}
       >
         <span
-          className="home-row-avatar room-faces"
+          className="home-row-avatar room-faces relative block shrink-0"
           aria-hidden="true"
           style={{ width: mobile ? 52 : 44, height: mobile ? 52 : 44 }}
         >
-          <span className="room-face room-face-icon">
+          <span className="room-face room-face-icon static grid h-full w-full place-items-center rounded-full bg-accent-soft text-xs font-[650] text-brand shadow-[0_0_0_2px_var(--rail,var(--surface))]">
             <Icon name="groups" size={20} />
           </span>
         </span>
-        <span className="bot-row-text">
-          <span className="bot-row-top">
-            <span className="bot-row-name">
+        <span className="bot-row-text min-w-0 flex-1">
+          <span className={BOT_ROW_TOP_CLASS}>
+            <span className="bot-row-name flex min-w-0 flex-[1_1_10ch]">
               <strong>Finish creating group</strong>
             </span>
           </span>
@@ -341,130 +269,75 @@ export const Sidebar = memo(function Sidebar({
       </Button>
     </li>
   );
+
   const chatRows = rest.length > 0 || groups.rooms.length > 0 || !!finishRow;
-  const status = saved || connectionLost ? (offline ? "offline" : "reconnecting") : "connected";
+  const status = connectionLost ? (offline ? "offline" : "reconnecting") : "connected";
   return (
     <aside
       id="assistant-navigation"
-      className={`bot-rail home${open ? " open" : ""}`}
+      className={`bot-rail home flex min-h-0 w-[clamp(280px,28vw,336px)] shrink-0 flex-col border-r border-line bg-rail pt-[max(18px,env(safe-area-inset-top))] pr-4 pb-[max(12px,env(safe-area-inset-bottom))] pl-[max(16px,env(safe-area-inset-left))] motion-reduce:transition-none phone:fixed phone:inset-0 phone:z-10 phone:w-full phone:border-r-0 phone:bg-surface phone:pt-[max(12px,env(safe-area-inset-top))] phone:pr-[max(18px,env(safe-area-inset-right))] phone:pb-[max(12px,env(safe-area-inset-bottom))] phone:pl-[max(18px,env(safe-area-inset-left))] ${open ? "open phone:visible phone:translate-x-0 phone:[transition:transform_240ms_cubic-bezier(0.2,0.8,0.2,1)]" : "phone:invisible phone:-translate-x-full phone:[transition:transform_240ms_cubic-bezier(0.2,0.8,0.2,1),visibility_0s_linear_240ms]"}`}
       aria-label="Assistants"
       inert={mobile && !open}
-      data-season={season ?? undefined}
     >
-      {season && <SeasonalAmbience season={season} />}
-      <header className="home-bar">
+      <header className="home-bar flex shrink-0 items-center gap-2.5 px-0.5 pt-0 pb-4 phone:pb-5">
         <AccountMenu
           user={boot.user}
           status={status}
-          disabled={saved}
           onUsage={onUsage}
           onSettings={onSettings}
           onSignOut={onSignOut}
         />
-        {/* Seen here; the app's one connection live region announces it. The saved home says it is not live
-            yet, and says so plainly when the first bootstrap failed. */}
-        {(saved || connectionLost) && (
-          <span className="home-sync">
+        {connectionLost && (
+          <span className="home-sync flex min-w-0 items-center gap-[7px] text-sm text-muted-text">
             <Icon
               name={offline ? "offline" : "spinner"}
               size={16}
-              className={offline || (saved && connectionLost) ? undefined : "spin"}
+              className={offline ? undefined : "spin"}
             />
-            {offline
-              ? "Offline"
-              : !saved
-                ? "Reconnecting"
-                : connectionLost
-                  ? "Can't connect"
-                  : "Connecting"}
+            {offline ? "Offline" : "Reconnecting"}
           </span>
         )}
-        <span className="home-bar-actions">
+        <span className="home-bar-actions ml-auto flex gap-2">
           <Button
-            className="home-round"
+            className="home-round relative grid h-[44px] w-[44px] shrink-0 place-items-center rounded-full border border-line bg-raised p-0 text-ink hover:enabled:bg-accent-soft aria-pressed:border-brand aria-pressed:bg-accent-soft"
             aria-label="Search & saved"
             aria-pressed={view === "find"}
-            disabled={saved}
-            {...intentPrefetchHandlers(preloadDiscovery, !saved)}
             onClick={() => onView("find")}
           >
             <Icon name="search" />
           </Button>
-          <span
-            style={{ display: "contents" }}
-            onPointerEnter={
-              saved
-                ? undefined
-                : () => {
-                    scheduleIntentPrefetch(preloadBotSettings);
-                    if (groups.canCreate) scheduleIntentPrefetch(preloadGroupCreate);
-                  }
-            }
-            onPointerLeave={
-              saved
-                ? undefined
-                : () => {
-                    cancelIntentPrefetch(preloadBotSettings);
-                    cancelIntentPrefetch(preloadGroupCreate);
-                  }
-            }
-            onFocus={
-              saved
-                ? undefined
-                : () => {
-                    scheduleIntentPrefetch(preloadBotSettings);
-                    if (groups.canCreate) scheduleIntentPrefetch(preloadGroupCreate);
-                  }
-            }
-            onBlur={
-              saved
-                ? undefined
-                : () => {
-                    cancelIntentPrefetch(preloadBotSettings);
-                    cancelIntentPrefetch(preloadGroupCreate);
-                  }
-            }
-          >
-            <NewMenu
-              canGroup={groups.canCreate}
-              groupHint={groups.hint}
-              disabled={saved}
-              onNewBot={onNewBot}
-              onNewGroup={groups.onCreate}
-              onNewChannel={main ? onNewChannel : undefined}
-            />
-          </span>
+          <NewMenu
+            canGroup={groups.canCreate}
+            groupHint={groups.hint}
+            onNewBot={onNewBot}
+            onNewGroup={groups.onCreate}
+            onNewChannel={main ? onNewChannel : undefined}
+          />
         </span>
       </header>
-      {!saved && <UpdateNotice update={update} />}
-      <div className="home-scroll">
+      <UpdateNotice update={update} />
+      <div className="home-scroll relative -mx-4 min-h-0 flex-1 overflow-auto overscroll-contain px-4 pt-0 pb-4 phone:-mx-[18px] phone:px-[18px] phone:pb-6">
         {main &&
           (() => {
             const botState = activity(main);
             const working = !connectionLost && botState !== "idle" && botState !== "done";
             return (
-              <div className="home-main" role="group" aria-label="Main assistant">
+              <div className="home-main pt-1.5 pb-2.5" role="group" aria-label="Main assistant">
                 <BotMenu
                   bot={main}
                   preferences={prefs}
-                  disabled={saved}
                   onPin={() => onPin(main)}
                   onSettings={() => onBotSettings(main)}
                   onMove={(sectionId) => onMoveToSection(main, sectionId)}
                   onNewSection={() => onNewSection(main)}
                 >
                   <Button
-                    className={`bot-item main-bot${current(main) ? " selected" : ""}${unread(main) ? " unread" : ""}`}
+                    className={`${BOT_ITEM_BASE} main-bot flex w-full items-center gap-3.5 rounded-[18px] border p-3 text-left hover:enabled:bg-accent-soft [&_small]:line-clamp-2 [&_small]:text-[0.8125rem] [&_small]:leading-[1.5] [&_small]:whitespace-normal [&_strong]:inline [&_strong]:text-base [&_strong]:leading-[1.4] ${current(main) ? "selected border-[color-mix(in_srgb,var(--accent)_40%,transparent)] bg-accent-soft" : "border-[color-mix(in_srgb,var(--accent)_22%,transparent)] bg-[color-mix(in_srgb,var(--accent-soft)_45%,transparent)]"}${unread(main) ? " unread" : ""}`}
                     aria-current={current(main) ? "page" : undefined}
                     {...intent(main)}
                     onClick={() => onSelectBot(main.id)}
                   >
-                    <span
-                      className="pinned-avatar"
-                      aria-hidden="true"
-                      data-morph={main.id}
-                      data-glance-target={main.id}
-                    >
+                    <span className="pinned-avatar relative inline-flex" aria-hidden="true">
                       <Avatar
                         avatar={main.avatar}
                         state={botState === "done" || botState === "blocked" ? "idle" : botState}
@@ -472,17 +345,18 @@ export const Sidebar = memo(function Sidebar({
                         name={main.name}
                         botId={main.id}
                         offline={offline}
-                        aware={!mobile}
                       />
                     </span>
-                    <span className="bot-row-text">
-                      <span className="bot-row-top">
-                        <span className="bot-row-name">
+                    <span className="bot-row-text min-w-0 flex-1">
+                      <span className={BOT_ROW_TOP_CLASS}>
+                        <span className="bot-row-name flex min-w-0 flex-[1_1_10ch] items-center gap-2">
                           <strong>{main.name}</strong>
-                          <span className="main-chip">Main</span>
+                          <span className="main-chip shrink-0 rounded-full bg-brand px-2 py-px text-[0.6875rem] leading-[1.6] font-[650] tracking-[0.02em] text-surface">
+                            Main
+                          </span>
                         </span>
                         {(unread(main) || main.lastMessage?.at) && (
-                          <span className="bot-row-meta">
+                          <span className={BOT_ROW_META_CLASS}>
                             {unread(main) && <UnreadMark />}
                             {main.lastMessage?.at && <ListDate value={main.lastMessage.at} />}
                           </span>
@@ -499,21 +373,30 @@ export const Sidebar = memo(function Sidebar({
                   </Button>
                 </BotMenu>
                 {(onBrainDump || onNewChannel) && (
-                  <div className="home-main-actions">
+                  <div className="home-main-actions flex gap-1.5 px-1 pt-1.5">
                     {onBrainDump && (
-                      <Button className="home-main-chip" disabled={saved} onClick={onBrainDump}>
+                      <Button
+                        className="home-main-chip inline-flex min-h-[30px] items-center gap-[5px] rounded-full px-2.5 py-[5px] text-xs"
+                        onClick={onBrainDump}
+                      >
                         <Icon name="sparkle" size={14} /> Brain dump
                       </Button>
                     )}
                     {onNewChannel && (
-                      <Button className="home-main-chip" disabled={saved} onClick={onNewChannel}>
+                      <Button
+                        className="home-main-chip inline-flex min-h-[30px] items-center gap-[5px] rounded-full px-2.5 py-[5px] text-xs"
+                        onClick={onNewChannel}
+                      >
                         <Icon name="plus" size={14} /> Channel
                       </Button>
                     )}
                   </div>
                 )}
                 {channelBots.length > 0 && (
-                  <ul className="home-channels" aria-label={`${main.name} channels`}>
+                  <ul
+                    className="home-channels mt-1.5 ml-3 grid list-none gap-0.5 border-l border-line p-0 pl-2.5"
+                    aria-label={`${main.name} channels`}
+                  >
                     {channelBots.map((channelBot) => {
                       const ch = channelById.get(channelBot.id);
                       const chState = activity(channelBot);
@@ -521,19 +404,22 @@ export const Sidebar = memo(function Sidebar({
                       return (
                         <li key={channelBot.id}>
                           <Button
-                            className={`bot-item channel-row${current(channelBot) ? " selected" : ""}${unread(channelBot) ? " unread" : ""}`}
+                            className={`${BOT_ITEM_BASE} channel-row min-h-10 gap-[13px] px-2 py-1.5${current(channelBot) ? " selected" : ""}${unread(channelBot) ? " unread" : ""}`}
                             aria-current={current(channelBot) ? "page" : undefined}
                             {...intent(channelBot)}
                             onClick={() => onSelectBot(channelBot.id)}
                           >
-                            <span className="channel-hash" aria-hidden="true">
+                            <span
+                              className="channel-hash inline-grid h-6 w-6 shrink-0 place-items-center rounded-lg bg-accent-soft text-sm font-bold text-brand"
+                              aria-hidden="true"
+                            >
                               #
                             </span>
-                            <span className="bot-row-text">
-                              <span className="bot-row-top">
+                            <span className="bot-row-text min-w-0 flex-1">
+                              <span className={BOT_ROW_TOP_CLASS}>
                                 <strong>{ch?.topic || channelBot.name.replace(/^#/, "")}</strong>
                                 {(unread(channelBot) || channelBot.lastMessage?.at) && (
-                                  <span className="bot-row-meta">
+                                  <span className={BOT_ROW_META_CLASS}>
                                     {unread(channelBot) && <UnreadMark />}
                                     {channelBot.lastMessage?.at && (
                                       <ListDate value={channelBot.lastMessage.at} />
@@ -557,26 +443,29 @@ export const Sidebar = memo(function Sidebar({
             );
           })()}
         {suggestMain && (
-          <section className="home-main-suggestion" aria-label="Main assistant">
+          <section
+            className="home-main-suggestion mt-1.5 mb-3.5 grid gap-2.5 rounded-2xl border border-dashed border-[color-mix(in_srgb,var(--accent)_40%,transparent)] bg-[color-mix(in_srgb,var(--accent-soft)_35%,transparent)] p-3.5 [&_p]:m-0 [&_p]:text-sm [&_p]:leading-[1.5] [&_p]:text-ink"
+            aria-label="Main assistant"
+          >
             <p>
               <strong>Choose a main assistant:</strong> it checks in on what's coming up and hands
               work to your other assistants.
             </p>
-            <span className="home-main-suggestion-actions">
-              <Button className="primary" disabled={saved} onClick={onChooseMain}>
+            <span className="home-main-suggestion-actions flex flex-wrap gap-2">
+              <Button className="primary" onClick={onChooseMain}>
                 Choose
               </Button>
-              <Button disabled={saved} onClick={onDismissMainSuggestion}>
-                Not now
-              </Button>
+              <Button onClick={onDismissMainSuggestion}>Not now</Button>
             </span>
           </section>
         )}
         {pinned.length > 0 && (
-          <ul className="home-pinned" aria-label="Pinned assistants">
+          <ul
+            className="home-pinned m-0 grid list-none justify-center gap-2 px-0 pt-1.5 pb-[18px] [grid-template-columns:repeat(auto-fit,minmax(0,6rem))] phone:gap-3 phone:pt-2 phone:pb-[22px] phone:[grid-template-columns:repeat(auto-fit,minmax(0,6.5rem))] [&>li]:flex [&>li]:min-w-0"
+            aria-label="Pinned assistants"
+          >
             {pinned.map((bot) => {
               const botState = activity(bot);
-              // A lost connection is said once, in the header; the pinned assistants only dim.
               const showActivity =
                 botState !== "idle" && botState !== "done" && botState !== "disconnected";
               return (
@@ -584,25 +473,18 @@ export const Sidebar = memo(function Sidebar({
                   <BotMenu
                     bot={bot}
                     preferences={prefs}
-                    disabled={saved}
                     onPin={() => onPin(bot)}
                     onSettings={() => onBotSettings(bot)}
                     onMove={(sectionId) => onMoveToSection(bot, sectionId)}
                     onNewSection={() => onNewSection(bot)}
                   >
                     <Button
-                      className={`bot-item pinned-bot${current(bot) ? " selected" : ""}${unread(bot) ? " unread" : ""}`}
+                      className={`${BOT_ITEM_BASE} pinned-bot flex w-full flex-col items-center gap-2 rounded-2xl border-0 px-1 py-2 select-none [-webkit-tap-highlight-color:transparent] [-webkit-touch-callout:none] hover:enabled:bg-[color-mix(in_srgb,var(--accent-soft)_55%,transparent)] phone:gap-2.5 ${current(bot) ? "selected bg-accent-soft phone:bg-transparent" : "bg-transparent"}${unread(bot) ? " unread [&_.pinned-name]:font-bold [&_.pinned-name]:text-ink" : ""}`}
                       aria-current={current(bot) ? "page" : undefined}
                       {...intent(bot)}
                       onClick={() => onSelectBot(bot.id)}
                     >
-                      <span
-                        className="pinned-avatar"
-                        aria-hidden="true"
-                        data-morph={bot.id}
-                        data-glance-target={bot.id}
-                      >
-                        {/* Pinned assistants are few and featured, so they stay alive and notice the pointer; the system Reduce Motion setting still applies. */}
+                      <span className="pinned-avatar relative inline-flex" aria-hidden="true">
                         <Avatar
                           avatar={bot.avatar}
                           state={botState === "done" || botState === "blocked" ? "idle" : botState}
@@ -610,16 +492,15 @@ export const Sidebar = memo(function Sidebar({
                           name={bot.name}
                           botId={bot.id}
                           offline={offline}
-                          aware={!mobile}
                         />
                       </span>
-                      <span className="pinned-copy">
-                        <span className="pinned-name">
+                      <span className="pinned-copy grid w-full flex-1 [grid-template-rows:1fr_auto] gap-1 text-center">
+                        <span className="pinned-name block max-w-full overflow-hidden text-[0.8125rem] leading-[1.3] font-semibold whitespace-normal text-ink [overflow-wrap:anywhere] phone:text-[0.9375rem] [&_.unread-mark]:mr-[5px] [&_.unread-mark]:inline-block [&_.unread-mark]:align-[1px]">
                           {unread(bot) && <UnreadMark />}
                           {bot.name}
                         </span>
                         <small
-                          className={`pinned-activity${showActivity ? ` bot-activity state-${botState}` : ""}`}
+                          className={`pinned-activity mt-0 min-h-[1.3em] justify-center leading-[1.3] whitespace-normal [overflow-wrap:anywhere] phone:text-[0.8125rem] ${showActivity ? `bot-activity state-${botState}` : ""}${botState === "disconnected" ? " text-muted-text" : ""}`}
                         >
                           {showActivity ? stateLabels[botState] : null}
                         </small>
@@ -631,55 +512,51 @@ export const Sidebar = memo(function Sidebar({
             })}
           </ul>
         )}
-        <nav className="home-links" aria-label="Household">
+        <nav
+          className="home-links flex flex-wrap gap-2 px-1 pt-0 pb-3.5 phone:pb-3 [&_button]:inline-flex [&_button]:items-center [&_button]:gap-[7px] [&_button]:rounded-full [&_button]:px-[13px] [&_button]:py-[7px] [&_button]:text-[0.8125rem] [&_button]:text-muted-text phone:[&_button]:min-h-10 phone:[&_button]:text-sm [&_button[aria-current='page']]:border-transparent [&_button[aria-current='page']]:bg-accent-soft [&_button[aria-current='page']]:text-ink [&_button[aria-current='page']_.icon]:text-brand"
+          aria-label="Household"
+        >
           <Button
             aria-current={view === "today" ? "page" : undefined}
-            {...intentPrefetchHandlers(preloadToday, !saved)}
             onClick={() => onView("today")}
           >
             <Icon name="today" size={16} /> Today
           </Button>
           <Button
             aria-current={view === "outputs" ? "page" : undefined}
-            disabled={saved}
-            {...intentPrefetchHandlers(preloadOutputs, !saved)}
             onClick={() => onView("outputs")}
           >
             <Icon name="file-text" size={16} /> Outputs
           </Button>
         </nav>
         {sections.map((section) => (
-          <section className="bot-section" key={section.id} aria-label={section.name}>
+          <section className={BOT_SECTION_CLASS} key={section.id} aria-label={section.name}>
             <h2>{section.name}</h2>
-            <ul className="home-list">{section.bots.map(row)}</ul>
+            <ul className="home-list m-0 list-none p-0">{section.bots.map(row)}</ul>
           </section>
         ))}
         {chatRows && (
           <section
-            className="bot-section"
+            className={BOT_SECTION_CLASS}
             aria-label={
               sections.length || pinned.length ? `More ${chatsName}` : `Your ${chatsName}`
             }
           >
             {sections.length > 0 && <h2>More {chatsName}</h2>}
-            <ul className="home-list">
+            <ul className="home-list m-0 list-none p-0">
               {finishRow}
               {rest.map(row)}
               {groups.rooms.map(roomRow)}
             </ul>
           </section>
         )}
-        {!saved && !boot.bots.length && (
-          <div className="home-empty">
+        {!boot.bots.length && (
+          <div className="home-empty grid justify-items-center gap-1 px-2.5 py-7 text-center [&_h2]:m-0 [&_h2]:text-xl [&_p]:mt-2 [&_p]:mb-4 [&_p]:text-sm [&_p]:leading-[1.5]">
             <h2>No assistants yet</h2>
             <p className="muted">
               Create one to help your household plan, remember and get things done.
             </p>
-            <Button
-              className="primary"
-              {...intentPrefetchHandlers(preloadBotSettings, !saved)}
-              onClick={onNewBot}
-            >
+            <Button className="primary" onClick={onNewBot}>
               Create an assistant
             </Button>
           </div>
@@ -692,7 +569,7 @@ export const Sidebar = memo(function Sidebar({
 /** A dot for sight and a word for screen readers, which read it with the row's name. */
 function UnreadMark() {
   return (
-    <span className="unread-mark">
+    <span className="unread-mark h-[9px] w-[9px] shrink-0 self-center rounded-full bg-brand">
       <span className="sr-only">Unread</span>
     </span>
   );
@@ -711,18 +588,27 @@ function ListDate({ value }: { value: string }) {
 function RoomFaces({ room, bots, cluster }: { room: GroupRoom; bots: Bot[]; cluster: number }) {
   const faces = roomFaces(room, bots);
   const size = Math.round(cluster * (faces.length === 2 ? 0.68 : 0.56));
+  const layoutClass =
+    faces.length === 2
+      ? "[&_.room-face:nth-child(1)]:top-0 [&_.room-face:nth-child(1)]:left-0 [&_.room-face:nth-child(2)]:right-0 [&_.room-face:nth-child(2)]:bottom-0"
+      : faces.length === 3
+        ? "[&_.room-face:nth-child(1)]:top-0 [&_.room-face:nth-child(1)]:left-1/2 [&_.room-face:nth-child(1)]:-translate-x-1/2 [&_.room-face:nth-child(2)]:bottom-0 [&_.room-face:nth-child(2)]:left-0 [&_.room-face:nth-child(3)]:right-0 [&_.room-face:nth-child(3)]:bottom-0"
+        : "";
   return (
     <span
-      className={`home-row-avatar room-faces faces-${faces.length}`}
+      className={`home-row-avatar room-faces faces-${faces.length} relative block shrink-0 ${layoutClass}`}
       aria-hidden="true"
       style={{ width: cluster, height: cluster, "--face": `${size}px` } as CSSProperties}
     >
       {faces.map(({ member, bot }) => (
-        <span className="room-face" key={member.member_id}>
+        <span
+          className="room-face absolute grid h-[var(--face,100%)] w-[var(--face,100%)] place-items-center rounded-full bg-surface shadow-[0_0_0_2px_var(--rail,var(--surface))]"
+          key={member.member_id}
+        >
           {bot ? (
             <Avatar avatar={bot.avatar} size={size} name={bot.name} reducedMotion />
           ) : (
-            <span className="room-face-initial">
+            <span className="room-face-initial grid h-full w-full place-items-center rounded-full bg-accent-soft text-xs font-[650] text-brand">
               {initials(member.display_name || member.profile)}
             </span>
           )}

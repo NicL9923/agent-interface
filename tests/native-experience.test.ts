@@ -373,77 +373,40 @@ describe("native HarnessRuntime experience & automation migration", () => {
     );
     expect(proposed.status).toBe("pending");
 
-    const overviewResp = await s.app.inject({
-      url: "/api/bots/ranch/automation",
+    const learningResp = await s.app.inject({
+      url: "/api/bots/ranch/learning",
       headers: s.headers,
     });
-    expect(overviewResp.statusCode).toBe(200);
-    const overview = overviewResp.json();
-    expect(overview.owner).toBe("WildBots");
-    expect(overview.skills.supported).toBe(true);
-    expect(overview.skills.approvalRequired).toBe(true);
-    expect(overview.skills.pending).toHaveLength(1);
-    const pendingItem = overview.skills.pending[0];
+    expect(learningResp.statusCode).toBe(200);
+    const learning = learningResp.json();
+    expect(learning.settings.autoApply).toBe(false);
+    expect(learning.pending).toHaveLength(1);
+    const pendingItem = learning.pending[0];
+    expect(pendingItem.next.text).toContain("1. Check north gate.");
 
-    // Fetch diff for pending skill.
-    const diffResp = await s.app.inject({
-      url: `/api/bots/ranch/automation/skills/pending/${pendingItem.id}`,
-      headers: s.headers,
-    });
-    expect(diffResp.statusCode).toBe(200);
-    expect(diffResp.json().diff).toContain("Gate Check");
-    expect(diffResp.json().diff).toContain("+ 1. Check north gate.");
-
-    // Wrong revision is rejected with 409.
-    const badRev = await s.app.inject({
-      method: "POST",
-      url: `/api/bots/ranch/automation/skills/pending/${pendingItem.id}`,
-      headers: s.headers,
-      payload: { revision: "0".repeat(64), decision: "approve" },
-    });
-    expect(badRev.statusCode).toBe(409);
-
-    // Approve applies the skill and exposes it via skill_content.
+    // Approve applies the skill and exposes its bodyMarkdown on /learning.
     const approve = await s.app.inject({
       method: "POST",
-      url: `/api/bots/ranch/automation/skills/pending/${pendingItem.id}`,
+      url: `/api/bots/ranch/learning/proposals/${pendingItem.id}/approve`,
       headers: s.headers,
-      payload: { revision: diffResp.json().revision, decision: "approve" },
+      payload: {},
     });
     expect(approve.statusCode).toBe(200);
     expect(s.store.memory.listSkills("ranch", "active")).toHaveLength(1);
 
-    const content = await s.app.inject({
-      url: "/api/bots/ranch/automation/skills/content?name=gate-check",
-      headers: s.headers,
-    });
-    expect(content.statusCode).toBe(200);
-    expect(content.json().content).toContain("Check north gate.");
+    const after = (
+      await s.app.inject({ url: "/api/bots/ranch/learning", headers: s.headers })
+    ).json();
+    expect(after.skills[0].bodyMarkdown).toContain("Check north gate.");
 
-    // Non-admin cannot change skill policy; admin can.
-    const forbidden = await s.app.inject({
+    // Learning settings can enable autoApply.
+    const updated = await s.app.inject({
       method: "PUT",
-      url: "/api/bots/ranch/automation/skills/policy",
-      headers: s.memberHeaders,
-      payload: { approvalRequired: false },
-    });
-    expect(forbidden.statusCode).toBe(403);
-
-    const allowed = await s.app.inject({
-      method: "PUT",
-      url: "/api/bots/ranch/automation/skills/policy",
+      url: "/api/bots/ranch/learning/settings",
       headers: s.headers,
-      payload: { approvalRequired: false },
+      payload: { autoApply: true },
     });
-    expect(allowed.statusCode).toBe(200);
+    expect(updated.statusCode).toBe(200);
     expect(s.store.memory.settings("ranch").autoApply).toBe(true);
-
-    // Approval settings gracefully returns supported: false for native harnesses.
-    const approvalSettings = await s.app.inject({
-      url: "/api/bots/ranch/approval-settings",
-      headers: s.headers,
-    });
-    expect(approvalSettings.statusCode).toBe(200);
-    expect(approvalSettings.json().supported).toBe(false);
   });
 });

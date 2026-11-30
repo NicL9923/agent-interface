@@ -124,22 +124,12 @@ it("uses strict native management contracts and keeps unavailable/errors model b
         })
       ).statusCode,
     ).toBe(400);
-  expect(
-    (
-      await s.app.inject({
-        method: "POST",
-        url: "/api/bots/shared/vault/sources/local/unlock",
-        headers: s.headers,
-        payload: { password: canary },
-      })
-    ).statusCode,
-  ).toBe(400);
   s.vaultRequest.mockRejectedValueOnce(Object.assign(new Error(canary), { statusCode: 409 }));
   const response = await s.app.inject({
     method: "POST",
-    url: "/api/bots/shared/vault/sources/bitwarden/unlock",
+    url: "/api/bots/shared/vault/logins",
     headers: s.headers,
-    payload: { password: canary },
+    payload: login,
   });
   expect(response.statusCode).toBe(409);
   expect(response.body).not.toContain(canary);

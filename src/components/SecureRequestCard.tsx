@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { ApiError, request as apiRequest } from "../client-api";
 import type { ExplicitLoginRequest, SecureRequest, SecureRequestAnswer } from "../shared/vault";
-import "./vault.css";
+import { cn } from "../lib/utils";
 import { FormMessage } from "./ui/form-message";
 import { attentionAnchor } from "../app/transcript-logic";
 import { rememberSettled } from "../app/waiting-input";
@@ -191,27 +191,35 @@ export function SecureRequestCard({
     ? "Password"
     : request.method === "vault.code"
       ? "One-time code"
-      : request.method === "vault.unlock_prompt"
-        ? `${request.displayName} master password`
-        : "Secret value";
+      : "Secret value";
   const locked = busy || uncertain;
   return (
     <article
-      className={`approval-card secure-request${accepted ? " is-accepted" : ""}`}
+      className={cn(
+        "approval-card secure-request mb-6 rounded-xl border border-line border-l-4 border-l-attention bg-raised p-[22px] phone:p-4 phone:[&_button]:min-h-[44px] [&_.actions_button]:inline-flex [&_.actions_button]:items-center [&_.actions_button]:justify-center [&_.actions_button]:gap-[7px] [&_form]:grid [&_form]:gap-4 [&_h2]:text-lg [&_input]:min-w-0 [&_input:read-only:disabled]:opacity-75 [&_small]:text-[0.6875rem] [&_small]:leading-[1.5] [&_small]:text-muted-text",
+        accepted && "is-accepted py-4",
+      )}
       data-request-id={requestId}
       {...attentionAnchor("secure", requestId)}
     >
       <p className="eyebrow">Secure input for WildBots</p>
       <h2>{title}</h2>
       {accepted ? (
-        <p className="secure-accepted" role="status">
+        <p
+          className="secure-accepted m-0 flex items-center gap-2 font-semibold text-brand [&_svg]:flex-none"
+          role="status"
+        >
           <Icon name="check" size={18} />
           {accepted}
         </p>
       ) : (
         <>
           <p>{detail}</p>
-          {login && !explicit && <p className="vault-origin">Website: {request.origin}</p>}
+          {login && !explicit && (
+            <p className="vault-origin font-semibold [overflow-wrap:anywhere]">
+              Website: {request.origin}
+            </p>
+          )}
           {login && explicit && (
             <ExplicitLoginDetails
               origin={request.origin}
@@ -220,7 +228,9 @@ export function SecureRequestCard({
             />
           )}
           {request.method === "vault.code" && request.site && (
-            <p className="vault-origin">Website: {request.site}</p>
+            <p className="vault-origin font-semibold [overflow-wrap:anywhere]">
+              Website: {request.site}
+            </p>
           )}
           {request.method === "secret" && (
             <p>
@@ -234,7 +244,7 @@ export function SecureRequestCard({
                 Waiting for {requester?.name ?? "the household member who started this task"}. Only
                 they can save or cancel this login.
               </p>
-              <p className="muted secure-reply-hint">
+              <p className="muted secure-reply-hint m-0 text-sm leading-normal">
                 Messages you send reach {name} after they answer.
               </p>
             </>
@@ -288,7 +298,12 @@ export function SecureRequestCard({
               </p>
               <div className="actions">
                 <button
-                  className={`primary with-progress${sending && !sending.cancel ? " is-sending" : ""}`}
+                  className={cn(
+                    "primary with-progress",
+                    sending &&
+                      !sending.cancel &&
+                      "is-sending disabled:cursor-progress disabled:opacity-100",
+                  )}
                   disabled={locked || !secret || (login && !identifier.trim())}
                 >
                   {sending && !sending.cancel && <Icon name="spinner" className="spin" size={16} />}
@@ -313,7 +328,7 @@ export function SecureRequestCard({
                   {sending.cancel ? "Cancelling the request…" : "Sending securely…"}
                 </p>
               )}
-              <p className="muted secure-reply-hint">
+              <p className="muted secure-reply-hint m-0 text-sm leading-normal">
                 Need to change something? Send a message instead. That cancels this request so{" "}
                 {name} can read it and ask again.
               </p>
@@ -335,7 +350,11 @@ export function SecureRequestCard({
 /** The one line a settled request leaves, in the card's place and briefly after Hermes stops listing it. */
 export function SettledReceipt({ requestId, text }: { requestId: string; text: string }) {
   return (
-    <p className="secure-receipt" data-request-id={requestId} role="status">
+    <p
+      className="secure-receipt m-0 mb-6 flex items-center gap-2 rounded-[10px] bg-accent-soft px-3.5 py-2.5 text-sm leading-[1.4] text-ink [&_svg]:flex-none [&_svg]:text-brand"
+      data-request-id={requestId}
+      role="status"
+    >
       <Icon name="check" size={16} />
       {text}
     </p>
@@ -357,10 +376,10 @@ function ExplicitLoginDetails({
       ? `${assistantName} (${request.profile})`
       : request.profile;
   return (
-    <dl className="credential-context">
+    <dl className="credential-context m-0 grid grid-cols-[max-content_minmax(0,1fr)] gap-x-4 gap-y-[0.35rem] phone:grid-cols-1 [&_dt]:text-muted-text [&_dd]:m-0 [&_dd]:[overflow-wrap:anywhere] phone:[&_dd]:mb-[0.4rem] [&_dd>span]:block">
       <dt>Address</dt>
       <dd>
-        <span className="vault-origin">{origin}</span>
+        <span className="vault-origin font-semibold [overflow-wrap:anywhere]">{origin}</span>
         <span className="muted">
           WildBots has not opened or checked it.
           {origin.startsWith("http://") && " This address does not use HTTPS."}

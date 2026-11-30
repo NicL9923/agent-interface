@@ -473,7 +473,7 @@ describe("watching a group chat on the app event stream", () => {
       while (!text.includes("event: group")) text += (await next()).value;
       expect(text).toContain(`event: group\ndata: {"roomId":"shared","latestSeq":1}\n\n`);
       // The room gains someone else's private assistant: the watch ends like its routes answer 404.
-      s.store.savePresentation("planner", { shared: false, ownerId: "local-two" });
+      s.store.presentations.savePresentation("planner", { shared: false, ownerId: "local-two" });
       s.setSeq(2);
       text = "";
       for (;;) {

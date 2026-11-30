@@ -109,16 +109,16 @@ export function RoutineManager({
     form.roomIds !== undefined &&
     (roomChoices.length > 0 || form.roomIds.length > 0);
   return (
-    <div className="routine-manager">
+    <div className="routine-manager [&>form]:mt-6 [&>form]:scroll-mt-3 [&>form_button]:min-h-[44px] [&>h3]:mt-5 [&>h3]:mb-3 [&>h3]:text-[1.0625rem] [&>p.muted]:text-sm [&>p.muted]:leading-[1.6] [&_fieldset_.checkbox-label]:min-h-[44px] [&_fieldset_.checkbox-label]:text-base">
       <p className="muted">
         Routines keep working when you are away. Choose notification recipients explicitly.
       </p>
       <h3>Routine recipes</h3>
-      <div className="routine-presets" aria-label="Routine recipes">
+      <div className="routine-presets mb-6 grid gap-2.5" aria-label="Routine recipes">
         {routinePresets.map((preset) => (
           <Button
             type="button"
-            className="routine-preset"
+            className="routine-preset flex flex-col gap-[5px] text-left [&_small]:text-muted-text"
             key={preset.id}
             disabled={busy || !supported}
             onClick={() => {
@@ -146,9 +146,12 @@ export function RoutineManager({
       {routines.map((routine) =>
         routine.managed === "check-in" || routine.managed === "morning-brief" ? (
           // Managed check-ins / morning brief: edited from the assistant's details panel.
-          <article className="routine-card routine-managed" key={routine.id}>
+          <article
+            className="routine-card routine-managed my-4 rounded-xl border border-line p-[18px] [&_h4]:mt-0 [&_h4]:mb-3 [&_h4]:text-[1.0625rem] [&_h4]:leading-[1.4] [&_p]:text-[0.8125rem] [&_p]:whitespace-pre-wrap [&_p]:[overflow-wrap:anywhere]"
+            key={routine.id}
+          >
             <h4>{routine.name}</h4>
-            <dl className="routine-meta">
+            <dl className="routine-meta m-0 grid gap-1.5 text-sm leading-[1.5] [&>div]:flex [&>div]:flex-wrap [&>div]:gap-x-3 [&>div]:gap-y-1.5 [&_code]:font-mono [&_code]:text-[inherit] [&_dd]:m-0 [&_dd]:min-w-0 [&_dd]:[overflow-wrap:anywhere] [&_dt]:min-w-[5rem] [&_dt]:text-muted-text">
               <div>
                 <dt>Schedule</dt>
                 <dd>
@@ -195,9 +198,12 @@ export function RoutineManager({
             )}
           </article>
         ) : (
-          <article className="routine-card" key={routine.id}>
+          <article
+            className="routine-card my-4 rounded-xl border border-line p-[18px] [&_h4]:mt-0 [&_h4]:mb-3 [&_h4]:text-[1.0625rem] [&_h4]:leading-[1.4] [&_p]:text-[0.8125rem] [&_p]:whitespace-pre-wrap [&_p]:[overflow-wrap:anywhere]"
+            key={routine.id}
+          >
             <h4>{routine.name}</h4>
-            <dl className="routine-meta">
+            <dl className="routine-meta m-0 grid gap-1.5 text-sm leading-[1.5] [&>div]:flex [&>div]:flex-wrap [&>div]:gap-x-3 [&>div]:gap-y-1.5 [&_code]:font-mono [&_code]:text-[inherit] [&_dd]:m-0 [&_dd]:min-w-0 [&_dd]:[overflow-wrap:anywhere] [&_dt]:min-w-[5rem] [&_dt]:text-muted-text">
               <div>
                 <dt>Schedule</dt>
                 <dd>
@@ -208,7 +214,13 @@ export function RoutineManager({
               <div>
                 <dt>Status</dt>
                 <dd>
-                  <span className={routine.enabled ? "routine-status" : "routine-status paused"}>
+                  <span
+                    className={
+                      routine.enabled
+                        ? "routine-status"
+                        : "routine-status paused inline-block rounded-full border border-line bg-rail px-2 py-px font-semibold text-muted-text"
+                    }
+                  >
                     {routine.enabled ? "Active" : "Paused"}
                   </span>
                 </dd>
@@ -239,7 +251,7 @@ export function RoutineManager({
                 {routine.lastError || routine.lastDeliveryError}
               </p>
             )}
-            <p className="routine-prompt">{routine.prompt}</p>
+            <p className="routine-prompt my-3 text-[0.9375rem] leading-[1.6]">{routine.prompt}</p>
             <RoutineEnhancements
               key={`${bootstrap.user.id}:${routine.id}`}
               routine={routine}
@@ -248,7 +260,7 @@ export function RoutineManager({
               onOpenResults={onOpenRoutine ? () => onOpenRoutine(botId, routine.id) : undefined}
             />
             {editPreferences && (
-              <label className="checkbox-label routine-chat-toggle">
+              <label className="checkbox-label routine-chat-toggle mt-1 mb-3 items-start [&_input[type='checkbox']]:mt-[3px] [&_small]:text-xs [&_span]:grid [&_span]:gap-0.5">
                 <Input
                   type="checkbox"
                   checked={!runsHidden(preferences, botId, routine.id)}
@@ -270,7 +282,7 @@ export function RoutineManager({
                 </span>
               </label>
             )}
-            <div className="actions routine-management-actions">
+            <div className="actions routine-management-actions mt-4 mb-0 gap-2.5 border-t border-line pt-4">
               <Button
                 disabled={busy}
                 onClick={() =>
@@ -430,7 +442,7 @@ export function RoutineManager({
             required
             value={form.schedule}
             onChange={(e) => setForm({ ...form, schedule: e.target.value })}
-            className="routine-schedule"
+            className="routine-schedule font-mono"
             placeholder="Cron, interval (every 30m), or ISO time"
           />
         </label>

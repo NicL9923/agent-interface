@@ -294,7 +294,7 @@ describe("durable queue", () => {
     const store = open();
     const { queue } = store;
     const seen: string[] = [];
-    const unwatch = store.watchQueue((botId) => seen.push(botId));
+    const unwatch = store.queue.watch((botId) => seen.push(botId));
 
     // Unrelated conversation version bumps must not fire queue watchers.
     queue.bumpVersion("family");
@@ -374,8 +374,8 @@ async function setup(capabilities?: Runtime["capabilities"]) {
       if (!capability.supported) throw httpError(409, capability.reason ?? `${key} is unavailable`);
     },
   });
-  store.savePresentation("private", { shared: false, ownerId: "local-one" });
-  store.savePresentation("legacy", { shared: false });
+  store.presentations.savePresentation("private", { shared: false, ownerId: "local-one" });
+  store.presentations.savePresentation("legacy", { shared: false });
   return {
     app,
     store,
@@ -433,7 +433,7 @@ describe("queue routes", () => {
     expect(moved.json()).toMatchObject({ id: c.id, position: a.position });
 
     const token = randomBytes(32).toString("base64url");
-    store.nativeSession(hash(token), "local-two", Date.now() + 60_000);
+    store.accounts.nativeSession(hash(token), "local-two", Date.now() + 60_000);
     const promoted = await app.inject({
       method: "POST",
       url: `${queuePath()}/${b.id}/send-now`,
@@ -627,7 +627,7 @@ describe("queue routes", () => {
       return capabilitiesFixture({ chat: { supported: allowed, reason: "Chat is unavailable" } });
     });
     const sharePrivately = () =>
-      store.savePresentation("family", { shared: false, ownerId: "local-one" });
+      store.presentations.savePresentation("family", { shared: false, ownerId: "local-one" });
     const item = enqueue(queue, "First");
     const url = `${queuePath()}/${item.id}/send-now`;
     const blocked = await app.inject({ method: "POST", url, headers: member });

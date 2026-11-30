@@ -9,12 +9,11 @@ import { Icon } from "./Icon";
 import { ProviderIcon } from "./ProviderIcon";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
-import "./model-selector.css";
 import { FormMessage } from "./ui/form-message";
+import { cn } from "../lib/utils";
 
 const identity = (choice: ModelChoice) =>
   JSON.stringify([choice.harness || "", choice.provider, choice.model]);
-const legacyIdentity = (choice: ModelChoice) => JSON.stringify([choice.provider, choice.model]);
 const matchesProvider = (provider: ModelProvider, id: string) =>
   provider.id === id || provider.aliases?.includes(id);
 const providerKey = (provider: ModelProvider) => `${provider.harness || ""}:${provider.id}`;
@@ -278,17 +277,9 @@ export function ModelSelector({
 
   const toggleFavorite = async (choice: ModelChoice) => {
     if (savingFavorite) return;
-    const isFav = favorites.some(
-      (item) =>
-        identity(item) === identity(choice) ||
-        (!item.harness && legacyIdentity(item) === legacyIdentity(choice)),
-    );
+    const isFav = favorites.some((item) => identity(item) === identity(choice));
     const next = isFav
-      ? favorites.filter(
-          (item) =>
-            identity(item) !== identity(choice) &&
-            !(!item.harness && legacyIdentity(item) === legacyIdentity(choice)),
-        )
+      ? favorites.filter((item) => identity(item) !== identity(choice))
       : [
           ...favorites,
           choice.harness ? choice : { provider: choice.provider, model: choice.model },
@@ -353,24 +344,26 @@ export function ModelSelector({
         : provider.name;
     return (
       <div
-        className="model-option"
+        className="model-option flex min-w-0 items-stretch gap-[3px]"
         key={`${showProvider ? "fav:" : ""}${providerKey(provider)}:${model.id}`}
       >
         <Button
-          className="model-choice"
+          className="model-choice flex min-h-[44px] min-w-0 flex-1 items-center justify-between gap-2 rounded-lg border-0 bg-transparent px-2.5 py-[9px] text-left font-normal hover:enabled:bg-accent-soft aria-pressed:bg-accent-soft aria-pressed:text-brand aria-pressed:[&_small]:text-inherit data-[unavailable='true']:disabled:cursor-not-allowed data-[unavailable='true']:disabled:bg-transparent data-[unavailable='true']:disabled:text-muted-text data-[unavailable='true']:disabled:opacity-100 [&>.icon]:shrink-0 [&_small]:text-[0.8125rem] [&_small]:text-muted-text"
           aria-pressed={selected}
           data-unavailable={!model.available || undefined}
           disabled={rowDisabled}
           onClick={() => onChange(choice)}
         >
-          <span className="model-choice-copy">
-            <span className="model-name-row">
+          <span className="model-choice-copy grid min-w-0 gap-[3px]">
+            <span className="model-name-row inline-flex min-w-0 flex-wrap items-center gap-1.5 [&>svg]:shrink-0 [&>svg]:text-muted-text">
               {showProvider && (
                 <ProviderIcon provider={provider.id} harness={provider.harness} size={14} />
               )}
-              <span className="model-name">{model.name}</span>
+              <span className="model-name [overflow-wrap:anywhere]">{model.name}</span>
               {isCrossHarness && model.available && (
-                <span className="model-badge">New session</span>
+                <span className="model-badge inline-flex items-center whitespace-nowrap rounded-full border border-line px-1.5 py-px text-[0.6875rem] font-semibold text-muted-text">
+                  New session
+                </span>
               )}
             </span>
             {showProvider && <small>{providerSubtitle}</small>}
@@ -379,7 +372,7 @@ export function ModelSelector({
           {selected && <Icon name="check" size={18} />}
         </Button>
         <Button
-          className="model-favorite"
+          className="model-favorite grid min-h-[44px] w-[44px] shrink-0 place-items-center rounded-lg border-0 bg-transparent p-0 text-muted-text hover:enabled:bg-accent-soft data-[favorite='true']:text-brand"
           data-favorite={favorite || undefined}
           aria-label={`${favorite ? "Remove" : "Add"} ${model.name} ${favorite ? "from" : "to"} favorites`}
           disabled={savingFavorite || (favorites.length >= 100 && !favorite)}
@@ -391,14 +384,24 @@ export function ModelSelector({
     );
   };
 
+  const pillClass =
+    "model-provider-pill inline-flex min-h-8 cursor-pointer items-center gap-[5px] rounded-full border border-line bg-surface px-2.5 py-1 text-[0.8125rem] font-medium text-muted-text hover:enabled:border-brand hover:enabled:bg-accent-soft hover:enabled:text-ink aria-pressed:border-brand aria-pressed:bg-accent-soft aria-pressed:font-semibold aria-pressed:text-brand";
   const showFilterPills = allProviders.length >= 2 && !query;
   const content = (
-    <div className="model-picker-content" ref={listRef} onKeyDown={handleKeyDown}>
-      <div className="model-search-row">
-        <label className="model-search">
+    <div
+      className={cn(
+        "model-picker-content max-h-[min(440px,55dvh)] overflow-y-auto overscroll-contain border-t border-line p-3",
+        inline && "max-h-none overflow-visible border-t-0 p-0",
+      )}
+      ref={listRef}
+      onKeyDown={handleKeyDown}
+    >
+      <div className="model-search-row mb-2 flex items-center gap-1.5">
+        <label className="model-search m-0 min-w-0 flex-1">
           <span className="sr-only">Search models</span>
           <Input
             type="search"
+            className="min-h-[44px] p-2.5 text-sm tablet:[font-size:max(16px,1rem)]"
             value={search}
             placeholder="Search models, providers, or IDs"
             onChange={(event) => setSearch(event.target.value)}
@@ -413,7 +416,7 @@ export function ModelSelector({
         </label>
         {!error && !!allProviders.length && (
           <Button
-            className="model-refresh"
+            className="model-refresh m-0 grid min-h-[44px] w-[44px] shrink-0 place-items-center p-0"
             aria-label="Refresh models"
             title="Refresh models"
             disabled={loading || refreshing}
@@ -426,10 +429,14 @@ export function ModelSelector({
         )}
       </div>
       {showFilterPills && (
-        <div className="model-provider-pills" role="group" aria-label="Filter by provider">
+        <div
+          className="model-provider-pills mb-2.5 flex flex-wrap gap-1.5"
+          role="group"
+          aria-label="Filter by provider"
+        >
           <button
             type="button"
-            className="model-provider-pill"
+            className={pillClass}
             aria-pressed={effectiveFilter === "all"}
             onClick={() => setActiveProvider("all")}
           >
@@ -442,7 +449,7 @@ export function ModelSelector({
               <button
                 key={key}
                 type="button"
-                className="model-provider-pill"
+                className={pillClass}
                 aria-pressed={effectiveFilter === key}
                 onClick={() => setActiveProvider(key)}
               >
@@ -454,7 +461,11 @@ export function ModelSelector({
         </div>
       )}
       <p
-        className={loading || emptyMessage ? "muted model-status" : "sr-only"}
+        className={
+          loading || emptyMessage
+            ? "muted model-status text-sm leading-normal [.settings-content_&]:leading-[1.55]"
+            : "sr-only"
+        }
         role="status"
         aria-atomic="true"
       >
@@ -468,8 +479,8 @@ export function ModelSelector({
       )}
       {favoriteError && <FormMessage tone="error">{favoriteError}</FormMessage>}
       {favoriteChoices.length > 0 && (
-        <div className="model-favorites">
-          <h3>Favorites</h3>
+        <div className="model-favorites pb-3">
+          <h3 className="m-0 mb-1.5 text-[0.8125rem]">Favorites</h3>
           {favoriteChoices.map(({ provider, model }) => row(provider, model, true))}
         </div>
       )}
@@ -487,41 +498,48 @@ export function ModelSelector({
             : provider.name;
         return (
           <details
-            className="model-provider"
+            className="model-provider border-t border-line open:[&>summary>.icon]:rotate-90"
             key={`${providerKey(provider)}:${!!query}:${effectiveFilter}`}
             open={query || effectiveFilter !== "all" || isCurrentProvider ? true : undefined}
           >
-            <summary>
+            <summary className="flex min-h-12 cursor-pointer list-none items-center gap-2 px-0.5 py-2 font-semibold [&::-webkit-details-marker]:hidden [&>small]:text-[0.8125rem] [&>small]:font-normal [&>small]:text-muted-text [&>svg]:shrink-0">
               <Icon name="chevron" size={16} />
               <ProviderIcon provider={provider.id} harness={provider.harness} size={16} />
-              <span className="model-provider-heading">
-                <span className="model-provider-title">{headingTitle}</span>
+              <span className="model-provider-heading grid min-w-0 flex-1 gap-0.5">
+                <span className="model-provider-title [overflow-wrap:anywhere]">
+                  {headingTitle}
+                </span>
                 {provider.connection?.accountLabel && (
-                  <small className="model-provider-account">
+                  <small className="model-provider-account truncate text-xs font-normal text-muted-text">
                     {provider.connection.accountLabel}
                   </small>
                 )}
               </span>
               {isCrossHarness && badge.state === "connected" && (
-                <span className="model-badge">New session</span>
+                <span className="model-badge inline-flex items-center whitespace-nowrap rounded-full border border-line px-1.5 py-px text-[0.6875rem] font-semibold text-muted-text">
+                  New session
+                </span>
               )}
               {badge.state !== "connected" && (
-                <span className="model-provider-state" data-state={badge.state}>
+                <span
+                  className="model-provider-state whitespace-nowrap rounded-full border border-line px-[7px] py-0.5 text-xs font-medium text-muted-text"
+                  data-state={badge.state}
+                >
                   {badge.label}
                 </span>
               )}
               <small>{provider.models.length}</small>
             </summary>
             {canConnect && (
-              <div className="model-provider-connect-bar">
-                <p className="muted">
+              <div className="model-provider-connect-bar mt-1 mb-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-2 rounded-[10px] border border-line bg-surface px-3 py-2.5">
+                <p className="muted m-0 min-w-[160px] flex-1 text-[0.8125rem] leading-[1.45]">
                   {provider.connection?.reason ||
                     provider.warning ||
                     `Connect ${harnessLabel(provider.harness!)} to use these models.`}
                 </p>
                 <Button
                   type="button"
-                  className="primary model-provider-connect-btn"
+                  className="primary model-provider-connect-btn min-h-9 px-3 py-1.5 text-[0.8125rem]"
                   disabled={disabled}
                   onClick={() => onConnectProvider!(provider.harness!, provider)}
                 >
@@ -530,11 +548,13 @@ export function ModelSelector({
               </div>
             )}
             {!canConnect && provider.warning && (
-              <p className="muted model-warning">{provider.warning}</p>
+              <p className="muted model-warning mx-2 mt-1 mb-2.5 text-sm leading-[1.55] [overflow-wrap:anywhere]">
+                {provider.warning}
+              </p>
             )}
             {provider.models.map((model) => row(provider, model))}
             {provider.models.length === 0 && !canConnect && (
-              <p className="muted model-warning">
+              <p className="muted model-warning mx-2 mt-1 mb-2.5 text-sm leading-[1.55] [overflow-wrap:anywhere]">
                 No models reported. Check this provider's connection.
               </p>
             )}
@@ -542,7 +562,7 @@ export function ModelSelector({
         );
       })}
       {!loading && !error && allProviders.length === 0 && (
-        <div className="model-empty-actions">
+        <div className="model-empty-actions mt-2 flex flex-wrap gap-2">
           <Button onClick={() => setRetry((n) => n + 1)}>Retry loading models</Button>
           {onConnectProvider && (
             <Button
@@ -568,19 +588,22 @@ export function ModelSelector({
 
   if (inline)
     return (
-      <section className="model-selector inline" aria-label="Choose a model">
+      <section
+        className="model-selector model-selector-inline m-0 min-w-0"
+        aria-label="Choose a model"
+      >
         {content}
       </section>
     );
 
   return (
-    <section className="model-selector" aria-labelledby={labelId}>
-      <span className="model-label" id={labelId}>
+    <section className="model-selector my-[18px] min-w-0" aria-labelledby={labelId}>
+      <span className="model-label mb-[7px] block font-semibold" id={labelId}>
         Model
       </span>
-      <details className="model-picker">
-        <summary>
-          <span className="model-picker-summary-main">
+      <details className="model-picker rounded-xl border border-line bg-surface open:[&>summary>.icon]:rotate-90 [&_small]:text-muted-text [&_strong]:[overflow-wrap:anywhere] [&_summary:focus-visible]:rounded-lg [&_summary:focus-visible]:outline-[3px] [&_summary:focus-visible]:outline-brand [&_summary:focus-visible]:outline-offset-2">
+        <summary className="flex min-h-[62px] cursor-pointer list-none items-center justify-between gap-3 px-3.5 py-2.5 [&::-webkit-details-marker]:hidden">
+          <span className="model-picker-summary-main flex min-w-0 items-center gap-2.5 [&>span]:grid [&>span]:min-w-0 [&>span]:gap-[3px] [&>svg]:shrink-0 [&>svg]:text-muted-text">
             <ProviderIcon provider={value.provider} harness={effectiveHarness} size={18} />
             <span>
               <strong>{selectedModelDisplay}</strong>
@@ -595,11 +618,11 @@ export function ModelSelector({
         !loading &&
         !error &&
         !selectedProvider?.models.some((model) => model.id === value.model) && (
-          <p className="muted model-saved-note">
+          <p className="muted model-saved-note text-sm leading-[1.55] [overflow-wrap:anywhere]">
             Your saved model is kept. It was not included in the current model catalog.
           </p>
         )}
-      <p className="muted model-saved-note">
+      <p className="muted model-saved-note text-sm leading-[1.55] [overflow-wrap:anywhere]">
         Model choices come from your connected providers. Star models to keep them handy.
       </p>
     </section>

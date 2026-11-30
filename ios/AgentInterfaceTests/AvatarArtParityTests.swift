@@ -88,14 +88,10 @@ final class AvatarArtParityTests: XCTestCase {
           radius: face.radius ?? AvatarMotion.faceRadius, top: face.top, hat: face.hat), id)
     }
   }
-  /// Web paths the app draws another way. The scan in tests/avatar-art-parity.test.ts picks up the
-  /// "M" that starts the web's morph polygon. The four state-badge glyphs are SF Symbols in
-  /// AvatarView's badge; neither app badges a lost connection any more, and the web keeps that
-  /// glyph's path only in `StateGlyph`.
+  /// Web paths the app draws another way. The three state-badge glyphs are SF Symbols in
+  /// AvatarView's badge.
   private static let drawnOtherwise: Set<String> = [
-    "M",
     "M4 8.4 L6.9 11.2 L12.2 5.2",
-    "M5.8 6.1 Q5.9 3.6 8.1 3.6 Q10.4 3.7 10.4 5.8 Q10.4 7.4 8.1 8.3 V9.3",
     "M6 4.5 V11.5 M10 4.5 V11.5",
     "M8 3.8 V8.8",
   ]

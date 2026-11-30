@@ -43,32 +43,8 @@ export interface UsageAccount extends Omit<AccountSnapshot, "identity" | "transi
 
 export interface AccountUsageOverview {
   accounts: UsageAccount[];
-  /** Assistants whose accounts Hermes could not list. */
+  /** Assistants whose accounts could not be listed. */
   unavailableBots: string[];
-}
-
-export type ResetStatus =
-  | "reset"
-  | "nothing_to_reset"
-  | "no_credit"
-  | "already_redeemed"
-  | "not_exhausted"
-  | "no_credits_banked"
-  | "unavailable"
-  | "uncertain";
-
-export interface ResetOutcome {
-  status: ResetStatus;
-  /** The add-on's fixed sentence for the status. Never Hermes's or the provider's words. */
-  message: string;
-  /** Banked resets left, or null when ChatGPT could not be asked after the reset. */
-  availableCount: number | null;
-  windowsReset: number;
-}
-
-/** The account after a reset attempt, when Hermes could read it again. */
-export interface ResetResult extends ResetOutcome {
-  account?: UsageAccount;
 }
 
 /** The most-used limit that stops the whole account, else any limit; null when none reports a percentage. */
@@ -83,16 +59,9 @@ export function tightestWindow(account: Pick<UsageAccount, "windows">): UsageWin
   );
 }
 
-/** Bars warn at half used and alarm at 80% used, the cutoffs Hermes's own pickers use. */
+/** Bars warn at half used and alarm at 80% used. */
 export function usageLevel(usedPercent: number): "ok" | "warn" | "alarm" {
   return usedPercent >= 80 ? "alarm" : usedPercent >= 50 ? "warn" : "ok";
-}
-
-/** A reset restores the whole allowance, so one spent before any limit is used up wastes most of it. */
-export function resetWouldBeWasted(account: Pick<UsageAccount, "windows">) {
-  return !account.windows.some(
-    (window) => window.scope === "account" && (window.usedPercent ?? 0) >= 100,
-  );
 }
 
 const names: Record<string, string> = {
@@ -107,7 +76,7 @@ const names: Record<string, string> = {
   antigravity: "Antigravity",
   xai: "Grok",
 };
-/** The account's name as people know it: ChatGPT for Hermes's `openai-codex` sign-in, else the slug in words. */
+/** The account's name as people know it: ChatGPT for `openai-codex`, else the slug in words. */
 export function accountName(provider: string) {
   return (
     names[provider] ??
@@ -141,28 +110,4 @@ export function usageSummary(accounts: UsageAccount[]) {
   return top
     ? `${accountName(top.account.provider)} · ${Math.round(top.window!.usedPercent!)}% of ${top.window!.label.toLowerCase()}`
     : null;
-}
-
-const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? "" : "s"}`;
-/** What happened to a reset, in the app's words. Hermes's own words only where the app has none. */
-export function resetOutcomeMessage(result: ResetOutcome) {
-  switch (result.status) {
-    case "reset":
-      return result.availableCount === null
-        ? "Limits reset."
-        : `Limits reset. ${plural(result.availableCount, "banked reset")} left.`;
-    case "nothing_to_reset":
-      return "Nothing needed resetting, so no reset was used.";
-    case "already_redeemed":
-      return "That reset was already used. No other reset was spent.";
-    case "no_credit":
-    case "no_credits_banked":
-      return "This account has no banked resets.";
-    case "not_exhausted":
-      return "Not reset: no limit is used up yet, so a reset would be wasted.";
-    case "unavailable":
-      return "ChatGPT did not confirm the reset. Refresh to see whether it went through before trying again.";
-    case "uncertain":
-      return "ChatGPT did not answer after the reset was sent. Try again: it goes as the same request, so it cannot spend a second reset.";
-  }
 }

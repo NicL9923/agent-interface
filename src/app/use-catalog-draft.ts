@@ -1,15 +1,15 @@
 import { useEffect, useRef, useState } from "react";
 import { request } from "../client-api";
-import type { Skill, Tool } from "../shared/types";
+import type { Skill } from "../shared/types";
 
-export type CatalogKind = "tools" | "skills";
-type CatalogItem = Tool | Skill;
-const enabled = (item: CatalogItem) => item.enabled || ("required" in item && !!item.required);
+export type CatalogKind = "skills";
+type CatalogItem = Skill;
+const enabled = (item: CatalogItem) => item.enabled || !!item.required;
 const enabledKey = (items: CatalogItem[]) =>
   items
     .filter(enabled)
     .map((item) => item.id)
-    .sort()
+    .sort((a, b) => a.localeCompare(b))
     .join("\n");
 
 /**

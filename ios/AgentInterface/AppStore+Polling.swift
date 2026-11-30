@@ -344,7 +344,7 @@ extension AppStore {
         // not say, Hermes is down and it lists no one.
         if let previous = bootstrap, previous.user.id == value.user.id {
           let carried = carryActivity(value.bots, from: previous.bots)
-          let knowsNoRoster = value.rosterUnknown ?? (!value.connection.connected && value.bots.isEmpty)
+          let knowsNoRoster = !value.connection.connected && value.bots.isEmpty
           value.bots = knowsNoRoster ? previous.bots : carried
           let listed = Set(value.bots.map(\.id))
           if cached {

@@ -577,10 +577,6 @@ export function createNativeVaultService({
         }
         return { status: "expired" };
       }
-      case "source":
-      case "unlock":
-      case "lock":
-        throw new Conflict("External password managers are not configured on this server.");
     }
   }
 

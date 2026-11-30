@@ -110,7 +110,6 @@ beforeEach(() => {
   conversation = {
     botId: "shared",
     sessionId: "live",
-    approvals: [],
     files: [],
     activity: { state: "idle" },
     earlier: 0,
@@ -201,10 +200,14 @@ describe("routine runs in the conversation", () => {
     await render();
     // The brief's run is the delivered message; the transcript shows it once.
     expect(order()).toEqual(["run:c1", "q1", "a1", "d1", "run:c2", "q2", "a2", "run:s1"]);
-    expect(cards().map((card) => card.className)).toEqual([
-      "routine-run run-failed",
-      "routine-run run-succeeded",
-      "routine-run run-running",
+    expect(
+      cards().map((card) =>
+        [...card.classList].filter((name) => name === "routine-run" || name.startsWith("run-")),
+      ),
+    ).toEqual([
+      ["routine-run", "run-failed"],
+      ["routine-run", "run-succeeded"],
+      ["routine-run", "run-running"],
     ]);
     // Collapsed: the name, a visible word for runs that need a look, a spoken one otherwise, and one line of output.
     const [failed, valid, running] = cards();
@@ -305,9 +308,9 @@ describe("routine runs in the conversation", () => {
     );
     await advance(15_000);
     expect(reads()).toBeGreaterThan(before);
-    expect(container.querySelector('[data-run-id="s1"]')!.className).toBe(
-      "routine-run run-succeeded",
-    );
+    const settledCard = container.querySelector('[data-run-id="s1"]')!;
+    expect(settledCard.classList.contains("routine-run")).toBe(true);
+    expect(settledCard.classList.contains("run-succeeded")).toBe(true);
     const settled = reads();
     conversation = {
       ...conversation,

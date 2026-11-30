@@ -4,13 +4,11 @@ import type { Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { preferenceServer } from "./helpers/preference-server";
 import { App } from "../src/App";
-import { preloadBotMenu } from "../src/app/BotMenu";
 import { api, ApiError, uploadFile, write } from "../src/client-api";
 import { takeHeartbeats } from "./helpers/request-mock";
 import { defaultPreferences } from "../src/shared/types";
 import type { Bootstrap, Conversation, Message, Preferences } from "../src/shared/types";
 import { FakeEventSource } from "./fake-event-source";
-import { clearDecline } from "../src/app/decline-handoff";
 import { contentHash } from "../src/app/draft-merge";
 import { authEpochKey } from "../src/app/storage";
 import { OUTAGE_GRACE_MS } from "../src/app/outage";
@@ -73,7 +71,6 @@ let root: Root;
 
 beforeEach(() => {
   // A decline in one test would otherwise still be waiting for the next message in the next.
-  clearDecline("shared");
   vi.useFakeTimers();
   vi.clearAllMocks();
   FakeEventSource.reset();
@@ -88,7 +85,6 @@ beforeEach(() => {
   conversation = {
     botId: "shared",
     messages: [],
-    approvals: [],
     files: [],
     activity: { state: "interrupted", runId: "old-run" },
   };
@@ -194,13 +190,13 @@ describe("conversation state", () => {
     });
   });
 
-  it("reopens a refused household stream at the fallback interval", async () => {
+  it("reopens a refused household stream after failure", async () => {
     await render();
     const stream = [...FakeEventSource.streams].find(
       (stream) => stream.url === "/api/events?ping=10",
     )!;
     await act(async () => stream.fail());
-    await advance(45_000);
+    await advance(20_000);
     expect(FakeEventSource.created.filter((url) => url === "/api/events?ping=10")).toHaveLength(2);
   });
   it("refreshes bootstrap on a household roster notice", async () => {
@@ -1139,11 +1135,6 @@ describe("conversation state", () => {
       for (const stream of FakeEventSource.streams) stream.emit("ping", "10");
     });
     await advance(2000);
-    // The row menu loads once after first paint and swaps the row's contents when it lands. Without this wait, a run that starts cold
-    // sees the swap land in real time somewhere in the six minutes, and a run after another test does not.
-    await act(async () => {
-      await preloadBotMenu();
-    });
     // React gives an element new props whenever the component that renders it renders again. Sidebar and Conversation are memoized, so an
     // app render that reaches no avatar still gives the shell, which App renders itself, new props. Avatars are not memoized, so a render
     // from above them gives their wrapper new props, and a remount a new element. The reduced motion this file runs in holds them still.
@@ -1951,8 +1942,6 @@ describe("conversation state", () => {
     Object.defineProperty(image(), "naturalWidth", { value: 800 });
     Object.defineProperty(image(), "naturalHeight", { value: 600 });
     await act(async () => image().dispatchEvent(new Event("load")));
-    await act(async () => root.unmount());
-    await render();
     expect(frame().style.aspectRatio).toBe("800 / 600");
   });
 
@@ -2543,9 +2532,6 @@ describe("conversation state", () => {
           (item) => item.textContent,
         );
       expect(pinned()).toEqual(["Shared"]);
-      await act(async () => {
-        await preloadBotMenu();
-      });
       const row = container.querySelector<HTMLButtonElement>(".home-list .bot-row")!;
       expect(row.textContent).toContain("Pot roast tonight.");
       expect(row.querySelector("time")?.getAttribute("dateTime")).toBe(other.lastMessage.at);
@@ -2599,9 +2585,6 @@ describe("conversation state", () => {
 
   it("opens the pin menu on a held touch but not while the list scrolls", async () => {
     await render();
-    await act(async () => {
-      await preloadBotMenu();
-    });
     const row = container.querySelector<HTMLButtonElement>(".bot-row")!;
     const touch = (type: string, x: number, y: number) => {
       const event = new Event(type, { bubbles: true, cancelable: true });
@@ -2824,14 +2807,6 @@ describe("conversation state", () => {
           toolCall: { id: "worker", name: "delegate_task", status: "running" },
         },
       ],
-      approvals: [
-        {
-          id: "decision",
-          title: "Open the gate?",
-          detail: "Your decision needed",
-          status: "pending",
-        },
-      ],
     };
     await render();
     const bubbles = [
@@ -2856,7 +2831,6 @@ describe("conversation state", () => {
     expect(exchanges.querySelector("summary")?.textContent).toContain("2 bot messages");
     expect(exchanges.textContent).toContain("Check the gate.");
     expect(exchanges.textContent).toContain("I will check it.");
-    expect(container.querySelector(".approval-card")?.textContent).toContain("Open the gate?");
     await act(async () => {
       groups[0].setAttribute("open", "");
     });
@@ -3258,50 +3232,6 @@ describe("conversation state", () => {
       bootstrap.bots.pop();
       vi.mocked(write).mockReset().mockResolvedValue({});
     }
-  });
-
-  it("shows approval submission immediately, blocks duplicate decisions and allows retry after failure", async () => {
-    conversation = {
-      ...conversation,
-      approvals: [{ id: "approval", title: "Run action?", detail: "Details", status: "pending" }],
-    };
-    let reject!: (error: Error) => void;
-    vi.mocked(write).mockReturnValueOnce(
-      new Promise((_, fail) => {
-        reject = fail;
-      }),
-    );
-    await render();
-    const [approve, decline] = [
-      ...container.querySelectorAll<HTMLButtonElement>(".approval-card button"),
-    ];
-    await act(async () => approve.click());
-    expect(approve.textContent).toBe("Approving…");
-    expect(approve.querySelector(".spin")).not.toBeNull();
-    expect(approve.disabled).toBe(true);
-    expect(decline.disabled).toBe(true);
-    await act(async () => decline.click());
-    expect(write).toHaveBeenCalledOnce();
-    await act(async () => reject(new ApiError("Could not send decision", 400)));
-    expect(approve.disabled).toBe(false);
-    expect(decline.disabled).toBe(false);
-    expect(container.textContent).toContain("Could not send decision");
-    vi.mocked(write).mockResolvedValueOnce({});
-    await act(async () => decline.click());
-    // Declined, the card folds to one line and the message box asks what to do instead.
-    expect(container.querySelector(".approval-card")?.textContent).toBe(
-      "Declined. Shared stopped that step.",
-    );
-    expect(container.querySelector(".approval-card button")).toBeNull();
-    await act(async () => {
-      vi.advanceTimersToNextFrame();
-    });
-    const message = container.querySelector<HTMLTextAreaElement>("#message")!;
-    expect([message.placeholder, document.activeElement]).toEqual([
-      "Tell Shared what to do instead",
-      message,
-    ]);
-    vi.mocked(write).mockReset().mockResolvedValue({});
   });
 
   it("replaces inline thinking with the final reply when work completes", async () => {

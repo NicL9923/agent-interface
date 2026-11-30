@@ -5,7 +5,6 @@ import type { FileRef, SavedDraft } from "../shared/types";
 import { routeUrl, type ApiResponse } from "../shared/api";
 import { ApiError, pollWhileVisible, request, uploadFile, write } from "../client-api";
 import { contentHash, mergeDraft, nextSeq, savedDraft } from "./draft-merge";
-import { rememberImageSize } from "./image-sizes";
 import { needsPreparation, optimizeImage } from "../image-upload";
 import { draftKey, isSentCopy, localRead, localSave, sameDraft } from "./storage";
 import type { Draft, LocalUpload, Pending } from "./storage";
@@ -350,12 +349,6 @@ export function useDraft({
         ))
       )
         return;
-      // The shrunk size is known without waiting for the chip's picture to load.
-      if (item.dimensions)
-        rememberImageSize(result.id, {
-          naturalWidth: item.dimensions.width,
-          naturalHeight: item.dimensions.height,
-        });
       if (item.preview)
         setPreviews((current) => ({
           ...current,
@@ -462,19 +455,6 @@ export function useDraft({
     setRefusals((current) =>
       current.filter((entry) => entry.botId !== botId || entry.userId !== userId),
     );
-  const clearUploads = () => {
-    setRefusals([]);
-    controllers.current.forEach((controller) => controller.abort());
-    controllers.current.clear();
-    setUploads((current) => {
-      current.forEach((item) => item.preview && URL.revokeObjectURL(item.preview));
-      return [];
-    });
-    setPreviews((current) => {
-      Object.values(current).forEach((item) => URL.revokeObjectURL(item.url));
-      return {};
-    });
-  };
   const latest = useRef({ uploads, previews });
   latest.current = { uploads, previews };
   useEffect(
@@ -526,7 +506,6 @@ export function useDraft({
     upload,
     retryUpload,
     cancelUpload,
-    clearUploads,
   };
 }
 export function useDraftPersistence({

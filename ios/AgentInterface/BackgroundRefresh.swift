@@ -95,23 +95,12 @@ import WidgetKit
       let scope = AppStore.scope(server: api.baseURL, userId: bootstrap.user.id)
       let stored = WidgetSnapshotStore.read(from: snapshotURL)
       if let stored, stored.generatedAt > started { return false }
-      // Carry forward known pending approval IDs for the same account scope from LiveActivityController
-      // and the prior snapshot so background refresh never strips Decline metadata without making an
-      // extra network round-trip. Never copy stale runIds across lean refreshes: run A may have ended
-      // and run B started, so Stop is offered only when live activity confirms the current runId.
-      var pendingApprovals = LiveActivityController.shared.latestApprovals(for: scope)
-      if let stored, stored.scope == scope {
-        for prev in stored.assistants {
-          if prev.activity == "waiting", let ap = prev.approvalId, !ap.isEmpty, pendingApprovals[prev.id] == nil {
-            pendingApprovals[prev.id] = ap
-          }
-        }
-      }
+      // Never copy stale runIds across lean refreshes: run A may have ended and run B started,
+      // so Stop is offered only when live activity confirms the current runId.
       let snapshot = WidgetSnapshot(
         bootstrap: bootstrap,
         scope: scope,
-        at: started,
-        pendingApprovals: pendingApprovals
+        at: started
       )
       if WidgetSnapshotStore.write(snapshot, to: snapshotURL) { WidgetCenter.shared.reloadAllTimelines() }
       watchBridge.sync(snapshot)

@@ -2,7 +2,6 @@ import {
   botFixture,
   capabilitiesFixture,
   experienceRequester,
-  toolFixture,
 } from "./helpers/runtime-fixtures.js";
 import type { HistoryPage } from "../src/shared/discovery.js";
 import Fastify from "fastify";
@@ -91,7 +90,6 @@ async function setup() {
       },
     ],
     routineResults,
-    tools: async () => [toolFixture({ id: "browser", enabled: false }), toolFixture()],
     capabilities: async () => capabilitiesFixture({ uploads: { supported: true } }),
     setRoutineEnabled,
     stopRoutineRun,
@@ -269,7 +267,7 @@ it("stops a running routine for someone who can see it, and leaves its schedule 
     (await stop("routine", { cookie: s.headers.cookie, origin: s.headers.origin })).statusCode,
   ).toBe(403);
   // A trial run is exactly a run someone may want to stop, so its edit lock does not apply.
-  s.store.rememberRoutineTrial("trial-request", "one", "routine", "shared");
+  s.store.routines.rememberRoutineTrial("trial-request", "one", "routine", "shared");
   s.experienceRequest.mockImplementation((async () => ({
     requestId: "trial-request",
     routineId: "routine",
@@ -287,11 +285,6 @@ it("stops a running routine for someone who can see it, and leaves its schedule 
     ).statusCode,
   ).toBe(409);
   expect((await stop("routine")).statusCode).toBe(200);
-});
-it("offers only enabled tool starters and always leaves sending to the composer", async () => {
-  const s = await setup();
-  const response = await s.app.inject({ url: "/api/bots/shared/starters", headers: s.headers });
-  expect(response.json().map((row: any) => row.id)).toEqual(["meals", "document", "server"]);
 });
 
 it("locates a live reply before saving and re-resolves an old saved pointer on opening", async () => {
@@ -344,7 +337,7 @@ it("locates a live reply before saving and re-resolves an old saved pointer on o
 });
 it("redacts a hidden assistant named only where flattening would drop it, such as a link address", async () => {
   const s = await setup();
-  s.store.savePresentation("private", { shared: false, ownerId: "two" });
+  s.store.presentations.savePresentation("private", { shared: false, ownerId: "two" });
   const original = s.experienceRequest.getMockImplementation()!;
   s.experienceRequest.mockImplementation((async (input: { operation: string; profile: string }) =>
     input.operation === "search"

@@ -3,7 +3,6 @@ import type { KeyboardEvent } from "react";
 import type { AttentionRequest } from "../shared/types";
 import { request as apiRequest } from "../client-api";
 import { Icon } from "../components/Icon";
-import { reactAvatar } from "../components/avatar-attention";
 import {
   attentionAnchor,
   joinAnswer,
@@ -11,7 +10,6 @@ import {
   optionForKey,
   toggleOption,
 } from "./transcript-logic";
-import { optionLabel } from "../shared/recommended";
 
 type Question = NonNullable<AttentionRequest["questions"]>[number];
 /** One question's answer as the card holds it: chosen options, and the person's own words when they chose to write them. */
@@ -37,19 +35,7 @@ export function AttentionCard({
   onDone?: () => void;
   disconnected?: boolean;
 }) {
-  // Hermes's recommended option starts chosen for a single-choice question, so one tap or Enter sends it.
-  // Several picks are the person's to make, so a multi-select question starts empty.
-  const [drafts, setDrafts] = useState<Record<string, Draft>>(() =>
-    Object.fromEntries(
-      (request.questions ?? []).flatMap((question) =>
-        !question.multiple &&
-        question.recommended !== undefined &&
-        question.options?.[question.recommended] !== undefined
-          ? [[question.id, { ...empty, selected: [question.options[question.recommended]] }]]
-          : [],
-      ),
-    ),
-  );
+  const [drafts, setDrafts] = useState<Record<string, Draft>>({});
   const [busy, setBusy] = useState(false);
   const [settled, setSettled] = useState(false);
   const guidance = useId();
@@ -119,11 +105,11 @@ export function AttentionCard({
   };
   return (
     <article
-      className="approval-card attention-card"
+      className="approval-card attention-card mb-6 rounded-xl border border-line border-l-4 border-l-attention bg-raised p-[22px] phone:p-4 phone:[&_button]:min-h-[44px] [&_.actions_button]:inline-flex [&_.actions_button]:items-center [&_.actions_button]:justify-center [&_.actions_button]:gap-[7px] [&_h2]:text-lg [&_small]:text-[0.6875rem] [&_small]:leading-[1.5] [&_small]:text-muted-text [&_textarea]:min-h-[3.1rem] [&_textarea]:resize-y [&_textarea]:text-base [&_textarea]:leading-[1.55] [&_textarea]:font-normal [&_textarea::placeholder]:text-muted-text [&_textarea::placeholder]:opacity-100"
       ref={card}
       {...attentionAnchor(request.kind, request.id)}
     >
-      <p className="eyebrow">
+      <p className="eyebrow text-[0.6875rem] tracking-[0.06em]">
         {request.kind === "clarify" ? "A question for you" : "Action required"}
       </p>
       <h2>{request.title}</h2>
@@ -143,7 +129,6 @@ export function AttentionCard({
               .then(() => {
                 setSettled(true);
                 onDone?.();
-                reactAvatar(botId, "cheer");
               })
               .catch((error) => report(error.message))
               .finally(() => setBusy(false));
@@ -155,7 +140,11 @@ export function AttentionCard({
             // Every question carries its index, so moving on can focus a free-text one too.
             if (!options.length)
               return (
-                <label className="question-field" key={question.id} data-question={index}>
+                <label
+                  className="question-field my-6 grid gap-2 text-base font-semibold"
+                  key={question.id}
+                  data-question={index}
+                >
                   {question.prompt}
                   <textarea
                     rows={2}
@@ -175,7 +164,7 @@ export function AttentionCard({
             const name = `${request.id}:${question.id}`;
             return (
               <fieldset
-                className="question"
+                className="question my-6 min-w-0 border-0 p-0"
                 key={question.id}
                 disabled={settled}
                 data-question={index}
@@ -184,20 +173,26 @@ export function AttentionCard({
                   pointer.current = true;
                 }}
               >
-                <legend>
+                <legend className="mb-2.5 p-0 text-base font-semibold">
                   {question.prompt}
-                  {question.multiple && <span className="muted"> Choose any that apply.</span>}
+                  {question.multiple && (
+                    <span className="muted mt-1 block text-sm font-normal">
+                      {" "}
+                      Choose any that apply.
+                    </span>
+                  )}
                 </legend>
-                <div className="option-cards">
+                <div className="option-cards grid gap-2">
                   {[...options, null].map((option, position) => {
                     const checked = option === null ? draft.own : draft.selected.includes(option);
                     return (
                       <label
-                        className={`option-card${checked ? " checked" : ""}`}
+                        className={`option-card relative m-0 flex min-h-12 cursor-pointer flex-row items-center gap-3 rounded-xl border px-3.5 py-2.5 text-base transition-[border-color,background-color] duration-140 ease-out hover:border-brand has-[input:focus-visible]:outline-3 has-[input:focus-visible]:outline-brand has-[input:focus-visible]:outline-offset-2 ${checked ? "checked border-brand bg-accent-soft" : "border-line bg-surface"}`}
                         key={option === null ? "__own__" : `option:${option}`}
                       >
                         <input
                           type={kind}
+                          className="pointer-events-none absolute m-0 h-px w-px opacity-0"
                           name={name}
                           checked={checked}
                           onChange={() => {
@@ -206,19 +201,20 @@ export function AttentionCard({
                             choose(question, index, option, moveOn);
                           }}
                         />
-                        <span className="option-mark" aria-hidden="true">
+                        <span
+                          className={`option-mark grid h-5 w-5 flex-none place-items-center border-[1.5px] text-surface ${kind === "checkbox" ? "rounded-md" : "rounded-full"} ${checked ? "border-brand bg-brand" : "border-muted-text"}`}
+                          aria-hidden="true"
+                        >
                           {checked && <Icon name="check" size={14} />}
                         </span>
-                        <span className="option-label">
-                          {option === null
-                            ? "Write my own answer"
-                            : optionLabel(question, position)}
+                        <span className="option-label min-w-0 flex-1 leading-[1.4] [overflow-wrap:anywhere]">
+                          {option === null ? "Write my own answer" : option}
                         </span>
-                        {option !== null && position === question.recommended && (
-                          <span className="option-tag">Recommended</span>
-                        )}
                         {position < 9 && (
-                          <kbd className="option-key" aria-hidden="true">
+                          <kbd
+                            className="option-key hidden min-w-[22px] flex-none rounded-md border border-line px-1.5 py-px text-center font-mono text-[0.6875rem] leading-[1.6] text-message-meta fine:inline-block"
+                            aria-hidden="true"
+                          >
                             {position + 1}
                           </kbd>
                         )}
@@ -229,7 +225,7 @@ export function AttentionCard({
                 {draft.own && (
                   <textarea
                     rows={2}
-                    className="own-answer"
+                    className="own-answer mt-2 w-full"
                     required
                     aria-label={`Your answer: ${question.prompt}`}
                     placeholder="Your answer"
@@ -243,7 +239,11 @@ export function AttentionCard({
               </fieldset>
             );
           })}
-          <p className="question-guidance" id={guidance} role="status">
+          <p
+            className="question-guidance m-0 mb-2.5 text-sm font-normal text-muted-text"
+            id={guidance}
+            role="status"
+          >
             {settled
               ? "Answers sent."
               : disconnected

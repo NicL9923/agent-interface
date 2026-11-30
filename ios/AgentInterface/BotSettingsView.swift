@@ -28,7 +28,7 @@ enum SettingsSection: String, CaseIterable, Identifiable, Hashable {
     switch self {
     case .profile: shared ? "Shared with your household" : "Personal"
     case .behavior: modelName
-    case .access: "Logins and approvals"
+    case .access: "Logins and MCP servers"
     case .automation: "Scheduled routines"
     case .memory: "What it remembers and learns"
     }
@@ -38,12 +38,11 @@ enum SettingsSection: String, CaseIterable, Identifiable, Hashable {
 /// A page in the settings stack: one section, or a full list that a section opens.
 enum SettingsRoute: Hashable {
   case section(SettingsSection)
-  case logins, approvals, memory, learning
+  case logins, memory, learning
   var title: String {
     switch self {
     case .section(let section): section.label
     case .logins: "Logins"
-    case .approvals: "Always-allowed commands"
     case .memory: "Memory"
     case .learning: "Learning"
     }
@@ -52,10 +51,9 @@ enum SettingsRoute: Hashable {
   static func path(for name: String) -> [SettingsRoute]? {
     switch name.lowercased() {
     case "profile", "details", "avatar": [.section(.profile)]
-    case "behavior", "tools", "skills": [.section(.behavior)]
+    case "behavior", "skills": [.section(.behavior)]
     case "access": [.section(.access)]
     case "logins": [.section(.access), .logins]
-    case "approvals", "always-allowed commands": [.section(.access), .approvals]
     case "automation", "routines": [.section(.automation)]
     case "memory & learning", "memoryandlearning": [.section(.memory)]
     case "memory": [.section(.memory), .memory]
@@ -124,7 +122,6 @@ struct BotSettingsView: View {
   @State private var keepMessages = false
   @State private var memoryDirty = false
   @State private var memorySaving = false
-  @State private var tools: [CapabilityItem] = []
   @State private var skills: [CapabilityItem] = []
   @State private var routines: [Routine] = []
   @State private var busy = false
@@ -132,11 +129,9 @@ struct BotSettingsView: View {
   @State private var notice: String?
   @State private var personalConfirmed = false
   @State private var portraitImport = false
-  @FocusState private var portraitPromptFocused: Bool
   @FocusState private var nameFocused: Bool
   /// Raised when a save needs the name, so the Name field takes focus once Profile shows it.
   @State private var focusNameRequest = 0
-  @State private var portraitPrompt = ""
   @State private var portraitOperation: String?
   @State private var editingRoutine: Routine?
   @State private var addingRoutine = false
@@ -145,7 +140,7 @@ struct BotSettingsView: View {
   @State private var deletingRoutine: Routine?
   @State private var catalogReady: Set<CatalogKind> = []
   @State private var catalogLoading: Set<CatalogKind> = []
-  /// Hermes's installed skills, for the lock and read actions on Behavior's skill rows.
+  /// Installed skills metadata, for the Read skill action on Behavior's skill rows.
   @State private var skillControl: HermesAutomationControls?
   @State private var readingSkill: HermesInstalledSkill?
   @State private var connectHarness: String?
@@ -350,7 +345,6 @@ struct BotSettingsView: View {
         case .section(.automation): automationPage
         case .section(.memory): memoryAndLearningPage
         case .logins: VaultView(botId: bot.id)
-        case .approvals: ApprovalSettingsView(botId: bot.id, botName: bot.name).id("approvals|\(store.scope ?? "")|\(bot.id)")
         case .memory:
           MemoryDrawer(botId: bot.id, onDirtyChange: { memoryDirty = $0 }, onSavingChange: { memorySaving = $0 })
             .onDisappear { memoryDirty = false; memorySaving = false }
@@ -382,8 +376,7 @@ struct BotSettingsView: View {
   }
   /// Profile and Behavior always offer Save changes; other pages only while those edits are unsaved.
   private func showsSaveBar(_ route: SettingsRoute) -> Bool {
-    if route == .section(.profile) { return !portraitPromptFocused }
-    return route == .section(.behavior) || configDirty
+    route == .section(.profile) || route == .section(.behavior) || configDirty
   }
   private var profilePage: some View {
     Form {
@@ -409,7 +402,6 @@ struct BotSettingsView: View {
       interactiveSection
       harnessSection
       modelSection
-      capabilities(.tools)
       capabilities(.skills)
     }.householdListBackground().accessibilityIdentifier("settings.behavior")
       .disabled(busy || !detailLoaded)
@@ -423,7 +415,6 @@ struct BotSettingsView: View {
     Form {
       Section {
         pageLink(.logins, detail: "Passwords saved for this assistant's profile", systemImage: "person.badge.key")
-        pageLink(.approvals, detail: "Commands it runs without asking, and auto-review", systemImage: "checkmark.shield")
       }
       if advanced || !McpServerChoices.names(available: availableMcpServers, enabled: form.enabledMcpServers).isEmpty {
         mcpSection.disabled(busy || !detailLoaded)
@@ -585,8 +576,8 @@ struct BotSettingsView: View {
   }
   private var saveBar: some View {
     VStack(alignment: .leading, spacing: 10) {
-      if let portraitOperation {
-        ProgressView(portraitOperation == "upload" ? "Uploading portrait…" : "Generating portrait…")
+      if portraitOperation != nil {
+        ProgressView("Uploading portrait…")
           .font(.footnote).foregroundStyle(Palette.muted).tint(Palette.accent)
       }
       if portraitMissing {
@@ -689,10 +680,7 @@ struct BotSettingsView: View {
       }
   }
   private var portraitNextStep: String {
-    if store.supports(.uploads) {
-      return store.supports(.portraitGeneration) ? "Upload or generate a portrait before saving." : "Upload a portrait before saving."
-    }
-    return store.supports(.portraitGeneration) ? "Generate a portrait before saving." : "Portraits are unavailable. Choose Character."
+    store.supports(.uploads) ? "Upload a portrait before saving." : "Portraits are unavailable. Choose Character."
   }
   private var avatarPreview: some View {
     Section {
@@ -709,7 +697,7 @@ struct BotSettingsView: View {
         }.pickerStyle(.segmented).accessibilityIdentifier("avatarStyle")
       } header: { settingsHeader(bot == nil ? "Style" : "Avatar") } footer: {
         // A portrait is stored with the assistant, so it can only be added once it exists.
-        if bot == nil { Text("Want a portrait? Upload or generate one in Profile settings after you create the assistant.").foregroundStyle(Palette.muted) }
+        if bot == nil { Text("Want a portrait? Upload one in Profile settings after you create the assistant.").foregroundStyle(Palette.muted) }
       }
       if avatar.mode == .portrait {
         Section {
@@ -720,22 +708,6 @@ struct BotSettingsView: View {
           Text("PNG, JPEG, or WebP, up to 15 MB.").font(.caption).foregroundStyle(Palette.muted)
           unavailable(.uploads)
         } header: { settingsHeader("Upload a portrait") }
-        Section {
-          VStack(alignment: .leading, spacing: 8) {
-            Text("Describe a portrait").font(.subheadline.weight(.medium)).accessibilityHidden(true)
-            TextField("", text: $portraitPrompt, prompt: Text("Like a friendly ranch companion").foregroundStyle(Palette.muted), axis: .vertical)
-              .lineLimit(2...5).focused($portraitPromptFocused).accessibilityLabel("Describe a portrait").accessibilityIdentifier("portraitPrompt")
-          }
-          if let limit = SettingsLimits.message("The description is", count: portraitPrompt.count, limit: SettingsLimits.portraitPrompt, action: "generate a portrait") {
-            Text(limit).font(.caption).foregroundStyle(portraitPrompt.count > SettingsLimits.portraitPrompt ? Palette.danger : Palette.muted)
-              .accessibilityIdentifier("portraitPromptLimit")
-          }
-          Button { generatePortrait() } label: { Text("Generate portrait").frame(maxWidth: .infinity, minHeight: 44, alignment: .leading) }.disabled(
-            bot == nil || !store.supports(.portraitGeneration) || !store.householdReachable
-              || portraitPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-              || portraitPrompt.count > SettingsLimits.portraitPrompt)
-          unavailable(.portraitGeneration)
-        } header: { settingsHeader("Generate a portrait") }
       } else {
         // A seasonal shape arrives in its own color, and its tile previews it in that color.
         ForEach(AvatarCatalog.groups, id: \.id) { group in
@@ -845,9 +817,9 @@ struct BotSettingsView: View {
     avatar = next
   }
 
-  // MARK: Tools and skills
+  // MARK: Skills
 
-  private func items(_ kind: CatalogKind) -> [CapabilityItem] { kind == .tools ? tools : skills }
+  private func items(_ kind: CatalogKind) -> [CapabilityItem] { skills }
   private func selectedIds(_ kind: CatalogKind) -> [String] {
     items(kind).filter { $0.enabled || $0.required == true }.map(\.id)
   }
@@ -856,19 +828,18 @@ struct BotSettingsView: View {
     guard let saved = savedCapabilities[kind] else { return false }
     return Set(selectedIds(kind)) != saved
   }
-  /// The installed skill a catalog skill row stands for, matched by name, when Hermes reports one.
+  /// The installed skill a catalog skill row stands for, matched by name, when reported.
   private func installedSkill(_ item: CapabilityItem) -> HermesInstalledSkill? {
     guard let state = skillControl?.value?.skills, state.supported else { return nil }
     return state.installed.first { $0.name == item.id }
   }
   @ViewBuilder private func capabilities(_ kind: CatalogKind) -> some View {
     let rows = items(kind)
-    let skillState = kind == .skills ? skillControl?.value?.skills : nil
     Section {
       unavailable(kind.capability)
       if bot != nil {
         ForEach(rows) { item in
-          let installed = kind == .skills ? installedSkill(item) : nil
+          let installed = installedSkill(item)
           let control = Toggle(
             isOn: Binding(
               get: {
@@ -876,22 +847,13 @@ struct BotSettingsView: View {
                   || item.required == true
               },
               set: { selected in
-                if kind == .tools, let i = tools.firstIndex(where: { $0.id == item.id }) {
-                  tools[i].enabled = selected
-                }
-                if kind == .skills, let i = skills.firstIndex(where: { $0.id == item.id }) {
+                if let i = skills.firstIndex(where: { $0.id == item.id }) {
                   skills[i].enabled = selected
                 }
               })
           ) {
             VStack(alignment: .leading, spacing: 4) {
-              HStack(spacing: 6) {
-                Text(item.name).font(.headline)
-                if installed?.locked == true {
-                  Label("Locked", systemImage: "lock.fill").font(.caption.weight(.semibold)).foregroundStyle(Palette.muted)
-                    .accessibilityIdentifier("skill.locked.\(item.id)")
-                }
-              }
+              Text(item.name).font(.headline)
               let description = item.description.trimmingCharacters(in: .whitespacesAndNewlines)
               if !description.isEmpty && !["required by hermes", "hermes profile skill"].contains(description.lowercased()) {
                 Text(description).font(.footnote).foregroundStyle(Palette.muted)
@@ -917,56 +879,20 @@ struct BotSettingsView: View {
         if rows.isEmpty && catalogReady.contains(kind) {
           Text("No \(kind.rawValue) were reported by the server.").foregroundStyle(Palette.muted)
         }
-        if let skillControl, kind == .skills { skillLockStatus(skillControl) }
       }
     } header: { settingsHeader(kind.rawValue.capitalized) } footer: {
-      VStack(alignment: .leading, spacing: 4) {
-        Text(kind == .skills ? "Required skills stay enabled. Save changes to apply your choices." : "Save changes to apply your choices.")
-        if skillState?.lockSupported == true {
-          Text("Lock a skill to keep assistants from changing it. You can still edit it in the assistant's skill files.")
-          if skillControl?.value?.canManageLearningPolicy == false { Text("Only an integration administrator can lock or unlock skills.") }
-        }
-      }.foregroundStyle(Palette.muted)
+      Text("Required skills stay enabled. Save changes to apply your choices.").foregroundStyle(Palette.muted)
     }
   }
-  /// Read and Lock or Unlock, from what was Learning's installed-skill list. Locks save at once.
+  /// Read action on Behavior's installed-skill rows.
   @ViewBuilder private func installedSkillActions(_ installed: HermesInstalledSkill) -> some View {
-    let control = skillControl
-    let lockable = control?.value?.skills.lockSupported == true
-    if installed.locked == true { Text(hermesSkillLockedNote).font(.caption).foregroundStyle(Palette.muted) }
     HStack(spacing: 20) {
       Button { readingSkill = installed } label: {
         Text("Read skill").frame(minHeight: 44).contentShape(Rectangle())
       }
         .accessibilityLabel("Read \(installed.name)")
         .accessibilityIdentifier("skill.read.\(installed.name)")
-      if lockable, let locked = installed.locked {
-        Button { setSkillLock(installed, locked: !locked) } label: {
-          Text(locked ? "Unlock skill" : "Lock skill").frame(minHeight: 44).contentShape(Rectangle())
-        }
-          .disabled(control?.disabled != false || !store.householdReachable || control?.value?.canManageLearningPolicy == false)
-          .accessibilityLabel("\(locked ? "Unlock" : "Lock") \(installed.name)")
-          .accessibilityIdentifier("skill.lock.\(installed.name)")
-      }
     }.buttonStyle(.borderless).font(.subheadline)
-  }
-  /// A lock change's outcome, and the refresh it needs before another change.
-  @ViewBuilder private func skillLockStatus(_ control: HermesAutomationControls) -> some View {
-    if let error = control.error { ErrorBanner(message: error) }
-    if control.value != nil, let notice = control.notice { Text(notice).font(.footnote).accessibilityAddTraits(.updatesFrequently) }
-    // A status that never loaded needs the same way back as one a change left uncertain.
-    if control.needsRefresh || control.value == nil && control.error != nil {
-      Button("Refresh skill status") { Task { await control.manualRefresh(store) } }
-        .disabled(control.busy || control.loading)
-        .accessibilityIdentifier("skill.refreshStatus")
-    }
-  }
-  private func setSkillLock(_ skill: HermesInstalledSkill, locked: Bool) {
-    guard let control = skillControl else { return }
-    Task {
-      let _: HermesSkillLock? = await control.change(
-        store, "/skills/lock", HermesSkillLockInput(name: skill.name, locked: locked), method: "PUT")
-    }
   }
 
   // MARK: Routines
@@ -1230,19 +1156,6 @@ struct BotSettingsView: View {
   private func putAvatar(_ id: String, _ api: APIClient, _ avatar: AvatarConfig) async throws {
     let _: AvatarConfig = try await api.write("/bots/\(APIClient.component(id))/avatar", avatar, method: "PUT")
   }
-  private func generatePortrait() {
-    portraitPromptFocused = false
-    action {
-      portraitOperation = "generate"
-      defer { portraitOperation = nil }
-      guard let bot, let api = store.api else { return }
-      let file: FileRef = try await api.write(
-        "/bots/\(APIClient.component(bot.id))/portrait", ["prompt": portraitPrompt])
-      avatar.src = file.url ?? "/api/files/\(APIClient.component(file.id))"
-      avatar.origin = "generated"
-      notice = "Portrait generated. Save changes to apply it."
-    }
-  }
   private func beginPortraitImport() {
     #if DEBUG
       do {
@@ -1310,15 +1223,14 @@ struct BotSettingsView: View {
       if !Task.isCancelled { detailError = error.localizedDescription }
     }
   }
-  /// Behavior's tools and skills, and Hermes's installed skills for their lock and read actions.
+  /// Behavior's skills, and installed skills metadata for the Read skill action.
   private func loadBehavior() async {
     guard let bot else { return }
     // A fresh controls instance per visit belongs to the current session and client.
     let control = HermesAutomationControls(botId: bot.id)
     skillControl = control
-    control.appear(foreground: false)
+    control.appear()
     async let installed = control.refresh(store)
-    await loadCatalog(.tools)
     await loadCatalog(.skills)
     _ = await installed
   }
@@ -1330,7 +1242,7 @@ struct BotSettingsView: View {
     do {
       let values: [CapabilityItem] = try await api.get("/bots/\(APIClient.component(bot.id))/\(kind.rawValue)")
       guard !Task.isCancelled else { return }
-      if kind == .tools { tools = values } else { skills = values }
+      skills = values
       savedCapabilities[kind] = Set(values.filter { $0.enabled || $0.required == true }.map(\.id))
       catalogReady.insert(kind)
     } catch is CancellationError {} catch {
@@ -1620,8 +1532,6 @@ private struct RoutineAdvancedFields: View {
     let path = "/bots/\(APIClient.component(routine.botId))"
     do { skills = try await api.get("\(path)/skills") }
     catch { errors.append("Could not load skills. \(error.localizedDescription)") }
-    do { tools = try await api.get("\(path)/tools") }
-    catch { errors.append("Could not load toolsets. \(error.localizedDescription)") }
     do {
       let catalog: ModelCatalog = try await api.get("/models?botId=\(APIClient.component(routine.botId))")
       providers = catalog.providers
@@ -1900,98 +1810,10 @@ struct SaveProgress: Equatable {
 enum SettingsLimits {
   static let name = 100
   static let instructions = 50_000
-  static let portraitPrompt = 2_000
   /// Quiet until a field nears its limit, then a counter, then a plain instruction once it is over.
   static func message(_ subject: String, count: Int, limit: Int, action: String = "save") -> String? {
     if count > limit { return "\(subject) \((count - limit).formatted()) character\(count - limit == 1 ? "" : "s") over the \(limit.formatted()) limit. Shorten the text to \(action)." }
     if count * 10 >= limit * 9 { return "\(count.formatted()) of \(limit.formatted()) characters" }
     return nil
-  }
-}
-
-// MARK: - Always-allowed commands (Workstream B)
-
-/// The reverse of "Always allow" (src/components/ApprovalSettingsPanel.tsx): the command patterns
-/// Hermes runs for this assistant without asking, each with Remove, and Hermes's own review of
-/// routine commands. An older add-on reports it can't, and the page says so.
-struct ApprovalSettingsView: View {
-  var botId: String
-  var botName: String
-  @Environment(AppStore.self) private var store
-  @State private var settings: ApprovalSettings?
-  @State private var busy = false
-  @State private var error: String?
-  @State private var notice: String?
-  @State private var confirmingAutoReview = false
-  private var path: String { "/bots/\(APIClient.component(botId))/approval-settings" }
-  var body: some View {
-    Form {
-      if let error { Section { ErrorBanner(message: error, dismiss: { self.error = nil }) } }
-      if let notice { Section { Text(notice).foregroundStyle(Palette.accent).accessibilityIdentifier("approvalSettingsNotice") } }
-      if let settings, !settings.supported {
-        Section { Text(settings.reason ?? "This Hermes integration can't list always-allowed commands.").foregroundStyle(.secondary) }
-      } else if let settings {
-        Section {
-          if settings.allowlist.isEmpty {
-            Text("Nothing yet. Choose Always allow on an approval to add one.").foregroundStyle(.secondary)
-          }
-          ForEach(settings.allowlist, id: \.self) { pattern in
-            HStack {
-              Text(pattern).font(.body.monospaced()).textSelection(.enabled)
-              Spacer()
-              Button("Remove", role: .destructive) { remove(pattern) }.buttonStyle(.borderless)
-                .accessibilityLabel("Remove \(pattern)").accessibilityIdentifier("approvalRemove.\(pattern)")
-            }
-          }
-        } header: { Text("Always-allowed commands") } footer: {
-          Text("\(botName) runs these kinds of commands without asking, in every conversation. Each one is a kind Hermes flags, so it covers more than the command you first allowed."
-            + (settings.allowlist.isEmpty ? "" : " Removing one takes effect at \(botName)'s next command in this app. Another Hermes app, such as Discord, may keep allowing it until its chat ends or Hermes restarts."))
-        }
-        Section {
-          Toggle("Auto-review routine commands", isOn: Binding(
-            get: { settings.mode == "smart" },
-            set: { on in if on { confirmingAutoReview = true } else { review(false) } }))
-            .disabled(!settings.canManageAutoReview || settings.mode == "off")
-            .accessibilityIdentifier("approvalAutoReview")
-        } footer: {
-          Text("Hermes checks each flagged command first and runs the ones it judges safe without asking. Anything it doubts still comes to you, and only for once."
-            + (settings.mode == "off" ? " Hermes doesn't ask before commands for this assistant. Change that in Hermes."
-              : settings.canManageAutoReview ? "" : " Only an integration administrator can change auto-review."))
-        }
-      } else { Section { ProgressView() } }
-    }.disabled(busy).householdListBackground().accessibilityIdentifier("settings.approvals")
-      .navigationTitle("Always-allowed commands")
-      .task { await load() }
-      .alert("Let Hermes approve routine commands?", isPresented: $confirmingAutoReview) {
-        Button("Keep asking me", role: .cancel) {}
-        Button("Turn on auto-review") { review(true) }
-      } message: { Text("Hermes will run commands it judges safe for \(botName) without asking you. You'll still be asked about anything it doubts.") }
-  }
-  private func load() async {
-    guard let api = store.api else { return }
-    do { settings = try await api.get(path) } catch { self.error = error.localizedDescription }
-  }
-  private func remove(_ pattern: String) {
-    change(success: "Removed “\(pattern)”. Hermes will ask again next time.") { api in
-      try await api.write(path + "/allowlist", ["pattern": pattern], method: "DELETE")
-    }
-  }
-  private func review(_ on: Bool) {
-    change(success: on ? "Hermes now reviews routine commands itself." : "Hermes now asks before every flagged command.") { api in
-      try await api.write(path, ["autoReview": on], method: "PUT")
-    }
-  }
-  private func change(success: String, _ work: @escaping (APIClient) async throws -> ApprovalSettings) {
-    guard let api = store.api, !busy else { return }
-    busy = true; error = nil; notice = nil
-    let scope = store.scope
-    Task {
-      defer { busy = false }
-      do {
-        let value = try await work(api)
-        guard scope == store.scope else { return }
-        settings = value; notice = success
-      } catch { if scope == store.scope { self.error = error.localizedDescription } }
-    }
   }
 }

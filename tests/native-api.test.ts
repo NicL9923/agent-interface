@@ -145,8 +145,8 @@ it("uses single-use state and PKCE-bound native codes, hashed sessions, and reta
   expect(result.statusCode).toBe(200);
   expect((await exchange(payload)).statusCode).toBe(401);
   const token = result.json().token;
-  expect(store.getNativeSession(hash(token))?.userId).toBe("local-one");
-  expect(store.getNativeSession(token)).toBeUndefined();
+  expect(store.accounts.getNativeSession(hash(token))?.userId).toBe("local-one");
+  expect(store.accounts.getNativeSession(token)).toBeUndefined();
   const headers = { authorization: `Bearer ${token}` };
   const preferences = (await app.inject({ url: "/api/bootstrap", headers })).json().preferences;
   expect(
@@ -247,7 +247,7 @@ it("verifies the Google flow nonce and rechecks the household on each native req
       payload: { credential: "verified-test-token" },
     });
   expect((await complete()).statusCode).toBe(401);
-  nonce = store.getNativeFlow(hash(started.cookieValue))!.nonce;
+  nonce = store.accounts.getNativeFlow(hash(started.cookieValue))!.nonce;
   const completed = await complete();
   expect(completed.statusCode).toBe(200);
   const result = await app.inject({
@@ -263,7 +263,7 @@ it("verifies the Google flow nonce and rechecks the household on each native req
   expect((await app.inject({ url: "/api/bootstrap", headers })).statusCode).toBe(200);
   config.householdEmails = [];
   expect((await app.inject({ url: "/api/bootstrap", headers })).statusCode).toBe(401);
-  expect(store.getNativeSession(hash(result.json().token))).toBeUndefined();
+  expect(store.accounts.getNativeSession(hash(result.json().token))).toBeUndefined();
 });
 
 /** A completed native sign-in page: the code the app receives, with its state and verifier. */
@@ -298,7 +298,7 @@ it("records signing in to the app as confirming it's you, from Google's issue ti
     sub: "google-one",
     email: "one@example.test",
     email_verified: true,
-    nonce: store.getNativeFlow(hash(flowCookie))!.nonce,
+    nonce: store.accounts.getNativeFlow(hash(flowCookie))!.nonce,
     ...identity,
   }));
   let flowCookie = "";
@@ -322,12 +322,12 @@ it("records signing in to the app as confirming it's you, from Google's issue ti
     );
   };
   identity = { iat: Math.floor(Date.now() / 1000) - 120 };
-  expect(store.nativeSessionConfirmedAt(await signIn())).toBe(identity.iat! * 1000);
+  expect(store.accounts.nativeSessionConfirmedAt(await signIn())).toBe(identity.iat! * 1000);
   // A credential from the future counts from now; one without an issue time proves nothing.
   identity = { iat: Math.floor(Date.now() / 1000) + 3600 };
-  expect(store.nativeSessionConfirmedAt(await signIn())).toBeLessThanOrEqual(Date.now());
+  expect(store.accounts.nativeSessionConfirmedAt(await signIn())).toBeLessThanOrEqual(Date.now());
   identity = {};
-  expect(store.nativeSessionConfirmedAt(await signIn())).toBeUndefined();
+  expect(store.accounts.nativeSessionConfirmedAt(await signIn())).toBeUndefined();
 });
 
 /** Freezes Date, and only Date, so a time the server stores can be compared exactly instead of within a window a slow machine can overrun. */
@@ -339,7 +339,7 @@ it("confirms a signed-in app's person with a fresh PKCE-bound code for the same 
   const { token } = await connectNative(app, "one");
   const headers = { authorization: `Bearer ${token}` };
   // Signing in with a local member counts as confirming now.
-  expect(store.nativeSessionConfirmedAt(hash(token))).toBe(Date.now());
+  expect(store.accounts.nativeSessionConfirmedAt(hash(token))).toBe(Date.now());
   store.db.prepare("DELETE FROM native_session_confirmations").run();
   const confirm = (payload: unknown, extra: Record<string, string> = headers) =>
     app.inject({
@@ -381,11 +381,11 @@ it("confirms a signed-in app's person with a fresh PKCE-bound code for the same 
     401,
     { error: "That confirmation expired. Try again.", code: "confirmation_expired" },
   ]);
-  expect(store.nativeSessionConfirmedAt(hash(token))).toBeUndefined();
+  expect(store.accounts.nativeSessionConfirmedAt(hash(token))).toBeUndefined();
   const confirmed = await confirm(good);
   expect(confirmed.statusCode).toBe(200);
   const at = Date.parse(confirmed.json().confirmedAt);
-  expect(store.nativeSessionConfirmedAt(hash(token))).toBe(at);
+  expect(store.accounts.nativeSessionConfirmedAt(hash(token))).toBe(at);
   expect(at).toBe(Date.now());
   // Each code works once, for confirming or for signing in.
   expect((await confirm(good)).json().code).toBe("confirmation_expired");
@@ -421,7 +421,7 @@ it("confirms a signed-in app's person with a fresh PKCE-bound code for the same 
     .prepare("UPDATE native_code_confirmations SET confirmed_at=?")
     .run(Date.now() - 10 * 60000 + 30000);
   expect((await confirm(recent)).statusCode).toBe(200);
-  expect(store.nativeSessionConfirmedAt(hash(token))).toBe(at);
+  expect(store.accounts.nativeSessionConfirmedAt(hash(token))).toBe(at);
   expect((await app.inject({ url: "/api/bootstrap", headers })).statusCode).toBe(200);
 });
 
@@ -443,15 +443,15 @@ it("keeps device ownership explicit, controls APNs environment on the host, and 
   expect((await register(one.token, { environment: "production" })).statusCode).toBe(400);
   expect((await register(one.token)).statusCode).toBe(200);
   expect((await register(two.token)).statusCode).toBe(409);
-  expect(store.nativeDevices("local-one", "sandbox")).toHaveLength(1);
-  expect(store.nativeDevices("local-one", "production")).toHaveLength(0);
+  expect(store.devices.nativeDevices("local-one", "sandbox")).toHaveLength(1);
+  expect(store.devices.nativeDevices("local-one", "production")).toHaveLength(0);
   await app.inject({
     method: "DELETE",
     url: "/api/native/push/device",
     headers: { authorization: `Bearer ${two.token}` },
     payload: { deviceId },
   });
-  expect(store.nativeDevices("local-one", "sandbox")).toHaveLength(1);
+  expect(store.devices.nativeDevices("local-one", "sandbox")).toHaveLength(1);
   expect(
     (
       await app.inject({
@@ -462,13 +462,13 @@ it("keeps device ownership explicit, controls APNs environment on the host, and 
       })
     ).statusCode,
   ).toBe(200);
-  expect(store.outbox().map((item) => item.user_id)).toEqual(["local-one"]);
+  expect(store.notifications.outbox().map((item) => item.user_id)).toEqual(["local-one"]);
   await app.inject({
     method: "POST",
     url: "/api/auth/logout",
     headers: { authorization: `Bearer ${one.token}` },
   });
-  expect(store.nativeDevices("local-one", "sandbox")).toHaveLength(0);
+  expect(store.devices.nativeDevices("local-one", "sandbox")).toHaveLength(0);
   expect((await register(two.token)).statusCode).toBe(200);
 });
 
@@ -504,12 +504,14 @@ it("registers one Live Activity token per device and owner, seeds just-sent assi
   const registered = await register(one.token, { botIds: ["bot", "bot", "missing"] });
   expect(registered.statusCode).toBe(200);
   expect(registered.json()).toEqual({ ok: true });
-  expect(await worker.live.state("local-one", store.liveActivities("sandbox")[0])).toMatchObject({
+  expect(
+    await worker.live.state("local-one", store.devices.liveActivities("sandbox")[0]),
+  ).toMatchObject({
     title: "Bot is starting",
     activeCount: 1,
     rows: [{ botId: "bot", phase: "starting", status: "Starting" }],
   });
-  expect(store.liveActivities("sandbox")).toMatchObject([
+  expect(store.devices.liveActivities("sandbox")).toMatchObject([
     { userId: "local-one", armed: ["bot", "missing"] },
   ]);
   expect((await register(two.token)).statusCode).toBe(409);
@@ -545,9 +547,9 @@ it("registers one Live Activity token per device and owner, seeds just-sent assi
     headers: headers(two.token),
     payload: { deviceId, token },
   });
-  expect(store.liveActivities("sandbox")).toHaveLength(1);
+  expect(store.devices.liveActivities("sandbox")).toHaveLength(1);
   await app.inject({ method: "POST", url: "/api/auth/logout", headers: headers(one.token) });
-  expect(store.liveActivities("sandbox")).toHaveLength(0);
+  expect(store.devices.liveActivities("sandbox")).toHaveLength(0);
   expect((await register(two.token)).statusCode).toBe(200);
   const replacement = "cd".repeat(32);
   expect((await register(two.token, { token: replacement })).statusCode).toBe(200);
@@ -567,7 +569,7 @@ it("registers one Live Activity token per device and owner, seeds just-sent assi
     headers: headers(two.token),
     payload: { deviceId, token },
   });
-  expect(store.liveActivities("sandbox")).toMatchObject([{ token: replacement }]);
+  expect(store.devices.liveActivities("sandbox")).toMatchObject([{ token: replacement }]);
   expect(
     (
       await app.inject({
@@ -578,7 +580,7 @@ it("registers one Live Activity token per device and owner, seeds just-sent assi
       })
     ).statusCode,
   ).toBe(200);
-  expect(store.liveActivities("sandbox")).toHaveLength(0);
+  expect(store.devices.liveActivities("sandbox")).toHaveLength(0);
 });
 
 it("registers a push-to-start token only for the signed-in account and lets the app claim its own start", async () => {
@@ -609,7 +611,7 @@ it("registers a push-to-start token only for the signed-in account and lets the 
   expect(
     (await register(one.token, { deviceId, token, scope: scope("local-one") })).statusCode,
   ).toBe(200);
-  expect(store.liveActivityStarts("sandbox")).toMatchObject([
+  expect(store.devices.liveActivityStarts("sandbox")).toMatchObject([
     { userId: "local-one", deviceId, token, scope: scope("local-one"), started: [], localAt: 0 },
   ]);
   // The app's own start after a send holds pushed starts off this device.
@@ -617,7 +619,7 @@ it("registers a push-to-start token only for the signed-in account and lets the 
     url: `/api/native/live-activity?deviceId=${deviceId}&local=1`,
     headers: headers(one.token),
   });
-  expect(store.liveActivityStarts("sandbox")[0].localAt).toBeGreaterThan(0);
+  expect(store.devices.liveActivityStarts("sandbox")[0].localAt).toBeGreaterThan(0);
   // The same device signed in as someone else, after an offline sign-out, takes the token over.
   const other = randomUUID();
   expect(
@@ -629,7 +631,7 @@ it("registers a push-to-start token only for the signed-in account and lets the 
       })
     ).statusCode,
   ).toBe(200);
-  expect(store.liveActivityStarts("sandbox")).toMatchObject([
+  expect(store.devices.liveActivityStarts("sandbox")).toMatchObject([
     { userId: "local-two", deviceId: other, token },
   ]);
   expect(
@@ -642,9 +644,9 @@ it("registers a push-to-start token only for the signed-in account and lets the 
       })
     ).statusCode,
   ).toBe(200);
-  expect(store.liveActivityStarts("sandbox")).toHaveLength(1);
+  expect(store.devices.liveActivityStarts("sandbox")).toHaveLength(1);
   await app.inject({ method: "POST", url: "/api/auth/logout", headers: headers(two.token) });
-  expect(store.liveActivityStarts("sandbox")).toHaveLength(0);
+  expect(store.devices.liveActivityStarts("sandbox")).toHaveLength(0);
 });
 
 it("reports absent APNs settings explicitly and rejects incomplete signing configuration", async () => {
@@ -714,10 +716,16 @@ it("authorizes native reads and downloads, rejects malformed bearer fallback, an
       })
     ).statusCode,
   ).toBe(403);
-  store.registerNativeDevice("local-one", hash(token), randomUUID(), "ab".repeat(32), "sandbox");
+  store.devices.registerNativeDevice(
+    "local-one",
+    hash(token),
+    randomUUID(),
+    "ab".repeat(32),
+    "sandbox",
+  );
   store.db.prepare("UPDATE native_sessions SET expires=0 WHERE hash=?").run(hash(token));
   expect((await app.inject({ url: "/api/bots", headers })).statusCode).toBe(401);
-  expect(store.nativeDevices("local-one", "sandbox")).toHaveLength(0);
+  expect(store.devices.nativeDevices("local-one", "sandbox")).toHaveLength(0);
   expect((await app.inject({ url: "/api/bots", headers: { cookie } })).statusCode).toBe(200);
 });
 
@@ -735,7 +743,13 @@ it("renews a native session in place, keeping its push registrations, until 90 d
       headers: { ...headers, ...extra },
       payload: {},
     });
-  store.registerNativeDevice("local-one", hash(token), randomUUID(), "ab".repeat(32), "sandbox");
+  store.devices.registerNativeDevice(
+    "local-one",
+    hash(token),
+    randomUUID(),
+    "ab".repeat(32),
+    "sandbox",
+  );
   const day = 86400000;
   // Six days in, one day remains; renewal restores a full week from now.
   store.db
@@ -748,7 +762,7 @@ it("renews a native session in place, keeping its push registrations, until 90 d
   expect(renewed.statusCode).toBe(200);
   expect(Date.parse(renewed.json().expiresAt)).toBe(Date.now() + 7 * day);
   expect((await app.inject({ url: "/api/bots", headers })).statusCode).toBe(200);
-  expect(store.nativeDevices("local-one", "sandbox")).toHaveLength(1);
+  expect(store.devices.nativeDevices("local-one", "sandbox")).toHaveLength(1);
   // Near the 90-day limit, renewal stops at the limit instead of granting another week.
   const start = Date.now() - 88 * day;
   store.db
@@ -767,11 +781,11 @@ it("renews a native session in place, keeping its push registrations, until 90 d
     .run(legacy, "local-one", began + 7 * day);
   let last: number | undefined;
   for (let at = began + 6 * day; at < began + 120 * day; at += 6 * day)
-    last = store.renewNativeSession(legacy, 7 * day, 90 * day, at) ?? last;
+    last = store.accounts.renewNativeSession(legacy, 7 * day, 90 * day, at) ?? last;
   expect(last).toBe(began + 90 * day);
   // A browser-origin request never renews a native token, and a gone session cannot be renewed.
   expect((await renew({ origin })).statusCode).toBe(403);
-  store.deleteNativeSession(hash(token));
+  store.accounts.deleteNativeSession(hash(token));
   expect((await renew()).statusCode).toBe(401);
 });
 
@@ -943,12 +957,12 @@ it("shares durable participant/routine notifications across web/APNs without ret
   const config = loadConfig({ HOUSEHOLD_EMAILS: "one@example.test,two@example.test" });
   config.apns = apnsConfig();
   for (const userId of ["one", "two"]) {
-    store.user({ id: userId, name: userId, email: `${userId}@example.test` });
-    store.nativeSession(userId, userId, Date.now() + 100000);
-    store.registerNativeDevice(userId, userId, userId, userId.repeat(32), "sandbox");
+    store.accounts.user({ id: userId, name: userId, email: `${userId}@example.test` });
+    store.accounts.nativeSession(userId, userId, Date.now() + 100000);
+    store.devices.registerNativeDevice(userId, userId, userId, userId.repeat(32), "sandbox");
   }
-  store.participate("run", "one");
-  store.routineRecipients("bot", "routine", ["two"]);
+  store.submissions.participate("run", "one");
+  store.routines.routineRecipients("bot", "routine", ["two"]);
   const event: RuntimeEvent = {
     id: "complete",
     botId: "bot",
@@ -957,8 +971,8 @@ it("shares durable participant/routine notifications across web/APNs without ret
     title: "Done",
     occurredAt: "now",
   };
-  store.recordEvents([event, { ...event, id: "routine", routineId: "routine" }], "cursor");
-  store.subscribe("one", {
+  store.events.recordEvents([event, { ...event, id: "routine", routineId: "routine" }], "cursor");
+  store.notifications.subscribe("one", {
     endpoint: "https://push.test/one",
     keys: { p256dh: "key", auth: "auth" },
   });
@@ -982,13 +996,13 @@ it("shares durable participant/routine notifications across web/APNs without ret
     await worker.tick();
     expect(web).toHaveLength(1);
     expect(native).toEqual(["one", "two"]);
-    expect(store.nativeDevices("two", "sandbox")).toHaveLength(0);
+    expect(store.devices.nativeDevices("two", "sandbox")).toHaveLength(0);
     store.db.prepare("UPDATE outbox SET next_attempt=0").run();
     await worker.tick();
     expect(web).toHaveLength(1);
     expect(native).toEqual(["one", "two", "one"]);
-    expect(store.outbox()).toHaveLength(0);
-    store.recordEvents([{ ...event, id: "revoked" }], "cursor2");
+    expect(store.notifications.outbox()).toHaveLength(0);
+    store.events.recordEvents([{ ...event, id: "revoked" }], "cursor2");
     config.householdEmails = [];
     await worker.tick();
     expect(native).toHaveLength(3);
@@ -1022,28 +1036,6 @@ it("groups iOS notifications per assistant and adds actions only where they make
     botId: "kitchen",
     account: "0123456789abcdef",
   });
-  const approval = JSON.parse(
-    apnsPayload(JSON.stringify({ ...base, kind: "approval", approvalId: "request-7" })),
-  );
-  // A Focus filter can let every assistant's approvals through while it quiets the rest of their news.
-  expect(approval.aps).toMatchObject({
-    "thread-id": "kitchen",
-    category: "APPROVAL",
-    "interruption-level": "time-sensitive",
-    "filter-criteria": "approval:kitchen",
-  });
-  expect(approval).toMatchObject({
-    botId: "kitchen",
-    approvalId: "request-7",
-    account: "0123456789abcdef",
-  });
-  // An add-on without approval IDs still sends a time-sensitive approval, which only opens the chat.
-  const unnamed = JSON.parse(apnsPayload(JSON.stringify({ ...base, kind: "approval" })));
-  expect([unnamed.aps.category, unnamed.aps["interruption-level"], unnamed.approvalId]).toEqual([
-    undefined,
-    "time-sensitive",
-    undefined,
-  ]);
   for (const kind of ["failed", "interrupted", "security", undefined]) {
     const value = JSON.parse(apnsPayload(JSON.stringify({ ...base, kind })));
     expect([value.aps.category, value.aps["interruption-level"], value.aps["thread-id"]]).toEqual([
@@ -1092,33 +1084,29 @@ it("groups iOS notifications per assistant and adds actions only where they make
     undefined,
     undefined,
   ]);
-  // An oversized ID is never truncated into a different assistant or approval; that notification just has no actions.
+  // An oversized botId is never truncated into a different assistant; that notification just has no actions.
   const longId = JSON.parse(
-    apnsPayload(JSON.stringify({ ...base, kind: "approval", approvalId: "a".repeat(300) })),
+    apnsPayload(JSON.stringify({ ...base, kind: "completed", botId: "a".repeat(300) })),
   );
-  expect([longId.aps.category, longId.approvalId]).toEqual([undefined, undefined]);
+  expect([longId.aps.category, longId.botId]).toEqual([undefined, undefined]);
   // Full-size alerts keep their text and link; the extras go first, never the alert itself.
   const huge = {
     title: "\u0000".repeat(1000),
     body: '\n\\"'.repeat(1000),
     url: "/?bot=" + "a".repeat(2300),
     tag: "\t".repeat(1000),
-    kind: "approval",
+    kind: "completed",
     botId: "b".repeat(200),
-    approvalId: "c".repeat(200),
     account: "0123456789abcdef",
   };
   const fitted = apnsPayload(JSON.stringify(huge));
   expect(Buffer.byteLength(fitted)).toBeLessThanOrEqual(4000);
-  expect(JSON.parse(fitted)).toMatchObject({
-    url: huge.url,
-    aps: { "interruption-level": "time-sensitive" },
-  });
+  expect(JSON.parse(fitted)).toMatchObject({ url: huge.url });
   expect(JSON.parse(fitted).aps.category).toBeUndefined();
   const roomy = JSON.parse(
     apnsPayload(JSON.stringify({ ...huge, url: "/?bot=" + "b".repeat(200) })),
   );
-  expect([roomy.aps.category, roomy.approvalId]).toEqual(["APPROVAL", "c".repeat(200)]);
+  expect(roomy.aps.category).toBe("REPLY");
 });
 
 it("derives an APNs collapse ID from the tag within Apple's 64 bytes", async () => {
@@ -1170,29 +1158,20 @@ it("derives an APNs collapse ID from the tag within Apple's 64 bytes", async () 
   }
 });
 
-it("names the recipient account on iOS and Web Push alike, and the approval on iOS only", async () => {
+it("names the recipient account on iOS and Web Push alike", async () => {
   const store = new Store(":memory:");
   const config = loadConfig({ HOUSEHOLD_EMAILS: "one@example.test" });
   config.apns = apnsConfig();
-  store.user({ id: "one", name: "one", email: "one@example.test" });
-  store.nativeSession("one", "one", Date.now() + 100000);
-  store.registerNativeDevice("one", "one", "one", "ab".repeat(32), "sandbox");
-  store.subscribe("one", {
+  store.accounts.user({ id: "one", name: "one", email: "one@example.test" });
+  store.accounts.nativeSession("one", "one", Date.now() + 100000);
+  store.devices.registerNativeDevice("one", "one", "one", "ab".repeat(32), "sandbox");
+  store.notifications.subscribe("one", {
     endpoint: "https://push.test/one",
     keys: { p256dh: "key", auth: "auth" },
   });
-  store.savePreferences("one", { ...defaultPreferences, followBots: ["kitchen"] });
-  store.recordEvents(
+  store.personalState.savePreferences("one", { ...defaultPreferences, followBots: ["kitchen"] });
+  store.events.recordEvents(
     [
-      {
-        id: "ask",
-        botId: "kitchen",
-        runId: "run",
-        kind: "approval",
-        approvalId: "request-7",
-        title: "Approval requested",
-        occurredAt: "now",
-      },
       {
         id: "done",
         botId: "kitchen",
@@ -1219,21 +1198,10 @@ it("names the recipient account on iOS and Web Push alike, and the approval on i
   );
   await worker.tick();
   // A browser's service worker drops a push for an account other than the one signed in there.
-  expect(web.map((row) => [row.tag, row.approvalId, row.account])).toEqual([
-    ["ask", "request-7", accountMarker("one")],
-    ["done", undefined, accountMarker("one")],
-  ]);
+  expect(web.map((row) => [row.tag, row.account])).toEqual([["done", accountMarker("one")]]);
   expect(
-    native.map((row) => [
-      row.tag,
-      (row.aps as { category?: string }).category,
-      row.approvalId,
-      row.account,
-    ]),
-  ).toEqual([
-    ["ask", "APPROVAL", "request-7", accountMarker("one")],
-    ["done", "REPLY", undefined, accountMarker("one")],
-  ]);
+    native.map((row) => [row.tag, (row.aps as { category?: string }).category, row.account]),
+  ).toEqual([["done", "REPLY", accountMarker("one")]]);
   expect(accountMarker("one")).toMatch(/^[0-9a-f]{16}$/);
   expect(accountMarker("one")).not.toBe(accountMarker("two"));
   store.close();
@@ -1244,19 +1212,19 @@ it("sends a private assistant's news only to its owner on web and APNs, even aft
   const config = loadConfig({ HOUSEHOLD_EMAILS: "one@example.test,two@example.test" });
   config.apns = apnsConfig();
   for (const userId of ["one", "two"]) {
-    store.user({ id: userId, name: userId, email: `${userId}@example.test` });
-    store.nativeSession(userId, userId, Date.now() + 100000);
-    store.registerNativeDevice(userId, userId, userId, userId.repeat(32), "sandbox");
-    store.subscribe(userId, {
+    store.accounts.user({ id: userId, name: userId, email: `${userId}@example.test` });
+    store.accounts.nativeSession(userId, userId, Date.now() + 100000);
+    store.devices.registerNativeDevice(userId, userId, userId, userId.repeat(32), "sandbox");
+    store.notifications.subscribe(userId, {
       endpoint: `https://push.test/${userId}`,
       keys: { p256dh: "key", auth: "auth" },
     });
-    store.savePreferences(userId, { ...defaultPreferences, followBots: ["mine"] });
+    store.personalState.savePreferences(userId, { ...defaultPreferences, followBots: ["mine"] });
   }
   // Two joined the run, receives the routine and follows the assistant; none of that reaches past its privacy.
-  store.participate("run", "two");
-  store.routineRecipients("mine", "routine", ["two"]);
-  store.savePresentation("mine", { shared: false, ownerId: "one" });
+  store.submissions.participate("run", "two");
+  store.routines.routineRecipients("mine", "routine", ["two"]);
+  store.presentations.savePresentation("mine", { shared: false, ownerId: "one" });
   const event: RuntimeEvent = {
     id: "run-done",
     botId: "mine",
@@ -1265,17 +1233,20 @@ it("sends a private assistant's news only to its owner on web and APNs, even aft
     title: "Done",
     occurredAt: "now",
   };
-  store.recordEvents([event, { ...event, id: "routine-done", routineId: "routine" }], "cursor");
-  expect(store.outbox().map((row) => row.user_id)).toEqual(["one", "one"]);
+  store.events.recordEvents(
+    [event, { ...event, id: "routine-done", routineId: "routine" }],
+    "cursor",
+  );
+  expect(store.notifications.outbox().map((row) => row.user_id)).toEqual(["one", "one"]);
   // Queued for two while shared and held by quiet hours, then made private before it could go out.
   const hour = new Date().getUTCHours(),
     at = (offset: number) => `${String((hour + offset + 24) % 24).padStart(2, "0")}:00`;
-  store.savePreferences("two", {
+  store.personalState.savePreferences("two", {
     ...defaultPreferences,
     notifications: { timezone: "UTC", quietStart: at(-1), quietEnd: at(1), batchMinutes: 0 },
   });
-  store.savePresentation("family", { shared: true });
-  store.recordEvents([{ ...event, id: "family-done", botId: "family" }], "cursor-2");
+  store.presentations.savePresentation("family", { shared: true });
+  store.events.recordEvents([{ ...event, id: "family-done", botId: "family" }], "cursor-2");
   const sent: string[] = [];
   const worker = new BackgroundWorker(
     store,
@@ -1290,8 +1261,8 @@ it("sends a private assistant's news only to its owner on web and APNs, even aft
   );
   await worker.tick();
   expect(sent.filter((row) => row.includes("two"))).toEqual([]);
-  store.savePresentation("family", { shared: false, ownerId: "one" });
-  store.savePreferences("two", defaultPreferences);
+  store.presentations.savePresentation("family", { shared: false, ownerId: "one" });
+  store.personalState.savePreferences("two", defaultPreferences);
   await worker.tick();
   expect(sent.sort()).toEqual([
     "apns:one routine-done",
@@ -1299,7 +1270,7 @@ it("sends a private assistant's news only to its owner on web and APNs, even aft
     "https://push.test/one routine-done",
     "https://push.test/one run-done",
   ]);
-  expect(store.outbox()).toHaveLength(0);
+  expect(store.notifications.outbox()).toHaveLength(0);
   store.close();
 });
 
@@ -1308,17 +1279,17 @@ it("stops a delivery mid-way when its assistant turns private, before any other 
   const config = loadConfig({ HOUSEHOLD_EMAILS: "one@example.test,two@example.test" });
   config.apns = apnsConfig();
   for (const userId of ["one", "two"])
-    store.user({ id: userId, name: userId, email: `${userId}@example.test` });
-  store.nativeSession("two", "two", Date.now() + 100000);
-  store.registerNativeDevice("two", "two", "two", "two".repeat(32), "sandbox");
+    store.accounts.user({ id: userId, name: userId, email: `${userId}@example.test` });
+  store.accounts.nativeSession("two", "two", Date.now() + 100000);
+  store.devices.registerNativeDevice("two", "two", "two", "two".repeat(32), "sandbox");
   for (const device of ["phone", "laptop"])
-    store.subscribe("two", {
+    store.notifications.subscribe("two", {
       endpoint: `https://push.test/${device}`,
       keys: { p256dh: "key", auth: "auth" },
     });
-  store.savePresentation("family", { shared: true });
-  store.participate("run", "two");
-  store.recordEvents(
+  store.presentations.savePresentation("family", { shared: true });
+  store.submissions.participate("run", "two");
+  store.events.recordEvents(
     [
       {
         id: "done",
@@ -1339,7 +1310,7 @@ it("stops a delivery mid-way when its assistant turns private, before any other 
     async (subscription) => {
       sent.push(subscription.endpoint);
       // The owner makes it private while this first send is in flight.
-      store.savePresentation("family", { shared: false, ownerId: "one" });
+      store.presentations.savePresentation("family", { shared: false, ownerId: "one" });
     },
     async (device) => {
       sent.push(device.deviceId);
@@ -1348,7 +1319,7 @@ it("stops a delivery mid-way when its assistant turns private, before any other 
   await worker.tick();
   await worker.tick();
   expect(sent).toEqual(["https://push.test/phone"]);
-  expect(store.outbox()).toHaveLength(0);
+  expect(store.notifications.outbox()).toHaveLength(0);
   store.close();
 });
 

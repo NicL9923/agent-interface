@@ -99,9 +99,9 @@ beforeEach(async () => {
     { background: false },
   );
   // "diary" is the other member's personal assistant, so its room is hidden from local-one.
-  created.store.savePresentation("diary", { shared: false, ownerId: "local-two" });
-  created.store.savePresentation("notes", { shared: false, ownerId: "local-one" });
-  created.store.savePresentation("keeper", { shared: false, ownerId: "local-one" });
+  created.store.presentations.savePresentation("diary", { shared: false, ownerId: "local-two" });
+  created.store.presentations.savePresentation("notes", { shared: false, ownerId: "local-one" });
+  created.store.presentations.savePresentation("keeper", { shared: false, ownerId: "local-one" });
 });
 afterEach(async () => {
   await created?.app.close();
@@ -186,12 +186,12 @@ it("refuses to make an assistant personal while its routine posts in a room othe
   expect(refused.statusCode).toBe(409);
   expect(refused.json()).toMatchObject({ code: "routine_rooms" });
   expect(refused.json().error).toContain('"Morning" posts in "crew"');
-  expect(created.store.presentation("shared").shared).not.toBe(false);
+  expect(created.store.presentations.presentation("shared").shared).not.toBe(false);
   expect(saveBot).not.toHaveBeenCalled();
   // A room that has the assistant in it closes along with it, so that change goes ahead.
   rows = [{ ...base, id: "abc123", roomIds: ["team"] }];
   expect((await share("shared", false)).statusCode).toBe(200);
-  expect(created.store.presentation("shared")).toMatchObject({
+  expect(created.store.presentations.presentation("shared")).toMatchObject({
     shared: false,
     ownerId: "local-one",
   });
@@ -208,7 +208,7 @@ it("refuses to share the last personal member of a room a personal routine posts
   const refused = await share("keeper", true);
   expect(refused.statusCode).toBe(409);
   expect(refused.json().code).toBe("routine_rooms");
-  expect(created.store.presentation("keeper").shared).toBe(false);
+  expect(created.store.presentations.presentation("keeper").shared).toBe(false);
   // Without such a routine, sharing it is as before.
   rows = [];
   expect((await share("keeper", true)).statusCode).toBe(200);
@@ -307,7 +307,7 @@ it("lets a room's last personal member be deleted, but refuses a shared assistan
   // local-two cannot see local-one's routine or room, so neither is named.
   expect(refused.json().error).toContain("another member's routine posts in a group chat");
   expect(saveBot).not.toHaveBeenCalled();
-  expect(created.store.presentation("keeper")).toEqual({});
+  expect(created.store.presentations.presentation("keeper")).toEqual({});
   // A personal "keeper" of the routine's owner keeps the room private, so that one may be made.
   expect((await create("keeper", false)).statusCode).toBe(200);
 });
@@ -349,7 +349,7 @@ it("merges a routine save with the rooms it has when its turn comes, not when it
 
 it("refuses a save whose rooms, including ones the saver cannot see, would expose the routine", async () => {
   // As Hermes, its CLI or an agent can leave it: a personal routine already posts in "lodge", which only local-two opens.
-  created.store.savePresentation("shared", { shared: false, ownerId: "local-one" });
+  created.store.presentations.savePresentation("shared", { shared: false, ownerId: "local-one" });
   rows = [{ ...base, id: "abc123", roomIds: ["lodge"] }];
   const refused = await write({ ...base, enabled: true, roomIds: ["team"] }, "abc123");
   expect(refused.statusCode).toBe(409);
@@ -360,7 +360,7 @@ it("refuses a save whose rooms, including ones the saver cannot see, would expos
 describe("a paused personal routine that posts in a room only another member can open", () => {
   const headers = () => localLogin(created.app, origin);
   beforeEach(() => {
-    created.store.savePresentation("shared", { shared: false, ownerId: "local-one" });
+    created.store.presentations.savePresentation("shared", { shared: false, ownerId: "local-one" });
     rows = [{ ...base, id: "abc123", enabled: false, roomIds: ["lodge"] }];
   });
   it("cannot be enabled by a save that leaves its rooms alone", async () => {
@@ -405,110 +405,11 @@ describe("a paused personal routine that posts in a room only another member can
     ).toBe(200);
     expect(setRoutineEnabled).toHaveBeenCalledWith("shared", "abc123", false);
   });
-  it("is checked for a target written as room:<id>@<profile>, which the app never shows", async () => {
-    rows = [
-      {
-        ...base,
-        id: "abc123",
-        enabled: false,
-        roomIds: [],
-        delivery: { deliver: "bot-chat:shared,room:lodge@diary" },
-      },
-    ];
-    expect((await write({ ...base, enabled: true }, "abc123")).json().code).toBe("routine_rooms");
-    // It is never sent to anyone.
-    const [listed] = (
-      await created.app.inject({ url: "/api/routines", headers: await headers() })
-    ).json();
-    expect(listed).not.toHaveProperty("delivery");
-  });
 });
 
-describe("every delivery field Hermes honors, read as Hermes reads it", () => {
-  // "shared" is local-one's personal assistant here, so a room local-two can open must never hear from it.
+describe("lookups and catalogs for routine room privacy", () => {
   beforeEach(() => {
-    created.store.savePresentation("shared", { shared: false, ownerId: "local-one" });
-  });
-  it("checks a room named for a profile even when the save removes the same room's plain token", async () => {
-    // Re-review repro 1: "crew" is open to everyone; the app's token goes, "room:crew@keeper" stays.
-    rows = [
-      {
-        ...base,
-        id: "abc123",
-        enabled: false,
-        roomIds: ["crew"],
-        delivery: { deliver: "bot-chat:shared,room:crew,room:crew@keeper" },
-      },
-    ];
-    const refused = await write({ ...base, enabled: true, roomIds: [] }, "abc123");
-    expect(refused.json().code).toBe("routine_rooms");
-    expect(save).not.toHaveBeenCalled();
-  });
-  it("refuses sharing a room's last personal member while a routine posts there for a profile", async () => {
-    // Re-review repro 2: local-one's personal "notes" posts in "den" only through "room:den@keeper".
-    rows = [
-      {
-        ...base,
-        botId: "notes",
-        id: "notes1",
-        enabled: true,
-        roomIds: [],
-        delivery: { deliver: "bot-chat:notes,room:den@keeper" },
-      },
-    ];
-    const refused = await share("keeper", true);
-    expect(refused.statusCode).toBe(409);
-    expect(refused.json().code).toBe("routine_rooms");
-  });
-  it("reads room tokens with the spacing Hermes trims", async () => {
-    // Re-review repro 3: Hermes delivers "room: crew" and "room: crew@keeper".
-    for (const deliver of ["bot-chat:shared,room: crew", "bot-chat:shared, room: crew@keeper"]) {
-      rows = [{ ...base, id: "abc123", enabled: false, roomIds: [], delivery: { deliver } }];
-      expect((await write({ ...base, enabled: true }, "abc123")).json().code).toBe("routine_rooms");
-    }
-    expect(save).not.toHaveBeenCalled();
-  });
-  it("checks failure_deliver, which Hermes uses for a failed run's notice", async () => {
-    // Re-review repro 5.
-    rows = [
-      {
-        ...base,
-        id: "abc123",
-        enabled: false,
-        roomIds: [],
-        delivery: { deliver: "bot-chat:shared", failure_deliver: "room:crew" },
-      },
-    ];
-    expect((await write({ ...base, enabled: true }, "abc123")).json().code).toBe("routine_rooms");
-    const resumed = await created.app.inject({
-      method: "PATCH",
-      url: "/api/routines/abc123/state",
-      headers: await localLogin(created.app, origin),
-      payload: { enabled: true },
-    });
-    expect(resumed.json().code).toBe("routine_rooms");
-  });
-  it("refuses to enable a routine whose delivery it cannot read", async () => {
-    rows = [
-      {
-        ...base,
-        id: "abc123",
-        enabled: false,
-        roomIds: [],
-        delivery: { deliver: { room: "crew" } },
-      },
-    ];
-    expect((await write({ ...base, enabled: true }, "abc123")).json().code).toBe(
-      "routine_rooms_unknown",
-    );
-    // Paused, it still saves.
-    expect((await write({ ...base, name: "Renamed" }, "abc123")).statusCode).toBe(200);
-  });
-});
-
-describe("lookups, catalogs and whitespace exactly as Hermes has them", () => {
-  beforeEach(() => {
-    created.store.savePresentation("shared", { shared: false, ownerId: "local-one" });
+    created.store.presentations.savePresentation("shared", { shared: false, ownerId: "local-one" });
   });
   it("checks the named assistant's routine when another assistant has a job with the same ID", async () => {
     // A harmless copy on "planner" is listed first; "shared"'s copy posts in "crew", which everyone opens.
@@ -519,7 +420,6 @@ describe("lookups, catalogs and whitespace exactly as Hermes has them", () => {
         id: "dup",
         enabled: false,
         roomIds: ["crew"],
-        delivery: { deliver: "bot-chat:shared,room:crew" },
       },
     ];
     expect((await write({ ...base, enabled: true }, "dup")).json().code).toBe("routine_rooms");
@@ -533,7 +433,7 @@ describe("lookups, catalogs and whitespace exactly as Hermes has them", () => {
     expect(resumed.json().code).toBe("routine_ambiguous");
     expect(save).not.toHaveBeenCalled();
   });
-  it("refuses delivery and sharing changes when Hermes offers no room catalog", async () => {
+  it("refuses delivery and sharing changes when the runtime offers no room catalog", async () => {
     catalog = { supported: false, canSend: false, rooms: [] };
     rows = [
       {
@@ -541,7 +441,6 @@ describe("lookups, catalogs and whitespace exactly as Hermes has them", () => {
         id: "abc123",
         enabled: false,
         roomIds: ["crew"],
-        delivery: { deliver: "bot-chat:shared,room:crew" },
       },
     ];
     expect((await write({ ...base, enabled: true }, "abc123")).json().code).toBe(
@@ -549,18 +448,6 @@ describe("lookups, catalogs and whitespace exactly as Hermes has them", () => {
     );
     expect((await share("planner", false)).json().code).toBe("routine_rooms_unknown");
     expect(save).not.toHaveBeenCalled();
-  });
-  it("reads a target Hermes trims with Python whitespace", async () => {
-    rows = [
-      {
-        ...base,
-        id: "abc123",
-        enabled: false,
-        roomIds: [],
-        delivery: { deliver: "bot-chat:shared,\u001croom:\u0085crew" },
-      },
-    ];
-    expect((await write({ ...base, enabled: true }, "abc123")).json().code).toBe("routine_rooms");
   });
 });
 
@@ -619,8 +506,8 @@ describe("routes that name only a routine ID, when two assistants hold jobs with
   });
   it("lets a trial of the hidden copy block only that copy", async () => {
     // local-two's trial of their "diary" copy is still running.
-    created.store.user({ id: "local-two", name: "two", email: "two@example.invalid" });
-    created.store.rememberRoutineTrial(crypto.randomUUID(), "local-two", "dup", "diary");
+    created.store.accounts.user({ id: "local-two", name: "two", email: "two@example.invalid" });
+    created.store.routines.rememberRoutineTrial(crypto.randomUUID(), "local-two", "dup", "diary");
     expect((await write({ ...base, botId: "planner", name: "Renamed" }, "dup")).statusCode).toBe(
       200,
     );

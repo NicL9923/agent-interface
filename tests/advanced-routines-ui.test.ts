@@ -81,12 +81,11 @@ async function check(text: string) {
   )!;
   await act(async () => label.querySelector("input")!.click());
 }
-it("loads on expansion without changing saved pins, tools, skills, or continuity", async () => {
+it("loads on expansion without changing saved pins, skills, or continuity", async () => {
   expect(api).not.toHaveBeenCalled();
   await open();
   expect(draft).toEqual(initial);
   expect(container.textContent).toContain("saved-skill (saved, unavailable)");
-  expect(container.textContent).toContain("saved-tool (saved, unavailable)");
   expect(container.textContent).toContain("missing (saved, unavailable)");
   expect(container.textContent).not.toContain("Private");
   await check("Weather");
@@ -99,18 +98,16 @@ it("loads on expansion without changing saved pins, tools, skills, or continuity
     contextFrom: ["self", "missing", "def"],
   });
 });
-it("lets users release model and tool overrides explicitly", async () => {
+it("lets users release model overrides explicitly", async () => {
   await open();
   await act(async () =>
     [...container.querySelectorAll("button")]
       .find((button) => button.textContent === "Use assistant model and provider")!
       .click(),
   );
-  await check("Use profile tools");
   expect(draft).toMatchObject({
     model: null,
     provider: null,
-    enabledToolsets: null,
     skills: ["saved-skill"],
     contextFrom: ["self", "missing"],
   });

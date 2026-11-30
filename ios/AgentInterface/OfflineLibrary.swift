@@ -50,7 +50,7 @@ struct OfflineLibrary: Codable {
       Message(id: message.id, role: message.role, text: message.text, createdAt: message.createdAt,
         sender: message.sender, files: message.files, origin: message.origin, interim: message.interim)
     }
-    copy.attention = nil; copy.approvals = []; copy.toolCalls = nil; copy.draft = nil; copy.readPosition = nil
+    copy.attention = nil; copy.toolCalls = nil; copy.draft = nil; copy.readPosition = nil
     copy.activity = Activity(state: .disconnected)
     return copy
   }

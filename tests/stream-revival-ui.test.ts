@@ -26,7 +26,6 @@ let unexpected: string[];
 const conversation: Conversation = {
   botId: "shared",
   messages: [{ id: "one", role: "assistant", text: "Howdy" }],
-  approvals: [],
   files: [],
   activity: { state: "idle" },
 };

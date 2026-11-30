@@ -1,6 +1,3 @@
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import cookie from "@fastify/cookie";
 import Fastify from "fastify";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -10,9 +7,7 @@ import { loadConfig } from "../src/server/config.js";
 import { errorHandler } from "../src/server/http-error.js";
 import {
   buildLearningReviewPrompt,
-  buildSessionBootstrapPrompt,
   createMemoryMcpTools,
-  importHermesMemoryAndSkills,
   PRUNE_INTERVAL_MS,
   pruningDue,
   runLearningReview,
@@ -580,13 +575,17 @@ describe("weekly cleaning", () => {
 
   it("queues cleaning for review when the bot requires it, and skips the model with nothing to merge", async () => {
     const { repo } = repository();
-    repo.importItems("ranch", {
-      entries: [
-        { kind: "memory", key: "a", content: "Same fact.", reason: "r" },
-        { kind: "memory", key: "b", content: "same fact", reason: "r" },
-      ],
-      skills: [],
-    });
+    for (const [key, content] of [
+      ["a", "Same fact."],
+      ["b", "same fact"],
+    ]) {
+      const out = repo.proposeMemoryEdit(
+        "ranch",
+        { op: "add", kind: "memory", key, content },
+        { origin: "learning", reason: "r" },
+      );
+      if (out.status === "pending") repo.approveProposal("ranch", out.revision.id, "user:test");
+    }
     const pruner = vi.fn(async () => {
       throw new Error("The pruner should not run for one entry.");
     });
@@ -605,89 +604,6 @@ describe("weekly cleaning", () => {
     const settings = repo.updateSettings("ranch", { lastPrunedAt: last });
     expect(pruningDue(settings, last + PRUNE_INTERVAL_MS - 1)).toBe(false);
     expect(pruningDue(settings, last + PRUNE_INTERVAL_MS)).toBe(true);
-  });
-});
-
-describe("Hermes import", () => {
-  const profile = () => {
-    const base = mkdtempSync(join(tmpdir(), "hermes-import-"));
-    cleanups.push(() => rmSync(base, { recursive: true, force: true }));
-    const root = join(base, "profile");
-    const outside = join(base, "outside");
-    mkdirSync(join(root, "memories"), { recursive: true });
-    mkdirSync(join(outside, "stolen"), { recursive: true });
-    writeFileSync(join(outside, "secret.md"), "private");
-    writeFileSync(join(outside, "stolen", "SKILL.md"), "---\nname: stolen\n---\nnope");
-    return { root, outside };
-  };
-
-  it("imports every entry and skill as revision 1 and refuses links out of the profile", async () => {
-    const { repo } = repository();
-    const { root, outside } = profile();
-    writeFileSync(
-      join(root, "memories", "MEMORY.md"),
-      "Barn roof leaks.\n§\nTwo dogs:\nRex and Blue.\n§\n\n",
-    );
-    symlinkSync(join(outside, "secret.md"), join(root, "memories", "USER.md"));
-    const skillDir = join(root, "skills", "farm", "egg-count");
-    mkdirSync(join(skillDir, "scripts"), { recursive: true });
-    const skillText =
-      "---\nname: egg-count\ndescription: Count and log the daily eggs.\nversion: 2\n---\n# Egg count\n\nSteps.\n";
-    writeFileSync(join(skillDir, "SKILL.md"), skillText);
-    writeFileSync(join(skillDir, "scripts", "tally.py"), "print(1)");
-    symlinkSync(join(outside, "stolen"), join(root, "skills", "stolen"));
-
-    const report = await importHermesMemoryAndSkills(repo, "ranch", root);
-    expect(report).toEqual({
-      imported: ["hermes-memory-001", "hermes-memory-002", "skills/egg-count"],
-      skipped: [],
-      refused: [
-        { path: "memories/USER.md", reason: "links outside the profile" },
-        { path: "skills/stolen", reason: "links outside the profile" },
-      ],
-      notImported: ["skills/farm/egg-count/scripts/"],
-    });
-    expect(repo.entry("ranch", "hermes-memory-002")).toMatchObject({
-      content: "Two dogs:\nRex and Blue.",
-      version: 1,
-      status: "active",
-    });
-    expect(repo.skill("ranch", "egg-count")).toMatchObject({
-      title: "egg-count",
-      description: "Count and log the daily eggs.",
-      bodyMarkdown: skillText,
-      version: 1,
-    });
-    expect(repo.listRevisions("ranch").every((revision) => revision.action === "import")).toBe(
-      true,
-    );
-    expect(repo.listRevisions("ranch")[0]).toMatchObject({ version: 1, actor: "hermes-import" });
-
-    // Importing again keeps what is there.
-    const again = await importHermesMemoryAndSkills(repo, "ranch", root);
-    expect(again.imported).toEqual([]);
-    expect(again.skipped).toEqual(["hermes-memory-001", "hermes-memory-002", "skills/egg-count"]);
-  });
-
-  it("imports a profile with no memory or skills as nothing, and falls back to root files", async () => {
-    const { repo } = repository();
-    const { root } = profile();
-    expect(await importHermesMemoryAndSkills(repo, "ranch", root)).toEqual({
-      imported: [],
-      skipped: [],
-      refused: [],
-      notImported: [],
-    });
-    writeFileSync(join(root, "USER.md"), "Mom is allergic to bees.");
-    mkdirSync(join(root, "skills", "plain"), { recursive: true });
-    writeFileSync(join(root, "skills", "plain", "SKILL.md"), "# Plain skill\n\nDo the thing.");
-    const report = await importHermesMemoryAndSkills(repo, "garden", root);
-    expect(report.imported).toEqual(["hermes-user-001", "skills/plain"]);
-    expect(repo.entry("garden", "hermes-user-001")?.kind).toBe("user");
-    expect(repo.skill("garden", "plain")).toMatchObject({
-      title: "Plain skill",
-      description: "Do the thing.",
-    });
   });
 });
 
@@ -799,37 +715,6 @@ describe("MCP tools", () => {
   });
 });
 
-describe("session bootstrap", () => {
-  it("carries the instructions, memory, skill index and the WildBots tool rules", () => {
-    const { repo } = autoApplied();
-    repo.proposeMemoryEdit(
-      "ranch",
-      { op: "add", kind: "user", key: "mom.bees", content: "Mom is allergic to bees." },
-      learning,
-    );
-    repo.proposeSkillEdit(
-      "ranch",
-      {
-        op: "create",
-        slug: "hive-check",
-        title: "Hive check",
-        description: "Weekly hive inspection.\nWear the suit.",
-        body: "Long body text",
-      },
-      learning,
-    );
-    const prompt = buildSessionBootstrapPrompt(repo, "ranch", `Be brief.${"x".repeat(9000)}`);
-    expect(prompt.startsWith("# Assistant instructions\n\nBe brief.")).toBe(true);
-    expect(prompt).toContain("[…cut at 8000 characters]");
-    expect(prompt).toContain("- [mom.bees] Mom is allergic to bees.");
-    expect(prompt).toContain("- hive-check: Hive check. Weekly hive inspection. Wear the suit.");
-    expect(prompt).not.toContain("Long body text");
-    for (const tool of ["memory_search", "memory_propose", "skill_read", "skill_propose"])
-      expect(prompt).toContain(`\`${tool}\``);
-    expect(prompt).toContain("Your harness's own memory is off");
-  });
-});
-
 it("forgets everything a bot learned without touching other bots", () => {
   const { repo } = autoApplied();
   repo.updateSettings("garden", { autoApply: true });
@@ -878,7 +763,7 @@ describe("learning routes", () => {
         botFixture({ id: "private", shared: false, ownerId: "two" }),
       ],
     });
-    store.savePresentation("private", { shared: false, ownerId: "two" });
+    store.presentations.savePresentation("private", { shared: false, ownerId: "two" });
     installMemoryRoutes(app, { store, memory, roster: new Roster(runtime, store) });
     const one = signIn(store, origin, "one", { email: "one@example.test" });
     const two = signIn(store, origin, "two", { email: "two@example.test" });

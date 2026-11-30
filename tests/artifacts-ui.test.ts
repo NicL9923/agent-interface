@@ -42,7 +42,6 @@ beforeEach(() => {
     botId: "ranch",
     messages: [],
     files: [],
-    approvals: [],
     activity: { state: "idle" },
   };
   ({ container, root } = mountRoot());

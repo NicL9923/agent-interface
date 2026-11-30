@@ -1,5 +1,6 @@
 import { request } from "../client-api";
 import type { InferenceSettings, ModelCatalog } from "../shared/types";
+import { onAccountEnd } from "./account-epoch";
 
 export interface ModelCatalogQuery {
   botId?: string;
@@ -79,3 +80,5 @@ export function clearModelCache(): void {
   inferenceCache.clear();
   inferenceInflight.clear();
 }
+
+onAccountEnd(clearModelCache);

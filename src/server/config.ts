@@ -162,7 +162,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   if (config.macLinkKey !== undefined && !/^[A-Za-z0-9_-]{43}$/.test(config.macLinkKey))
     throw new Error("MAC_LINK_KEY must be a generated 32-byte base64url key");
   config.production = config.production || !loopback(config.host) || !loopback(origin.hostname);
-  const rawIntegrationAdmins = env.INTEGRATION_ADMINS ?? env.HERMES_INTEGRATION_ADMINS;
+  const rawIntegrationAdmins = env.INTEGRATION_ADMINS;
   config.integrationAdmins =
     rawIntegrationAdmins === undefined
       ? []

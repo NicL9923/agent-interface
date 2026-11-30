@@ -21,8 +21,6 @@ import { t3ThreadLaunch } from "../shared/t3-code";
 import { Shimmer } from "../components/Shimmer";
 import { ComputerPeek } from "../components/ComputerPeek";
 import { WorkTape } from "./WorkTape";
-import { useLeaving } from "./use-leaving";
-import { prefersReducedMotion } from "./reduced-motion";
 import { receipt } from "../shared/discovery";
 import { activityAction } from "../shared/activity-sentence";
 import { MAX_ATTACHMENTS } from "../shared/uploads";
@@ -34,12 +32,9 @@ import { useStableCallback } from "./use-stable-callback";
 import { useTurnRetry } from "./use-turn-retry";
 import { emptyReplyKeys, replyKeys } from "./reply-keys";
 import { AttentionList } from "./AttentionList";
-import { ApprovalCard, DeclinedStep } from "./ApprovalCard";
 import { ActionConfirmationCard } from "../components/ActionConfirmationCard";
 import { botCapability } from "./harness";
-import { useDeclined } from "./decline-handoff";
 import { FindBar } from "./FindBar";
-import { MessageRail } from "./MessageRail";
 import { MessageMeta, QuoteSelection, TranscriptTools } from "./ReplyActions";
 import { useReplySpeech } from "./use-reply-speech";
 import { useTalkLive } from "./talk-live";
@@ -61,7 +56,6 @@ import {
   type Turn,
 } from "./transcript-window";
 import { useEarlierFiles } from "./use-earlier-files";
-import "./transcript.css";
 // The panel loads when a file chip first opens it, as it does from the assistant's details.
 import { sameFiles, sameTurn } from "./conversation/turn-equality";
 import {
@@ -220,7 +214,6 @@ export const Conversation = memo(function Conversation({
   const routinesCap = botCapability(boot, selected, "routines");
   const chatCap = botCapability(boot, selected, "chat");
   const idempotencyCap = botCapability(boot, selected, "idempotency");
-  const approvalsCap = botCapability(boot, selected, "approvals");
   const runs = useRoutineRuns({
     botId,
     messages: canonical?.botId === botId ? canonical.messages : undefined,
@@ -249,18 +242,6 @@ export const Conversation = memo(function Conversation({
   // The running turn's tools so far. Hermes lists only the current turn's calls while it runs.
   const turnCalls = running && !connectionShown ? (conversation!.toolCalls ?? []) : [];
   const peeking = !!selected && !computerOpen && turnCalls.some((call) => usesComputer(call.name));
-  // Settled decisions fold away instead of vanishing; Reduce Motion removes them at once.
-  const pendingApprovals = useMemo(
-    () => conversation?.approvals.filter((approval) => approval.status === "pending") ?? [],
-    [conversation?.approvals],
-  );
-  const approvals = useLeaving(
-    pendingApprovals,
-    (approval) => approval.id,
-    prefersReducedMotion() ? 0 : 420,
-    `${boot.user.id}:${botId}`,
-  );
-  const declined = useDeclined(botId);
   // Short results of reply actions, each its own node so a repeat still reads out.
   const [notice, setNotice] = useState<{ id: number; text: string } | null>(null);
   const announce = useStableCallback((text: string) =>
@@ -382,15 +363,22 @@ export const Conversation = memo(function Conversation({
       <TranscriptTools.Provider value={tools}>
         <ExchangeBots.Provider value={exchangeBots}>
           {error && (
-            <div className="notice error" role="alert">
+            <div className="notice error text-sm leading-[1.5]" role="alert">
               {error}
-              <button aria-label="Dismiss error" onClick={() => setError("")}>
+              <button
+                className="min-h-[44px] min-w-[44px]"
+                aria-label="Dismiss error"
+                onClick={() => setError("")}
+              >
                 <Icon name="close" size={16} />
               </button>
             </div>
           )}
           <NotificationOnboarding notifications={notifications} />
-          <div className="transcript-frame" ref={frame}>
+          <div
+            className="transcript-frame relative flex min-h-0 flex-1 flex-col phone:mb-[calc(-1*var(--composer-overlap,0px))] phone:min-h-[var(--composer-overlap,0px)] [&_details>summary]:cursor-pointer [&_details>summary]:list-none [&_details>summary::-webkit-details-marker]:hidden [&_details>summary]:after:mr-[3px] [&_details>summary]:after:mb-0.5 [&_details>summary]:after:ml-[9px] [&_details>summary]:after:inline-block [&_details>summary]:after:h-1.5 [&_details>summary]:after:w-1.5 [&_details>summary]:after:flex-none [&_details>summary]:after:rotate-[-45deg] [&_details>summary]:after:border-r-[1.6px] [&_details>summary]:after:border-b-[1.6px] [&_details>summary]:after:border-current [&_details>summary]:after:align-middle [&_details>summary]:after:transition-transform [&_details>summary]:after:duration-160 [&_details>summary]:after:content-[''] [&_details>summary]:after:motion-reduce:transition-none [&_details[open]>summary]:after:translate-y-[-2px] [&_details[open]>summary]:after:rotate-45 [&_.tool-calls>summary]:after:mx-[3px] [&_.tool-calls>summary]:after:my-0 [&_.turn-work>summary]:after:mx-[3px] [&_.turn-work>summary]:after:my-0"
+            ref={frame}
+          >
             {finding && findable && (
               <FindBar
                 botId={botId}
@@ -410,19 +398,18 @@ export const Conversation = memo(function Conversation({
             <span className="sr-only" role="status">
               {notice && <span key={notice.id}>{notice.text}</span>}
             </span>
-            {/* Before the transcript, so a keyboard reaches its one tab stop without passing every reply. */}
-            {selected && conversation && (
-              <MessageRail messages={conversation.messages} scroll={scroll} jump={history.jumpTo} />
-            )}
             <div
-              className="transcript"
+              className="transcript relative min-h-0 flex-1 overflow-auto overscroll-contain px-[max(32px,calc((100%-720px)/2))] pt-[30px] pb-3 outline-offset-[-4px] [overflow-anchor:none] [scrollbar-gutter:stable] tablet:px-7 tablet:pt-[26px] phone:px-5 phone:pt-[25px] phone:pb-[calc(10px+var(--composer-overlap,0px))] phone:[scroll-padding-bottom:var(--composer-overlap,0px)]"
               ref={scroll}
               onScroll={onScroll}
               role="region"
               aria-label="Conversation"
               tabIndex={0}
             >
-              <div className="transcript-content" ref={content}>
+              <div
+                className="transcript-content [&>.conversation-turn:last-child>:last-child]:mb-0 [&>:last-child]:mb-0"
+                ref={content}
+              >
                 {!selected && connectionShown ? (
                   <ConnectionPanel
                     connection={boot.connection}
@@ -432,7 +419,7 @@ export const Conversation = memo(function Conversation({
                     retry={() => void reconnect()}
                   />
                 ) : !selected ? (
-                  <div className="empty-state">
+                  <div className="empty-state mx-auto my-[clamp(20px,8vh,100px)] max-w-[550px] text-center phone:mt-[55px] [&_.muted]:text-[0.8125rem] [&_.muted]:[overflow-wrap:anywhere] [&_h2]:mt-[30px] [&_h2]:mb-3 [&_h2]:text-[1.75rem] phone:[&_h2]:text-[1.5625rem] [&_p]:text-[0.9375rem] [&_p]:text-muted-text">
                     <Avatar size={100} />
                     <h2>A little less to carry.</h2>
                     <p>
@@ -455,7 +442,7 @@ export const Conversation = memo(function Conversation({
                       </p>
                     )}
                     {prefs.presentation === "advanced" && (
-                      <details className="activity-details">
+                      <details className="activity-details text-xs text-muted-text [&_p]:leading-[1.6] [&_p]:whitespace-pre-wrap [&_p]:[overflow-wrap:anywhere] [&_summary]:cursor-pointer [&_summary]:py-2">
                         <summary>Connection details</summary>
                         <p>{boot.connection.detail}</p>
                       </details>
@@ -465,7 +452,7 @@ export const Conversation = memo(function Conversation({
                   <HistorySkeleton />
                 ) : !conversation ? (
                   // Never read, so not known to be empty: the notice above the composer says why and retries.
-                  <div className="empty-state">
+                  <div className="empty-state mx-auto my-[clamp(20px,8vh,100px)] max-w-[550px] text-center phone:mt-[55px] [&_.muted]:text-[0.8125rem] [&_.muted]:[overflow-wrap:anywhere] [&_h2]:mt-[30px] [&_h2]:mb-3 [&_h2]:text-[1.75rem] phone:[&_h2]:text-[1.5625rem] [&_p]:text-[0.9375rem] [&_p]:text-muted-text">
                     <Avatar
                       avatar={selected.avatar}
                       state="disconnected"
@@ -506,7 +493,7 @@ export const Conversation = memo(function Conversation({
                     />
                   </>
                 ) : !showActivity ? (
-                  <div className="empty-state">
+                  <div className="empty-state mx-auto my-[clamp(20px,8vh,100px)] max-w-[550px] text-center phone:mt-[55px] [&_.muted]:text-[0.8125rem] [&_.muted]:[overflow-wrap:anywhere] [&_h2]:mt-[30px] [&_h2]:mb-3 [&_h2]:text-[1.75rem] phone:[&_h2]:text-[1.5625rem] [&_p]:text-[0.9375rem] [&_p]:text-muted-text">
                     <Avatar
                       avatar={selected.avatar}
                       state={avatarState}
@@ -533,7 +520,7 @@ export const Conversation = memo(function Conversation({
                 ) : null}
                 {selected && showActivity && (
                   <div
-                    className={`activity-status conversation-activity message-activity state-${state}${state === "failed" || state === "interrupted" ? " recovery-activity" : ""}`}
+                    className={`activity-status conversation-activity message-activity state-${state} mb-7 flex min-h-[68px] items-center gap-[15px] text-[0.6875rem] text-muted-text phone:gap-2.5 [&>button]:flex [&>button]:shrink-0 [&>button]:items-center [&>button]:gap-[7px] [&>button]:border [&>button]:border-line [&>button]:px-[13px] [&>button]:py-[9px] [&>button]:text-xs phone:[&>button]:min-h-[44px] phone:[&>button]:p-[9px] [&_button]:border-0 [&_button]:px-2 [&_button]:py-[3px] [&_button]:text-[0.6875rem]${state === "failed" || state === "interrupted" ? " recovery-activity items-start" : ""}`}
                   >
                     {/* Headers, home and lists keep avatars still; this one moves to show live work. */}
                     <Avatar
@@ -545,7 +532,7 @@ export const Conversation = memo(function Conversation({
                       offline={offline}
                       prop={state === "working" ? prop : undefined}
                     />
-                    <div className="activity-copy">
+                    <div className="activity-copy min-w-0 flex-1 [&_p]:mt-[5px] [&_p]:mb-0 [&_p]:text-xs [&_p]:leading-[1.4] [&_p]:[overflow-wrap:anywhere] [&_strong]:flex [&_strong]:items-center [&_strong]:gap-[7px] [&_strong]:text-[0.8125rem] [&_strong]:font-medium [&_strong]:text-ink">
                       {/* Offline is the connection's news, which the app's connection live region announces once. */}
                       <div
                         role={state === "disconnected" ? undefined : "status"}
@@ -553,16 +540,18 @@ export const Conversation = memo(function Conversation({
                       >
                         {state === "failed" || state === "interrupted" ? (
                           <>
-                            <p className="recovery-title">
+                            <p className="recovery-title m-0 text-base leading-[1.5] font-semibold text-ink">
                               {state === "failed"
                                 ? `${selected.name} couldn't finish.`
                                 : `${selected.name}'s task was interrupted.`}
                             </p>
                             {conversation?.activity.detail?.trim() && (
-                              <p className="recovery-detail">{conversation.activity.detail}</p>
+                              <p className="recovery-detail mt-2 text-sm leading-[1.55] text-muted-text [overflow-wrap:anywhere]">
+                                {conversation.activity.detail}
+                              </p>
                             )}
                             {state === "interrupted" && (
-                              <p className="recovery-guidance">
+                              <p className="recovery-guidance mt-2 text-sm leading-[1.55] text-muted-text [overflow-wrap:anywhere]">
                                 Review the last actions above before continuing.
                               </p>
                             )}
@@ -572,15 +561,15 @@ export const Conversation = memo(function Conversation({
                         )}
                       </div>
                       {running && (liveTool || liveThought || turnCalls.length > 0) && (
-                        <div className="activity-live">
+                        <div className="activity-live mt-0.5 grid gap-0.5 text-xs text-muted-text [&_p]:truncate">
                           <WorkTape calls={turnCalls} />
                           {liveTool &&
                             (usesComputer(runningCall?.name) ? (
-                              <div className="activity-live-computer">
-                                <p className="activity-live-tool">{liveTool}</p>
+                              <div className="activity-live-computer flex min-w-0 items-center gap-2.5">
+                                <p className="activity-live-tool min-w-0">{liveTool}</p>
                                 <button
                                   type="button"
-                                  className="activity-watch"
+                                  className="activity-watch inline-flex min-h-8 flex-none items-center gap-1.5 rounded-full border border-line bg-raised px-3 py-1 text-[0.8125rem] text-ink hover:enabled:bg-accent-soft coarse:min-h-[44px] phone:min-h-[44px] [.activity-status_&]:border-0 [.activity-status_&]:px-2 [.activity-status_&]:py-[3px] [.activity-status_&]:text-[0.6875rem]"
                                   aria-label={`Watch ${selected.name} on the computer`}
                                   onClick={() => openComputer()}
                                 >
@@ -591,12 +580,14 @@ export const Conversation = memo(function Conversation({
                             ) : (
                               <p className="activity-live-tool">{liveTool}</p>
                             ))}
-                          {liveThought && <p className="activity-live-thought">{liveThought}</p>}
+                          {liveThought && (
+                            <p className="activity-live-thought italic">{liveThought}</p>
+                          )}
                         </div>
                       )}
                       {retry.message && (
                         <p
-                          className="recovery-guidance"
+                          className="recovery-guidance mt-2 text-sm leading-[1.55] text-muted-text [overflow-wrap:anywhere]"
                           role={retry.checking ? "status" : undefined}
                         >
                           {retry.checking
@@ -607,11 +598,11 @@ export const Conversation = memo(function Conversation({
                         </p>
                       )}
                       {retry.refusal && (
-                        <div className="retry-refused">
+                        <div className="retry-refused [&_p]:mt-2 [&_p]:text-sm [&_p]:leading-[1.55] [&_p]:text-muted-text [&_p]:[overflow-wrap:anywhere]">
                           <p role="status">{retry.refusal.text}</p>
                           <button
                             type="button"
-                            className="primary retry-turn"
+                            className="primary retry-turn mt-2 border border-brand px-3.5 py-1.5 text-[0.8125rem] [.recovery-activity_&]:mt-3 [.recovery-activity_&]:min-h-[44px] [.recovery-activity_&]:px-4 [.recovery-activity_&]:py-2.5 [.recovery-activity_&]:text-start [.recovery-activity_&]:text-sm [.recovery-activity_&]:leading-[1.5] [.recovery-activity_&]:whitespace-normal [.recovery-activity_&]:focus-visible:outline-3 [.recovery-activity_&]:focus-visible:outline-brand [.recovery-activity_&]:focus-visible:outline-offset-3"
                             onClick={() => putBack(retry.refusal!.message)}
                           >
                             Put my message in the message box
@@ -621,7 +612,7 @@ export const Conversation = memo(function Conversation({
                       {retry.message && (
                         <button
                           type="button"
-                          className="primary with-progress retry-turn"
+                          className="primary with-progress retry-turn mt-2 border border-brand px-3.5 py-1.5 text-[0.8125rem] [.recovery-activity_&]:mt-3 [.recovery-activity_&]:min-h-[44px] [.recovery-activity_&]:px-4 [.recovery-activity_&]:py-2.5 [.recovery-activity_&]:text-start [.recovery-activity_&]:text-sm [.recovery-activity_&]:leading-[1.5] [.recovery-activity_&]:whitespace-normal [.recovery-activity_&]:focus-visible:outline-3 [.recovery-activity_&]:focus-visible:outline-brand [.recovery-activity_&]:focus-visible:outline-offset-3"
                           disabled={retry.busy || (retry.checking && !retry.resendable)}
                           title={
                             retry.checking
@@ -647,7 +638,6 @@ export const Conversation = memo(function Conversation({
                   conversation={conversation}
                   botId={botId}
                   userId={boot.user.id}
-                  bots={boot.bots}
                   assistantName={selected?.name}
                   disconnected={connectionLost}
                   report={setError}
@@ -662,33 +652,15 @@ export const Conversation = memo(function Conversation({
                     onError={setError}
                   />
                 ))}
-                {approvals.map(({ item: approval, leavingSince }) => (
-                  <ApprovalCard
-                    key={`${boot.user.id}:${botId}:${approval.id}`}
-                    approval={approval}
-                    botId={botId}
-                    userId={boot.user.id}
-                    disconnected={connectionLost}
-                    assistantName={selected?.name ?? "The assistant"}
-                    supported={approvalsCap.supported}
-                    unavailableReason={approvalsCap.reason}
-                    report={setError}
-                    onDone={history.refresh}
-                    leaving={leavingSince !== undefined}
-                  />
-                ))}
-                {declined && !approvals.some(({ item }) => item.id === declined) && (
-                  <DeclinedStep name={selected?.name ?? "The assistant"} />
-                )}
               </div>
               {/* Room for a message just sent to sit near the top while its reply grows; see use-conversation. */}
-              <div className="transcript-end-space" ref={endSpace} aria-hidden="true" />
+              <div className="transcript-end-space flex-none" ref={endSpace} aria-hidden="true" />
             </div>
             <QuoteSelection frame={frame} scroll={scroll} />
             {selected && conversation && !history.atLatest && !history.atAttention && (
               <button
                 type="button"
-                className={`jump-latest${history.unseen ? " has-new" : ""}`}
+                className={`jump-latest absolute bottom-3.5 left-1/2 z-[2] inline-flex min-h-10 -translate-x-1/2 items-center gap-[7px] rounded-full py-2 pr-4 pl-[13px] text-[0.8125rem] font-semibold active:enabled:translate-y-px phone:bottom-[calc(14px+var(--composer-overlap,0px))] ${history.unseen ? "has-new border-brand bg-brand text-surface hover:enabled:bg-brand" : "bg-raised text-ink hover:enabled:bg-accent-soft"}`}
                 onClick={() => {
                   history.jumpToLatest();
                   // The button disappears, so keyboard focus continues from the transcript.
@@ -979,12 +951,16 @@ const TurnView = memo(function TurnView({
     const files = message.files?.map((file) => <FileLink file={file} key={file.id} />);
     const article = (
       <article
-        className={`message message-${message.role}${progress ? " message-interim" : ""}${continued ? " message-continued" : ""}${delivery ? ` message-outgoing message-${delivery}` : ""}`}
+        className={`message message-${message.role} m-0 mb-7 max-w-full py-1 data-[found]:rounded-xl data-[found]:motion-safe:animate-[message-found_2.4s_ease-out] data-[found]:motion-reduce:outline-3 data-[found]:motion-reduce:outline-brand data-[found]:motion-reduce:outline-offset-4${message.role === "user" ? " mb-3.5 ml-[max(0px,10%)] transition-opacity duration-240 has-[>.message-bubble]:ml-0 [&:has(>.message-bubble)>.message-attribution]:justify-end" : ""}${message.role === "system" ? " border-l-2 border-line pl-3.5 text-xs text-muted-text" : ""}${progress ? " message-interim mb-2 text-message-meta [&_.message-markdown]:text-[0.9375rem] [&_.message-markdown]:leading-[1.6] [&_.message-markdown_a]:text-inherit" : ""}${continued ? " message-continued -mt-4" : ""}${delivery ? ` message-outgoing message-${delivery} origin-bottom-right` : ""}`}
         key={rowKey(message)}
         data-message-id={message.id}
         aria-busy={delivery === "sending" || undefined}
       >
-        {!continued && label && <div className="message-attribution">{label}</div>}
+        {!continued && label && (
+          <div className="message-attribution mb-[9px] flex flex-wrap items-center gap-3 text-xs font-semibold text-message-meta [overflow-wrap:anywhere] [&_time]:text-[0.6875rem] [&_time]:font-normal">
+            {label}
+          </div>
+        )}
         {/* Only a person's own message has a bubble, so its meta line can sit beneath it. */}
         {reply ? (
           <ReplyMarkdown
@@ -1000,15 +976,23 @@ const TurnView = memo(function TurnView({
         ) : (
           message.role !== "tool" &&
           (own ? (
-            <div className="message-bubble">
-              <div className="message-text">{message.text}</div>
+            <div className="message-bubble ms-auto w-fit max-w-[min(86%,560px)] rounded-[18px_18px_4px_18px] border border-transparent bg-user px-[19px] py-3.5 high-contrast:border-message-meta forced-colors:border-[CanvasText] [.conversation-panel[data-tint][data-own-bubble='solid']_&]:[--accent:#fff] [.conversation-panel[data-tint][data-own-bubble='solid']_&]:bg-[var(--solid-fill)] [.conversation-panel[data-tint][data-own-bubble='solid']_&]:text-white [.conversation-panel[data-tint][data-own-bubble='solid']_&_.file-link]:border-white/50">
+              <div className="message-text text-base leading-[1.7] whitespace-pre-wrap [overflow-wrap:anywhere]">
+                {message.text}
+              </div>
               {files}
             </div>
           ) : (
-            <div className="message-text">{message.text}</div>
+            <div className="message-text text-base leading-[1.7] whitespace-pre-wrap [overflow-wrap:anywhere]">
+              {message.text}
+            </div>
           ))
         )}
-        {own && message.steered && <p className="message-steered">Added to the current task</p>}
+        {own && message.steered && (
+          <p className="message-steered mt-1 mb-0 text-right text-xs text-message-meta">
+            Added to the current task
+          </p>
+        )}
         {!own && files}
         {turnFiles?.replyId === message.id && !streaming && (
           <ReplyFiles artifacts={turnFiles.artifacts} onOpen={onOpenFile} />

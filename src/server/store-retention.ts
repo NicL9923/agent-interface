@@ -111,6 +111,7 @@ export class RetentionRepository {
             ? {
                 mainBotId: undefined,
                 checkIns: value.checkIns && { ...value.checkIns, enabled: false },
+                morningBrief: value.morningBrief && { ...value.morningBrief, enabled: false },
               }
             : {}),
         };

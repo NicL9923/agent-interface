@@ -103,7 +103,7 @@ async function setup(
     { background: false },
   );
   apps.push(app);
-  store.savePresentation(secret.id, { shared: false, ownerId: "local-two" });
+  store.presentations.savePresentation(secret.id, { shared: false, ownerId: "local-two" });
   const one = await localLogin(app, origin, "one"),
     two = await localLogin(app, origin, "two");
   return {
@@ -336,7 +336,7 @@ describe("talk ask", () => {
     await ask(s, requestId);
     expect(s.submit.mock.calls[0]![0]).toMatchObject({ requestId, voice: true });
     // Asking again with the same ID must match the recorded request, so the mark is never stored.
-    expect(s.store.submission(requestId)!.input).not.toHaveProperty("voice");
+    expect(s.store.submissions.submission(requestId)!.input).not.toHaveProperty("voice");
     const typed = await s.app.inject({
       method: "POST",
       url: "/api/bots/ranch/messages",
@@ -472,7 +472,7 @@ describe("talk ask", () => {
         id === requestId ? { requestId: id, status: "accepted", runId: "run-talk" } : null,
       conversation: anchored(history, { state: "working", runId: "run-next" }),
     });
-    s.store.recordEvents([event("interrupted")], "1");
+    s.store.events.recordEvents([event("interrupted")], "1");
     expect((await ask(s, requestId)).json()).toEqual({ state: "interrupted" });
     // A finished steered run answers with what followed the request.
     const finished = randomUUID();
@@ -484,7 +484,7 @@ describe("talk ask", () => {
         said("d1", "Done now.", "run-done"),
       ]),
     );
-    s.store.recordEvents([event("completed", "run-done")], "2");
+    s.store.events.recordEvents([event("completed", "run-done")], "2");
     s.submit.mockImplementationOnce(async (input) => ({
       requestId: input.requestId,
       status: "accepted",
@@ -534,7 +534,7 @@ describe("talk ask", () => {
     const first = ask(s, requestId);
     await pass(21_000);
     expect((await first).json()).toEqual({ state: "working" });
-    s.store.recordEvents([event("interrupted")], "1");
+    s.store.events.recordEvents([event("interrupted")], "1");
     const second = ask(s, requestId);
     await pass(3_000);
     expect((await second).json()).toEqual({ state: "interrupted" });
@@ -845,21 +845,6 @@ describe("talk ask with progress", () => {
     await pass(21_000);
     expect((await waiting).json()).toEqual({ state: "working" });
   });
-  it("reports an approval before a progress line, since the person has to act", async () => {
-    const requestId = randomUUID();
-    const s = await setup({
-      conversation: () =>
-        run(
-          [asked(requestId), noted("n1", "I'll check.")],
-          { state: "waiting", runId: "run-talk" },
-          { approvals: [{ id: "a", title: "Run a command?", detail: "", status: "pending" }] },
-        ),
-    });
-    expect((await ask(s, requestId)).json()).toEqual({
-      state: "needsApproval",
-      text: "Run a command?",
-    });
-  });
   it("shows no progress when the assistant wrote none, as when the profile turns commentary off", async () => {
     const requestId = randomUUID();
     const s = await setup({
@@ -900,17 +885,7 @@ describe("talk ask with progress", () => {
 
 describe("talk answer states", () => {
   const accepted: SubmissionReceipt = { requestId: "r", status: "accepted", runId: "run-talk" };
-  it("names approvals, questions and interruptions of this run", () => {
-    expect(
-      talkAnswer(
-        accepted,
-        run(
-          [asked()],
-          { state: "waiting", runId: "run-talk" },
-          { approvals: [{ id: "a", title: "Run a command?", detail: "", status: "pending" }] },
-        ),
-      ),
-    ).toEqual({ state: "needsApproval", text: "Run a command?" });
+  it("names questions and interruptions of this run", () => {
     expect(
       talkAnswer(
         accepted,

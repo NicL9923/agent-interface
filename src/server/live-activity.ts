@@ -7,7 +7,6 @@ import type {
   Store,
 } from "./store.js";
 import { visible } from "./bot-access.js";
-import { mayOmit } from "./unknown-roster.js";
 import { FailureTracker, quietLog, type Log } from "./logging.js";
 import { ApnsError } from "./apns.js";
 
@@ -100,13 +99,13 @@ export class LiveActivities {
   async tick() {
     if (!this.send || !this.config.apns) return;
     const allowed = ({ userId }: { userId: string }) => {
-      const user = this.store.getUser(userId);
+      const user = this.store.accounts.getUser(userId);
       return !!user && allowedIdentity(this.config, user);
     };
-    const registrations = this.store
+    const registrations = this.store.devices
       .liveActivities(this.config.apns.environment, this.now())
       .filter(allowed);
-    const starts = this.store
+    const starts = this.store.devices
       .liveActivityStarts(this.config.apns.environment, this.now())
       .filter(allowed);
     if (!registrations.length && !starts.length) return;
@@ -126,13 +125,13 @@ export class LiveActivities {
         // dismissing it keeps that work off the Lock Screen.
         const start = startFor.get(registration.deviceId);
         if (start)
-          this.store.liveActivityStartCovered(
+          this.store.devices.liveActivityStartCovered(
             start.deviceId,
             start.token,
             remember(start.started, active, unread),
           );
         if (expired && !state.activeCount) {
-          this.store.removeLiveActivity(
+          this.store.devices.removeLiveActivity(
             registration.userId,
             registration.deviceId,
             registration.token,
@@ -145,7 +144,7 @@ export class LiveActivities {
       }
     }
     if (!starts.length) return;
-    const running = this.store.liveActivityDevices();
+    const running = this.store.devices.liveActivityDevices();
     for (const start of starts) {
       try {
         if (running.has(start.deviceId)) continue;
@@ -170,13 +169,13 @@ export class LiveActivities {
   ) {
     // Building the state waited on Hermes. Meanwhile another account may have taken the token over,
     // the session may have ended, the app may have started or registered its own activity.
-    const start = this.store.liveActivityStart(listed.deviceId);
+    const start = this.store.devices.liveActivityStart(listed.deviceId);
     if (
       !start ||
       start.token !== listed.token ||
       start.userId !== listed.userId ||
       start.scope !== listed.scope ||
-      this.store.liveActivityDevices().has(start.deviceId)
+      this.store.devices.liveActivityDevices().has(start.deviceId)
     )
       return;
     // The app dismissed its activity before any pass recorded what it showed: whatever runs now
@@ -189,7 +188,7 @@ export class LiveActivities {
           !active.some((run) => run.botId === botId) &&
           !start.started.some((old) => old.botId === botId),
       );
-      this.store.liveActivityStartCovered(start.deviceId, start.token, [
+      this.store.devices.liveActivityStartCovered(start.deviceId, start.token, [
         ...remember(start.started, active, unread),
         ...unknown.map((botId) => ({ botId })),
       ]);
@@ -201,7 +200,7 @@ export class LiveActivities {
       start.started.some((old) => sameRun(old, run)),
     );
     if (JSON.stringify(covered) !== JSON.stringify(start.started))
-      this.store.liveActivityStartCovered(start.deviceId, start.token, covered);
+      this.store.devices.liveActivityStartCovered(start.deviceId, start.token, covered);
     if (!active.length) return;
     const now = this.now();
     // The app starts its own activity right after a send; a pushed one would be a duplicate.
@@ -232,13 +231,13 @@ export class LiveActivities {
     } catch (error) {
       const apns = error instanceof ApnsError ? error : undefined;
       if (apns && rejected(apns)) {
-        this.store.removeLiveActivityStartToken(start.deviceId, start.token);
+        this.store.devices.removeLiveActivityStartToken(start.deviceId, start.token);
         return;
       }
-      this.store.liveActivityStartFailed(start.deviceId, start.token, now);
+      this.store.devices.liveActivityStartFailed(start.deviceId, start.token, now);
       throw error;
     }
-    this.store.liveActivityStartCovered(
+    this.store.devices.liveActivityStartCovered(
       start.deviceId,
       start.token,
       remember(start.started, active, unread),
@@ -252,7 +251,7 @@ export class LiveActivities {
   ) {
     const now = this.now(),
       previous = registration.sentState;
-    this.store.liveActivityObserved(
+    this.store.devices.liveActivityObserved(
       registration.deviceId,
       registration.token,
       observed,
@@ -279,7 +278,11 @@ export class LiveActivities {
         },
         10,
       );
-      this.store.removeLiveActivity(registration.userId, registration.deviceId, registration.token);
+      this.store.devices.removeLiveActivity(
+        registration.userId,
+        registration.deviceId,
+        registration.token,
+      );
       return;
     }
     const changed = !previous || signature(previous) !== signature(state);
@@ -313,7 +316,7 @@ export class LiveActivities {
       },
       rising ? 10 : 5,
     );
-    this.store.liveActivitySent(registration.deviceId, registration.token, state, now);
+    this.store.devices.liveActivitySent(registration.deviceId, registration.token, state, now);
   }
 
   private async post(registration: LiveActivityRegistration, payload: object, priority: 5 | 10) {
@@ -327,7 +330,7 @@ export class LiveActivities {
     } catch (error) {
       const apns = error instanceof ApnsError ? error : undefined;
       if (apns && rejected(apns)) {
-        this.store.removeLiveActivity(
+        this.store.devices.removeLiveActivity(
           registration.userId,
           registration.deviceId,
           registration.token,
@@ -335,7 +338,7 @@ export class LiveActivities {
         return;
       }
       // Keep the previous state so the change is retried after a backoff.
-      this.store.liveActivityFailed(registration.deviceId, registration.token, this.now());
+      this.store.devices.liveActivityFailed(registration.deviceId, registration.token, this.now());
       throw error;
     }
   }
@@ -355,7 +358,7 @@ export class LiveActivities {
     unread: Set<string>;
   }> {
     const now = this.now();
-    const follows = new Set(this.store.preferences(userId).followBots);
+    const follows = new Set(this.store.personalState.preferences(userId).followBots);
     const arming =
       armed && now - armed.armedAt < ARMED_MS ? new Set(armed.armed) : new Set<string>();
     const history = previous as ObservedState | undefined;
@@ -379,22 +382,10 @@ export class LiveActivities {
     const runs = new Map<string, string>();
     // Working assistants whose conversation could not be read, so whether they are this person's is unknown.
     const unread = new Set<string>();
-    // A row whose assistant the roster leaves out only because its runtime did not answer is held as a
-    // disconnected assistant, as a disconnected Hermes's rows are, never dropped as if the work had gone.
-    const listed = new Set(roster.map((bot) => bot.id));
-    const unanswered = [...shown.values()]
-      .filter((row) => !listed.has(row.botId) && mayOmit(roster, row.botId))
-      .map((row): Bot => ({
-        id: row.botId,
-        name: row.name,
-        model: "",
-        shared: true,
-        activity: "disconnected",
-      }));
-    for (const bot of [...roster, ...unanswered]) {
+    for (const bot of roster) {
       // Keep canonical IDs intact. An oversized ID cannot fit into a usable ActivityKit row.
       if (Buffer.byteLength(bot.id) > 256) continue;
-      const presentation = this.store.presentation(bot.id);
+      const presentation = this.store.presentations.presentation(bot.id);
       if (!visible(presentation, userId)) continue;
       const before = shown.get(bot.id);
       const candidate =
@@ -412,7 +403,7 @@ export class LiveActivities {
           follows.has(bot.id) ||
           !!before ||
           (!!current?.activity.runId &&
-            this.store.participants(current.activity.runId).includes(userId));
+            this.store.submissions.participants(current.activity.runId).includes(userId));
         const unknown = !current || bot.activity === "disconnected" || state === "disconnected";
         const oldUnknown = history?.unknownSince?.[bot.id];
         if (!before && oldUnknown !== undefined && unknown) {
@@ -443,12 +434,6 @@ export class LiveActivities {
             detail: fit(current?.activity.detail, 80),
             since: before?.phase === phase && before.since ? before.since : seconds(now),
           };
-          // Decline from the Lock Screen names one approval. An ID too long to send intact gets no button.
-          const approvalId =
-            phase === "waiting"
-              ? current?.approvals.find((value) => value.status === "pending")?.id
-              : undefined;
-          if (approvalId && Buffer.byteLength(approvalId) <= 200) row.approvalId = approvalId;
         } else if (
           (mine && before && !terminal(before.phase) && before.phase !== "starting") ||
           (arming.has(bot.id) &&

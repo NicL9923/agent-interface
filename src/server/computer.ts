@@ -69,7 +69,6 @@ export async function installComputerRoutes(
   config: Config,
   store: Store,
   runtime: Runtime,
-  maintenance: () => boolean = () => false,
   terminals: Terminals = new SystemTerminal(config.computerTerminal),
 ) {
   const tickets = new Map<string, Attachment>();
@@ -116,9 +115,9 @@ export async function installComputerRoutes(
     if (closing) return false;
     const record =
       session.kind === "web"
-        ? store.getSession(session.hash)
-        : store.getNativeSession(session.hash);
-    const user = record && store.getUser(record.userId);
+        ? store.accounts.getSession(session.hash)
+        : store.accounts.getNativeSession(session.hash);
+    const user = record && store.accounts.getUser(record.userId);
     return Boolean(user && user.id === session.userId && allowedIdentity(config, user));
   }
   const actor = (req: FastifyRequest) => ({
@@ -138,8 +137,8 @@ export async function installComputerRoutes(
   // browser, the iOS app's own for a native session.
   const confirmedAt = (session: Session) =>
     session.kind === "web"
-      ? store.sessionConfirmedAt(session.hash)
-      : store.nativeSessionConfirmedAt(session.hash);
+      ? store.accounts.sessionConfirmedAt(session.hash)
+      : store.accounts.nativeSessionConfirmedAt(session.hash);
   function confirmed(req: FastifyRequest) {
     const at = confirmedAt(source(req));
     return at !== undefined && Date.now() - at <= confirmationWindow;
@@ -176,9 +175,9 @@ export async function installComputerRoutes(
   function alertAdmins(user: User, session: Session) {
     // One alert per confirmed sign-in, however often that session reconnects.
     const eventId = `terminal-open:${session.hash.slice(0, 16)}:${confirmedAt(session) ?? 0}`;
-    for (const admin of store.users())
+    for (const admin of store.accounts.users())
       if (terminalAdmin(admin) && allowedIdentity(config, admin))
-        store.queueNotification(eventId, admin.id, {
+        store.notifications.queueNotification(eventId, admin.id, {
           title: "System terminal opened",
           body: `${user.name} opened the system terminal.`,
           url: "/?computer=1",
@@ -245,13 +244,6 @@ export async function installComputerRoutes(
         : { sessionId: terminals.sessionId(signedIn(req).id), target: terminals.target }),
     };
   }
-  function fence() {
-    if (maintenance())
-      throw httpError(
-        409,
-        "WildBots is being maintained. Try computer input after maintenance finishes.",
-      );
-  }
   function requireDesktop() {
     if (!runtime.computerRequest || !runtime.connectComputerDisplay)
       throw httpError(409, "The shared desktop integration is unavailable.");
@@ -282,7 +274,6 @@ export async function installComputerRoutes(
       requireDesktop();
       if (!hasViewer(signedIn(req).id, input.viewerId))
         throw httpError(403, "Open the desktop before changing its control.");
-      if (input.action === "take") fence();
       await runtime.computerRequest!({ ...input, ...actor(req) });
       return status(req);
     },
@@ -325,7 +316,6 @@ export async function installComputerRoutes(
     },
   );
   apiRoute(app, "POST /computer/terminal", { body: empty }, async (req) => {
-    fence();
     await requireShell(req, true);
     const ticket = issue(req, "terminal");
     audit(req, "ticket", source(req));
@@ -336,7 +326,6 @@ export async function installComputerRoutes(
     "POST /computer/terminal/end",
     { body: z.object({ sessionId: z.string() }).strict() },
     async (req, input) => {
-      fence();
       await requireShell(req, false);
       if (input.sessionId !== terminals.sessionId(signedIn(req).id))
         throw httpError(403, "This terminal belongs to another household member.");
@@ -440,10 +429,6 @@ export async function installComputerRoutes(
           return;
         }
         if (!check()) return;
-        if (maintenance()) {
-          stop(4003, "Computer input is paused for maintenance");
-          return;
-        }
         if (!binary) {
           stop(1003, "Desktop requires binary frames");
           return;
@@ -514,7 +499,7 @@ export async function installComputerRoutes(
       const ticket = req.computerAttachment!,
         check = monitor(socket, ticket.session);
       // The guard just checked that this session's user exists. A native page's request has no user.
-      const user = store.getUser(ticket.session.userId)!;
+      const user = store.accounts.getUser(ticket.session.userId)!;
       const child = terminals.attach(ticket.session.userId);
       audit(req, "attach", ticket.session, user);
       alertAdmins(user, ticket.session);
@@ -534,10 +519,6 @@ export async function installComputerRoutes(
           return;
         }
         if (!check()) return;
-        if (maintenance()) {
-          send({ type: "error", message: "Terminal input is paused for maintenance." });
-          return;
-        }
         try {
           if (binary) throw new Error();
           const message = z
@@ -626,7 +607,7 @@ export async function installComputerRoutes(
   // administrator (fresh database or mistyped list), pruning could end the owner's shell.
   if (admins().length && (await terminals.isAvailable())) {
     const keep = new Set(
-      store
+      store.accounts
         .users()
         .filter(terminalAdmin)
         .map((user) => terminals.sessionId(user.id)),

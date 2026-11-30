@@ -249,15 +249,6 @@ const oneLine = (text: string, max: number) => {
   return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
 };
 
-type ImportedEntry = { kind: MemoryKind; key: string; content: string; reason: string };
-type ImportedSkill = {
-  slug: string;
-  title: string;
-  description: string;
-  body: string;
-  reason: string;
-};
-
 /**
  * Each bot's memory entries and skills, with every change kept as a revision. Proposals are pending revisions:
  * one applies only while its item is still at the version it was proposed against, so approving an old proposal
@@ -1298,96 +1289,6 @@ export class MemorySkillsRepository {
   private markUndone(target: Revision["target"], revisionId: string, undoneBy: string) {
     const table = target === "memory" ? "bot_memory_revisions" : "bot_skill_revisions";
     this.db.prepare(`UPDATE ${table} SET undone_by=? WHERE id=?`).run(undoneBy, revisionId);
-  }
-
-  // Import
-
-  /**
-   * Writes imported entries and skills as each item's first revision, in one transaction. Keys and slugs the bot
-   * already has are skipped and reported, so importing twice never duplicates or overwrites anything.
-   */
-  importItems(
-    botId: string,
-    { entries, skills }: { entries: ImportedEntry[]; skills: ImportedSkill[] },
-  ): { imported: string[]; skipped: string[] } {
-    return this.database.transaction(() => {
-      const imported: string[] = [];
-      const skipped: string[] = [];
-      for (const item of entries) {
-        if (this.entry(botId, item.key)) {
-          skipped.push(item.key);
-          continue;
-        }
-        const now = this.now();
-        const entry: MemoryEntry = {
-          id: `mem_${randomUUID()}`,
-          botId,
-          kind: item.kind,
-          key: item.key,
-          content: item.content,
-          sourceTaskId: null,
-          status: "active",
-          version: 1,
-          createdAt: now,
-          updatedAt: now,
-        };
-        this.db
-          .prepare(
-            "INSERT INTO bot_memory_entries(id,bot_id,kind,key,content,source_task_id,status,version,created_at,updated_at) VALUES(?,?,?,?,?,NULL,'active',1,?,?)",
-          )
-          .run(entry.id, botId, entry.kind, entry.key, entry.content, now, now);
-        this.insertMemoryRevision({
-          id: `mrev_${randomUUID()}`,
-          entry: { ...entry, version: 0 },
-          action: "import",
-          status: "applied",
-          previous: null,
-          next: { content: item.content, status: "active" },
-          reason: item.reason,
-          sourceTaskId: null,
-          actor: "hermes-import",
-          now,
-          decidedBy: "hermes-import",
-        });
-        imported.push(item.key);
-      }
-      for (const item of skills) {
-        if (this.skill(botId, item.slug)) {
-          skipped.push(`skills/${item.slug}`);
-          continue;
-        }
-        const now = this.now();
-        const skill: Skill = {
-          id: `skl_${randomUUID()}`,
-          botId,
-          slug: item.slug,
-          title: item.title,
-          description: item.description,
-          bodyMarkdown: item.body,
-          status: "active",
-          version: 1,
-          createdAt: now,
-          updatedAt: now,
-        };
-        this.insertSkill(skill);
-        this.insertSkillRevision({
-          id: `srev_${randomUUID()}`,
-          skill: { ...skill, version: 0 },
-          action: "import",
-          status: "applied",
-          previous: null,
-          next: { ...item, status: "active" },
-          reason: item.reason,
-          sourceTaskId: null,
-          actor: "hermes-import",
-          now,
-          decidedBy: "hermes-import",
-        });
-        imported.push(`skills/${item.slug}`);
-      }
-      if (skills.length) this.syncManagedBotSkills(botId);
-      return { imported, skipped };
-    });
   }
 
   /** Removes everything this bot learned, its history and its settings, as when the bot is deleted. */

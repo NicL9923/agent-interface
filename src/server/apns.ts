@@ -73,39 +73,28 @@ export function apnsPayload(payload: string) {
     tag: string;
     kind?: string;
     botId?: string;
-    approvalId?: string;
     account?: string;
     badge?: number;
   };
-  // Keep standard APNs payload under 4KB even when Hermes reports a long completion.
+  // Keep standard APNs payload under 4KB even when a completion is long.
   // Never truncate a deep link into a different bot ID. Oversized runtime links are omitted.
   const url = Buffer.byteLength(JSON.stringify(value.url)) <= 2402 ? value.url : undefined;
   const alert = { title: fit(value.title, 160), body: fit(value.body, 1000) },
     tag = fit(value.tag, 160);
   const botId = short(value.botId) ? value.botId : undefined,
     account = short(value.account) ? value.account : undefined;
-  // Approval requests break through Focus; the app carries the Time Sensitive Notifications entitlement.
-  const urgent = value.kind === "approval" ? { "interruption-level": "time-sensitive" } : {};
-  // What the app's Focus filter matches: the assistant, with approvals marked so a filter can let every
-  // assistant's approvals through, and "household" for digests and host alerts, which every filter allows.
+  // What the app's Focus filter matches: the assistant, or "household" for digests and host alerts.
   const criteria = {
-    "filter-criteria": !botId
-      ? "household"
-      : value.kind === "approval"
-        ? `approval:${botId}`
-        : botId,
+    "filter-criteria": !botId ? "household" : botId,
   };
-  // Actions the app registers: APPROVAL decides from the notification, REPLY starts a reviewed draft. Routine results,
-  // digests and alerts without an assistant get none. Older app builds ignore categories they never registered.
+  // Actions the app registers: REPLY starts a reviewed draft. Routine results, digests and alerts without an assistant get none.
   const routine = /[?&]routine=/.test(typeof value.url === "string" ? value.url : "");
   const actions =
     !botId || !account || routine
       ? undefined
-      : value.kind === "approval" && short(value.approvalId)
-        ? { category: "APPROVAL", fields: { botId, approvalId: value.approvalId, account } }
-        : value.kind === "completed"
-          ? { category: "REPLY", fields: { botId, account } }
-          : undefined;
+      : value.kind === "completed"
+        ? { category: "REPLY", fields: { botId, account } }
+        : undefined;
   // The app's notification service extension shows the assistant as the sender, with its avatar,
   // when it knows which assistant and account this is. It reads both from the App Group only.
   const sender = botId && account ? { botId, account } : undefined;
@@ -118,7 +107,6 @@ export function apnsPayload(payload: string) {
         ...(count(value.badge) ? { badge: value.badge } : {}),
         ...(thread && botId ? { "thread-id": botId } : {}),
         ...(thread && sender ? { "mutable-content": 1 } : {}),
-        ...urgent,
         ...(act && actions ? { category: actions.category } : {}),
       },
       url,

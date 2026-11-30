@@ -2,14 +2,7 @@ import { apiRoute } from "./api-route.js";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { signedIn } from "./auth.js";
-import type {
-  Activity,
-  Approval,
-  AttentionRequest,
-  FileRef,
-  Message,
-  Runtime,
-} from "../shared/types.js";
+import type { Activity, AttentionRequest, FileRef, Message, Runtime } from "../shared/types.js";
 import type {
   ExperienceRequest,
   ExperienceResult,
@@ -38,9 +31,7 @@ import { contentEtag } from "./etag.js";
 import { readMessage } from "./conversation-view.js";
 import { httpError } from "./http-error.js";
 import { id } from "./schemas.js";
-import { assertDeliveryPrivate } from "./collaboration.js";
-import { routineTargets } from "./delivery-targets.js";
-import { serialDelivery } from "./routine-delivery.js";
+import { assertDeliveryPrivate, serialDelivery } from "./collaboration.js";
 import { limiter } from "./concurrency.js";
 const target = z.enum(["memory", "user"]);
 const revision = z.string().regex(/^[a-f0-9]{64}$/);
@@ -53,7 +44,9 @@ export async function assertRoutineEditable(
 ) {
   if (!runtime.experienceRequest) return;
   // Trials belong to one assistant's routine: another assistant's job with the same ID is a different routine.
-  for (const trial of store.routineTrials(routineId).filter((trial) => trial.botId === botId)) {
+  for (const trial of store.routines
+    .routineTrials(routineId)
+    .filter((trial) => trial.botId === botId)) {
     try {
       const response = await runtime.experienceRequest({
         operation: "run_receipt",
@@ -63,7 +56,7 @@ export async function assertRoutineEditable(
         senderId: trial.userId,
       });
       if ("status" in response)
-        store.recordRoutineTrialStatus(
+        store.routines.recordRoutineTrialStatus(
           trial.requestId,
           response.status === "uncertain" && response.ownerStatus === "unknown"
             ? "settled"
@@ -86,7 +79,7 @@ export async function assertRoutineEditable(
         );
     } catch (error) {
       if ((error as { statusCode?: number }).statusCode === 404) {
-        store.recordRoutineTrialStatus(trial.requestId, "settled");
+        store.routines.recordRoutineTrialStatus(trial.requestId, "settled");
         continue;
       }
       throw error;
@@ -113,7 +106,6 @@ type Recap = {
 /** One assistant's check for Today: its current state and recap. */
 type Check = {
   activity: Activity;
-  approvals: Approval[];
   attention?: AttentionRequest[];
   recap: Recap;
 };
@@ -190,7 +182,7 @@ export async function installExperienceRoutes(
     // Before a first catch-up the recap covers a day, starting on a whole minute so polls within it can revalidate.
     const since = new Date(
       query.since ??
-        store.todaySeen(userId) ??
+        store.events.todaySeen(userId) ??
         Math.floor((now.getTime() - 86400000) / 60_000) * 60_000,
     ).toISOString();
     if (Date.parse(since) > now.getTime() + 60_000)
@@ -198,7 +190,7 @@ export async function installExperienceRoutes(
     // Capture the ingestion page before any awaited native read. A completion
     // discovered during those reads belongs to the next page, even when its
     // native occurredAt precedes the person's last visit.
-    const upperFrontier = store.latestEventFrontier();
+    const upperFrontier = store.events.latestEventFrontier();
     // Upcoming routines are read alongside the recaps. A scheduler outage leaves the rest of Today useful.
     const routines = (async () => runtime.routines())().catch(() => undefined);
     const bots = await visibleBots(runtime, store, userId);
@@ -206,24 +198,27 @@ export async function installExperienceRoutes(
     // exactly the privacy it applies. A recap is reused, or saved, only under that version.
     const privacyVersion = store.privacyVersion;
     const redact = await redactAgents(store, roster, userId);
-    const page = store.eventPage(
+    const page = store.events.eventPage(
       userId,
-      query.since ? 0 : store.todayFrontier(userId),
+      query.since ? 0 : store.events.todayFrontier(userId),
       upperFrontier,
       bots.map((bot) => bot.id),
-      query.since || !store.todaySeen(userId) ? since : undefined,
+      query.since || !store.events.todaySeen(userId) ? since : undefined,
     );
     const eventFiles = new Map<string, (typeof page.events)[number]["files"]>();
     // Redaction also matches every name a hidden assistant has had.
-    const hidden = store
+    const hidden = store.presentations
       .privateBots()
       .filter((row) => row.ownerId !== userId)
       .map((row) => row.botId)
-      .sort();
+      .sort((a, b) => a.localeCompare(b));
     const names = hidden.length ? await roster.names() : undefined;
     const privacy = JSON.stringify([
       privacyVersion,
-      hidden.map((botId) => [botId, [...(names?.get(botId) ?? [])].sort()]),
+      hidden.map((botId) => [
+        botId,
+        [...(names?.get(botId) ?? [])].sort((a, b) => a.localeCompare(b)),
+      ]),
     ]);
     let timer: ReturnType<typeof setTimeout> | undefined;
     const deadline = new Promise<undefined>((resolve) => {
@@ -309,7 +304,6 @@ export async function installExperienceRoutes(
             botId: bot.id,
             botName: bot.name,
             activity: { state: bot.activity },
-            approvals: [],
             attention: [],
             pending: true,
             ...(recap?.latest
@@ -324,19 +318,18 @@ export async function installExperienceRoutes(
             botId: bot.id,
             botName: bot.name,
             activity: { state: "disconnected" as const },
-            approvals: [],
             attention: [],
             files: [],
             error: "Could not read this conversation. Open it to reconnect.",
           };
-        const { activity, approvals, attention, recap } = answer.value;
+        const { activity, attention, recap } = answer.value;
         for (const [eventId, files] of recap.eventFiles) eventFiles.set(eventId, files);
         return {
           botId: bot.id,
           botName: bot.name,
           activity,
-          approvals: approvals.filter((approval) => approval.status === "pending"),
-          attention: nameRequesters(attention, (userId) => store.getUser(userId)?.name) ?? [],
+          attention:
+            nameRequesters(attention, (userId) => store.accounts.getUser(userId)?.name) ?? [],
           ...(recap.latest
             ? { latestMessage: { ...recap.latest, text: redact.text(recap.latest.text) } }
             : {}),
@@ -366,7 +359,7 @@ export async function installExperienceRoutes(
       .sort((a, b) => Date.parse(a.nextRunAt!) - Date.parse(b.nextRunAt!))
       .slice(0, 10)
       // Today never shows where a routine posts, so it never reads the room catalog to hide rooms someone cannot open.
-      .map(({ roomIds: _, delivery: __, nativeOverrides: ___, inFlight: ____, ...row }) => row);
+      .map(({ roomIds: _, ...row }) => row);
     const confirmations = store.confirmations
       .listPendingForBots(botIds, 50)
       .map((item) => ({ ...item, botName: namesById.get(item.botId) ?? item.botId }));
@@ -412,7 +405,7 @@ export async function installExperienceRoutes(
       return drafts;
     });
     let morningBrief: TodayMorningBrief | undefined;
-    const mainBotId = store.preferences(userId).mainBotId;
+    const mainBotId = store.personalState.preferences(userId).mainBotId;
     if (mainBotId && ids.has(mainBotId)) {
       const recentMain = store.transcripts.listPage(mainBotId, { limit: 30 }).messages;
       const briefNeedle = MORNING_BRIEF_ROUTINE_NAME.toLowerCase();
@@ -473,9 +466,16 @@ export async function installExperienceRoutes(
     async (req, { seenAt, frontier }) => {
       if (Date.parse(seenAt) > Date.now() + 60_000)
         throw httpError(400, "Read time cannot be in the future");
-      if (!Number.isSafeInteger(Number(frontier)) || Number(frontier) > store.latestEventFrontier())
+      if (
+        !Number.isSafeInteger(Number(frontier)) ||
+        Number(frontier) > store.events.latestEventFrontier()
+      )
         throw httpError(400, "The recap frontier is not a known ingestion position");
-      store.markTodaySeen(signedIn(req).id, new Date(seenAt).toISOString(), Number(frontier));
+      store.events.markTodaySeen(
+        signedIn(req).id,
+        new Date(seenAt).toISOString(),
+        Number(frontier),
+      );
       return { ok: true };
     },
   );
@@ -545,7 +545,7 @@ export async function installExperienceRoutes(
     async (req, { requestId }) => {
       const params = z.object({ id }).parse(req.params);
       const userId = signedIn(req).id;
-      const previous = store.routineTrial(requestId);
+      const previous = store.routines.routineTrial(requestId);
       if (previous && (previous.userId !== userId || previous.routineId !== params.id))
         throw httpError(409, "This trial request ID belongs to a different routine or person");
       const row = previous
@@ -565,9 +565,9 @@ export async function installExperienceRoutes(
             runtime,
             store,
             row.botId,
-            current && routineTargets(current),
+            current ? (current.roomIds ?? []) : undefined,
           );
-        store.rememberRoutineTrial(requestId, userId, row.id, row.botId);
+        store.routines.rememberRoutineTrial(requestId, userId, row.id, row.botId);
         return request({
           operation: "run",
           profile: row.botId,
@@ -576,14 +576,14 @@ export async function installExperienceRoutes(
           senderId: userId,
         });
       });
-      if ("status" in receipt) store.recordRoutineTrialStatus(requestId, receipt.status);
+      if ("status" in receipt) store.routines.recordRoutineTrialStatus(requestId, receipt.status);
       return receipt;
     },
   );
   apiRoute(app, "GET /routines/:id/runs/:requestId", {}, async (req) => {
     const params = z.object({ id, requestId: z.string().uuid() }).parse(req.params);
     const userId = signedIn(req).id;
-    const row = store.routineTrial(params.requestId);
+    const row = store.routines.routineTrial(params.requestId);
     if (!row || row.userId !== userId || row.routineId !== params.id)
       throw httpError(404, "Trial receipt not found");
     const receipt = await request({
@@ -594,7 +594,7 @@ export async function installExperienceRoutes(
       senderId: userId,
     });
     if ("status" in receipt)
-      store.recordRoutineTrialStatus(
+      store.routines.recordRoutineTrialStatus(
         params.requestId,
         receipt.status === "uncertain" && receipt.ownerStatus === "unknown"
           ? "settled"
@@ -618,10 +618,10 @@ export async function installExperienceRoutes(
     if (state) {
       if (!validReplyCardState(card, state))
         throw httpError(400, "The saved choices do not belong to this reply");
-      store.saveCardState(userId, params.id, params.messageId, params.cardId, state);
+      store.personalState.saveCardState(userId, params.id, params.messageId, params.cardId, state);
       return state;
     }
-    const saved = store.cardState(userId, params.id, params.messageId, params.cardId);
+    const saved = store.personalState.cardState(userId, params.id, params.messageId, params.cardId);
     return validReplyCardState(card, saved) ? saved : { checkedIds: [], notes: {} };
   };
   apiRoute(app, "GET /bots/:id/messages/:messageId/cards/:cardId/state", {}, async (req) =>

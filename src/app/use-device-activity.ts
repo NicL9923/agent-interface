@@ -1,10 +1,10 @@
-import { useEffect } from "react";
+import { useRef } from "react";
 import { request } from "../client-api";
 import { deviceHeartbeatMs, deviceIdleMs } from "../shared/device-activity";
 import { deviceId } from "./device-id";
 import { accountGeneration } from "./account-epoch";
+import { useActiveWindow } from "./use-active-window";
 
-const inputs = ["pointerdown", "keydown", "wheel", "touchstart"] as const;
 type Report = { state: "active" | "inactive"; idleMs?: number };
 // One report in flight at a time, and at most one waiting behind it: the latest. A waiting report is
 // worked out only as it goes, so a slow server never receives an old "active" after the window was
@@ -37,40 +37,22 @@ function report(current: () => Report, generation: number) {
  * replaced by then; the server stops counting the device as in use once its reports stop.
  */
 export function useDeviceActivity(userId: string | undefined) {
-  useEffect(() => {
-    if (!userId) return;
-    const generation = accountGeneration();
-    let using = false,
-      lastInput = Date.now(),
-      mounted = true;
-    const attended = () => document.visibilityState === "visible" && document.hasFocus();
-    const inUse = () => mounted && attended() && Date.now() - lastInput < deviceIdleMs;
-    // What to say when the report actually goes: in use now, with the idle time now, or not.
-    const current = (): Report =>
-      inUse() ? { state: "active", idleMs: Date.now() - lastInput } : { state: "inactive" };
-    const update = () => {
-      const now = inUse();
-      if (now || using) report(current, generation);
-      using = now;
-    };
-    const input = () => {
-      lastInput = Date.now();
-      if (!using) update();
-    };
-    update();
-    const timer = setInterval(update, deviceHeartbeatMs);
-    for (const name of inputs) window.addEventListener(name, input, { passive: true });
-    window.addEventListener("focus", update);
-    window.addEventListener("blur", update);
-    document.addEventListener("visibilitychange", update);
-    return () => {
-      clearInterval(timer);
-      for (const name of inputs) window.removeEventListener(name, input);
-      window.removeEventListener("focus", update);
-      window.removeEventListener("blur", update);
-      document.removeEventListener("visibilitychange", update);
-      mounted = false;
-      if (using) report(() => ({ state: "inactive" }), generation);
-    };
-  }, [userId]);
+  const genRef = useRef<number | null>(null);
+  useActiveWindow({
+    enabled: !!userId,
+    heartbeatMs: deviceHeartbeatMs,
+    idleMs: deviceIdleMs,
+    deps: [userId],
+    onUpdate: ({ active, wasActive, sample }) => {
+      if (!wasActive && active) genRef.current = accountGeneration();
+      const generation = genRef.current ?? accountGeneration();
+      report(() => {
+        const now = sample();
+        return now.active ? { state: "active", idleMs: now.idleMs } : { state: "inactive" };
+      }, generation);
+    },
+    onLeave: () => {
+      report(() => ({ state: "inactive" }), genRef.current ?? accountGeneration());
+    },
+  });
 }

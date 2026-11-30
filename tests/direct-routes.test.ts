@@ -170,8 +170,8 @@ describe("direct route listener", () => {
     await result.app.ready();
     await result.directRoutes!.start(3_600_000);
     const token = randomBytes(32).toString("base64url");
-    result.store.user({ id: "local-one", name: "One", email: "one@localhost.invalid" });
-    result.store.nativeSession(hash(token), "local-one", Date.now() + 600_000);
+    result.store.accounts.user({ id: "local-one", name: "One", email: "one@localhost.invalid" });
+    result.store.accounts.nativeSession(hash(token), "local-one", Date.now() + 600_000);
     return {
       ...result,
       token,

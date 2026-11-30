@@ -31,15 +31,13 @@ export const publicApiRoutes = [
   "/api/auth/native/complete",
   "/api/auth/native/exchange",
   "/api/csp-report",
-  // Its single-use token authorizes it; a service worker has no CSRF token. Origin is still checked.
-  "/api/push/actions",
   // The iOS desktop and terminal pages have no session of their own; their single-use tickets are checked by the route.
   "/api/computer/desktop/ws",
   "/api/computer/terminal/ws",
 ];
-// Routes that check their own credential: a linked Mac's device credential and the Hermes add-on's
-// Mac link key. The session hook leaves their Authorization header alone and never signs them in.
-export const selfAuthenticatedRoutes = ["/api/mac/link", "/api/agent-link/mac"];
+// Routes that check their own credential: a linked Mac's device credential.
+// The session hook leaves their Authorization header alone and never signs them in.
+export const selfAuthenticatedRoutes = ["/api/mac/link"];
 export async function installAuth(
   app: FastifyInstance,
   store: Store,
@@ -78,10 +76,10 @@ export async function installAuth(
           .send({ error: "Native authentication does not accept browser-origin requests" });
       const token = /^Bearer ([A-Za-z0-9_-]{43})$/.exec(authorization)?.[1];
       const sessionHash = token ? hash(token) : "";
-      const session = token ? store.getNativeSession(sessionHash) : undefined;
-      const user = session ? store.getUser(session.userId) : undefined;
+      const session = token ? store.accounts.getNativeSession(sessionHash) : undefined;
+      const user = session ? store.accounts.getUser(session.userId) : undefined;
       if (!user || !allowedIdentity(config, user)) {
-        if (session) store.deleteNativeSession(sessionHash);
+        if (session) store.accounts.deleteNativeSession(sessionHash);
         return reply.code(401).send(signInRequired);
       }
       req.user = user;
@@ -89,14 +87,14 @@ export async function installAuth(
     }
     const cookie = req.cookies.session;
     if (!authorization && cookie) {
-      const session = store.getSession(hash(cookie));
+      const session = store.accounts.getSession(hash(cookie));
       if (session) {
-        const user = store.getUser(session.userId);
+        const user = store.accounts.getUser(session.userId);
         const allowed = user && allowedIdentity(config, user);
         if (allowed) {
           req.user = user!;
           req.csrfToken = session.csrf;
-        } else store.deleteSession(hash(cookie));
+        } else store.accounts.deleteSession(hash(cookie));
       }
     }
     const publicRoute = publicApiRoutes.includes(route);
@@ -125,11 +123,11 @@ export async function installAuth(
   });
   // confirmedAt is when the person last proved their identity, for terminal step-up.
   const signIn = (user: User, reply: FastifyReply, confirmedAt?: number) => {
-    store.user(user);
+    store.accounts.user(user);
     const value = randomBytes(32).toString("hex"),
       csrf = randomBytes(32).toString("hex");
-    store.session(hash(value), user.id, csrf, Date.now() + SESSION_MAX_AGE_MS);
-    if (confirmedAt) store.confirmSession(hash(value), confirmedAt);
+    store.accounts.session(hash(value), user.id, csrf, Date.now() + SESSION_MAX_AGE_MS);
+    if (confirmedAt) store.accounts.confirmSession(hash(value), confirmedAt);
     reply.setCookie("session", value, {
       httpOnly: true,
       secure: config.production || new URL(config.origin).protocol === "https:",
@@ -219,18 +217,18 @@ export async function installAuth(
         return reply.code(401).send({ error: "That Google confirmation is too old. Try again." });
       confirmedAt = Math.min(issued, Date.now());
     }
-    store.confirmSession(hash(cookie), confirmedAt);
+    store.accounts.confirmSession(hash(cookie), confirmedAt);
     return { confirmedAt: new Date(confirmedAt).toISOString() };
   });
   app.post("/api/auth/logout", async (req, reply) => {
     if (req.nativeSessionHash) {
-      store.endSessionActivity(req.nativeSessionHash);
-      store.deleteNativeSession(req.nativeSessionHash);
+      store.devices.endSessionActivity(req.nativeSessionHash);
+      store.accounts.deleteNativeSession(req.nativeSessionHash);
       return { ok: true };
     }
     if (req.cookies.session) {
-      store.endSessionActivity(hash(req.cookies.session));
-      store.deleteSession(hash(req.cookies.session));
+      store.devices.endSessionActivity(hash(req.cookies.session));
+      store.accounts.deleteSession(hash(req.cookies.session));
     }
     reply.clearCookie("session", { path: "/" });
     return { ok: true };
@@ -239,12 +237,12 @@ export async function installAuth(
 /** Whether the session that signed this request in is still valid, for a response that outlives the sign-in check. */
 export function stillSignedIn(store: Store, config: Config, req: FastifyRequest): boolean {
   const session = req.nativeSessionHash
-    ? store.getNativeSession(req.nativeSessionHash)
+    ? store.accounts.getNativeSession(req.nativeSessionHash)
     : req.cookies.session
-      ? store.getSession(hash(req.cookies.session))
+      ? store.accounts.getSession(hash(req.cookies.session))
       : undefined;
   const user =
-    session && session.userId === req.user?.id ? store.getUser(session.userId) : undefined;
+    session && session.userId === req.user?.id ? store.accounts.getUser(session.userId) : undefined;
   return !!user && allowedIdentity(config, user);
 }
 /** The hash of the session that signed this request in: a native bearer token or the web cookie. */

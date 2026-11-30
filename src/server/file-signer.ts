@@ -81,7 +81,7 @@ export function fileIdentity(id: string): string {
  * Signs file identifiers with this server's own key, so only this server can mint them.
  * An identifier is `v2.<key id>.<body>.<signature>`, signed over everything before the last dot.
  */
-export function fileSigner(keys: FileKeys, legacyToken?: string) {
+export function fileSigner(keys: FileKeys) {
   function signFile(value: RegisteredFile): FileRef {
     const body = Buffer.from(JSON.stringify(value)).toString("base64url");
     const signed = `v2.${keys.current.id}.${body}`;
@@ -91,16 +91,10 @@ export function fileSigner(keys: FileKeys, legacyToken?: string) {
   /** The file an identifier names. Throws a 404 FileRefusal for anything this server did not sign. */
   function fileValue(id: string): RegisteredFile {
     const parts = id.split(".");
-    let secret: string | undefined, signed: string, body: string, signature: string;
-    if (parts.length === 4 && parts[0] === "v2") {
-      [, , body, signature] = parts;
-      signed = parts.slice(0, 3).join(".");
-      secret = keys.find(parts[1])?.secret;
-    } else if (parts.length === 2) {
-      [body, signature] = parts;
-      signed = body;
-      secret = legacyToken;
-    } else throw refuse("format");
+    if (parts.length !== 4 || parts[0] !== "v2") throw refuse("format");
+    const [, keyId, body, signature] = parts;
+    const signed = parts.slice(0, 3).join(".");
+    const secret = keys.find(keyId)?.secret;
     if (!body || !signature) throw refuse("format");
     if (!secret) throw refuse("key");
     const expected = hmac(secret, signed);

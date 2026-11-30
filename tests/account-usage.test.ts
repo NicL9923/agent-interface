@@ -1,14 +1,12 @@
 import { afterEach, describe, expect, it } from "vitest";
 import {
   accountName,
-  resetOutcomeMessage,
   resetPhrase,
-  resetWouldBeWasted,
   tightestWindow,
   usageLevel,
   usageSummary,
 } from "../src/shared/account-usage.js";
-import type { ResetStatus, UsageAccount, UsageWindow } from "../src/shared/account-usage.js";
+import type { UsageAccount, UsageWindow } from "../src/shared/account-usage.js";
 
 const window = (
   label: string,
@@ -87,18 +85,6 @@ it("warns from half used and alarms from 80% used", () => {
   ]);
 });
 
-it("calls a reset wasted until a limit that stops the whole account is used up", () => {
-  expect(
-    resetWouldBeWasted(account("openai-codex", [window("Session", 99.9), window("Weekly", 20)])),
-  ).toBe(true);
-  expect(resetWouldBeWasted(account("openai-codex", [window("Opus week", 100, "model")]))).toBe(
-    true,
-  );
-  expect(
-    resetWouldBeWasted(account("openai-codex", [window("Session", 100), window("Weekly", null)])),
-  ).toBe(false);
-});
-
 it("names accounts as people know them and spells out an unknown slug", () => {
   expect(["openai-codex", "anthropic", "nous", "my_custom-endpoint"].map(accountName)).toEqual([
     "ChatGPT",
@@ -106,28 +92,4 @@ it("names accounts as people know them and spells out an unknown slug", () => {
     "Nous Portal",
     "My Custom Endpoint",
   ]);
-});
-
-it("words every reset outcome in the app's own words", () => {
-  const message = (
-    status: ResetStatus,
-    availableCount = 0,
-    text = "Codex backend error (HTTP 500)",
-  ) => resetOutcomeMessage({ status, message: text, availableCount, windowsReset: 0 });
-  expect(message("reset", 1)).toBe("Limits reset. 1 banked reset left.");
-  expect(message("reset", 0)).toBe("Limits reset. 0 banked resets left.");
-  // A count ChatGPT could not be asked for is left out, never shown as zero.
-  expect(
-    resetOutcomeMessage({ status: "reset", message: "", availableCount: null, windowsReset: 2 }),
-  ).toBe("Limits reset.");
-  expect(message("nothing_to_reset")).toMatch(/no reset was used/);
-  expect(message("already_redeemed")).toMatch(/No other reset was spent/);
-  expect(message("no_credit")).toBe("This account has no banked resets.");
-  expect(message("no_credits_banked")).toBe("This account has no banked resets.");
-  expect(message("not_exhausted")).toMatch(/would be wasted/);
-  // The add-on's sentence is fixed per status; the app's own copy never repeats it, so a provider body cannot reach the page.
-  expect(message("unavailable", 0, "Unexpected response: {'account_id': 'private'}")).toMatch(
-    /did not confirm the reset/,
-  );
-  expect(message("uncertain")).toMatch(/cannot spend a second reset/);
 });

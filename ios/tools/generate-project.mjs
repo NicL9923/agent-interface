@@ -43,7 +43,7 @@ function swiftFilesIn(dir) {
 // One version for the app and every extension: App Store validation rejects extensions whose
 // versions differ from the app's.
 const MARKETING_VERSION = "1.0";
-const CURRENT_PROJECT_VERSION = "39";
+const CURRENT_PROJECT_VERSION = "40";
 const LINK_DOMAIN = "agentui.wildflowersranch.com";
 const EXTENSIONS = ["AgentInterfaceShare", "AgentInterfaceWidgets", "AgentInterfaceNotifications"];
 
@@ -60,8 +60,21 @@ for (const [name, kind] of [
   ["AgentInterfaceUITests", "ui"],
 ]) {
   const files = [...swiftFilesIn(join(ROOT, name))];
-  if (kind === "app" || kind === "extension") {
+  if (kind === "app") {
     files.push(...swiftFilesIn(join(ROOT, "Shared")));
+  } else if (name === "AgentInterfaceShare") {
+    files.push(
+      join(ROOT, "Shared", "OnDeviceIntelligence.swift"),
+      join(ROOT, "Shared", "ShareImage.swift"),
+      join(ROOT, "Shared", "ShareInbox.swift"),
+    );
+  } else if (name === "AgentInterfaceWidgets") {
+    files.push(join(ROOT, "Shared", "ShareInbox.swift"));
+  } else if (name === "AgentInterfaceNotifications") {
+    files.push(
+      join(ROOT, "Shared", "NotificationSenders.swift"),
+      join(ROOT, "Shared", "ShareInbox.swift"),
+    );
   }
   // Widget and Live Activity models and views: the app writes and previews what the widgets show.
   if (name === "AgentInterface" || name === "AgentInterfaceWidgets") {

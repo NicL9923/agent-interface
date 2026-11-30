@@ -16,9 +16,9 @@ import type {
   IntegrationFlow,
   IntegrationScope,
 } from "../shared/integrations";
-import "./integrations.css";
 import { Icon } from "./Icon";
 import { When } from "./When";
+import { cn } from "../lib/utils";
 
 const statusLabels: Record<IntegrationConnection["status"], string> = {
   connected: "Connected",
@@ -282,7 +282,7 @@ export function IntegrationList({
           </p>
         )
       ) : (
-        <div className="integration-toolbar">
+        <div className="integration-toolbar my-4 flex items-center justify-between gap-3 text-sm max-[650px]:flex-wrap max-[650px]:items-start">
           <span className="muted">
             {catalog
               ? `${catalog.connections.filter((c) => c.status === "connected").length} connected`
@@ -301,7 +301,11 @@ export function IntegrationList({
       {error && <FormMessage tone="error">{error}</FormMessage>}
       {!catalog && !loading && error && <Button onClick={refreshStatus}>Try again</Button>}
       {flow && (
-        <section className="integration-flow" aria-label="Connection sign-in" role="status">
+        <section
+          className="integration-flow my-4 rounded-[14px] bg-rail p-[18px] text-[0.8125rem] [overflow-wrap:anywhere] [&_a]:text-brand [&_p]:leading-[1.6] [&>button]:mt-3 [&>button]:min-h-[44px]"
+          aria-label="Connection sign-in"
+          role="status"
+        >
           <strong>
             {flow.status === "approved" || flow.kind === "connected"
               ? `Connection ready${flowService ? ` for ${flowService}` : ""}`
@@ -311,9 +315,10 @@ export function IntegrationList({
           </strong>
           <p>{flow.message}</p>
           {flow.userCode && (
-            <div className="integration-code-row">
+            <div className="integration-code-row flex flex-wrap items-center gap-3 [&_button]:min-h-[44px] [&_p]:m-0">
               <p>
-                Enter this code: <code className="integration-code">{flow.userCode}</code>
+                Enter this code:{" "}
+                <code className="integration-code text-xl tracking-[3px]">{flow.userCode}</code>
               </p>
               <Button
                 disabled={copyCode.busy}
@@ -370,7 +375,7 @@ export function IntegrationList({
       {editing && (
         <form
           ref={setupFormRef}
-          className="integration-setup"
+          className="integration-setup my-4 rounded-[14px] bg-rail p-[18px] text-[0.8125rem] [overflow-wrap:anywhere]"
           onSubmit={(e) => {
             e.preventDefault();
             void act(editing.id, "connect", {
@@ -450,8 +455,10 @@ export function IntegrationList({
       )}
       {categories.map((category) => (
         <section className="integration-group" key={category}>
-          <h3>{categoryLabels[category] || category}</h3>
-          <div className="integration-cards">
+          <h3 className="mt-[26px] mb-3 text-sm font-semibold text-muted-text">
+            {categoryLabels[category] || category}
+          </h3>
+          <div className="integration-cards grid grid-cols-[repeat(auto-fill,minmax(min(100%,20rem),1fr))] gap-3 max-[650px]:grid-cols-1">
             {catalog!.connections
               .filter((item) => item.category === category)
               .map((item) => {
@@ -462,28 +469,52 @@ export function IntegrationList({
                   "expired",
                   "missing_permission",
                 ].includes(item.status);
+                const warnStatus =
+                  item.status === "expired" ||
+                  item.status === "missing_permission" ||
+                  item.status === "unavailable";
                 return (
-                  <article className="integration-card" key={item.id} data-status={item.status}>
-                    <div className="integration-card-heading">
-                      <h4>{localApple ? "Apple Calendar & Reminders" : item.name}</h4>
-                      <span className="integration-status">
+                  <article
+                    className="integration-card min-w-0 rounded-2xl border border-line p-[18px] [&>:last-child]:mb-0 [&_button]:min-h-[44px] [&_button]:text-sm [&_.actions]:mt-3.5 [&_.actions]:mb-0 [&_.actions]:flex-wrap [&_.actions]:gap-1.5"
+                    key={item.id}
+                    data-status={item.status}
+                  >
+                    <div className="integration-card-heading flex flex-wrap items-start justify-between gap-3">
+                      <h4 className="m-0 text-[0.9375rem]">
+                        {localApple ? "Apple Calendar & Reminders" : item.name}
+                      </h4>
+                      <span
+                        className={cn(
+                          "integration-status rounded-md bg-rail px-[7px] py-1 text-[0.8125rem] text-message-meta",
+                          item.status === "connected" && "bg-accent-soft text-brand",
+                          warnStatus && "text-[color-mix(in_srgb,var(--attention),var(--ink)_20%)]",
+                        )}
+                      >
                         {localApple ? "On iPhone" : statusLabels[item.status]}
                       </span>
                     </div>
-                    {item.account && <p className="integration-account">{item.account}</p>}
-                    <p>
+                    {item.account && (
+                      <p className="integration-account mb-1 text-sm text-ink [overflow-wrap:anywhere]">
+                        {item.account}
+                      </p>
+                    )}
+                    <p className="text-sm leading-[1.6] text-muted-text [overflow-wrap:anywhere]">
                       {localApple
                         ? "Open Integrations in the iPhone app to choose calendars and reminders, review a snapshot, then add it to an assistant's draft."
                         : item.detail}
                     </p>
-                    {item.uses && <p className="muted">{item.uses}</p>}
+                    {item.uses && (
+                      <p className="muted text-sm leading-[1.6] [overflow-wrap:anywhere]">
+                        {item.uses}
+                      </p>
+                    )}
                     {(item.id === "key:openai" || item.id === "key:anthropic") && (
-                      <p className="muted">
+                      <p className="muted text-sm leading-[1.6] [overflow-wrap:anywhere]">
                         Assistant models for Codex and Claude Code are configured under Settings →
                         Model accounts.
                       </p>
                     )}
-                    <dl>
+                    <dl className="my-3.5 text-[0.8125rem] [&>div]:my-1.5 [&>div]:flex [&>div]:gap-2.5 [&_dt]:w-20 [&_dt]:shrink-0 [&_dt]:text-muted-text [&_dd]:m-0 [&_dd]:min-w-0 [&_dd]:[overflow-wrap:anywhere]">
                       <div>
                         <dt>Managed by</dt>
                         <dd>{localApple ? "Your iPhone" : item.owner}</dd>
@@ -508,13 +539,13 @@ export function IntegrationList({
                       )}
                     </dl>
                     {item.permissions.length > 0 && (
-                      <details>
-                        <summary>Access & permissions</summary>
-                        <ul>
+                      <details className="border-t border-line py-3 text-sm">
+                        <summary className="cursor-pointer">Access & permissions</summary>
+                        <ul className="pl-[18px]">
                           {item.permissions.map((permission) => (
-                            <li key={permission.id}>
+                            <li key={permission.id} className="my-2">
                               {permission.name}
-                              <span>
+                              <span className="block text-[0.8125rem] text-muted-text">
                                 {permission.granted === true
                                   ? "Granted"
                                   : permission.granted === false
@@ -528,8 +559,8 @@ export function IntegrationList({
                     )}
                     {(item.actions.connect || item.actions.disconnect) &&
                       (disconnect === item.id ? (
-                        <div className="integration-confirmation">
-                          <p id={disconnectPromptId}>
+                        <div className="integration-confirmation rounded-[10px] bg-rail p-3 text-sm">
+                          <p id={disconnectPromptId} className="mt-0">
                             Disconnect {item.name}? Assistants using it will lose access.
                           </p>
                           <div className="actions">
@@ -618,12 +649,13 @@ export function IntegrationList({
         <p className="muted">No connections are configured for this assistant yet.</p>
       )}
       {catalog?.canManage && !only && (
-        <section className="integration-custom">
+        <section className="integration-custom mt-6 border-t border-line pt-5">
           <Button aria-expanded={custom} onClick={() => setCustom(!custom)}>
             <Icon name="plus" size={18} /> Add custom MCP connection
           </Button>
           {custom && (
             <form
+              className="max-w-[440px] pt-4"
               onSubmit={(e) => {
                 e.preventDefault();
                 void action.run(

@@ -13,7 +13,7 @@ import {
   type TalkVoice,
 } from "../shared/voice";
 import { Icon } from "./Icon";
-import "./voice-picker.css";
+import { cn } from "../lib/utils";
 
 const title = (voice: string) => voice[0]!.toUpperCase() + voice.slice(1);
 const grokHints: Record<(typeof GROK_TALK_VOICES)[number], string> = {
@@ -131,17 +131,26 @@ export function VoicePicker({
     if (talkProviderForVoice(chosen) !== next) void choose(defaultForProvider);
   };
   const options: readonly TalkVoice[] = provider === "xai" ? GROK_TALK_VOICES : TALK_VOICES;
+  const tabClass =
+    "min-h-[36px] cursor-pointer rounded-[9px] border-0 bg-transparent px-3.5 text-sm font-semibold text-muted-text hover:enabled:bg-transparent aria-selected:bg-accent-soft aria-selected:text-brand aria-selected:hover:enabled:bg-accent-soft";
   return (
     <section className="voice-picker" aria-labelledby={`${group}-title`}>
-      <h3 id={`${group}-title`}>Voice for live Talk</h3>
-      <p className="muted">
+      <h3 id={`${group}-title`} className="mb-1">
+        Voice for live Talk
+      </h3>
+      <p className="muted mb-3.5">
         How {name} sounds when you talk with it out loud. Choosing a voice saves it for everyone in
         the household.
       </p>
-      <div className="voice-providers" role="tablist" aria-label="Voice provider">
+      <div
+        className="voice-providers mb-3 inline-flex gap-1 rounded-xl border border-line bg-raised p-[3px]"
+        role="tablist"
+        aria-label="Voice provider"
+      >
         <button
           type="button"
           role="tab"
+          className={tabClass}
           aria-selected={provider === "openai"}
           disabled={!!saving}
           onClick={() => switchProvider("openai")}
@@ -151,6 +160,7 @@ export function VoicePicker({
         <button
           type="button"
           role="tab"
+          className={tabClass}
           aria-selected={provider === "xai"}
           disabled={!!saving}
           onClick={() => switchProvider("xai")}
@@ -166,35 +176,52 @@ export function VoicePicker({
           {error}
         </p>
       )}
-      <div className="voice-options" role="radiogroup" aria-labelledby={`${group}-title`}>
+      <div
+        className="voice-options grid grid-cols-[repeat(auto-fill,minmax(200px,1fr))] gap-2 max-[420px]:grid-cols-1"
+        role="radiogroup"
+        aria-labelledby={`${group}-title`}
+      >
         {options.map((option) => {
           const selected = chosen === option,
             playing = preview.playing === option,
             isGrok = isGrokTalkVoice(option),
             isDefault = isGrok ? option === DEFAULT_GROK_TALK_VOICE : option === DEFAULT_TALK_VOICE;
           return (
-            <div key={option} className="voice-option" data-selected={selected || undefined}>
-              <label>
+            <div
+              key={option}
+              className={cn(
+                "voice-option flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 rounded-[14px] border border-line bg-raised py-0.5 pr-1 pl-3 transition-[background-color,border-color] duration-140 ease-out",
+                selected && "border-brand bg-accent-soft",
+              )}
+              data-selected={selected || undefined}
+            >
+              <label className="m-0 flex min-h-[44px] min-w-0 flex-1 cursor-pointer flex-row items-center gap-2.5 text-[0.9375rem]">
                 <input
                   type="radio"
+                  className="m-0 h-[18px] w-[18px] shrink-0 accent-brand"
                   name={`${group}-voice`}
                   value={option}
                   checked={selected}
                   disabled={!!saving}
                   onChange={() => void choose(option)}
                 />
-                <span className="voice-name">{title(option)}</span>
-                {isGrok && <span className="voice-tag">{grokHints[option]}</span>}
-                {isDefault && <span className="voice-tag">Default</span>}
+                <span className="voice-name font-semibold">{title(option)}</span>
+                {isGrok && (
+                  <span className="voice-tag text-xs text-muted-text">{grokHints[option]}</span>
+                )}
+                {isDefault && <span className="voice-tag text-xs text-muted-text">Default</span>}
                 {saving === option && (
-                  <span className="voice-tag" role="status">
+                  <span className="voice-tag text-xs text-muted-text" role="status">
                     Saving…
                   </span>
                 )}
               </label>
               <button
                 type="button"
-                className="voice-preview"
+                className={cn(
+                  "voice-preview grid h-[44px] w-[44px] place-items-center rounded-full border-0 p-0 text-brand aria-pressed:bg-accent-soft",
+                  selected && "hover:enabled:bg-surface",
+                )}
                 aria-pressed={playing}
                 aria-label={
                   playing ? `Stop ${title(option)} sample` : `Play ${title(option)} sample`
@@ -204,7 +231,10 @@ export function VoicePicker({
                 <Icon name={playing ? "stop" : "play"} size={14} />
               </button>
               {preview.failed === option && (
-                <p className="voice-failed" role="alert">
+                <p
+                  className="voice-failed m-0 mb-1.5 basis-full text-[0.8125rem] text-danger"
+                  role="alert"
+                >
                   This sample could not play.
                 </p>
               )}
