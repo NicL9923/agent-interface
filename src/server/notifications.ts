@@ -1,5 +1,6 @@
 import * as webpush from "web-push";
-import { fromPromise, makeJobs } from "./effect-support.js";
+import { Effect, type Fiber } from "effect";
+import { fromPromise, makeJobs, makeManagedScope, type ManagedScope } from "./effect-support.js";
 import { allowedIdentity, type Config } from "./config.js";
 import { maxDeliveryAttempts, type Store } from "./store.js";
 import type { Runtime, RuntimeEvent } from "../shared/types.js";
@@ -81,14 +82,14 @@ const apnsTokenDead = (error: unknown) =>
 export const WORKER_WAKE_MS = 50;
 type Job = "runtime" | "outbox" | "live" | "widgets";
 export class BackgroundWorker {
-  private timer?: ReturnType<typeof setInterval>;
-  private wakeTimer?: ReturnType<typeof setTimeout>;
+  private readonly scope: ManagedScope = makeManagedScope();
+  private loopFiber?: Fiber.Fiber<void, never>;
+  private wakeFiber?: Fiber.Fiber<void, never>;
   private lastWakeAt = 0;
   private jobs = makeJobs<Job>((error) => this.loop.failure(error));
   private outbox?: Promise<void>;
   private outboxRequested = false;
   private stopped = false;
-  private stopping?: Promise<void>;
   private closeApns?: () => void;
   private retainedAt = 0;
   private submissionChecks = new Map<string, { count: number; next: number }>();
@@ -140,39 +141,44 @@ export class BackgroundWorker {
           TTL: 86400,
         });
     }
+    // LIFO scope finalizers: forked periodic/wake fibers interrupt first, then active jobs drain
+    // (including any recovery-triggered outbox rerun), then the APNs transport closes last.
+    this.scope.addFinalizer(() => this.closeApns?.());
+    this.scope.addFinalizer(() => this.jobs.drain());
   }
   start() {
-    if (this.timer || this.stopped) return;
-    this.timer = setInterval(() => {
-      void this.schedule();
-    }, 5000);
-    this.timer.unref();
-    void this.schedule();
+    if (this.loopFiber || this.stopped) return;
+    this.loopFiber = this.scope.forkPeriodic(
+      "5 seconds",
+      Effect.sync(() => {
+        void this.schedule();
+      }),
+      { immediate: true, mode: "fixed", unref: true },
+    );
   }
   /** Schedules a coalesced pass so event-driven state changes reconcile without waiting for the 5 s interval. */
   wake() {
-    if (this.stopped || this.wakeTimer) return;
+    if (this.stopped || this.wakeFiber) return;
     const delay = Math.max(WORKER_WAKE_MS, this.lastWakeAt + WORKER_WAKE_MS - Date.now());
-    this.wakeTimer = setTimeout(() => {
-      this.wakeTimer = undefined;
-      if (this.stopped) return;
-      this.lastWakeAt = Date.now();
-      void this.schedule();
-    }, delay);
-    this.wakeTimer.unref();
+    const fiber = this.scope.delay(
+      delay,
+      Effect.sync(() => {
+        if (this.stopped) return;
+        this.lastWakeAt = Date.now();
+        void this.schedule();
+      }),
+      { unref: true },
+    );
+    this.wakeFiber = fiber;
+    fiber.addObserver(() => {
+      if (this.wakeFiber === fiber) this.wakeFiber = undefined;
+    });
   }
   stop(): Promise<void> {
     this.stopped = true;
-    if (this.timer) clearInterval(this.timer);
-    if (this.wakeTimer) {
-      clearTimeout(this.wakeTimer);
-      this.wakeTimer = undefined;
-    }
-    return (this.stopping ??= (async () => {
-      // Recovery can request another delivery pass while shutdown is draining.
-      await this.jobs.drain();
-      this.closeApns?.();
-    })());
+    this.loopFiber = undefined;
+    this.wakeFiber = undefined;
+    return this.scope.close();
   }
   async tick() {
     if (this.stopped) return;

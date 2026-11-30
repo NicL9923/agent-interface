@@ -3,12 +3,12 @@ import { loadEnvFile } from "node:process";
 import { existsSync } from "node:fs";
 import { createApp } from "./app.js";
 import { loadConfig } from "./config.js";
+import { makeManagedScope } from "./effect-support.js";
 import { fileSigner } from "./file-signer.js";
 import { createHeadnetVaultClient } from "./headnet-vault.js";
 import { composeServerRuntime } from "./native-harness.js";
 import { Store, schemaVersion } from "./store.js";
-import { safeError } from "./logging.js";
-import { SHUTDOWN_EXIT_MS } from "./shutdown.js";
+import { installProcessShutdown } from "./shutdown.js";
 if (existsSync(".env")) loadEnvFile(".env");
 const config = loadConfig();
 const headnetVault = config.headnetVault
@@ -42,25 +42,6 @@ if (references.unreadable)
 await app.listen({ host: config.host, port: config.port });
 await directRoutes?.start();
 app.log.info({ origin: config.origin, schemaVersion, node: process.version }, "WildBots started");
-let stopping: Promise<void> | undefined;
-for (const signal of ["SIGINT", "SIGTERM"] as const)
-  process.on(signal, () => {
-    if (stopping) return;
-    app.log.info({ signal }, "WildBots stopping");
-    const deadline = setTimeout(() => {
-      app.log.error("WildBots shutdown deadline reached");
-      process.exit(1);
-    }, SHUTDOWN_EXIT_MS);
-    stopping = app.close().then(
-      () => {
-        clearTimeout(deadline);
-        app.log.info("WildBots stopped");
-        process.exit(0);
-      },
-      (error) => {
-        clearTimeout(deadline);
-        app.log.error({ error: safeError(error) }, "WildBots did not stop cleanly");
-        process.exit(1);
-      },
-    );
-  });
+const shutdownScope = makeManagedScope();
+shutdownScope.addFinalizer(() => app.close());
+installProcessShutdown({ scope: shutdownScope, log: app.log });

@@ -1,4 +1,11 @@
+import { Cause, Effect, Exit, Fiber } from "effect";
 import { InvalidInput } from "../shared/errors.js";
+import {
+  fromPromise,
+  makeManagedScope,
+  withUnrefClock,
+  type ManagedScope,
+} from "./effect-support.js";
 import { isInQuietHours } from "./native-routine-schedule.js";
 import type {
   NativeRoutine,
@@ -39,6 +46,7 @@ export interface NativeSchedulerOptions {
 
 type ActiveRun = {
   controller: AbortController;
+  fiber: Fiber.Fiber<NativeRoutineRun | undefined, unknown>;
   finished: Promise<NativeRoutineRun | undefined>;
 };
 
@@ -47,7 +55,7 @@ export class NativeScheduler {
   private readonly now: () => number;
   private readonly tickIntervalMs: number;
   private readonly maxRunMs: number;
-  private timer?: NodeJS.Timeout;
+  private pollScope?: ManagedScope;
   private stopped = false;
 
   constructor(
@@ -69,21 +77,26 @@ export class NativeScheduler {
 
   /** Start one scheduler owner per database. Recovery runs before the first polling tick. */
   start(): void {
-    if (this.timer) return;
+    if (this.pollScope && !this.pollScope.closed) return;
     if (this.active.size)
       throw new InvalidInput("Wait for active routine runs before starting the scheduler.");
     this.repository.recoverInterruptedRuns(this.now());
     this.stopped = false;
+    const onError =
+      this.options.onError ??
+      ((error: unknown) => {
+        console.error("Native routine scheduler tick failed", error);
+      });
     const poll = (graceMs: number) => {
-      void this.tick(graceMs).catch(
-        this.options.onError ??
-          ((error: unknown) => {
-            console.error("Native routine scheduler tick failed", error);
-          }),
-      );
+      void this.tick(graceMs).catch(onError);
     };
-    this.timer = setInterval(() => poll(this.tickIntervalMs), this.tickIntervalMs);
-    this.timer.unref();
+    const scope = makeManagedScope();
+    this.pollScope = scope;
+    scope.forkPeriodic(
+      this.tickIntervalMs,
+      Effect.sync(() => poll(this.tickIntervalMs)),
+      { immediate: false, mode: "fixed", unref: true, onError },
+    );
     // At startup, only an occurrence due now is on time. Later ticks allow one poll interval.
     poll(0);
   }
@@ -108,72 +121,98 @@ export class NativeScheduler {
 
   async stop(): Promise<void> {
     this.stopped = true;
-    clearInterval(this.timer);
-    this.timer = undefined;
+    const scope = this.pollScope;
+    this.pollScope = undefined;
+    if (scope) await scope.close();
     const runs = [...this.active.values()];
     for (const { controller } of runs) controller.abort();
-    const settled = await Promise.allSettled(runs.map(({ finished }) => finished));
-    const failure = settled.find((result) => result.status === "rejected");
-    if (failure) throw failure.reason;
+    if (!runs.length) return;
+    const exits = await Effect.runPromise(Fiber.awaitAll(runs.map(({ fiber }) => fiber)));
+    const failure = exits.find((exit) => Exit.isFailure(exit));
+    if (failure && Exit.isFailure(failure)) throw Cause.squash(failure.cause);
   }
 
   private launch(claim: NativeRoutineClaim): Promise<NativeRoutineRun | undefined> {
     const controller = new AbortController();
-    const finished = Promise.resolve()
-      .then(() => this.execute(claim, controller.signal))
-      .finally(() => {
-        if (this.active.get(claim.routine.id)?.controller === controller)
-          this.active.delete(claim.routine.id);
-      });
-    this.active.set(claim.routine.id, { controller, finished });
+    const work = Effect.scoped(this.executeEffect(claim, controller.signal)).pipe(
+      Effect.ensuring(
+        Effect.sync(() => {
+          if (this.active.get(claim.routine.id)?.controller === controller)
+            this.active.delete(claim.routine.id);
+        }),
+      ),
+    );
+    // Defer execution by one microtask so callers holding the returned promise can observe
+    // active state synchronously before fast synchronous executors settle.
+    const fiber = Effect.runFork(
+      Effect.promise(() => Promise.resolve()).pipe(Effect.andThen(work)),
+    );
+    const finished = Effect.runPromise(Fiber.join(fiber));
+    this.active.set(claim.routine.id, { controller, fiber, finished });
     return finished;
   }
 
-  private async execute(
-    { routine, run }: NativeRoutineClaim,
-    stopSignal: AbortSignal,
-  ): Promise<NativeRoutineRun | undefined> {
-    let output: string | null = null;
-    let status: "completed" | "suppressed" = "completed";
-    let delivered = false;
-    const timeoutSignal = AbortSignal.timeout(this.maxRunMs);
-    const signal = AbortSignal.any([stopSignal, timeoutSignal]);
-    const isQuietNow = () =>
-      routine.quietHours !== null &&
-      isInQuietHours(routine.quietHours, routine.timezone, this.now());
-    try {
-      signal.throwIfAborted();
-      if (!this.repository.isRunRunning(run.id)) return;
-      this.repository.assertRoutineGroupDeliveryAllowed(routine);
-      if (isQuietNow()) {
-        status = "suppressed";
-      } else {
-        output = await this.options.executeRun(routine, run, signal);
-        signal.throwIfAborted();
-        if (isQuietNow() || (routine.kind === "heartbeat" && isHeartbeatQuiet(output))) {
-          status = "suppressed";
-        } else {
-          // A bot deleted during execution no longer owns a running row or a delivery destination.
-          if (!this.repository.isRunRunning(run.id)) return;
-          this.repository.assertRoutineGroupDeliveryAllowed(routine);
-          delivered = (await this.options.onDeliver(routine, run, output, signal)) !== false;
-          if (!delivered) signal.throwIfAborted();
-        }
-      }
-    } catch (error) {
-      if (stopSignal.aborted)
-        return this.repository.recordInterrupted(run.id, this.now(), "Routine stopped.");
-      if (timeoutSignal.aborted)
-        return this.repository.recordFailure(run.id, this.now(), "Routine run timed out.", output);
-      return this.repository.recordFailure(
-        run.id,
-        this.now(),
-        error instanceof Error ? error.message : String(error),
-        output,
+  private executeEffect({ routine, run }: NativeRoutineClaim, stopSignal: AbortSignal) {
+    const { maxRunMs, now, options, repository } = this;
+    return Effect.gen(function* () {
+      let output: string | null = null;
+      const timeoutController = new AbortController();
+      yield* Effect.forkScoped(
+        withUnrefClock(
+          Effect.sleep(maxRunMs).pipe(Effect.andThen(Effect.sync(() => timeoutController.abort()))),
+        ),
+        { startImmediately: true },
       );
-    }
-    if (status === "suppressed")
-      return this.repository.recordSuppressed(run.id, this.now(), output);
-    return this.repository.recordCompletion(run.id, this.now(), output!, delivered);
+      const signal = AbortSignal.any([stopSignal, timeoutController.signal]);
+      const isQuietNow = () =>
+        routine.quietHours !== null && isInQuietHours(routine.quietHours, routine.timezone, now());
+
+      const outcome = yield* Effect.exit(
+        fromPromise<
+          | { kind: "deleted" }
+          | { kind: "suppressed"; output: string | null }
+          | { kind: "completed"; output: string; delivered: boolean }
+        >(async () => {
+          signal.throwIfAborted();
+          if (!repository.isRunRunning(run.id)) return { kind: "deleted" };
+          repository.assertRoutineGroupDeliveryAllowed(routine);
+          if (isQuietNow()) return { kind: "suppressed", output };
+          output = await options.executeRun(routine, run, signal);
+          signal.throwIfAborted();
+          if (isQuietNow() || (routine.kind === "heartbeat" && isHeartbeatQuiet(output)))
+            return { kind: "suppressed", output };
+          // A bot deleted during execution no longer owns a running row or a delivery destination.
+          if (!repository.isRunRunning(run.id)) return { kind: "deleted" };
+          repository.assertRoutineGroupDeliveryAllowed(routine);
+          const delivered = (await options.onDeliver(routine, run, output, signal)) !== false;
+          if (!delivered) signal.throwIfAborted();
+          return { kind: "completed", output, delivered };
+        }),
+      );
+
+      if (Exit.isFailure(outcome)) {
+        const error = Cause.squash(outcome.cause);
+        if (stopSignal.aborted)
+          return repository.recordInterrupted(run.id, now(), "Routine stopped.");
+        if (timeoutController.signal.aborted)
+          return repository.recordFailure(run.id, now(), "Routine run timed out.", output);
+        return repository.recordFailure(
+          run.id,
+          now(),
+          error instanceof Error ? error.message : String(error),
+          output,
+        );
+      }
+
+      if (outcome.value.kind === "deleted") return undefined;
+      if (outcome.value.kind === "suppressed")
+        return repository.recordSuppressed(run.id, now(), outcome.value.output);
+      return repository.recordCompletion(
+        run.id,
+        now(),
+        outcome.value.output,
+        outcome.value.delivered,
+      );
+    });
   }
 }

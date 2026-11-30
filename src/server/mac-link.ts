@@ -1,9 +1,11 @@
 import type { FastifyBaseLogger, FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import { Deferred, Effect, Exit, Option } from "effect";
 import WebSocket, { type RawData } from "ws";
 import { z } from "zod";
 import { apiRoute } from "./api-route.js";
 import { signedIn } from "./auth.js";
 import { allowedIdentity, type Config } from "./config.js";
+import { makeManagedScope, withTimeout, type ManagedScope } from "./effect-support.js";
 import { httpError } from "./http-error.js";
 import type { Store } from "./store.js";
 import type { MacDevice } from "./store-macs.js";
@@ -122,8 +124,7 @@ interface Link {
 }
 interface Pending {
   deviceId: string;
-  resolve(outcome: LinkOutcome): void;
-  timer: NodeJS.Timeout;
+  deferred: Deferred.Deferred<LinkOutcome>;
 }
 
 const enrollment = z
@@ -168,15 +169,18 @@ export class MacBroker {
   private readonly links = new Map<string, Link>();
   private readonly pending = new Map<string, Pending>();
   private generation = 0;
-  private readonly timer: NodeJS.Timeout;
+  private readonly scope: ManagedScope = makeManagedScope();
   constructor(
     private readonly store: Store,
     private readonly config: Config,
     private readonly log: FastifyBaseLogger,
     private readonly now: () => number = Date.now,
   ) {
-    this.timer = setInterval(() => this.heartbeat(), HEARTBEAT_MS);
-    this.timer.unref();
+    this.scope.forkPeriodic(
+      HEARTBEAT_MS,
+      Effect.sync(() => this.heartbeat()),
+      { immediate: false, mode: "fixed", unref: true },
+    );
   }
 
   online(deviceId: string) {
@@ -299,8 +303,7 @@ export class MacBroker {
     const pending = this.pending.get(id);
     if (!pending) return;
     this.pending.delete(id);
-    clearTimeout(pending.timer);
-    pending.resolve(outcome);
+    Deferred.doneUnsafe(pending.deferred, Exit.succeed(outcome));
   }
 
   /** Drops links that went quiet, links whose person left the household, and pings the rest. */
@@ -432,21 +435,8 @@ export class MacBroker {
       );
     if (this.pending.has(request.invocationId))
       return failure("invalid_arguments", "This invocation ID is already in use.");
-    const outcome = new Promise<LinkOutcome>((resolve) => {
-      const timer = setTimeout(
-        () =>
-          this.settle(
-            request.invocationId,
-            failure(
-              "uncertain",
-              `${mac!.name} did not report back in time. The action may or may not have run; check before repeating anything that changes files.`,
-            ),
-          ),
-        timeout + GRACE_MS,
-      );
-      timer.unref();
-      this.pending.set(request.invocationId, { deviceId: mac!.id, resolve, timer });
-    });
+    const deferred = Deferred.makeUnsafe<LinkOutcome>();
+    this.pending.set(request.invocationId, { deviceId: mac.id, deferred });
     const sent = this.send(link, {
       type: "invoke",
       id: request.invocationId,
@@ -466,7 +456,26 @@ export class MacBroker {
           { lastSeenAt: new Date(this.now()).toISOString() },
         ),
       );
-    const result = await outcome;
+    const waitEffect = withTimeout(Deferred.await(deferred), timeout + GRACE_MS, {
+      unref: true,
+    }).pipe(
+      Effect.map((outcome) =>
+        Option.getOrElse(outcome, () =>
+          failure(
+            "uncertain",
+            `${mac.name} did not report back in time. The action may or may not have run; check before repeating anything that changes files.`,
+          ),
+        ),
+      ),
+      Effect.ensuring(
+        Effect.sync(() => {
+          if (this.pending.get(request.invocationId)?.deferred === deferred) {
+            this.pending.delete(request.invocationId);
+          }
+        }),
+      ),
+    );
+    const result = await Effect.runPromise(waitEffect);
     this.log.info(
       {
         deviceId: mac.id,
@@ -502,7 +511,7 @@ export class MacBroker {
   }
 
   close() {
-    clearInterval(this.timer);
+    void this.scope.close();
     for (const link of this.links.values()) link.socket.close(1001, "Server is shutting down");
     this.links.clear();
     for (const id of [...this.pending.keys()])

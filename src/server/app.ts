@@ -70,6 +70,7 @@ import {
   type DirectAddress,
 } from "./direct-routes.js";
 import { apiRoute } from "./api-route.js";
+import { makeManagedScope } from "./effect-support.js";
 import { installShutdown } from "./shutdown.js";
 import { installProviderAccountRoutes } from "./provider-account-routes.js";
 import type { ProviderAccountsService } from "./provider-accounts.js";
@@ -328,29 +329,25 @@ export async function createApp(
   });
   const eventLoop = new EventLoopMonitor(app.log);
   installHealthRoutes(app, health, eventLoop);
-  let unwatchWorkerRoster: (() => void) | undefined;
+  const appScope = makeManagedScope("sequential");
+  appScope.addFinalizer(() => store.close());
+  if (options.closeServices) appScope.addFinalizer(() => options.closeServices?.());
+  appScope.addFinalizer(() => runtime.close());
+  if (options.providerAccounts) appScope.addFinalizer(() => options.providerAccounts?.close());
+  appScope.addFinalizer(() => worker.stop());
+  appScope.addFinalizer(() => eventLoop.stop());
+  appScope.addFinalizer(() => health.stop());
+  if (catalogs) appScope.addFinalizer(() => catalogs.close());
+  appScope.addFinalizer(() => groups.close());
+  if (directRoutes) appScope.addFinalizer(() => directRoutes.close());
   if (options.background !== false) {
     worker.start();
-    unwatchWorkerRoster = runtime.watchRoster?.(() => worker.wake());
+    const unwatchWorkerRoster = runtime.watchRoster?.(() => worker.wake());
+    if (unwatchWorkerRoster) appScope.addFinalizer(unwatchWorkerRoster);
     health.start();
     eventLoop.start();
   }
-  app.addHook("onClose", async () => {
-    unwatchWorkerRoster?.();
-    await directRoutes?.close();
-    groups.close();
-    catalogs?.close();
-    health.stop();
-    eventLoop.stop();
-    await worker.stop();
-    try {
-      await options.providerAccounts?.close();
-      await runtime.close();
-    } finally {
-      await options.closeServices?.();
-    }
-    store.close();
-  });
+  app.addHook("onClose", () => appScope.close());
   return { app, store, worker, health, eventLoop, routes, directRoutes, macs, snapshot };
 }
 
