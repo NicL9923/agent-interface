@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { existsSync, mkdirSync } from "node:fs";
@@ -792,6 +792,10 @@ export function createNativeComputerService(
   const serviceScope = makeManagedScope("sequential");
   let starting: Promise<void> | undefined;
   let closed = false;
+  let vncProc: ChildProcess | undefined;
+  let vncReady = false;
+  const isManagedVncAlive = () =>
+    Boolean(vncReady && vncProc && vncProc.exitCode === null && vncProc.signalCode === null);
   let control: ControlState = { kind: "idle" };
   const allowPrivateHosts = options.allowPrivateHosts ?? false;
   const vncReadyTimeoutMs = options.vncReadyTimeoutMs ?? 8_000;
@@ -901,7 +905,7 @@ export function createNativeComputerService(
         const profileDir = join(cfg.stateDirectory, "browser-profile");
         mkdirSync(profileDir, { recursive: true, mode: 0o700 });
 
-        if (!(yield* fromPromise(() => isTcpPortOpen(cfg.vncPort)))) {
+        if (!isManagedVncAlive() && !(yield* fromPromise(() => isTcpPortOpen(cfg.vncPort)))) {
           if (closed)
             return yield* Effect.fail(new Conflict("The shared desktop service is closed."));
           const proc = yield* acquireProcess(
@@ -916,6 +920,12 @@ export function createNativeComputerService(
                   "yes",
                   "-SecurityTypes",
                   "None",
+                  // Loopback-only display with no password; disable TigerVNC's IP blacklist so
+                  // short TCP readiness probes or client reconnects can never lock out 127.0.0.1.
+                  "-BlacklistThreshold",
+                  "0",
+                  "-BlacklistTimeout",
+                  "0",
                   "-geometry",
                   cfg.geometry,
                   "-depth",
@@ -929,7 +939,15 @@ export function createNativeComputerService(
               ),
             { graceMs: shutdownGraceMs },
           );
+          vncProc = proc;
+          vncReady = false;
           proc.on("error", () => {});
+          proc.once("exit", () => {
+            if (vncProc === proc) {
+              vncProc = undefined;
+              vncReady = false;
+            }
+          });
           const ready = yield* waitForEffect(
             () => isTcpPortOpen(cfg.vncPort),
             vncReadyTimeoutMs,
@@ -941,6 +959,7 @@ export function createNativeComputerService(
             return yield* Effect.fail(
               new Conflict("Could not start the shared desktop display server."),
             );
+          vncReady = true;
         }
 
         if (cdp && !(yield* fromPromise(() => cdp.isReady())) && chromeBin) {
@@ -1029,7 +1048,10 @@ export function createNativeComputerService(
         };
       }
       const [running, browserReady] = await Promise.all([
-        isTcpPortOpen(config.vncPort),
+        // Avoid opening raw TCP probe sockets against our managed Xtigervnc on every status poll.
+        options.externalProcesses
+          ? isTcpPortOpen(config.vncPort)
+          : Promise.resolve(isManagedVncAlive()),
         cdp ? cdp.isReady() : Promise.resolve(false),
       ]);
       const reportedControl: ComputerStatus["control"] =
@@ -1422,6 +1444,8 @@ export function createNativeComputerService(
 
   async function close(): Promise<void> {
     closed = true;
+    vncProc = undefined;
+    vncReady = false;
     for (const entry of [...handoffs.values()]) entry.settle("cancelled");
     await serviceScope.close();
     if (starting) {

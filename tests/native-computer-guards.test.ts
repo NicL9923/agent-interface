@@ -437,4 +437,79 @@ describe("shared computer connections and processes", () => {
       svc.computerRequest({ action: "observe", actorId: "one", actorName: "Alice" }),
     ).rejects.toThrow("The shared desktop service is closed.");
   });
+
+  it("disables TigerVNC blacklisting and avoids TCP status probes against a running managed display server", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "wildbots-computer-blacklist-"));
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+    const vncPort = await unusedPort();
+    const cdpHttp = createHttpServer((req, res) => {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(req.url === "/json/version" ? JSON.stringify({ Browser: "Chrome" }) : "[]");
+    });
+    const cdpPort = await listen(cdpHttp);
+    cleanups.push(() => new Promise<void>((resolve) => cdpHttp.close(() => resolve())));
+
+    const argsFile = join(dir, "args.json");
+    const countFile = join(dir, "hits.txt");
+    const mockVnc = join(dir, "mock-vnc.mjs");
+    writeFileSync(
+      mockVnc,
+      `#!${process.execPath}
+import { writeFileSync, appendFileSync } from "node:fs";
+import { createServer } from "node:net";
+writeFileSync(${JSON.stringify(argsFile)}, JSON.stringify(process.argv.slice(2)));
+const portIndex = process.argv.indexOf("-rfbport");
+const port = Number(process.argv[portIndex + 1]);
+const server = createServer((socket) => {
+  appendFileSync(${JSON.stringify(countFile)}, "1\\n");
+  socket.end();
+});
+server.listen(port, "127.0.0.1");
+process.on("SIGTERM", () => server.close(() => process.exit(0)));
+`,
+    );
+    chmodSync(mockVnc, 0o755);
+
+    const svc = createNativeComputerService(
+      {
+        stateDirectory: join(dir, "state"),
+        vncPort,
+        cdpPort,
+        display: ":96",
+        geometry: "1280x800",
+        vncBin: mockVnc,
+        chromeBin: "/bin/true",
+      },
+      { vncReadyTimeoutMs: 5_000, shutdownGraceMs: 300 },
+    );
+    cleanups.push(() => svc.close());
+
+    await svc.computerRequest({ action: "observe", actorId: "one", actorName: "Alice" });
+    const argv = JSON.parse(readFileSync(argsFile, "utf8")) as string[];
+    const threshIdx = argv.indexOf("-BlacklistThreshold");
+    const timeoutIdx = argv.indexOf("-BlacklistTimeout");
+    expect(threshIdx).toBeGreaterThan(-1);
+    expect(argv[threshIdx + 1]).toBe("0");
+    expect(timeoutIdx).toBeGreaterThan(-1);
+    expect(argv[timeoutIdx + 1]).toBe("0");
+
+    const hitsAfterStart = readFileSync(countFile, "utf8")
+      .trim()
+      .split("\n")
+      .filter(Boolean).length;
+    for (let i = 0; i < 8; i++) {
+      const status = (await svc.computerRequest({
+        action: "status",
+        actorId: "one",
+      })) as ComputerStatus;
+      expect(status.available).toBe(true);
+      expect(status.running).toBe(true);
+    }
+    await svc.computerRequest({ action: "observe", actorId: "one", actorName: "Alice" });
+    const hitsAfterPolls = readFileSync(countFile, "utf8")
+      .trim()
+      .split("\n")
+      .filter(Boolean).length;
+    expect(hitsAfterPolls).toBe(hitsAfterStart);
+  });
 });
