@@ -436,6 +436,48 @@ test("a notification tapped while the app is open switches its chat without relo
   ).toBe(true);
 });
 
+test("a long multi-line draft stays capped at its max height without leaving dead space inside the composer", async ({
+  page,
+}) => {
+  await signIn(page);
+  await assistants(page)
+    .getByRole("button", { name: /Ranch Hand/ })
+    .click();
+  const field = page.getByRole("textbox", { name: "Message Ranch Hand" });
+  const draft = Array.from(
+    { length: 24 },
+    (_, line) => `${line + 1}. Portal configuration step with enough text to wrap cleanly.`,
+  ).join("\n");
+  await field.fill(draft);
+
+  const metrics = await field.evaluate((input) => {
+    const form = input.closest("form")!;
+    const fieldRect = input.getBoundingClientRect();
+    const formRect = form.getBoundingClientRect();
+    return {
+      layout: form.dataset.layout,
+      inlineHeight: input.style.height,
+      scrolls: input.scrollHeight > input.clientHeight,
+      fieldHeight: fieldRect.height,
+      formHeight: formRect.height,
+      extraChrome: formRect.height - fieldRect.height,
+    };
+  });
+  expect(metrics.layout).toBe("stacked");
+  expect(metrics.inlineHeight).toBe("");
+  expect(metrics.scrolls).toBe(true);
+  expect(metrics.fieldHeight).toBeLessThanOrEqual(205);
+  expect(metrics.extraChrome).toBeLessThanOrEqual(70);
+
+  await field.fill("");
+  const cleared = await field.evaluate((input) => {
+    const form = input.closest("form")!;
+    return { layout: form.dataset.layout, formHeight: form.getBoundingClientRect().height };
+  });
+  expect(cleared.layout).toBe("inline");
+  expect(cleared.formHeight).toBeLessThanOrEqual(60);
+});
+
 test.describe("on a phone held sideways with its on-screen keyboard up", () => {
   test.use({ viewport: { width: 844, height: 390 }, isMobile: true, hasTouch: true });
 
