@@ -79,21 +79,69 @@ export function useOwnPrompts(
   return kept.current;
 }
 
+const cssSizesField = () =>
+  typeof CSS !== "undefined" &&
+  typeof CSS.supports === "function" &&
+  CSS.supports("field-sizing", "content");
+
+let measureCtx: OffscreenCanvasRenderingContext2D | null | undefined;
+function oneLineWidth(text: string, input: HTMLTextAreaElement): number | null {
+  measureCtx ??=
+    typeof OffscreenCanvas === "undefined" ? null : new OffscreenCanvas(1, 1).getContext("2d");
+  if (!measureCtx) return null;
+  const style = getComputedStyle(input);
+  measureCtx.font = `${style.fontStyle} ${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+  measureCtx.letterSpacing = style.letterSpacing === "normal" ? "0px" : style.letterSpacing;
+  return measureCtx.measureText(text).width;
+}
+
+function inlineSlotWidth(form: HTMLFormElement): number {
+  const lead = form.querySelector<HTMLElement>(".composer-tools");
+  const voice = form.querySelector<HTMLElement>(".voice-actions");
+  const send = form.querySelector<HTMLElement>(".send-button");
+  return (
+    form.clientWidth -
+    8 -
+    (lead?.offsetWidth ?? 0) -
+    (voice?.offsetWidth ?? 0) -
+    (send?.offsetWidth ?? 44) -
+    12
+  );
+}
+
 // Fits on mount too, so a restored multi-line draft is sized when returning from another view.
 function useComposerInput(text: string, botId: string, voiceState: VoiceState) {
   const composerInput = useRef<HTMLTextAreaElement>(null);
+  // Where CSS grows the field with its text, leave height to CSS so grid sizing and max-height stay exact.
+  const [cssSized] = useState(cssSizesField);
   const fitComposer = useCallback(() => {
     const input = composerInput.current;
     if (!input) return;
-    input.style.height = input.value ? "auto" : "";
-    if (input.value) input.style.height = `${input.scrollHeight}px`;
     const form = input.closest<HTMLFormElement>("form");
     if (form) {
-      const stacked = input.value.includes("\n") || input.scrollHeight > 44;
+      const value = input.value;
+      const available = inlineSlotWidth(form);
+      let stacked = false;
+      if (form.clientWidth > 0 && available < 120) {
+        stacked = true;
+      } else if (value) {
+        if (value.includes("\n") || value.length > 200) {
+          stacked = true;
+        } else {
+          const width = form.clientWidth > 0 ? oneLineWidth(value, input) : null;
+          stacked = width !== null ? width > available - 8 : input.scrollHeight > 44;
+        }
+      }
       const layout = stacked ? "stacked" : "inline";
       if (form.dataset.layout !== layout) form.dataset.layout = layout;
     }
-  }, []);
+    if (cssSized) {
+      if (input.style.height) input.style.height = "";
+      return;
+    }
+    input.style.height = input.value ? "auto" : "";
+    if (input.value) input.style.height = `${input.scrollHeight}px`;
+  }, [cssSized]);
   useLayoutEffect(fitComposer, [text, botId, voiceState, fitComposer]);
   const ref = useCallback(
     (input: HTMLTextAreaElement | null) => {
@@ -103,6 +151,8 @@ function useComposerInput(text: string, botId: string, voiceState: VoiceState) {
       if (!form) return;
       const observer = new ResizeObserver(fitComposer);
       observer.observe(form);
+      for (const controls of form.querySelectorAll(".composer-tools, .voice-actions"))
+        observer.observe(controls);
       return () => {
         observer.disconnect();
         composerInput.current = null;
