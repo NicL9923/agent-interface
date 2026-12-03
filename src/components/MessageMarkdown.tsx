@@ -57,6 +57,7 @@ interface ReplyContextValue {
   text: string;
   inlineUi?: boolean;
   live?: boolean;
+  readOnlyCards?: boolean;
   actionableIds: Set<string>;
   botId?: string;
   messageId?: string;
@@ -64,7 +65,6 @@ interface ReplyContextValue {
   unavailable?: boolean;
 }
 const ReplyContext = createContext<ReplyContextValue | null>(null);
-
 function PendingCardPlaceholder({ kind }: { kind: "agent-ui" | "wildbots-html" }) {
   const label = kind === "agent-ui" ? "Preparing card…" : "Building interactive view…";
   return (
@@ -86,6 +86,7 @@ function PendingCardPlaceholder({ kind }: { kind: "agent-ui" | "wildbots-html" }
   );
 }
 
+const READ_ONLY_CARD_TYPES = new Set(["event", "email"]);
 function MessagePre({
   children,
   node,
@@ -119,10 +120,16 @@ function MessagePre({
     language === "wildbots-html" && context?.inlineUi && closed ? parseInlineDocument(code) : null;
   if (inline) return <InlineUi key={code} document={inline} />;
   const document =
-    language === "agent-ui" && context?.botId && context.messageId
+    language === "agent-ui" &&
+    ((context?.botId && context.messageId) || (context?.readOnlyCards && closed))
       ? parseReplyDocument(code)
       : null;
+  const cardsAllowed =
+    document &&
+    (!context?.readOnlyCards ||
+      document.cards.every((card) => READ_ONLY_CARD_TYPES.has(card.type)));
   return document &&
+    cardsAllowed &&
     context &&
     document.cards.every((card) => context.actionableIds.has(card.id)) ? (
     <ReplyCards
@@ -469,6 +476,7 @@ type MessageMarkdownProps = {
   live?: boolean;
   /** Preserve single line breaks inside prose paragraphs (used for 1:1 user chat messages). */
   breaks?: boolean;
+  readOnlyCards?: boolean;
 };
 /** Whether a reply's prose sits in bubbles; see bubbleRuns. Classic replies render flat. */
 type ReplyStyle = { bubbles?: boolean };
@@ -497,6 +505,7 @@ export const sameBlock = (a: MessageMarkdownProps, b: MessageMarkdownProps) =>
   a.text === b.text &&
   a.inlineUi === b.inlineUi &&
   a.breaks === b.breaks &&
+  a.readOnlyCards === b.readOnlyCards &&
   a.botId === b.botId &&
   a.userId === b.userId &&
   a.unavailable === b.unavailable &&
@@ -599,11 +608,13 @@ export function parseBlock({
   inlineUi = false,
   live = false,
   breaks = false,
+  readOnlyCards = false,
 }: MessageMarkdownProps): ReplyPiece[] {
   const context: ReplyContextValue = {
     text,
     inlineUi,
     live,
+    readOnlyCards,
     actionableIds: new Set(replyCardsFromText(text).map((card) => card.id)),
     botId,
     messageId,
@@ -668,9 +679,19 @@ type Parsed = { props: MessageMarkdownProps; pieces: ReplyPiece[] };
  */
 function useParsedBlocks(texts: string[], props: MessageMarkdownProps): Parsed[] {
   const kept = useRef<Parsed[]>([]);
-  const { botId, messageId, userId, unavailable, inlineUi, live, breaks } = props;
+  const { botId, messageId, userId, unavailable, inlineUi, live, breaks, readOnlyCards } = props;
   const parsed = texts.map((text, index) => {
-    const block = { text, botId, messageId, userId, unavailable, inlineUi, live, breaks };
+    const block = {
+      text,
+      botId,
+      messageId,
+      userId,
+      unavailable,
+      inlineUi,
+      live,
+      breaks,
+      readOnlyCards,
+    };
     const old = kept.current[index];
     return old && sameBlock(old.props, block) ? old : { props: block, pieces: parseBlock(block) };
   });

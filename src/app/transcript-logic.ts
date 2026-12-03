@@ -254,10 +254,13 @@ export function mergeFindMatches(
 }
 
 /**
- * A stable address for a pending approval, question or secure request, so the status dock above
+ * A stable address for a pending approval, confirmation, question or secure request, so the status dock above
  * the composer can bring the first one into view with `[data-attention-id]`.
  */
-export const attentionAnchor = (kind: "approval" | AttentionRequest["kind"], id: string) => ({
+export const attentionAnchor = (
+  kind: "approval" | "confirmation" | AttentionRequest["kind"],
+  id: string,
+) => ({
   id: `attention-${kind}-${id.replace(/\s+/g, "-")}`,
   "data-attention-id": id,
   "data-attention-kind": kind,
