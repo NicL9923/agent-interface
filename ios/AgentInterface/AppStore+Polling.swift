@@ -555,7 +555,12 @@ extension AppStore {
           // The answer and the app's availability change as one. Assigned apart, a bootstrap answering
           // past a grace period whose timer has not run yet would show the loss it ends, then say it is over.
           activityHeld = true
-          if appUnavailable { appUnavailable = false }
+          if appUnavailable {
+            appUnavailable = false
+            // Server just became reachable again: recheck any unconfirmed sends without waiting
+            // out a backoff accumulated while offline.
+            submissionChecks = [:]
+          }
           // Before the roster is applied, which publishes it to the widgets.
           rosterFromCache = cached
           // A preferences save that overlapped this read may be newer than its copy, so the saved one stays.
@@ -574,7 +579,10 @@ extension AppStore {
         if offlineSavedAt != nil, !cachedChats.contains(selectedBotId ?? "") { offlineSavedAt = nil }
         self.api?.csrf = value.csrfToken
         Task { await self.uploads.drain() }
-        if appUnavailable { appUnavailable = false }
+        if appUnavailable {
+          appUnavailable = false
+          submissionChecks = [:]
+        }
         failures = 0
         saveOfflineLibrary()
         loadPendings(value.bots)
