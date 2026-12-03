@@ -1,10 +1,13 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ApiError, changeStream, request } from "../client-api";
 import { insertMention, matchMembers, mentionAt } from "../app/mentions";
 import { useAction } from "../app/use-action";
 import { useResource } from "../app/use-resource";
 import { groupSendKey } from "../app/storage";
 import { GROUP_FALLBACK_POLL_MS, GROUPS_EVENT } from "../app/use-session";
+import { matchCombo, shortcuts } from "../app/shortcuts";
+import { matchRanges } from "../app/find-ranges";
+import { quoteBlock } from "../app/transcript-logic";
 import { FormMessage } from "./ui/form-message";
 import type { Bootstrap } from "../shared/types";
 import type { GroupEvent, GroupPage, GroupState } from "../shared/collaboration";
@@ -26,6 +29,14 @@ import { sendsOnKey, useEnterSends } from "../app/enter-key";
 import { cn } from "../lib/utils";
 type PendingMessage = { requestId: string; threadId: string; text: string };
 type RoomView = { state: GroupState; page: GroupPage };
+/** Within this distance of the bottom, the reader counts as at the latest message. */
+const LATEST_DISTANCE = 48;
+/** How long a jumped-to or found message stays highlighted. */
+const FOUND_MS = 2400;
+const highlights = () =>
+  typeof CSS !== "undefined" && "highlights" in CSS && typeof Highlight !== "undefined"
+    ? CSS.highlights
+    : undefined;
 function saved<T>(key: string): T | null {
   try {
     return JSON.parse(localStorage.getItem(key) || "null");
@@ -62,9 +73,25 @@ export function GroupRoomView({
   const [pending, setPending] = useState<PendingMessage | null>(null);
   const [threadId, setThreadId] = useState("");
   const [replyToId, setReplyToId] = useState("");
-  const panel = useRef<HTMLDivElement>(null);
-  const notesBox = useRef<HTMLDivElement>(null);
+  const [filterThreadId, setFilterThreadId] = useState("");
+  const [atLatest, setAtLatest] = useState(true);
+  const [unseen, setUnseen] = useState(0);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [statusAnnouncement, setStatusAnnouncement] = useState<{ id: number; text: string } | null>(
+    null,
+  );
+  const [foundEventId, setFoundEventId] = useState<string | null>(null);
+  const [finding, setFinding] = useState(false);
+  const [findQuery, setFindQuery] = useState("");
+  const [findSelectedId, setFindSelectedId] = useState<string | null>(null);
+  const frame = useRef<HTMLDivElement>(null);
+  const scroller = useRef<HTMLDivElement>(null);
+  const findInput = useRef<HTMLInputElement>(null);
+  const findReturn = useRef<HTMLElement | null>(null);
+  const copyTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const foundTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const scrollLatest = useRef(false);
+  const pendingJumpId = useRef<string | null>(null);
   const [notice, setNotice] = useState("");
   // Another member made one of its assistants personal, so the group left this person's list.
   const [gone, setGone] = useState(false);
@@ -77,6 +104,17 @@ export function GroupRoomView({
   changed.current = onChanged;
   // The room log is read from a cursor, so each check adds only newer events to what is shown.
   const cursor = useRef(0);
+  const announce = useCallback(
+    (text: string) => setStatusAnnouncement((previous) => ({ id: (previous?.id ?? 0) + 1, text })),
+    [],
+  );
+  useEffect(
+    () => () => {
+      clearTimeout(copyTimer.current);
+      clearTimeout(foundTimer.current);
+    },
+    [],
+  );
   // The event stream announces new room events and reloads on reconnect; this slow poll only covers a missed notice.
   const room = useResource<RoomView>(
     roomId && !gone ? `/groups/${encodeURIComponent(roomId)}` : null,
@@ -96,19 +134,23 @@ export function GroupRoomView({
       },
       onData: ({ page }) => {
         // Measure before appending so a reader above the bottom stays put.
-        const view = panel.current;
-        const newMessage = page.events.some(
+        const view = scroller.current;
+        const previousCursor = cursor.current;
+        const incomingMessages = page.events.filter(
           (event) =>
-            event.seq > cursor.current && ["message.user", "message.member"].includes(event.kind),
+            event.seq > previousCursor && ["message.user", "message.member"].includes(event.kind),
         );
-        if (
-          !more &&
-          !page.has_more &&
-          newMessage &&
-          view &&
-          (cursor.current === 0 || view.scrollHeight - view.clientHeight - view.scrollTop < 48)
-        )
+        const newMessage = incomingMessages.length > 0;
+        const nearEnd =
+          !view || view.scrollHeight - view.clientHeight - view.scrollTop < LATEST_DISTANCE;
+        if (!more && !page.has_more && newMessage && view && (previousCursor === 0 || nearEnd)) {
           scrollLatest.current = true;
+          setAtLatest(true);
+          setUnseen(0);
+        } else if (previousCursor > 0 && newMessage && view && !nearEnd) {
+          setAtLatest(false);
+          setUnseen((count) => count + incomingMessages.length);
+        }
         cursor.current = page.cursor;
         if (newMessage) changed.current();
         setEvents((current) =>
@@ -240,11 +282,20 @@ export function GroupRoomView({
   useEffect(() => {
     cursor.current = 0;
     scrollLatest.current = false;
+    pendingJumpId.current = null;
     setEvents([]);
     setMore(false);
     setError("");
     setThreadId("");
     setReplyToId("");
+    setFilterThreadId("");
+    setAtLatest(true);
+    setUnseen(0);
+    setCopiedId(null);
+    setFoundEventId(null);
+    setFinding(false);
+    setFindQuery("");
+    setFindSelectedId(null);
     setGone(false);
     setNotice("");
     setSettingsOpen(false);
@@ -254,7 +305,7 @@ export function GroupRoomView({
   const send = () => {
     const input = pending || {
       requestId: crypto.randomUUID(),
-      threadId: threadId || crypto.randomUUID(),
+      threadId: threadId || filterThreadId || crypto.randomUUID(),
       text: draft.trim(),
     };
     const attemptKey = key;
@@ -298,8 +349,10 @@ export function GroupRoomView({
     );
   };
   const writable = canSend && bootstrap.connection.connected;
-  const messages = events.filter(
-    (event) => event.kind === "message.user" || event.kind === "message.member",
+  const messages = useMemo(
+    () =>
+      events.filter((event) => event.kind === "message.user" || event.kind === "message.member"),
+    [events],
   );
   const memberFor = (id: unknown) => state?.room.members.find((member) => member.member_id === id);
   const author = (event: GroupEvent) => {
@@ -317,24 +370,38 @@ export function GroupRoomView({
       ? event.payload.text.replace(/\s+/g, " ").trim().slice(0, 100)
       : "Message";
   const describe = (event: GroupEvent) => `${author(event)}: ${snippet(event)}`;
-  // Messages, with the lead's hand-offs and system notices between them. Each message knows the one before it, for thread runs.
-  const transcript: { event: GroupEvent; previous?: GroupEvent }[] = [];
-  let previousMessage: GroupEvent | undefined;
-  for (const event of events) {
-    if (event.kind === "room.assignment" || event.kind === "room.notice")
-      transcript.push({ event });
-    else if (event.kind === "message.user" || event.kind === "message.member") {
-      transcript.push({ event, previous: previousMessage });
-      previousMessage = event;
-    }
-  }
   // The first loaded message is context for the thread, not a claimed parent ID.
-  const threadRoots = new Map<string, GroupEvent>();
-  for (const event of messages)
-    if (typeof event.payload.thread_id === "string" && !threadRoots.has(event.payload.thread_id))
-      threadRoots.set(event.payload.thread_id, event);
+  const threadRoots = useMemo(() => {
+    const roots = new Map<string, GroupEvent>();
+    for (const event of messages)
+      if (typeof event.payload.thread_id === "string" && !roots.has(event.payload.thread_id))
+        roots.set(event.payload.thread_id, event);
+    return roots;
+  }, [messages]);
+  const threadCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const event of messages)
+      if (typeof event.payload.thread_id === "string")
+        counts.set(event.payload.thread_id, (counts.get(event.payload.thread_id) ?? 0) + 1);
+    return counts;
+  }, [messages]);
+  // Messages, with the lead's hand-offs and system notices between them. Each message knows the one before it, for thread runs.
+  const transcript = useMemo(() => {
+    const entries: { event: GroupEvent; previous?: GroupEvent }[] = [];
+    let previousMessage: GroupEvent | undefined;
+    for (const event of events) {
+      if (filterThreadId && event.payload.thread_id !== filterThreadId) continue;
+      if (event.kind === "room.assignment" || event.kind === "room.notice") entries.push({ event });
+      else if (event.kind === "message.user" || event.kind === "message.member") {
+        entries.push({ event, previous: previousMessage });
+        previousMessage = event;
+      }
+    }
+    return entries;
+  }, [events, filterThreadId]);
   const replyingTo =
     messages.find((event) => event.event_id === replyToId) || threadRoots.get(threadId);
+  const filterRoot = filterThreadId ? threadRoots.get(filterThreadId) : undefined;
   const avatar = (id: unknown) => {
     const bot = bootstrap.bots.find((bot) => bot.id === id);
     return (
@@ -350,6 +417,202 @@ export function GroupRoomView({
     setReplyToId("");
     field.current?.focus();
   };
+  const scrollEventIntoView = useCallback((eventId: string, highlight = true) => {
+    const view = scroller.current;
+    if (!view) return false;
+    const target = [...view.querySelectorAll<HTMLElement>("[data-event-id]")].find(
+      (element) => element.dataset.eventId === eventId,
+    );
+    if (!target) return false;
+    const reduced =
+      typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+    target.scrollIntoView?.({ block: "center", behavior: reduced ? "auto" : "smooth" });
+    if (highlight) {
+      setFoundEventId(null);
+      // Force re-trigger if highlighting the same element twice in a row.
+      requestAnimationFrame(() => setFoundEventId(eventId));
+      clearTimeout(foundTimer.current);
+      foundTimer.current = setTimeout(() => setFoundEventId(null), FOUND_MS);
+    }
+    return true;
+  }, []);
+  const jumpToEvent = useCallback(
+    (eventId: string, highlight = true) => {
+      if (!scrollEventIntoView(eventId, highlight)) {
+        // Target might be hidden by an active thread filter; clear filter and scroll once rendered.
+        pendingJumpId.current = eventId;
+        setFilterThreadId("");
+      }
+    },
+    [scrollEventIntoView],
+  );
+  useLayoutEffect(() => {
+    const id = pendingJumpId.current;
+    if (!id) return;
+    pendingJumpId.current = null;
+    scrollEventIntoView(id, true);
+  }, [filterThreadId, events, scrollEventIntoView]);
+  const jumpToLatest = useCallback(() => {
+    const view = scroller.current;
+    setAtLatest(true);
+    setUnseen(0);
+    if (!view) return;
+    const distance = view.scrollHeight - view.scrollTop - view.clientHeight;
+    const reduced =
+      typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (distance < view.clientHeight * 3 && !reduced && typeof view.scrollTo === "function") {
+      view.scrollTo({ top: view.scrollHeight, behavior: "smooth" });
+    } else {
+      view.scrollTop = view.scrollHeight;
+    }
+    view.focus({ preventScroll: true });
+  }, []);
+  const handleScroll = useCallback(() => {
+    const view = scroller.current;
+    if (!view) return;
+    const distance = view.scrollHeight - view.clientHeight - view.scrollTop;
+    const latest = distance < LATEST_DISTANCE;
+    setAtLatest(latest);
+    if (latest) setUnseen(0);
+  }, []);
+  const copyMessage = useCallback(
+    async (eventId: string, text: string) => {
+      try {
+        await navigator.clipboard.writeText(text);
+        setCopiedId(eventId);
+        announce("Copied");
+        clearTimeout(copyTimer.current);
+        copyTimer.current = setTimeout(() => setCopiedId(null), 2000);
+      } catch {
+        announce("Couldn't copy. Select the message and copy it manually.");
+      }
+    },
+    [announce],
+  );
+  const quoteMessage = useCallback(
+    (text: string) => {
+      if (busy || !!pending || !writable) return;
+      const quoted = `${quoteBlock(text)}\n\n`;
+      const next = draft.trim() ? `${draft.trimEnd()}\n\n${quoted}` : quoted;
+      caret.current = next.length;
+      saveDraft(next);
+      announce("Quoted in your message.");
+      requestAnimationFrame(() => {
+        const input = field.current ?? document.getElementById("group-message");
+        if (input instanceof HTMLTextAreaElement) {
+          input.focus();
+          input.setSelectionRange(input.value.length, input.value.length);
+        }
+      });
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- saveDraft closes over stable key/setError
+    [busy, pending, writable, draft, key, announce],
+  );
+  const openFind = useCallback(() => {
+    const existing = findInput.current;
+    if (existing) {
+      existing.focus();
+      existing.select();
+      return;
+    }
+    findReturn.current =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    setFinding(true);
+  }, []);
+  const closeFind = useCallback(() => {
+    setFinding(false);
+    setFindQuery("");
+    setFindSelectedId(null);
+    const back = findReturn.current;
+    findReturn.current = null;
+    (back?.isConnected ? back : scroller.current)?.focus({ preventScroll: true });
+  }, []);
+  useEffect(() => {
+    if (!finding) return;
+    findInput.current?.focus();
+    findInput.current?.select();
+  }, [finding]);
+  // Cmd/Ctrl+F opens in-group Find; wildbots:jump-latest jumps to latest from keyboard shortcut.
+  useEffect(() => {
+    if (!state || gone) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || !matchCombo(event, shortcuts.find)) return;
+      const view = scroller.current;
+      if (!view || view.closest("[inert]") || document.querySelector("dialog[open]")) return;
+      event.preventDefault();
+      openFind();
+    };
+    const onFindRequest = (event: Event) => {
+      const detail = (event as CustomEvent<{ roomId?: string }>).detail;
+      if (detail?.roomId && detail.roomId !== roomId) return;
+      openFind();
+    };
+    const onJumpLatest = (event: Event) => {
+      const detail = (event as CustomEvent<{ roomId?: string }>).detail;
+      if (detail?.roomId && detail.roomId !== roomId) return;
+      jumpToLatest();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("wildbots:find", onFindRequest);
+    window.addEventListener("wildbots:jump-latest", onJumpLatest);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("wildbots:find", onFindRequest);
+      window.removeEventListener("wildbots:jump-latest", onJumpLatest);
+    };
+  }, [state, gone, roomId, openFind, jumpToLatest]);
+  const findNeedle = findQuery.trim().toLocaleLowerCase();
+  const findMatches = useMemo(() => {
+    if (!findNeedle) return [];
+    return messages.filter((event) => {
+      const text = typeof event.payload.text === "string" ? event.payload.text : "";
+      return text.toLocaleLowerCase().includes(findNeedle);
+    });
+  }, [messages, findNeedle]);
+  const findChosenIndex = findSelectedId
+    ? findMatches.findIndex((event) => event.event_id === findSelectedId)
+    : -1;
+  const findIndex = findChosenIndex >= 0 ? findChosenIndex : findMatches.length - 1;
+  const currentFindMatch = findMatches[findIndex];
+  useEffect(() => {
+    if (finding && currentFindMatch && findChosenIndex < 0) {
+      setFindSelectedId(currentFindMatch.event_id);
+    }
+  }, [finding, currentFindMatch, findChosenIndex]);
+  useEffect(() => {
+    if (finding && currentFindMatch && findNeedle) {
+      jumpToEvent(currentFindMatch.event_id, true);
+    }
+  }, [finding, currentFindMatch, findNeedle, jumpToEvent]);
+  useEffect(() => {
+    const registry = highlights(),
+      container = scroller.current;
+    if (!finding || !registry || !container || !findNeedle) return;
+    const ranges = (id: string) => {
+      const item = [...container.querySelectorAll<HTMLElement>("[data-event-id]")].find(
+        (element) => element.dataset.eventId === id,
+      );
+      return item ? matchRanges(item, findNeedle) : [];
+    };
+    registry.set("find-match", new Highlight(...findMatches.flatMap((m) => ranges(m.event_id))));
+    if (currentFindMatch)
+      registry.set("find-current", new Highlight(...ranges(currentFindMatch.event_id)));
+    return () => {
+      registry.delete("find-match");
+      registry.delete("find-current");
+    };
+  }, [finding, findMatches, currentFindMatch, findNeedle]);
+  const stepFind = (delta: number) => {
+    if (!findMatches.length) return;
+    const next = findMatches[(findIndex + delta + findMatches.length) % findMatches.length];
+    setFindSelectedId(next.event_id);
+    jumpToEvent(next.event_id, true);
+  };
+  const findStatus = !findNeedle
+    ? ""
+    : findMatches.length
+      ? `${findIndex + 1} of ${findMatches.length}`
+      : "No matches";
 
   const members = state?.room.members ?? [];
   const status = groupStatus(state?.driver_status, state?.context, members);
@@ -365,28 +628,13 @@ export function GroupRoomView({
     void room.reload();
   };
   useLayoutEffect(() => {
-    const view = panel.current;
+    const view = scroller.current;
     if (!scrollLatest.current || !view) return;
     scrollLatest.current = false;
     view.scrollTop = view.scrollHeight;
   }, [events, state]);
-  // The draft gives up the height the notes take, so the composer never lies over an error it caused.
-  useLayoutEffect(() => {
-    const box = notesBox.current,
-      view = panel.current;
-    if (!box || !view) return;
-    const reserve = () => view.style.setProperty("--group-notes", `${box.offsetHeight}px`);
-    reserve();
-    if (typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(reserve);
-    observer.observe(box);
-    return () => observer.disconnect();
-  }, [gone]);
-  // Errors and notes sit inside the conversation's section. The composer sticks to the bottom of the panel only
-  // within that section, so a note above the section would push the section down and the composer's buttons with
-  // it, off a short screen.
   const notes = (
-    <div className="group-notes flow-root" ref={notesBox}>
+    <div className="group-notes flow-root">
       {room.error && (
         <FormMessage tone="error">
           {room.error} <button onClick={() => void room.reload()}>Retry</button>
@@ -404,188 +652,406 @@ export function GroupRoomView({
   return (
     <div
       className={cn(
-        "group-panel min-h-[calc(44px+var(--group-chrome)+48px+var(--group-notes,0px))] flex-1 overflow-auto [container-type:size] [--group-chrome:76px] [padding:24px_clamp(16px,4vw,48px)] has-[.group-composer>.group-thread]:[--group-chrome:150px] phone:p-[16px] [&_.approval-card_.actions]:mb-0 [&_button:not(.send-button)]:px-3 [&_button:not(.send-button)]:py-[7px] [&_button:not(.send-button)]:text-[0.8125rem] [&>section]:max-w-[860px]",
+        "group-panel relative flex min-h-0 flex-1 flex-col overflow-hidden",
         bubbles && "group-bubbles",
       )}
-      ref={panel}
       style={bubbles ? { ["--solid-fill" as string]: GROUP_SOLID_FILL } : undefined}
     >
-      {gone && notes}
+      <span className="sr-only" role="status">
+        {statusAnnouncement && <span key={statusAnnouncement.id}>{statusAnnouncement.text}</span>}
+      </span>
+      {gone && <div className="p-6 phone:p-4">{notes}</div>}
       {!gone && (
-        <section aria-label="Group conversation">
-          {notes}
-          {state ? (
-            <>
-              <div className="group-heading flex items-start justify-between gap-3 border-b border-line pb-3 phone:flex-col [&_button]:flex [&_button]:shrink-0 [&_button]:items-center [&_button]:gap-1.5 [&_h3]:m-0 [&_h3]:mb-1 [&_p]:m-0 [&_p]:text-[0.8125rem]">
-                <div>
-                  <p className="muted">
-                    {state.room.members
-                      .map(
-                        (member) => `${member.display_name || member.profile} (@${member.handle})`,
-                      )
-                      .join(" · ")}
-                  </p>
-                  {context?.purpose && (
-                    <p className="group-purpose mt-1.5 text-ink [overflow-wrap:anywhere]">
-                      {context.purpose}
-                    </p>
-                  )}
-                </div>
-                <div className="group-heading-actions flex flex-wrap justify-end gap-2 phone:justify-start phone:[&_button]:min-h-[44px]">
-                  {context && (
-                    <button onClick={() => setSettingsOpen(true)}>
-                      <Icon name="gear" size={14} /> Group settings
-                    </button>
-                  )}
-                  {state.driver_status?.working && (
-                    <button
-                      disabled={busy || !writable}
-                      onClick={() =>
-                        void act(() =>
-                          request("POST /groups/:roomId/stop", {
-                            params: { roomId },
-                            body: { requestId: crypto.randomUUID() },
-                          }),
-                        )
-                      }
-                    >
-                      <Icon name="stop" size={14} /> Stop discussion
-                    </button>
-                  )}
-                </div>
+        <>
+          <div className="transcript-frame relative flex min-h-0 flex-1 flex-col" ref={frame}>
+            {finding && state && (
+              <div
+                className="find-bar group-find-bar absolute top-2.5 right-[max(16px,calc((100%-860px)/2))] z-[3] flex w-[min(420px,calc(100%-32px))] items-center gap-1 rounded-xl border border-line bg-raised py-1 pr-1 pl-3 text-muted-text shadow-[0_8px_26px_rgb(0_0_0/12%)] focus-within:border-brand phone:right-2 phone:left-2 phone:z-[5] phone:w-auto"
+                role="search"
+                onKeyDown={(event) => {
+                  if (event.key === "Escape" && !imeKey(event.nativeEvent)) {
+                    event.preventDefault();
+                    closeFind();
+                  }
+                }}
+              >
+                <Icon name="search" size={16} />
+                <input
+                  ref={findInput}
+                  type="search"
+                  className="min-w-0 flex-1 border-0 bg-transparent px-1 py-2 text-ink focus-visible:outline-none [&::-webkit-search-cancel-button]:appearance-none"
+                  aria-label="Find in group chat"
+                  placeholder="Find in group chat"
+                  value={findQuery}
+                  enterKeyHint="search"
+                  autoComplete="off"
+                  spellCheck={false}
+                  onChange={(event) => {
+                    setFindQuery(event.target.value);
+                    setFindSelectedId(null);
+                  }}
+                  onKeyDown={(event) => {
+                    if (event.key !== "Enter" || imeKey(event.nativeEvent)) return;
+                    event.preventDefault();
+                    stepFind(event.shiftKey ? 1 : -1);
+                  }}
+                />
+                <span
+                  className="find-count shrink-0 text-xs whitespace-nowrap tabular-nums"
+                  role="status"
+                >
+                  {findStatus}
+                </span>
+                <button
+                  type="button"
+                  className="icon-button h-[34px] w-[34px] rounded-lg coarse:h-[44px] coarse:w-[44px]"
+                  aria-label="Older match"
+                  title="Older match (Enter)"
+                  disabled={!findMatches.length}
+                  onClick={() => stepFind(-1)}
+                >
+                  <Icon name="up" size={16} />
+                </button>
+                <button
+                  type="button"
+                  className="icon-button h-[34px] w-[34px] rounded-lg coarse:h-[44px] coarse:w-[44px]"
+                  aria-label="Newer match"
+                  title="Newer match (Shift+Enter)"
+                  disabled={!findMatches.length}
+                  onClick={() => stepFind(1)}
+                >
+                  <Icon name="down" size={16} />
+                </button>
+                <button
+                  type="button"
+                  className="icon-button h-[34px] w-[34px] rounded-lg coarse:h-[44px] coarse:w-[44px]"
+                  aria-label="Close find"
+                  title="Close (Escape)"
+                  onClick={closeFind}
+                >
+                  <Icon name="close" size={16} />
+                </button>
               </div>
-              {transcript.map(({ event, previous }) => {
-                if (event.kind === "room.notice") {
-                  const noticeText =
-                    typeof event.payload.text === "string" ? event.payload.text.trim() : "";
-                  return noticeText ? (
-                    <p
-                      className="group-assignment group-notice mx-3 my-2 text-[0.8125rem] text-message-meta"
-                      key={event.event_id}
-                      role="status"
-                    >
-                      {noticeText}
-                    </p>
-                  ) : null;
-                }
-                const handoff = assignmentText(event, members);
-                if (handoff !== null)
-                  return (
-                    <p
-                      className="group-assignment mx-3 my-2 text-[0.8125rem] text-message-meta"
-                      key={event.event_id}
-                    >
-                      {handoff}
-                    </p>
-                  );
-                const root =
-                  typeof event.payload.thread_id === "string"
-                    ? threadRoots.get(event.payload.thread_id)
-                    : undefined;
-                const inThread = root && root.event_id !== event.event_id;
-                const member = memberFor(event.actor.id) || memberFor(event.payload.member_id);
-                const routine = scheduledPost(event);
-                const own =
-                  event.kind === "message.user" &&
-                  (event.sender?.id || event.actor.id) === bootstrap.user.id;
-                const text = typeof event.payload.text === "string" ? event.payload.text : "";
-                const selected = replyToId === event.event_id;
-                return (
-                  <article
-                    className={cn(
-                      "group-message rounded-lg border-b border-line px-[12px] py-[16px]",
-                      bubbles && "border-b-0 py-[10px]",
-                      own && "own",
-                      own && (!bubbles || selected) && "bg-user",
-                      own && bubbles && !selected && "bg-none",
-                      selected &&
-                        "selected bg-accent-soft shadow-[inset_3px_0_var(--accent)] outline-1 outline-brand",
-                      own &&
-                        bubbles &&
-                        "[&_.reply-bubbles]:items-end [&_.reply-bubbles>.reply-bubble]:rounded-[18px] [&_.reply-bubbles>.reply-bubble]:bg-user [&_.reply-bubbles>.reply-bubble:not(:first-child)]:rounded-se-lg [&_.reply-bubbles>.reply-bubble:not(:last-child)]:rounded-ee-lg [&_.reply-bubbles>.reply-bubble:last-child]:rounded-ee-[4px] [.conversation-panel[data-own-bubble='solid']_&_.reply-bubble]:[--accent:#fff] [.conversation-panel[data-own-bubble='solid']_&_.reply-bubble]:bg-[var(--solid-fill)] [.conversation-panel[data-own-bubble='solid']_&_.reply-bubble]:text-white [.conversation-panel[data-own-bubble='solid']_&_.reply-bubble_:not(pre)>code]:bg-black/22 [.conversation-panel[data-own-bubble='solid']_&_.reply-bubble_blockquote]:border-l-[color-mix(in_srgb,#fff_75%,transparent)] [.conversation-panel[data-own-bubble='solid']_&_.reply-bubble_blockquote]:text-inherit",
-                    )}
-                    key={event.event_id}
-                  >
-                    <div
-                      className={cn(
-                        "message-attribution flex justify-between gap-3 text-sm text-ink [&_time]:text-xs [&_time]:font-normal [&_time]:text-muted-text",
-                        bubbles && "mb-1.5 justify-start",
-                        bubbles && own && "justify-end",
-                      )}
-                    >
-                      <span className="group-speaker flex min-w-0 items-center gap-2">
-                        {event.kind === "message.member" && avatar(member?.member_id)}
-                        <strong>{author(event)}</strong>
-                        {routine && (
-                          <span className="group-routine-tag rounded-full border border-line px-2 py-0 text-xs font-semibold text-muted-text">
-                            {routine.failed ? "Routine failed" : "Routine"}
-                          </span>
+            )}
+            <div
+              className="group-transcript transcript relative min-h-0 flex-1 overflow-auto overscroll-contain [padding:24px_clamp(16px,4vw,48px)] phone:p-[16px] [&_.approval-card_.actions]:mb-0"
+              ref={scroller}
+              onScroll={handleScroll}
+              role="region"
+              aria-label="Group conversation"
+              tabIndex={0}
+            >
+              <section
+                aria-label="Group conversation"
+                className="mx-auto w-full max-w-[860px] [&_button:not(.send-button):not(.icon-button):not(.group-action-button)]:px-3 [&_button:not(.send-button):not(.icon-button):not(.group-action-button)]:py-[7px] [&_button:not(.send-button):not(.icon-button):not(.group-action-button)]:text-[0.8125rem]"
+              >
+                {notes}
+                {state ? (
+                  <>
+                    <div className="group-heading flex items-start justify-between gap-3 border-b border-line pb-3 phone:flex-col [&_button]:flex [&_button]:shrink-0 [&_button]:items-center [&_button]:gap-1.5 [&_h3]:m-0 [&_h3]:mb-1 [&_p]:m-0 [&_p]:text-[0.8125rem]">
+                      <div>
+                        <p className="muted">
+                          {state.room.members
+                            .map(
+                              (member) =>
+                                `${member.display_name || member.profile} (@${member.handle})`,
+                            )
+                            .join(" · ")}
+                        </p>
+                        {context?.purpose && (
+                          <p className="group-purpose mt-1.5 text-ink [overflow-wrap:anywhere]">
+                            {context.purpose}
+                          </p>
                         )}
-                      </span>
-                      <When value={event.created_at * 1000} />
+                      </div>
+                      <div className="group-heading-actions flex flex-wrap justify-end gap-2 phone:justify-start phone:[&_button]:min-h-[44px]">
+                        <button type="button" onClick={openFind} aria-label="Find in group chat">
+                          <Icon name="search" size={14} /> Find
+                        </button>
+                        {context && (
+                          <button type="button" onClick={() => setSettingsOpen(true)}>
+                            <Icon name="gear" size={14} /> Group settings
+                          </button>
+                        )}
+                        {state.driver_status?.working && (
+                          <button
+                            type="button"
+                            disabled={busy || !writable}
+                            onClick={() =>
+                              void act(() =>
+                                request("POST /groups/:roomId/stop", {
+                                  params: { roomId },
+                                  body: { requestId: crypto.randomUUID() },
+                                }),
+                              )
+                            }
+                          >
+                            <Icon name="stop" size={14} /> Stop discussion
+                          </button>
+                        )}
+                      </div>
                     </div>
-                    {inThread && previous?.payload.thread_id !== event.payload.thread_id && (
-                      <p
-                        className={cn(
-                          "group-thread-context border-l-2 border-l-brand pl-2.5 text-[0.8125rem] text-message-meta",
-                          bubbles && own && "ms-auto block w-fit",
-                        )}
+                    {filterThreadId && (
+                      <div
+                        className="group-thread-filter my-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-brand/30 bg-accent-soft px-3.5 py-2 text-[0.8125rem] text-ink"
+                        role="status"
                       >
-                        In thread with {describe(root)}
-                      </p>
+                        <span className="min-w-0 flex-1 truncate">
+                          <strong>Showing thread</strong>
+                          {filterRoot ? ` · ${describe(filterRoot)}` : ""}
+                        </span>
+                        <button
+                          type="button"
+                          className="shrink-0 whitespace-nowrap !border-0 !px-2 !py-1 text-[0.8125rem] font-semibold text-brand"
+                          onClick={() => setFilterThreadId("")}
+                        >
+                          Show all messages
+                        </button>
+                      </div>
                     )}
-                    {/* In Bubbles each run of prose sits in a bubble and every other block keeps the column's
-                        width, as in a chat with one assistant. The person's own bubbles sit at the trailing edge. */}
-                    <MessageMarkdown text={text} bubbles={bubbles} />
-                    {typeof event.payload.thread_id === "string" && (
-                      <button
-                        className={cn(
-                          "group-reply !border-0 !px-0 !py-0.5 text-[0.8125rem] text-brand hover:enabled:bg-transparent hover:enabled:text-brand phone:min-h-[44px]",
-                          bubbles && "mt-1",
-                          bubbles && own && "ms-auto block w-fit",
-                        )}
-                        aria-label={`Reply in thread to ${describe(event)}`}
-                        disabled={busy || !!pending || !writable}
-                        onClick={() => {
-                          setThreadId(event.payload.thread_id as string);
-                          setReplyToId(event.event_id);
-                          field.current?.focus();
-                        }}
-                      >
-                        Reply in thread
+                    {transcript.map(({ event, previous }) => {
+                      if (event.kind === "room.notice") {
+                        const noticeText =
+                          typeof event.payload.text === "string" ? event.payload.text.trim() : "";
+                        return noticeText ? (
+                          <p
+                            className="group-assignment group-notice mx-3 my-2 text-[0.8125rem] text-message-meta"
+                            key={event.event_id}
+                            role="status"
+                          >
+                            {noticeText}
+                          </p>
+                        ) : null;
+                      }
+                      const handoff = assignmentText(event, members);
+                      if (handoff !== null)
+                        return (
+                          <p
+                            className="group-assignment mx-3 my-2 text-[0.8125rem] text-message-meta"
+                            key={event.event_id}
+                          >
+                            {handoff}
+                          </p>
+                        );
+                      const eventThreadId =
+                        typeof event.payload.thread_id === "string"
+                          ? event.payload.thread_id
+                          : undefined;
+                      const root = eventThreadId ? threadRoots.get(eventThreadId) : undefined;
+                      const inThread = root && root.event_id !== event.event_id;
+                      const member =
+                        memberFor(event.actor.id) || memberFor(event.payload.member_id);
+                      const routine = scheduledPost(event);
+                      const own =
+                        event.kind === "message.user" &&
+                        (event.sender?.id || event.actor.id) === bootstrap.user.id;
+                      const text = typeof event.payload.text === "string" ? event.payload.text : "";
+                      const selected = replyToId === event.event_id;
+                      const isFiltered = !!eventThreadId && filterThreadId === eventThreadId;
+                      const hasThreadReplies =
+                        !!eventThreadId && (threadCounts.get(eventThreadId) ?? 0) > 1;
+                      const isAssistant = event.kind === "message.member";
+                      const copied = copiedId === event.event_id;
+                      return (
+                        <article
+                          className={cn(
+                            "group-message rounded-lg border-b border-line px-[12px] py-[16px] data-[found]:rounded-xl data-[found]:motion-safe:animate-[message-found_2.4s_ease-out] data-[found]:motion-reduce:outline-3 data-[found]:motion-reduce:outline-brand data-[found]:motion-reduce:outline-offset-4",
+                            bubbles && "border-b-0 py-[10px]",
+                            own && "own",
+                            own && (!bubbles || selected) && "bg-user",
+                            own && bubbles && !selected && "bg-none",
+                            selected &&
+                              "selected bg-accent-soft shadow-[inset_3px_0_var(--accent)] outline-1 outline-brand",
+                            own &&
+                              bubbles &&
+                              "[&_.reply-bubbles]:items-end [&_.reply-bubbles>.reply-bubble]:rounded-[18px] [&_.reply-bubbles>.reply-bubble]:bg-user [&_.reply-bubbles>.reply-bubble:not(:first-child)]:rounded-se-lg [&_.reply-bubbles>.reply-bubble:not(:last-child)]:rounded-ee-lg [&_.reply-bubbles>.reply-bubble:last-child]:rounded-ee-[4px] [.conversation-panel[data-own-bubble='solid']_&_.reply-bubble]:[--accent:#fff] [.conversation-panel[data-own-bubble='solid']_&_.reply-bubble]:bg-[var(--solid-fill)] [.conversation-panel[data-own-bubble='solid']_&_.reply-bubble]:text-white [.conversation-panel[data-own-bubble='solid']_&_.reply-bubble_:not(pre)>code]:bg-black/22 [.conversation-panel[data-own-bubble='solid']_&_.reply-bubble_blockquote]:border-l-[color-mix(in_srgb,#fff_75%,transparent)] [.conversation-panel[data-own-bubble='solid']_&_.reply-bubble_blockquote]:text-inherit",
+                          )}
+                          key={event.event_id}
+                          data-event-id={event.event_id}
+                          data-message-id={event.event_id}
+                          data-found={foundEventId === event.event_id ? "" : undefined}
+                        >
+                          <div
+                            className={cn(
+                              "message-attribution flex justify-between gap-3 text-sm text-ink [&_time]:text-xs [&_time]:font-normal [&_time]:text-muted-text",
+                              bubbles && "mb-1.5 justify-start",
+                              bubbles && own && "justify-end",
+                            )}
+                          >
+                            <span className="group-speaker flex min-w-0 items-center gap-2">
+                              {isAssistant && avatar(member?.member_id)}
+                              <strong>{author(event)}</strong>
+                              {routine && (
+                                <span className="group-routine-tag rounded-full border border-line px-2 py-0 text-xs font-semibold text-muted-text">
+                                  {routine.failed ? "Routine failed" : "Routine"}
+                                </span>
+                              )}
+                            </span>
+                            <When value={event.created_at * 1000} />
+                          </div>
+                          {inThread && previous?.payload.thread_id !== event.payload.thread_id && (
+                            <div
+                              className={cn(
+                                "group-thread-header mb-1.5 flex flex-wrap items-center gap-2",
+                                bubbles && own && "justify-end",
+                              )}
+                            >
+                              <button
+                                type="button"
+                                className="group-thread-context group-action-button cursor-pointer !border-0 !border-l-2 !border-l-brand !bg-transparent !py-0.5 !pr-1 !pl-2.5 text-left text-[0.8125rem] text-message-meta hover:enabled:text-ink"
+                                onClick={() => jumpToEvent(root.event_id)}
+                              >
+                                In thread with {describe(root)}
+                              </button>
+                              {eventThreadId && (
+                                <button
+                                  type="button"
+                                  className="group-thread-filter-pill group-action-button rounded-full border border-line bg-raised px-2.5 py-0.5 text-xs text-muted-text hover:enabled:border-brand hover:enabled:text-ink"
+                                  aria-pressed={isFiltered}
+                                  onClick={() =>
+                                    setFilterThreadId((current) =>
+                                      current === eventThreadId ? "" : eventThreadId,
+                                    )
+                                  }
+                                >
+                                  {isFiltered ? "Show all" : "Filter to thread"}
+                                </button>
+                              )}
+                            </div>
+                          )}
+                          {/* In Bubbles each run of prose sits in a bubble and every other block keeps the column's
+                              width, as in a chat with one assistant. The person's own bubbles sit at the trailing edge. */}
+                          <MessageMarkdown
+                            text={text}
+                            bubbles={bubbles}
+                            messageId={event.event_id}
+                            inlineUi={isAssistant}
+                            readOnlyCards={isAssistant}
+                          />
+                          <div
+                            className={cn(
+                              "group-message-actions mt-1 flex flex-wrap items-center gap-2 text-[0.8125rem]",
+                              bubbles && own && "justify-end",
+                            )}
+                            role="group"
+                            aria-label="Message actions"
+                          >
+                            {text.trim() && (
+                              <>
+                                <button
+                                  type="button"
+                                  className="group-copy group-action-button inline-flex items-center gap-1 !border-0 !px-1.5 !py-0.5 text-[0.8125rem] text-muted-text hover:enabled:bg-rail hover:enabled:text-ink phone:min-h-[44px]"
+                                  aria-label={copied ? "Copied" : "Copy message"}
+                                  onClick={() => void copyMessage(event.event_id, text)}
+                                >
+                                  <Icon name={copied ? "check" : "copy"} size={14} />
+                                  <span>{copied ? "Copied" : "Copy"}</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  className="group-quote group-action-button inline-flex items-center gap-1 !border-0 !px-1.5 !py-0.5 text-[0.8125rem] text-muted-text hover:enabled:bg-rail hover:enabled:text-ink phone:min-h-[44px]"
+                                  aria-label={`Quote ${describe(event)}`}
+                                  disabled={busy || !!pending || !writable}
+                                  onClick={() => quoteMessage(text)}
+                                >
+                                  <Icon name="quote" size={14} />
+                                  <span>Quote</span>
+                                </button>
+                              </>
+                            )}
+                            {eventThreadId && (
+                              <button
+                                type="button"
+                                className="group-reply group-action-button !border-0 !px-1 !py-0.5 text-[0.8125rem] text-brand hover:enabled:bg-transparent hover:enabled:text-brand phone:min-h-[44px]"
+                                aria-label={`Reply in thread to ${describe(event)}`}
+                                disabled={busy || !!pending || !writable}
+                                onClick={() => {
+                                  setThreadId(eventThreadId);
+                                  setReplyToId(event.event_id);
+                                  field.current?.focus();
+                                }}
+                              >
+                                Reply in thread
+                              </button>
+                            )}
+                            {eventThreadId && (hasThreadReplies || isFiltered) && (
+                              <button
+                                type="button"
+                                className="group-view-thread group-action-button !border-0 !px-1.5 !py-0.5 text-[0.8125rem] text-muted-text hover:enabled:bg-rail hover:enabled:text-ink phone:min-h-[44px]"
+                                aria-pressed={isFiltered}
+                                onClick={() =>
+                                  setFilterThreadId((current) =>
+                                    current === eventThreadId ? "" : eventThreadId,
+                                  )
+                                }
+                              >
+                                {isFiltered ? "Show all messages" : "View thread"}
+                              </button>
+                            )}
+                          </div>
+                        </article>
+                      );
+                    })}
+                    {more && (
+                      <button className="group-more mt-3" onClick={() => void room.reload()}>
+                        Load more messages
                       </button>
                     )}
-                  </article>
-                );
-              })}
-              {more && (
-                <button className="group-more mt-3" onClick={() => void room.reload()}>
-                  Load more messages
-                </button>
-              )}
-              {!messages.length && (
-                <p className="muted">Start a discussion. Use @handle to address an assistant.</p>
-              )}
-              {working.length > 0 && (
-                <div role="status" className="state-working">
-                  <ul
-                    className="group-activity mt-4 mb-0 flex list-none flex-col gap-2 p-0 [&_li]:flex [&_li]:items-center [&_li]:gap-2.5 [&_li>span:last-child]:flex [&_li>span:last-child]:min-w-0 [&_li>span:last-child]:flex-col [&_small]:text-xs [&_small]:text-muted-text"
-                    aria-label="Who is working"
-                  >
-                    {working.map((line) => (
-                      <li key={line.memberId}>
-                        {avatar(line.memberId)}
-                        <span>
-                          <Shimmer text={line.sentence} />
-                          {line.round && <small>{line.round}</small>}
-                        </span>
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              )}
+                    {!messages.length && (
+                      <p className="muted">
+                        Start a discussion. Use @handle to address an assistant.
+                      </p>
+                    )}
+                    {working.length > 0 && (
+                      <div role="status" className="state-working">
+                        <ul
+                          className="group-activity mt-4 mb-0 flex list-none flex-col gap-2 p-0 [&_li]:flex [&_li]:items-center [&_li]:gap-2.5 [&_li>span:last-child]:flex [&_li>span:last-child]:min-w-0 [&_li>span:last-child]:flex-col [&_small]:text-xs [&_small]:text-muted-text"
+                          aria-label="Who is working"
+                        >
+                          {working.map((line) => (
+                            <li key={line.memberId}>
+                              {avatar(line.memberId)}
+                              <span>
+                                <Shimmer text={line.sentence} />
+                                {line.round && <small>{line.round}</small>}
+                              </span>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                  </>
+                ) : (
+                  !room.error && (
+                    <p role="status" className="muted">
+                      Opening group conversation…
+                    </p>
+                  )
+                )}
+              </section>
+            </div>
+            {state && !atLatest && (
+              <button
+                type="button"
+                className={cn(
+                  "jump-latest absolute bottom-3.5 left-1/2 z-[2] inline-flex min-h-10 -translate-x-1/2 items-center gap-[7px] rounded-full py-2 pr-4 pl-[13px] text-[0.8125rem] font-semibold active:enabled:translate-y-px",
+                  unseen
+                    ? "has-new border-brand bg-brand text-surface hover:enabled:bg-brand"
+                    : "bg-raised text-ink hover:enabled:bg-accent-soft",
+                )}
+                onClick={jumpToLatest}
+              >
+                <Icon name="latest" size={16} />
+                {unseen
+                  ? `${unseen} new ${unseen === 1 ? "message" : "messages"}`
+                  : "Jump to latest"}
+              </button>
+            )}
+          </div>
+          {state && (
+            <footer className="composer-area group-composer-area shrink-0">
               <form
-                className="composer group-composer !sticky bottom-0 mt-5 !grid-cols-[minmax(0,1fr)] ![grid-template-areas:'thread'_'input'_'lead'] [&_.composer-tools]:ml-0 [&_.composer-tools]:justify-between [&_.composer-tools]:justify-self-stretch [&_.composer-tools]:pt-0 [&_.composer-tools]:pr-1 [&_.composer-tools]:pb-0.5 [&_.composer-tools]:pl-2.5 [&_textarea]:max-h-[min(200px,30vh,max(44px,calc(100cqh-var(--group-chrome)-var(--group-notes,0px))))]"
+                className="composer group-composer mx-auto w-full max-w-[860px] !grid-cols-[minmax(0,1fr)] ![grid-template-areas:'thread'_'input'_'lead'] [&_.composer-tools]:ml-0 [&_.composer-tools]:justify-between [&_.composer-tools]:justify-self-stretch [&_.composer-tools]:pt-0 [&_.composer-tools]:pr-1 [&_.composer-tools]:pb-0.5 [&_.composer-tools]:pl-2.5 [&_textarea]:max-h-[min(200px,30vh)]"
                 onSubmit={(event) => {
                   event.preventDefault();
                   void send();
@@ -737,15 +1203,9 @@ export function GroupRoomView({
                   )}
                 </div>
               </form>
-            </>
-          ) : (
-            !room.error && (
-              <p role="status" className="muted">
-                Opening group conversation…
-              </p>
-            )
+            </footer>
           )}
-        </section>
+        </>
       )}
       {settingsOpen && state && context && (
         <GroupSettings

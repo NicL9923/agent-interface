@@ -1,12 +1,14 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { ActivityState, Bootstrap, Bot, Message, SubmissionReceipt } from "../shared/types";
+import type { QueuedMessage } from "../shared/queue";
 import type { VoiceState } from "../shared/voice";
 import { Icon } from "../components/Icon";
 import { VoiceControls } from "../components/VoiceControls";
 import { QueuePanel } from "../components/QueuePanel";
 import { TalkPanel } from "../components/TalkPanel";
 import { useTalk } from "./use-talk";
+import { useStableCallback } from "./use-stable-callback";
 import { request } from "../client-api";
 import { MAX_MESSAGE_TEXT } from "../shared/api";
 import { botCapability } from "./harness";
@@ -95,22 +97,27 @@ function oneLineWidth(text: string, input: HTMLTextAreaElement): number | null {
   return measureCtx.measureText(text).width;
 }
 
-function inlineSlotWidth(form: HTMLFormElement): number {
+export function inlineSlotWidth(form: HTMLFormElement): number {
   const lead = form.querySelector<HTMLElement>(".composer-tools");
   const voice = form.querySelector<HTMLElement>(".voice-actions");
-  const send = form.querySelector<HTMLElement>(".send-button");
+  const actions = form.querySelector<HTMLElement>(".composer-send-actions");
+  const sendWidth =
+    actions?.offsetWidth ||
+    (actions
+      ? actions.children.length * 44 + Math.max(0, actions.children.length - 1) * 4
+      : (form.querySelector<HTMLElement>(".send-button")?.offsetWidth ?? 44));
   return (
-    form.clientWidth -
-    8 -
-    (lead?.offsetWidth ?? 0) -
-    (voice?.offsetWidth ?? 0) -
-    (send?.offsetWidth ?? 44) -
-    12
+    form.clientWidth - 8 - (lead?.offsetWidth ?? 0) - (voice?.offsetWidth ?? 0) - sendWidth - 12
   );
 }
 
 // Fits on mount too, so a restored multi-line draft is sized when returning from another view.
-function useComposerInput(text: string, botId: string, voiceState: VoiceState) {
+function useComposerInput(
+  text: string,
+  botId: string,
+  voiceState: VoiceState,
+  showSecondaryStop: boolean,
+) {
   const composerInput = useRef<HTMLTextAreaElement>(null);
   // Where CSS grows the field with its text, leave height to CSS so grid sizing and max-height stay exact.
   const [cssSized] = useState(cssSizesField);
@@ -142,7 +149,7 @@ function useComposerInput(text: string, botId: string, voiceState: VoiceState) {
     input.style.height = input.value ? "auto" : "";
     if (input.value) input.style.height = `${input.scrollHeight}px`;
   }, [cssSized]);
-  useLayoutEffect(fitComposer, [text, botId, voiceState, fitComposer]);
+  useLayoutEffect(fitComposer, [text, botId, voiceState, showSecondaryStop, fitComposer]);
   const ref = useCallback(
     (input: HTMLTextAreaElement | null) => {
       composerInput.current = input;
@@ -151,7 +158,9 @@ function useComposerInput(text: string, botId: string, voiceState: VoiceState) {
       if (!form) return;
       const observer = new ResizeObserver(fitComposer);
       observer.observe(form);
-      for (const controls of form.querySelectorAll(".composer-tools, .voice-actions"))
+      for (const controls of form.querySelectorAll(
+        ".composer-tools, .voice-actions, .composer-send-actions",
+      ))
         observer.observe(controls);
       return () => {
         observer.disconnect();
@@ -347,7 +356,7 @@ export const Composer = memo(function Composer({
   // The draft itself keeps the message until then, and is read-only so it stays the sent copy.
   const handedOff = sendingDraft(draft, pending, sending);
   const shown = draft.botId === botId && !handedOff ? draft : { text: "", attachments: [] };
-  const input = useComposerInput(shown.text, botId, voiceState);
+  const input = useComposerInput(shown.text, botId, voiceState, showStopAlongsideSend);
   const fileInput = useRef<HTMLInputElement>(null);
   const slots = MAX_ATTACHMENTS - draft.attachments.length - uploads.length;
   const attachUnavailable = !uploadsCap.supported
@@ -548,6 +557,37 @@ export const Composer = memo(function Composer({
         </label>
       ),
     });
+  const restoreToDraft = useStableCallback((item: QueuedMessage) => {
+    if (!draftReady || draft.botId !== botId || sending || handedOff) return;
+    const files = item.attachments ?? [];
+    const missing = files.filter((file) => !draft.attachments.some((kept) => kept.id === file.id));
+    const availableSlots = Math.max(0, MAX_ATTACHMENTS - draft.attachments.length - uploads.length);
+    const added = missing.slice(0, availableSlots);
+    const skipped = missing.length - added.length;
+    setDraft((previous) => {
+      const incoming = item.text;
+      const nextText = !incoming.trim()
+        ? previous.text
+        : previous.text.trim()
+          ? `${previous.text.trimEnd()}\n\n${incoming}`
+          : incoming;
+      return {
+        ...previous,
+        dirty: true,
+        text: nextText,
+        attachments: [
+          ...previous.attachments,
+          ...added.filter((file) => !previous.attachments.some((kept) => kept.id === file.id)),
+        ],
+      };
+    });
+    if (skipped > 0) {
+      setStatus(
+        `Moved to draft without ${skipped} ${skipped === 1 ? "file" : "files"}: a message can carry up to ${MAX_ATTACHMENTS}.`,
+      );
+    }
+    requestAnimationFrame(() => document.getElementById("message")?.focus());
+  });
   return (
     <footer className="composer-area" ref={footer}>
       {drop.over &&
@@ -558,7 +598,14 @@ export const Composer = memo(function Composer({
         )}
       <StatusDock items={notices} />
       <TalkPanel talk={talk} name={selected.name} />
-      <QueuePanel boot={boot} bot={selected} active={active} disabled={connectionLost} />
+      <QueuePanel
+        boot={boot}
+        bot={selected}
+        active={active}
+        disabled={connectionLost}
+        onMoveToDraft={restoreToDraft}
+        canMoveToDraft={!handedOff && !sending && draftReady && draft.botId === botId}
+      />
       <form
         className="composer"
         onSubmit={(event) => {
@@ -800,72 +847,74 @@ export const Composer = memo(function Composer({
             }))
           }
         />
-        {showStopAlongsideSend && (
-          <button
-            type="button"
-            className="send-button secondary-stop grid h-[44px] w-[44px] shrink-0 place-items-center rounded-full border-0 bg-brand p-0 text-surface [grid-area:send] hover:enabled:bg-brand hover:enabled:brightness-110 disabled:bg-line disabled:text-muted-text disabled:opacity-100"
-            aria-label="Stop response"
-            onMouseDown={keepFocus}
-            disabled={stopping || connectionLost || !stopCap.supported}
-            title={stopCap.reason || connectionReason || "Stop response"}
-            onClick={onStop}
-          >
-            <Icon
-              name={stopping ? "spinner" : "stop"}
-              className={stopping ? "spin" : undefined}
-              size={19}
-            />
-          </button>
-        )}
-        {stopOnly ? (
-          <button
-            type="button"
-            className="send-button grid h-[44px] w-[44px] shrink-0 place-items-center rounded-full border-0 bg-brand p-0 text-surface [grid-area:send] hover:enabled:bg-brand hover:enabled:brightness-110 disabled:bg-line disabled:text-muted-text disabled:opacity-100"
-            aria-label="Stop response"
-            onMouseDown={keepFocus}
-            disabled={stopping || connectionLost || !stopCap.supported}
-            title={stopCap.reason || connectionReason || "Stop response"}
-            onClick={onStop}
-          >
-            <Icon
-              name={stopping ? "spinner" : "stop"}
-              className={stopping ? "spin" : undefined}
-              size={19}
-            />
-          </button>
-        ) : (
-          <button
-            className="send-button grid h-[44px] w-[44px] shrink-0 place-items-center rounded-full border-0 bg-brand p-0 text-surface [grid-area:send] hover:enabled:bg-brand hover:enabled:brightness-110 disabled:bg-line disabled:text-muted-text disabled:opacity-100"
-            aria-label={
-              queueOnlyActive ? "Queue message" : active ? "Send guidance" : "Send message"
-            }
-            onMouseDown={keepFocus}
-            aria-busy={submitting}
-            title={
-              textTooLong
-                ? `Message exceeds ${MAX_MESSAGE_TEXT.toLocaleString("en-US")} characters.`
-                : sendReason
-            }
-            disabled={
-              !draftReady ||
-              pending !== null ||
-              sending ||
-              uploading ||
-              connectionLost ||
-              textTooLong ||
-              !chatCap.supported ||
-              (active && !canSendWhileActive) ||
-              (state === "interrupted" && !reviewed) ||
-              (!draft.text.trim() && !draft.attachments.length)
-            }
-          >
-            <Icon
-              name={submitting ? "spinner" : "send"}
-              className={submitting ? "spin" : undefined}
-              size={19}
-            />
-          </button>
-        )}
+        <div className="composer-send-actions flex shrink-0 items-center gap-1 justify-self-end [grid-area:send]">
+          {showStopAlongsideSend && (
+            <button
+              type="button"
+              className="secondary-stop grid h-[44px] w-[44px] shrink-0 place-items-center rounded-full border border-[color-mix(in_srgb,var(--danger)_38%,var(--line))] bg-[color-mix(in_srgb,var(--danger)_12%,var(--raised))] p-0 text-danger hover:enabled:bg-[color-mix(in_srgb,var(--danger)_20%,var(--raised))] disabled:border-line disabled:bg-line disabled:text-muted-text disabled:opacity-100"
+              aria-label="Stop response"
+              onMouseDown={keepFocus}
+              disabled={stopping || connectionLost || !stopCap.supported}
+              title={stopCap.reason || connectionReason || "Stop response"}
+              onClick={onStop}
+            >
+              <Icon
+                name={stopping ? "spinner" : "stop"}
+                className={stopping ? "spin" : undefined}
+                size={19}
+              />
+            </button>
+          )}
+          {stopOnly ? (
+            <button
+              type="button"
+              className="send-button grid h-[44px] w-[44px] shrink-0 place-items-center rounded-full border-0 bg-brand p-0 text-surface hover:enabled:bg-brand hover:enabled:brightness-110 disabled:bg-line disabled:text-muted-text disabled:opacity-100"
+              aria-label="Stop response"
+              onMouseDown={keepFocus}
+              disabled={stopping || connectionLost || !stopCap.supported}
+              title={stopCap.reason || connectionReason || "Stop response"}
+              onClick={onStop}
+            >
+              <Icon
+                name={stopping ? "spinner" : "stop"}
+                className={stopping ? "spin" : undefined}
+                size={19}
+              />
+            </button>
+          ) : (
+            <button
+              className="send-button grid h-[44px] w-[44px] shrink-0 place-items-center rounded-full border-0 bg-brand p-0 text-surface hover:enabled:bg-brand hover:enabled:brightness-110 disabled:bg-line disabled:text-muted-text disabled:opacity-100"
+              aria-label={
+                queueOnlyActive ? "Queue message" : active ? "Send guidance" : "Send message"
+              }
+              onMouseDown={keepFocus}
+              aria-busy={submitting}
+              title={
+                textTooLong
+                  ? `Message exceeds ${MAX_MESSAGE_TEXT.toLocaleString("en-US")} characters.`
+                  : sendReason
+              }
+              disabled={
+                !draftReady ||
+                pending !== null ||
+                sending ||
+                uploading ||
+                connectionLost ||
+                textTooLong ||
+                !chatCap.supported ||
+                (active && !canSendWhileActive) ||
+                (state === "interrupted" && !reviewed) ||
+                (!draft.text.trim() && !draft.attachments.length)
+              }
+            >
+              <Icon
+                name={submitting ? "spinner" : "send"}
+                className={submitting ? "spin" : undefined}
+                size={19}
+              />
+            </button>
+          )}
+        </div>
       </form>
     </footer>
   );

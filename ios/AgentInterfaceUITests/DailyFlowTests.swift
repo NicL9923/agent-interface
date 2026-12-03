@@ -129,9 +129,9 @@ import XCTest
     app.staticTexts["Your household assistant"].press(forDuration: 1)
     XCTAssertTrue(app.buttons["Copy answer"].waitForExistence(timeout: 5))
     XCTAssertTrue(app.buttons["Share answer"].exists)
-    XCTAssertTrue(app.buttons["Save reply"].exists)
+    XCTAssertTrue(app.collectionViews.buttons["Save reply"].exists)
     try capture(app, "daily-reply-actions")
-    app.buttons["Save reply"].tapWhenReady()
+    app.collectionViews.buttons["Save reply"].tapWhenReady()
     XCTAssertTrue(composer.waitForExistence(timeout: 5))
   }
   func testInterruptedVoiceCanBeTranscribedAfterReturning() throws {

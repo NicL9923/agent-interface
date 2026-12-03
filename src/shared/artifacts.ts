@@ -9,7 +9,7 @@ import type { FileRef, Message, MessageOrigin } from "./types";
  * ios/AgentInterfaceTests/Vectors/reply-artifacts.json hold both to the same answers.
  */
 export type ArtifactSource = "Generated" | "Shared" | "Artifact";
-export type Artifact = { file: FileRef; source: ArtifactSource };
+export type Artifact = { file: FileRef; source: ArtifactSource; messageId?: string };
 export type FileKind = "image" | "text" | "document" | "audio" | "video" | "other";
 const rasterTypes = new Set([
   "image/png",
@@ -53,14 +53,16 @@ export const REPLY_CHIP_LIMIT = 4;
 
 /** Every file in the conversation, earlier pages first, in conversation order. A person's file is Shared; the assistant's or a tool's is Generated. */
 export function conversationArtifacts(
-  messages: Pick<Message, "role" | "files">[],
+  messages: (Pick<Message, "role" | "files"> & { id?: string })[],
   earlier: EarlierFiles["messages"] = [],
   files: FileRef[] = [],
 ): Artifact[] {
   const byId = new Map<string, Artifact>();
+  const messageRoles = new Map<string, string | undefined>();
   // Earlier files go first, keeping the list in conversation order.
   for (const message of earlier)
-    for (const file of message.files || []) byId.set(file.id, { file, source: "Artifact" });
+    for (const file of message.files || [])
+      byId.set(file.id, { file, source: "Artifact", ...(message.id && { messageId: message.id }) });
   for (const file of files) if (!byId.has(file.id)) byId.set(file.id, { file, source: "Artifact" });
   for (const message of [...earlier, ...messages])
     for (const file of message.files || []) {
@@ -71,7 +73,18 @@ export function conversationArtifacts(
           : message.role === "assistant" || message.role === "tool"
             ? "Generated"
             : previous?.source || "Artifact";
-      byId.set(file.id, { file: { ...file, ...previous?.file }, source });
+      const prevRole = messageRoles.get(file.id);
+      const visibleRole = message.role === "user" || message.role === "assistant";
+      let messageId = previous?.messageId;
+      if (message.id && (!messageId || (prevRole === "tool" && visibleRole))) {
+        messageId = message.id;
+        messageRoles.set(file.id, message.role);
+      }
+      byId.set(file.id, {
+        file: { ...file, ...previous?.file },
+        source,
+        ...(messageId && { messageId }),
+      });
     }
   return [...byId.values()];
 }

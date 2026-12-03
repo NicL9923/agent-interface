@@ -56,7 +56,11 @@ import { ChatHeader } from "./app/ChatHeader";
 import { Conversation } from "./app/Conversation";
 import { Composer, useOwnPrompts, useStopResponse } from "./app/Composer";
 import { chooseMain, saveCheckIns, saveMorningBrief } from "./app/main-assistant";
-import { OPEN_CHAT_EVENT } from "./components/AgentExchange";
+import {
+  findExchangeMatch,
+  OPEN_CHAT_EVENT,
+  type OpenChatDetail,
+} from "./components/AgentExchange";
 import { StopConfirm } from "./app/StopConfirm";
 import { Toast, useToast } from "./app/Toast";
 import type { EditPreferences } from "./app/use-preference-edits";
@@ -533,18 +537,30 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
       text: previous.text.trim() ? `${previous.text.trimEnd()}\n\n${ask.text}` : ask.text,
     }));
   }, [botId, draftReady, setDraft]);
-  // A handoff in a transcript opens the other assistant's chat.
+  // A handoff in a transcript opens the other assistant's chat, and scrolls to a matching exchange message if loaded.
+  const pendingExchange = useRef<OpenChatDetail | null>(null);
   useEffect(() => {
     const opened = (event: Event) => {
-      const id = (event as CustomEvent<{ botId?: string }>).detail?.botId;
-      if (id) {
+      const detail = (event as CustomEvent<Partial<OpenChatDetail>>).detail;
+      if (detail?.botId) {
+        pendingExchange.current =
+          detail.snippet || detail.createdAt
+            ? { botId: detail.botId, snippet: detail.snippet, createdAt: detail.createdAt }
+            : null;
         setPanel(null);
-        selectBot(id);
+        selectBot(detail.botId);
       }
     };
     window.addEventListener(OPEN_CHAT_EVENT, opened);
     return () => window.removeEventListener(OPEN_CHAT_EVENT, opened);
   }, [selectBot]);
+  useEffect(() => {
+    const target = pendingExchange.current;
+    if (!target || target.botId !== botId || conversation?.botId !== botId) return;
+    pendingExchange.current = null;
+    const match = findExchangeMatch(conversation.messages, target);
+    if (match) history.openMessage(match.id, true);
+  }, [botId, conversation, history]);
   // --- End main assistant ---
   const moveToSection = useStableCallback((bot: Bot, sectionId: string | null) => {
     if (boot) undoable(moveSectionEdit(boot.preferences, bot.id, bot.name, sectionId));
@@ -685,7 +701,11 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
     setDraft((previous) => ({
       ...previous,
       dirty: true,
-      text: previous.text.trim() ? `${previous.text.trimEnd()}\n\n${text}` : text,
+      text: text
+        ? previous.text.trim()
+          ? `${previous.text.trimEnd()}\n\n${text}`
+          : text
+        : previous.text,
       attachments: [
         ...previous.attachments,
         ...added.filter((file) => !previous.attachments.some((kept) => kept.id === file.id)),
@@ -794,6 +814,22 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
     !!boot &&
     botCapability(boot, liveBot, "stop").supported &&
     ["thinking", "working", "waiting", "blocked"].includes(liveState ?? "idle");
+  const stepTurn = (direction: -1 | 1) => {
+    const viewEl = scroll.current;
+    if (!viewEl || view !== "conversation" || (mobile && railOpen)) return false;
+    const turns = [...viewEl.querySelectorAll<HTMLElement>(".conversation-turn")];
+    if (!turns.length) return false;
+    const topEdge = viewEl.getBoundingClientRect().top + 16;
+    const target =
+      direction < 0
+        ? ([...turns].reverse().find((turn) => turn.getBoundingClientRect().top < topEdge - 4) ??
+          turns[0])
+        : turns.find((turn) => turn.getBoundingClientRect().top > topEdge + 4);
+    if (!target) return false;
+    const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
+    target.scrollIntoView?.({ block: "start", behavior: reduced ? "auto" : "smooth" });
+    return true;
+  };
   useShortcuts({
     palette: () => {
       if (!boot) return false;
@@ -808,6 +844,40 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
       setPanel(null);
       selectBot(bot.id);
     },
+    focusComposer: () => {
+      if (!boot || (mobile && railOpen)) return false;
+      const id =
+        view === "conversation" && liveBot
+          ? "message"
+          : view === "group" && roomId
+            ? "group-message"
+            : null;
+      if (!id) return false;
+      const input = document.getElementById(id);
+      if (!(input instanceof HTMLTextAreaElement) || input.disabled) return false;
+      input.focus();
+    },
+    jumpLatest: () => {
+      if (!boot || (mobile && railOpen)) return false;
+      if (view === "conversation" && liveBot) {
+        history.jumpToLatest();
+        scroll.current?.focus({ preventScroll: true });
+        return;
+      }
+      if (view === "group" && roomId) {
+        window.dispatchEvent(new CustomEvent("wildbots:jump-latest", { detail: { roomId } }));
+        return;
+      }
+      return false;
+    },
+    artifacts: () => {
+      if (!boot || (mobile && railOpen) || view !== "conversation" || !liveBot) return false;
+      window.dispatchEvent(
+        new CustomEvent("wildbots:artifacts", { detail: { botId: liveBot.id } }),
+      );
+    },
+    prevTurn: () => stepTurn(-1),
+    nextTurn: () => stepTurn(1),
     stop: () => {
       if (!canStop) return false;
       setStopQuestion({ run: shownRun, renewed: false });
@@ -1031,6 +1101,7 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
               onScroll={scrolled}
               onRoutineResults={openRoutineRun}
               onHideRoutineRuns={hideRoutineRuns}
+              readThroughAt={readThrough[botId]}
               computerOpen={panel?.kind === "computer"}
               reviewed={reviewed}
               onDraft={addToDraft}

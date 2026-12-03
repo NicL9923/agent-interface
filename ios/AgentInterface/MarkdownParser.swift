@@ -32,8 +32,8 @@ struct MarkdownTable: Equatable {
 }
 
 enum Markdown {
-  static func parse(_ source: String) -> [MarkdownBlock] {
-    blocks(normalizedLines(source)[...])
+  static func parse(_ source: String, softBreaks: Bool = false) -> [MarkdownBlock] {
+    blocks(normalizedLines(source)[...], softBreaks: softBreaks)
   }
   static func normalizedLines(_ source: String) -> [String] {
     unifiedNewlines(source).components(separatedBy: "\n").map(expandTabs)
@@ -68,12 +68,16 @@ enum Markdown {
 
   /// `blockStart` hears each top-level line where a block starts with nothing pending, and how
   /// many blocks came before it.
-  static func blocks(_ lines: ArraySlice<String>, blockStart: ((Int, Int) -> Void)? = nil) -> [MarkdownBlock] {
+  static func blocks(
+    _ lines: ArraySlice<String>,
+    softBreaks: Bool = false,
+    blockStart: ((Int, Int) -> Void)? = nil
+  ) -> [MarkdownBlock] {
     var result: [MarkdownBlock] = []
     var paragraph: [String] = []
     var index = lines.startIndex
     func flush() {
-      if !paragraph.isEmpty { result.append(.paragraph(joinParagraph(paragraph))) }
+      if !paragraph.isEmpty { result.append(.paragraph(joinParagraph(paragraph, softBreaks: softBreaks))) }
       paragraph = []
     }
     while index < lines.endIndex {
@@ -89,7 +93,7 @@ enum Markdown {
       }
       let content = String(line.dropFirst(spaces))
       if !paragraph.isEmpty, let level = setextLevel(content) {
-        result.append(.heading(level: level, text: joinParagraph(paragraph)))
+        result.append(.heading(level: level, text: joinParagraph(paragraph, softBreaks: softBreaks)))
         paragraph = []; index += 1; continue
       }
       if let fence = fenceOpening(content) {
@@ -97,9 +101,9 @@ enum Markdown {
       }
       if let heading = atxHeading(content) { flush(); result.append(heading); index += 1; continue }
       if isRule(content) { flush(); result.append(.rule); index += 1; continue }
-      if content.hasPrefix(">") { flush(); result.append(quote(lines, &index)); continue }
+      if content.hasPrefix(">") { flush(); result.append(quote(lines, &index, softBreaks: softBreaks)); continue }
       if let marker = listMarker(line), paragraph.isEmpty || marker.canInterruptParagraph {
-        flush(); result.append(list(lines, &index, first: marker)); continue
+        flush(); result.append(list(lines, &index, first: marker, softBreaks: softBreaks)); continue
       }
       if let end = htmlBlockEnd(lines, index, interruptsParagraph: !paragraph.isEmpty) {
         flush(); index = end; continue
@@ -179,7 +183,7 @@ enum Markdown {
     return marks.allSatisfy { $0 == first }
   }
 
-  private static func quote(_ lines: ArraySlice<String>, _ index: inout Int) -> MarkdownBlock {
+  private static func quote(_ lines: ArraySlice<String>, _ index: inout Int, softBreaks: Bool = false) -> MarkdownBlock {
     var inner: [String] = []
     while index < lines.endIndex {
       let line = lines[index]
@@ -193,7 +197,7 @@ enum Markdown {
       } else { break }
       index += 1
     }
-    return .quote(blocks(inner[...]))
+    return .quote(blocks(inner[...], softBreaks: softBreaks))
   }
 
   struct ListMarker {
@@ -232,7 +236,7 @@ enum Markdown {
     marker.rest = text.isEmpty ? "" : String(after.dropFirst(used))
     return marker
   }
-  private static func list(_ lines: ArraySlice<String>, _ index: inout Int, first: ListMarker) -> MarkdownBlock {
+  private static func list(_ lines: ArraySlice<String>, _ index: inout Int, first: ListMarker, softBreaks: Bool = false) -> MarkdownBlock {
     var items: [[String]] = []
     var current = [first.rest]
     var contentIndent = first.contentIndent
@@ -266,16 +270,16 @@ enum Markdown {
       index += 1
     }
     items.append(current)
-    return .list(MarkdownList(start: first.ordered ? first.number : nil, items: items.map(listItem)))
+    return .list(MarkdownList(start: first.ordered ? first.number : nil, items: items.map { listItem($0, softBreaks: softBreaks) }))
   }
-  private static func listItem(_ lines: [String]) -> MarkdownListItem {
+  private static func listItem(_ lines: [String], softBreaks: Bool = false) -> MarkdownListItem {
     var lines = lines
     var task: Bool?
     if let first = lines.first, let range = first.range(of: #"^\[[ xX]\][ \t]+(?=\S)"#, options: .regularExpression) {
       task = first[first.index(after: first.startIndex)] != " "
       lines[0] = String(first[range.upperBound...])
     }
-    return MarkdownListItem(task: task, blocks: blocks(lines[...]))
+    return MarkdownListItem(task: task, blocks: blocks(lines[...], softBreaks: softBreaks))
   }
 
   /// A GFM table: a header row with pipes, then a delimiter row with as many cells.
@@ -380,8 +384,8 @@ enum Markdown {
   // MARK: Inline
 
   /// Paragraph lines joined as CommonMark does: a line break is a space unless the line ends
-  /// in two spaces or a backslash, which make a hard break.
-  static func joinParagraph(_ lines: [String]) -> String {
+  /// in two spaces or a backslash, which make a hard break, or `softBreaks` is enabled.
+  static func joinParagraph(_ lines: [String], softBreaks: Bool = false) -> String {
     var result = ""
     for (index, raw) in lines.enumerated() {
       let line = String(raw.drop { $0 == " " || $0 == "\t" })
@@ -390,9 +394,122 @@ enum Markdown {
       let backslashes = trimmed.reversed().prefix { $0 == "\\" }.count
       if line.hasSuffix("  ") { result += trimmed + "\n" }
       else if backslashes % 2 == 1 { result += trimmed.dropLast() + "\n" }
+      else if softBreaks { result += trimmed + "\n" }
       else { result += trimmed + " " }
     }
     return result
+  }
+
+  /// A first-party `/api/files/...` Markdown image rendered inline as a thumbnail opening Quick Look.
+  struct ManagedImage: Equatable {
+    var path: String
+    var alt: String
+    /// The decoded file ID from `/api/files/<id>`, or nil if invalid.
+    var fileId: String? {
+      guard let components = URLComponents(string: path),
+        components.path.hasPrefix("/api/files/")
+      else { return nil }
+      let raw = String(components.path.dropFirst("/api/files/".count))
+      let decoded = raw.removingPercentEncoding ?? raw
+      guard !decoded.isEmpty, !decoded.contains("/") else { return nil }
+      return decoded
+    }
+  }
+  enum InlinePiece: Equatable {
+    case text(String)
+    case managedImage(ManagedImage)
+  }
+
+  /// Whether `raw` resolves safely to a first-party `/api/files/...` path (matching web `isSignedFilePath`).
+  static func isManagedFilePath(_ raw: String) -> Bool {
+    guard raw.hasPrefix("/api/files/") else { return false }
+    guard let components = URLComponents(string: raw),
+      components.scheme == nil, components.host == nil,
+      components.path.hasPrefix("/api/files/")
+    else { return false }
+    let rest = String(components.path.dropFirst("/api/files/".count))
+    guard !rest.isEmpty else { return false }
+    let lower = rest.lowercased()
+    if lower.contains("%2e") || lower.contains("%2f") || lower.contains("%5c") { return false }
+    return !rest.split(separator: "/").contains { $0 == "." || $0 == ".." }
+  }
+
+  /// Splits paragraph text into inline text runs and first-party `/api/files/...` images while
+  /// leaving code spans and external image URLs untouched.
+  static func paragraphPieces(_ text: String) -> [InlinePiece] {
+    guard text.contains("![") && text.contains("/api/files/") else { return [.text(text)] }
+    var pieces: [InlinePiece] = []
+    var buffer = ""
+    var plain = ""
+    var index = text.startIndex
+    func appendText(_ chunk: String) {
+      guard !chunk.isEmpty else { return }
+      if case .text(let existing) = pieces.last {
+        pieces[pieces.count - 1] = .text(existing + chunk)
+      } else {
+        pieces.append(.text(chunk))
+      }
+    }
+    func flushPlain() {
+      guard !plain.isEmpty else { return }
+      let ns = plain as NSString
+      let matches = image.matches(in: plain, range: NSRange(location: 0, length: ns.length))
+      var last = 0
+      for match in matches {
+        let url = ns.substring(with: match.range(at: 2))
+        guard isManagedFilePath(url) else { continue }
+        let before = ns.substring(with: NSRange(location: last, length: match.range.location - last))
+        buffer += before
+        if !buffer.isEmpty { appendText(buffer); buffer = "" }
+        let alt = ns.substring(with: match.range(at: 1))
+        pieces.append(.managedImage(ManagedImage(path: url, alt: alt)))
+        last = match.range.location + match.range.length
+      }
+      if last < ns.length {
+        buffer += ns.substring(with: NSRange(location: last, length: ns.length - last))
+      }
+      plain = ""
+    }
+    while index < text.endIndex {
+      let c = text[index]
+      if c == "\\", text.index(after: index) < text.endIndex {
+        plain += text[index...text.index(after: index)]
+        index = text.index(index, offsetBy: 2)
+        continue
+      }
+      if c == "`" {
+        let run = text[index...].prefix { $0 == "`" }
+        let after = text.index(index, offsetBy: run.count)
+        if let close = closingBackticks(text, from: after, count: run.count) {
+          flushPlain()
+          buffer += text[index..<close]
+          index = close
+          continue
+        }
+        plain += run
+        index = after
+        continue
+      }
+      plain.append(c)
+      index = text.index(after: index)
+    }
+    flushPlain()
+    if !buffer.isEmpty { appendText(buffer) }
+    return pieces.isEmpty ? [.text(text)] : pieces
+  }
+
+  /// Whether a paragraph consists solely of one or more first-party `/api/files/...` images.
+  static func isOnlyManagedImages(_ text: String) -> Bool {
+    let pieces = paragraphPieces(text)
+    var sawImage = false
+    for piece in pieces {
+      switch piece {
+      case .managedImage: sawImage = true
+      case .text(let value):
+        if !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return false }
+      }
+    }
+    return sawImage
   }
 
   private static let image = try! NSRegularExpression(

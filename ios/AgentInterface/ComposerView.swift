@@ -36,7 +36,7 @@ struct ComposerView: View {
     VStack(alignment: .leading, spacing: 8) {
       StatusDock(botId: bot.id, discardConfirm: $discardConfirm)
       TalkPanel(talk: talk, name: bot.name)
-      MessageQueuePanel(bot: bot)
+      MessageQueuePanel(bot: bot) { focused = true }
       card.fixedSize(horizontal: false, vertical: true)
     }.glassContainer(spacing: 8)
       .padding(.horizontal, 12).padding(.top, 10).padding(.bottom, 8)
@@ -67,7 +67,7 @@ struct ComposerView: View {
       #endif
       .onChange(of: store.listenRequest, initial: true) { startRequestedRecording() }
       .onChange(of: voiceDisabled) { startRequestedRecording() }
-      .stopShortcut(bot: bot, canStop: stopVisible && !stopDisabled, stop: stop)
+      .stopShortcut(bot: bot, canStop: canStop && !stopDisabled, stop: stop)
       // A recording belongs to one account's assistant; a new identity or server starts afresh.
       .onChange(of: store.voiceRecordingURL(botId: bot.id)) { _, _ in voice.cancel(); configureVoice() }
       .onChange(of: voiceDisabled) { _, disabled in
@@ -114,6 +114,7 @@ struct ComposerView: View {
             TalkButton(talk: talk, bot: bot, capability: store.bootstrap?[capability: .liveVoice],
               busy: voice.state != .idle || voice.recording != nil, connected: store.connected, beforeStart: { speech?.cancel() })
           }
+          if showStopAlongsideSend { secondaryStopButton }
           sendButton
         }.glassContainer(spacing: 4)
       }
@@ -145,9 +146,12 @@ struct ComposerView: View {
     .opacity(store.draftReady ? 1 : 0.6)
   }
   private var placeholder: String {
-    store.sendingDraft ? "Sending…"
-      : WaitingInput.placeholder(store.conversation, userId: store.bootstrap?.user.id)
-        ?? (store.active ? "Guide…" : "Message…")
+    ComposerControls.placeholder(
+      sendingDraft: store.sendingDraft,
+      waiting: WaitingInput.placeholder(store.conversation, userId: store.bootstrap?.user.id),
+      active: store.active,
+      queueOnlyActive: queueOnlyActive
+    )
   }
   /// Always there while typing, so the keyboard can be put away without finding a spot to drag.
   private var hideKeyboardButton: some View {
@@ -175,20 +179,42 @@ struct ComposerView: View {
       .accessibilityHint(unavailable ?? "You can also paste or drop them here.")
       .disabled(unavailable != nil)
   }
+  private var secondaryStopButton: some View {
+    let enabled = !stopDisabled
+    return Button(action: stop) {
+      Group {
+        if stopping { ProgressView().tint(Palette.muted) }
+        else { Image(systemName: "stop.fill").font(.system(size: min(sendGlyphSize, 24), weight: .semibold)) }
+      }.frame(width: 44, height: 44)
+        .foregroundStyle(enabled ? Palette.danger : Palette.muted)
+        .background(enabled ? Palette.danger.opacity(0.14) : Palette.line, in: Circle())
+        .overlay(Circle().strokeBorder(enabled ? Palette.danger.opacity(0.45) : Color.clear, lineWidth: 1))
+        .contentShape(Circle())
+    }.buttonStyle(.plain).disabled(!enabled)
+      .accessibilityLabel("Stop response")
+      .accessibilityHint(store.connectionReason ?? "")
+      .accessibilityIdentifier("stopResponse")
+  }
   private var sendButton: some View {
-    let enabled = stopVisible ? !stopDisabled : store.canSend
+    let enabled = stopOnly ? !stopDisabled : store.canSend
     return Button {
-      if stopVisible { stop() } else { send() }
+      if stopOnly { stop() } else { send() }
     } label: {
       Group {
-        if store.sending || store.pending != nil || (stopVisible && stopping) { ProgressView().tint(Palette.muted) }
-        else { Image(systemName: stopVisible ? "stop.fill" : "arrow.up").font(.system(size: min(sendGlyphSize, 24), weight: .semibold)) }
+        if store.sending || store.pending != nil || (stopOnly && stopping) { ProgressView().tint(Palette.muted) }
+        else { Image(systemName: stopOnly ? "stop.fill" : "arrow.up").font(.system(size: min(sendGlyphSize, 24), weight: .semibold)) }
       }.frame(width: 44, height: 44)
         .foregroundStyle(enabled ? Palette.raised(scheme) : Palette.muted)
         .background(enabled ? Palette.accent : Palette.line, in: Circle())
         .contentShape(Circle())
     }.buttonStyle(.plain).disabled(!enabled)
-      .accessibilityLabel(stopVisible ? "Stop response" : store.active ? "Send guidance" : "Send message")
+      .accessibilityLabel(
+        ComposerControls.primaryActionLabel(
+          stopOnly: stopOnly,
+          active: store.active,
+          queueOnlyActive: queueOnlyActive
+        )
+      )
       // The web's tooltip: why Send or Stop waits for the connection, said where VoiceOver is.
       .accessibilityHint(store.connectionReason ?? "")
       .accessibilityIdentifier("sendMessage")
@@ -206,16 +232,28 @@ struct ComposerView: View {
     if let reason = store.attachUnavailable(bot.id), reason != "Your draft is still loading.", reason != AppStore.attachWhileSending {
       Text(reason).font(.caption).foregroundStyle(Palette.muted)
     }
-    if !store.supports(.chat) {
+    if !store.supports(.chat, for: bot) {
       Text(store.reason(.chat)).font(.caption).foregroundStyle(Palette.muted)
     }
   }
-  // An in-flight send keeps its spinning send button even if the draft is cleared meanwhile.
-  private var stopVisible: Bool {
-    store.active && !store.sending && store.draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-      && store.draft.attachments.isEmpty
+  private var hasContent: Bool {
+    !store.draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+      || !store.draft.attachments.isEmpty
   }
-  private var stopDisabled: Bool { stopping || !store.connected || !store.supports(.stop) }
+  // An in-flight send keeps its spinning send button even if the draft is cleared meanwhile.
+  private var stopOnly: Bool { ComposerControls.stopOnly(active: store.active, sending: store.sending, hasContent: hasContent) }
+  private var showStopAlongsideSend: Bool {
+    ComposerControls.showStopAlongsideSend(active: store.active, sending: store.sending, hasContent: hasContent)
+  }
+  private var canStop: Bool { stopOnly || showStopAlongsideSend }
+  private var queueOnlyActive: Bool {
+    ComposerControls.queueOnlyActive(
+      active: store.active,
+      supportsSteering: store.supports(.steering, for: bot),
+      supportsQueue: store.supports(.queueManagement, for: bot)
+    )
+  }
+  private var stopDisabled: Bool { stopping || !store.connected || !store.supports(.stop, for: bot) }
   /// The web turns voice off while the draft loads, a message is on its way, or the connection is down.
   private var voiceDisabled: Bool {
     !store.draftReady || store.pending != nil || store.sending || !store.connected
@@ -560,5 +598,29 @@ private struct ComposerRowLayout: Layout {
       subviews[1].place(at: CGPoint(x: bounds.minX + value.lead.width + 4, y: bounds.midY), anchor: .leading,
         proposal: ProposedViewSize(width: max(0, bounds.width - value.lead.width - value.trail.width - 8), height: value.input.height))
     }
+  }
+}
+
+/// Pure rules for Composer Stop/Send visibility and active-turn wording, mirroring `src/app/Composer.tsx`.
+enum ComposerControls {
+  static func stopOnly(active: Bool, sending: Bool, hasContent: Bool) -> Bool {
+    active && !sending && !hasContent
+  }
+  static func showStopAlongsideSend(active: Bool, sending: Bool, hasContent: Bool) -> Bool {
+    active && !sending && hasContent
+  }
+  static func queueOnlyActive(active: Bool, supportsSteering: Bool, supportsQueue: Bool) -> Bool {
+    active && !supportsSteering && supportsQueue
+  }
+  static func placeholder(sendingDraft: Bool, waiting: String?, active: Bool, queueOnlyActive: Bool) -> String {
+    if sendingDraft { return "Sending…" }
+    if let waiting { return waiting }
+    if queueOnlyActive { return "Queue for next turn…" }
+    return active ? "Guide…" : "Message…"
+  }
+  static func primaryActionLabel(stopOnly: Bool, active: Bool, queueOnlyActive: Bool) -> String {
+    if stopOnly { return "Stop response" }
+    if queueOnlyActive { return "Queue message" }
+    return active ? "Send guidance" : "Send message"
   }
 }

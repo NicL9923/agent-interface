@@ -33,10 +33,10 @@ final class MarkdownCache: @unchecked Sendable {
     inline.countLimit = 512; inline.totalCostLimit = 2 * 1024 * 1024
     code.countLimit = 64; code.totalCostLimit = 2 * 1024 * 1024
   }
-  func blocks(_ text: String) -> [MarkdownBlock] {
-    let key = text as NSString
+  func blocks(_ text: String, softBreaks: Bool = false) -> [MarkdownBlock] {
+    let key = (softBreaks ? "1\u{0}" + text : text) as NSString
     if let cached = cache.object(forKey: key) { return cached.blocks }
-    let blocks = Markdown.parse(text)
+    let blocks = Markdown.parse(text, softBreaks: softBreaks)
     // Large content still renders, but cannot evict every ordinary answer from the cache.
     if text.utf16.count <= 100_000 { cache.setObject(Entry(blocks), forKey: key, cost: text.utf16.count * 4) }
     return blocks

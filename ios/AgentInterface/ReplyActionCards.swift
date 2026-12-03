@@ -445,39 +445,102 @@ struct EmailDraftCardView: View {
   var card: ReplyCard
   /// The earlier draft in this conversation that this one revises, and what changed since.
   var revision: DraftRevision? = nil
+  @Environment(AppStore.self) private var store: AppStore?
   @Environment(\.colorScheme) private var scheme
   @State private var copied = false
   @State private var changesHidden = false
-  private var marked: DraftChanges? { revision.flatMap { $0.changes.changed && !changesHidden ? $0.changes : nil } }
+  @State private var editing = false
+  @State private var editedTo: String?
+  @State private var editedCc: String?
+  @State private var editedSubject: String?
+  @State private var editedBody: String?
+  private var initialTo: String { (card.to ?? []).joined(separator: ", ") }
+  private var initialCc: String { (card.cc ?? []).joined(separator: ", ") }
+  private var initialSubject: String { card.subject ?? "" }
+  private var initialBody: String { card.body ?? "" }
+  private var toText: String { editedTo ?? initialTo }
+  private var ccText: String { editedCc ?? initialCc }
+  private var subjectText: String { editedSubject ?? initialSubject }
+  private var bodyText: String { editedBody ?? initialBody }
+  private var hasEdits: Bool {
+    toText != initialTo || ccText != initialCc || subjectText != initialSubject || bodyText != initialBody
+  }
+  private var effectiveCard: ReplyCard {
+    guard hasEdits else { return card }
+    var next = card
+    let toList = Self.parseAddresses(toText)
+    let ccList = Self.parseAddresses(ccText)
+    let trimmedSubject = subjectText.trimmingCharacters(in: .whitespacesAndNewlines)
+    next.to = toList.isEmpty ? nil : toList
+    next.cc = ccList.isEmpty ? nil : ccList
+    next.subject = trimmedSubject.isEmpty ? nil : trimmedSubject
+    next.body = bodyText
+    return next
+  }
+  private static func parseAddresses(_ raw: String) -> [String] {
+    raw.components(separatedBy: CharacterSet(charactersIn: ",;\n"))
+      .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+      .filter { !$0.isEmpty }
+  }
+  private var marked: DraftChanges? {
+    guard !editing && !hasEdits else { return nil }
+    return revision.flatMap { $0.changes.changed && !changesHidden ? $0.changes : nil }
+  }
   var body: some View {
+    let current = effectiveCard
     VStack(alignment: .leading, spacing: 10) {
-      if let revision {
+      if let revision, !hasEdits {
         ViewThatFits(in: .horizontal) {
-          HStack { revisionNote(revision); Spacer(); toggle(revision) }
-          VStack(alignment: .leading, spacing: 6) { revisionNote(revision); toggle(revision) }
+          HStack { revisionNote(revision); Spacer(); if !editing { toggle(revision) } }
+          VStack(alignment: .leading, spacing: 6) { revisionNote(revision); if !editing { toggle(revision) } }
         }
       }
-      Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 6) {
-        if let marked, !marked.to.isEmpty { header("To", EmailDiffText.addresses(marked.to), EmailDiffText.spoken(marked.to)) }
-        else if marked == nil, let to = card.to { header("To", AttributedString(to.joined(separator: ", "))) }
-        if let marked, !marked.cc.isEmpty { header("Cc", EmailDiffText.addresses(marked.cc), EmailDiffText.spoken(marked.cc)) }
-        else if marked == nil, let cc = card.cc { header("Cc", AttributedString(cc.joined(separator: ", "))) }
-        if let marked, !marked.subject.isEmpty { header("Subject", EmailDiffText.words(marked.subject), EmailDiffText.spoken(marked.subject)) }
-        else { header("Subject", AttributedString(card.subject ?? "No subject")) }
+      if editing {
+        VStack(alignment: .leading, spacing: 8) {
+          labeledEditor("To", placeholder: "name@example.com", text: Binding(get: { toText }, set: { editedTo = $0; copied = false }))
+          labeledEditor("Cc", placeholder: "Optional, comma-separated", text: Binding(get: { ccText }, set: { editedCc = $0; copied = false }))
+          labeledEditor("Subject", placeholder: "No subject", text: Binding(get: { subjectText }, set: { editedSubject = $0; copied = false }))
+          VStack(alignment: .leading, spacing: 4) {
+            Text("Body").font(.caption).foregroundStyle(Palette.muted)
+            TextField("Body", text: Binding(get: { bodyText }, set: { editedBody = $0; copied = false }), axis: .vertical)
+              .lineLimit(5...12).textFieldStyle(.roundedBorder).accessibilityIdentifier("emailEditBody.\(card.id)")
+          }
+        }
+      } else {
+        Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 6) {
+          if let marked, !marked.to.isEmpty { header("To", EmailDiffText.addresses(marked.to), EmailDiffText.spoken(marked.to)) }
+          else if marked == nil, let to = current.to { header("To", AttributedString(to.joined(separator: ", "))) }
+          if let marked, !marked.cc.isEmpty { header("Cc", EmailDiffText.addresses(marked.cc), EmailDiffText.spoken(marked.cc)) }
+          else if marked == nil, let cc = current.cc { header("Cc", AttributedString(cc.joined(separator: ", "))) }
+          if let marked, !marked.subject.isEmpty { header("Subject", EmailDiffText.words(marked.subject), EmailDiffText.spoken(marked.subject)) }
+          else { header("Subject", AttributedString(current.subject ?? "No subject"), subjectEmpty: current.subject == nil) }
+        }
+        (marked.map { Text(EmailDiffText.words($0.body)) } ?? Text(current.body ?? ""))
+          .font(.subheadline).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+          .padding(12).background(Palette.surface(scheme), in: RoundedRectangle(cornerRadius: 10))
+          .overlay(RoundedRectangle(cornerRadius: 10).stroke(Palette.line))
+          // One element read with "added" and "removed" before each change, not the styled runs.
+          .accessibilityElement(children: .ignore)
+          .accessibilityLabel(marked.map { EmailDiffText.spoken($0.body) } ?? current.body ?? "")
+          .accessibilityIdentifier("emailBody.\(card.id)")
       }
-      (marked.map { Text(EmailDiffText.words($0.body)) } ?? Text(card.body ?? ""))
-        .font(.subheadline).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
-        .padding(12).background(Palette.surface(scheme), in: RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Palette.line))
-        // One element read with "added" and "removed" before each change, not the styled runs.
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(marked.map { EmailDiffText.spoken($0.body) } ?? card.body ?? "")
-        .accessibilityIdentifier("emailBody.\(card.id)")
       ViewThatFits(in: .horizontal) {
-        HStack(spacing: 10) { actions }
-        VStack(alignment: .leading, spacing: 10) { actions }
+        HStack(spacing: 10) { primaryActions(current) }
+        VStack(alignment: .leading, spacing: 10) { primaryActions(current) }
+      }
+      ViewThatFits(in: .horizontal) {
+        HStack(spacing: 10) { secondaryActions(current) }
+        VStack(alignment: .leading, spacing: 10) { secondaryActions(current) }
       }
       Text("Nothing has been sent. Your mail app opens with this draft so you can review it first.").font(.caption).foregroundStyle(Palette.muted)
+    }
+  }
+  private func labeledEditor(_ label: String, placeholder: String, text: Binding<String>) -> some View {
+    VStack(alignment: .leading, spacing: 4) {
+      Text(label).font(.caption).foregroundStyle(Palette.muted)
+      TextField(label, text: text, prompt: Text(placeholder)).textFieldStyle(.roundedBorder)
+        .textInputAutocapitalization(label == "Subject" ? .sentences : .never)
+        .autocorrectionDisabled(label != "Subject")
     }
   }
   private func revisionNote(_ revision: DraftRevision) -> some View {
@@ -491,21 +554,41 @@ struct EmailDraftCardView: View {
       }.buttonStyle(.bordered).controlSize(.small).accessibilityIdentifier("emailChanges.\(card.id)")
     }
   }
-  @ViewBuilder private var actions: some View {
-    if let url = EmailDraft.mailto(card) {
+  @ViewBuilder private func primaryActions(_ current: ReplyCard) -> some View {
+    if let url = EmailDraft.mailto(current) {
       Link(destination: url) { Label("Open in Mail", systemImage: "envelope") }.buttonStyle(.accentProminent).accessibilityIdentifier("emailMail.\(card.id)")
     }
-    if let url = EmailDraft.gmail(card) {
+    if let url = EmailDraft.gmail(current) {
       Link(destination: url) { Label("Open in Gmail", systemImage: "arrow.up.right.square") }.buttonStyle(.bordered)
     }
-    Button { UIPasteboard.general.string = EmailDraft.text(card); copied = true } label: {
+    Button { UIPasteboard.general.string = EmailDraft.text(current); copied = true } label: {
       Label(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc")
     }.buttonStyle(.bordered).accessibilityIdentifier("emailCopy.\(card.id)")
   }
-  private func header(_ name: String, _ value: AttributedString, _ spoken: String? = nil) -> some View {
+  @ViewBuilder private func secondaryActions(_ current: ReplyCard) -> some View {
+    Button { editing.toggle() } label: {
+      Label(editing ? "Done editing" : "Edit draft", systemImage: editing ? "checkmark" : "pencil")
+    }.buttonStyle(.bordered).accessibilityIdentifier("emailEdit.\(card.id)")
+    if hasEdits {
+      Button {
+        editedTo = nil; editedCc = nil; editedSubject = nil; editedBody = nil; copied = false
+      } label: {
+        Label("Reset edits", systemImage: "arrow.uturn.backward")
+      }.buttonStyle(.bordered).accessibilityIdentifier("emailReset.\(card.id)")
+    }
+    if store != nil {
+      Button {
+        let label = current.subject ?? card.title
+        store?.addDraftText("Revising email draft \"\(label)\": ", announcement: "Ready to ask for a revision in your draft.")
+      } label: {
+        Label("Ask to revise", systemImage: "text.quote")
+      }.buttonStyle(.bordered).accessibilityIdentifier("emailRevise.\(card.id)")
+    }
+  }
+  private func header(_ name: String, _ value: AttributedString, _ spoken: String? = nil, subjectEmpty: Bool = false) -> some View {
     GridRow {
       Text(name).font(.caption).foregroundStyle(Palette.muted)
-      Text(value).font(.subheadline).foregroundStyle(card.subject == nil && name == "Subject" && marked == nil ? Palette.muted : Color.primary).textSelection(.enabled)
+      Text(value).font(.subheadline).foregroundStyle(subjectEmpty && name == "Subject" && marked == nil ? Palette.muted : Color.primary).textSelection(.enabled)
         .accessibilityElement(children: .ignore).accessibilityLabel(spoken.map { Text($0) } ?? Text(value))
     }
   }
@@ -584,6 +667,7 @@ struct FormReplyCardView: View {
   @State private var pending: Pending?
   @State private var problems: [String: String] = [:]
   @State private var error: String?
+  @State private var copiedAnswers = false
   @FocusState private var focused: String?
   /// The first field with a problem takes VoiceOver focus, whatever its kind.
   @AccessibilityFocusState private var spokenProblem: String?
@@ -631,6 +715,10 @@ struct FormReplyCardView: View {
           }
         }
         Label("Sent", systemImage: "checkmark").font(.subheadline.weight(.semibold)).foregroundStyle(Palette.accent).accessibilityIdentifier("formSent.\(card.id)")
+        ViewThatFits(in: .horizontal) {
+          HStack(spacing: 10) { sentActions }
+          VStack(alignment: .leading, spacing: 10) { sentActions }
+        }
       case .interrupted:
         Text("The server restarted while it had \(elsewhere ? "answers to this form" : "your answers"), so they may or may not have arrived. Check the conversation above.")
           .font(.subheadline)
@@ -884,6 +972,27 @@ struct FormReplyCardView: View {
       try? await Task.sleep(for: delay)
       delay = min(delay * 2, .seconds(30))
     }
+  }
+  @ViewBuilder private var sentActions: some View {
+    if !elsewhere {
+      Button {
+        UIPasteboard.general.string = FormAnswers.text(card, answers)
+        copiedAnswers = true
+        AccessibilityNotification.Announcement("Copied answers.").post()
+      } label: {
+        Label(copiedAnswers ? "Copied" : "Copy answers", systemImage: copiedAnswers ? "checkmark" : "doc.on.doc")
+      }.buttonStyle(.bordered).accessibilityIdentifier("formCopy.\(card.id)")
+    }
+    Button { editAndResend() } label: {
+      Label("Edit & resend", systemImage: "pencil")
+    }.buttonStyle(.bordered).disabled(!connected).accessibilityIdentifier("formResend.\(card.id)")
+  }
+  private func editAndResend() {
+    let known = FormRecords.keepingKnownAnswers(readSaved(), SavedFormReply(attempt: attempt, answers: answers, state: "sent", elsewhere: elsewhere ? true : nil))
+    let start = FormAnswers.start(card)
+    answers = start.merging(known.answers.filter { start.keys.contains($0.key) }) { $1 }
+    save(SavedFormReply(attempt: attempt + 1, answers: answers, state: "editing"), from: attempt)
+    attempt += 1; elsewhere = false; status = .editing; problems = [:]; error = nil; copiedAnswers = false
   }
   private func sendAgain() {
     answers = FormRecords.retryAnswers(readSaved(), attempt: attempt, answers: answers, card: card)

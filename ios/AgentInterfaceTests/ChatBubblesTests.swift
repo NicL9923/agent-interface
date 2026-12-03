@@ -7,7 +7,7 @@ import XCTest
 final class ChatBubblesTests: XCTestCase {
   /// A segment as the reader sees it: a bubble with its block count, or the kind of full-width block.
   private func shape(_ text: String, streaming: Bool = false) -> [String] {
-    let parts = streaming ? ReplyCards.parseFresh(text) : ReplyCards.parse(text)
+    let parts = streaming ? ReplyCards.parseFresh(text, streaming: true) : ReplyCards.parse(text)
     return ReplyBubbles.segments(parts, streaming: streaming).map { segment in
       switch segment.kind {
       case .bubble(let blocks, _): "bubble \(blocks.count)"
@@ -19,6 +19,7 @@ final class ChatBubblesTests: XCTestCase {
       case .block: "other block"
       case .inline: "inline"
       case .cards(let cards): "cards \(cards.count)"
+      case .pendingCard(let kind): kind == .card ? "pending-card" : "pending-inline"
       }
     }
   }
@@ -67,6 +68,25 @@ final class ChatBubblesTests: XCTestCase {
   func testCardsSplitTheReplyAndKeepTheirOwnBlock() {
     let card = #"{"version":1,"cards":[{"id":"feed","type":"checklist","title":"Feed","items":[{"id":"hay","text":"Hay"}]}]}"#
     XCTAssertEqual(shape("Before the list.\n\n```agent-ui\n\(card)\n```\n\nAfter it."), ["bubble 1", "cards 1", "bubble 1"])
+  }
+  func testStreamingUnclosedAgentUiAndWildbotsHtmlFencesEmitPendingPlaceholders() {
+    let openCard = "Here is your list:\n\n```agent-ui\n{\"version\":1,\"cards\":[{\"id\":\"feed\""
+    XCTAssertEqual(shape(openCard, streaming: true), ["bubble 1", "pending-card"])
+    XCTAssertEqual(shape(openCard, streaming: false), ["bubble 1", "code"], "Once settled, an unclosed fence stays code")
+
+    let openHtml = "Building a planner:\n\n```wildbots-html\n{\"version\":1,\"title\":\"Planner\""
+    XCTAssertEqual(shape(openHtml, streaming: true), ["bubble 1", "pending-inline"])
+    XCTAssertEqual(shape(openHtml, streaming: false), ["bubble 1", "code"])
+    // When inlineUi is disabled, an unclosed wildbots-html fence stays plain code even while streaming.
+    let noInline = ReplyCards.parseFresh(openHtml, inlineUi: false, streaming: true)
+    XCTAssertTrue(noInline.allSatisfy { $0.pending == nil })
+
+    let closedCard = "Here is your list:\n\n```agent-ui\n{\"version\":1,\"cards\":[{\"id\":\"feed\",\"type\":\"checklist\",\"title\":\"Feed\",\"items\":[{\"id\":\"hay\",\"text\":\"Hay\"}]}]}\n```"
+    XCTAssertEqual(shape(closedCard, streaming: true), ["bubble 1", "cards 1"])
+  }
+  func testStandaloneManagedImageParagraphStandsOutsideProseBubble() {
+    XCTAssertEqual(shape("Look:\n\n![Barn](/api/files/barn-1)\n\nDone."), ["bubble 1", "other block", "bubble 1"])
+    XCTAssertEqual(shape("Look:\n\n![Barn](https://example.test/barn.png)\n\nDone."), ["bubble 3"])
   }
   func testAnEmptyReplyHasNoBubble() {
     XCTAssertEqual(shape(""), [])
@@ -282,6 +302,7 @@ final class ChatBubblesTests: XCTestCase {
       case .block: return "block"
       case .inline: return "inline"
       case .cards: return "cards"
+      case .pendingCard: return "pending"
       }
     }
   }
@@ -315,6 +336,20 @@ final class ChatBubblesTests: XCTestCase {
     XCTAssertEqual(kinds(GroupBubbles.segments("> - Gates\n>   - North\n>     - Width is fine.\n\nThen the trailer fits through.")), ["bubble(2)"])
     XCTAssertEqual(kinds(GroupBubbles.segments("First\n\n```wildbots-cards\n{\"version\":1,\"cards\":[]}\n```\n\nLast")), ["bubble(1)", "code", "bubble(1)"])
     XCTAssertEqual(kinds(GroupBubbles.segments("")), [])
+  }
+  /// Group assistant messages render safe read-only Inline UI and read-only reply cards (event, email),
+  /// while user messages and stateful cards (checklist, form) stay plain Markdown/code blocks.
+  func testGroupAssistantMessagesRenderSafeInlineUiAndReadOnlyCards() {
+    let inlineText = "Summary:\n\n```wildbots-html\n{\"version\":1,\"title\":\"Status\",\"html\":\"<p>All good</p>\"}\n```"
+    XCTAssertEqual(GroupBubbles.parts(inlineText, isMember: true).compactMap(\.inline).count, 1)
+    XCTAssertEqual(GroupBubbles.parts(inlineText, isMember: false).compactMap(\.inline).count, 0)
+
+    let eventText = "Proposal:\n\n```agent-ui\n{\"version\":1,\"cards\":[{\"id\":\"dinner\",\"type\":\"event\",\"title\":\"Dinner\",\"start\":\"2026-10-03T18:00:00-05:00\"}]}\n```"
+    XCTAssertEqual(GroupBubbles.parts(eventText, isMember: true).flatMap { $0.cards ?? [] }.map(\.id), ["dinner"])
+    XCTAssertEqual(GroupBubbles.parts(eventText, isMember: false).flatMap { $0.cards ?? [] }.count, 0)
+
+    let checklistText = "List:\n\n```agent-ui\n{\"version\":1,\"cards\":[{\"id\":\"tasks\",\"type\":\"checklist\",\"title\":\"Tasks\",\"items\":[{\"id\":\"a\",\"text\":\"One\"}]}]}\n```"
+    XCTAssertEqual(GroupBubbles.parts(checklistText, isMember: true).flatMap { $0.cards ?? [] }.count, 0)
   }
   /// The person's solid bubbles in a group take the app's green, which keeps white text, white links and inline code,
   /// a white quote and its bar, and a checked box readable; Increase Contrast gives it an edge against the transcript.

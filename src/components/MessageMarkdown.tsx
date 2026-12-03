@@ -21,12 +21,15 @@ import { ReplyCards } from "./ReplyCards";
 import { parseInlineDocument } from "../shared/inline-ui";
 import { InlineUi } from "./InlineUi";
 import { tableRows, tableToCsv, tableToMarkdown } from "./table-export";
+import { Icon } from "./Icon";
+import { Shimmer } from "./Shimmer";
+import { ImageLightbox } from "./ImageLightbox";
 import "./message-markdown.css";
 
 type Highlighter = typeof import("./code-highlight");
 let highlighter: Highlighter | undefined;
 let highlighterLoad: Promise<Highlighter> | undefined;
-const loadHighlighter = () =>
+export const loadCodeHighlighter = () =>
   (highlighterLoad ??= import("./code-highlight")
     .then((module) => (highlighter = module))
     .catch((error) => {
@@ -34,15 +37,27 @@ const loadHighlighter = () =>
       highlighterLoad = undefined;
       throw error;
     }));
+const loadHighlighter = loadCodeHighlighter;
 /** Resets the cached highlighter module between test files in shared workers. */
 export function resetHighlighterForTest() {
   highlighter = undefined;
   highlighterLoad = undefined;
 }
 
+export const CODE_COLLAPSE_THRESHOLD = 24;
+export const CODE_COLLAPSED_LINES = 18;
+
+/** Counts visible lines in a code block, ignoring the trailing newline React Markdown appends. */
+export function codeLineCount(code: string): number {
+  if (!code) return 0;
+  return code.replace(/\n$/, "").split("\n").length;
+}
+
 interface ReplyContextValue {
   text: string;
   inlineUi?: boolean;
+  live?: boolean;
+  readOnlyCards?: boolean;
   actionableIds: Set<string>;
   botId?: string;
   messageId?: string;
@@ -50,6 +65,28 @@ interface ReplyContextValue {
   unavailable?: boolean;
 }
 const ReplyContext = createContext<ReplyContextValue | null>(null);
+function PendingCardPlaceholder({ kind }: { kind: "agent-ui" | "wildbots-html" }) {
+  const label = kind === "agent-ui" ? "Preparing card…" : "Building interactive view…";
+  return (
+    <div
+      className="markdown-pending-card"
+      data-pending-kind={kind}
+      role="status"
+      aria-live="polite"
+      aria-busy="true"
+    >
+      <div className="markdown-pending-label">
+        <Shimmer text={label} />
+      </div>
+      <div className="markdown-pending-bars" aria-hidden="true">
+        <span />
+        <span />
+      </div>
+    </div>
+  );
+}
+
+const READ_ONLY_CARD_TYPES = new Set(["event", "email"]);
 function MessagePre({
   children,
   node,
@@ -67,16 +104,32 @@ function MessagePre({
   const language = child.props.className?.match(/(?:^|\s)language-(\S+)/)?.[1];
   // A streaming fence can contain valid JSON before its closing fence arrives.
   const raw = context?.text.slice(node?.position?.start.offset, node?.position?.end.offset) || "";
-  const fences = /^ {0,3}(`{3,}|~{3,})[^\n]*\n[\s\S]*\n {0,3}(`{3,}|~{3,})[ \t]*$/.exec(raw);
+  const fences = /^ {0,3}(`{3,}|~{3,})[^\n]*\n(?:[\s\S]*\n)? {0,3}(`{3,}|~{3,})[ \t]*$/.exec(raw);
   const closed = fences && fences[1][0] === fences[2][0] && fences[2].length >= fences[1].length;
+  // While streaming, keep unclosed agent-ui / wildbots-html fences behind a calm placeholder card
+  // so raw JSON/HTML never flashes before the closing fence lands.
+  if (context?.live && !closed) {
+    if (language === "wildbots-html" && context.inlineUi) {
+      return <PendingCardPlaceholder kind="wildbots-html" />;
+    }
+    if (language === "agent-ui" && !raw.startsWith(" ")) {
+      return <PendingCardPlaceholder kind="agent-ui" />;
+    }
+  }
   const inline =
     language === "wildbots-html" && context?.inlineUi && closed ? parseInlineDocument(code) : null;
   if (inline) return <InlineUi key={code} document={inline} />;
   const document =
-    language === "agent-ui" && context?.botId && context.messageId
+    language === "agent-ui" &&
+    ((context?.botId && context.messageId) || (context?.readOnlyCards && closed))
       ? parseReplyDocument(code)
       : null;
+  const cardsAllowed =
+    document &&
+    (!context?.readOnlyCards ||
+      document.cards.every((card) => READ_ONLY_CARD_TYPES.has(card.type)));
   return document &&
+    cardsAllowed &&
     context &&
     document.cards.every((card) => context.actionableIds.has(card.id)) ? (
     <ReplyCards
@@ -110,11 +163,20 @@ function CodeBlock({
     state: "idle" | "copying" | "copied" | "failed";
     code: string;
   }>({ state: "idle", code });
+  const [copiedBadge, setCopiedBadge] = useState(false);
+  const badgeTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const [wrapped, setWrapped] = useState(false);
+  const [expanded, setExpanded] = useState(false);
   const copyState = copied.code === code ? copied.state : "idle";
+  const showCopiedBadge = copiedBadge && copyState === "copied";
+  const lineCount = codeLineCount(code);
+  const collapsible = finished && lineCount > CODE_COLLAPSE_THRESHOLD;
+  const collapsed = collapsible && !expanded;
   const highlightable = finished && !!language;
   const [html, setHtml] = useState(() =>
     highlightable && highlighter ? highlighter.highlight(code, language!) : null,
   );
+  useEffect(() => () => clearTimeout(badgeTimer.current), []);
   // A finished block is keyed by its code, so a result can only ever belong to this code.
   useEffect(() => {
     if (!highlightable || html !== null) return;
@@ -129,8 +191,14 @@ function CodeBlock({
   async function copy() {
     const text = code;
     // A copy still pending when the code changes reports nothing, since it copied the older text.
-    const settle = (state: "copied" | "failed") =>
+    const settle = (state: "copied" | "failed") => {
       setCopied((current) => (current.code === text ? { state, code: text } : current));
+      if (state === "copied") {
+        setCopiedBadge(true);
+        clearTimeout(badgeTimer.current);
+        badgeTimer.current = setTimeout(() => setCopiedBadge(false), 2000);
+      }
+    };
     setCopied({ state: "copying", code: text });
     try {
       await navigator.clipboard.writeText(text);
@@ -144,21 +212,63 @@ function CodeBlock({
     <div className="markdown-code-block">
       <div className="markdown-code-header">
         <span className="markdown-code-language">{language || "Code"}</span>
-        <button type="button" onClick={() => void copy()} disabled={copyState === "copying"}>
-          {copyState === "copying" ? "Copying…" : "Copy code"}
-        </button>
+        <div className="markdown-code-actions">
+          <button
+            type="button"
+            className="markdown-code-copy"
+            onClick={() => void copy()}
+            disabled={copyState === "copying"}
+          >
+            {copyState === "copying" ? (
+              "Copying…"
+            ) : showCopiedBadge ? (
+              <>
+                <Icon name="check" size={14} />
+                Copied
+              </>
+            ) : (
+              <>
+                <Icon name="copy" size={14} />
+                Copy code
+              </>
+            )}
+          </button>
+          <button
+            type="button"
+            className="markdown-code-wrap"
+            aria-pressed={wrapped}
+            onClick={() => setWrapped((value) => !value)}
+          >
+            {wrapped ? "Unwrap" : "Wrap"}
+          </button>
+        </div>
       </div>
-      <pre
-        tabIndex={0}
-        role="region"
-        aria-label={language ? `${language} code block` : "Code block"}
-      >
-        {html ? (
-          <code className="hljs" dangerouslySetInnerHTML={{ __html: html }} />
-        ) : (
-          <code>{code}</code>
-        )}
-      </pre>
+      <div className={collapsed ? "markdown-code-body is-collapsed" : "markdown-code-body"}>
+        <pre
+          className={wrapped ? "is-wrapped" : undefined}
+          tabIndex={0}
+          role="region"
+          aria-label={language ? `${language} code block` : "Code block"}
+        >
+          {html ? (
+            <code className="hljs" dangerouslySetInnerHTML={{ __html: html }} />
+          ) : (
+            <code>{code}</code>
+          )}
+        </pre>
+      </div>
+      {collapsible && (
+        <div className="markdown-code-footer">
+          <button
+            type="button"
+            className="markdown-code-toggle"
+            aria-expanded={expanded}
+            onClick={() => setExpanded((value) => !value)}
+          >
+            {expanded ? "Collapse" : `Expand (${lineCount} lines)`}
+          </button>
+        </div>
+      )}
       <span className="markdown-copy-status" role="status">
         {copyState === "copied"
           ? "Code copied."
@@ -184,7 +294,7 @@ export function openableHref(href: string | undefined): href is string {
 
 const FILE_BASE = "https://app.invalid";
 /** Whether `href` resolves, after dot-segment and percent-decoding, to a path under /api/files/. */
-function isSignedFilePath(href: string) {
+export function isSignedFilePath(href: string) {
   if (!href.startsWith("/api/files/")) return false;
   let url: URL;
   try {
@@ -200,6 +310,34 @@ function isSignedFilePath(href: string) {
   return !rest.split("/").some((segment) => segment === "." || segment === "..");
 }
 const localFile = "On the assistant's computer. Ask it to share the file to open it here.";
+
+/** Inline thumbnail for a first-party `/api/files/...` Markdown image, opening an in-app lightbox. */
+function InlineMarkdownImage({ src, alt, title }: { src: string; alt: string; title?: string }) {
+  const [open, setOpen] = useState(false);
+  const [failed, setFailed] = useState(false);
+  if (failed) {
+    return (
+      <a href={src} title={title} target="_blank" rel="noopener noreferrer">
+        {alt ? `Open image: ${alt}` : "Open image"}
+      </a>
+    );
+  }
+  return (
+    <>
+      <button
+        type="button"
+        className="markdown-inline-image"
+        title={title || alt || "View image"}
+        aria-label={alt ? `View image: ${alt}` : "View image"}
+        aria-haspopup="dialog"
+        onClick={() => setOpen(true)}
+      >
+        <img src={src} alt={alt} loading="lazy" decoding="async" onError={() => setFailed(true)} />
+      </button>
+      <ImageLightbox src={src} alt={alt} open={open} onClose={() => setOpen(false)} />
+    </>
+  );
+}
 
 const components: Components = {
   a({ children, href, title }) {
@@ -222,6 +360,9 @@ const components: Components = {
     );
   },
   img({ src, alt, title }) {
+    if (typeof src === "string" && isSignedFilePath(src)) {
+      return <InlineMarkdownImage src={src} alt={alt || ""} title={title} />;
+    }
     return typeof src === "string" && openableHref(src) ? (
       <a href={src} title={title} target="_blank" rel="noopener noreferrer">
         {alt ? `Open image: ${alt}` : "Open image"}
@@ -331,6 +472,11 @@ type MessageMarkdownProps = {
   userId?: string;
   unavailable?: boolean;
   inlineUi?: boolean;
+  /** True while the message is actively streaming; enables pending placeholders for open card/UI fences. */
+  live?: boolean;
+  /** Preserve single line breaks inside prose paragraphs (used for 1:1 user chat messages). */
+  breaks?: boolean;
+  readOnlyCards?: boolean;
 };
 /** Whether a reply's prose sits in bubbles; see bubbleRuns. Classic replies render flat. */
 type ReplyStyle = { bubbles?: boolean };
@@ -352,14 +498,18 @@ export const MessageMarkdown = memo(function MessageMarkdown({
 /**
  * Whether a block can keep its parsed output: true unless something it shows changed. The message
  * ID reaches only reply cards, so a live row saved under Hermes's own ID keeps its parsed blocks
- * unless one holds a card. Every other prop changes the output.
+ * unless one holds a card. `live` only affects unclosed card/UI fences, so settled prose blocks
+ * keep their parsed output when streaming ends.
  */
 export const sameBlock = (a: MessageMarkdownProps, b: MessageMarkdownProps) =>
   a.text === b.text &&
   a.inlineUi === b.inlineUi &&
+  a.breaks === b.breaks &&
+  a.readOnlyCards === b.readOnlyCards &&
   a.botId === b.botId &&
   a.userId === b.userId &&
   a.unavailable === b.unavailable &&
+  (a.live === b.live || !/(?:agent-ui|wildbots-html)/.test(b.text)) &&
   (a.messageId === b.messageId || !/agent-ui/.test(b.text));
 
 /** What a top-level piece of a reply is: prose that reads in a bubble, any other block, or the space between. */
@@ -374,7 +524,39 @@ export interface ReplyPiece {
   node: ReactNode;
 }
 const proseTags = new Set(["p", "ul", "ol", "blockquote", "h1", "h2", "h3", "h4", "h5", "h6"]);
+
+type MdastNode = {
+  type: string;
+  value?: string;
+  children?: MdastNode[];
+};
+const skipBreakNodes = new Set(["code", "inlineCode", "html"]);
+/** Converts single line breaks inside prose text nodes into hard breaks for user chat bubbles. */
+function remarkSoftBreaks() {
+  const visit = (node: MdastNode) => {
+    if (!node.children || skipBreakNodes.has(node.type)) return;
+    const next: MdastNode[] = [];
+    let changed = false;
+    for (const child of node.children) {
+      if (child.type === "text" && typeof child.value === "string" && child.value.includes("\n")) {
+        changed = true;
+        const parts = child.value.split(/\r\n|\r|\n/);
+        parts.forEach((part, index) => {
+          if (part) next.push({ type: "text", value: part });
+          if (index < parts.length - 1) next.push({ type: "break" });
+        });
+      } else {
+        visit(child);
+        next.push(child);
+      }
+    }
+    if (changed) node.children = next;
+  };
+  return visit;
+}
+
 const remarkPlugins = [remarkGfm];
+const remarkPluginsWithBreaks = [remarkGfm, remarkSoftBreaks];
 /** The hast element React Markdown passes to a component it renders, such as a table or an image. */
 const tagOf = (element: ReactElement) =>
   typeof element.type === "string"
@@ -424,17 +606,27 @@ export function parseBlock({
   userId,
   unavailable,
   inlineUi = false,
+  live = false,
+  breaks = false,
+  readOnlyCards = false,
 }: MessageMarkdownProps): ReplyPiece[] {
   const context: ReplyContextValue = {
     text,
     inlineUi,
+    live,
+    readOnlyCards,
     actionableIds: new Set(replyCardsFromText(text).map((card) => card.id)),
     botId,
     messageId,
     userId,
     unavailable,
   };
-  const root = Markdown({ children: text, skipHtml: true, remarkPlugins, components });
+  const root = Markdown({
+    children: text,
+    skipHtml: true,
+    remarkPlugins: breaks ? remarkPluginsWithBreaks : remarkPlugins,
+    components,
+  });
   const children = (root.props as { children?: ReactNode }).children;
   return ([] as ReactNode[])
     .concat(children)
@@ -487,9 +679,19 @@ type Parsed = { props: MessageMarkdownProps; pieces: ReplyPiece[] };
  */
 function useParsedBlocks(texts: string[], props: MessageMarkdownProps): Parsed[] {
   const kept = useRef<Parsed[]>([]);
-  const { botId, messageId, userId, unavailable, inlineUi } = props;
+  const { botId, messageId, userId, unavailable, inlineUi, live, breaks, readOnlyCards } = props;
   const parsed = texts.map((text, index) => {
-    const block = { text, botId, messageId, userId, unavailable, inlineUi };
+    const block = {
+      text,
+      botId,
+      messageId,
+      userId,
+      unavailable,
+      inlineUi,
+      live,
+      breaks,
+      readOnlyCards,
+    };
     const old = kept.current[index];
     return old && sameBlock(old.props, block) ? old : { props: block, pieces: parseBlock(block) };
   });
@@ -546,14 +748,17 @@ const anyFence = /^[ \t]*(?:`{3,}|~{3,})/;
 // A quote or list marker ahead of a line's content.
 const containerMarker = String.raw`[ \t]*(?:>|(?:[-*+]|\d{1,9}[.)])(?:[ \t]|$))`;
 /**
- * Lines anywhere in a reply that the splitter cannot follow. Reply cards and inline pages are judged
- * together. A fence behind a quote or list marker is invisible to the fence tracker below, which
- * would then pair its indented closing line with the next fence and skip what lies between.
+ * Lines anywhere in a reply that the splitter cannot follow. A fence behind a quote or list marker
+ * is invisible to the fence tracker below, which would then pair its indented closing line with
+ * the next fence and skip what lies between.
  */
-const wholeReply = new RegExp(
-  String.raw`^ {0,3}(?:\`{3,}|~{3,})\s*(?:agent-ui|wildbots-html)\b|^(?:${containerMarker})+[ \t]*(?:\`{3,}|~{3,})`,
-  "m",
-);
+const wholeReply = new RegExp(String.raw`^(?:${containerMarker})+[ \t]*(?:\`{3,}|~{3,})`, "m");
+/**
+ * An `agent-ui` fence opener at the margin. All `agent-ui` fences in a reply are validated
+ * together (unique IDs, max 8 cards), so once one opens we keep everything from its block to the
+ * end in one tail block, while earlier settled paragraphs keep their incremental blocks.
+ */
+const cardFenceOpener = /^ {0,3}(?:`{3,}|~{3,})[ \t]*agent-ui\b/;
 /**
  * Lines outside code fences that make one block depend on another. A reference-link or footnote
  * definition resolves uses anywhere in the reply; a use without one is literal text in both parses,
@@ -573,13 +778,11 @@ const indent = (line: string) => {
  * Splits a reply that is still arriving into blocks that are finished and the one still growing,
  * so each update parses only the last. Splits fall on blank lines outside code fences that are
  * followed by a line at the margin, which starts a new block, unless that line is a list item,
- * which may continue a loose list above it. Returns null when a rule spans the whole reply
- * (`wholeReply` anywhere, `spansReply` outside fences) or when a fence may close where the
- * tracker cannot see: a fence indented by up to three spaces may sit in a list item, which ends,
- * closing the fence, at a line indented less than the item's content. A fence indented four or
- * more after a list has started may open inside an item, where the tracker cannot follow it, so
- * that parses whole too. Inside a fence the other lines are code, so a code-heavy reply keeps
- * its blocks.
+ * which may continue a loose list above it. Settled paragraphs before an `agent-ui` or
+ * `wildbots-html` fence still split incrementally; once an `agent-ui` fence opens, it and anything
+ * after it stay in the final block so multi-block card validation stays intact. Returns null when
+ * a rule spans the whole reply (`wholeReply` anywhere, `spansReply` outside fences) or when a
+ * fence may close where the tracker cannot see.
  */
 export function streamingBlocks(text: string): string[] | null {
   if (wholeReply.test(text)) return null;
@@ -600,7 +803,8 @@ export function streamingBlocks(text: string): string[] | null {
   let start = 0,
     open: string | undefined,
     openIndent = 0,
-    listed = false;
+    listed = false,
+    lockTail = false;
   for (let index = 0; index < lines.length; index++) {
     const line = lines[index];
     if (open && !blank(line) && indent(line) < openIndent) return null;
@@ -608,8 +812,10 @@ export function streamingBlocks(text: string): string[] | null {
     if (!open && listed && indent(line) > 3 && anyFence.test(line)) return null;
     const marker = fence.exec(line)?.[1];
     if (marker) {
-      if (!open) [open, openIndent] = [marker, indent(line)];
-      else if (
+      if (!open) {
+        [open, openIndent] = [marker, indent(line)];
+        if (cardFenceOpener.test(line)) lockTail = true;
+      } else if (
         marker[0] === open[0] &&
         marker.length >= open.length &&
         blank(line.slice(line.indexOf(marker) + marker.length))
@@ -620,6 +826,7 @@ export function streamingBlocks(text: string): string[] | null {
     if (!open && spansReply.test(line)) return null;
     const next = lines[index + 1];
     if (
+      lockTail ||
       open ||
       !blank(line) ||
       index === start ||
@@ -668,7 +875,7 @@ export const ReplyMarkdown = memo(function ReplyMarkdown({
   if (!wasLive.current) return <MessageMarkdown {...props} />;
   return (
     <>
-      <StreamingMarkdown {...props} />
+      <StreamingMarkdown {...props} live={live} />
       {live && <span className="streaming-caret" aria-hidden="true" />}
     </>
   );

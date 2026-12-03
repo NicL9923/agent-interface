@@ -31,17 +31,29 @@ struct ReplyCard: Decodable, Identifiable {
 }
 struct ReplyCardDocument: Decodable { var version: Int; var cards: [ReplyCard] }
 struct ReplyCardState: Codable, Equatable { var checkedIds: [String] = []; var notes: [String: String] = [:] }
+enum PendingCardKind: Equatable {
+  case card
+  case interactiveView
+  var label: String {
+    switch self {
+    case .card: "Preparing card…"
+    case .interactiveView: "Building interactive view…"
+    }
+  }
+}
 struct ReplyContentPart: Identifiable {
   var id: Int
   var markdown: String?
   var cards: [ReplyCard]?
   var inline: InlineDocument?
+  var pending: PendingCardKind?
 }
 enum ReplyCards {
   static func spokenText(_ text: String) -> String {
     parse(text).map { part in
       if let prose = part.markdown { return prose }
       if let inline = part.inline { return inline.title }
+      if part.pending != nil { return "" }
       return (part.cards ?? []).map { card in
         ([card.title] + (card.items ?? []).map { $0.text ?? $0.title ?? "" } + [card.subject].compactMap { $0 }
           + (card.fields ?? []).map(\.label)).joined(separator: ". ")
@@ -50,13 +62,24 @@ enum ReplyCards {
   }
   /// Splits a reply into prose, cards and, when `inlineUi` allows it, inline UI. Without it a
   /// wildbots-html fence stays a code block, as the web shows it outside assistant replies.
+  /// When `readOnlyOnly` is true (e.g. group assistant messages), only stateless read-only cards
+  /// (`event` and `email`) render as cards; stateful cards remain code blocks.
   /// Messages render on every update, so results are reused like MarkdownCache's blocks. A reply
-  /// still streaming changes with every patch, so it is not `cached`.
-  static func parse(_ text: String, inlineUi: Bool = true, cached: Bool = true) -> [ReplyContentPart] {
-    guard cached else { return parseFresh(text, inlineUi: inlineUi) }
-    let key = ((inlineUi ? "1" : "0") + text) as NSString
+  /// still streaming changes with every patch, so it is not `cached`, and unclosed `agent-ui` /
+  /// `wildbots-html` fences emit `.pending` placeholders instead of flashing raw JSON/HTML.
+  static func parse(
+    _ text: String,
+    inlineUi: Bool = true,
+    cached: Bool = true,
+    streaming: Bool = false,
+    readOnlyOnly: Bool = false
+  ) -> [ReplyContentPart] {
+    guard cached && !streaming else {
+      return parseFresh(text, inlineUi: inlineUi, streaming: streaming, readOnlyOnly: readOnlyOnly)
+    }
+    let key = ((inlineUi ? "1" : "0") + (readOnlyOnly ? "R" : "A") + text) as NSString
     if let cached = parsed.object(forKey: key) { return cached.parts }
-    let parts = parseFresh(text, inlineUi: inlineUi)
+    let parts = parseFresh(text, inlineUi: inlineUi, streaming: false, readOnlyOnly: readOnlyOnly)
     // A large reply still renders, but cannot evict every ordinary answer from the cache.
     if text.utf16.count <= 100_000 { parsed.setObject(Parsed(parts), forKey: key, cost: text.utf16.count * 2) }
     return parts
@@ -73,12 +96,28 @@ enum ReplyCards {
     return cache
   }()
   static func clearCache() { parsed.removeAllObjects() }
-  static func parseFresh(_ text: String, inlineUi: Bool = true) -> [ReplyContentPart] {
+  private static let readOnlyCardTypes: Set<String> = ["event", "email"]
+  static func parseFresh(
+    _ text: String,
+    inlineUi: Bool = true,
+    streaming: Bool = false,
+    readOnlyOnly: Bool = false
+  ) -> [ReplyContentPart] {
     guard text.utf16.count <= 200_000 else { return [.init(id: 0, markdown: text)] }
     var parts: [ReplyContentPart] = []
     var cursor = text.startIndex
-    for block in fencedBlocks(text) {
+    for block in fencedBlocks(text, includeUnclosed: streaming) {
       let whole = block.whole, payload = block.payload
+      if !block.closed {
+        if block.language == "wildbots-html" && inlineUi {
+          if cursor < whole.lowerBound { parts.append(.init(id: parts.count, markdown: String(text[cursor..<whole.lowerBound]))) }
+          parts.append(.init(id: parts.count, pending: .interactiveView)); cursor = whole.upperBound
+        } else if block.language == "agent-ui" && text[whole.lowerBound] != " " {
+          if cursor < whole.lowerBound { parts.append(.init(id: parts.count, markdown: String(text[cursor..<whole.lowerBound]))) }
+          parts.append(.init(id: parts.count, pending: .card)); cursor = whole.upperBound
+        }
+        continue
+      }
       if block.language == "wildbots-html" {
         guard inlineUi, let doc = InlineDocument.parse(String(text[payload])) else { continue }
         if cursor < whole.lowerBound { parts.append(.init(id: parts.count, markdown: String(text[cursor..<whole.lowerBound]))) }
@@ -91,6 +130,7 @@ enum ReplyCards {
       guard
         let data = String(text[payload]).data(using: .utf8), strictJSON(data),
         let doc = try? JSONDecoder().decode(ReplyCardDocument.self, from: data), valid(doc) else { continue }
+      if readOnlyOnly && !doc.cards.allSatisfy({ readOnlyCardTypes.contains($0.type) }) { continue }
       if cursor < whole.lowerBound { parts.append(.init(id: parts.count, markdown: String(text[cursor..<whole.lowerBound]))) }
       parts.append(.init(id: parts.count, cards: doc.cards.map(ReplyActionRules.normalized))); cursor = whole.upperBound
     }
@@ -99,9 +139,9 @@ enum ReplyCards {
     guard cards.count <= 8, Set(cards.map(\.id)).count == cards.count else { return [.init(id: 0, markdown: text)] }
     return parts
   }
-  struct Fence { var whole: Range<String.Index>; var payload: Range<String.Index>; var language: String }
+  struct Fence { var whole: Range<String.Index>; var payload: Range<String.Index>; var language: String; var closed: Bool = true }
   // Scan all code fences so an example nested inside a longer fence stays code.
-  static func fencedBlocks(_ text: String) -> [Fence] {
+  static func fencedBlocks(_ text: String, includeUnclosed: Bool = false) -> [Fence] {
     // Most replies have no fence at all, and every opening needs three of a kind.
     guard text.contains("```") || text.contains("~~~") else { return [] }
     var result: [Fence] = []
@@ -114,7 +154,7 @@ enum ReplyCards {
       let range = NSRange(line.startIndex..., in: line)
       if let current = active {
         if current.closing.firstMatch(in: line, range: range) != nil {
-          result.append(Fence(whole: current.start..<next, payload: current.payload..<cursor, language: current.language))
+          result.append(Fence(whole: current.start..<next, payload: current.payload..<cursor, language: current.language, closed: true))
           active = nil
         }
       } else if let match = opening.firstMatch(in: line, range: range), let delimiterRange = Range(match.range(at: 1), in: line), let languageRange = Range(match.range(at: 2), in: line) {
@@ -122,6 +162,9 @@ enum ReplyCards {
         active = (cursor, next, String(line[languageRange]).trimmingCharacters(in: .whitespaces), closing(delimiter))
       }
       cursor = next
+    }
+    if includeUnclosed, let current = active {
+      result.append(Fence(whole: current.start..<text.endIndex, payload: current.payload..<text.endIndex, language: current.language, closed: false))
     }
     return result
   }
@@ -200,11 +243,66 @@ enum ReplyCards {
     value.range(of: "(?:Z|[+-][0-9]{2}:[0-9]{2})$", options: .regularExpression) != nil && ServerDate.parse(value) != nil
   }
   static func safeLink(_ value: String) -> Bool { guard let url = URL(string: value), let host = url.host, !host.isEmpty else { return false }; return ["http", "https"].contains(url.scheme?.lowercased() ?? "") }
+  /// Whether the person has checked at least one item or added a non-empty note on this card.
+  static func hasProgress(card: ReplyCard, state: ReplyCardState) -> Bool {
+    let items = card.items ?? []
+    if card.type == "checklist" {
+      let ids = Set(items.map(\.id))
+      return state.checkedIds.contains { ids.contains($0) }
+    }
+    if card.type == "itinerary" {
+      return items.contains { !(state.notes[$0.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    }
+    return false
+  }
+  /// Formats checked/unchecked items or itinerary notes for sharing back to the assistant in the composer.
+  static func progressText(card: ReplyCard, state: ReplyCardState) -> String {
+    let items = card.items ?? []
+    if card.type == "checklist" {
+      let checked = Set(state.checkedIds)
+      let done = items.filter { checked.contains($0.id) }.count
+      let lines = items.map { "- [\(checked.contains($0.id) ? "x" : " ")] \($0.text ?? "")" }
+      return (["Update on \"\(card.title)\" (\(done)/\(items.count) done):"] + lines).joined(separator: "\n")
+    }
+    let notes: [String] = items.flatMap { item -> [String] in
+      let note = (state.notes[item.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !note.isEmpty else { return [] }
+      let heading = item.time.map { "\(item.title ?? "") (\($0))" } ?? (item.title ?? "")
+      if note.contains("\n") {
+        let lines = note.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n").components(separatedBy: "\n")
+        return ["- \(heading):"] + lines.map { "  " + $0 }
+      }
+      return ["- \(heading): \(note)"]
+    }
+    return (["Notes on \"\(card.title)\":"] + notes).joined(separator: "\n")
+  }
+}
+
+/// Calm shimmer placeholder card shown while an `agent-ui` or `wildbots-html` fence streams in.
+struct PendingCardPlaceholderView: View {
+  var kind: PendingCardKind
+  @Environment(\.colorScheme) private var scheme
+  var body: some View {
+    VStack(alignment: .leading, spacing: 10) {
+      ShimmerText(text: kind.label, moving: true)
+      RoundedRectangle(cornerRadius: 5).fill(Palette.line.opacity(0.55)).frame(height: 10).frame(maxWidth: 220)
+        .accessibilityHidden(true)
+      RoundedRectangle(cornerRadius: 5).fill(Palette.line.opacity(0.4)).frame(height: 10).frame(maxWidth: 140)
+        .accessibilityHidden(true)
+    }
+    .padding(14)
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .background(Palette.raised(scheme), in: RoundedRectangle(cornerRadius: 14))
+    .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Palette.line))
+    .accessibilityElement(children: .combine)
+    .accessibilityLabel(kind.label)
+    .accessibilityIdentifier(kind == .card ? "pendingCardPlaceholder" : "pendingInlineUiPlaceholder")
+  }
 }
 
 /// A message's text as the web's conversation shows it: replies, meaning the assistant's and
 /// scheduled deliveries, are Markdown with reply cards, and only the assistant's may carry inline
-/// UI. Everything else, such as a person's message, is plain text.
+/// UI. A person's own 1:1 message also renders Markdown inside `PersonBubble` (matching web & group chats).
 struct ReplyContentView: View {
   var message: Message
   /// Set for an assistant answer in the bubbles style: whether this message ends the reply, so its
@@ -213,19 +311,24 @@ struct ReplyContentView: View {
   var body: some View {
     if message.isReply {
       let streaming = message.id.hasSuffix("-inflight")
-      let parts = ReplyCards.parse(message.text, inlineUi: message.role == "assistant" && !message.isProgressLine, cached: !streaming)
+      let parts = ReplyCards.parse(
+        message.text,
+        inlineUi: message.role == "assistant" && !message.isProgressLine,
+        cached: !streaming,
+        streaming: streaming)
       if let endsReply = bubbles {
         BubbledReplyView(segments: ReplyBubbles.segments(parts, streaming: streaming), messageId: message.id, endsReply: endsReply)
       } else {
         ForEach(parts) { part in
           if let markdown = part.markdown { MarkdownView(text: markdown, streaming: streaming) }
+          if let pending = part.pending { PendingCardPlaceholderView(kind: pending) }
           if let inline = part.inline { InlineUiView(document: inline) }
           if let cards = part.cards { ForEach(cards) { card in InteractiveReplyCard(card: card, messageId: message.id) } }
         }
       }
-    } else {
-      // Hugs its words, so the person's bubble does too.
-      Text(message.text).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+    } else if !message.text.isEmpty {
+      // Hugs its words, so the person's bubble does too, while rendering Markdown quotes, links, emphasis and code.
+      MarkdownView(text: message.text, softBreaks: true, hugsContent: true)
     }
   }
 }
@@ -279,6 +382,13 @@ struct InteractiveReplyCard: View {
               Label(item.text ?? "", systemImage: draft.checkedIds.contains(item.id) ? "checkmark.circle.fill" : "circle").frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 8)
             }.buttonStyle(.plain).accessibilityIdentifier("checklist.\(card.id).\(item.id)").accessibilityValue(draft.checkedIds.contains(item.id) ? "Checked" : "Unchecked").disabled(busy || status == .failed)
           } else { itineraryItem(item) }
+        }
+        if ReplyCards.hasProgress(card: card, state: draft), store != nil {
+          Button {
+            store?.addDraftText(ReplyCards.progressText(card: card, state: draft), announcement: "Added your update to your draft.")
+          } label: {
+            Label("Share update", systemImage: "paperplane")
+          }.buttonStyle(.bordered).accessibilityIdentifier("cardShareUpdate.\(card.id)")
         }
         Text("Checks and notes are saved for your account. The assistant's proposal stays in the conversation.").font(.caption).foregroundStyle(.secondary)
         if status == .loading && error == nil { ProgressView("Loading saved choices…") }

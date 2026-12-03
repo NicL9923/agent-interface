@@ -50,6 +50,49 @@ export function exchangeDisplay(message: Message): Message[] {
 }
 /** Opens another assistant's chat from a transcript; App.tsx listens. */
 export const OPEN_CHAT_EVENT = "wildbots:open-chat";
+export type OpenChatDetail = {
+  botId: string;
+  snippet?: string;
+  createdAt?: string;
+};
+/** Finds the best matching loaded exchange message for a deep-link hint. */
+export function findExchangeMatch(
+  messages: readonly Message[],
+  hint: { snippet?: string; createdAt?: string },
+): Message | undefined {
+  const needle = hint.snippet?.replace(/\s+/g, " ").trim().toLocaleLowerCase().slice(0, 80) ?? "";
+  const hintTime = hint.createdAt ? Date.parse(hint.createdAt) : NaN;
+  const closest = (candidates: Message[]) => {
+    if (candidates.length <= 1 || !Number.isFinite(hintTime)) return candidates[0];
+    return [...candidates].sort((a, b) => {
+      const da = a.createdAt ? Math.abs(Date.parse(a.createdAt) - hintTime) : Infinity;
+      const db = b.createdAt ? Math.abs(Date.parse(b.createdAt) - hintTime) : Infinity;
+      return da - db;
+    })[0];
+  };
+  if (needle.length >= 4) {
+    const matches = messages.filter((message) => {
+      const envelopeText = agentEnvelope(message)?.text ?? "";
+      const hay = `${envelopeText}\n${message.text}\n${message.toolCall?.arguments ?? ""}`
+        .replace(/\s+/g, " ")
+        .toLocaleLowerCase();
+      return hay.includes(needle);
+    });
+    if (matches.length) {
+      const exchanges = matches.filter(isAgentExchange);
+      return closest(exchanges.length ? exchanges : matches);
+    }
+  }
+  if (Number.isFinite(hintTime)) {
+    const nearby = messages.filter((message) => {
+      if (!isAgentExchange(message) || !message.createdAt) return false;
+      const time = Date.parse(message.createdAt);
+      return Number.isFinite(time) && Math.abs(time - hintTime) <= 60_000;
+    });
+    if (nearby.length) return closest(nearby);
+  }
+  return undefined;
+}
 /** This person's assistants and the open chat, so a handoff deep in a turn's fold can offer the other chat. */
 export const ExchangeBots = createContext<{ bots: Bot[]; currentBotId: string }>({
   bots: [],
@@ -199,11 +242,20 @@ export function AgentExchange({ message, recipient }: { message: Message; recipi
     bots,
     currentBotId,
   );
+  const snippet = (incoming?.text ?? body ?? message.text ?? "").trim().slice(0, 120);
   const open = partner && (
     <Button
       className="agent-exchange-open min-h-9"
       onClick={() =>
-        window.dispatchEvent(new CustomEvent(OPEN_CHAT_EVENT, { detail: { botId: partner.id } }))
+        window.dispatchEvent(
+          new CustomEvent<OpenChatDetail>(OPEN_CHAT_EVENT, {
+            detail: {
+              botId: partner.id,
+              ...(snippet ? { snippet } : {}),
+              ...(message.createdAt ? { createdAt: message.createdAt } : {}),
+            },
+          }),
+        )
       }
     >
       Open {partner.name}'s chat

@@ -512,6 +512,8 @@ struct StarterActionsView: View {
 }
 struct ActionReceiptView:View {
   var call:ToolCall
+  var inspectedCall: InspectedToolCall? = nil
+  @State private var expanded = false
   private var result:[String:Any] { (call.result?.data(using:.utf8)).flatMap { try? JSONSerialization.jsonObject(with:$0) as? [String:Any] } ?? [:] }
   var label:String {
     if call.status=="failed" || result["success"] as? Bool == false || result["ok"] as? Bool == false || result["error"] != nil || (result["exit_code"] as? Int).map({$0 != 0}) == true { return "Tool failed" }
@@ -519,7 +521,7 @@ struct ActionReceiptView:View {
     return result["success"] as? Bool == true || result["ok"] as? Bool == true ? "Tool reported success" : "Tool finished"
   }
   var body:some View {
-    DisclosureGroup("\(label) · \(call.name)") {
+    DisclosureGroup("\(label) · \(call.name)", isExpanded: $expanded) {
       Text("Outcome reported by the tool. Review its result to confirm what changed.").font(.caption).foregroundStyle(Palette.muted)
       ToolOutputView(text: call.error ?? call.result ?? "No outcome was reported.", label: "Result from \(call.name)").font(.footnote)
       ForEach(["url", "html_url", "web_url", "link"], id: \.self) { key in
@@ -528,5 +530,9 @@ struct ActionReceiptView:View {
         }
       }
     }.padding(12).background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
+      .id("tool-call-\(call.id)")
+      .onChange(of: inspectedCall, initial: true) { _, target in
+        if target?.callId == call.id { expanded = true }
+      }
   }
 }

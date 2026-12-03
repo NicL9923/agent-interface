@@ -93,6 +93,7 @@ const paths = {
   play: "M8 5.5v13l10.5-6.5Z",
   pencil: "M4.5 19.5l1-4.2L15.8 5a2 2 0 0 1 2.9 0l.3.3a2 2 0 0 1 0 2.9L8.7 18.5ZM13.8 7l3.2 3.2",
   mail: "M3.5 6h17v12h-17ZM4 6.5l8 6.5 8-6.5",
+  expand: "M15 4h5v5M20 4l-6 6M9 20H4v-5M4 20l6-6",
 } as const;
 export type IconName = keyof typeof paths;
 const filledIcons: IconName[] = ["stop", "play"];

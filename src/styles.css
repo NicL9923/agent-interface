@@ -505,6 +505,13 @@
   .composer .voice-actions {
     grid-area: voice;
   }
+  .composer .composer-send-actions {
+    grid-area: send;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    justify-self: end;
+  }
   .composer .voice-panel {
     grid-area: panel;
   }

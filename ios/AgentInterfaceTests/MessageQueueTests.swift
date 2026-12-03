@@ -1,7 +1,7 @@
 import XCTest
 @testable import AgentInterface
 
-/// The same reorder targets as `QueuePanel` on the web (tests/queue-panel-ui.test.ts).
+/// The same reorder targets and queue helpers as `QueuePanel` on the web (tests/queue-panel-ui.test.ts).
 @MainActor final class MessageQueueTests: XCTestCase {
   func testMovingOnePlaceNamesTheMessageToGoInFrontOf() {
     let control = MessageQueueController()
@@ -14,5 +14,72 @@ import XCTest
     let encoded = { (value: QueueReorder) in try JSONSerialization.jsonObject(with: JSONEncoder().encode(value)) as? [String: Any] ?? [:] }
     XCTAssertTrue(try encoded(QueueReorder(beforeItemId: nil))["beforeItemId"] is NSNull)
     XCTAssertEqual(try encoded(QueueReorder(beforeItemId: "a"))["beforeItemId"] as? String, "a")
+  }
+  func testLongTextAndAttachmentClassificationMatchWeb() {
+    XCTAssertFalse(MessageQueueRules.isLongText("Short follow-up"))
+    XCTAssertFalse(MessageQueueRules.isLongText("Line one\nLine two"))
+    XCTAssertTrue(MessageQueueRules.isLongText("Line one\nLine two\nLine three"))
+    XCTAssertTrue(MessageQueueRules.isLongText(String(repeating: "a", count: MessageQueueRules.longTextCharacters + 1)))
+
+    XCTAssertEqual(MessageQueueRules.attachmentSymbol(for: "image/png"), "photo")
+    XCTAssertEqual(MessageQueueRules.attachmentSymbol(for: "video/mp4"), "film")
+    XCTAssertEqual(MessageQueueRules.attachmentSymbol(for: "audio/mpeg"), "waveform")
+    XCTAssertEqual(MessageQueueRules.attachmentSymbol(for: "application/pdf"), "doc.text")
+    XCTAssertEqual(MessageQueueRules.attachmentSymbol(for: "text/plain"), "doc.text")
+    XCTAssertEqual(MessageQueueRules.attachmentSymbol(for: "application/octet-stream"), "paperclip")
+
+    XCTAssertEqual(MessageQueueRules.attachmentKind(for: "image/jpeg"), "Image")
+    XCTAssertEqual(MessageQueueRules.attachmentKind(for: "application/pdf"), "PDF")
+    XCTAssertEqual(MessageQueueRules.attachmentKind(for: "text/markdown"), "Text")
+    XCTAssertEqual(MessageQueueRules.attachmentKind(for: "application/zip"), "File")
+  }
+  nonisolated private static func makeClearAllServer() -> FakeServer {
+    final class Remaining: @unchecked Sendable {
+      private let lock = NSLock()
+      private var ids = ["a", "b", "c"]
+      func remove(_ id: String) -> [String] {
+        lock.withLock {
+          ids.removeAll { $0 == id }
+          return ids
+        }
+      }
+    }
+    let remaining = Remaining()
+    return FakeServer { request in
+      guard request.httpMethod == "DELETE", let id = request.url?.lastPathComponent else {
+        return FakeServer.Reply(status: 404, body: #"{"error":"not found"}"#)
+      }
+      if id == "a" {
+        // First item started running before Clear all reached it.
+        return FakeServer.Reply(status: 409, body: #"{"error":"Queue item is running."}"#)
+      }
+      let next = remaining.remove(id)
+      let json = next.map { #"{"id":"\#($0)","text":"Message \#($0)"}"# }.joined(separator: ",")
+      return FakeServer.Reply(status: 200, body: #"{"items":[\#(json)]}"#)
+    }
+  }
+  func testClearAllCancelsBackToFrontAndSkipsAlreadyStartedItems() async {
+    let server = Self.makeClearAllServer()
+    let control = MessageQueueController()
+    control.items = ["a", "b", "c"].map { QueuedMessage(id: $0, text: "Message \($0)") }
+    let ok = await control.clearAll(server.api(), botId: "ranch")
+    XCTAssertTrue(ok)
+    XCTAssertEqual(server.requests.compactMap { $0.url?.lastPathComponent }, ["c", "b", "a"])
+    XCTAssertEqual(control.items.map(\.id), ["a"])
+    XCTAssertNil(control.error)
+  }
+  func testMoveQueuedMessageToDraftAppendsTextAndDeduplicatesAttachments() {
+    let store = AppStore()
+    store.selectedBotId = "ranch"
+    store.draftReady = true
+    let existingFile = FileRef(id: "f1", name: "photo.png", mime: "image/png")
+    let addedFile = FileRef(id: "f2", name: "notes.pdf", mime: "application/pdf")
+    store.draft = Draft(text: "Existing draft", attachments: [existingFile])
+    let item = QueuedMessage(id: "q1", text: "Queued follow-up", attachments: [existingFile, addedFile])
+
+    let skipped = store.moveQueuedMessageToDraft(item)
+    XCTAssertEqual(skipped, 0)
+    XCTAssertEqual(store.draft.text, "Existing draft\n\nQueued follow-up")
+    XCTAssertEqual(store.draft.attachments.map(\.id), ["f1", "f2"])
   }
 }

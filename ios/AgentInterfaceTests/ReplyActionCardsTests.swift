@@ -238,4 +238,40 @@ final class ReplyActionCardsTests: XCTestCase {
       XCTAssertEqual(ModelNames.format(slug), name, slug)
     }
   }
+
+  func testChecklistAndItineraryProgressFormattingMatchesTheWeb() throws {
+    let checklist = try XCTUnwrap(cards([[
+      "id": "groceries", "type": "checklist", "title": "Groceries",
+      "items": [["id": "milk", "text": "Milk"], ["id": "eggs", "text": "Eggs"]],
+    ]])?.first)
+    XCTAssertFalse(ReplyCards.hasProgress(card: checklist, state: ReplyCardState()))
+    let checkedState = ReplyCardState(checkedIds: ["milk"], notes: [:])
+    XCTAssertTrue(ReplyCards.hasProgress(card: checklist, state: checkedState))
+    XCTAssertEqual(
+      ReplyCards.progressText(card: checklist, state: checkedState),
+      "Update on \"Groceries\" (1/2 done):\n- [x] Milk\n- [ ] Eggs"
+    )
+
+    let itinerary = try XCTUnwrap(cards([[
+      "id": "trip", "type": "itinerary", "title": "Day 1",
+      "items": [
+        ["id": "stop1", "title": "Museum", "time": "10 AM"],
+        ["id": "stop2", "title": "Lunch"],
+      ],
+    ]])?.first)
+    XCTAssertFalse(ReplyCards.hasProgress(card: itinerary, state: ReplyCardState(checkedIds: [], notes: ["stop1": "   "])))
+    let notedState = ReplyCardState(checkedIds: [], notes: ["stop1": "Book tickets early", "stop2": "Line 1\nLine 2"])
+    XCTAssertTrue(ReplyCards.hasProgress(card: itinerary, state: notedState))
+    XCTAssertEqual(
+      ReplyCards.progressText(card: itinerary, state: notedState),
+      "Notes on \"Day 1\":\n- Museum (10 AM): Book tickets early\n- Lunch:\n  Line 1\n  Line 2"
+    )
+  }
+
+  func testInlineDraftSanitizationStripsControlCharactersAndCapsLength() {
+    XCTAssertNil(InlineDocument.sanitizeDraft("   \u{0000}\u{0007}  "))
+    XCTAssertEqual(InlineDocument.sanitizeDraft("  Hello\u{0000}\n\tWorld\u{007F}  "), "Hello\n\tWorld")
+    let huge = String(repeating: "a", count: InlineDocument.maxDraftLength + 500)
+    XCTAssertEqual(InlineDocument.sanitizeDraft(huge)?.count, InlineDocument.maxDraftLength)
+  }
 }

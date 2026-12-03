@@ -28,10 +28,11 @@ extension FileRef {
 }
 
 /// A file in the conversation and how it got there, as the web's Artifacts panel lists it.
-struct Artifact: Identifiable, Equatable {
-  enum Source: String { case generated = "Generated", shared = "Shared", artifact = "Artifact" }
+struct Artifact: Identifiable, Equatable, Hashable {
+  enum Source: String, Hashable { case generated = "Generated", shared = "Shared", artifact = "Artifact" }
   var file: FileRef
   var source: Source
+  var messageId: String? = nil
   var id: String { file.id }
 }
 enum ArtifactKind: String, CaseIterable, Identifiable {
@@ -80,13 +81,16 @@ enum Artifacts {
     guard let conversation else { return [] }
     var order: [String] = []
     var byId: [String: Artifact] = [:]
+    var messageRoles: [String: String?] = [:]
     func set(_ artifact: Artifact) {
       if byId[artifact.id] == nil { order.append(artifact.id) }
       byId[artifact.id] = artifact
     }
-    for message in earlier { for file in message.files ?? [] { set(Artifact(file: file, source: .artifact)) } }
+    for message in earlier { for file in message.files ?? [] { set(Artifact(file: file, source: .artifact, messageId: message.id)) } }
     for file in conversation.files where byId[file.id] == nil { set(Artifact(file: file, source: .artifact)) }
-    let messages = earlier.map { (role: $0.role, files: $0.files) } + conversation.messages.map { (role: Optional($0.role), files: $0.files) }
+    let messages: [(id: String?, role: String?, files: [FileRef]?)] =
+      earlier.map { (id: Optional($0.id), role: $0.role, files: $0.files) }
+      + conversation.messages.map { (id: Optional($0.id), role: Optional($0.role), files: $0.files) }
     for message in messages {
       for file in message.files ?? [] {
         let previous = byId[file.id]
@@ -97,7 +101,14 @@ enum Artifacts {
         if let known = previous?.file {
           merged = FileRef(id: known.id, name: known.name, mime: known.mime, size: known.size ?? file.size, url: known.url ?? file.url)
         }
-        set(Artifact(file: merged, source: source))
+        let prevRole = messageRoles[file.id] ?? nil
+        let visibleRole = message.role == "user" || message.role == "assistant"
+        var messageId = previous?.messageId
+        if let id = message.id, !id.isEmpty, messageId == nil || (prevRole == "tool" && visibleRole) {
+          messageId = id
+          messageRoles[file.id] = message.role
+        }
+        set(Artifact(file: merged, source: source, messageId: messageId))
       }
     }
     return order.compactMap { byId[$0] }
@@ -158,11 +169,52 @@ enum Artifacts {
       (query.isEmpty || $0.file.name.lowercased().contains(query)) && (kind == .all || ArtifactKind.of($0.file) == kind)
     }
   }
+  /// Maximum text preview size (256 KB, matching the web's `textPreviewLimit`).
+  static let textPreviewLimit = 256 * 1024
+  private static let extensionLanguage: [String: String] = [
+    "ts": "ts", "mts": "ts", "cts": "ts", "tsx": "ts",
+    "js": "js", "mjs": "js", "cjs": "js", "jsx": "js",
+    "json": "json", "jsonc": "json", "json5": "json",
+    "py": "python", "swift": "swift", "rs": "rust", "go": "go",
+    "java": "java", "kt": "kotlin", "kts": "kotlin", "rb": "ruby",
+    "c": "c", "h": "c", "cpp": "cpp", "cc": "cpp", "cxx": "cpp", "hpp": "cpp",
+    "css": "css", "scss": "css", "less": "css",
+    "html": "html", "htm": "html", "xml": "xml", "svg": "xml", "plist": "xml",
+    "yml": "yaml", "yaml": "yaml",
+    "sh": "bash", "bash": "bash", "zsh": "bash",
+    "sql": "sql", "diff": "diff", "patch": "diff",
+  ]
+  /// Determines a `SyntaxHighlighter` language for an artifact from its filename or MIME type.
+  static func language(for file: FileRef) -> String? {
+    let ext = (file.name as NSString).pathExtension.lowercased()
+    if !ext.isEmpty, let lang = extensionLanguage[ext] { return lang }
+    let mime = file.mime.split(separator: ";", maxSplits: 1).first.map { $0.trimmingCharacters(in: .whitespaces).lowercased() } ?? ""
+    if mime == "application/json" { return "json" }
+    return nil
+  }
+  /// Whether a text artifact should offer a Markdown Preview / Source toggle.
+  static func isMarkdown(_ file: FileRef) -> Bool {
+    let mime = file.mime.split(separator: ";", maxSplits: 1).first.map { $0.trimmingCharacters(in: .whitespaces).lowercased() } ?? ""
+    let ext = (file.name as NSString).pathExtension.lowercased()
+    return mime == "text/markdown" || ext == "md" || ext == "markdown"
+  }
+  /// Resolves the best visible message ID for "Jump to message", mapping tool-only artifacts to their turn's reply.
+  static func jumpMessageId(for artifact: Artifact, in conversation: Conversation?, replyFiles: [String: [Artifact]]) -> String? {
+    let toolIds = Set((conversation?.messages ?? []).filter { $0.role == "tool" }.map(\.id))
+    if let replyId = replyFiles.first(where: { $0.value.contains { $0.id == artifact.id } })?.key,
+      artifact.messageId == nil || toolIds.contains(artifact.messageId ?? "")
+    {
+      return replyId
+    }
+    return artifact.messageId
+  }
 }
 
 struct ConversationFilesView: View {
   /// The file a reply's chip opened the list on: scrolled to and marked when the list appears.
   var focus: String? = nil
+  /// Optional handler to jump to the message that owns an artifact.
+  var onJumpToMessage: ((String) -> Void)? = nil
   @Environment(AppStore.self) private var store
   @Environment(\.dismiss) private var dismiss
   @State private var kind = ArtifactKind.all
@@ -172,6 +224,7 @@ struct ConversationFilesView: View {
   @State private var previewTask: Task<Void, Never>?
   @State private var openingFile: FileRef?
   @State private var previewError: String?
+  @State private var inspectedText: Artifact?
   var body: some View {
     let artifacts = store.conversationArtifacts
     let filtered = Artifacts.filter(artifacts, query: search, kind: kind)
@@ -188,6 +241,14 @@ struct ConversationFilesView: View {
       .householdListBackground().accessibilityIdentifier("artifactsList").searchable(text: $search, isPresented: $searchPresented, prompt: "Find a filename")
         .navigationTitle("Artifacts").navigationBarTitleDisplayMode(.inline)
         .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } } }
+        .navigationDestination(item: $inspectedText) { artifact in
+          let jumpId = Artifacts.jumpMessageId(for: artifact, in: store.conversation, replyFiles: store.replyFiles)
+          ArtifactTextPreviewView(
+            artifact: artifact,
+            jumpMessageId: jumpId,
+            onJumpToMessage: onJumpToMessage.map { jump in { id in dismiss(); jump(id) } },
+            onQuickLook: { openPreview(artifact.file) })
+        }
         .task { await store.loadEarlierFiles() }
       }
     }.sheet(item: $preview) { FilePreview(file: $0).ignoresSafeArea().coveringChat(store) }
@@ -200,6 +261,13 @@ struct ConversationFilesView: View {
     previewError = nil; openingFile = file
     previewTask = store.open(file, present: { value in preview = value; openingFile = nil },
       onError: { error in previewError = error.localizedDescription; openingFile = nil })
+  }
+  private func openManagedArtifact(_ artifact: Artifact) {
+    if ArtifactKind.of(artifact.file) == .text {
+      inspectedText = artifact
+    } else {
+      openPreview(artifact.file)
+    }
   }
   @ViewBuilder private func notices(_ artifacts: [Artifact]) -> some View {
     if !store.connected {
@@ -233,12 +301,155 @@ struct ConversationFilesView: View {
       }
     } else {
       ForEach(filtered) { artifact in
-        ArtifactRow(artifact: artifact, openManaged: openPreview, opening: openingFile?.id == artifact.id, focused: focus == artifact.id)
+        let jumpId = Artifacts.jumpMessageId(for: artifact, in: store.conversation, replyFiles: store.replyFiles)
+        ArtifactRow(
+          artifact: artifact,
+          openManaged: { _ in openManagedArtifact(artifact) },
+          opening: openingFile?.id == artifact.id,
+          focused: focus == artifact.id,
+          jumpMessageId: jumpId,
+          onJumpToMessage: onJumpToMessage.map { jump in { id in dismiss(); jump(id) } })
           .listRowBackground(focus == artifact.id ? Palette.accent.opacity(0.14) : nil)
       }
     }
   }
 }
+
+/// Text/code/Markdown preview inside Artifacts with syntax highlighting, Copy, Preview/Source toggle, and Jump to message.
+struct ArtifactTextPreviewView: View {
+  var artifact: Artifact
+  var jumpMessageId: String? = nil
+  var onJumpToMessage: ((String) -> Void)? = nil
+  var onQuickLook: () -> Void
+  @Environment(AppStore.self) private var store
+  @Environment(\.colorScheme) private var scheme
+  @State private var text: String?
+  @State private var truncated = false
+  @State private var error: String?
+  @State private var mode: Mode
+  @State private var copied = false
+  @State private var copyResetTask: Task<Void, Never>?
+
+  enum Mode: String, CaseIterable, Identifiable {
+    case preview = "Preview"
+    case source = "Source"
+    var id: String { rawValue }
+  }
+
+  init(artifact: Artifact, jumpMessageId: String? = nil, onJumpToMessage: ((String) -> Void)? = nil, onQuickLook: @escaping () -> Void) {
+    self.artifact = artifact
+    self.jumpMessageId = jumpMessageId
+    self.onJumpToMessage = onJumpToMessage
+    self.onQuickLook = onQuickLook
+    _mode = State(initialValue: Artifacts.isMarkdown(artifact.file) ? .preview : .source)
+  }
+
+  private var isMarkdown: Bool { Artifacts.isMarkdown(artifact.file) }
+  private var language: String? { Artifacts.language(for: artifact.file) }
+
+  var body: some View {
+    VStack(spacing: 0) {
+      if isMarkdown, text != nil {
+        Picker("View mode", selection: $mode) {
+          ForEach(Mode.allCases) { Text($0.rawValue).tag($0) }
+        }
+        .pickerStyle(.segmented)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .accessibilityIdentifier("artifactMarkdownMode")
+      }
+      Group {
+        if let error {
+          VStack(spacing: 12) {
+            ErrorBanner(message: error)
+            Button("Retry preview") { Task { await load() } }.buttonStyle(.bordered)
+          }.padding()
+        } else if let text {
+          ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+              if text.isEmpty {
+                Text("This file is empty.").foregroundStyle(Palette.muted)
+              } else if isMarkdown && mode == .preview {
+                MarkdownView(text: text)
+              } else {
+                highlightedText(text)
+                  .font(MarkdownCodeBlock.codeFont)
+                  .textSelection(.enabled)
+                  .frame(maxWidth: .infinity, alignment: .leading)
+                  .padding(14)
+                  .background(Palette.raised(scheme), in: RoundedRectangle(cornerRadius: 12))
+                  .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Palette.line))
+              }
+              if truncated {
+                Text("Showing the first 256 KB. Open in Quick Look to read or share the rest.")
+                  .font(.footnote)
+                  .foregroundStyle(Palette.muted)
+              }
+            }.padding(16)
+          }
+        } else {
+          ProgressView("Loading preview…").frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+      }.frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+    .background(Palette.surface(scheme))
+    .navigationTitle(artifact.file.name)
+    .navigationBarTitleDisplayMode(.inline)
+    .toolbar {
+      ToolbarItemGroup(placement: .topBarTrailing) {
+        if let text {
+          Button(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc") {
+            copy(text)
+          }.accessibilityIdentifier("artifactCopyButton")
+        }
+        if let jumpMessageId, let onJumpToMessage {
+          Button("Jump to message", systemImage: "arrow.up.message") {
+            onJumpToMessage(jumpMessageId)
+          }.accessibilityIdentifier("artifactJumpButton")
+        }
+        Button("Share or open", systemImage: "square.and.arrow.up", action: onQuickLook)
+      }
+    }
+    .task(id: artifact.id) { await load() }
+    .onDisappear { copyResetTask?.cancel() }
+  }
+
+  @ViewBuilder private func highlightedText(_ value: String) -> some View {
+    if let language, let tokens = SyntaxHighlighter.tokens(value, language: language) {
+      Text(SyntaxHighlighter.attributed(tokens, style: CodeTheme.style))
+    } else {
+      Text(value)
+    }
+  }
+
+  private func load() async {
+    error = nil; text = nil; truncated = false
+    guard let api = store.api else { error = "Reconnect to preview this file."; return }
+    do {
+      let data = try await api.data(path: artifact.file.managedPath)
+      guard !Task.isCancelled else { return }
+      let limited = data.count > Artifacts.textPreviewLimit
+      let slice = limited ? data.prefix(Artifacts.textPreviewLimit) : data
+      truncated = limited
+      text = String(decoding: slice, as: UTF8.self)
+    } catch is CancellationError {} catch {
+      self.error = error.localizedDescription
+    }
+  }
+
+  private func copy(_ value: String) {
+    UIPasteboard.general.string = value
+    copied = true
+    AccessibilityNotification.Announcement("Contents copied.").post()
+    copyResetTask?.cancel()
+    copyResetTask = Task { @MainActor in
+      try? await Task.sleep(for: .seconds(2))
+      guard !Task.isCancelled else { return }
+      copied = false
+    }
+  }
+}
+
 /// One file: its name, then source, type and size as the web's list and detail show them.
 struct ArtifactRow: View {
   var artifact: Artifact
@@ -246,6 +457,8 @@ struct ArtifactRow: View {
   var opening = false
   /// The file a reply's chip opened the list on.
   var focused = false
+  var jumpMessageId: String? = nil
+  var onJumpToMessage: ((String) -> Void)? = nil
   @Environment(\.dynamicTypeSize) private var typeSize
   @Environment(AppStore.self) private var store
   @Environment(\.openURL) private var openURL
@@ -264,6 +477,18 @@ struct ArtifactRow: View {
     }.disabled(location == .unsupported).accessibilityIdentifier("artifact-" + artifact.file.id)
       .accessibilityHint(hint(location)).accessibilityValue(opening ? "Opening file" : focused ? "From the reply" : "")
       .accessibilityAddTraits(focused ? .isSelected : [])
+      .contextMenu {
+        if let jumpMessageId, let onJumpToMessage {
+          Button("Jump to message", systemImage: "arrow.up.message") { onJumpToMessage(jumpMessageId) }
+        }
+      }
+      .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+        if let jumpMessageId, let onJumpToMessage {
+          Button { onJumpToMessage(jumpMessageId) } label: {
+            Label("Jump to message", systemImage: "arrow.up.message")
+          }.tint(Palette.accent)
+        }
+      }
   }
   private var detail: String {
     let size = Artifacts.size(artifact.file.size)

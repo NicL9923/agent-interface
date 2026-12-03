@@ -4,12 +4,27 @@ import { useEffect, useRef } from "react";
  * Keyboard shortcuts in one place: the help dialog, palette hints and tooltips read the same
  * table the listener matches against, so a binding cannot drift from what the app says it is.
  */
-export type ShortcutId = "palette" | "pinned" | "stop" | "help" | "find" | "undo";
+export type ShortcutId =
+  | "palette"
+  | "pinned"
+  | "stop"
+  | "find"
+  | "undo"
+  | "help"
+  | "focusComposer"
+  | "jumpLatest"
+  | "artifacts"
+  | "prevTurn"
+  | "nextTurn";
 export type Combo = {
   /** `event.key`, compared case-insensitively. "1-9" matches any digit 1 to 9. */
   key: string;
   /** Command on Apple platforms, Control elsewhere. */
   mod?: boolean;
+  /** Shift modifier. */
+  shift?: boolean;
+  /** Option on Apple platforms, Alt elsewhere. */
+  alt?: boolean;
   /** Also fires while typing in a field. Others leave typing alone. */
   inFields?: boolean;
 };
@@ -23,6 +38,23 @@ export const shortcuts: Record<ShortcutId, ShortcutInfo> = {
   pinned: { key: "1-9", mod: true, inFields: true, label: "Open a pinned assistant" },
   stop: { key: ".", mod: true, inFields: true, label: "Stop the current response" },
   find: { key: "f", mod: true, inFields: true, label: "Find in this chat", external: true },
+  focusComposer: { key: "/", label: "Focus the message box" },
+  jumpLatest: {
+    key: "l",
+    mod: true,
+    shift: true,
+    inFields: true,
+    label: "Jump to the latest message",
+  },
+  artifacts: {
+    key: "a",
+    mod: true,
+    shift: true,
+    inFields: true,
+    label: "Open artifacts for this assistant",
+  },
+  prevTurn: { key: "ArrowUp", alt: true, label: "Scroll to the previous turn" },
+  nextTurn: { key: "ArrowDown", alt: true, label: "Scroll to the next turn" },
   undo: { key: "z", mod: true, label: "Undo the last home change while its notice shows" },
   help: { key: "?", label: "Show keyboard shortcuts" },
 };
@@ -35,12 +67,29 @@ export const applePlatform = () =>
       navigator.userAgent,
   );
 
+const KEY_LABELS: Record<string, string> = {
+  ArrowUp: "↑",
+  ArrowDown: "↓",
+  ArrowLeft: "←",
+  ArrowRight: "→",
+};
+
 /** How a shortcut reads on this platform: ⌘K on a Mac, Ctrl+K elsewhere. */
 export function formatCombo(combo: Combo, apple = applePlatform()) {
   const key =
-    combo.key === "1-9" ? "1–9" : combo.key.length === 1 ? combo.key.toUpperCase() : combo.key;
-  if (!combo.mod) return key;
-  return apple ? `⌘${key}` : `Ctrl+${key}`;
+    combo.key === "1-9"
+      ? "1–9"
+      : (KEY_LABELS[combo.key] ?? (combo.key.length === 1 ? combo.key.toUpperCase() : combo.key));
+  if (apple) {
+    const parts = [combo.alt ? "⌥" : "", combo.shift ? "⇧" : "", combo.mod ? "⌘" : "", key];
+    return parts.join("");
+  }
+  const parts: string[] = [];
+  if (combo.mod) parts.push("Ctrl");
+  if (combo.alt) parts.push("Alt");
+  if (combo.shift) parts.push("Shift");
+  parts.push(key);
+  return parts.join("+");
 }
 
 /** Text fields, selects and editable regions, where plain keys belong to the person typing. */
@@ -80,7 +129,8 @@ export function matchCombo(
   combo: Combo,
   apple = applePlatform(),
 ): false | { digit?: number } {
-  if (event.isComposing || event.altKey) return false;
+  if (event.isComposing) return false;
+  if (!!combo.alt !== event.altKey) return false;
   const mod = apple ? event.metaKey : event.ctrlKey;
   const otherMod = apple ? event.ctrlKey : event.metaKey;
   if (!!combo.mod !== mod || otherMod) return false;
@@ -93,8 +143,8 @@ export function matchCombo(
         : 0;
     return digit ? { digit } : false;
   }
-  if (combo.key !== "?" && event.shiftKey) return false;
-  return event.key.toLowerCase() === combo.key ? {} : false;
+  if (combo.key !== "?" && !!combo.shift !== event.shiftKey) return false;
+  return event.key.toLowerCase() === combo.key.toLowerCase() ? {} : false;
 }
 
 export type ShortcutHandlers = Partial<

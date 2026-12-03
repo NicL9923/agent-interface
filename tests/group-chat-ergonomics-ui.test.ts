@@ -1,0 +1,364 @@
+// @vitest-environment jsdom
+import { act, createElement } from "react";
+import type { Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { api, write } from "../src/client-api";
+import { GroupRoomView } from "../src/components/GroupChats";
+import { defaultPreferences, type Bootstrap } from "../src/shared/types";
+import type { GroupEvent, GroupState } from "../src/shared/collaboration";
+import { GROUP_FALLBACK_POLL_MS } from "../src/app/use-session";
+import { click, mountRoot, stubMatchMedia, typeInto } from "./ui-harness";
+
+vi.mock("../src/client-api", async (original) =>
+  (await import("./helpers/request-mock")).withRequest({
+    ...(await original<typeof import("../src/client-api")>()),
+    api: vi.fn(),
+    write: vi.fn(),
+  }),
+);
+
+let root: Root, container: HTMLDivElement;
+const bootstrap = {
+  user: { id: "one", name: "One" },
+  bots: [
+    { id: "ranch", name: "Ranch hand" },
+    { id: "planner", name: "Planner" },
+  ],
+  preferences: defaultPreferences,
+  connection: { connected: true },
+} as Bootstrap;
+const room = {
+  room_id: "room",
+  name: "Weekend plans",
+  members: [
+    { member_id: "ranch", profile: "ranch", handle: "ranch", display_name: "Ranch hand" },
+    { member_id: "planner", profile: "planner", handle: "planner", display_name: "Planner" },
+  ],
+};
+const state: GroupState = { room };
+
+const baseEvents: GroupEvent[] = [
+  {
+    event_id: "e1",
+    seq: 1,
+    kind: "message.user",
+    actor: { kind: "user", id: "one" },
+    payload: { text: "Check the north gate latch", thread_id: "t-gate" },
+    created_at: 100,
+  },
+  {
+    event_id: "e2",
+    seq: 2,
+    kind: "message.member",
+    actor: { kind: "member", id: "planner" },
+    payload: { member_id: "planner", text: "Separate topic: feed delivery", thread_id: "t-feed" },
+    created_at: 101,
+  },
+  {
+    event_id: "e3",
+    seq: 3,
+    kind: "message.member",
+    actor: { kind: "member", id: "ranch" },
+    payload: {
+      member_id: "ranch",
+      text: "North gate latch is secure now.",
+      thread_id: "t-gate",
+    },
+    created_at: 102,
+  },
+];
+
+let currentEvents: GroupEvent[];
+
+function renderGroup() {
+  return act(async () =>
+    root.render(
+      createElement(GroupRoomView, {
+        bootstrap,
+        roomId: "room",
+        canSend: true,
+        onChanged: vi.fn(),
+      }),
+    ),
+  );
+}
+
+beforeEach(() => {
+  localStorage.clear();
+  vi.useFakeTimers();
+  vi.mocked(api).mockReset();
+  vi.mocked(write).mockReset();
+  stubMatchMedia(false);
+  currentEvents = [...baseEvents];
+  vi.mocked(api).mockImplementation(async (path) =>
+    path.includes("/log")
+      ? { events: currentEvents, cursor: currentEvents.length, has_more: false }
+      : state,
+  );
+  ({ container, root } = mountRoot());
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+describe("GroupChats ergonomics and thread navigation", () => {
+  it("uses a flex-column transcript and docked composer-area footer without sticky CSS hacks", async () => {
+    await renderGroup();
+    const panel = container.querySelector<HTMLElement>(".group-panel")!;
+    const scroller = container.querySelector<HTMLElement>(".group-transcript")!;
+    const footer = container.querySelector<HTMLElement>(
+      "footer.composer-area.group-composer-area",
+    )!;
+    const form = footer.querySelector<HTMLFormElement>("form.group-composer")!;
+    expect(panel).not.toBeNull();
+    expect(scroller).not.toBeNull();
+    expect(footer).not.toBeNull();
+    expect(form.className).not.toContain("!sticky");
+    expect(panel.className).not.toContain("--group-chrome");
+  });
+
+  it("supports Copy with feedback and Quote inserting blockquote into the draft and focusing composer", async () => {
+    const writeText = vi.fn(async () => {});
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    await renderGroup();
+    const row = container.querySelector<HTMLElement>('article[data-event-id="e3"]')!;
+    const copyBtn = row.querySelector<HTMLButtonElement>(".group-copy")!;
+    await act(async () => copyBtn.click());
+    expect(writeText).toHaveBeenCalledWith("North gate latch is secure now.");
+    expect(copyBtn.getAttribute("aria-label")).toBe("Copied");
+    expect(copyBtn.textContent).toContain("Copied");
+
+    await act(async () => vi.advanceTimersByTimeAsync(2100));
+    expect(copyBtn.getAttribute("aria-label")).toBe("Copy message");
+
+    const quoteBtn = row.querySelector<HTMLButtonElement>(".group-quote")!;
+    await act(async () => quoteBtn.click());
+    await act(async () => vi.advanceTimersByTimeAsync(50));
+    const field = container.querySelector<HTMLTextAreaElement>("#group-message")!;
+    expect(field.value).toBe("> North gate latch is secure now.\n\n");
+    expect(document.activeElement).toBe(field);
+  });
+
+  it("shows Jump to latest when scrolled up, counts unseen arrivals, and jumps back to latest", async () => {
+    await renderGroup();
+    const scroller = container.querySelector<HTMLElement>(".group-transcript")!;
+    Object.defineProperties(scroller, {
+      scrollHeight: { configurable: true, value: 1200 },
+      clientHeight: { configurable: true, value: 400 },
+    });
+    expect(container.querySelector(".jump-latest")).toBeNull();
+
+    // Scroll up away from bottom.
+    scroller.scrollTop = 100;
+    await act(async () => {
+      scroller.dispatchEvent(new Event("scroll"));
+    });
+    const pill = container.querySelector<HTMLButtonElement>(".jump-latest")!;
+    expect(pill).not.toBeNull();
+    expect(pill.textContent).toContain("Jump to latest");
+
+    // New message arrives while scrolled up -> unread count shows.
+    currentEvents = [
+      ...currentEvents,
+      {
+        event_id: "e4",
+        seq: 4,
+        kind: "message.member",
+        actor: { kind: "member", id: "planner" },
+        payload: { member_id: "planner", text: "Feed arrived.", thread_id: "t-feed" },
+        created_at: 103,
+      },
+    ];
+    await act(async () => vi.advanceTimersByTimeAsync(GROUP_FALLBACK_POLL_MS));
+    expect(container.querySelector(".jump-latest")?.textContent).toContain("1 new message");
+
+    // Click Jump to latest -> scrolls to bottom and hides pill.
+    scroller.scrollTo = vi.fn(({ top }: ScrollToOptions) => {
+      if (typeof top === "number") scroller.scrollTop = top;
+    }) as unknown as typeof scroller.scrollTo;
+    await act(async () => container.querySelector<HTMLButtonElement>(".jump-latest")!.click());
+    expect(scroller.scrollTop).toBe(1200);
+    expect(container.querySelector(".jump-latest")).toBeNull();
+  });
+
+  it("opens in-group Find via Cmd/Ctrl+F and Find button, steps matches, and closes on Escape", async () => {
+    await renderGroup();
+    const scrollSpy = vi.fn();
+    for (const el of container.querySelectorAll<HTMLElement>("article[data-event-id]")) {
+      el.scrollIntoView = scrollSpy;
+    }
+
+    // Open via Ctrl+F (non-Apple default in jsdom).
+    await act(async () => {
+      window.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "f", ctrlKey: true, bubbles: true, cancelable: true }),
+      );
+    });
+    const findInput = container.querySelector<HTMLInputElement>(".group-find-bar input")!;
+    expect(findInput).not.toBeNull();
+
+    await typeInto(findInput, "gate");
+    await act(async () => vi.advanceTimersByTimeAsync(50));
+    expect(container.querySelector(".group-find-bar .find-count")?.textContent).toBe("2 of 2");
+    expect(container.querySelector('article[data-event-id="e3"]')?.hasAttribute("data-found")).toBe(
+      true,
+    );
+    expect(scrollSpy).toHaveBeenCalled();
+
+    // Enter steps to older match (e1).
+    await act(async () => {
+      findInput.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
+      );
+    });
+    await act(async () => vi.advanceTimersByTimeAsync(50));
+    expect(container.querySelector(".group-find-bar .find-count")?.textContent).toBe("1 of 2");
+    expect(container.querySelector('article[data-event-id="e1"]')?.hasAttribute("data-found")).toBe(
+      true,
+    );
+
+    // Shift+Enter steps to newer match (e3).
+    await act(async () => {
+      findInput.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "Enter",
+          shiftKey: true,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    });
+    await act(async () => vi.advanceTimersByTimeAsync(50));
+    expect(container.querySelector(".group-find-bar .find-count")?.textContent).toBe("2 of 2");
+
+    // Escape closes the find bar.
+    await act(async () => {
+      findInput.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+      );
+    });
+    expect(container.querySelector(".group-find-bar")).toBeNull();
+
+    // Header Find button also opens Find.
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>(
+          '.group-heading-actions button[aria-label="Find in group chat"]',
+        )!
+        .click();
+    });
+    expect(container.querySelector(".group-find-bar")).not.toBeNull();
+  });
+
+  it("scrolls to and highlights thread root on clicking thread context, and filters to a single thread", async () => {
+    await renderGroup();
+    const rootArticle = container.querySelector<HTMLElement>('article[data-event-id="e1"]')!;
+    const scrollIntoView = vi.fn();
+    rootArticle.scrollIntoView = scrollIntoView;
+
+    const replyRow = container.querySelector<HTMLElement>('article[data-event-id="e3"]')!;
+    const contextBtn = replyRow.querySelector<HTMLButtonElement>(".group-thread-context")!;
+    expect(contextBtn.textContent).toBe("In thread with You: Check the north gate latch");
+
+    await act(async () => contextBtn.click());
+    await act(async () => vi.advanceTimersByTimeAsync(50));
+    expect(scrollIntoView).toHaveBeenCalled();
+    expect(rootArticle.hasAttribute("data-found")).toBe(true);
+
+    // Filter to thread via the pill.
+    const filterBtn = replyRow.querySelector<HTMLButtonElement>(".group-thread-filter-pill")!;
+    await act(async () => filterBtn.click());
+    expect(container.querySelector(".group-thread-filter")?.textContent).toContain(
+      "Showing thread",
+    );
+    expect(container.querySelector(".group-thread-filter")?.textContent).toContain(
+      "Show all messages",
+    );
+    expect(
+      [...container.querySelectorAll<HTMLElement>("article[data-event-id]")].map(
+        (el) => el.dataset.eventId,
+      ),
+    ).toEqual(["e1", "e3"]);
+
+    // Show all messages clears the filter.
+    await click("Show all messages", container.querySelector<HTMLElement>(".group-thread-filter")!);
+    expect(container.querySelector(".group-thread-filter")).toBeNull();
+    expect(container.querySelectorAll("article[data-event-id]")).toHaveLength(3);
+  });
+
+  it("renders safe read-only Inline UI and event/email cards on assistant messages, but not on user or stateful cards", async () => {
+    currentEvents = [
+      {
+        event_id: "u-inline",
+        seq: 1,
+        kind: "message.user",
+        actor: { kind: "user", id: "one" },
+        payload: {
+          text: 'User attempt:\n\n```wildbots-html\n{"version":1,"title":"Injected","html":"<p>No</p>"}\n```',
+          thread_id: "t1",
+        },
+        created_at: 200,
+      },
+      {
+        event_id: "a-inline",
+        seq: 2,
+        kind: "message.member",
+        actor: { kind: "member", id: "ranch" },
+        payload: {
+          member_id: "ranch",
+          text: 'Status:\n\n```wildbots-html\n{"version":1,"title":"Gate summary","html":"<p>Latched</p>"}\n```',
+          thread_id: "t1",
+        },
+        created_at: 201,
+      },
+      {
+        event_id: "a-event",
+        seq: 3,
+        kind: "message.member",
+        actor: { kind: "member", id: "planner" },
+        payload: {
+          member_id: "planner",
+          text: 'Event:\n\n```agent-ui\n{"version":1,"cards":[{"id":"dinner","type":"event","title":"Team Dinner","start":"2026-10-03T18:00:00-05:00"}]}\n```',
+          thread_id: "t1",
+        },
+        created_at: 202,
+      },
+      {
+        event_id: "a-checklist",
+        seq: 4,
+        kind: "message.member",
+        actor: { kind: "member", id: "planner" },
+        payload: {
+          member_id: "planner",
+          text: 'List:\n\n```agent-ui\n{"version":1,"cards":[{"id":"c1","type":"checklist","title":"Chores","items":[{"id":"i1","text":"Latch gate"}]}]}\n```',
+          thread_id: "t1",
+        },
+        created_at: 203,
+      },
+    ];
+    await renderGroup();
+
+    const userRow = container.querySelector<HTMLElement>('article[data-event-id="u-inline"]')!;
+    expect(userRow.querySelector("iframe")).toBeNull();
+    expect(userRow.querySelector(".markdown-code-block")).not.toBeNull();
+
+    const assistantInline = container.querySelector<HTMLElement>(
+      'article[data-event-id="a-inline"]',
+    )!;
+    expect(assistantInline.querySelector(".inline-ui")).not.toBeNull();
+
+    const assistantEvent = container.querySelector<HTMLElement>(
+      'article[data-event-id="a-event"]',
+    )!;
+    expect(assistantEvent.querySelector(".reply-card-event")).not.toBeNull();
+    expect(assistantEvent.textContent).toContain("Team Dinner");
+
+    // Stateful checklist card stays a code block in group chat (no /bots/... card-state calls).
+    const assistantChecklist = container.querySelector<HTMLElement>(
+      'article[data-event-id="a-checklist"]',
+    )!;
+    expect(assistantChecklist.querySelector(".reply-card-checklist")).toBeNull();
+    expect(assistantChecklist.querySelector(".markdown-code-block")).not.toBeNull();
+  });
+});

@@ -389,7 +389,7 @@ describe("a handoff in the transcript", () => {
     window.addEventListener(OPEN_CHAT_EVENT, (event) => opened((event as CustomEvent).detail));
     await render(handoff("ranch"));
     await act(async () => button("Open Ranch Hand's chat").click());
-    expect(opened).toHaveBeenCalledWith({ botId: "ranch" });
+    expect(opened).toHaveBeenCalledWith({ botId: "ranch", snippet: "Fix the gate" });
   });
   it("offers nothing for an assistant this person can't open, a fan-out or the open chat", async () => {
     for (const target of ["dad-diary", "ranch, notes", "sage", ""]) {

@@ -1305,7 +1305,7 @@ describe("conversation state", () => {
       [...mine.querySelectorAll(".message-meta button")].map((button) =>
         button.getAttribute("aria-label"),
       ),
-    ).toEqual(["Copy message"]);
+    ).toEqual(["Copy message", "Reuse in composer"]);
     expect(container.querySelector(".tool-count")?.textContent).toBe("1");
   });
 

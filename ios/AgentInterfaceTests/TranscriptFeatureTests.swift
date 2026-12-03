@@ -684,4 +684,57 @@ import XCTest
     XCTAssertTrue(value.draft.text.hasSuffix("> Later\n\n"))
     XCTAssertEqual(value.quoteInReply("   ", botId: "bot"), .refused)
   }
+
+  func testRegenerateTargetFindsOnlyTheLatestSettledAssistantReplyWithPrecedingPrompt() {
+    let user = Message(id: "u1", role: "user", text: "Check the north gate.")
+    let reply = Message(id: "a1", role: "assistant", text: "It is latched.")
+    let tool = Message(id: "t1", role: "tool", text: "ok")
+    let idle = Conversation(botId: "bot", sessionId: "s1", messages: [user, reply, tool], activity: Activity(state: .idle), files: [])
+    XCTAssertEqual(RegenerateReply.target(idle), RegenerateReply.Target(replyId: "a1", prompt: user))
+
+    let working = Conversation(botId: "bot", sessionId: "s1", messages: [user, reply], activity: Activity(state: .working), files: [])
+    XCTAssertNil(RegenerateReply.target(working))
+
+    let followUp = Message(id: "u2", role: "user", text: "And the south gate?")
+    let userLast = Conversation(botId: "bot", sessionId: "s1", messages: [user, reply, followUp], activity: Activity(state: .idle), files: [])
+    XCTAssertNil(RegenerateReply.target(userLast))
+
+    let inflight = Message(id: "a2-inflight", role: "assistant", text: "Checking…")
+    let streaming = Conversation(botId: "bot", sessionId: "s1", messages: [user, inflight], activity: Activity(state: .idle), files: [])
+    XCTAssertNil(RegenerateReply.target(streaming))
+  }
+
+  func testConversationContextSummaryCountsVisibleMessagesAndEarlierHistory() {
+    let conversation = Conversation(
+      botId: "bot",
+      sessionId: "s1",
+      messages: [
+        Message(id: "u1", role: "user", text: "Hello there"),
+        Message(id: "t1", role: "tool", text: "ignored tool output"),
+        Message(id: "a1", role: "assistant", text: "General Kenobi"),
+        Message(id: "live-inflight", role: "assistant", text: "streaming"),
+      ],
+      earlier: 10,
+      activity: Activity(state: .idle),
+      files: []
+    )
+    let summary = ConversationContextSummary(conversation)
+    XCTAssertEqual(summary.loaded, 2)
+    XCTAssertEqual(summary.earlier, 10)
+    XCTAssertEqual(summary.total, 12)
+    XCTAssertEqual(summary.words, 4)
+    XCTAssertEqual(summary.chars, "Hello there".utf16.count + "General Kenobi".utf16.count)
+  }
+
+  func testAddDraftTextAndReuseMessageRespectInFlightSend() async throws {
+    let box = Box(); box.state = "idle"
+    let (value, _) = try await store(box)
+    XCTAssertTrue(value.addDraftText("Revising email draft \"Hi\": "))
+    XCTAssertEqual(value.draft.text, "Keep my words\n\nRevising email draft \"Hi\": ")
+    value.reuseMessageInComposer(Message(id: "u1", role: "user", text: "Earlier prompt"))
+    XCTAssertTrue(value.draft.text.hasSuffix("Earlier prompt"))
+    value.pending = PendingSubmission(requestId: "r", botId: "bot", text: value.draft.text, attachments: [], reviewedInterruption: false)
+    XCTAssertFalse(value.addDraftText("Blocked while sending"))
+    XCTAssertFalse(value.draft.text.contains("Blocked while sending"))
+  }
 }

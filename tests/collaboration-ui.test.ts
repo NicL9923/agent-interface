@@ -1001,7 +1001,7 @@ it("follows the conversation end without moving readers above the bottom or on u
           },
   );
   await act(async () => root.render(view()));
-  const panel = container.querySelector<HTMLElement>(".group-panel")!;
+  const panel = container.querySelector<HTMLElement>(".group-transcript")!;
   Object.defineProperties(panel, {
     scrollHeight: { configurable: true, value: 1000 },
     clientHeight: { configurable: true, value: 400 },
@@ -1052,7 +1052,7 @@ it("keeps the next oldest page at the reader position when Load more is pressed"
         : { room, driver_status: { working: false, blocked: false, pending_actions: [] } },
   );
   await act(async () => root.render(view()));
-  const panel = container.querySelector<HTMLElement>(".group-panel")!;
+  const panel = container.querySelector<HTMLElement>(".group-transcript")!;
   Object.defineProperties(panel, {
     scrollHeight: { configurable: true, value: 1000 },
     clientHeight: { configurable: true, value: 400 },

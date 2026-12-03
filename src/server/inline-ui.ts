@@ -11,6 +11,7 @@ export const inlineUiShell = `<!doctype html><html><head><meta charset="utf-8"><
     if (event.source === frame.contentWindow) {
       if (event.data?.type === 'wildbots-size' && Number.isFinite(event.data.height)) parent.postMessage({type:'wildbots-size',height:event.data.height}, '*');
       if (event.data?.type === 'wildbots-loaded') parent.postMessage({type:'wildbots-loaded'}, '*');
+      if (event.data?.type === 'wildbots-draft' && typeof event.data.text === 'string') parent.postMessage({type:'wildbots-draft',text:event.data.text.slice(0,4000)}, '*');
       return;
     }
     if (event.source !== parent) return;

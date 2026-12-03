@@ -41,6 +41,8 @@ struct ConversationView: View {
   @State private var earlierFailed = false
   @State private var visibleMessage: String?
   @State private var openedBot: String?
+  /// Initial unread boundary captured once when opening a chat, cleared on send or switch.
+  @State private var unreadAnchor: TranscriptUnreadAnchor?
   @State private var readSaveTask: Task<Void, Never>?
   /// The last place read here, for saving as the chat leaves the screen, when another may already be open.
   @State private var lastReadPlace: ReadPlace?
@@ -58,17 +60,26 @@ struct ConversationView: View {
   @State private var earlierEdgeVisible = false
   @State private var unseen = 0
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
-  @State private var fileSheetOpen = false
-  /// The file a reply's chip opened the artifacts sheet on.
-  @State private var fileFocus: String?
+  private struct ArtifactSheetPresentation: Identifiable {
+    let id = UUID()
+    var focus: String?
+  }
+  /// The Artifacts sheet presentation, carrying the optional file chip focus atomically.
+  @State private var artifactSheet: ArtifactSheetPresentation?
   @State private var profileOpen = false
   @Namespace private var profileZoom
   @State private var modelOpen = false
   /// Reads replies aloud, one at a time, from each reply's own row.
   @State private var speech = SpeechController()
+  /// Hydrates saved/bookmarked replies for the active session and toggles Save / Unsave in place.
+  @State private var savedReplies = SavedRepliesController()
+  /// Regenerates ("Try again") the latest settled assistant reply without touching the composer draft.
+  @State private var regenerate = RegenerateController()
   @State private var profileAction: BotProfileAction?
   @State private var composerFocused = false
   @State private var peekDismissedTurn: String?
+  /// A tool step tapped in `WorkTapeView`, which expands the matching turn work and scrolls to it.
+  @State private var inspectedToolCall: InspectedToolCall?
   @State private var visible = false
   /// The banner message VoiceOver last heard here, so it hears each one once.
   @State private var announcedBanner: String?
@@ -150,16 +161,30 @@ struct ConversationView: View {
         ToolbarItem(placement: .topBarTrailing) { modelButton(iconOnly: true) }
       }
     }
-    .onChange(of: bot.id) { _, _ in earlierFailed = false; speech.reset(); configureSpeech() }
+    .onChange(of: bot.id) { _, _ in earlierFailed = false; unreadAnchor = nil; speech.reset(); savedReplies.reset(); regenerate.reset(); configureSpeech(); configureTranscriptControllers() }
     .environment(speech)
-    .onAppear { configureSpeech() }
-    .onChange(of: store.scope) { _, _ in speech.reset(); configureSpeech() }
+    .environment(savedReplies)
+    .environment(regenerate)
+    .onAppear { configureSpeech(); configureTranscriptControllers() }
+    .onChange(of: store.scope) { _, _ in unreadAnchor = nil; speech.reset(); savedReplies.reset(); regenerate.reset(); configureSpeech(); configureTranscriptControllers() }
     // Each sign-in has its own client; the one this chat was given ends with the last sign-in.
-    .onChange(of: store.api.map(ObjectIdentifier.init)) { _, _ in configureSpeech() }
+    .onChange(of: store.api.map(ObjectIdentifier.init)) { _, _ in configureSpeech(); configureTranscriptControllers() }
+    .onChange(of: store.conversation?.sessionId) { _, _ in configureTranscriptControllers() }
+    .onChange(of: store.conversation?.messages.last?.id) { _, _ in updateRegenerate() }
+    .onChange(of: store.activity) { _, _ in updateRegenerate() }
+    .onChange(of: store.outgoing) { _, _ in updateRegenerate() }
     // Audio belongs to a reachable chat on screen, so it stops when the connection drops or the chat closes.
-    .onChange(of: store.connected) { _, connected in if !connected { speech.cancel() } }
+    .onChange(of: store.connected) { _, connected in
+      if !connected { speech.cancel() }
+      configureTranscriptControllers()
+    }
     .sheet(isPresented: $modelOpen) { ChatModelSheet(botId: bot.id).appStore(store) }
-    .sheet(isPresented: $fileSheetOpen) { ConversationFilesView(focus: fileFocus).appStore(store).coveringChat(store) }
+    .sheet(item: $artifactSheet) { presentation in
+      ConversationFilesView(focus: presentation.focus, onJumpToMessage: { messageId in
+        artifactSheet = nil
+        Task { await store.openConversation(botId: bot.id, atMessage: messageId) }
+      }).appStore(store).coveringChat(store)
+    }
     .sheet(item: Bindable(store).openComputer) { opening in
       NavigationStack {
         ComputerView(take: opening.take).toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { store.openComputer = nil } } }
@@ -193,6 +218,17 @@ struct ConversationView: View {
       ChatHandoff.describe(activity, bot: bot, server: store.api?.baseURL)
     }
     .findShortcut(botId: bot.id, open: openFind)
+    .onChange(of: store.keyboardCommand) { _, command in
+      guard let command, store.viewingBotId == bot.id else { return }
+      switch command.kind {
+      case .focusComposer:
+        composerFocused = true
+      case .artifacts:
+        artifactSheet = ArtifactSheetPresentation(focus: nil)
+      default:
+        break
+      }
+    }
   }
   /// Only an error the banner shows, as it comes into view, and each once: a failed poll is the connection's
   /// news, said once by the store.
@@ -205,6 +241,14 @@ struct ConversationView: View {
     speech.api = store.api
     speech.botId = bot.id
     speech.botName = bot.name
+  }
+  private func configureTranscriptControllers() {
+    savedReplies.configure(api: store.api, botId: bot.id, sessionId: store.conversation?.sessionId, connected: store.connected)
+    updateRegenerate()
+  }
+  private func updateRegenerate() {
+    let blocked = store.outgoing != nil || store.activity.active || !store.supports(.chat)
+    regenerate.update(botId: bot.id, conversation: store.conversation, connected: store.connected, blocked: blocked)
   }
   /// Advanced only: the model chip, under the assistant's name on a wide screen and at the end of
   /// the header on a phone. Simple never shows the model.
@@ -277,7 +321,7 @@ struct ConversationView: View {
     profileAction = nil
     switch action {
     case .find: openFind()
-    case .artifacts: fileFocus = nil; fileSheetOpen = true
+    case .artifacts: artifactSheet = ArtifactSheetPresentation(focus: nil)
     case .settings: edit()
     case nil: break
     }
@@ -323,15 +367,72 @@ struct ConversationView: View {
     if after != before { AccessibilityNotification.Announcement(after == 1 ? "1 match" : "\(after) matches").post() }
   }
   private var pendingCardIDs: [String] {
-    store.conversation?.attention?.map { "attention-" + $0.id } ?? []
+    (store.conversation?.attention?.map { "attention-" + $0.id } ?? [])
+      + (store.conversation?.confirmations?.map { "confirmation-" + $0.id } ?? [])
   }
   private var transcript: some View {
     ScrollViewReader { proxy in
-      transcriptScroll(proxy)
+      transcriptWithNavigation(proxy)
+        .onChange(of: store.outgoing?.id) { _, id in
+          guard anchorNext, let id else { return }
+          anchorNext = false
+          sentAnchor = id
+          sentAnchorText = store.transcript?.messages.first { $0.id == id }?.text
+          sentAnchorMessage = nil
+          anchorScrollPending = true
+          scrollToAnchor(proxy)
+        }
+        .onChange(of: openAnchorRoom) { _, room in
+          if room == 0, anchorTop != nil, let message = anchoredMessage { anchorFilled = message }
+        }
+        .onChange(of: anchorRoom) { old, room in
+          // The room below the sent message exists only after a layout pass, so the scroll that puts
+          // the message at the top runs again once it does.
+          if anchorScrollPending && room > 0 && old == 0 { anchorScrollPending = false; scrollToAnchor(proxy) }
+        }
+        .onChange(of: store.sending) { _, sending in if !sending && store.outgoing == nil { anchorNext = false } }
+        .onChange(of: store.receipt) { _, receipt in
+          if let receipt, receipt.requestId == sentAnchor, let id = receipt.messageId { sentAnchorMessage = id }
+        }
+        .overlay(alignment: .bottom) {
+          if !following && !atEnd && attentionPosition == nil && store.conversation != nil { jumpButton(proxy).padding(.bottom, composerHeight) }
+        }
+        .animation(.easeOut(duration: 0.15), value: following)
+        .refreshable {
+          await store.refreshConversation()
+          await store.reconcilePending()
+        }
+        .onChange(of: visibleMessage) { _, _ in saveReadPosition() }
+        // A progress line arrives mid-task and is not something to catch up on, so it never counts as new.
+        .onChange(of: store.conversation?.visibleMessages.last(where: { !$0.isProgressLine })?.id) { old, new in
+          if let old, old != new, !following {
+            let messages = (store.conversation?.visibleMessages ?? []).filter { !$0.isProgressLine }
+            unseen += messages.firstIndex { $0.id == old }.map { messages.count - $0 - 1 } ?? 1
+          }
+        }
+        // After Send, the new message is held near the top and its reply grows below it, instead of
+        // the transcript pinning to the bottom. Following resumes once the reader reaches the end.
+        .onChange(of: latestTrigger) { _, _ in openingCard = nil; attentionPosition = nil; unreadAnchor = nil; following = false; anchorNext = true }
+        .onChange(of: findTarget) { _, id in
+          if let id { openingCard = nil; attentionPosition = nil; following = false; proxy.scrollTo(id, anchor: .top) }
+        }
+        // VoiceOver reads each settled reply once, as the web's live region does.
+        .onChange(of: store.replyAnnouncement) { _, reply in
+          if visible, let reply, reply.botId == bot.id { AccessibilityNotification.Announcement("\(bot.name) replied: \(reply.text)").post() }
+        }
+        .onDisappear { saveReadPositionNow() }
+    }
+  }
+  private func transcriptWithNavigation(_ proxy: ScrollViewProxy) -> some View {
+    transcriptScroll(proxy)
       .onChange(of: store.conversation?.botId, initial: true) { _, id in
         guard let id, id != openedBot else { return }
         // Like the web, a chat always opens at its latest message, unless search opened it at one.
         openedBot = id
+        unreadAnchor = TranscriptDividers.captureAnchor(
+          messages: store.conversation?.messages ?? [],
+          readPosition: store.conversation?.readPosition,
+          readThroughAt: store.readHere.seenAt(id))
         following = true
         placed = false
         unseen = 0
@@ -352,6 +453,9 @@ struct ConversationView: View {
       .onChange(of: store.focusedMessage, initial: true) { _, _ in showFocus(proxy) }
       .onChange(of: store.transcript?.messages.count) { _, _ in if store.focusedMessage != nil { showFocus(proxy) } }
       .onChange(of: store.attentionScrollRequest) { _, request in if request != nil { showAttention(proxy) } }
+      .onChange(of: store.keyboardCommand) { _, command in
+        if command?.kind == .jumpLatest, store.viewingBotId == bot.id { jumpToLatest(proxy) }
+      }
       .onChange(of: pendingCardIDs) { _, ids in
         if let attentionPosition, !ids.contains(attentionPosition) {
           self.openingCard = nil
@@ -360,55 +464,6 @@ struct ConversationView: View {
           scrollToLatest(proxy)
         }
       }
-      .onChange(of: store.outgoing?.id) { _, id in
-        guard anchorNext, let id else { return }
-        anchorNext = false
-        sentAnchor = id
-        sentAnchorText = store.transcript?.messages.first { $0.id == id }?.text
-        sentAnchorMessage = nil
-        anchorScrollPending = true
-        scrollToAnchor(proxy)
-      }
-      .onChange(of: openAnchorRoom) { _, room in
-        if room == 0, anchorTop != nil, let message = anchoredMessage { anchorFilled = message }
-      }
-      .onChange(of: anchorRoom) { old, room in
-        // The room below the sent message exists only after a layout pass, so the scroll that puts
-        // the message at the top runs again once it does.
-        if anchorScrollPending && room > 0 && old == 0 { anchorScrollPending = false; scrollToAnchor(proxy) }
-      }
-      .onChange(of: store.sending) { _, sending in if !sending && store.outgoing == nil { anchorNext = false } }
-      .onChange(of: store.receipt) { _, receipt in
-        if let receipt, receipt.requestId == sentAnchor, let id = receipt.messageId { sentAnchorMessage = id }
-      }
-      .overlay(alignment: .bottom) {
-        if !following && !atEnd && attentionPosition == nil && store.conversation != nil { jumpButton(proxy).padding(.bottom, composerHeight) }
-      }
-      .animation(.easeOut(duration: 0.15), value: following)
-      .refreshable {
-        await store.refreshConversation()
-        await store.reconcilePending()
-      }
-      .onChange(of: visibleMessage) { _, _ in saveReadPosition() }
-      // A progress line arrives mid-task and is not something to catch up on, so it never counts as new.
-      .onChange(of: store.conversation?.visibleMessages.last(where: { !$0.isProgressLine })?.id) { old, new in
-        if let old, old != new, !following {
-          let messages = (store.conversation?.visibleMessages ?? []).filter { !$0.isProgressLine }
-          unseen += messages.firstIndex { $0.id == old }.map { messages.count - $0 - 1 } ?? 1
-        }
-      }
-      // After Send, the new message is held near the top and its reply grows below it, instead of
-      // the transcript pinning to the bottom. Following resumes once the reader reaches the end.
-      .onChange(of: latestTrigger) { _, _ in openingCard = nil; attentionPosition = nil; following = false; anchorNext = true }
-      .onChange(of: findTarget) { _, id in
-        if let id { openingCard = nil; attentionPosition = nil; following = false; proxy.scrollTo(id, anchor: .top) }
-      }
-      // VoiceOver reads each settled reply once, as the web's live region does.
-      .onChange(of: store.replyAnnouncement) { _, reply in
-        if visible, let reply, reply.botId == bot.id { AccessibilityNotification.Announcement("\(bot.name) replied: \(reply.text)").post() }
-      }
-      .onDisappear { saveReadPositionNow() }
-    }
   }
   private func transcriptScroll(_ proxy: ScrollViewProxy) -> some View {
     ScrollView {
@@ -479,17 +534,21 @@ struct ConversationView: View {
       emptyState
       TranscriptTurns(turns: store.turns, advanced: advanced, delivery: store.outgoing,
         liveTurn: store.activity.active ? store.turns.last?.id : nil, runSlots: runSlots, botId: bot.id,
-        replyFiles: store.replyFiles, revisions: store.draftRevisions)
-        .environment(\.openReplyFile, { id in fileFocus = id; fileSheetOpen = true })
+        replyFiles: store.replyFiles, revisions: store.draftRevisions, inspectedToolCall: inspectedToolCall, unreadAnchor: unreadAnchor)
+        .environment(\.openReplyFile, { id in artifactSheet = ArtifactSheetPresentation(focus: id) })
         .environment(\.foundMessage, findTarget ?? highlighted)
         .environment(\.hideRoutineRuns, { run in
           store.setRunsShown(botId: bot.id, routineId: run.routineId, shown: false)
           runUndo.show(UndoToast(message: "Hid \(run.routineName) runs from this chat", change: .routineRuns(botId: bot.id, routineId: run.routineId)))
         })
       // The row says what the assistant is doing. A lost connection is the notice's news, not the assistant's.
-      if store.activityRowShown { liveActivity }
-      // A request this device just settled keeps its line a moment after Hermes stops listing it.
-      ForEach(SettledRequests.shared.lingering(botId: bot.id, listed: Set((store.conversation?.attention ?? []).map(\.id)))) { SettledReceiptRow(text: $0.text) }
+      if store.activityRowShown { liveActivity(proxy) }
+      // A request or confirmation this device just settled keeps its line a moment after Hermes stops listing it.
+      let listedRequests = Set(
+        (store.conversation?.attention ?? []).map(\.id)
+          + (store.conversation?.confirmations ?? []).map { "confirm:\($0.id)" }
+      )
+      ForEach(SettledRequests.shared.lingering(botId: bot.id, listed: listedRequests)) { SettledReceiptRow(text: $0.text) }
       // Questions and secure requests come before approvals, as on the web.
       ForEach(store.conversation?.attention ?? []) { request in
         let target = "attention-" + request.id
@@ -502,6 +561,18 @@ struct ConversationView: View {
           scrollToLatest(proxy)
         }).id(target)
           .onGeometryChange(for: OpeningCardMetrics?.self) { OpeningCardMetrics($0) } action: { openingCardMoved($0, target, proxy) }
+      }
+      ForEach(store.conversation?.confirmations ?? []) { item in
+        let target = "confirmation-" + item.id
+        ActionConfirmationCardView(
+          confirmation: item,
+          disabled: !store.connected,
+          onDone: { Task { await store.refreshConversation() } }
+        )
+        .padding(14)
+        .background(Palette.raised(scheme), in: RoundedRectangle(cornerRadius: 16))
+        .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Palette.line))
+        .id(target)
       }
       // The end of the real content, then room for a sent message to sit at the top.
       Color.clear.frame(height: 0)
@@ -627,6 +698,7 @@ struct ConversationView: View {
     attentionPosition = nil
     store.attentionScrollRequest = nil
     let target = store.conversation?.attention?.first.map { "attention-" + $0.id }
+      ?? store.conversation?.confirmations?.first.map { "confirmation-" + $0.id }
     guard let target else { return }
     following = false
     Task { @MainActor in
@@ -691,12 +763,13 @@ struct ConversationView: View {
     readSaveTask = store.markReadSoon(place)
   }
   /// The tool the working avatar can hold, as the web picks it: the latest running call while connected.
-  /// Beside it, one live line for the running turn: the current tool's receipt and, in Advanced
+  /// Beside it, the running turn's tool-step tape, the current tool's receipt and, in Advanced
   /// presentation, the latest line of reasoning. A failed turn offers Retry here.
-  private var liveActivity: some View {
+  private func liveActivity(_ proxy: ScrollViewProxy) -> some View {
     let live = LiveWork(turn: store.turns.last, toolCalls: store.conversation?.toolCalls)
     let working = [.thinking, .working].contains(store.activity)
     let recovering = store.activity == .failed || store.activity == .interrupted
+    let turnCalls = working && store.activity != .disconnected ? (store.conversation?.toolCalls ?? []) : []
     return HStack(alignment: recovering ? .top : .center, spacing: 12) {
       AvatarView(avatar: bot.avatar ?? AvatarConfig(), state: store.activity == .blocked ? .idle : store.activity, size: 52, name: bot.name, botId: bot.id,
         prop: store.activity != .disconnected ? AvatarProp.from(toolCalls: store.conversation?.toolCalls) : nil)
@@ -714,6 +787,11 @@ struct ConversationView: View {
           ShimmerText(
             text: ActivitySentence.text(name: bot.name, state: store.activity, detail: store.conversation?.activity.detail),
             moving: [.thinking, .working, .waiting].contains(store.activity))
+        }
+        if working && !turnCalls.isEmpty {
+          WorkTapeView(calls: turnCalls) { callId in
+            inspectToolCall(callId, proxy: proxy)
+          }
         }
         if working, let receipt = live.receipt {
           HStack(spacing: 8) {
@@ -735,6 +813,27 @@ struct ConversationView: View {
       }
       Spacer(minLength: 0)
     }.padding(.vertical, 8).accessibilityElement(children: .contain).accessibilityIdentifier("liveActivity")
+  }
+  /// Expands the latest turn's work disclosure (and matching tool call if present) and scrolls it into view.
+  private func inspectToolCall(_ callId: String, proxy: ScrollViewProxy) {
+    let targetTurn = store.turns.last(where: { !$0.intermediateGroups.isEmpty || (advanced && !$0.reasoning.isEmpty) }) ?? store.turns.last
+    guard let turn = targetTurn else { return }
+    let hasCallInTurn = turn.intermediateGroups.contains { group in
+      group.messages.contains { $0.toolCall?.id == callId }
+    }
+    inspectedToolCall = InspectedToolCall(turnId: turn.id, callId: callId)
+    let targetId = hasCallInTurn ? "tool-call-\(callId)" : "turn-work-\(turn.id)"
+    following = false
+    Task { @MainActor in
+      await Task.yield()
+      if reduceMotion {
+        proxy.scrollTo(targetId, anchor: .center)
+      } else {
+        withAnimation(.easeOut(duration: 0.3)) {
+          proxy.scrollTo(targetId, anchor: .center)
+        }
+      }
+    }
   }
   /// A retry Hermes refused, which stays refused: the reason, and the message back in the composer.
   @ViewBuilder private func refusedRetry(_ refusal: AppStore.RetryRefusal) -> some View {
@@ -773,12 +872,17 @@ struct ConversationView: View {
       .accessibilityIdentifier("retryTurn")
   }
   /// The watch-only desktop view docked above the composer while the turn's tools use the computer.
-  /// Dismissing hides it until the next turn.
+  /// Dismissing collapses it to a compact restore pill for the remainder of the turn.
   @ViewBuilder private var computerPeek: some View {
     let turn = store.turns.last?.id
+    let tools = store.conversation?.toolCalls?.map(\.name) ?? []
     if ComputerPeekRules.shows(selected: true, computerOpen: store.openComputer != nil, active: store.activity.active,
-      toolNames: store.conversation?.toolCalls?.map(\.name) ?? [], turn: turn, dismissedTurn: peekDismissedTurn) {
+      toolNames: tools, turn: turn, dismissedTurn: peekDismissedTurn) {
       ComputerPeekView(name: bot.name, open: { store.openComputer = ComputerOpening(take: false) }, dismiss: { peekDismissedTurn = turn })
+    } else if ComputerPeekRules.available(selected: true, computerOpen: store.openComputer != nil, active: store.activity.active, toolNames: tools) {
+      ComputerPeekRestorePill(label: "Show live desktop", systemImage: "desktopcomputer", identifier: "computerPeekRestore") {
+        peekDismissedTurn = nil
+      }
     }
   }
   private var composer: some View {
@@ -1076,9 +1180,11 @@ struct AgentExchangeGroupView<Content: View>: View {
 /// arguments, result and error as preformatted text.
 struct ToolActivityView: View {
   var message: Message
+  var inspectedCall: InspectedToolCall? = nil
+  @State private var expanded = false
   @Environment(\.transcriptConnected) private var connected
   var body: some View {
-    DisclosureGroup {
+    DisclosureGroup(isExpanded: $expanded) {
       VStack(alignment: .leading, spacing: 8) {
         if let call = message.toolCall { times(call) }
         if let arguments = message.toolCall?.arguments { section("Arguments", arguments) }
@@ -1097,6 +1203,10 @@ struct ToolActivityView: View {
             .foregroundStyle(call.status == "failed" ? Palette.danger : .secondary)
         }
       }
+    }
+    .id(message.toolCall.map { "tool-call-\($0.id)" } ?? "tool-message-\(message.id)")
+    .onChange(of: inspectedCall, initial: true) { _, target in
+      if let id = message.toolCall?.id, target?.callId == id { expanded = true }
     }
   }
   /// The call's own result, or the text of a tool row that carries it.

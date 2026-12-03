@@ -233,7 +233,10 @@ struct MessageMetaRow: View {
   var when: String?
   var delivery: SentEcho.Status?
   var actions: Bool
+  @Environment(AppStore.self) private var store: AppStore?
   @Environment(SpeechController.self) private var speech: SpeechController?
+  @Environment(SavedRepliesController.self) private var savedReplies: SavedRepliesController?
+  @Environment(RegenerateController.self) private var regenerate: RegenerateController?
   @Environment(\.transcriptConnected) private var connected
   @State private var copied = false
   private var reply: Bool { message.role == "assistant" }
@@ -263,9 +266,46 @@ struct MessageMetaRow: View {
     if actions {
       HStack(spacing: 0) {
         button(copied ? "checkmark" : "doc.on.doc", label: copied ? "Copied" : reply ? "Copy reply" : "Copy message", id: "copyMessage", action: copy)
+        if own && message.isHumanMessage {
+          button("square.and.pencil", label: "Reuse in composer", id: "reuseMessage") {
+            store?.reuseMessageInComposer(message)
+          }
+        }
         if reply, let speech { listen(speech) }
+        if reply, let savedReplies { bookmark(savedReplies) }
+        if reply, let regenerate, regenerate.targetReplyId == message.id { tryAgain(regenerate) }
       }
     }
+  }
+  private func bookmark(_ savedReplies: SavedRepliesController) -> some View {
+    let saved = savedReplies.isSaved(message.id)
+    let busy = savedReplies.busy.contains(message.id)
+    let label = busy ? (saved ? "Removing saved reply" : "Saving reply") : saved ? "Remove from saved" : "Save reply"
+    return Button { savedReplies.toggle(message, store: store, connected: connected) } label: {
+      Group {
+        if busy { ProgressView().controlSize(.small) }
+        else {
+          Image(systemName: saved ? "bookmark.fill" : "bookmark")
+            .font(.system(size: 15))
+            .foregroundStyle(saved ? Palette.accent : Palette.messageMetadata)
+        }
+      }.frame(width: 44, height: 44).contentShape(Rectangle())
+    }.buttonStyle(.plain)
+      .accessibilityLabel(label)
+      .accessibilityValue(saved ? "Saved" : "Not saved")
+      .accessibilityIdentifier("toggleSaveReply")
+      .disabled(busy || !connected || store?.conversation?.sessionId == nil)
+  }
+  private func tryAgain(_ regenerate: RegenerateController) -> some View {
+    Button { regenerate.run(replyId: message.id, store: store, connected: connected) } label: {
+      Group {
+        if regenerate.busy { ProgressView().controlSize(.small) }
+        else { Image(systemName: "arrow.clockwise").font(.system(size: 15)) }
+      }.frame(width: 44, height: 44).contentShape(Rectangle())
+    }.buttonStyle(.plain)
+      .accessibilityLabel(regenerate.busy ? "Trying again…" : "Try again")
+      .accessibilityIdentifier("tryAgainReply")
+      .disabled(regenerate.busy || !connected)
   }
   private func listen(_ speech: SpeechController) -> some View {
     let phase = speech.current?.id == message.id ? speech.current?.phase : nil
