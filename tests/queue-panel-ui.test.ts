@@ -32,12 +32,22 @@ const codex: Bot = {
   activity: "idle",
   harness: "codex",
 };
-const render = (props: { boot?: Bootstrap; bot?: Bot; active?: boolean } = {}) =>
+const render = (
+  props: {
+    boot?: Bootstrap;
+    bot?: Bot;
+    active?: boolean;
+    onMoveToDraft?: (item: QueuedMessage) => void;
+    canMoveToDraft?: boolean;
+  } = {},
+) =>
   mount.render(
     createElement(QueuePanel, {
       boot: props.boot ?? boot(true),
       bot: props.bot ?? codex,
       active: props.active ?? false,
+      onMoveToDraft: props.onMoveToDraft,
+      canMoveToDraft: props.canMoveToDraft,
     }),
   );
 const texts = () =>
@@ -240,5 +250,130 @@ describe("changes", () => {
       "Messages from another person can't be cancelled.",
     );
     expect(texts()).toEqual(["Message a", "Message b", "Message c"]);
+  });
+
+  it("moves a queued item to draft only after cancelling succeeds, and respects canMoveToDraft", async () => {
+    const moved: QueuedMessage[] = [];
+    const withFiles: QueuedMessage = {
+      id: "a",
+      text: "Check the barn",
+      attachments: [{ id: "f1", name: "barn.png", mime: "image/png" }],
+    };
+    queue = [withFiles, item("b")];
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent(QUEUE_EVENT, { detail: { botId: "ranch" } }));
+    });
+    await render({ onMoveToDraft: (entry) => moved.push(entry), canMoveToDraft: false });
+    await advance(0);
+    expect(labelled("Move queued message 1 to draft").disabled).toBe(true);
+
+    await render({ onMoveToDraft: (entry) => moved.push(entry), canMoveToDraft: true });
+    routes["DELETE /api/bots/ranch/queue/a"] = () => ({
+      status: 409,
+      body: { error: "Queue item is running." },
+    });
+    await press("Move queued message 1 to draft");
+    await advance(0);
+    expect(moved).toEqual([]);
+
+    routes["DELETE /api/bots/ranch/queue/a"] = () => ({ body: { items: [item("b")] } });
+    await press("Move queued message 1 to draft");
+    expect(moved).toEqual([withFiles]);
+    expect(texts()).toEqual(["Message b"]);
+  });
+
+  it("shows compact attachment filename pills instead of only a count", async () => {
+    queue = [
+      {
+        id: "a",
+        text: "Review these",
+        attachments: [
+          { id: "f1", name: "invoice.pdf", mime: "application/pdf" },
+          { id: "f2", name: "photo.jpg", mime: "image/jpeg" },
+        ],
+      },
+    ];
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent(QUEUE_EVENT, { detail: { botId: "ranch" } }));
+    });
+    await advance(0);
+    const pills = [...mount.container.querySelectorAll(".queue-attachment-pill")];
+    expect(pills.map((pill) => pill.textContent)).toEqual(["invoice.pdf", "photo.jpg"]);
+    expect(pills.map((pill) => pill.getAttribute("title"))).toEqual([
+      "invoice.pdf (PDF)",
+      "photo.jpg (Image)",
+    ]);
+    expect(texts()).toEqual(["Review these"]);
+  });
+
+  it("lets long queued messages expand and collapse without entering edit mode", async () => {
+    const longText =
+      "Line one of a detailed request\nLine two with extra context\nLine three with the final ask";
+    queue = [item("a", longText), item("b", "Short note")];
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent(QUEUE_EVENT, { detail: { botId: "ranch" } }));
+    });
+    await advance(0);
+    const toggles = [...mount.container.querySelectorAll<HTMLButtonElement>(".queue-expand")];
+    expect(toggles).toHaveLength(1);
+    expect(toggles[0]!.textContent).toBe("Show more");
+    expect(toggles[0]!.getAttribute("aria-expanded")).toBe("false");
+    expect(mount.container.querySelectorAll(".queue-text")[0]!.className).toContain("line-clamp-2");
+
+    await act(async () => toggles[0]!.click());
+    expect(toggles[0]!.textContent).toBe("Show less");
+    expect(toggles[0]!.getAttribute("aria-expanded")).toBe("true");
+    expect(mount.container.querySelectorAll(".queue-text")[0]!.className).not.toContain(
+      "line-clamp-2",
+    );
+  });
+
+  it("keeps controls on other queued items active while one item is being edited", async () => {
+    await press("Edit queued message 2");
+    const field = () => mount.container.querySelector<HTMLTextAreaElement>(".queue-edit textarea")!;
+    await typeInto(field(), "Draft edit in progress");
+
+    // Controls on items 1 and 3 remain enabled while item 2 is in edit mode.
+    expect(labelled("Move queued message 1 down").disabled).toBe(false);
+    expect(labelled("Send queued message 1 now").disabled).toBe(false);
+    expect(labelled("Cancel queued message 1").disabled).toBe(false);
+    expect(labelled("Move queued message 3 up").disabled).toBe(false);
+
+    routes["DELETE /api/bots/ranch/queue/a"] = () => ({ body: { items: [item("b"), item("c")] } });
+    await press("Cancel queued message 1");
+    // Item 2 stays in edit mode with its unsaved text preserved.
+    expect(field().value).toBe("Draft edit in progress");
+  });
+
+  it("offers Clear all when multiple messages are queued and cancels them cleanly", async () => {
+    expect(button("Clear all")).toBeDefined();
+    await act(async () => button("Clear all").click());
+    expect(button("Confirm clear (3)")).toBeDefined();
+    expect(button("Keep")).toBeDefined();
+
+    // Keeping cancels confirmation without issuing requests.
+    await act(async () => button("Keep").click());
+    expect(button("Clear all")).toBeDefined();
+
+    await act(async () => button("Clear all").click());
+    routes["DELETE /api/bots/ranch/queue/c"] = () => ({ body: { items: [item("a"), item("b")] } });
+    routes["DELETE /api/bots/ranch/queue/b"] = () => ({ body: { items: [item("a")] } });
+    routes["DELETE /api/bots/ranch/queue/a"] = () => ({ body: { items: [] } });
+    await act(async () => button("Confirm clear (3)").click());
+    expect(calls.slice(-3).map((entry) => entry.call)).toEqual([
+      "DELETE /api/bots/ranch/queue/c",
+      "DELETE /api/bots/ranch/queue/b",
+      "DELETE /api/bots/ranch/queue/a",
+    ]);
+    expect(mount.container.querySelector(".queue-panel")).toBeNull();
+  });
+
+  it("hides Clear all when only one message is queued", async () => {
+    queue = [item("a")];
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent(QUEUE_EVENT, { detail: { botId: "ranch" } }));
+    });
+    await advance(0);
+    expect(mount.container.querySelector(".queue-clear-all")).toBeNull();
   });
 });

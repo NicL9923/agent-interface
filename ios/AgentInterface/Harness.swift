@@ -41,9 +41,14 @@ enum Harness {
 }
 
 extension Bootstrap {
+  /// A capability for one bot: its own value when its harness differs from the bootstrap's runtime,
+  /// mirroring `botCapability` in src/app/harness.ts.
+  func supports(_ key: CapabilityKey, for bot: Bot?) -> Bool {
+    (bot?.capabilities?[key.rawValue] ?? self[capability: key])?.supported == true
+  }
   /// Whether `bot`'s runtime keeps an editable queue of messages sent during a turn. A bot's own value
-  /// wins over the bootstrap's. Read by raw name: `CapabilityKey` lists only what every server reports.
+  /// wins over the bootstrap's.
   func supportsQueue(_ bot: Bot) -> Bool {
-    (bot.capabilities?["queueManagement"] ?? capabilities["queueManagement"])?.supported == true
+    supports(.queueManagement, for: bot)
   }
 }

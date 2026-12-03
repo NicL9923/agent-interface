@@ -273,6 +273,43 @@ export const Conversation = memo(function Conversation({
   });
   // Live Talk owns the speaker, so replies are not read aloud while it runs.
   const talking = useTalkLive();
+  // Clicking a step glyph in the WorkTape opens its detail disclosure (or latest turn work) and scrolls it into view.
+  const inspectToolCall = useStableCallback((callId: string) => {
+    const container = scroll.current;
+    if (!container) return;
+    const escaped =
+      typeof CSS !== "undefined" && typeof CSS.escape === "function"
+        ? CSS.escape(callId)
+        : callId.replace(/["\\]/g, "\\$&");
+    const match = container.querySelector<HTMLElement>(`[data-tool-call-id="${escaped}"]`);
+    const target =
+      match ??
+      Array.from(container.querySelectorAll<HTMLDetailsElement>(".turn-work")).at(-1) ??
+      null;
+    if (!target) return;
+    let node: HTMLElement | null = target;
+    while (node && node !== container) {
+      if (node instanceof HTMLDetailsElement) node.open = true;
+      node = node.parentElement;
+    }
+    if (!match && target instanceof HTMLDetailsElement) {
+      for (const group of target.querySelectorAll<HTMLDetailsElement>(".tool-calls")) {
+        group.open = true;
+      }
+    }
+    const reduced =
+      typeof window !== "undefined" &&
+      window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    target.scrollIntoView?.({
+      behavior: reduced ? "auto" : "smooth",
+      block: "center",
+    });
+    const focusable =
+      target instanceof HTMLDetailsElement
+        ? target.querySelector<HTMLElement>(":scope > summary")
+        : target;
+    focusable?.focus?.({ preventScroll: true });
+  });
   // A reply already playing stops only once the chat shows it is disconnected; starting one is refused at once (`tools.unavailable`).
   const speech = useReplySpeech(botId, connectionShown || talking);
   const tools = useMemo<TranscriptTools>(
@@ -520,7 +557,7 @@ export const Conversation = memo(function Conversation({
                 ) : null}
                 {selected && showActivity && (
                   <div
-                    className={`activity-status conversation-activity message-activity state-${state} mb-7 flex min-h-[68px] items-center gap-[15px] text-[0.6875rem] text-muted-text phone:gap-2.5 [&>button]:flex [&>button]:shrink-0 [&>button]:items-center [&>button]:gap-[7px] [&>button]:border [&>button]:border-line [&>button]:px-[13px] [&>button]:py-[9px] [&>button]:text-xs phone:[&>button]:min-h-[44px] phone:[&>button]:p-[9px] [&_button]:border-0 [&_button]:px-2 [&_button]:py-[3px] [&_button]:text-[0.6875rem]${state === "failed" || state === "interrupted" ? " recovery-activity items-start" : ""}`}
+                    className={`activity-status conversation-activity message-activity state-${state} mb-7 flex min-h-[68px] items-center gap-[15px] text-[0.6875rem] text-muted-text phone:gap-2.5 [&>button]:flex [&>button]:shrink-0 [&>button]:items-center [&>button]:gap-[7px] [&>button]:border [&>button]:border-line [&>button]:px-[13px] [&>button]:py-[9px] [&>button]:text-xs phone:[&>button]:min-h-[44px] phone:[&>button]:p-[9px] [&_button:not(.work-tape-button)]:border-0 [&_button:not(.work-tape-button)]:px-2 [&_button:not(.work-tape-button)]:py-[3px] [&_button:not(.work-tape-button)]:text-[0.6875rem]${state === "failed" || state === "interrupted" ? " recovery-activity items-start" : ""}`}
                   >
                     {/* Headers, home and lists keep avatars still; this one moves to show live work. */}
                     <Avatar
@@ -562,7 +599,7 @@ export const Conversation = memo(function Conversation({
                       </div>
                       {running && (liveTool || liveThought || turnCalls.length > 0) && (
                         <div className="activity-live mt-0.5 grid gap-0.5 text-xs text-muted-text [&_p]:truncate">
-                          <WorkTape calls={turnCalls} />
+                          <WorkTape calls={turnCalls} onSelect={inspectToolCall} />
                           {liveTool &&
                             (usesComputer(runningCall?.name) ? (
                               <div className="activity-live-computer flex min-w-0 items-center gap-2.5">

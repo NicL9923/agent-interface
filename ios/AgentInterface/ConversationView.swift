@@ -69,6 +69,8 @@ struct ConversationView: View {
   @State private var profileAction: BotProfileAction?
   @State private var composerFocused = false
   @State private var peekDismissedTurn: String?
+  /// A tool step tapped in `WorkTapeView`, which expands the matching turn work and scrolls to it.
+  @State private var inspectedToolCall: InspectedToolCall?
   @State private var visible = false
   /// The banner message VoiceOver last heard here, so it hears each one once.
   @State private var announcedBanner: String?
@@ -479,7 +481,7 @@ struct ConversationView: View {
       emptyState
       TranscriptTurns(turns: store.turns, advanced: advanced, delivery: store.outgoing,
         liveTurn: store.activity.active ? store.turns.last?.id : nil, runSlots: runSlots, botId: bot.id,
-        replyFiles: store.replyFiles, revisions: store.draftRevisions)
+        replyFiles: store.replyFiles, revisions: store.draftRevisions, inspectedToolCall: inspectedToolCall)
         .environment(\.openReplyFile, { id in fileFocus = id; fileSheetOpen = true })
         .environment(\.foundMessage, findTarget ?? highlighted)
         .environment(\.hideRoutineRuns, { run in
@@ -487,7 +489,7 @@ struct ConversationView: View {
           runUndo.show(UndoToast(message: "Hid \(run.routineName) runs from this chat", change: .routineRuns(botId: bot.id, routineId: run.routineId)))
         })
       // The row says what the assistant is doing. A lost connection is the notice's news, not the assistant's.
-      if store.activityRowShown { liveActivity }
+      if store.activityRowShown { liveActivity(proxy) }
       // A request this device just settled keeps its line a moment after Hermes stops listing it.
       ForEach(SettledRequests.shared.lingering(botId: bot.id, listed: Set((store.conversation?.attention ?? []).map(\.id)))) { SettledReceiptRow(text: $0.text) }
       // Questions and secure requests come before approvals, as on the web.
@@ -691,12 +693,13 @@ struct ConversationView: View {
     readSaveTask = store.markReadSoon(place)
   }
   /// The tool the working avatar can hold, as the web picks it: the latest running call while connected.
-  /// Beside it, one live line for the running turn: the current tool's receipt and, in Advanced
+  /// Beside it, the running turn's tool-step tape, the current tool's receipt and, in Advanced
   /// presentation, the latest line of reasoning. A failed turn offers Retry here.
-  private var liveActivity: some View {
+  private func liveActivity(_ proxy: ScrollViewProxy) -> some View {
     let live = LiveWork(turn: store.turns.last, toolCalls: store.conversation?.toolCalls)
     let working = [.thinking, .working].contains(store.activity)
     let recovering = store.activity == .failed || store.activity == .interrupted
+    let turnCalls = working && store.activity != .disconnected ? (store.conversation?.toolCalls ?? []) : []
     return HStack(alignment: recovering ? .top : .center, spacing: 12) {
       AvatarView(avatar: bot.avatar ?? AvatarConfig(), state: store.activity == .blocked ? .idle : store.activity, size: 52, name: bot.name, botId: bot.id,
         prop: store.activity != .disconnected ? AvatarProp.from(toolCalls: store.conversation?.toolCalls) : nil)
@@ -714,6 +717,11 @@ struct ConversationView: View {
           ShimmerText(
             text: ActivitySentence.text(name: bot.name, state: store.activity, detail: store.conversation?.activity.detail),
             moving: [.thinking, .working, .waiting].contains(store.activity))
+        }
+        if working && !turnCalls.isEmpty {
+          WorkTapeView(calls: turnCalls) { callId in
+            inspectToolCall(callId, proxy: proxy)
+          }
         }
         if working, let receipt = live.receipt {
           HStack(spacing: 8) {
@@ -735,6 +743,27 @@ struct ConversationView: View {
       }
       Spacer(minLength: 0)
     }.padding(.vertical, 8).accessibilityElement(children: .contain).accessibilityIdentifier("liveActivity")
+  }
+  /// Expands the latest turn's work disclosure (and matching tool call if present) and scrolls it into view.
+  private func inspectToolCall(_ callId: String, proxy: ScrollViewProxy) {
+    let targetTurn = store.turns.last(where: { !$0.intermediateGroups.isEmpty || (advanced && !$0.reasoning.isEmpty) }) ?? store.turns.last
+    guard let turn = targetTurn else { return }
+    let hasCallInTurn = turn.intermediateGroups.contains { group in
+      group.messages.contains { $0.toolCall?.id == callId }
+    }
+    inspectedToolCall = InspectedToolCall(turnId: turn.id, callId: callId)
+    let targetId = hasCallInTurn ? "tool-call-\(callId)" : "turn-work-\(turn.id)"
+    following = false
+    Task { @MainActor in
+      await Task.yield()
+      if reduceMotion {
+        proxy.scrollTo(targetId, anchor: .center)
+      } else {
+        withAnimation(.easeOut(duration: 0.3)) {
+          proxy.scrollTo(targetId, anchor: .center)
+        }
+      }
+    }
   }
   /// A retry Hermes refused, which stays refused: the reason, and the message back in the composer.
   @ViewBuilder private func refusedRetry(_ refusal: AppStore.RetryRefusal) -> some View {
@@ -1076,9 +1105,11 @@ struct AgentExchangeGroupView<Content: View>: View {
 /// arguments, result and error as preformatted text.
 struct ToolActivityView: View {
   var message: Message
+  var inspectedCall: InspectedToolCall? = nil
+  @State private var expanded = false
   @Environment(\.transcriptConnected) private var connected
   var body: some View {
-    DisclosureGroup {
+    DisclosureGroup(isExpanded: $expanded) {
       VStack(alignment: .leading, spacing: 8) {
         if let call = message.toolCall { times(call) }
         if let arguments = message.toolCall?.arguments { section("Arguments", arguments) }
@@ -1097,6 +1128,10 @@ struct ToolActivityView: View {
             .foregroundStyle(call.status == "failed" ? Palette.danger : .secondary)
         }
       }
+    }
+    .id(message.toolCall.map { "tool-call-\($0.id)" } ?? "tool-message-\(message.id)")
+    .onChange(of: inspectedCall, initial: true) { _, target in
+      if let id = message.toolCall?.id, target?.callId == id { expanded = true }
     }
   }
   /// The call's own result, or the text of a tool row that carries it.
