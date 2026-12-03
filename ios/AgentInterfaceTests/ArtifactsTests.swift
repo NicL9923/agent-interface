@@ -183,4 +183,31 @@ import XCTest
     XCTAssertEqual(file("x", url: "https://user:secret@cdn.test/x").location(origin: origin), .unsupported)
     XCTAssertEqual(file("x", url: "file:///etc/hosts").location(origin: origin), .unsupported)
   }
+
+  func testArtifactLanguageMarkdownDetectionAndJumpMessageResolution() {
+    XCTAssertEqual(Artifacts.language(for: file("main.swift", "text/plain")), "swift")
+    XCTAssertEqual(Artifacts.language(for: file("app.ts", "text/plain")), "ts")
+    XCTAssertEqual(Artifacts.language(for: file("data", "application/json")), "json")
+    XCTAssertNil(Artifacts.language(for: file("notes.txt", "text/plain")))
+
+    XCTAssertTrue(Artifacts.isMarkdown(file("plan.md", "text/plain")))
+    XCTAssertTrue(Artifacts.isMarkdown(file("notes.markdown", "text/plain")))
+    XCTAssertTrue(Artifacts.isMarkdown(file("readme", "text/markdown")))
+    XCTAssertFalse(Artifacts.isMarkdown(file("notes.txt", "text/plain")))
+
+    let toolFile = file("chart.png", "image/png")
+    let directFile = file("notes.md", "text/markdown")
+    let convo = conversation(files: [toolFile, directFile], messages: [
+      Message(id: "u1", role: "user", text: "Make a chart"),
+      Message(id: "t1", role: "tool", text: "", files: [toolFile]),
+      Message(id: "a1", role: "assistant", text: "Here it is", files: [directFile]),
+    ])
+    let listed = Artifacts.list(convo)
+    let chips = Artifacts.replyFiles(convo.messages, artifacts: listed)
+    let chart = listed.first { $0.id == "chart.png" }!
+    let notes = listed.first { $0.id == "notes.md" }!
+    XCTAssertEqual(notes.messageId, "a1")
+    XCTAssertEqual(Artifacts.jumpMessageId(for: notes, in: convo, replyFiles: chips), "a1")
+    XCTAssertEqual(Artifacts.jumpMessageId(for: chart, in: convo, replyFiles: chips), "a1", "Tool-only files jump to their turn's visible reply")
+  }
 }

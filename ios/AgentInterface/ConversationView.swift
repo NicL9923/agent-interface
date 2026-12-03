@@ -41,6 +41,8 @@ struct ConversationView: View {
   @State private var earlierFailed = false
   @State private var visibleMessage: String?
   @State private var openedBot: String?
+  /// Initial unread boundary captured once when opening a chat, cleared on send or switch.
+  @State private var unreadAnchor: TranscriptUnreadAnchor?
   @State private var readSaveTask: Task<Void, Never>?
   /// The last place read here, for saving as the chat leaves the screen, when another may already be open.
   @State private var lastReadPlace: ReadPlace?
@@ -156,12 +158,12 @@ struct ConversationView: View {
         ToolbarItem(placement: .topBarTrailing) { modelButton(iconOnly: true) }
       }
     }
-    .onChange(of: bot.id) { _, _ in earlierFailed = false; speech.reset(); savedReplies.reset(); regenerate.reset(); configureSpeech(); configureTranscriptControllers() }
+    .onChange(of: bot.id) { _, _ in earlierFailed = false; unreadAnchor = nil; speech.reset(); savedReplies.reset(); regenerate.reset(); configureSpeech(); configureTranscriptControllers() }
     .environment(speech)
     .environment(savedReplies)
     .environment(regenerate)
     .onAppear { configureSpeech(); configureTranscriptControllers() }
-    .onChange(of: store.scope) { _, _ in speech.reset(); savedReplies.reset(); regenerate.reset(); configureSpeech(); configureTranscriptControllers() }
+    .onChange(of: store.scope) { _, _ in unreadAnchor = nil; speech.reset(); savedReplies.reset(); regenerate.reset(); configureSpeech(); configureTranscriptControllers() }
     // Each sign-in has its own client; the one this chat was given ends with the last sign-in.
     .onChange(of: store.api.map(ObjectIdentifier.init)) { _, _ in configureSpeech(); configureTranscriptControllers() }
     .onChange(of: store.conversation?.sessionId) { _, _ in configureTranscriptControllers() }
@@ -174,7 +176,12 @@ struct ConversationView: View {
       configureTranscriptControllers()
     }
     .sheet(isPresented: $modelOpen) { ChatModelSheet(botId: bot.id).appStore(store) }
-    .sheet(isPresented: $fileSheetOpen) { ConversationFilesView(focus: fileFocus).appStore(store).coveringChat(store) }
+    .sheet(isPresented: $fileSheetOpen) {
+      ConversationFilesView(focus: fileFocus, onJumpToMessage: { messageId in
+        fileSheetOpen = false
+        Task { await store.openConversation(botId: bot.id, atMessage: messageId) }
+      }).appStore(store).coveringChat(store)
+    }
     .sheet(item: Bindable(store).openComputer) { opening in
       NavigationStack {
         ComputerView(take: opening.take).toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { store.openComputer = nil } } }
@@ -355,6 +362,10 @@ struct ConversationView: View {
         guard let id, id != openedBot else { return }
         // Like the web, a chat always opens at its latest message, unless search opened it at one.
         openedBot = id
+        unreadAnchor = TranscriptDividers.captureAnchor(
+          messages: store.conversation?.messages ?? [],
+          readPosition: store.conversation?.readPosition,
+          readThroughAt: store.readHere.seenAt(id))
         following = true
         placed = false
         unseen = 0
@@ -422,7 +433,7 @@ struct ConversationView: View {
       }
       // After Send, the new message is held near the top and its reply grows below it, instead of
       // the transcript pinning to the bottom. Following resumes once the reader reaches the end.
-      .onChange(of: latestTrigger) { _, _ in openingCard = nil; attentionPosition = nil; following = false; anchorNext = true }
+      .onChange(of: latestTrigger) { _, _ in openingCard = nil; attentionPosition = nil; unreadAnchor = nil; following = false; anchorNext = true }
       .onChange(of: findTarget) { _, id in
         if let id { openingCard = nil; attentionPosition = nil; following = false; proxy.scrollTo(id, anchor: .top) }
       }
@@ -502,7 +513,7 @@ struct ConversationView: View {
       emptyState
       TranscriptTurns(turns: store.turns, advanced: advanced, delivery: store.outgoing,
         liveTurn: store.activity.active ? store.turns.last?.id : nil, runSlots: runSlots, botId: bot.id,
-        replyFiles: store.replyFiles, revisions: store.draftRevisions, inspectedToolCall: inspectedToolCall)
+        replyFiles: store.replyFiles, revisions: store.draftRevisions, inspectedToolCall: inspectedToolCall, unreadAnchor: unreadAnchor)
         .environment(\.openReplyFile, { id in fileFocus = id; fileSheetOpen = true })
         .environment(\.foundMessage, findTarget ?? highlighted)
         .environment(\.hideRoutineRuns, { run in

@@ -4,7 +4,7 @@ import type { RefCallback, RefObject } from "react";
 import type { ActivityState, Bootstrap, Bot, FileRef, Message } from "../shared/types";
 import { Avatar } from "../components/Avatar";
 import { avatarProp } from "../components/avatar-motion";
-import { ReplyMarkdown } from "../components/MessageMarkdown";
+import { MessageMarkdown, ReplyMarkdown } from "../components/MessageMarkdown";
 import { ConnectionPanel } from "../components/ConnectionPanel";
 import { Icon } from "../components/Icon";
 import { NotificationOnboarding } from "../components/DeviceNotifications";
@@ -57,6 +57,12 @@ import {
   useSettledWindow,
   type Turn,
 } from "./transcript-window";
+import {
+  captureUnreadAnchor,
+  planTurnDividers,
+  type TurnDividers,
+  type UnreadAnchor,
+} from "./transcript-dates";
 import { useEarlierFiles } from "./use-earlier-files";
 // The panel loads when a file chip first opens it, as it does from the assistant's details.
 import { sameFiles, sameTurn } from "./conversation/turn-equality";
@@ -113,6 +119,7 @@ export const Conversation = memo(function Conversation({
   onHideRoutineRuns,
   startFormSend,
   settleFormSend,
+  readThroughAt,
   computerOpen = false,
   reviewed = false,
 }: {
@@ -156,6 +163,8 @@ export const Conversation = memo(function Conversation({
   onRoutineResults: (routineId: string, resultId: string) => void;
   /** Keeps a routine's runs out of this chat, with a way back. */
   onHideRoutineRuns: (routineId: string, routineName: string) => void;
+  /** The latest message time previously read in this session, for the initial "New messages" divider. */
+  readThroughAt?: string;
   /** The full computer view is open, so the transcript's small live view steps aside. */
   computerOpen?: boolean;
   /** The person reviewed an interrupted task in the message box; form cards send under the same review. */
@@ -202,9 +211,56 @@ export const Conversation = memo(function Conversation({
     () => continueDraftRevisions(settledRevisions, live).revisions,
     [settledRevisions, live],
   );
+  // Capture the initial read-through / readPosition boundary once per chat visit so the
+  // "New messages" divider stays stable while reading and clears on send or when switching chats.
+  const [visitAnchor, setVisitAnchor] = useState<{
+    botId: string;
+    captured: boolean;
+    anchor: UnreadAnchor | null;
+  }>({ botId, captured: false, anchor: null });
+  const activeAnchor = visitAnchor.botId === botId ? visitAnchor.anchor : null;
+  useEffect(() => {
+    if (visitAnchor.botId !== botId) {
+      setVisitAnchor({ botId, captured: false, anchor: null });
+      return;
+    }
+    if (!visitAnchor.captured && canonical?.botId === botId) {
+      setVisitAnchor({
+        botId,
+        captured: true,
+        anchor: captureUnreadAnchor(canonical.messages, canonical.readPosition, readThroughAt),
+      });
+    }
+  }, [botId, canonical, readThroughAt, visitAnchor.botId, visitAnchor.captured]);
+  useEffect(() => {
+    if (echo && visitAnchor.botId === botId && visitAnchor.anchor) {
+      setVisitAnchor({ botId, captured: true, anchor: null });
+    }
+  }, [echo, botId, visitAnchor.botId, visitAnchor.anchor]);
+  const dividers = useMemo(
+    () =>
+      planTurnDividers(
+        blocks.map((block) => ({ timestamp: turnTime(block), messageIds: block.order })),
+        { unreadAnchor: activeAnchor },
+      ),
+    [blocks, activeAnchor],
+  );
   // The Artifacts panel opened from a chip, on one file or, from "+N more", on the first.
   const [artifactFocus, setArtifactFocus] = useState<{ fileId?: string } | null>(null);
   const openFile = useStableCallback((fileId?: string) => setArtifactFocus({ fileId }));
+  const jumpToArtifactMessage = useStableCallback((messageId: string) => {
+    history.openMessage(messageId);
+  });
+  const attachArtifactToDraft = useStableCallback((file: FileRef) => {
+    const left = onDraft("", [file]);
+    if (left === false) return announce("Your message is still sending. Attach once it has gone.");
+    announce(
+      left
+        ? `Couldn't attach ${file.name}: a message can carry only ${MAX_ATTACHMENTS} files.`
+        : `Attached ${file.name} to your message.`,
+    );
+    requestAnimationFrame(() => document.getElementById("message")?.focus());
+  });
   // Routine runs sit among the turns by time. See src/shared/routine-runs.ts for the rules.
   const hiddenRoutines = useMemo(
     () =>
@@ -604,6 +660,7 @@ export const Conversation = memo(function Conversation({
                     />
                     <Turns
                       blocks={blocks}
+                      dividers={dividers}
                       advanced={advanced}
                       bubbles={prefs.chatStyle !== "classic"}
                       unavailable={connectionLost}
@@ -811,6 +868,8 @@ export const Conversation = memo(function Conversation({
                   conversation={conversation}
                   unavailable={connectionLost}
                   focus={artifactFocus.fileId}
+                  onJumpToMessage={jumpToArtifactMessage}
+                  onAttachToDraft={attachArtifactToDraft}
                   onClose={() => setArtifactFocus(null)}
                 />
               </Suspense>
@@ -873,6 +932,7 @@ const runCards = (runs: RoutineRun[] | undefined, botId: string, actions: RunAct
 // Memoized so typing in the composer does not re-render the whole transcript.
 const Turns = memo(function Turns({
   blocks,
+  dividers,
   running,
   outgoingId,
   outgoing,
@@ -885,6 +945,7 @@ const Turns = memo(function Turns({
 }: Omit<TurnProps, "block" | "live" | "outgoingId" | "outgoing" | "files"> & {
   replyFiles: Map<string, Artifact[]>;
   blocks: Turn[];
+  dividers: TurnDividers;
   /** The latest turn is still working. */
   running: boolean;
   outgoingId?: string;
@@ -900,9 +961,42 @@ const Turns = memo(function Turns({
         const holdsEcho =
           outgoingId !== undefined && block.messages.some((message) => message.id === outgoingId);
         const reply = block.messages.findLast((message) => replyFiles.has(message.id));
+        const day = dividers.days[index];
+        const showUnread = dividers.unreadIndex === index;
         // A turn gets the connection flags only when it shows them, so a change re-renders no other turn.
         return [
           ...runCards(runSlots[index], shared.botId, runActions),
+          ...(day
+            ? [
+                <div
+                  key={`day:${day.key}`}
+                  role="separator"
+                  aria-label={day.label}
+                  data-day-key={day.key}
+                  className="transcript-day-divider my-5 flex items-center gap-3 text-xs font-medium text-muted-text select-none"
+                >
+                  <span className="h-px flex-1 bg-line" aria-hidden="true" />
+                  <span className="rounded-full border border-line bg-raised px-3 py-0.5">
+                    {day.label}
+                  </span>
+                  <span className="h-px flex-1 bg-line" aria-hidden="true" />
+                </div>,
+              ]
+            : []),
+          ...(showUnread
+            ? [
+                <div
+                  key="unread-divider"
+                  role="separator"
+                  aria-label="New messages"
+                  className="transcript-unread-divider my-4 flex items-center gap-3 text-xs font-semibold text-brand select-none"
+                >
+                  <span className="h-px flex-1 bg-brand/45" aria-hidden="true" />
+                  <span>New messages</span>
+                  <span className="h-px flex-1 bg-brand/45" aria-hidden="true" />
+                </div>,
+              ]
+            : []),
           <TurnView
             key={block.messages[0]?.id || `tools-${index}`}
             block={block}
@@ -1107,9 +1201,7 @@ const TurnView = memo(function TurnView({
           message.role !== "tool" &&
           (own ? (
             <div className="message-bubble ms-auto w-fit max-w-[min(86%,560px)] rounded-[18px_18px_4px_18px] border border-transparent bg-user px-[19px] py-3.5 high-contrast:border-message-meta forced-colors:border-[CanvasText] [.conversation-panel[data-tint][data-own-bubble='solid']_&]:[--accent:#fff] [.conversation-panel[data-tint][data-own-bubble='solid']_&]:bg-[var(--solid-fill)] [.conversation-panel[data-tint][data-own-bubble='solid']_&]:text-white [.conversation-panel[data-tint][data-own-bubble='solid']_&_.file-link]:border-white/50">
-              <div className="message-text text-base leading-[1.7] whitespace-pre-wrap [overflow-wrap:anywhere]">
-                {message.text}
-              </div>
+              {message.text && <MessageMarkdown text={message.text} bubbles={false} breaks />}
               {files}
             </div>
           ) : (

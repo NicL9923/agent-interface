@@ -68,16 +68,27 @@ struct TranscriptTurns: View, Equatable {
   var revisions: [String: DraftRevision] = [:]
   /// When a step in `WorkTapeView` is tapped, opens the matching turn's work disclosure and tool call.
   var inspectedToolCall: InspectedToolCall? = nil
+  /// Visit-stable unread boundary captured when opening the chat; nil when nothing is unread.
+  var unreadAnchor: TranscriptUnreadAnchor? = nil
   /// One keyed list, so an opened run card stays open when a new turn lands after it.
   private enum Row: Identifiable {
-    case run(RoutineRun), turn(ConversationTurn)
-    var id: String { switch self { case .run(let run): run.key; case .turn(let turn): turn.id } }
+    case run(RoutineRun), day(TranscriptDateDivider), unread, turn(ConversationTurn)
+    var id: String {
+      switch self {
+      case .run(let run): run.key
+      case .day(let divider): "day-" + divider.key
+      case .unread: "unread-divider"
+      case .turn(let turn): turn.id
+      }
+    }
   }
   private var rows: [Row] {
-    guard !runSlots.isEmpty else { return turns.map(Row.turn) }
+    let plan = TranscriptDividers.plan(turns: turns, unreadAnchor: unreadAnchor)
     var rows: [Row] = []
     for (index, turn) in turns.enumerated() {
       if index < runSlots.count { rows += runSlots[index].map(Row.run) }
+      if index < plan.days.count, let divider = plan.days[index] { rows.append(.day(divider)) }
+      if plan.unreadIndex == index { rows.append(.unread) }
       rows.append(.turn(turn))
     }
     if turns.count < runSlots.count { rows += runSlots[turns.count].map(Row.run) }
@@ -94,6 +105,10 @@ struct TranscriptTurns: View, Equatable {
           files: replyFiles.filter { ids.contains($0.key) },
           revisions: revisions.filter { ids.contains(String($0.key.prefix { $0 != "\n" })) },
           inspectedCall: inspectedToolCall?.turnId == turn.id ? inspectedToolCall : nil)
+      case .day(let divider):
+        TranscriptDayDividerView(divider: divider)
+      case .unread:
+        TranscriptUnreadDividerView()
       case .run(let run):
         RoutineRunCard(run: run, botId: botId).id(run.key)
       }

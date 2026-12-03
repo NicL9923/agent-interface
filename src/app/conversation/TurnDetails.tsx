@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { CSSProperties, ReactNode, RefObject } from "react";
 import type { Bot, FileRef, Message, ToolCall } from "../../shared/types";
 import { Icon } from "../../components/Icon";
+import { ImageLightbox } from "../../components/ImageLightbox";
 import { AgentExchange, AgentExchangeGroup, isAgentExchange } from "../../components/AgentExchange";
 import { ActionReceipt } from "../../components/ActionReceipt";
 import { When } from "../../components/When";
@@ -357,45 +358,74 @@ export function ToolCallDetail({ call, disconnected }: { call: ToolCall; disconn
 export function FileLink({ file }: { file: FileRef }) {
   const [shape, setShape] = useState<{ width: number; height: number }>();
   const [failed, setFailed] = useState(false);
+  const [lightboxOpen, setLightboxOpen] = useState(false);
   const href = file.url || `/api/files/${encodeURIComponent(file.id)}`;
   const image = file.mime.startsWith("image/");
   const ratio = shape ? shape.width / shape.height : undefined;
   return (
-    <a
-      className={`file-link mt-3 block max-w-[450px] overflow-hidden rounded-xl border border-line text-xs no-underline${image ? " file-image w-[min(100%,max(160px,calc(400px*var(--file-ratio,4/3))))]" : ""}`}
-      href={href}
-      target="_blank"
-      rel="noreferrer"
-      style={ratio ? ({ "--file-ratio": ratio } as CSSProperties) : undefined}
-    >
-      {image && (
-        <span
-          className="file-frame relative block aspect-[4/3] max-h-[400px] w-full bg-raised [&_img]:absolute [&_img]:inset-0 [&_img]:h-full [&_img]:w-full [&_img]:object-contain"
-          style={shape && { aspectRatio: `${shape.width} / ${shape.height}` }}
-        >
-          {failed ? (
-            <span className="file-failed absolute inset-0 flex flex-col items-center justify-center gap-2 p-3 text-center text-[0.8125rem] text-muted-text">
-              <Icon name="file" size={20} />
-              Couldn't load this image
-            </span>
-          ) : (
-            <img
-              src={href}
-              alt={file.name}
-              loading="lazy"
-              decoding="async"
-              onError={() => setFailed(true)}
-              onLoad={(event) => {
-                const { naturalWidth: width, naturalHeight: height } = event.currentTarget;
-                if (width > 0 && height > 0) setShape({ width, height });
-              }}
-            />
-          )}
+    <>
+      <a
+        className={`file-link mt-3 block max-w-[450px] overflow-hidden rounded-xl border border-line text-xs no-underline${image ? " file-image w-[min(100%,max(160px,calc(400px*var(--file-ratio,4/3))))]" : ""}`}
+        href={href}
+        target="_blank"
+        rel="noreferrer"
+        aria-haspopup={image ? "dialog" : undefined}
+        style={ratio ? ({ "--file-ratio": ratio } as CSSProperties) : undefined}
+        onClick={
+          image
+            ? (event) => {
+                if (
+                  !event.metaKey &&
+                  !event.ctrlKey &&
+                  !event.shiftKey &&
+                  !event.altKey &&
+                  event.button === 0
+                ) {
+                  event.preventDefault();
+                  setLightboxOpen(true);
+                }
+              }
+            : undefined
+        }
+      >
+        {image && (
+          <span
+            className="file-frame relative block aspect-[4/3] max-h-[400px] w-full bg-raised [&_img]:absolute [&_img]:inset-0 [&_img]:h-full [&_img]:w-full [&_img]:object-contain"
+            style={shape && { aspectRatio: `${shape.width} / ${shape.height}` }}
+          >
+            {failed ? (
+              <span className="file-failed absolute inset-0 flex flex-col items-center justify-center gap-2 p-3 text-center text-[0.8125rem] text-muted-text">
+                <Icon name="file" size={20} />
+                Couldn't load this image
+              </span>
+            ) : (
+              <img
+                src={href}
+                alt={file.name}
+                loading="lazy"
+                decoding="async"
+                onError={() => setFailed(true)}
+                onLoad={(event) => {
+                  const { naturalWidth: width, naturalHeight: height } = event.currentTarget;
+                  if (width > 0 && height > 0) setShape({ width, height });
+                }}
+              />
+            )}
+          </span>
+        )}
+        <span className="file-name flex items-center gap-2 p-3 [overflow-wrap:anywhere]">
+          <Icon name={image ? "image" : "file"} size={16} /> {file.name}
         </span>
+      </a>
+      {image && (
+        <ImageLightbox
+          src={href}
+          alt={file.name}
+          fileName={file.name}
+          open={lightboxOpen}
+          onClose={() => setLightboxOpen(false)}
+        />
       )}
-      <span className="file-name flex items-center gap-2 p-3 [overflow-wrap:anywhere]">
-        <Icon name={image ? "download" : "file"} size={16} /> {file.name}
-      </span>
-    </a>
+    </>
   );
 }
