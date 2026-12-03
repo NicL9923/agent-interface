@@ -129,6 +129,7 @@ beforeEach(() => {
           items: [],
           events: [],
         } as T;
+      if (path === "/saved") return [] as T;
       unexpected.push(`GET ${path}`);
       throw new Error(`This test serves no GET ${path}`);
     });

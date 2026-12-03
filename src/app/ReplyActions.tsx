@@ -1,10 +1,8 @@
 import { createContext, useContext, useEffect, useRef, useState } from "react";
 import type { RefObject } from "react";
 import type { Message, SubmissionReceipt } from "../shared/types";
-import { request as apiRequest } from "../client-api";
 import { Icon } from "../components/Icon";
 import { When } from "../components/When";
-import { useAction } from "./use-action";
 import type { ReplySpeech } from "./use-reply-speech";
 
 /** What reply actions need from the conversation around them. Kept in context so the memoized transcript never re-renders for it. */
@@ -14,10 +12,26 @@ export type TranscriptTools = {
   unavailable: boolean;
   /** Adds a Markdown quote to the draft, or explains that it cannot while a send is on its way. */
   quote(text: string): void;
+  /** Appends plain text to the draft (never auto-sends), or explains why it cannot while sending. */
+  draftUpdate?: (text: string, announcement?: string) => void;
+  /** Puts a user's earlier message (and attachments) into the composer draft and focuses it. */
+  reusePrompt?: (message: Message) => void;
   /** Speaks a short result through the conversation's live region. */
   announce(text: string): void;
   /** Reading replies aloud. One reply plays at a time across the transcript. */
   speech: ReplySpeech;
+  /** Saved items for the open conversation: messageId -> savedItemId. */
+  savedItems?: ReadonlyMap<string, string>;
+  /** Message IDs currently saving or unsaving. */
+  savingIds?: ReadonlySet<string>;
+  /** Saves or removes an assistant reply from saved items. */
+  toggleSave?: (message: Message) => void;
+  /** ID of the latest settled assistant reply that can be regenerated right now. */
+  regenerateReplyId?: string;
+  /** True while a regenerate request is in flight. */
+  regenerating?: boolean;
+  /** Resends the preceding human message cleanly without touching the composer draft. */
+  regenerate?: (replyId: string) => void;
   /** The person ticked "I've reviewed the task's last actions", so a message may start after an interruption. */
   reviewedInterruption?: boolean;
   /** This person's form key from bootstrap, for form request IDs. */
@@ -86,12 +100,10 @@ export function MessageMeta({
   );
 }
 
-/** Copy on any message, and for a reply also listen, share, save and quote. Shown on hover or focus with a mouse, always with touch. */
+/** Copy and reuse on a person's message, and for a reply also listen, share, save/unsave, quote, and try again. Shown on hover or focus with a mouse, always with touch. */
 function MessageActions({ message }: { message: Message }) {
   const tools = useContext(TranscriptTools);
-  const save = useAction();
   const [copied, setCopied] = useState(false);
-  const [saved, setSaved] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
   useEffect(() => () => clearTimeout(timer.current), []);
   if (!tools) return null;
@@ -113,31 +125,10 @@ function MessageActions({ message }: { message: Message }) {
     navigator.share({ text: message.text }).catch(() => {
       /* Dismissing the share sheet is not an error. */
     });
-  // The Markdown parser that titles a reply loads only when someone saves one.
-  const keep = () =>
-    void save.run(
-      async () =>
-        apiRequest("POST /saved", {
-          body: {
-            kind: "session",
-            botId: tools.botId,
-            sessionId: tools.sessionId!,
-            messageId: message.id,
-            title: (await import("../shared/plain-text")).replyTitle(message.text),
-          },
-        }),
-      {
-        onSuccess: () => {
-          setSaved(true);
-          tools.announce("Reply saved. Find it in Search under Saved items.");
-        },
-        onError: (cause) => {
-          tools.announce(`Couldn't save this reply. ${(cause as Error).message}`);
-          return null;
-        },
-      },
-    );
-  const unsaved = !tools.sessionId || tools.unavailable;
+  const isSaved = !!tools.savedItems?.has(message.id);
+  const saveBusy = !!tools.savingIds?.has(message.id);
+  const saveBlocked = !tools.sessionId || tools.unavailable || !tools.toggleSave;
+  const canRegenerate = reply && tools.regenerateReplyId === message.id && !!tools.regenerate;
   const noun = reply ? "reply" : "message";
   const spoken = tools.speech.current?.id === message.id ? tools.speech.current.phase : undefined;
   const listen =
@@ -165,6 +156,17 @@ function MessageActions({ message }: { message: Message }) {
       >
         <Icon name={copied ? "check" : "copy"} size={16} />
       </button>
+      {!reply && tools.reusePrompt && (
+        <button
+          type="button"
+          className={replyActionClass}
+          onClick={() => tools.reusePrompt!(message)}
+          aria-label="Reuse in composer"
+          title="Reuse in composer"
+        >
+          <Icon name="pencil" size={16} />
+        </button>
+      )}
       {reply && (
         <>
           {/* Preparing can be cancelled too, so the button never dead-ends while audio loads. */}
@@ -202,23 +204,35 @@ function MessageActions({ message }: { message: Message }) {
           )}
           <button
             type="button"
-            className={replyActionClass}
-            onClick={keep}
-            disabled={save.busy || saved || unsaved}
-            aria-label={saved ? "Reply saved" : save.busy ? "Saving reply" : "Save reply"}
+            className={`${replyActionClass}${isSaved ? " is-saved text-brand" : ""}`}
+            onClick={() => tools.toggleSave?.(message)}
+            disabled={saveBusy || saveBlocked}
+            aria-pressed={isSaved}
+            aria-label={
+              saveBusy
+                ? isSaved
+                  ? "Removing saved reply"
+                  : "Saving reply"
+                : isSaved
+                  ? "Remove from saved"
+                  : "Save reply"
+            }
             title={
-              unsaved && !saved
+              saveBlocked
                 ? tools.unavailable
-                  ? "Reconnect to save this reply."
+                  ? isSaved
+                    ? "Reconnect to remove this saved reply."
+                    : "Reconnect to save this reply."
                   : "This reply can't be saved yet."
-                : saved
-                  ? "Reply saved"
+                : isSaved
+                  ? "Remove from saved"
                   : "Save reply"
             }
           >
             <Icon
-              name={saved ? "check" : save.busy ? "spinner" : "bookmark"}
-              className={save.busy ? "spin" : undefined}
+              name={saveBusy ? "spinner" : "bookmark"}
+              filled={!saveBusy && isSaved}
+              className={saveBusy ? "spin" : undefined}
               size={16}
             />
           </button>
@@ -231,6 +245,22 @@ function MessageActions({ message }: { message: Message }) {
           >
             <Icon name="quote" size={16} />
           </button>
+          {canRegenerate && (
+            <button
+              type="button"
+              className={replyActionClass}
+              onClick={() => tools.regenerate!(message.id)}
+              disabled={tools.regenerating || tools.unavailable}
+              aria-label={tools.regenerating ? "Trying again…" : "Try again"}
+              title={tools.unavailable ? "Reconnect to try again." : "Try again"}
+            >
+              <Icon
+                name={tools.regenerating ? "spinner" : "refresh"}
+                className={tools.regenerating ? "spin" : undefined}
+                size={16}
+              />
+            </button>
+          )}
         </>
       )}
     </div>

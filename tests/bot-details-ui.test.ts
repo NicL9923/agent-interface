@@ -158,3 +158,36 @@ it("says when the assistant last spoke and opens Find in its chat", async () => 
   );
   expect(props.onFind).toHaveBeenCalledWith("ranch");
 });
+
+it("shows conversation message count, approximate size, and Advanced session ID copy", async () => {
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+  props.boot = {
+    ...props.boot,
+    preferences: { ...props.boot.preferences, presentation: "advanced" },
+  };
+  props.conversation = {
+    botId: "ranch",
+    sessionId: "sess-abc-123",
+    earlier: 8,
+    messages: [
+      { id: "u1", role: "user", text: "Check the barn door" },
+      { id: "t1", role: "tool", text: "ignored tool payload" },
+      { id: "a1", role: "assistant", text: "Barn door is locked." },
+    ],
+    files: [],
+    activity: { state: "idle" },
+    draft: null,
+    readPosition: null,
+  };
+  await render();
+  const summary = facts()["This conversation"]!;
+  expect(summary).toContain("2 of 10 messages loaded");
+  expect(summary).toContain("~8 words");
+  expect(summary).toContain("sess-abc-123");
+  const copyButton = container.querySelector<HTMLButtonElement>(
+    'button[aria-label="Copy session ID"]',
+  )!;
+  await act(async () => copyButton.click());
+  expect(writeText).toHaveBeenCalledWith("sess-abc-123");
+});

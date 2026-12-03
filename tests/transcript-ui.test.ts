@@ -823,7 +823,9 @@ describe("reply actions", () => {
       messageId: "a",
       title: "Pot roast tonight.",
     });
-    expect(labelled("Reply saved").disabled).toBe(true);
+    const removeButton = labelled("Remove from saved");
+    expect(removeButton.disabled).toBe(false);
+    expect(removeButton.getAttribute("aria-pressed")).toBe("true");
   });
 
   it("offers Share only where the browser can share", async () => {

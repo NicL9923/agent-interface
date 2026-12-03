@@ -200,6 +200,39 @@ enum ReplyCards {
     value.range(of: "(?:Z|[+-][0-9]{2}:[0-9]{2})$", options: .regularExpression) != nil && ServerDate.parse(value) != nil
   }
   static func safeLink(_ value: String) -> Bool { guard let url = URL(string: value), let host = url.host, !host.isEmpty else { return false }; return ["http", "https"].contains(url.scheme?.lowercased() ?? "") }
+  /// Whether the person has checked at least one item or added a non-empty note on this card.
+  static func hasProgress(card: ReplyCard, state: ReplyCardState) -> Bool {
+    let items = card.items ?? []
+    if card.type == "checklist" {
+      let ids = Set(items.map(\.id))
+      return state.checkedIds.contains { ids.contains($0) }
+    }
+    if card.type == "itinerary" {
+      return items.contains { !(state.notes[$0.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    }
+    return false
+  }
+  /// Formats checked/unchecked items or itinerary notes for sharing back to the assistant in the composer.
+  static func progressText(card: ReplyCard, state: ReplyCardState) -> String {
+    let items = card.items ?? []
+    if card.type == "checklist" {
+      let checked = Set(state.checkedIds)
+      let done = items.filter { checked.contains($0.id) }.count
+      let lines = items.map { "- [\(checked.contains($0.id) ? "x" : " ")] \($0.text ?? "")" }
+      return (["Update on \"\(card.title)\" (\(done)/\(items.count) done):"] + lines).joined(separator: "\n")
+    }
+    let notes: [String] = items.flatMap { item -> [String] in
+      let note = (state.notes[item.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !note.isEmpty else { return [] }
+      let heading = item.time.map { "\(item.title ?? "") (\($0))" } ?? (item.title ?? "")
+      if note.contains("\n") {
+        let lines = note.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n").components(separatedBy: "\n")
+        return ["- \(heading):"] + lines.map { "  " + $0 }
+      }
+      return ["- \(heading): \(note)"]
+    }
+    return (["Notes on \"\(card.title)\":"] + notes).joined(separator: "\n")
+  }
 }
 
 /// A message's text as the web's conversation shows it: replies, meaning the assistant's and
@@ -279,6 +312,13 @@ struct InteractiveReplyCard: View {
               Label(item.text ?? "", systemImage: draft.checkedIds.contains(item.id) ? "checkmark.circle.fill" : "circle").frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 8)
             }.buttonStyle(.plain).accessibilityIdentifier("checklist.\(card.id).\(item.id)").accessibilityValue(draft.checkedIds.contains(item.id) ? "Checked" : "Unchecked").disabled(busy || status == .failed)
           } else { itineraryItem(item) }
+        }
+        if ReplyCards.hasProgress(card: card, state: draft), store != nil {
+          Button {
+            store?.addDraftText(ReplyCards.progressText(card: card, state: draft), announcement: "Added your update to your draft.")
+          } label: {
+            Label("Share update", systemImage: "paperplane")
+          }.buttonStyle(.bordered).accessibilityIdentifier("cardShareUpdate.\(card.id)")
         }
         Text("Checks and notes are saved for your account. The assistant's proposal stays in the conversation.").font(.caption).foregroundStyle(.secondary)
         if status == .loading && error == nil { ProgressView("Loading saved choices…") }

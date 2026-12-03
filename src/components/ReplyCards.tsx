@@ -3,11 +3,19 @@ import { Dialog } from "./ui/dialog";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import { Textarea } from "./ui/textarea";
-import { useId, useRef, useState } from "react";
+import { useContext, useId, useRef, useState } from "react";
 import { request } from "../client-api";
+import { TranscriptTools } from "../app/ReplyActions";
 import { useAction } from "../app/use-action";
 import { useResource } from "../app/use-resource";
-import { eventCalendarFile, eventGoogleCalendarUrl, savesState } from "../shared/reply-cards";
+import {
+  eventCalendarFile,
+  eventGoogleCalendarUrl,
+  hasReplyCardProgress,
+  replyCardProgressText,
+  savesState,
+} from "../shared/reply-cards";
+import { Icon } from "./Icon";
 import type {
   ChecklistCard,
   EventCard,
@@ -161,6 +169,7 @@ function SavedCard({
   userId,
   unavailable,
 }: CardProps<ChecklistCard | ItineraryCard>) {
+  const tools = useContext(TranscriptTools);
   const [saved, setSaved] = useState<ReplyCardState>(emptyState);
   const [draft, setDraft] = useState<ReplyCardState>(emptyState);
   const [editing, setEditing] = useState<string | null>(null);
@@ -310,6 +319,21 @@ function SavedCard({
             </li>
           ))}
         </ol>
+      )}
+      {hasReplyCardProgress(card, draft) && tools?.draftUpdate && (
+        <div className="actions">
+          <Button
+            type="button"
+            onClick={() =>
+              tools.draftUpdate!(
+                replyCardProgressText(card, draft),
+                "Added your update to your message.",
+              )
+            }
+          >
+            <Icon name="send" size={16} /> Share update with assistant
+          </Button>
+        </div>
       )}
       <small className="muted">
         Checks and notes are saved for your account. The assistant's proposal stays in the

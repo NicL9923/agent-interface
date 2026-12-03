@@ -1,7 +1,9 @@
 import SwiftUI
+import UIKit
 import WebKit
 
 struct InlineDocument: Decodable, Hashable {
+  static let maxDraftLength = 4_000
   var version: Int
   var title: String
   var html: String
@@ -15,29 +17,70 @@ struct InlineDocument: Decodable, Hashable {
     else { return nil }
     return doc
   }
+  /// Strips non-printable control characters (keeping tabs and newlines), trims, and caps an opt-in
+  /// `wildbots-draft` message from a sandboxed inline UI. Never auto-sent; only prefills the composer.
+  static func sanitizeDraft(_ raw: String) -> String? {
+    let cleaned = String(raw.unicodeScalars.filter { scalar in
+      let v = scalar.value
+      return v == 9 || v == 10 || (v >= 0x20 && v != 0x7F)
+    }).trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !cleaned.isEmpty else { return nil }
+    return String(cleaned.prefix(maxDraftLength))
+  }
 }
 
 struct InlineUiView: View {
   var document: InlineDocument
+  @Environment(AppStore.self) private var store: AppStore?
   @Environment(\.colorScheme) private var scheme
   @State private var height: CGFloat = 240
   @State private var generation = 0
   @State private var source = false
   @State private var failed = false
+  @State private var expanded = false
+  @State private var copiedSource = false
   var body: some View {
     VStack(alignment: .leading, spacing: 8) {
       if failed { Text("This view couldn't load. Try resetting it or inspect its source.").font(.caption) }
-      InlineWebView(document: document, dark: scheme == .dark, height: $height, failed: $failed)
+      InlineWebView(document: document, dark: scheme == .dark, height: $height, failed: $failed, onDraft: handleDraft)
         .id(document).id(generation).frame(height: height)
-      HStack {
+      HStack(spacing: 12) {
         Text("\(document.title) · Generated view").font(.caption).foregroundStyle(.secondary)
         Spacer()
+        Button { expanded = true } label: {
+          Label("Full screen", systemImage: "arrow.up.left.and.arrow.down.right")
+        }.font(.caption).accessibilityIdentifier("inlineUiExpand")
         Button("Reset view") { height = 240; failed = false; generation += 1 }.font(.caption)
       }
       DisclosureGroup("View source", isExpanded: $source) {
-        ScrollView { Text(document.html).font(.system(.caption, design: .monospaced)).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }.frame(maxHeight: 300)
+        VStack(alignment: .leading, spacing: 8) {
+          HStack {
+            Spacer()
+            Button {
+              UIPasteboard.general.string = document.html
+              copiedSource = true
+              AccessibilityNotification.Announcement("Source copied.").post()
+            } label: {
+              Label(copiedSource ? "Copied" : "Copy source", systemImage: copiedSource ? "checkmark" : "doc.on.doc")
+            }.buttonStyle(.bordered).controlSize(.small).accessibilityIdentifier("inlineUiCopySource")
+          }
+          ScrollView { Text(document.html).font(.system(.caption, design: .monospaced)).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }.frame(maxHeight: 300)
+        }
       }.font(.caption)
     }
+    .sheet(isPresented: $expanded) {
+      NavigationStack {
+        InlineWebView(document: document, dark: scheme == .dark, height: .constant(600), failed: $failed, fullscreen: true, onDraft: handleDraft)
+          .id(document).id(generation)
+          .navigationTitle(document.title)
+          .navigationBarTitleDisplayMode(.inline)
+          .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { expanded = false } } }
+      }.presentationDragIndicator(.visible)
+    }
+  }
+  private func handleDraft(_ text: String) {
+    expanded = false
+    store?.addDraftText(text, announcement: "Added to your draft.")
   }
 }
 
@@ -46,11 +89,14 @@ private struct InlineWebView: UIViewRepresentable {
   var dark: Bool
   @Binding var height: CGFloat
   @Binding var failed: Bool
+  var fullscreen = false
+  var onDraft: ((String) -> Void)? = nil
   func makeCoordinator() -> Coordinator { Coordinator(self) }
   func makeUIView(context: Context) -> WKWebView {
     let config = WKWebViewConfiguration()
     config.websiteDataStore = .nonPersistent()
     config.userContentController.add(context.coordinator, name: "size")
+    config.userContentController.add(context.coordinator, name: "draft")
     let web = WKWebView(frame: .zero, configuration: config)
     web.allowsLinkPreview = false
     web.isOpaque = false; web.backgroundColor = .clear
@@ -67,7 +113,9 @@ private struct InlineWebView: UIViewRepresentable {
     }
   }
   static func dismantleUIView(_ web: WKWebView, coordinator: Coordinator) {
-    web.stopLoading(); web.configuration.userContentController.removeScriptMessageHandler(forName: "size")
+    web.stopLoading()
+    web.configuration.userContentController.removeScriptMessageHandler(forName: "size")
+    web.configuration.userContentController.removeScriptMessageHandler(forName: "draft")
   }
   private var page: String {
     let policy = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; media-src data:; frame-src 'none'; connect-src 'none'; font-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"
@@ -76,7 +124,7 @@ private struct InlineWebView: UIViewRepresentable {
     """
     let escaped = inner.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "\"", with: "&quot;").replacingOccurrences(of: "<", with: "&lt;")
     return """
-    <!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="\(policy.replacingOccurrences(of: "frame-src 'none'", with: "frame-src about:"))"><style>html,body{margin:0;background:transparent;color-scheme:\(dark ? "dark" : "light")}iframe{width:100%;height:100vh;border:0;display:block}</style></head><body><iframe sandbox="allow-scripts" title="Interactive content" srcdoc="\(escaped)"></iframe><script>addEventListener('message',e=>{if(e.source===document.querySelector('iframe').contentWindow&&Number.isFinite(e.data?.height))webkit.messageHandlers.size.postMessage(e.data.height)})</script></body></html>
+    <!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="\(policy.replacingOccurrences(of: "frame-src 'none'", with: "frame-src about:"))"><style>html,body{margin:0;background:transparent;color-scheme:\(dark ? "dark" : "light")}iframe{width:100%;height:100vh;border:0;display:block}</style></head><body><iframe sandbox="allow-scripts" title="Interactive content" srcdoc="\(escaped)"></iframe><script>addEventListener('message',e=>{if(e.source!==document.querySelector('iframe').contentWindow)return;if(Number.isFinite(e.data?.height))webkit.messageHandlers.size.postMessage(e.data.height);if(e.data?.type==='wildbots-draft'&&typeof e.data.text==='string')webkit.messageHandlers.draft.postMessage(e.data.text.slice(0,4000))})</script></body></html>
     """
   }
   final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
@@ -84,8 +132,14 @@ private struct InlineWebView: UIViewRepresentable {
     var dark: Bool
     init(_ parent: InlineWebView) { self.parent = parent; dark = parent.dark }
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-      guard message.frameInfo.isMainFrame, let value = message.body as? Double, value.isFinite else { return }
-      parent.height = CGFloat(min(1600, max(80, value)))
+      guard message.frameInfo.isMainFrame else { return }
+      if message.name == "size" {
+        guard !parent.fullscreen, let value = message.body as? Double, value.isFinite else { return }
+        parent.height = CGFloat(min(1600, max(80, value)))
+      } else if message.name == "draft" {
+        guard let raw = message.body as? String, let text = InlineDocument.sanitizeDraft(raw) else { return }
+        parent.onDraft?(text)
+      }
     }
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction, decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void) {
       // Only the initial local document and its sandboxed srcdoc may load.

@@ -29,6 +29,69 @@ export function retryTarget(messages: Message[], state: ActivityState): Message 
   return replied || messages[index].id.endsWith("-inflight") ? undefined : messages[index];
 }
 
+/**
+ * The latest settled assistant reply that can be regenerated ("Try again"), paired with the
+ * preceding human message that prompted it. Only offered when the conversation is idle or done,
+ * the latest visible conversation row is a settled assistant reply, and a saved human prompt
+ * precedes it.
+ */
+export function regenerateTarget(
+  messages: Message[],
+  state: ActivityState,
+): { replyId: string; prompt: Message } | undefined {
+  if (state !== "idle" && state !== "done") return undefined;
+  let replyIndex = -1;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const message = messages[i];
+    if (message.role === "tool" || message.interim || isActivityMessage(message)) continue;
+    if (message.id.endsWith("-inflight")) return undefined;
+    if (message.role === "assistant" && message.text.trim()) {
+      replyIndex = i;
+      break;
+    }
+    if (isHumanMessage(message)) return undefined;
+  }
+  if (replyIndex < 0) return undefined;
+  for (let i = replyIndex - 1; i >= 0; i--) {
+    const candidate = messages[i];
+    if (
+      isHumanMessage(candidate) &&
+      !candidate.id.endsWith("-inflight") &&
+      (!!candidate.text.trim() || !!(candidate.files && candidate.files.length > 0))
+    ) {
+      return { replyId: messages[replyIndex].id, prompt: candidate };
+    }
+  }
+  return undefined;
+}
+
+/** Lightweight summary of loaded/total messages and approximate text size in a conversation. */
+export function conversationContextSummary(conversation: {
+  messages: Message[];
+  earlier?: number;
+}) {
+  let loaded = 0;
+  let words = 0;
+  let chars = 0;
+  for (const message of conversation.messages) {
+    if (
+      message.role === "tool" ||
+      message.interim ||
+      isActivityMessage(message) ||
+      message.id.endsWith("-inflight")
+    )
+      continue;
+    loaded++;
+    const text = message.text.trim();
+    if (text) {
+      chars += text.length;
+      words += text.split(/\s+/).length;
+    }
+  }
+  const earlier = conversation.earlier ?? 0;
+  return { loaded, total: loaded + earlier, earlier, words, chars };
+}
+
 /** "2m 14s", "45s", "1h 3m". Under a second rounds up, so finished work never reads as no time. */
 export function formatDuration(milliseconds: number) {
   const seconds = Math.max(1, Math.round(milliseconds / 1000));

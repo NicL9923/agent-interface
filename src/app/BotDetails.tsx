@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import type { ActivityState, Bootstrap, Bot } from "../shared/types";
 import { excerpt } from "../shared/event-copy";
 import { Avatar, stateLabels } from "../components/Avatar";
@@ -20,6 +20,7 @@ import {
   setPinned,
 } from "./preferences-editing";
 import type { SavedConversation } from "./storage";
+import { conversationContextSummary } from "./transcript-logic";
 import type { EditPreferences } from "./use-preference-edits";
 import { FormMessage } from "../components/ui/form-message";
 import { SaveRefusal, type Refusal } from "./SaveRefusal";
@@ -94,6 +95,24 @@ export function BotDetails({
     opened.current = true;
   }, [creating]);
   const ownConversation = conversation?.botId === bot.id ? conversation : null;
+  const contextSummary = useMemo(
+    () => (ownConversation ? conversationContextSummary(ownConversation) : null),
+    [ownConversation],
+  );
+  const [copiedSession, setCopiedSession] = useState(false);
+  const copyTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  useEffect(() => () => clearTimeout(copyTimer.current), []);
+  const copySessionId = async (id: string) => {
+    try {
+      await navigator.clipboard.writeText(id);
+      setCopiedSession(true);
+      clearTimeout(copyTimer.current);
+      copyTimer.current = setTimeout(() => setCopiedSession(false), 2000);
+    } catch {
+      /* Clipboard may be unavailable; the session ID stays selectable. */
+    }
+  };
+  const advanced = prefs.presentation === "advanced";
   // Only your own personal assistant can be your main one; see src/shared/main-assistant.ts.
   const isMain = boot.preferences.mainBotId === bot.id;
   const canBeMain = !!onMain && mainEligible(bot, boot.user.id);
@@ -241,6 +260,47 @@ export function BotDetails({
               )}
             </dd>
           </div>
+          {ownConversation && contextSummary && (
+            <div className="settings-row bot-details-context">
+              <dt className="row-label">This conversation</dt>
+              <dd>
+                {contextSummary.loaded === 0 ? (
+                  "No messages in this session yet"
+                ) : (
+                  <>
+                    <span>
+                      {contextSummary.earlier > 0
+                        ? `${contextSummary.loaded.toLocaleString("en-US")} of ${contextSummary.total.toLocaleString("en-US")} messages loaded`
+                        : `${contextSummary.loaded.toLocaleString("en-US")} ${contextSummary.loaded === 1 ? "message" : "messages"}`}
+                    </span>
+                    <small>
+                      ~{contextSummary.words.toLocaleString("en-US")}{" "}
+                      {contextSummary.words === 1 ? "word" : "words"} ·{" "}
+                      {contextSummary.chars.toLocaleString("en-US")} chars
+                      {contextSummary.earlier > 0 ? " in view" : ""}
+                    </small>
+                  </>
+                )}
+                {advanced && ownConversation.sessionId && (
+                  <div className="mt-1 flex flex-wrap items-center gap-2 text-xs">
+                    <span className="text-muted-text">Session</span>
+                    <code className="rounded bg-surface px-1.5 py-0.5 font-mono text-xs text-ink">
+                      {ownConversation.sessionId}
+                    </code>
+                    <Button
+                      type="button"
+                      className="inline-flex min-h-7 items-center gap-1 px-2 py-0.5 text-xs"
+                      onClick={() => void copySessionId(ownConversation.sessionId!)}
+                      aria-label={copiedSession ? "Copied session ID" : "Copy session ID"}
+                    >
+                      <Icon name={copiedSession ? "check" : "copy"} size={13} />
+                      {copiedSession ? "Copied" : "Copy"}
+                    </Button>
+                  </div>
+                )}
+              </dd>
+            </div>
+          )}
         </dl>
         {isMain && onCheckIns && boot.capabilities.routines.supported && (
           <div className="settings-group main-check-ins">
