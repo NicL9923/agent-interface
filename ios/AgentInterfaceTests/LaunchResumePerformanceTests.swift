@@ -478,27 +478,32 @@ import XCTest
   /// triggering a redundant `conversationRequest`, and superseding an earlier preparation must not
   /// let the older task clear the newer `openingBotId`.
   func testPrepareSelectionSwitchesStateSynchronouslyAndPreservesNewerOpeningBotId() async throws {
+    let root = temporaryDirectory()
     final class SelectionHost: FakeHost, @unchecked Sendable {
-      let origin = URL(string: "https://select-\(UUID().uuidString.lowercased()).example.com")!
-      override func respond(to request: URLRequest, complete: @escaping @Sendable (Data?, HTTPURLResponse?, Error?) -> Void) {
-        let path = request.url?.path ?? ""
-        let body: Data
+      let origin = URL(string: "https://select-\(UUID().uuidString.lowercased()).example.test")!
+      func receive(_ exchange: FakeExchange) {
+        let path = exchange.request.url?.path ?? ""
         if path == "/api/bootstrap" {
-          body = LaunchResumePerformanceTests.bootstrapJSON(bots: ["alpha", "beta"])
+          exchange.respond(status: 200, data: Data(LaunchResumePerformanceTests.bootstrapJSON(bots: ["alpha", "beta"]).utf8))
         } else if path == "/api/bots/alpha/conversation" {
-          body = LaunchResumePerformanceTests.conversationJSON(botId: "alpha", messages: [
-            ["id": "a-live", "role": "assistant", "text": "Alpha live"],
-          ])
+          exchange.respond(
+            status: 200,
+            data: Data(LaunchResumePerformanceTests.conversationJSON(botId: "alpha", messages: [
+              ["id": "a-live", "role": "assistant", "text": "Alpha live"],
+            ]).utf8)
+          )
         } else if path == "/api/bots/beta/conversation" {
-          body = LaunchResumePerformanceTests.conversationJSON(botId: "beta", messages: [
-            ["id": "b-live", "role": "assistant", "text": "Beta live"],
-          ])
+          exchange.respond(
+            status: 200,
+            data: Data(LaunchResumePerformanceTests.conversationJSON(botId: "beta", messages: [
+              ["id": "b-live", "role": "assistant", "text": "Beta live"],
+            ]).utf8)
+          )
         } else if path.hasSuffix("/draft") {
-          body = Data("null".utf8)
+          exchange.respond(status: 200, data: Data("null".utf8))
         } else {
-          body = Data("{}".utf8)
+          exchange.respond(status: 200, data: Data("{}".utf8))
         }
-        complete(body, HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/json"]), nil)
       }
     }
 
