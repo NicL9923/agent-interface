@@ -277,13 +277,27 @@ export function useSession(events: SessionEvents, start: "bootstrap" | "signed-o
         },
       },
       undefined,
-      { onHealth: (up) => reportStream("household", up) },
+      {
+        onHealth: (up) => reportStream("household", up),
+        onOpen: (reconnected) => {
+          if (
+            reconnected ||
+            (!bootstrapRequest.current && Date.now() - lastSuccess.current >= FRESH_MS)
+          )
+            void refresh();
+        },
+      },
     );
     const wake = () => {
-      if (document.visibilityState !== "hidden" && navigator.onLine !== false) stream.open();
-      else stream.suspend();
+      if (document.visibilityState !== "hidden" && navigator.onLine !== false) {
+        stream.open();
+        stream.probe?.();
+      } else stream.suspend();
     };
-    const revive = () => stream.reconnect();
+    const revive = () => {
+      stream.reconnect();
+      stream.probe?.(true);
+    };
     wake();
     const retry = setInterval(wake, 45_000);
     const offline = () => stream.suspend();

@@ -284,6 +284,8 @@ extension APIClient {
     routeGeneration += 1
     routeCooldowns.removeAll()
     activeRoute = nil
+    evictConnections()
+    onNetworkChanged?()
     checkRoutes(force: true)
   }
 }

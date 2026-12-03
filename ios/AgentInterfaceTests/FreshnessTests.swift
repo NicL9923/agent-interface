@@ -159,7 +159,7 @@ import XCTest
   }
 
   func testAPassStoppedDuringRenewalStartsNoStream() async throws {
-    // Suspending or signing out cancels the poll task while its renewal is still on the way.
+    // Suspending or signing out cancels the poll task while a critical (< 60s) renewal is on the way.
     final class Pass: @unchecked Sendable { var task: Task<Bool, Never>? }
     let pass = Pass()
     let renewed = ISO8601DateFormatter().string(from: Date().addingTimeInterval(7 * 24 * 3600))
@@ -171,7 +171,7 @@ import XCTest
     let value = store(server)
     defer { clean(server, value) }
     UserDefaults.standard.set(
-      ISO8601DateFormatter().string(from: Date().addingTimeInterval(24 * 3600)), forKey: DeviceDefaults.expiry(server.origin))
+      ISO8601DateFormatter().string(from: Date().addingTimeInterval(30)), forKey: DeviceDefaults.expiry(server.origin))
     pass.task = Task { await value.pollOnce() }
     let continues = await pass.task!.value
     XCTAssertFalse(continues, "Before this the pass went on to open streams after it was stopped")

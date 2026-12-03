@@ -2445,7 +2445,7 @@ private final class NativeMockServer: FakeHost, @unchecked Sendable {
         server.serveGroups(["Supper planning"])
         server.serveEventStreams()
         _ = await value.pollOnce()
-        try await until { server.requestCount("/api/events") == 1 && server.requestCount("/api/bootstrap") == 2 }
+        try await until { server.requestCount("/api/events") == 1 && server.requestCount("/api/bootstrap") == 1 }
         let bootstraps = server.requestCount("/api/bootstrap")
         // Older servers never send `groups`, and a newer server may send notices this app does not know.
         XCTAssertEqual(value.groupsPollInterval, AppStore.groupsUnnotifiedInterval, "A server that may never send groups keeps the 30-second poll")
@@ -2488,10 +2488,10 @@ private final class NativeMockServer: FakeHost, @unchecked Sendable {
         _ = await value.pollOnce()
         // Every read the connect started must finish before fake time moves, or a late one would
         // be stamped with a later clock.
-        try await until { server.requestCount("/api/bots/bot/events") == 1 && polls() >= 2 && value.conversationReadsInFlight == 0 }
+        try await until { server.requestCount("/api/bots/bot/events") == 1 && polls() >= 1 && value.conversationReadsInFlight == 0 }
         XCTAssertEqual(server.requestCount("/api/bots/bot/events"), 1)
         let connected = polls()
-        XCTAssertGreaterThanOrEqual(connected, 2, "Connecting reads the conversation, since earlier notices were lost")
+        XCTAssertEqual(connected, 1, "Initial stream connect alongside the poll refresh avoids a redundant duplicate read")
         for _ in 0..<10 { time += .seconds(1.5); _ = await value.pollOnce() }
         XCTAssertEqual(polls(), connected, "A live stream replaces the 1.5 second conversation poll")
         server.notifyChange()
@@ -2539,7 +2539,7 @@ private final class NativeMockServer: FakeHost, @unchecked Sendable {
         defer { try? FileManager.default.removeItem(at: root); clean(server, value) }
         server.serveEventStreams()
         _ = await value.pollOnce()
-        try await until { server.requestCount("/api/bots/bot/events") == 1 && server.conversationQueries.count >= 2 }
+        try await until { server.requestCount("/api/bots/bot/events") == 1 && server.conversationQueries.count >= 1 }
         let reads = server.conversationQueries.count
         UserDefaults.standard.set(ISO8601DateFormatter().string(from: Date().addingTimeInterval(30)), forKey: DeviceDefaults.expiry(server.origin))
         defer { UserDefaults.standard.removeObject(forKey: DeviceDefaults.expiry(server.origin)) }
@@ -2773,8 +2773,8 @@ private final class NativeMockServer: FakeHost, @unchecked Sendable {
         // The first pass ends with the next due check, so it can no longer read the chat itself.
         value.startPolling(); try await until { checks() == 5 }
         value.conversationShown("bot", true)
-        try await until { reads() >= before + 2 && server.requestCount("/api/bots/bot/events") == 1 }
-        XCTAssertEqual(reads(), before + 2, "Returning reads now, and the new stream's connection reads once more")
+        try await until { reads() >= before + 1 && server.requestCount("/api/bots/bot/events") == 1 && value.conversationReadsInFlight == 0 }
+        XCTAssertEqual(reads(), before + 1, "Returning reads once without a redundant stream-connect duplicate")
         XCTAssertEqual(server.requestCount("/api/bots/bot/events"), 1)
         XCTAssertEqual(value.followedBotId, "bot")
         // Opening a chat reads it itself; its view arriving adds no read.
@@ -2782,8 +2782,8 @@ private final class NativeMockServer: FakeHost, @unchecked Sendable {
         value.conversationShown("bot", false); try await Task.sleep(for: .milliseconds(100))
         let opened = reads()
         await value.select("bot"); value.conversationShown("bot", true)
-        try await until { reads() >= opened + 2 }
-        XCTAssertEqual(reads(), opened + 2, "One read to open it and one for its stream connecting")
+        try await until { reads() >= opened + 1 && server.requestCount("/api/bots/bot/events") == 2 && value.conversationReadsInFlight == 0 }
+        XCTAssertEqual(reads(), opened + 1, "One read to open it; its stream connecting right alongside skips the duplicate")
     }
 
     func testAnUncertainSendIsCheckedWithBackoffAndNeverResubmitted() async throws {

@@ -293,6 +293,8 @@ export const FORCED_GAP_MS = 4_000;
  * thread holds one, so the silence it measured says nothing about the stream.
  */
 export const LATE_TIMER_MS = 10_000;
+/** How long a speculative warm-resume/network-switch challenger waits for headers before giving up. */
+export const SPECULATIVE_TIMEOUT_MS = 8_000;
 /** Adds `ping=10`, which asks the server to ping every 10 seconds and say so. */
 const withPing = (path: string) => `${path}${path.includes("?") ? "&" : "?"}ping=10`;
 export type StreamOptions = {
@@ -304,6 +306,12 @@ export type StreamOptions = {
    * resumed stream waits for its retry, and undefined once closed or suspended. Opening alone never counts: a replacement that sends its headers and then nothing is down.
    */
   onHealth?: (up: boolean | undefined) => void;
+  /**
+   * Called when a connection opens instead of `onChange`, receiving whether this open follows an
+   * earlier connection (`reconnected`). Callers with an in-flight initial read can skip a redundant
+   * duplicate read on the first connect while still catching up on reconnects.
+   */
+  onOpen?: (reconnected: boolean) => void;
 };
 /**
  * Calls onChange for each change notice on a server event stream, and each time it
@@ -348,6 +356,10 @@ export function changeStream(
     options.onHealth?.(up);
   };
   let source: EventSource | undefined;
+  let challenger: EventSource | undefined;
+  let challengerTimer: ReturnType<typeof setTimeout> | undefined;
+  let probeNext = 0;
+  let openedOnce = false;
   // When this connection opened (was created, until its headers arrive), the moment its silence counts
   // from, and the interval its pings name.
   let openedAt = 0,
@@ -371,11 +383,19 @@ export function changeStream(
     due = Math.max(at, Date.now());
     timer = setTimeout(run, due - Date.now());
   };
+  const dropChallenger = () => {
+    clearTimeout(challengerTimer);
+    challengerTimer = undefined;
+    challenger?.close();
+    challenger = undefined;
+  };
   /**
    * Any event proves the connection. The timer moves only when that brings the deadline closer, so a
    * stream of growth events sets no timers.
    */
   const alive = () => {
+    // The existing stream just spoke, so any racing speculative challenger is no longer needed.
+    if (challenger) dropChallenger();
     since = Date.now();
     graced = false;
     if (!recovered && since - openedAt >= pingMs / 2) {
@@ -413,6 +433,7 @@ export function changeStream(
   };
   /** Closes the connection and its timer. */
   const drop = () => {
+    dropChallenger();
     clearTimeout(timer);
     timer = undefined;
     source?.close();
@@ -435,6 +456,8 @@ export function changeStream(
     failures = 0;
     retryAt = 0;
     forcedNext = 0;
+    probeNext = 0;
+    openedOnce = false;
   };
   /**
    * Starts a connection unless one is open or a retry is already set, never before the retry deadline.
@@ -489,21 +512,7 @@ export function changeStream(
     open();
     if (!source && due > forcedNext) arm(forcedNext, force);
   };
-  const connect = () => {
-    clearTimeout(timer);
-    timer = undefined;
-    let mark: AccountMark;
-    try {
-      mark = accountMark();
-    } catch {
-      return;
-    }
-    const current = (source = new EventSource(`/api${withPing(path)}`));
-    openedAt = since = Date.now();
-    pingMs = PING_MS;
-    recovered = graced = false;
-    report(false);
-    arm(deadline(), check);
+  const wire = (current: EventSource, mark: AccountMark) => {
     // Only the stream this one opened last speaks for it: a replaced one's late events change nothing,
     // and neither do events that arrive after this browser changed accounts.
     const speaks = () => {
@@ -516,16 +525,6 @@ export function changeStream(
       current.addEventListener(name, (event) => {
         if (speaks()) handle((event as MessageEvent).data);
       });
-    current.onopen = () => {
-      if (!speaks()) return;
-      // A connection that took long to open has not proved itself by the time its greeting arrives.
-      openedAt = since = Date.now();
-      onChange();
-    };
-    // A refusal, which EventSource never retries, or a drop, which it would retry on the server's 3 seconds.
-    current.onerror = () => {
-      if (current === source) fail();
-    };
     if (onInflight)
       on("inflight", (data) => {
         alive();
@@ -570,8 +569,98 @@ export function changeStream(
       alive();
       onChange();
     });
+    return speaks;
   };
-  return { open, suspend, close, reconnect };
+  const notifyOpen = () => {
+    const reconnected = openedOnce;
+    openedOnce = true;
+    if (options.onOpen) options.onOpen(reconnected);
+    else onChange();
+  };
+  /**
+   * Speculatively races a fresh connection against an already-open stream that may have gone
+   * half-open during sleep or a network switch, without tearing down the existing stream or
+   * flashing disconnected UI while the race settles.
+   */
+  const probe = (immediate = false) => {
+    if (typeof EventSource === "undefined") return;
+    if (document.visibilityState === "hidden" || navigator.onLine === false) return;
+    if (!source || challenger) return;
+    const now = Date.now();
+    if (now < probeNext) return;
+    if (immediate) {
+      if (now - openedAt < 1_000) return;
+    } else if (now - since < pingMs) {
+      return;
+    }
+    let mark: AccountMark;
+    try {
+      mark = accountMark();
+    } catch {
+      return;
+    }
+    probeNext = now + FORCED_GAP_MS;
+    const candidate = (challenger = new EventSource(`/api${withPing(path)}`));
+    challengerTimer = setTimeout(() => {
+      if (candidate === challenger) dropChallenger();
+    }, SPECULATIVE_TIMEOUT_MS);
+    wire(candidate, mark);
+    candidate.onopen = () => {
+      if (candidate !== challenger) return;
+      if (!accountStill(mark)) {
+        dropChallenger();
+        drop();
+        return;
+      }
+      clearTimeout(challengerTimer);
+      challengerTimer = undefined;
+      challenger = undefined;
+      const previous = source;
+      source = candidate;
+      previous?.close();
+      openedAt = since = Date.now();
+      pingMs = PING_MS;
+      graced = false;
+      arm(deadline(), check);
+      notifyOpen();
+    };
+    candidate.onerror = () => {
+      if (candidate === challenger) {
+        dropChallenger();
+        return;
+      }
+      if (candidate === source) fail();
+    };
+  };
+  const connect = () => {
+    dropChallenger();
+    clearTimeout(timer);
+    timer = undefined;
+    let mark: AccountMark;
+    try {
+      mark = accountMark();
+    } catch {
+      return;
+    }
+    const current = (source = new EventSource(`/api${withPing(path)}`));
+    openedAt = since = Date.now();
+    pingMs = PING_MS;
+    recovered = graced = false;
+    report(false);
+    arm(deadline(), check);
+    const speaks = wire(current, mark);
+    current.onopen = () => {
+      if (!speaks()) return;
+      // A connection that took long to open has not proved itself by the time its greeting arrives.
+      openedAt = since = Date.now();
+      notifyOpen();
+    };
+    // A refusal, which EventSource never retries, or a drop, which it would retry on the server's 3 seconds.
+    current.onerror = () => {
+      if (current === source) fail();
+    };
+  };
+  return { open, suspend, close, reconnect, probe };
 }
 // Fetch cannot report request progress, so attachments use XHR. A stall, not a slow link, times out.
 export function uploadFile<T>(

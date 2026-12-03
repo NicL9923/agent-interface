@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import type { Bot, Runtime } from "../shared/types.js";
@@ -115,7 +116,10 @@ export function installEventRoutes(
   app.get("/api/events", { exposeHeadRoute: false }, async (req, reply) => {
     // Followed before the first await, so a client that leaves during setup never holds a watch.
     const connection = eventStreamConnection(reply);
-    const { group } = z.object({ group: id.optional() }).parse(req.query);
+    const { group, state } = z
+      .object({ group: id.optional(), state: z.string().optional() })
+      .parse(req.query);
+    const sendState = state === "1";
     const userId = signedIn(req).id;
     if (group !== undefined) await room(userId, group);
     if (connection.closed) return connection.abandon();
@@ -184,5 +188,9 @@ export function installEventRoutes(
       allowed: () => stillSignedIn(store, config, req),
       teardown,
     });
+    if (sendState) {
+      const rosterDigest = createHash("sha256").update(projection).digest("hex").slice(0, 16);
+      stream.send(`event: state\ndata: ${JSON.stringify({ rosterDigest })}\n\n`);
+    }
   });
 }

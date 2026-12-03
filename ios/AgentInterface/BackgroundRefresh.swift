@@ -38,6 +38,7 @@ import WidgetKit
       return
     }
     try? SecureToken.save(nil, host: client.baseURL.absoluteString)
+    OfflineLibrary.removeOriginDirectory(origin: client.baseURL.absoluteString)
     client.token = nil
     if WidgetSnapshotStore.write(nil, to: snapshotURL) { WidgetCenter.shared.reloadAllTimelines() }
     RoutineSnapshotStore.write(nil)

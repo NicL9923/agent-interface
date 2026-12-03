@@ -307,6 +307,9 @@ export function installConversationRoutes(
     const draftNotices = (req.query as { drafts?: string }).drafts === "1";
     // ?queue=1 adds `event: queue` notices, opt-in for the same reason as ?drafts=1.
     const queueNotices = (req.query as { queue?: string }).queue === "1";
+    // ?state=1 pipelines any active live turn/reply immediately on connect so reopening or
+    // warm-resuming an active chat renders live progress without waiting for the next token.
+    const sendState = (req.query as { state?: string }).state === "1";
     // The privacy version the redaction below was built for. Every change to who owns or shares an
     // assistant advances it, so comparing versions replaces re-reading and comparing the private list.
     let seen = store.privacyVersion;
@@ -573,6 +576,14 @@ export function installConversationRoutes(
       allowed: () => stillSignedIn(store, config, req) && visibleTo(store, botId, req.user?.id),
       teardown,
     });
+    if (sendState && optedIn && redact) {
+      try {
+        const initial = emitLive(redact);
+        if (initial.hasValue) liveLast = Date.now();
+      } catch {
+        // Fall through; the client's conversation read remains authoritative.
+      }
+    }
   });
   const message = z
     .object({

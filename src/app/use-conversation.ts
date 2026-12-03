@@ -303,7 +303,8 @@ export function useConversation(
       again = false,
       more = false,
       gone = false,
-      lastRead = 0;
+      lastRead = 0,
+      loadStartedAt = 0;
     // An earlier page that could not go in front of what the view holds is read again with everything after it.
     let wholeEarlier = false;
     let firstConversation = true;
@@ -318,6 +319,7 @@ export function useConversation(
         return;
       }
       loading = true;
+      loadStartedAt = Date.now();
       // This read is the retry a failed one was waiting for: its own outcome sets the next, if any.
       stopRetrying();
       const generation = navigation,
@@ -595,18 +597,36 @@ export function useConversation(
         }
         return true;
       },
-      { onHealth: (up) => reportStream(chatStream(botId), up) },
+      {
+        onHealth: (up) => reportStream(chatStream(botId), up),
+        onOpen: () => {
+          // Skip queuing a duplicate read when a fresh read is already in flight right alongside
+          // this connect; if an earlier/prefetched read already finished before subscribing, still
+          // read fresh so changes before the subscription are never missed.
+          if (loading && Date.now() - loadStartedAt < 1_500) return;
+          void load();
+        },
+      },
     );
     if (document.visibilityState !== "hidden") stream.open();
     const wake = () => {
       if (navigator.onLine === false || document.visibilityState === "hidden") return;
       stream.open();
+      stream.probe?.();
       void load();
+    };
+    // Focus after laptop sleep without a visibility transition races a speculative challenger if
+    // the open stream has already been silent for at least a ping interval.
+    const focusWake = () => {
+      if (navigator.onLine === false || document.visibilityState === "hidden") return;
+      stream.open();
+      stream.probe?.();
     };
     // The network returning, or a manual retry that reached the server, makes the stream's earlier failures
     // stale. The stream holds a signal that arrives while the page is hidden until it is shown.
     const revive = () => {
       stream.reconnect();
+      stream.probe?.(true);
       if (navigator.onLine === false || document.visibilityState === "hidden") return;
       void load();
     };
@@ -629,6 +649,8 @@ export function useConversation(
       if (document.visibilityState === "hidden") {
         flushDelta();
         stream.suspend();
+      } else {
+        stream.probe?.();
       }
     };
     // An offline device holds no stream, so no zombie socket waits out its watchdog.
@@ -638,6 +660,7 @@ export function useConversation(
     };
     window.addEventListener("online", revive);
     window.addEventListener("offline", offline);
+    window.addEventListener("focus", focusWake);
     window.addEventListener("agent-interface:reconnect", revive);
     document.addEventListener("visibilitychange", hide);
     return () => {
@@ -652,6 +675,7 @@ export function useConversation(
       stream.close();
       window.removeEventListener("online", revive);
       window.removeEventListener("offline", offline);
+      window.removeEventListener("focus", focusWake);
       window.removeEventListener("agent-interface:reconnect", revive);
       document.removeEventListener("visibilitychange", hide);
     };

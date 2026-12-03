@@ -109,6 +109,9 @@ extension Data {
   /// HTTP `401` with `code == "session_expired"`, passing the error, client, and token that sent it
   /// so `AppStore` invalidates the session regardless of which view or request wrapper called it.
   var onSessionExpired: (@MainActor (APIError, APIClient, String?) -> Void)?
+  /// Called when `NWPathMonitor` reports a network path change so `AppStore` can speculatively
+  /// race fresh SSE streams on the rotated connection pool without flashing disconnected UI.
+  var onNetworkChanged: (@MainActor () -> Void)?
   /// One server per client: changing servers creates a new client and a new cache.
   let baseURL: URL
   var token: String? {
@@ -117,7 +120,16 @@ extension Data {
   }
   var csrf: String?
   var localCookieAuth = false
-  let session: URLSession
+  private(set) var session: URLSession
+  private let cookieStorage: HTTPCookieStorage?
+  /// Incremented on every connection pool eviction (foreground resume or network path change).
+  private(set) var sessionGeneration = 0
+  /// Optional test hook for observing and supplying rotated `URLSession` instances.
+  var sessionFactory: (() -> URLSession)?
+  /// Upper bound for SSE response headers so a blackholed socket/route never stalls for the
+  /// 70-second stream read timeout.
+  var streamConnectTimeout: Duration = .seconds(10)
+  private var ownsSession = false
   private var validated: [String: Validated] = [:]
   private var validatedOrder: [String] = []
   /// Bumped on every clear, so a response that was in flight for an earlier identity is not cached.
@@ -146,21 +158,42 @@ extension Data {
   /// was still waiting for ends as `CancellationError`, so work started under one account can neither
   /// write as the next one nor change that account's state with an old answer.
   private(set) var retired = false
+  private static func makeSession(baseURL: URL, cookieStorage: HTTPCookieStorage?) -> URLSession {
+    let config = URLSessionConfiguration.ephemeral
+    config.urlCache = nil
+    config.requestCachePolicy = .reloadIgnoringLocalCacheData
+    config.timeoutIntervalForRequest = 20
+    config.timeoutIntervalForResource = 60
+    config.httpCookieStorage = cookieStorage
+    return URLSession(
+      configuration: config, delegate: APISessionDelegate(origin: baseURL),
+      delegateQueue: nil)
+  }
+  private static func makeStreamSession(baseURL: URL, cookieStorage: HTTPCookieStorage?) -> URLSession {
+    let config = URLSessionConfiguration.ephemeral
+    config.urlCache = nil
+    config.requestCachePolicy = .reloadIgnoringLocalCacheData
+    // The server pings every 10–25 seconds; a longer silence is a dead connection.
+    config.timeoutIntervalForRequest = 70
+    config.timeoutIntervalForResource = 24 * 60 * 60
+    config.httpCookieStorage = cookieStorage
+    return URLSession(
+      configuration: config, delegate: APISessionDelegate(origin: baseURL),
+      delegateQueue: nil)
+  }
   init(baseURL: URL, session: URLSession? = nil) {
     self.baseURL = baseURL
     if let session {
       self.session = session
+      self.cookieStorage = session.configuration.httpCookieStorage
       injectedSession = true
+      ownsSession = false
     } else {
-      let config = URLSessionConfiguration.ephemeral
-      config.urlCache = nil
-      config.requestCachePolicy = .reloadIgnoringLocalCacheData
-      config.timeoutIntervalForRequest = 20
-      config.timeoutIntervalForResource = 60
-      config.httpCookieStorage = HTTPCookieStorage()
-      self.session = URLSession(
-        configuration: config, delegate: APISessionDelegate(origin: baseURL),
-        delegateQueue: nil)
+      let cookies = HTTPCookieStorage()
+      self.cookieStorage = cookies
+      self.session = Self.makeSession(baseURL: baseURL, cookieStorage: cookies)
+      injectedSession = false
+      ownsSession = true
     }
     token = SecureToken.read(host: baseURL.absoluteString)
     directRoutes = Self.storedRoutes(for: baseURL)
@@ -170,10 +203,17 @@ extension Data {
   private init(succeeding previous: APIClient, token: String?) {
     baseURL = previous.baseURL
     session = previous.session
+    cookieStorage = previous.cookieStorage
     injectedSession = previous.injectedSession
+    ownsSession = previous.ownsSession
+    previous.ownsSession = false
     _streamSession = previous._streamSession
     ownsStreamSession = previous.ownsStreamSession
     previous.ownsStreamSession = false
+    sessionGeneration = previous.sessionGeneration
+    sessionFactory = previous.sessionFactory
+    streamConnectTimeout = previous.streamConnectTimeout
+    onNetworkChanged = previous.onNetworkChanged
     self.token = token
     localCookieAuth = previous.localCookieAuth
     now = previous.now
@@ -181,12 +221,43 @@ extension Data {
     routeCooldowns = previous.routeCooldowns
   }
   func successor(token: String?) -> APIClient { APIClient(succeeding: self, token: token) }
+  /// Rotates the client's `URLSession` pools on warm-resume or network path change so new requests
+  /// and SSE streams never stall on half-open or NAT-blackholed keep-alive sockets. Old sessions
+  /// finish any in-flight tasks safely (`finishTasksAndInvalidate`), while injected test sessions
+  /// without a custom `sessionFactory` are preserved intact.
+  func evictConnections(cancelStreams: Bool = false) {
+    guard !retired else { return }
+    sessionGeneration += 1
+    if let factory = sessionFactory {
+      let previous = session
+      session = factory()
+      if ownsSession { previous.finishTasksAndInvalidate() }
+      ownsSession = true
+    } else if !injectedSession {
+      let previous = session
+      session = Self.makeSession(baseURL: baseURL, cookieStorage: cookieStorage)
+      if ownsSession { previous.finishTasksAndInvalidate() }
+      ownsSession = true
+    }
+    if let previousStream = _streamSession {
+      if ownsStreamSession {
+        if cancelStreams {
+          previousStream.invalidateAndCancel()
+        } else {
+          previousStream.finishTasksAndInvalidate()
+        }
+      }
+      _streamSession = nil
+      ownsStreamSession = false
+    }
+  }
   /// Ends this client's sign-in on this device: it forgets the token and stops checking routes, and
   /// every request through it from now on, or still waiting for its answer, ends as cancelled.
   func retire() {
     retired = true
     token = nil
     csrf = nil
+    onNetworkChanged = nil
     routeCheck?.cancel()
     routeCheck = nil
     pathWatch = nil
@@ -194,6 +265,10 @@ extension Data {
       _streamSession?.invalidateAndCancel()
       _streamSession = nil
       ownsStreamSession = false
+    }
+    if ownsSession {
+      session.invalidateAndCancel()
+      ownsSession = false
     }
   }
   /// Runs one request for a caller. Nothing is sent through a retired client, and an answer or a
@@ -368,21 +443,52 @@ extension Data {
   private var _streamSession: URLSession?
   var streamSession: URLSession {
     if let existing = _streamSession { return existing }
+    if let factory = sessionFactory {
+      let created = factory()
+      _streamSession = created
+      ownsStreamSession = true
+      return created
+    }
     if injectedSession {
       _streamSession = session
       return session
     }
-    let config = URLSessionConfiguration.ephemeral
-    config.urlCache = nil
-    config.requestCachePolicy = .reloadIgnoringLocalCacheData
-    // The server pings every 25 seconds; a longer silence is a dead connection.
-    config.timeoutIntervalForRequest = 70
-    config.timeoutIntervalForResource = 24 * 60 * 60
-    config.httpCookieStorage = session.configuration.httpCookieStorage
-    let created = URLSession(configuration: config, delegate: APISessionDelegate(origin: baseURL), delegateQueue: nil)
+    let created = Self.makeStreamSession(baseURL: baseURL, cookieStorage: cookieStorage)
     _streamSession = created
     ownsStreamSession = true
     return created
+  }
+  @MainActor private final class TimeoutFlag { var fired = false }
+  /// Opens SSE response headers bounded by `streamConnectTimeout`, preventing a blackholed socket
+  /// or stale direct route from stalling for the 70-second stream read timeout.
+  private func openStreamBytes(
+    for request: URLRequest,
+    delegate: (any URLSessionTaskDelegate)?
+  ) async throws -> (URLSession.AsyncBytes, URLResponse) {
+    let currentSession = streamSession
+    let timeout = streamConnectTimeout
+    let connectTask = Task { @MainActor in
+      try await currentSession.bytes(for: request, delegate: delegate)
+    }
+    let timedOut = TimeoutFlag()
+    let watchdog = Task { @MainActor in
+      try? await Task.sleep(for: timeout)
+      guard !Task.isCancelled else { return }
+      timedOut.fired = true
+      connectTask.cancel()
+    }
+    defer { watchdog.cancel() }
+    do {
+      return try await withTaskCancellationHandler {
+        try await connectTask.value
+      } onCancel: {
+        connectTask.cancel()
+        watchdog.cancel()
+      }
+    } catch {
+      if timedOut.fired { throw URLError(.timedOut) }
+      throw error
+    }
   }
   /// An open server event stream; read its `lines`. Anything but an open stream throws. A reader
   /// that stops before the stream ends cancels its `task`, so the connection closes with it.
@@ -400,7 +506,7 @@ extension Data {
     request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
     if let token { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
     let (bytes, response): (URLSession.AsyncBytes, URLResponse)
-    do { (bytes, response) = try await streamSession.bytes(for: request, delegate: pinning) } catch {
+    do { (bytes, response) = try await openStreamBytes(for: request, delegate: pinning) } catch {
       if let route, token == sentToken, directRouteFailed(route, error: error, unsent: pinning?.refused == true, method: "GET") {
         return try await openEvents(path)
       }

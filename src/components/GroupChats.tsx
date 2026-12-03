@@ -169,12 +169,17 @@ export function GroupRoomView({
     });
     // A hidden page or an offline device pauses the stream, keeping its retry budget for when it wakes.
     const wake = () => {
-      if (document.visibilityState !== "hidden" && navigator.onLine !== false) stream.open();
-      else stream.suspend();
+      if (document.visibilityState !== "hidden" && navigator.onLine !== false) {
+        stream.open();
+        stream.probe?.();
+      } else stream.suspend();
     };
     // The network returning makes the stream's earlier failures stale, so it connects without its backoff,
     // or, on a hidden page, when the page is shown.
-    const revive = () => stream.reconnect();
+    const revive = () => {
+      stream.reconnect();
+      stream.probe?.(true);
+    };
     wake();
     const retry = setInterval(wake, 45_000);
     const offline = () => stream.suspend();

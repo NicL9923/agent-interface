@@ -5,8 +5,117 @@ import WidgetKit
 // Connecting to a server, signing in and out, and keeping the sign-in renewed.
 extension AppStore {
 
+  /// Synchronously hydrates Frame 0 from the tiny, bounded `BootSnapshot` during `AppStore.init`
+  /// when a valid, unexpired saved host + session token + matching account scope exist.
+  /// Leaves `bootstrap == nil` whenever credentials are missing, expired, or belong to another
+  /// server/account so stale or cross-account data can never flash on screen.
+  func hydrateBootSnapshotSynchronously() {
+    guard bootstrap == nil, !host.isEmpty,
+      let baseURL = try? ConnectionAddress.parse(host)
+    else { return }
+    guard let expiry = UserDefaults.standard.string(forKey: DeviceDefaults.expiry(baseURL)),
+      let expires = ServerDate.parse(expiry), expires > date()
+    else { return }
+    let savedScope = UserDefaults.standard.string(forKey: DeviceDefaults.signedInScope)
+    if let savedScope, !savedScope.isEmpty, !Self.scope(savedScope, matchesServer: baseURL) {
+      return
+    }
+    let client = api ?? makeClient(baseURL)
+    guard let token = client.token, !token.isEmpty else { return }
+    let bootURL = BootSnapshot.url(origin: baseURL.absoluteString, token: token, root: offlineLibraryRoot)
+    guard let snapshot = BootSnapshot.read(bootURL, now: date()) else { return }
+    let snapshotScope = Self.scope(server: baseURL, userId: snapshot.bootstrap.user.id)
+    if let savedScope, !savedScope.isEmpty, savedScope != snapshotScope {
+      return
+    }
+    if api == nil { api = client }
+    activityHeld = true
+    bootstrap = snapshot.bootstrap
+    unconfirmedDepartures = snapshot.departed ?? [:]
+    // Sends still unsettled come back before any draft is ready, so nothing joins a sent copy.
+    loadPendings(knownBots)
+    if let id = snapshot.selected, knownBot(id) != nil {
+      selectedBotId = id
+      if let chat = snapshot.conversation, chat.botId == id {
+        conversationCache[id] = chat
+        conversationCapturedAt[id] = snapshot.conversationCapturedAt ?? snapshot.savedAt
+        cachedChats = [id]
+        recentChats = [id]
+        conversation = chat
+      }
+      let cachedDraft: Draft? = read(key(.draft, id))
+      draft = cachedDraft ?? Draft()
+      draftReady = cachedDraft != nil
+    }
+    restoredRosterAt = snapshot.savedAt
+    offlineSavedAt = snapshot.selected.flatMap { conversationCapturedAt[$0] } ?? snapshot.savedAt
+    appUnavailable = true
+    bootSnapshotHydrated = true
+    activityHeld = false
+    updateActivity()
+    absorbPrefetchedConversations()
+  }
+
+  /// Applies a full `OfflineLibrary` snapshot when Frame 0 had no `BootSnapshot`.
+  private func applyOfflineLibrary(_ snapshot: OfflineLibrary) {
+    activityHeld = true
+    bootstrap = snapshot.bootstrap
+    unconfirmedDepartures = snapshot.departed ?? [:]
+    // Sends still unsettled come back before any draft is ready, so nothing joins a sent copy.
+    loadPendings(knownBots)
+    conversationCache = snapshot.conversations
+    conversationCapturedAt = snapshot.capturedAt
+    cachedChats = Set(snapshot.conversations.keys)
+    recentChats = Array(snapshot.conversations.keys.sorted())
+    restoredRosterAt = snapshot.savedAt
+    offlineSavedAt = snapshot.selected.flatMap { snapshot.capturedAt[$0] } ?? snapshot.savedAt
+    appUnavailable = true
+    if let id = snapshot.selected, knownBot(id) != nil {
+      selectedBotId = id
+      conversation = conversationCache[id]
+      let cachedDraft: Draft? = read(key(.draft, id))
+      draft = cachedDraft ?? Draft()
+      draftReady = cachedDraft != nil
+    }
+    activityHeld = false
+    updateActivity()
+    absorbPrefetchedConversations()
+  }
+
+  /// Backfills additional cached conversations from `OfflineLibrary` after Frame 0 already booted
+  /// from `BootSnapshot`, never clobbering any conversation that live refresh or prefetch updated.
+  private func mergeOfflineLibraryBackfill(_ snapshot: OfflineLibrary, api expectedAPI: APIClient, generation expectedGeneration: UUID) {
+    guard self.api === expectedAPI, generation == expectedGeneration, !sessionExpired else { return }
+    for (botId, cachedChat) in snapshot.conversations where knownBot(botId) != nil {
+      let cachedAt = snapshot.capturedAt[botId] ?? snapshot.savedAt
+      if conversationCache[botId] == nil {
+        conversationCache[botId] = cachedChat
+        conversationCapturedAt[botId] = cachedAt
+        cachedChats.insert(botId)
+        if !recentChats.contains(botId) { recentChats.insert(botId, at: 0) }
+      } else if botId == selectedBotId,
+        cachedChats.contains(botId),
+        offlineSavedAt != nil,
+        cachedChat.messages.count > (conversationCache[botId]?.messages.count ?? 0),
+        (conversationCapturedAt[botId] ?? .distantPast) <= cachedAt
+      {
+        // Upgrade the Frame-0 20-message slice to the fuller offline cache only if live refresh
+        // has not already replaced it.
+        conversationCache[botId] = cachedChat
+        conversationCapturedAt[botId] = cachedAt
+        conversation = cachedChat
+      }
+    }
+    while recentChats.count > OfflineLibrary.maximumChats {
+      let discardIndex = recentChats.firstIndex { $0 != selectedBotId } ?? 0
+      recentChats.remove(at: discardIndex)
+    }
+  }
+
   /// Reopens the saved server. A stored sign-in goes straight to bootstrap, because
   /// `/auth/config` only matters for signing in and an outage there must not strand the person.
+  /// Live bootstrap, active conversation refresh, SSE stream startup, and `OfflineLibrary` decoding
+  /// run concurrently rather than serializing behind one another.
   func restore() async {
     guard !restoring else { return }
     if host.isEmpty {
@@ -18,43 +127,49 @@ extension AppStore {
     do {
       if api == nil { api = makeClient(try ConnectionAddress.parse(host)) }
       error = nil
-      if api?.token != nil {
+      if let started = api, started.token != nil {
+        let launchGeneration = generation
         var pendingOpen: Task<Void, Never>?
-        if bootstrap == nil, let api, let url = offlineURL,
-          let expiry = UserDefaults.standard.string(forKey: DeviceDefaults.expiry(api.baseURL)),
-          let expires = ServerDate.parse(expiry), expires > Date(),
-          let snapshot = await OfflineLibrary.load(url), bootstrap == nil, self.api === api {
-          bootstrap = snapshot.bootstrap
-          unconfirmedDepartures = snapshot.departed ?? [:]
-          // Sends still unsettled come back before any draft is ready, so nothing joins a sent copy.
-          loadPendings(knownBots)
-          conversationCache = snapshot.conversations
-          conversationCapturedAt = snapshot.capturedAt
-          cachedChats = Set(snapshot.conversations.keys)
-          recentChats = Array(snapshot.conversations.keys.sorted())
-          restoredRosterAt = snapshot.savedAt
-          offlineSavedAt = snapshot.selected.flatMap { snapshot.capturedAt[$0] } ?? snapshot.savedAt
-          appUnavailable = true
-          if let id = snapshot.selected, knownBot(id) != nil {
-            selectedBotId = id
-            conversation = conversationCache[id]
-            let cachedDraft: Draft? = read(key(.draft, id))
-            draft = cachedDraft ?? Draft()
-            draftReady = cachedDraft != nil
-          }
+        var offlineLoad: Task<OfflineLibrary?, Never>?
+        if let url = offlineURL,
+          let expiry = UserDefaults.standard.string(forKey: DeviceDefaults.expiry(started.baseURL)),
+          let expires = ServerDate.parse(expiry), expires > date()
+        {
+          offlineLoad = Task { await OfflineLibrary.load(url) }
+        }
+        // Start live bootstrap immediately in parallel with OfflineLibrary decoding and SSE startup.
+        let bootstrapTask = Task { await self.refreshBootstrap() }
+        if bootSnapshotHydrated, bootstrap != nil {
           absorbPrefetchedConversations()
           pendingOpen = onBootstrapReady?()
+          if pendingOpen == nil, selectedBotId != nil, !deviceOffline, !suspended, !sessionExpired {
+            requestConversationRefresh()
+          }
+          if !suspended, !sessionExpired { startPolling() }
+          if let offlineLoad {
+            Task { [weak self] in
+              guard let snapshot = await offlineLoad.value, let self else { return }
+              self.mergeOfflineLibraryBackfill(snapshot, api: started, generation: launchGeneration)
+            }
+          }
+        } else {
+          if !suspended, !sessionExpired { startPolling() }
+          if let offlineLoad, let snapshot = await offlineLoad.value,
+            bootstrap == nil, self.api === started, generation == launchGeneration
+          {
+            applyOfflineLibrary(snapshot)
+            pendingOpen = onBootstrapReady?()
+            if pendingOpen == nil, selectedBotId != nil, !deviceOffline, !suspended, !sessionExpired {
+              requestConversationRefresh()
+            }
+            if !suspended, !sessionExpired, pollTask != nil { watchConversation() }
+          }
         }
-        // Refresh the restored conversation concurrently with bootstrap instead of waiting behind it.
-        if pendingOpen == nil, selectedBotId != nil, !deviceOffline, !suspended, !sessionExpired {
-          requestConversationRefresh()
-        }
-        let started = api
-        await refreshBootstrap()
+        await bootstrapTask.value
         await pendingOpen?.value
-        // A sign-in meanwhile polls for itself, and a poll already running goes on for an account the bootstrap
-        // changed to. One with no poll yet starts here.
-        if let api, api.token != nil, api === started || pollTask == nil { startPolling() }
+        // A sign-in meanwhile polls for itself, and a poll already running goes on for an account the
+        // bootstrap changed to. One with no poll yet starts here.
+        if let api, api.token != nil, !suspended, !sessionExpired, pollTask == nil { startPolling() }
       } else {
         // Signed-out launch: retry any pending Spotlight clear (e.g., if `deleteAll` failed on sign-out).
         spotlight?.sync(nil)
@@ -64,17 +179,27 @@ extension AppStore {
   }
   /// Retries a launch that could not reach the server. Called when the app returns to the foreground.
   func resume() async {
+    let wasSuspended = suspended
     suspended = false
     absorbPrefetchedConversations()
+    if !sessionExpired {
+      // Rotate URLSession pools so warm-resume never stalls on half-open/blackholed keep-alives.
+      api?.evictConnections()
+      // The network may have changed while the app was away.
+      api?.checkRoutes(force: true)
+    }
     // A chat whose read failed waits for no retry: returning reads it at once. The poll leaves it alone.
     if chatReadWaits, !deviceOffline, !sessionExpired { requestConversationRefresh() }
-    // The network may have changed while the app was away.
-    if !sessionExpired { api?.checkRoutes(force: true) }
     if bootstrap != nil {
       if !sessionExpired {
         // Refresh the open conversation alongside bootstrap rather than waiting behind it.
         if followedBotId != nil, !chatReadWaits, !deviceOffline { requestConversationRefresh() }
-        startPolling()
+        if wasSuspended || pollTask == nil {
+          startPolling()
+        } else {
+          // Streams stayed open across a quick resume: race fresh challengers without flashing UI.
+          speculativeReconnectStreams()
+        }
       }
     } else if api != nil, !sessionExpired {
       await restore()
@@ -342,6 +467,17 @@ extension AppStore {
     retryAttempt = nil
     focusedMessage = nil
     conversationRefreshedAt = nil
+    conversationRefreshStartedAt = nil
+    conversationRefreshBotId = nil
+    bootSnapshotHydrated = false
+    bootstrapRefreshing = false
+    bootstrapRefreshTask?.cancel()
+    bootstrapRefreshTask = nil
+    bootstrapRefreshStartedAt = nil
+    backgroundRenewalTask?.cancel()
+    backgroundRenewalTask = nil
+    lastRosterDigest = nil
+    streamPingInterval = .seconds(25)
     earlierFilesFailure = nil
     endPresence()
     preferenceSaves = PreferenceSaveOrder()
