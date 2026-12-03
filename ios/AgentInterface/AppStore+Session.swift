@@ -471,7 +471,10 @@ extension AppStore {
     conversationRefreshBotId = nil
     bootSnapshotHydrated = false
     bootstrapRefreshing = false
-    bootstrapRefreshTask?.cancel()
+    // Do not cancel `bootstrapRefreshTask` here: `refreshBootstrap()` calls `leaveAccount()` ->
+    // `resetAccountContent()` mid-task when bootstrap answers as another member, and still needs
+    // to finish opening that member's default chat. Dropping the reference stops due polls from
+    // coalescing onto the old account's read while `generation` fences any late writes.
     bootstrapRefreshTask = nil
     bootstrapRefreshStartedAt = nil
     backgroundRenewalTask?.cancel()

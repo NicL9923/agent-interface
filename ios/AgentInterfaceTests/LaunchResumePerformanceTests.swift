@@ -464,6 +464,7 @@ import XCTest
     releaseBootstrap()
     releaseRenew()
     await restoreTask.value
+    // Absence check: confirm no delayed duplicate bootstrap or conversation fetch fires after connect.
     try await Task.sleep(for: .milliseconds(100))
 
     // Neither SSE connect fired a redundant duplicate bootstrap or conversation fetch!

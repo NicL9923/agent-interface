@@ -465,10 +465,16 @@ extension Data {
     for request: URLRequest,
     delegate: (any URLSessionTaskDelegate)?
   ) async throws -> (URLSession.AsyncBytes, URLResponse) {
-    let currentSession = streamSession
+    guard !retired, !Task.isCancelled else { throw CancellationError() }
+    let expectedGeneration = sessionGeneration
     let timeout = streamConnectTimeout
     let connectTask = Task { @MainActor in
-      try await currentSession.bytes(for: request, delegate: delegate)
+      // Re-check retirement and session generation right before creating the URLSession task so
+      // an invalidated session is never passed to `bytes(for:delegate:)`.
+      guard !self.retired, !Task.isCancelled, self.sessionGeneration == expectedGeneration else {
+        throw CancellationError()
+      }
+      return try await self.streamSession.bytes(for: request, delegate: delegate)
     }
     let timedOut = TimeoutFlag()
     let watchdog = Task { @MainActor in
