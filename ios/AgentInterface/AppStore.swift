@@ -13,8 +13,12 @@ final class AppStore: NSObject, ASWebAuthenticationPresentationContextProviding 
   var api: APIClient? {
     didSet {
       oldValue?.onSessionExpired = nil
+      oldValue?.onNetworkChanged = nil
       api?.onSessionExpired = { [weak self] error, client, token in
         self?.handleSessionExpiryIfCurrent(error, client: client, token: token)
+      }
+      api?.onNetworkChanged = { [weak self] in
+        self?.handleNetworkPathChanged()
       }
       updateScope()
     }
@@ -165,9 +169,41 @@ final class AppStore: NSObject, ASWebAuthenticationPresentationContextProviding 
   var sending: Bool { selectedBotId.map { sendingRequests[$0] != nil } ?? false }
   /// Files on their way into drafts; see `AttachmentUploads.swift`.
   let uploads = AttachmentUploads()
+  /// True in production app launches (outside unit tests and UI test fixtures/resets) so Frame 0
+  /// paints immediately from the bounded synchronous `BootSnapshot`.
+  static var shouldHydrateBootSnapshotOnInit: Bool {
+    let env = ProcessInfo.processInfo.environment
+    return env["XCTestConfigurationFilePath"] == nil
+      && env["AGENT_INTERFACE_UI_FIXTURE"] != "1"
+      && env["AGENT_INTERFACE_UI_RESET"] != "1"
+  }
   override init() {
     super.init()
     uploads.store = self
+    if Self.shouldHydrateBootSnapshotOnInit {
+      hydrateBootSnapshotSynchronously()
+    }
+  }
+  /// Designated initializer for tests and explicit boot-snapshot hydration with injected storage
+  /// and transport dependencies.
+  init(
+    host: String,
+    offlineLibraryRoot: URL = OfflineLibrary.root,
+    widgetSnapshotURL: URL? = WidgetSnapshotStore.defaultURL,
+    makeClient: ((URL) -> APIClient)? = nil,
+    hydrateBootSnapshot: Bool = true,
+    date: (() -> Date)? = nil
+  ) {
+    super.init()
+    self.host = host
+    self.offlineLibraryRoot = offlineLibraryRoot
+    self.widgetSnapshotURL = widgetSnapshotURL
+    if let makeClient { self.makeClient = makeClient }
+    if let date { self.date = date }
+    uploads.store = self
+    if hydrateBootSnapshot {
+      hydrateBootSnapshotSynchronously()
+    }
   }
   var appUnavailable = false { didSet { updateActivity() } }
   /// The open chat whose latest conversation read failed. A fact at once, so actions that need the
@@ -288,14 +324,32 @@ final class AppStore: NSObject, ASWebAuthenticationPresentationContextProviding 
   @ObservationIgnored var conversationReadAsks = 0
   /// Household roster stream, independent of the selected conversation.
   @ObservationIgnored var rosterTask: Task<Void, Never>?
+  /// Speculative challenger connections raced on warm-resume / network path change.
+  @ObservationIgnored var rosterSpeculativeTask: Task<Void, Never>?
+  @ObservationIgnored var conversationSpeculativeTask: Task<Void, Never>?
+  /// Non-blocking sign-in renewal when expiry is outside the critical <60s window.
+  @ObservationIgnored var backgroundRenewalTask: Task<Void, Never>?
   /// The open conversation's change stream and when it last spoke.
   @ObservationIgnored var eventTask: Task<Void, Never>?
   @ObservationIgnored var eventBotId: String?
   @ObservationIgnored var streamHeardAt: ContinuousClock.Instant?
+  /// Ping cadence announced by the server (`?ping=10` tightens silence detection to 25s).
+  @ObservationIgnored var streamPingInterval: Duration = .seconds(25)
+  @ObservationIgnored var lastRosterDigest: String?
   @ObservationIgnored var conversationRefreshedAt: ContinuousClock.Instant?
+  @ObservationIgnored var conversationRefreshStartedAt: ContinuousClock.Instant?
+  @ObservationIgnored var conversationRefreshBotId: String?
   /// Conversation reads started and not yet finished; tests wait for none before moving time.
   @ObservationIgnored var conversationReadsInFlight = 0
   @ObservationIgnored var conversationRefreshing = false
+  /// True when Frame 0 was hydrated synchronously from `BootSnapshot` during `AppStore.init`.
+  @ObservationIgnored var bootSnapshotHydrated = false
+  @ObservationIgnored var bootstrapRefreshing = false
+  @ObservationIgnored var bootstrapRefreshTask: Task<Void, Never>?
+  @ObservationIgnored var bootstrapRefreshStartedAt: ContinuousClock.Instant?
+  /// Window within which an SSE initial connect skips a redundant immediate refetch because a
+  /// launch/resume refresh is already in flight or just started.
+  static let connectRefreshDedupeWindow: Duration = .seconds(2)
   /// Conversation reads overlap: polls, change notices, selection and pull to refresh each start
   /// one. A response older than one already applied is dropped, so it cannot undo newer state.
   @ObservationIgnored var conversationReads = 0

@@ -23,28 +23,49 @@ extension AppStore {
   /// One pass of the poll loop. Returns false once the sign-in is expiring, which ends polling.
   func pollOnce() async -> Bool {
     let currentGeneration = generation
-    await renewSignInIfDue()
-    // Signing out, switching accounts or suspending during renewal ends this pass before it
-    // starts any stream for a session that is gone. After a switch the next pass is the new account's: a bootstrap
-    // that answered as another member starts no poll of its own.
     guard !suspended, !Task.isCancelled, api?.token != nil else { return false }
-    guard generation == currentGeneration else { return true }
     if let api,
       let expiry = UserDefaults.standard.string(forKey: DeviceDefaults.expiry(api.baseURL)),
-      let date = ServerDate.parse(expiry), date.timeIntervalSinceNow < 60
+      let expiresAt = ServerDate.parse(expiry)
     {
-      expireSession(
-        message:
-          "Your sign-in is expiring. Sign in again to keep using this server. Your drafts are saved.")
-      return false
+      if expiresAt.timeIntervalSinceNow < 60 {
+        // Critical expiry window (< 60s): await renewal before deciding whether to expire.
+        await renewSignInIfDue()
+        guard !suspended, !Task.isCancelled, api.token != nil else { return false }
+        guard generation == currentGeneration else { return true }
+        let updated = UserDefaults.standard.string(forKey: DeviceDefaults.expiry(api.baseURL))
+          .flatMap { ServerDate.parse($0) }
+        if let updated, updated.timeIntervalSinceNow < 60 {
+          expireSession(
+            message:
+              "Your sign-in is expiring. Sign in again to keep using this server. Your drafts are saved.")
+          return false
+        }
+      } else if SignInRenewal.due(expiresAt: expiresAt, lastAttempt: renewalAttemptedAt, now: date()),
+        backgroundRenewalTask == nil
+      {
+        // Normal renewal window (>= 60s left): run off the critical path so SSE streams and
+        // bootstrap start immediately without blocking behind `/api/auth/native/renew`.
+        backgroundRenewalTask = Task { [weak self] in
+          defer { self?.backgroundRenewalTask = nil }
+          await self?.renewSignInIfDue()
+        }
+      }
     }
+    guard !suspended, !Task.isCancelled, api?.token != nil else { return false }
+    guard generation == currentGeneration else { return true }
     // Finds a LAN or tailnet route to this server, at most every couple of minutes.
     api?.checkRoutes()
     watchRoster()
     watchConversation()
     await refreshBootstrap(ifDue: true)
+    guard !suspended, !Task.isCancelled, api?.token != nil else { return false }
+    guard generation == currentGeneration else { return true }
     // The bootstrap may have waited long enough for the app to leave or the network to drop.
-    if followedBotId != nil, conversationDue, !chatReadWaits { await refreshConversation(automatic: currentGeneration) }
+    // Skip when a launch/resume conversation refresh is already in flight.
+    if followedBotId != nil, conversationDue, !chatReadWaits, !conversationRefreshing {
+      await refreshConversation(automatic: currentGeneration)
+    }
     await reconcilePending()
     // Files added while the connection was down start once it returns, as on the web.
     if connected, !uploads.uploading, uploads.items.contains(where: { $0.status == .queued }) {
@@ -56,9 +77,15 @@ extension AppStore {
   func stopPolling() {
     pollTask?.cancel()
     pollTask = nil
+    backgroundRenewalTask?.cancel()
+    backgroundRenewalTask = nil
     stopStream()
   }
   func stopStream() {
+    rosterSpeculativeTask?.cancel()
+    rosterSpeculativeTask = nil
+    conversationSpeculativeTask?.cancel()
+    conversationSpeculativeTask = nil
     rosterTask?.cancel()
     rosterTask = nil
     resetTurnState()
@@ -66,6 +93,7 @@ extension AppStore {
     eventTask = nil
     eventBotId = nil
     streamHeardAt = nil
+    streamPingInterval = .seconds(25)
   }
   /// Clears per-open-chat turn and live-reply stream state.
   func resetTurnState() {
@@ -74,34 +102,124 @@ extension AppStore {
     pendingTurn = nil
     conversationBoot = nil
   }
+  /// When the server announces `?ping=10`, silence detection tightens to 25 seconds (matching web);
+  /// servers using the legacy 25-second ping keep the 60-second threshold.
+  var effectiveStreamSilence: Duration {
+    streamPingInterval <= .seconds(10) ? (streamPingInterval * 2 + .seconds(5)) : Self.streamSilence
+  }
   /// Without a live stream the conversation is polled every pass, as before streams existed.
   private var conversationDue: Bool {
     guard let heard = streamHeardAt, let refreshed = conversationRefreshedAt,
-      eventBotId == followedBotId, now() - heard < Self.streamSilence
+      eventBotId == followedBotId, now() - heard < effectiveStreamSilence
     else { return true }
     return now() - refreshed >= Self.streamFallbackInterval
   }
+  /// Called when `NWPathMonitor` reports a network interface change while the app is active.
+  func handleNetworkPathChanged() {
+    guard !suspended, !sessionExpired, api?.token != nil, bootstrap != nil, pollTask != nil else { return }
+    speculativeReconnectStreams()
+  }
+  /// Races fresh SSE challenger connections on the evicted `URLSession` pool against currently open
+  /// streams. Existing streams keep running and `streamHeardAt` stays intact while challengers
+  /// connect so healthy handoffs never flash disconnected UI.
+  func speculativeReconnectStreams() {
+    guard !suspended, !sessionExpired, let api, api.token != nil, pollTask != nil else { return }
+    let currentGeneration = generation
+    if rosterTask != nil, rosterSpeculativeTask == nil {
+      rosterSpeculativeTask = Task { [weak self] in
+        defer { self?.rosterSpeculativeTask = nil }
+        guard let challenger = try? await api.events("/api/events?ping=10&state=1") else { return }
+        guard let self, !Task.isCancelled, self.generation == currentGeneration, self.api === api,
+          !self.suspended, !self.sessionExpired, self.pollTask != nil
+        else {
+          challenger.task.cancel()
+          return
+        }
+        self.rosterTask?.cancel()
+        self.rosterTask = nil
+        self.watchRoster(initialStream: challenger, isSpeculativeHandoff: true)
+      }
+    }
+    if eventTask != nil, let id = followedBotId, eventBotId == id, conversationSpeculativeTask == nil {
+      let selectedGeneration = selectionGeneration
+      conversationSpeculativeTask = Task { [weak self] in
+        defer { self?.conversationSpeculativeTask = nil }
+        guard let challenger = try? await api.events("/api/bots/\(APIClient.component(id))/events?inflight=3&ping=10&state=1") else { return }
+        guard let self, !Task.isCancelled, self.generation == currentGeneration,
+          self.selectionGeneration == selectedGeneration, self.api === api,
+          self.followedBotId == id, !self.suspended, !self.sessionExpired, self.pollTask != nil
+        else {
+          challenger.task.cancel()
+          return
+        }
+        self.watchConversation(initialStream: challenger, isSpeculativeHandoff: true)
+      }
+    }
+  }
   /// Refreshes the household roster when its visible assistants change, and the group catalog when
   /// the rooms this person can see change. Other notices, such as ones from a newer server, are ignored.
-  private func watchRoster() {
-    guard rosterTask == nil, let api else { return }
+  private func watchRoster(
+    initialStream: URLSession.AsyncBytes? = nil,
+    isSpeculativeHandoff: Bool = false
+  ) {
+    guard rosterTask == nil || initialStream != nil, let api else {
+      initialStream?.task.cancel()
+      return
+    }
+    rosterTask?.cancel()
     rosterTask = Task { [weak self] in
+      var pendingStream = initialStream
+      var hadConnected = isSpeculativeHandoff
       var failures = 0
       while !Task.isCancelled {
         do {
-          let stream = try await api.events("/api/events")
-          guard let self, !Task.isCancelled else { return }
+          let stream: URLSession.AsyncBytes
+          if let ready = pendingStream {
+            stream = ready
+            pendingStream = nil
+          } else {
+            stream = try await api.events("/api/events?ping=10&state=1")
+          }
+          guard let self, !Task.isCancelled else {
+            stream.task.cancel()
+            return
+          }
+          let isReconnect = hadConnected
+          hadConnected = true
           failures = 0
-          // Notices sent before the subscription are lost, so connecting counts as one. A server
-          // that sends `groups` also sends one on every connect, so the catalog needs no read here.
+          // Notices sent before the subscription are lost, so reconnecting counts as one. On an
+          // initial connect right alongside an already-in-flight or just-completed launch/resume
+          // bootstrap, skip the redundant duplicate fetch.
           // A server that sends `groups` sends one on every connect, so each connect proves it again.
-          // Until then home polls as for an older server; the poll sleeps first, so this costs no read.
           self.groupNoticeScope = nil
-          await self.refreshBootstrap()
+          let recentBootstrap = self.bootstrapRefreshing
+            || (self.bootstrap != nil && !self.appUnavailable && self.failures == 0
+              && self.bootstrapRefreshStartedAt.map { self.now() - $0 < Self.connectRefreshDedupeWindow } == true)
+          if isReconnect || !recentBootstrap {
+            await self.refreshBootstrap()
+          }
+          var event = ""
           for try await line in stream.lines {
             guard !Task.isCancelled else { return }
-            if line == "data: roster" { await self.refreshBootstrap() }
-            if line == "data: groups" { self.groupNoticeScope = self.scope; await self.refreshGroups() }
+            if line.hasPrefix("event:") {
+              event = String(line.dropFirst(6)).trimmingCharacters(in: .whitespaces)
+            } else if line.hasPrefix("data:") {
+              if event == "state" {
+                let payload = String(line.dropFirst(5)).trimmingCharacters(in: .whitespaces)
+                if let data = payload.data(using: .utf8),
+                  let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+                  let digest = object["rosterDigest"] as? String
+                {
+                  self.lastRosterDigest = digest
+                }
+              } else if line == "data: roster" {
+                await self.refreshBootstrap()
+              } else if line == "data: groups" {
+                self.groupNoticeScope = self.scope
+                await self.refreshGroups()
+              }
+              event = ""
+            }
           }
         } catch {}
         guard let self, !Task.isCancelled, !self.sessionExpired else { return }
@@ -114,20 +232,40 @@ extension AppStore {
   /// The stream sends each running turn whole with its saved messages and version (`?inflight=3`),
   /// then only what the live reply grew by (`inflight-delta`), so replies keep streaming across
   /// tool calls without waiting for a refetch.
-  func watchConversation() {
+  func watchConversation(
+    initialStream: URLSession.AsyncBytes? = nil,
+    isSpeculativeHandoff: Bool = false
+  ) {
     let followed = followedBotId
-    guard eventBotId != followed || eventTask == nil else { return }
-    eventTask?.cancel()
-    streamHeardAt = nil
-    eventBotId = followed
-    latestInflight = nil
-    if followed == nil || conversation?.botId != followed {
-      heldTurn = nil
-      pendingTurn = nil
-      conversationBoot = nil
+    if initialStream == nil {
+      guard eventBotId != followed || eventTask == nil else { return }
+      conversationSpeculativeTask?.cancel()
+      conversationSpeculativeTask = nil
+      eventTask?.cancel()
+      streamHeardAt = nil
+      streamPingInterval = .seconds(25)
+      eventBotId = followed
+      latestInflight = nil
+      if followed == nil || conversation?.botId != followed {
+        heldTurn = nil
+        pendingTurn = nil
+        conversationBoot = nil
+      }
+    } else {
+      // Speculative handoff for the currently open chat: keep `streamHeardAt` and turn state so
+      // swapping in the challenger never flashes disconnected UI.
+      eventTask?.cancel()
+      eventBotId = followed
+      streamHeardAt = now()
     }
-    guard let id = followed, let api else { eventTask = nil; return }
+    guard let id = followed, let api else {
+      initialStream?.task.cancel()
+      eventTask = nil
+      return
+    }
     eventTask = Task { [weak self] in
+      var pendingStream = initialStream
+      var hadConnected = isSpeculativeHandoff
       var failures = 0
       // Growth notices refused since one last applied. The first reconnects at once; repeats wait
       // longer each time, so a reply this app cannot read never reconnects on every tick.
@@ -135,14 +273,32 @@ extension AppStore {
       while !Task.isCancelled {
         var resync = false
         do {
-          let stream = try await api.events("/api/bots/\(APIClient.component(id))/events?inflight=3")
-          guard let self, !Task.isCancelled else { return }
+          let stream: URLSession.AsyncBytes
+          if let ready = pendingStream {
+            stream = ready
+            pendingStream = nil
+          } else {
+            stream = try await api.events("/api/bots/\(APIClient.component(id))/events?inflight=3&ping=10&state=1")
+          }
+          guard let self, !Task.isCancelled else {
+            stream.task.cancel()
+            return
+          }
+          let isReconnect = hadConnected
+          hadConnected = true
           failures = 0
           self.streamHeardAt = self.now()
-          // Notices sent before the subscription are lost, so connecting counts as one. A new
-          // stream starts from a whole turn or reply, so nothing held from the last one is extended.
+          // Notices sent before the subscription are lost, so reconnecting counts as one. On an
+          // initial connect right alongside an in-flight or just-started launch/resume/open read
+          // for this chat, skip the duplicate immediate fetch. A new stream always starts from a
+          // whole turn or reply, so nothing held from the last one is extended.
           self.latestInflight = nil
-          self.requestConversationRefresh()
+          let recentChat = ((self.conversationRefreshing || self.conversationReadsInFlight > 0) && self.conversationRefreshBotId == id)
+            || (self.conversation?.botId == id && !self.chatReadFailed && self.conversationRefreshBotId == id
+              && self.conversationRefreshStartedAt.map { self.now() - $0 < Self.connectRefreshDedupeWindow } == true)
+          if isReconnect || !recentChat {
+            self.requestConversationRefresh()
+          }
           var event = ""
           reading: for try await line in stream.lines {
             guard !Task.isCancelled else { return }
@@ -203,7 +359,14 @@ extension AppStore {
                   if grown != pending.turn { self.pendingTurn = PendingTurn(turn: grown, ask: pending.ask) }
                 }
                 self.showLive(next)
-              } else if line != "data: ping" {
+              } else if event == "ping" || line == "data: ping" {
+                let payload = String(line.dropFirst(5)).trimmingCharacters(in: .whitespaces)
+                if let seconds = Int(payload), (1...60).contains(seconds) {
+                  self.streamPingInterval = .seconds(seconds)
+                }
+              } else if event == "state" {
+                // Initial state hint carries no conversation change of its own.
+              } else {
                 // On `?inflight=3`, versions say which read a live reply belongs with, and the
                 // server keeps sending deltas against it across change notices. Drop only an
                 // unversioned legacy reply.
@@ -274,6 +437,8 @@ extension AppStore {
   func requestConversationRefresh() {
     let session = generation
     conversationReadAsks += 1
+    conversationRefreshStartedAt = now()
+    conversationRefreshBotId = selectedBotId
     if conversationRefreshing { conversationRefreshAgain = session; return }
     conversationRefreshing = true
     Task {
@@ -317,111 +482,137 @@ extension AppStore {
   }
   func refreshBootstrap(ifDue: Bool = false) async {
     guard let api, api.token != nil, !ifDue || bootstrapDue else { return }
-    bootstrapRefreshedAt = now()
+    // A due poll joins an already-in-flight launch/resume bootstrap instead of sending a duplicate.
+    if ifDue, let inflight = bootstrapRefreshTask {
+      await inflight.value
+      return
+    }
+    let startedAt = now()
+    bootstrapRefreshedAt = startedAt
+    bootstrapRefreshStartedAt = startedAt
     let currentGeneration = generation
     bootstrapReads += 1
     let bootstrapRead = bootstrapReads
     let preferenceOrder = preferenceSaves, preferencesMark = preferenceOrder.mark
-    do {
-      let response: (value: Bootstrap?, etag: String?) = try await api.changed("/bootstrap?roster=lean", since: appliedBootstrapTag)
-      guard generation == currentGeneration, bootstrapRead > appliedBootstrapRead else { return }
-      appliedBootstrapRead = bootstrapRead
-      pollSucceeded(.roster)
-      // The body applied last time, unchanged: nothing to decode, merge or publish to views.
-      guard var value = response.value ?? bootstrap else { return }
-      defer { updateActivity() }
-      var applied = false
-      // A roster from the server's cache: Hermes is down, or its roster read failed. The server's cache can
-      // be stale either way, as when a read a change overtook never updated it. An unchanged body is the
-      // roster applied last, whose rows may carry what they were doing.
-      let cached = response.value?.servedFromCache ?? rosterFromCache
-      if response.value != nil {
-        // Assistants a connected roster says left this person's roster.
-        var removed: Set<String> = []
-        // The web's `rosterFrom`. Who is listed is the server's word even from its cache: it filters its
-        // last roster for each member. A bootstrap that knows no roster keeps the rows as they were, whatever it
-        // lists: the server has none from its current Hermes connection, or, from an older server that does
-        // not say, Hermes is down and it lists no one.
-        if let previous = bootstrap, previous.user.id == value.user.id {
-          let carried = carryActivity(value.bots, from: previous.bots)
-          let knowsNoRoster = !value.connection.connected && value.bots.isEmpty
-          value.bots = knowsNoRoster ? previous.bots : carried
-          let listed = Set(value.bots.map(\.id))
-          if cached {
-            // Left out of a cached roster is not proof of leaving: each keeps its last row, and nothing of it
-            // is cleared, until a connected roster says so.
-            for bot in previous.bots where !listed.contains(bot.id) { unconfirmedDepartures[bot.id] = bot }
+    bootstrapRefreshing = true
+    let work = Task { @MainActor in
+      defer {
+        if self.bootstrapReads == bootstrapRead { self.bootstrapRefreshing = false }
+      }
+      do {
+        let response: (value: Bootstrap?, etag: String?) = try await api.changed("/bootstrap?roster=lean", since: appliedBootstrapTag)
+        guard generation == currentGeneration, bootstrapRead > appliedBootstrapRead else { return }
+        appliedBootstrapRead = bootstrapRead
+        pollSucceeded(.roster)
+        // The body applied last time, unchanged: nothing to decode, merge or publish to views.
+        guard var value = response.value ?? bootstrap else { return }
+        defer { updateActivity() }
+        var applied = false
+        // A roster from the server's cache: Hermes is down, or its roster read failed. The server's cache can
+        // be stale either way, as when a read a change overtook never updated it. An unchanged body is the
+        // roster applied last, whose rows may carry what they were doing.
+        let cached = response.value?.servedFromCache ?? rosterFromCache
+        if response.value != nil {
+          // Assistants a connected roster says left this person's roster.
+          var removed: Set<String> = []
+          // The web's `rosterFrom`. Who is listed is the server's word even from its cache: it filters its
+          // last roster for each member. A bootstrap that knows no roster keeps the rows as they were, whatever it
+          // lists: the server has none from its current Hermes connection, or, from an older server that does
+          // not say, Hermes is down and it lists no one.
+          if let previous = bootstrap, previous.user.id == value.user.id {
+            let carried = carryActivity(value.bots, from: previous.bots)
+            let knowsNoRoster = !value.connection.connected && value.bots.isEmpty
+            value.bots = knowsNoRoster ? previous.bots : carried
+            let listed = Set(value.bots.map(\.id))
+            if cached {
+              // Left out of a cached roster is not proof of leaving: each keeps its last row, and nothing of it
+              // is cleared, until a connected roster says so.
+              for bot in previous.bots where !listed.contains(bot.id) { unconfirmedDepartures[bot.id] = bot }
+            } else {
+              removed = Set(previous.bots.map(\.id)).union(unconfirmedDepartures.keys).subtracting(listed)
+              unconfirmedDepartures = [:]
+            }
           } else {
-            removed = Set(previous.bots.map(\.id)).union(unconfirmedDepartures.keys).subtracting(listed)
+            staleRosterSince = nil
             unconfirmedDepartures = [:]
           }
-        } else {
-          staleRosterSince = nil
-          unconfirmedDepartures = [:]
-        }
-        if !removed.isEmpty {
-          removeDeliveredChats(removed, NotificationActions.accountMarker(value.user.id))
-          clearOfflineLibrary(includingVoice: false)
-          for id in removed {
-            conversationCache[id] = nil; cachedChats.remove(id); conversationCapturedAt[id] = nil
-            removePrefetchedConversation(id)
-            if let clip = voiceClipURL(botId: id) { try? FileManager.default.removeItem(at: clip) }
+          if !removed.isEmpty {
+            removeDeliveredChats(removed, NotificationActions.accountMarker(value.user.id))
+            clearOfflineLibrary(includingVoice: false)
+            for id in removed {
+              conversationCache[id] = nil; cachedChats.remove(id); conversationCapturedAt[id] = nil
+              removePrefetchedConversation(id)
+              if let clip = voiceClipURL(botId: id) { try? FileManager.default.removeItem(at: clip) }
+            }
+            recentChats.removeAll { removed.contains($0) }
+            // Recheck redacted references without destroying the open view or its scroll anchor.
+            conversationRefreshedAt = nil
           }
-          recentChats.removeAll { removed.contains($0) }
-          // Recheck redacted references without destroying the open view or its scroll anchor.
-          conversationRefreshedAt = nil
+          if let previous = bootstrap, previous.user.id != value.user.id { leaveAccount(nextToken: api.token) }
+          // After any account change above, which starts the outages over.
+          bootstrapAnswered = true
+          if value.connection.connected { everConnected = true }
+          // The answer and the app's availability change as one. Assigned apart, a bootstrap answering
+          // past a grace period whose timer has not run yet would show the loss it ends, then say it is over.
+          activityHeld = true
+          if appUnavailable {
+            appUnavailable = false
+            // Server just became reachable again: recheck any unconfirmed sends without waiting
+            // out a backoff accumulated while offline.
+            submissionChecks = [:]
+          }
+          // Before the roster is applied, which publishes it to the widgets.
+          rosterFromCache = cached
+          // A preferences save that overlapped this read may be newer than its copy, so the saved one stays.
+          let stalePreferences = preferenceOrder === preferenceSaves && !preferenceOrder.fresh(preferencesMark)
+          if stalePreferences, let previous = bootstrap { value.preferences = previous.preferences }
+          if bootstrap != value { bootstrap = value; applied = true }
+          activityHeld = false
+          updateActivity()
+          // A stale roster is read whole each time, so the end of its carry is judged on it. A read whose
+          // preferences were set aside keeps no tag either, so the next read applies them even when unchanged.
+          appliedBootstrapTag = stalePreferences || staleRosterSince != nil ? nil : response.etag
         }
-        if let previous = bootstrap, previous.user.id != value.user.id { leaveAccount(nextToken: api.token) }
-        // After any account change above, which starts the outages over.
+        // Publishing follows a changed roster; an unchanged one still renews the widgets' freshness.
+        if !applied { publishWidgetSnapshot() }
+        restoredRosterAt = nil
+        if offlineSavedAt != nil, !cachedChats.contains(selectedBotId ?? "") { offlineSavedAt = nil }
+        self.api?.csrf = value.csrfToken
+        Task { await self.uploads.drain() }
+        if appUnavailable {
+          appUnavailable = false
+          submissionChecks = [:]
+        }
+        failures = 0
+        saveOfflineLibrary()
+        loadPendings(value.bots)
+        // A chat off a connected roster leaves, as its assistant did; leaving drops any read on its way. One a
+        // cached roster leaves out stays open on its last row, as the web keeps it behind its notice.
+        if let open = selectedBotId, !cached, !value.bots.contains(where: { $0.id == open }) {
+          await leave(open)
+        } else if !stayHome, selectedBotId == nil, automaticReadAllowed(in: generation) {
+          // Opening a chat nobody tapped reads it, so not while the app is away or offline; the next
+          // bootstrap that answers then chooses.
+          let last: String? = read(key(.selected))
+          let next =
+            value.bots.first { $0.id == last }?.id ?? value.bots.first {
+              $0.id == value.preferences.defaultBotId
+            }?.id ?? value.bots.first?.id
+          await select(next, navigate: false, automatic: generation)
+        }
+      } catch is CancellationError {} catch {
+        guard generation == currentGeneration, bootstrapRead > appliedBootstrapRead else { return }
+        failures += 1
         bootstrapAnswered = true
-        if value.connection.connected { everConnected = true }
-        // The answer and the app's availability change as one. Assigned apart, a bootstrap answering
-        // past a grace period whose timer has not run yet would show the loss it ends, then say it is over.
-        activityHeld = true
-        if appUnavailable { appUnavailable = false }
-        // Before the roster is applied, which publishes it to the widgets.
-        rosterFromCache = cached
-        // A preferences save that overlapped this read may be newer than its copy, so the saved one stays.
-        let stalePreferences = preferenceOrder === preferenceSaves && !preferenceOrder.fresh(preferencesMark)
-        if stalePreferences, let previous = bootstrap { value.preferences = previous.preferences }
-        if bootstrap != value { bootstrap = value; applied = true }
-        activityHeld = false
+        appUnavailable = true
         updateActivity()
-        // A stale roster is read whole each time, so the end of its carry is judged on it. A read whose
-        // preferences were set aside keeps no tag either, so the next read applies them even when unchanged.
-        appliedBootstrapTag = stalePreferences || staleRosterSince != nil ? nil : response.etag
+        reportPoll(error, .roster)
       }
-      // Publishing follows a changed roster; an unchanged one still renews the widgets' freshness.
-      if !applied { publishWidgetSnapshot() }
-      restoredRosterAt = nil
-      if offlineSavedAt != nil, !cachedChats.contains(selectedBotId ?? "") { offlineSavedAt = nil }
-      self.api?.csrf = value.csrfToken
-      Task { await self.uploads.drain() }
-      if appUnavailable { appUnavailable = false }
-      failures = 0
-      saveOfflineLibrary()
-      loadPendings(value.bots)
-      // A chat off a connected roster leaves, as its assistant did; leaving drops any read on its way. One a
-      // cached roster leaves out stays open on its last row, as the web keeps it behind its notice.
-      if let open = selectedBotId, !cached, !value.bots.contains(where: { $0.id == open }) {
-        await leave(open)
-      } else if !stayHome, selectedBotId == nil, automaticReadAllowed(in: generation) {
-        // Opening a chat nobody tapped reads it, so not while the app is away or offline; the next
-        // bootstrap that answers then chooses.
-        let last: String? = read(key(.selected))
-        let next =
-          value.bots.first { $0.id == last }?.id ?? value.bots.first {
-            $0.id == value.preferences.defaultBotId
-          }?.id ?? value.bots.first?.id
-        await select(next, navigate: false, automatic: generation)
-      }
-    } catch is CancellationError {} catch {
-      guard generation == currentGeneration, bootstrapRead > appliedBootstrapRead else { return }
-      failures += 1
-      bootstrapAnswered = true
-      appUnavailable = true
-      updateActivity()
-      reportPoll(error, .roster)
+    }
+    bootstrapRefreshTask = work
+    await work.value
+    if bootstrapReads == bootstrapRead {
+      bootstrapRefreshTask = nil
     }
   }
   /// How long after the first stale roster in a row each row keeps what its assistant was doing,

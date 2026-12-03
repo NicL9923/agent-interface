@@ -110,6 +110,8 @@ extension AppStore {
     let read = conversationReads
     conversationRefreshes += 1
     let refresh = conversationRefreshes
+    conversationRefreshStartedAt = now()
+    conversationRefreshBotId = id
     conversationReadsInFlight += 1
     defer { conversationReadsInFlight -= 1 }
     // This read is the retry a failed one was waiting for: its own outcome sets the next, if any.

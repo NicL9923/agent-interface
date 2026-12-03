@@ -1584,6 +1584,11 @@ private final class NativeMockServer: FakeHost, @unchecked Sendable {
         value.setCachedModelCatalog(ModelCatalog(providers: []), botId: "bot", scopeAll: true)
         value.setCachedInferenceSettings(InferenceSettings(reasoning: "high", speed: "fast"), botId: "bot")
         value.conversationRefreshedAt = .now
+        value.conversationRefreshStartedAt = .now
+        value.conversationRefreshBotId = "bot"
+        value.bootSnapshotHydrated = true
+        value.lastRosterDigest = "member-one-digest"
+        value.streamPingInterval = .seconds(10)
         value.unconfirmedDepartures = ["gone": Bot(id: "gone", name: "Gone", model: "m", shared: true, activity: .idle)]
         value.rosterFromCache = true; value.staleRosterSince = .now; value.bootstrapAnswered = true; value.everConnected = true
         value.readFailures = 2; value.readFailedFor = "bot"; value.connectionNews = "Member one's loss"; value.announcedRecoveries = 1
@@ -1629,18 +1634,20 @@ private final class NativeMockServer: FakeHost, @unchecked Sendable {
         accountUsage accountUsageGeneration accountUsageReadAt active activity activityHeld activityRowShown additions
         additionsAgain additionsDrain announce announcedRecoveries announcements api appOutage appUnavailable
         appliedBootstrapRead appliedBootstrapTag appliedConversationRead appliedConversationTag attentionScrollRequest
-        authConfig authSession awaitingDesktopCleanup bootstrap bootstrapAnswered bootstrapReads bootstrapRefreshedAt bot
+        authConfig authSession awaitingDesktopCleanup bootSnapshotHydrated bootstrap bootstrapAnswered bootstrapReads
+        bootstrapRefreshStartedAt bootstrapRefreshedAt bootstrapRefreshing bot
         cachedArtifacts cachedChats canSend chatCovers chatOutage chatReadAt chatReadFailed commandCount computerEpoch
         computerStatus computerWrites confirmingIdentity connected connectionError connectionNews conversation
         conversationBoot conversationCache conversationCapturedAt conversationReadAsks conversationReads
-        conversationReadsInFlight conversationRefreshAgain conversationRefreshedAt conversationRefreshes
+        conversationReadsInFlight conversationRefreshAgain conversationRefreshBotId conversationRefreshStartedAt
+        conversationRefreshedAt conversationRefreshes
         conversationRefreshing conversationRequest conversationScreens date deletedBotId
         desktopCleanup desktopCleanupWait deviceNotifications deviceOffline dismissedPolls draft draftBackgroundTask
         draftPersistTask draftReady draftRetryAt draftRevisions draftSaveFailures draftSavesInFlight draftSeqs draftTask
         earlierFileCache earlierFilesFailure earlyAdditions echoDeadline echoTimer echoes error eventBotId eventTask
         everConnected failures fileTask focus focusedMessage generation groupCatalog groupLoadId groupNoticeScope
         haptic hapticCount heldTurn historyStarts homeRequest host inferenceSettingsCache inferenceSettingsInflight interruptionReviewed keyboardCommand knownBots
-        latestInflight leftBotId listedActivity listenRequest loading loadingEarlier loadingEarlierFiles makeClient modelCatalogCache modelCatalogInflight
+        lastRosterDigest latestInflight leftBotId listedActivity listenRequest loading loadingEarlier loadingEarlierFiles makeClient modelCatalogCache modelCatalogInflight
         notice now offlineLibraryRoot offlineSavedAt offlineWriteDelay offlineWriter openComputer openGroupRoomId openRequests
         openTerminal openedFile openingBotId outageDeadline outagePause outageTimer ownRows ownSends pending
         pendingTurn pendings pollTask preferenceSaves preferencesDraft preferencesFailureMessage preferencesNotice
@@ -1650,7 +1657,7 @@ private final class NativeMockServer: FakeHost, @unchecked Sendable {
         replyWatch requestedWindow restoredRosterAt restoring resyncPause retryAttempt retryCheckDelays retryCheckKey
         retryChecks revokeWait rosterFromCache rosterTask routineResult savedRequest scheduledDraftSave scope searchFocusPending searchRequest
         selectedBotId selectionGeneration selections senderAvatars sending sendingRequests sessionExpired signingIn
-        spotlight staleRosterSince stayHome streamHeardAt submissionChecks suspended todayRequest transcript turns
+        spotlight staleRosterSince stayHome streamHeardAt streamPingInterval submissionChecks suspended todayRequest transcript turns
         unconfirmedDepartures uploads viewingBotId widgetSnapshotURL windowGeneration uploads.items
         """.split(whereSeparator: \.isWhitespace).map(String.init))
     /// Each stored property of the store as text. Tasks and closures are handles, not state. Identities, clocks
@@ -1933,10 +1940,11 @@ private final class NativeMockServer: FakeHost, @unchecked Sendable {
         server.startRun("live-run")
         server.serveEventStreams()
         _ = await value.pollOnce()
-        // Both streams are open and their connect refreshes have been asked for.
+        // Both streams are open and their launch/poll refreshes have been asked for without redundant duplicates.
         try await until {
             server.requestCount("/api/events") == 1 && server.requestCount("/api/bots/bot/events") == 1
-                && server.requestCount("/api/bootstrap") == 2 && server.conversationQueries.count >= 2
+                && server.requestCount("/api/bootstrap") == 1 && server.conversationQueries.count >= 1
+                && value.conversationReadsInFlight == 0
         }
         XCTAssertEqual(server.requests.first { $0.url?.path == "/api/bootstrap" }?.url?.query, "roster=lean")
         let reads = server.conversationQueries.count
@@ -1957,7 +1965,7 @@ private final class NativeMockServer: FakeHost, @unchecked Sendable {
         server.startRun("live-run")
         server.serveEventStreams()
         _ = await value.pollOnce()
-        try await until { server.conversationStreams.count == 1 && server.conversationQueries.count >= 2 && value.conversationReadsInFlight == 0 }
+        try await until { server.conversationStreams.count == 1 && server.conversationQueries.count >= 1 && value.conversationReadsInFlight == 0 }
     }
     private func live(_ value: AppStore) -> Message? { value.conversation?.messages.first { $0.id == "sid-inflight" } }
     /// An `inflight` event: the live reply whole.
@@ -1976,7 +1984,7 @@ private final class NativeMockServer: FakeHost, @unchecked Sendable {
     func testGrowthNoticesExtendTheWholeLiveReplyWithoutRereading() async throws {
         let server = NativeMockServer(), value = try store(server); defer { clean(server, value) }
         try await openLiveStream(server, value)
-        XCTAssertEqual(server.conversationStreams.first?.request.url?.query, "inflight=3", "The app opens a turn stream for turn events and growth")
+        XCTAssertEqual(server.conversationStreams.first?.request.url?.query, "inflight=3&ping=10&state=1", "The app opens a turn stream for turn events, fast pings, and initial state hints")
         let reads = server.conversationQueries.count
         let running: [String: Any] = ["id": "call-1", "name": "web_search", "status": "running"]
         // An emoji, a combining accent and an ideograph outside the basic plane: 11 UTF-16 code
@@ -2445,7 +2453,7 @@ private final class NativeMockServer: FakeHost, @unchecked Sendable {
         server.serveGroups(["Supper planning"])
         server.serveEventStreams()
         _ = await value.pollOnce()
-        try await until { server.requestCount("/api/events") == 1 && server.requestCount("/api/bootstrap") == 2 }
+        try await until { server.requestCount("/api/events") == 1 && server.requestCount("/api/bootstrap") == 1 }
         let bootstraps = server.requestCount("/api/bootstrap")
         // Older servers never send `groups`, and a newer server may send notices this app does not know.
         XCTAssertEqual(value.groupsPollInterval, AppStore.groupsUnnotifiedInterval, "A server that may never send groups keeps the 30-second poll")
@@ -2488,10 +2496,10 @@ private final class NativeMockServer: FakeHost, @unchecked Sendable {
         _ = await value.pollOnce()
         // Every read the connect started must finish before fake time moves, or a late one would
         // be stamped with a later clock.
-        try await until { server.requestCount("/api/bots/bot/events") == 1 && polls() >= 2 && value.conversationReadsInFlight == 0 }
+        try await until { server.requestCount("/api/bots/bot/events") == 1 && polls() >= 1 && value.conversationReadsInFlight == 0 }
         XCTAssertEqual(server.requestCount("/api/bots/bot/events"), 1)
         let connected = polls()
-        XCTAssertGreaterThanOrEqual(connected, 2, "Connecting reads the conversation, since earlier notices were lost")
+        XCTAssertEqual(connected, 1, "Initial stream connect alongside the poll refresh avoids a redundant duplicate read")
         for _ in 0..<10 { time += .seconds(1.5); _ = await value.pollOnce() }
         XCTAssertEqual(polls(), connected, "A live stream replaces the 1.5 second conversation poll")
         server.notifyChange()
@@ -2539,7 +2547,7 @@ private final class NativeMockServer: FakeHost, @unchecked Sendable {
         defer { try? FileManager.default.removeItem(at: root); clean(server, value) }
         server.serveEventStreams()
         _ = await value.pollOnce()
-        try await until { server.requestCount("/api/bots/bot/events") == 1 && server.conversationQueries.count >= 2 }
+        try await until { server.requestCount("/api/bots/bot/events") == 1 && server.conversationQueries.count >= 1 }
         let reads = server.conversationQueries.count
         UserDefaults.standard.set(ISO8601DateFormatter().string(from: Date().addingTimeInterval(30)), forKey: DeviceDefaults.expiry(server.origin))
         defer { UserDefaults.standard.removeObject(forKey: DeviceDefaults.expiry(server.origin)) }
@@ -2773,8 +2781,8 @@ private final class NativeMockServer: FakeHost, @unchecked Sendable {
         // The first pass ends with the next due check, so it can no longer read the chat itself.
         value.startPolling(); try await until { checks() == 5 }
         value.conversationShown("bot", true)
-        try await until { reads() >= before + 2 && server.requestCount("/api/bots/bot/events") == 1 }
-        XCTAssertEqual(reads(), before + 2, "Returning reads now, and the new stream's connection reads once more")
+        try await until { reads() >= before + 1 && server.requestCount("/api/bots/bot/events") == 1 && value.conversationReadsInFlight == 0 }
+        XCTAssertEqual(reads(), before + 1, "Returning reads once without a redundant stream-connect duplicate")
         XCTAssertEqual(server.requestCount("/api/bots/bot/events"), 1)
         XCTAssertEqual(value.followedBotId, "bot")
         // Opening a chat reads it itself; its view arriving adds no read.
@@ -2782,8 +2790,8 @@ private final class NativeMockServer: FakeHost, @unchecked Sendable {
         value.conversationShown("bot", false); try await Task.sleep(for: .milliseconds(100))
         let opened = reads()
         await value.select("bot"); value.conversationShown("bot", true)
-        try await until { reads() >= opened + 2 }
-        XCTAssertEqual(reads(), opened + 2, "One read to open it and one for its stream connecting")
+        try await until { reads() >= opened + 1 && server.requestCount("/api/bots/bot/events") == 2 && value.conversationReadsInFlight == 0 }
+        XCTAssertEqual(reads(), opened + 1, "One read to open it; its stream connecting right alongside skips the duplicate")
     }
 
     func testAnUncertainSendIsCheckedWithBackoffAndNeverResubmitted() async throws {
