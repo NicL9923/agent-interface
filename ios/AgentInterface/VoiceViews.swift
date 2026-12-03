@@ -55,7 +55,8 @@ enum VoiceState: Equatable {
       guard let size = try? path.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= Self.maxVoiceBytes else { return nil }
       return try? Data(contentsOf: path)
     }
-    recording = audio.flatMap { $0.count <= Self.maxVoiceBytes ? $0 : nil }
+    let next = audio.flatMap { $0.count <= Self.maxVoiceBytes ? $0 : nil }
+    if recording != next { recording = next }
     if recording != nil { notice = "Recording kept. Transcribe it when you're ready, or discard it." }
   }
   private(set) var elapsed = 0

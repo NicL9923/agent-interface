@@ -24,7 +24,7 @@ extension View {
     }
   }
 
-  /// Marks a thumbnail, pinned tile, or header button as the origin of a native zoom transition
+  /// Marks a thumbnail or header button as the origin of a native zoom transition
   /// on iOS 18+ when a namespace is active.
   @ViewBuilder func zoomSource<ID: Hashable>(id: ID, in namespace: Namespace.ID?) -> some View {
     if #available(iOS 18, *), let namespace {

@@ -18,21 +18,35 @@ extension AppStore {
     leftBotId = id
   }
   private static func missing(_ error: Error) -> Bool { (error as? APIError)?.code == "assistant_not_found" }
-  /// `automatic` is the session a chat nobody tapped was opened in, as bootstrap opens the last one; its
-  /// conversation read is checked as it sets out, after any draft wait, like the poll's.
-  func select(_ id: String?, navigate: Bool = true, automatic session: UUID? = nil) async {
+  /// Synchronous state snapshot captured when a selection starts, before its async draft and
+  /// conversation reads run. Splitting `prepareSelection` from `completeSelection` lets tap
+  /// handlers update `selectedBotId`, `conversation`, `turns`, and `draft` synchronously before
+  /// pushing the chat view onto `NavigationStack`, preventing a Frame-0 flash of the previous bot
+  /// (or an empty view) and avoiding tearing down and rebuilding `ConversationView` mid-transition.
+  struct SelectionPreparation {
+    var id: String?
+    var generation: UUID
+    var cachedDraft: Draft?
+    var shouldFetch: Bool
+  }
+
+  /// Synchronously switches selection state (`selectedBotId`, `conversation`, `turns`, `draft`)
+  /// so a navigation push renders the target assistant immediately on Frame 0. Pair with
+  /// `completeSelection(_:automatic:)` to run the asynchronous draft and conversation refreshes.
+  @discardableResult
+  func prepareSelection(_ id: String?, navigate: Bool = true) -> SelectionPreparation {
     selections += 1
     // A window an open-at asked for belongs to the selection it was made in.
     requestedWindow = nil
     if id != nil { stayHome = false; notice = nil }
     persistDraft()
     flushDraft()
-    selectionGeneration = UUID()
+    let selectedGeneration = UUID()
+    selectionGeneration = selectedGeneration
     resetTurnState()
     // Opening reads the conversation itself, so its view arriving on screen needs no read of its own.
     openingBotId = id
     conversationRefreshedAt = nil
-    defer { if openingBotId == id { openingBotId = nil } }
     selectedBotId = id
     if let id { absorbPrefetchedConversations(only: id) }
     if id != nil && navigate { conversationRequest = UUID() }
@@ -42,9 +56,10 @@ extension AppStore {
     interruptionReviewed = false
     receipt = pending?.botId == id ? receipt : nil
     save(id, key(.selected))
-    guard let id, let api, bootstrap != nil else {
+    guard let id, api != nil, bootstrap != nil else {
       draft = Draft()
-      return
+      if openingBotId == id { openingBotId = nil }
+      return SelectionPreparation(id: id, generation: selectedGeneration, cachedDraft: nil, shouldFetch: false)
     }
     let cached: Draft? = read(key(.draft, id))
     draft = cached ?? Draft()
@@ -52,7 +67,25 @@ extension AppStore {
     // Like the web, a chat opens at its latest page; the window grows from there.
     historyStarts[id] = nil
     replyWatch = nil
-    let selectedGeneration = selectionGeneration
+    return SelectionPreparation(id: id, generation: selectedGeneration, cachedDraft: cached, shouldFetch: true)
+  }
+
+  /// Completes the asynchronous draft and conversation reads for a selection started by
+  /// `prepareSelection(_:navigate:)`.
+  func completeSelection(_ preparation: SelectionPreparation, automatic session: UUID? = nil) async {
+    let selectedGeneration = preparation.generation
+    defer {
+      if selectionGeneration == selectedGeneration && openingBotId == preparation.id {
+        openingBotId = nil
+      }
+    }
+    guard preparation.shouldFetch,
+      let id = preparation.id,
+      let api,
+      bootstrap != nil,
+      selectionGeneration == selectedGeneration
+    else { return }
+    let cached = preparation.cachedDraft
     // The draft and the conversation are asked for together, as the web does. The conversation
     // waits to apply until the draft has settled, so its copy still merges onto the draft.
     let draftLoad = Task {
@@ -79,6 +112,13 @@ extension AppStore {
       await refreshConversation(after: draftLoad, automatic: session)
       await draftLoad.value
     } onCancel: { draftLoad.cancel() }
+  }
+
+  /// `automatic` is the session a chat nobody tapped was opened in, as bootstrap opens the last one; its
+  /// conversation read is checked as it sets out, after any draft wait, like the poll's.
+  func select(_ id: String?, navigate: Bool = true, automatic session: UUID? = nil) async {
+    let preparation = prepareSelection(id, navigate: navigate)
+    await completeSelection(preparation, automatic: session)
   }
   func conversationPath(_ id: String, query: String) -> String {
     "/bots/\(APIClient.component(id))/conversation?\(query)"

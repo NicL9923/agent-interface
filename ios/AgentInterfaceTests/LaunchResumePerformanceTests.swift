@@ -471,4 +471,134 @@ import XCTest
     XCTAssertEqual(host.count("/api/bootstrap"), 1, "No duplicate bootstrap fetch on initial SSE connect")
     XCTAssertEqual(host.count("/api/bots/bot/conversation"), 1, "No duplicate conversation fetch on initial SSE connect")
   }
+
+  /// Tapping a bot on Home calls `prepareSelection(..., navigate: false)` synchronously before
+  /// pushing `.chat` onto `NavigationStack`. State (`selectedBotId`, `bot`, `conversation`, `turns`,
+  /// `openingBotId`) must already match the tapped assistant before any async read runs, without
+  /// triggering a redundant `conversationRequest`, and superseding an earlier preparation must not
+  /// let the older task clear the newer `openingBotId`.
+  func testPrepareSelectionSwitchesStateSynchronouslyAndPreservesNewerOpeningBotId() async throws {
+    final class SelectionHost: FakeHost, @unchecked Sendable {
+      let origin = URL(string: "https://select-\(UUID().uuidString.lowercased()).example.com")!
+      override func respond(to request: URLRequest, complete: @escaping @Sendable (Data?, HTTPURLResponse?, Error?) -> Void) {
+        let path = request.url?.path ?? ""
+        let body: Data
+        if path == "/api/bootstrap" {
+          body = LaunchResumePerformanceTests.bootstrapJSON(bots: ["alpha", "beta"])
+        } else if path == "/api/bots/alpha/conversation" {
+          body = LaunchResumePerformanceTests.conversationJSON(botId: "alpha", messages: [
+            ["id": "a-live", "role": "assistant", "text": "Alpha live"],
+          ])
+        } else if path == "/api/bots/beta/conversation" {
+          body = LaunchResumePerformanceTests.conversationJSON(botId: "beta", messages: [
+            ["id": "b-live", "role": "assistant", "text": "Beta live"],
+          ])
+        } else if path.hasSuffix("/draft") {
+          body = Data("null".utf8)
+        } else {
+          body = Data("{}".utf8)
+        }
+        complete(body, HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/json"]), nil)
+      }
+    }
+
+    let host = SelectionHost()
+    let store = AppStore(
+      host: host.origin.absoluteString,
+      offlineLibraryRoot: root,
+      widgetSnapshotURL: nil,
+      makeClient: { _ in FakeExchange.client(for: host, token: "tok") },
+      hydrateBootSnapshot: false
+    )
+    defer { clean(host.origin, store) }
+    store.api = FakeExchange.client(for: host, token: "tok")
+    store.bootstrap = try decode(Self.bootstrapJSON(bots: ["alpha", "beta"]))
+    let cachedAlpha: Conversation = try decode(Self.conversationJSON(botId: "alpha", messages: [
+      ["id": "a-1", "role": "assistant", "text": "Alpha cached"],
+    ]))
+    let cachedBeta: Conversation = try decode(Self.conversationJSON(botId: "beta", messages: [
+      ["id": "b-1", "role": "assistant", "text": "Beta cached"],
+    ]))
+    store.conversationCache["alpha"] = cachedAlpha
+    store.conversationCache["beta"] = cachedBeta
+    await store.select("alpha", navigate: false)
+    store.conversationRequest = nil
+
+    // Synchronous switch to beta before pushing NavigationStack: Frame 0 sees beta, never alpha.
+    let betaPrep = store.prepareSelection("beta", navigate: false)
+    XCTAssertEqual(store.selectedBotId, "beta")
+    XCTAssertEqual(store.bot?.id, "beta")
+    XCTAssertEqual(store.conversation?.botId, "beta")
+    XCTAssertEqual(store.turns.last?.messages.last?.text, "Beta cached")
+    XCTAssertEqual(store.openingBotId, "beta")
+    XCTAssertNil(store.conversationRequest, "Explicit navigation must not fire a redundant conversationRequest")
+
+    // Superseding betaPrep with an alpha preparation: completing stale betaPrep must not clear alpha's openingBotId.
+    let alphaPrep = store.prepareSelection("alpha", navigate: false)
+    XCTAssertEqual(store.openingBotId, "alpha")
+    await store.completeSelection(betaPrep)
+    XCTAssertEqual(store.openingBotId, "alpha", "Stale selection completion must not clear a newer selection's openingBotId")
+
+    await store.completeSelection(alphaPrep)
+    XCTAssertNil(store.openingBotId)
+    XCTAssertEqual(store.conversation?.messages.last?.text, "Alpha live")
+  }
+
+  /// Plain-text fast paths in `Markdown.attributed`, background `MarkdownCache.prewarm`, and cached
+  /// `SolidBubble.fill` preserve exact rendering while avoiding redundant parser/regex/OKLab work.
+  func testMarkdownFastPathCachePrewarmAndSolidBubbleCache() {
+    let plain = "Sounds good, let us check the gate at 3pm."
+    XCTAssertEqual(String(Markdown.attributed(plain).characters), plain)
+    XCTAssertTrue(Markdown.bareLinks(plain).isEmpty)
+
+    let entity = Markdown.attributed("Fish &amp; chips")
+    XCTAssertEqual(String(entity.characters), "Fish & chips")
+
+    let linked = Markdown.attributed("See https://example.com/status and ops@example.com.")
+    XCTAssertEqual(linked.runs.compactMap { $0.link?.absoluteString }, [
+      "https://example.com/status",
+      "mailto:ops@example.com",
+    ])
+
+    let formatted = Markdown.attributed("Use **bold** and `code`")
+    XCTAssertEqual(String(formatted.characters), "Use bold and code")
+
+    MarkdownCache.shared.clear()
+    let messages = [
+      Message(id: "u1", role: "user", text: "Can you summarize **today**?"),
+      Message(id: "a1", role: "assistant", text: "## Summary\n\nCheck https://example.com for details."),
+    ]
+    MarkdownCache.shared.prewarm(messages: messages)
+    XCTAssertEqual(MarkdownCache.shared.blocks(messages[1].text).count, 2)
+    XCTAssertEqual(String(MarkdownCache.shared.attributed("Summary").characters), "Summary")
+
+    let firstFill = SolidBubble.fill("#2f6f4e")
+    let secondFill = SolidBubble.fill("#2f6f4e")
+    XCTAssertNotNil(firstFill)
+    XCTAssertEqual(firstFill, secondFill)
+  }
+
+  /// `TranscriptTurns` treats a nil `unreadAnchor` and a caught-up `unreadAnchor` (both yielding a
+  /// nil unread divider index) as equal so opening a caught-up chat does not re-render every turn on Frame 1.
+  func testTranscriptTurnsEquatableIgnoresCaughtUpUnreadAnchor() {
+    let turns = [
+      ConversationTurn(id: "u1", messages: [
+        Message(id: "u1", role: "user", text: "Hi", createdAt: "2026-11-10T09:00:00Z"),
+        Message(id: "a1", role: "assistant", text: "Hello", createdAt: "2026-11-10T09:00:05Z"),
+      ]),
+      ConversationTurn(id: "u2", messages: [
+        Message(id: "u2", role: "user", text: "Update?", createdAt: "2026-11-10T10:00:00Z"),
+        Message(id: "a2", role: "assistant", text: "All clear", createdAt: "2026-11-10T10:00:05Z"),
+      ]),
+    ]
+    let caughtUp = TranscriptUnreadAnchor(readAt: "2026-11-10T10:00:05Z", readMessageId: "a2")
+    let unread = TranscriptUnreadAnchor(readAt: "2026-11-10T09:00:05Z", readMessageId: "a1")
+
+    let beforeAnchor = TranscriptTurns(turns: turns, advanced: false, unreadAnchor: nil)
+    let afterCaughtUp = TranscriptTurns(turns: turns, advanced: false, unreadAnchor: caughtUp)
+    let withUnread = TranscriptTurns(turns: turns, advanced: false, unreadAnchor: unread)
+
+    XCTAssertEqual(beforeAnchor, afterCaughtUp)
+    XCTAssertNotEqual(beforeAnchor, withUnread)
+  }
 }

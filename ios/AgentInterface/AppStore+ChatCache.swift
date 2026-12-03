@@ -93,6 +93,17 @@ extension AppStore {
   private func prefetchDue(_ id: String) -> Bool {
     chatReadAt[id].map { now() - $0 >= .seconds(Self.prefetchFreshness) } ?? true
   }
+  /// Pre-parses a cached conversation's Markdown and reply cards off the main thread so tapping
+  /// its row on Home opens with warm caches on Frame 0.
+  func prewarmConversation(_ conversation: Conversation) {
+    guard Self.shouldHydrateBootSnapshotOnInit else { return }
+    let items = MarkdownCache.prewarmItems(for: conversation.messages)
+    guard !items.isEmpty else { return }
+    Task.detached(priority: .utility) {
+      MarkdownCache.shared.prewarm(items: items)
+    }
+  }
+
   private func prefetchConversation(_ id: String) async {
     guard let api else { return }
     let account = generation, started = Date()
@@ -111,6 +122,7 @@ extension AppStore {
       conversationCache[id] = value
       saveOfflineLibrary()
     }
+    prewarmConversation(value)
   }
 
   // MARK: Notification service extension prefetch
@@ -188,6 +200,7 @@ extension AppStore {
       if conversationCache[entry.botId] != next {
         conversationCache[entry.botId] = next
         changed = true
+        prewarmConversation(next)
       }
       recentChats.removeAll { $0 == entry.botId }
       recentChats.append(entry.botId)

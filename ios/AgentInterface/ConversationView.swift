@@ -29,6 +29,16 @@ private struct CoveringChat: ViewModifier {
 }
 extension View {
   func coveringChat(_ store: AppStore) -> some View { modifier(CoveringChat(store: store)) }
+
+  /// Starts tall chat transcripts at their latest message on Frame 0 (iOS 18+) without bottom-aligning
+  /// short conversations or empty states, eliminating the initial top-then-snap-to-bottom flicker.
+  @ViewBuilder func transcriptInitialBottomAnchor() -> some View {
+    if #available(iOS 18, *) {
+      defaultScrollAnchor(.bottom, for: .initialOffset)
+    } else {
+      self
+    }
+  }
 }
 
 struct ConversationView: View {
@@ -49,7 +59,9 @@ struct ConversationView: View {
   @State private var latestTrigger = 0
   @State private var viewportHeight: CGFloat = 0
   /// The message box floating over the transcript's bottom, which the transcript keeps room for.
-  @State private var composerHeight: CGFloat = 0
+  /// Seeded with the standard single-line composer height so Frame 0 already clears the composer
+  /// before `onGeometryChange` refines it to the exact measured height.
+  @State private var composerHeight: CGFloat = 72
   @State private var content = TranscriptMetrics()
   /// Following keeps the latest message in view as replies and cards grow, as on the web.
   @State private var following = true
@@ -489,6 +501,7 @@ struct ConversationView: View {
           return TranscriptMetrics(top: frame.minY, height: frame.height)
         } action: { contentMoved(to: $0, proxy) }
     }
+    .transcriptInitialBottomAnchor()
     .scrollPosition(id: $visibleMessage, anchor: .top)
     .coordinateSpace(name: "transcript")
     .undoToast($runUndo, above: composerHeight) { change in Task { await store.undo(change) } }

@@ -37,10 +37,13 @@ enum SolidBubble {
   }
   /// The highest OKLCH lightness the fill may have, so white text on it keeps 4.5:1.
   static let lightnessCap = 0.52
+  private static let fillCacheLock = NSLock()
+  nonisolated(unsafe) private static var fillCache: [String: String] = [:]
   /// `color` with its OKLCH lightness capped, its hue kept, and its chroma reduced only as far as
   /// sRGB needs, as "#RRGGBB". White text on the result keeps at least 4.5:1: should rounding ever
   /// land a hair short, the lightness steps down until it does.
   static func fill(_ color: String) -> String? {
+    if let cached = fillCacheLock.withLock({ fillCache[color] }) { return cached }
     guard let (r, g, b) = AvatarMotion.rgb(color) else { return nil }
     let lab = OKLab.from(red: Double(r) / 255, green: Double(g) / 255, blue: Double(b) / 255)
     let chroma = (lab.a * lab.a + lab.b * lab.b).squareRoot()
@@ -50,7 +53,13 @@ enum SolidBubble {
       let fitted = OKLab.largestChromaInGamut(lightness: lightness, hue: hue, upTo: chroma)
       let rgb = OKLab.rgb(lightness: lightness, a: fitted * cos(hue), b: fitted * sin(hue))
       let hex = String(format: "#%02X%02X%02X", rgb.0, rgb.1, rgb.2)
-      if contrastWithWhite(hex) >= 4.5 || lightness <= 0 { return hex }
+      if contrastWithWhite(hex) >= 4.5 || lightness <= 0 {
+        fillCacheLock.withLock {
+          if fillCache.count >= 64 { fillCache.removeAll(keepingCapacity: true) }
+          fillCache[color] = hex
+        }
+        return hex
+      }
       lightness = max(0, lightness - 0.005)
     }
   }

@@ -29,9 +29,9 @@ final class MarkdownCache: @unchecked Sendable {
   /// Replies streaming at once, counting each Markdown part of a reply with cards.
   static let streamLimit = 4
   init() {
-    cache.countLimit = 64; cache.totalCostLimit = 4 * 1024 * 1024
-    inline.countLimit = 512; inline.totalCostLimit = 2 * 1024 * 1024
-    code.countLimit = 64; code.totalCostLimit = 2 * 1024 * 1024
+    cache.countLimit = 512; cache.totalCostLimit = 8 * 1024 * 1024
+    inline.countLimit = 2048; inline.totalCostLimit = 6 * 1024 * 1024
+    code.countLimit = 256; code.totalCostLimit = 4 * 1024 * 1024
   }
   func blocks(_ text: String, softBreaks: Bool = false) -> [MarkdownBlock] {
     let key = (softBreaks ? "1\u{0}" + text : text) as NSString
@@ -91,6 +91,70 @@ final class MarkdownCache: @unchecked Sendable {
     let value = SyntaxHighlighter.attributed(tokens, style: style)
     code.setObject(Inline(value), forKey: key, cost: text.utf16.count * 8)
     return value
+  }
+  struct PrewarmItem: Sendable {
+    var text: String
+    var isReply: Bool
+    var inlineUi: Bool
+  }
+  static func prewarmItems(for messages: [Message]) -> [PrewarmItem] {
+    messages.compactMap { message in
+      guard !message.text.isEmpty,
+        !message.id.hasSuffix("-inflight"),
+        !message.isToolActivity,
+        !message.isInternalActivity,
+        message.text.utf16.count <= 100_000,
+        message.isReply || message.role == "user"
+      else { return nil }
+      return PrewarmItem(
+        text: message.text,
+        isReply: message.isReply,
+        inlineUi: message.role == "assistant" && !message.isProgressLine)
+    }
+  }
+  /// Pre-parses Markdown blocks and inline attributed runs for a cached conversation's visible
+  /// messages on a background thread so tapping into the chat hits warm caches on Frame 0.
+  func prewarm(messages: [Message]) {
+    prewarm(items: Self.prewarmItems(for: messages))
+  }
+  func prewarm(items: [PrewarmItem]) {
+    for item in items {
+      if item.isReply {
+        let parts = ReplyCards.parse(
+          item.text,
+          inlineUi: item.inlineUi,
+          cached: true,
+          streaming: false)
+        for part in parts {
+          if let markdown = part.markdown {
+            warmInline(in: blocks(markdown))
+          }
+        }
+      } else {
+        warmInline(in: blocks(item.text, softBreaks: true))
+      }
+    }
+  }
+  private func warmInline(in blocks: [MarkdownBlock]) {
+    for block in blocks {
+      switch block {
+      case .paragraph(let text):
+        for piece in Markdown.paragraphPieces(text) {
+          if case .text(let chunk) = piece { _ = attributed(chunk) }
+        }
+      case .heading(_, let text):
+        _ = attributed(text)
+      case .quote(let nested):
+        warmInline(in: nested)
+      case .list(let list):
+        for item in list.items { warmInline(in: item.blocks) }
+      case .table(let table):
+        for cell in table.header { _ = attributed(cell) }
+        for row in table.rows { for cell in row { _ = attributed(cell) } }
+      case .code, .rule:
+        break
+      }
+    }
   }
   func clear() {
     cache.removeAllObjects()

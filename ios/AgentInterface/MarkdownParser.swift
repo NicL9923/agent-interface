@@ -519,6 +519,7 @@ enum Markdown {
   /// Inline source for SwiftUI's parser: images become the web's "Open image" links, and inline
   /// HTML tags are dropped like `skipHtml`. Code spans are left as written.
   static func inlineSource(_ text: String) -> String {
+    guard text.contains("<") || text.contains("![") else { return text }
     var result = ""
     var plain = ""
     var index = text.startIndex
@@ -574,8 +575,28 @@ enum Markdown {
     return inlineHTML.stringByReplacingMatches(in: value, range: NSRange(location: 0, length: (value as NSString).length), withTemplate: "")
   }
 
+  /// Whether `text` contains any CommonMark/GFM inline trigger byte that could change its
+  /// attributed rendering relative to plain text.
+  private static func hasInlineMarkdownSyntax(_ text: String) -> Bool {
+    for byte in text.utf8 {
+      switch byte {
+      case 0x2A, 0x5F, 0x60, 0x5B, 0x5D, 0x7E, 0x5C, 0x3C, 0x26, 0x21: // * _ ` [ ] ~ \ < & !
+        return true
+      default:
+        continue
+      }
+    }
+    return false
+  }
+  private static func hasBareLinkCandidate(_ text: String) -> Bool {
+    text.contains("://") || text.contains("www.") || text.contains("@")
+  }
+
   /// Inline Markdown as attributed text, with bare URLs and email addresses linked like GFM.
   static func attributed(_ text: String) -> AttributedString {
+    if !hasInlineMarkdownSyntax(text) && !hasBareLinkCandidate(text) {
+      return AttributedString(text)
+    }
     let source = inlineSource(text)
     var value = (try? AttributedString(markdown: source, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)))
       ?? AttributedString(source)
@@ -586,7 +607,8 @@ enum Markdown {
     pattern: #"(?<![\w/@.:-])(?:(?:https?://|www\.)[^\s<]+|[A-Za-z0-9._+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+)"#)
   /// The GFM literal autolinks in plain text, ending before trailing punctuation and unmatched parentheses.
   static func bareLinks(_ text: String) -> [(range: NSRange, url: URL)] {
-    bareLink.matches(in: text, range: NSRange(location: 0, length: (text as NSString).length)).compactMap { match in
+    guard hasBareLinkCandidate(text) else { return [] }
+    return bareLink.matches(in: text, range: NSRange(location: 0, length: (text as NSString).length)).compactMap { match in
       var candidate = (text as NSString).substring(with: match.range)
       while true {
         if let last = candidate.last, "?!.,:*_~'\"".contains(last) { candidate.removeLast(); continue }
@@ -604,6 +626,7 @@ enum Markdown {
   }
   private static func autolink(_ value: inout AttributedString) {
     let text = String(value.characters)
+    guard hasBareLinkCandidate(text) else { return }
     for link in bareLinks(text) {
       guard let range = Range(link.range, in: value) else { continue }
       let taken = value[range].runs.contains { run in
