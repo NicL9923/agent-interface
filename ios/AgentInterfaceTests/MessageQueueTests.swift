@@ -33,7 +33,7 @@ import XCTest
     XCTAssertEqual(MessageQueueRules.attachmentKind(for: "text/markdown"), "Text")
     XCTAssertEqual(MessageQueueRules.attachmentKind(for: "application/zip"), "File")
   }
-  func testClearAllCancelsBackToFrontAndSkipsAlreadyStartedItems() async {
+  nonisolated private static func makeClearAllServer() -> FakeServer {
     final class Remaining: @unchecked Sendable {
       private let lock = NSLock()
       private var ids = ["a", "b", "c"]
@@ -45,7 +45,7 @@ import XCTest
       }
     }
     let remaining = Remaining()
-    let server = FakeServer { request in
+    return FakeServer { request in
       guard request.httpMethod == "DELETE", let id = request.url?.lastPathComponent else {
         return FakeServer.Reply(status: 404, body: #"{"error":"not found"}"#)
       }
@@ -57,6 +57,9 @@ import XCTest
       let json = next.map { #"{"id":"\#($0)","text":"Message \#($0)"}"# }.joined(separator: ",")
       return FakeServer.Reply(status: 200, body: #"{"items":[\#(json)]}"#)
     }
+  }
+  func testClearAllCancelsBackToFrontAndSkipsAlreadyStartedItems() async {
+    let server = Self.makeClearAllServer()
     let control = MessageQueueController()
     control.items = ["a", "b", "c"].map { QueuedMessage(id: $0, text: "Message \($0)") }
     let ok = await control.clearAll(server.api(), botId: "ranch")

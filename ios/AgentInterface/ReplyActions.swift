@@ -483,7 +483,7 @@ extension AppStore {
   @discardableResult func addDraftText(_ text: String, announcement: String = "Added to your draft.") -> Bool {
     let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty, selectedBotId != nil, draftReady else { return false }
-    guard !sendingDraft else {
+    guard !sendingDraft, !sending, pending == nil else {
       let waiting = "Your message is still sending. Try again once it has gone."
       notice = waiting
       AccessibilityNotification.Announcement(waiting).post()

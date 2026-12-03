@@ -760,16 +760,14 @@ struct GroupConversationView: View {
       .padding(.horizontal, 8).padding(.vertical, 2).overlay(Capsule().strokeBorder(Palette.line))
   }
   private func threadContext(_ root: GroupEvent, thread: String?, proxy: ScrollViewProxy) -> some View {
-    HStack(spacing: 8) {
-      Button { jumpToEvent(root.id, proxy: proxy) } label: {
-        Text("In thread with \(context(root))").font(.footnote).foregroundStyle(Palette.muted)
-          .multilineTextAlignment(.leading)
-          .padding(.leading, 8).overlay(alignment: .leading) { Rectangle().fill(Palette.accent).frame(width: 2) }
-      }
-      .buttonStyle(.plain)
-      .accessibilityHint("Scrolls to the start of this thread")
-      if let thread { threadFilterButton(thread) }
+    let _ = thread
+    return Button { jumpToEvent(root.id, proxy: proxy) } label: {
+      Text("In thread with \(context(root))").font(.footnote).foregroundStyle(Palette.muted)
+        .multilineTextAlignment(.leading)
+        .padding(.leading, 8).overlay(alignment: .leading) { Rectangle().fill(Palette.accent).frame(width: 2) }
     }
+    .buttonStyle(.plain)
+    .accessibilityHint("Scrolls to the start of this thread")
   }
   private func threadFilterButton(_ thread: String) -> some View {
     let active = filterThreadId == thread
