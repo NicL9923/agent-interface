@@ -370,7 +370,59 @@ struct ConversationView: View {
   }
   private var transcript: some View {
     ScrollViewReader { proxy in
-      transcriptScroll(proxy)
+      transcriptWithNavigation(proxy)
+        .onChange(of: store.outgoing?.id) { _, id in
+          guard anchorNext, let id else { return }
+          anchorNext = false
+          sentAnchor = id
+          sentAnchorText = store.transcript?.messages.first { $0.id == id }?.text
+          sentAnchorMessage = nil
+          anchorScrollPending = true
+          scrollToAnchor(proxy)
+        }
+        .onChange(of: openAnchorRoom) { _, room in
+          if room == 0, anchorTop != nil, let message = anchoredMessage { anchorFilled = message }
+        }
+        .onChange(of: anchorRoom) { old, room in
+          // The room below the sent message exists only after a layout pass, so the scroll that puts
+          // the message at the top runs again once it does.
+          if anchorScrollPending && room > 0 && old == 0 { anchorScrollPending = false; scrollToAnchor(proxy) }
+        }
+        .onChange(of: store.sending) { _, sending in if !sending && store.outgoing == nil { anchorNext = false } }
+        .onChange(of: store.receipt) { _, receipt in
+          if let receipt, receipt.requestId == sentAnchor, let id = receipt.messageId { sentAnchorMessage = id }
+        }
+        .overlay(alignment: .bottom) {
+          if !following && !atEnd && attentionPosition == nil && store.conversation != nil { jumpButton(proxy).padding(.bottom, composerHeight) }
+        }
+        .animation(.easeOut(duration: 0.15), value: following)
+        .refreshable {
+          await store.refreshConversation()
+          await store.reconcilePending()
+        }
+        .onChange(of: visibleMessage) { _, _ in saveReadPosition() }
+        // A progress line arrives mid-task and is not something to catch up on, so it never counts as new.
+        .onChange(of: store.conversation?.visibleMessages.last(where: { !$0.isProgressLine })?.id) { old, new in
+          if let old, old != new, !following {
+            let messages = (store.conversation?.visibleMessages ?? []).filter { !$0.isProgressLine }
+            unseen += messages.firstIndex { $0.id == old }.map { messages.count - $0 - 1 } ?? 1
+          }
+        }
+        // After Send, the new message is held near the top and its reply grows below it, instead of
+        // the transcript pinning to the bottom. Following resumes once the reader reaches the end.
+        .onChange(of: latestTrigger) { _, _ in openingCard = nil; attentionPosition = nil; unreadAnchor = nil; following = false; anchorNext = true }
+        .onChange(of: findTarget) { _, id in
+          if let id { openingCard = nil; attentionPosition = nil; following = false; proxy.scrollTo(id, anchor: .top) }
+        }
+        // VoiceOver reads each settled reply once, as the web's live region does.
+        .onChange(of: store.replyAnnouncement) { _, reply in
+          if visible, let reply, reply.botId == bot.id { AccessibilityNotification.Announcement("\(bot.name) replied: \(reply.text)").post() }
+        }
+        .onDisappear { saveReadPositionNow() }
+    }
+  }
+  private func transcriptWithNavigation(_ proxy: ScrollViewProxy) -> some View {
+    transcriptScroll(proxy)
       .onChange(of: store.conversation?.botId, initial: true) { _, id in
         guard let id, id != openedBot else { return }
         // Like the web, a chat always opens at its latest message, unless search opened it at one.
@@ -410,55 +462,6 @@ struct ConversationView: View {
           scrollToLatest(proxy)
         }
       }
-      .onChange(of: store.outgoing?.id) { _, id in
-        guard anchorNext, let id else { return }
-        anchorNext = false
-        sentAnchor = id
-        sentAnchorText = store.transcript?.messages.first { $0.id == id }?.text
-        sentAnchorMessage = nil
-        anchorScrollPending = true
-        scrollToAnchor(proxy)
-      }
-      .onChange(of: openAnchorRoom) { _, room in
-        if room == 0, anchorTop != nil, let message = anchoredMessage { anchorFilled = message }
-      }
-      .onChange(of: anchorRoom) { old, room in
-        // The room below the sent message exists only after a layout pass, so the scroll that puts
-        // the message at the top runs again once it does.
-        if anchorScrollPending && room > 0 && old == 0 { anchorScrollPending = false; scrollToAnchor(proxy) }
-      }
-      .onChange(of: store.sending) { _, sending in if !sending && store.outgoing == nil { anchorNext = false } }
-      .onChange(of: store.receipt) { _, receipt in
-        if let receipt, receipt.requestId == sentAnchor, let id = receipt.messageId { sentAnchorMessage = id }
-      }
-      .overlay(alignment: .bottom) {
-        if !following && !atEnd && attentionPosition == nil && store.conversation != nil { jumpButton(proxy).padding(.bottom, composerHeight) }
-      }
-      .animation(.easeOut(duration: 0.15), value: following)
-      .refreshable {
-        await store.refreshConversation()
-        await store.reconcilePending()
-      }
-      .onChange(of: visibleMessage) { _, _ in saveReadPosition() }
-      // A progress line arrives mid-task and is not something to catch up on, so it never counts as new.
-      .onChange(of: store.conversation?.visibleMessages.last(where: { !$0.isProgressLine })?.id) { old, new in
-        if let old, old != new, !following {
-          let messages = (store.conversation?.visibleMessages ?? []).filter { !$0.isProgressLine }
-          unseen += messages.firstIndex { $0.id == old }.map { messages.count - $0 - 1 } ?? 1
-        }
-      }
-      // After Send, the new message is held near the top and its reply grows below it, instead of
-      // the transcript pinning to the bottom. Following resumes once the reader reaches the end.
-      .onChange(of: latestTrigger) { _, _ in openingCard = nil; attentionPosition = nil; unreadAnchor = nil; following = false; anchorNext = true }
-      .onChange(of: findTarget) { _, id in
-        if let id { openingCard = nil; attentionPosition = nil; following = false; proxy.scrollTo(id, anchor: .top) }
-      }
-      // VoiceOver reads each settled reply once, as the web's live region does.
-      .onChange(of: store.replyAnnouncement) { _, reply in
-        if visible, let reply, reply.botId == bot.id { AccessibilityNotification.Announcement("\(bot.name) replied: \(reply.text)").post() }
-      }
-      .onDisappear { saveReadPositionNow() }
-    }
   }
   private func transcriptScroll(_ proxy: ScrollViewProxy) -> some View {
     ScrollView {
