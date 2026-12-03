@@ -66,6 +66,10 @@ struct ConversationView: View {
   @State private var modelOpen = false
   /// Reads replies aloud, one at a time, from each reply's own row.
   @State private var speech = SpeechController()
+  /// Hydrates saved/bookmarked replies for the active session and toggles Save / Unsave in place.
+  @State private var savedReplies = SavedRepliesController()
+  /// Regenerates ("Try again") the latest settled assistant reply without touching the composer draft.
+  @State private var regenerate = RegenerateController()
   @State private var profileAction: BotProfileAction?
   @State private var composerFocused = false
   @State private var peekDismissedTurn: String?
@@ -152,14 +156,23 @@ struct ConversationView: View {
         ToolbarItem(placement: .topBarTrailing) { modelButton(iconOnly: true) }
       }
     }
-    .onChange(of: bot.id) { _, _ in earlierFailed = false; speech.reset(); configureSpeech() }
+    .onChange(of: bot.id) { _, _ in earlierFailed = false; speech.reset(); savedReplies.reset(); regenerate.reset(); configureSpeech(); configureTranscriptControllers() }
     .environment(speech)
-    .onAppear { configureSpeech() }
-    .onChange(of: store.scope) { _, _ in speech.reset(); configureSpeech() }
+    .environment(savedReplies)
+    .environment(regenerate)
+    .onAppear { configureSpeech(); configureTranscriptControllers() }
+    .onChange(of: store.scope) { _, _ in speech.reset(); savedReplies.reset(); regenerate.reset(); configureSpeech(); configureTranscriptControllers() }
     // Each sign-in has its own client; the one this chat was given ends with the last sign-in.
-    .onChange(of: store.api.map(ObjectIdentifier.init)) { _, _ in configureSpeech() }
+    .onChange(of: store.api.map(ObjectIdentifier.init)) { _, _ in configureSpeech(); configureTranscriptControllers() }
+    .onChange(of: store.conversation?.sessionId) { _, _ in configureTranscriptControllers() }
+    .onChange(of: store.conversation?.messages.last?.id) { _, _ in updateRegenerate() }
+    .onChange(of: store.activity) { _, _ in updateRegenerate() }
+    .onChange(of: store.outgoing) { _, _ in updateRegenerate() }
     // Audio belongs to a reachable chat on screen, so it stops when the connection drops or the chat closes.
-    .onChange(of: store.connected) { _, connected in if !connected { speech.cancel() } }
+    .onChange(of: store.connected) { _, connected in
+      if !connected { speech.cancel() }
+      configureTranscriptControllers()
+    }
     .sheet(isPresented: $modelOpen) { ChatModelSheet(botId: bot.id).appStore(store) }
     .sheet(isPresented: $fileSheetOpen) { ConversationFilesView(focus: fileFocus).appStore(store).coveringChat(store) }
     .sheet(item: Bindable(store).openComputer) { opening in
@@ -207,6 +220,14 @@ struct ConversationView: View {
     speech.api = store.api
     speech.botId = bot.id
     speech.botName = bot.name
+  }
+  private func configureTranscriptControllers() {
+    savedReplies.configure(api: store.api, botId: bot.id, sessionId: store.conversation?.sessionId, connected: store.connected)
+    updateRegenerate()
+  }
+  private func updateRegenerate() {
+    let blocked = store.outgoing != nil || store.activity.active || !store.supports(.chat)
+    regenerate.update(botId: bot.id, conversation: store.conversation, connected: store.connected, blocked: blocked)
   }
   /// Advanced only: the model chip, under the assistant's name on a wide screen and at the end of
   /// the header on a phone. Simple never shows the model.

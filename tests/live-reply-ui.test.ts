@@ -123,6 +123,7 @@ beforeEach(() => {
         "GET /mac/devices": { available: false, reason: "Not in this test.", devices: [] },
         "GET /bots/home/draft": null,
         "GET /bots/home/routine-runs": { runs: [], unavailable: [] },
+        "GET /saved": [],
       };
       if (call in empty) return respond(empty[call]);
       if (call === "POST /saved") {
@@ -445,7 +446,7 @@ describe("a live reply's row when it is saved", () => {
     );
     // Saving loads the reply titler first, which takes real time.
     await waitForUi(() =>
-      expect(row("m2")!.querySelector('button[aria-label="Reply saved"]')).not.toBeNull(),
+      expect(row("m2")!.querySelector('button[aria-label="Remove from saved"]')).not.toBeNull(),
     );
     expect(saves).toEqual(["m2"]);
     // A refreshed origin classifies the first reply as internal process activity.
@@ -459,7 +460,7 @@ describe("a live reply's row when it is saved", () => {
     expect(row("m2")).toBeNull();
     expect(row("m3")).toBe(second);
     expect(row("m3")!.querySelector('button[aria-label="Save reply"]')).not.toBeNull();
-    expect(row("m3")!.querySelector('button[aria-label="Reply saved"]')).toBeNull();
+    expect(row("m3")!.querySelector('button[aria-label="Remove from saved"]')).toBeNull();
   });
 
   it("hands each live node to its own saved segment across several segments", async () => {

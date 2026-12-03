@@ -1,32 +1,220 @@
 import SwiftUI
 
+/// Hydrates saved/bookmarked replies for the active `botId` + `sessionId` and toggles Save / Unsave
+/// in place. Owned by `ConversationView` and passed via `.environment(...)` so `AppStore` needs no
+/// extra observed properties.
+@MainActor @Observable final class SavedRepliesController {
+  /// Saved replies for the active session, mapping `messageId -> savedItemId`.
+  private(set) var items: [String: String] = [:]
+  /// Message IDs currently undergoing a save or unsave request.
+  private(set) var busy: Set<String> = []
+  @ObservationIgnored private var api: APIClient?
+  @ObservationIgnored private var apiId: ObjectIdentifier?
+  @ObservationIgnored private var botId = ""
+  @ObservationIgnored private var sessionId: String?
+  @ObservationIgnored private var loadTask: Task<Void, Never>?
+  @ObservationIgnored private var generation = 0
+
+  func configure(api: APIClient?, botId: String, sessionId: String?, connected: Bool) {
+    let nextApiId = api.map(ObjectIdentifier.init)
+    let scopeChanged = self.botId != botId || self.sessionId != sessionId
+    let clientChanged = self.apiId != nextApiId
+    self.api = api
+    self.apiId = nextApiId
+    self.botId = botId
+    self.sessionId = sessionId
+    if scopeChanged {
+      resetState()
+    } else if clientChanged {
+      loadTask?.cancel()
+      loadTask = nil
+    }
+    guard connected, api != nil, sessionId != nil, !botId.isEmpty else { return }
+    if scopeChanged || clientChanged || (loadTask == nil && items.isEmpty) {
+      load()
+    }
+  }
+
+  func reset() {
+    api = nil
+    apiId = nil
+    botId = ""
+    sessionId = nil
+    resetState()
+  }
+
+  private func resetState() {
+    generation += 1
+    loadTask?.cancel()
+    loadTask = nil
+    if !items.isEmpty { items = [:] }
+    if !busy.isEmpty { busy = [] }
+  }
+
+  func isSaved(_ messageId: String) -> Bool { items[messageId] != nil }
+
+  private func load() {
+    guard let api, let sessionId, !botId.isEmpty else { return }
+    let run = generation
+    let currentBot = botId
+    let currentSession = sessionId
+    loadTask?.cancel()
+    loadTask = Task {
+      defer { if generation == run { loadTask = nil } }
+      guard let fetched: [SavedItem] = try? await api.get("/saved") else { return }
+      guard !Task.isCancelled, generation == run else { return }
+      var map: [String: String] = [:]
+      for item in fetched where item.kind == "session" && item.botId == currentBot && item.sessionId == currentSession {
+        if let messageId = item.messageId { map[messageId] = item.id }
+      }
+      items = map
+    }
+  }
+
+  func toggle(_ message: Message, store: AppStore?, connected: Bool) {
+    guard connected && store?.connected == true else {
+      let notice = isSaved(message.id) ? "Reconnect to remove this saved reply." : "Reconnect to save this reply."
+      AccessibilityNotification.Announcement(notice).post()
+      return
+    }
+    guard !busy.contains(message.id), let api = api ?? store?.api,
+      let sessionId = sessionId ?? store?.conversation?.sessionId,
+      let targetBotId = botId.isEmpty ? store?.selectedBotId : botId else { return }
+    let run = generation
+    let scope = store?.scope
+    let existingId = items[message.id]
+    busy.insert(message.id)
+    Task {
+      defer { if generation == run { busy.remove(message.id) } }
+      do {
+        if let existingId {
+          try await api.delete("/saved/\(APIClient.component(existingId))")
+          guard generation == run, store?.scope == scope else { return }
+          items.removeValue(forKey: message.id)
+          store?.notice = "Removed from saved items."
+          AccessibilityNotification.Announcement("Removed from saved items.").post()
+        } else {
+          let title = await OnDeviceIntelligence.suggestReferenceTitle(for: message.text) ?? DiscoveryView.replyTitle(message.text)
+          let created: SavedItem = try await api.write("/saved", SavedPointer(botId: targetBotId, kind: "session", sessionId: sessionId,
+            messageId: message.id, title: title))
+          guard generation == run, store?.scope == scope else { return }
+          items[message.id] = created.id
+          store?.notice = "Saved. Find it in Search > Saved items."
+          AccessibilityNotification.Announcement("Reply saved.").post()
+        }
+      } catch {
+        if generation == run, store?.scope == scope { store?.report(error) }
+      }
+    }
+  }
+}
+
+/// Regenerates ("Try again") the latest settled assistant reply by resending its preceding human
+/// prompt cleanly without touching the composer draft. Owned by `ConversationView`.
+@MainActor @Observable final class RegenerateController {
+  private(set) var targetReplyId: String?
+  private(set) var busy = false
+  @ObservationIgnored private var targetPrompt: Message?
+  @ObservationIgnored private var botId = ""
+  @ObservationIgnored private var generation = 0
+
+  func update(botId: String, conversation: Conversation?, connected: Bool, blocked: Bool) {
+    if self.botId != botId {
+      self.botId = botId
+      generation += 1
+      busy = false
+    }
+    guard !blocked, connected, let conversation, conversation.botId == botId,
+      let target = RegenerateReply.target(conversation)
+    else {
+      if targetReplyId != nil { targetReplyId = nil }
+      targetPrompt = nil
+      return
+    }
+    if targetReplyId != target.replyId { targetReplyId = target.replyId }
+    targetPrompt = target.prompt
+  }
+
+  func reset() {
+    generation += 1
+    botId = ""
+    targetReplyId = nil
+    targetPrompt = nil
+    busy = false
+  }
+
+  private struct RegenerateRequest: Encodable {
+    var requestId: String
+    var text: String
+    var attachments: [FileRef]
+    var reviewedInterruption: Bool?
+  }
+
+  func run(replyId: String, store: AppStore?, connected: Bool) {
+    guard !busy, targetReplyId == replyId, let prompt = targetPrompt,
+      let store, let api = store.api, let currentBotId = store.selectedBotId,
+      currentBotId == botId, connected, store.connected, store.supports(.chat) else { return }
+    let run = generation
+    let scope = store.scope
+    busy = true
+    let body = RegenerateRequest(requestId: UUID().uuidString.lowercased(), text: prompt.text,
+      attachments: prompt.files ?? [], reviewedInterruption: store.interruptionReviewed ? true : nil)
+    Task {
+      defer { if generation == run { busy = false } }
+      do {
+        let receipt: Receipt = try await api.write("/bots/\(APIClient.component(currentBotId))/messages", body)
+        guard generation == run, store.scope == scope else { return }
+        if receipt.status == "rejected" || receipt.status == "interrupted" {
+          store.buzz(.failed)
+          store.report(APIError(message: receipt.message.flatMap { $0.isEmpty ? nil : $0 } ?? "The server didn't start a new reply.", status: 0))
+        } else {
+          store.buzz(.sent)
+          AccessibilityNotification.Announcement("Asked for another reply.").post()
+          await store.refreshConversation()
+        }
+      } catch {
+        if generation == run, store.scope == scope {
+          store.buzz(.failed)
+          store.report(error)
+        }
+      }
+    }
+  }
+}
+
 /// Whole-answer actions also appear as named VoiceOver actions.
 struct ReplyActions: ViewModifier {
   var message: Message
   @Environment(AppStore.self) private var store: AppStore?
   @Environment(\.transcriptConnected) private var connected
   @Environment(SpeechController.self) private var speech: SpeechController?
-  @State private var saving = false
-  @State private var saved = false
+  @Environment(SavedRepliesController.self) private var savedReplies: SavedRepliesController?
+  @Environment(RegenerateController.self) private var regenerate: RegenerateController?
   @State private var selecting = false
   private var eligible: Bool {
     message.role == "assistant" && !message.isProgressLine && !message.isInternalActivity && !message.isToolActivity
       && !message.id.hasSuffix("-inflight") && !message.text.isEmpty
   }
-  /// A person's own message offers Copy alone, as on the web.
+  /// A person's own message offers Copy, Reuse in composer, and Select text.
   private var ownMessage: Bool {
     message.role == "user" && message.isHumanMessage && !message.id.hasSuffix("-inflight") && !message.text.isEmpty
   }
+  private var isSaved: Bool { savedReplies?.isSaved(message.id) == true }
+  private var isSaving: Bool { savedReplies?.busy.contains(message.id) == true }
+  private var canTryAgain: Bool { regenerate?.targetReplyId == message.id }
   func body(content: Content) -> some View {
     if ownMessage {
       content.contextMenu {
         Button("Copy message", systemImage: "doc.on.doc", action: copy)
+        Button("Reuse in composer", systemImage: "square.and.pencil", action: reuse)
         Button("Select text", systemImage: "character.cursor.ibeam") { selecting = true }
       }
         .accessibilityAction(named: "Copy message", copy)
+        .accessibilityAction(named: "Reuse in composer", reuse)
         .accessibilityAction(named: "Select text") { selecting = true }
         .sheet(isPresented: $selecting) { SelectTextSheet(message: message) }
     } else if eligible {
+      let saveTitle = isSaving ? (isSaved ? "Removing…" : "Saving…") : isSaved ? "Remove from saved" : "Save reply"
       content.contextMenu {
         Button("Copy answer", systemImage: "doc.on.doc", action: copy)
         Button("Select text", systemImage: "character.cursor.ibeam") { selecting = true }
@@ -36,13 +224,18 @@ struct ReplyActions: ViewModifier {
         }
         Button("Quote in reply", systemImage: "text.quote", action: quote)
         ShareLink(item: message.text) { Label("Share answer", systemImage: "square.and.arrow.up") }
-        Button(saved ? "Reply saved" : saving ? "Saving…" : "Save reply", systemImage: "bookmark", action: save)
-          .disabled(saving || saved || !connected)
+        Button(saveTitle, systemImage: isSaved ? "bookmark.fill" : "bookmark", action: toggleSave)
+          .disabled(isSaving || !connected || store?.conversation?.sessionId == nil)
+        if canTryAgain {
+          Button(regenerate?.busy == true ? "Trying again…" : "Try again", systemImage: "arrow.clockwise", action: tryAgain)
+            .disabled(regenerate?.busy == true || !connected)
+        }
       }
       .accessibilityAction(named: "Copy answer", copy)
       .accessibilityAction(named: speech?.current?.id == message.id ? "Stop speaking" : "Listen to reply") { speech?.toggle(message) }
       .accessibilityAction(named: "Quote in reply", quote)
-      .accessibilityAction(named: "Save reply", save)
+      .accessibilityAction(named: isSaved ? "Remove from saved" : "Save reply", toggleSave)
+      .accessibilityAction(named: "Try again") { if canTryAgain { tryAgain() } }
       .accessibilityAction(named: "Select text") { selecting = true }
       .sheet(isPresented: $selecting) { SelectTextSheet(message: message) }
     } else { content }
@@ -56,7 +249,10 @@ struct ReplyActions: ViewModifier {
   }
   private func copy() {
     UIPasteboard.general.string = message.text
-    AccessibilityNotification.Announcement("Answer copied.").post()
+    AccessibilityNotification.Announcement(ownMessage ? "Message copied." : "Answer copied.").post()
+  }
+  private func reuse() {
+    store?.reuseMessageInComposer(message)
   }
   private func quote() {
     guard let store, let botId = store.selectedBotId else { return }
@@ -66,27 +262,11 @@ struct ReplyActions: ViewModifier {
     case .refused: break
     }
   }
-  private func save() {
-    guard connected && store?.connected == true else {
-      AccessibilityNotification.Announcement("Reconnect to save this reply.").post()
-      return
-    }
-    guard !saving, !saved, let store, let botId = store.selectedBotId,
-      let session = store.conversation?.sessionId, let api = store.api, store.connected else { return }
-    let scope = store.scope
-    saving = true
-    Task {
-      defer { saving = false }
-      do {
-        let title = await OnDeviceIntelligence.suggestReferenceTitle(for: message.text) ?? DiscoveryView.replyTitle(message.text)
-        let _: SavedItem = try await api.write("/saved", SavedPointer(botId: botId, kind: "session", sessionId: session,
-          messageId: message.id, title: title))
-        guard store.scope == scope else { return }
-        saved = true
-        store.notice = "Saved. Find it in Search > Saved items."
-        AccessibilityNotification.Announcement("Reply saved.").post()
-      } catch { if store.scope == scope { store.report(error) } }
-    }
+  private func toggleSave() {
+    savedReplies?.toggle(message, store: store, connected: connected)
+  }
+  private func tryAgain() {
+    regenerate?.run(replyId: message.id, store: store, connected: connected)
   }
 }
 
@@ -298,5 +478,36 @@ extension AppStore {
     let waits = holdsAdditions(botId) || selectedBotId != botId || !draftReady
     guard hold(DraftAddition(source: .share, botId: botId, text: ReplyQuote.block(text), scope: scope)) else { return .refused }
     return waits ? .waiting : .added
+  }
+  /// Appends plain text from a card or inline UI into the open assistant's draft without auto-sending.
+  @discardableResult func addDraftText(_ text: String, announcement: String = "Added to your draft.") -> Bool {
+    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty, selectedBotId != nil, draftReady else { return false }
+    guard !sendingDraft else {
+      let waiting = "Your message is still sending. Try again once it has gone."
+      notice = waiting
+      AccessibilityNotification.Announcement(waiting).post()
+      return false
+    }
+    editComposer { draft in
+      let kept = String(draft.text.reversed().drop(while: \.isWhitespace).reversed())
+      draft.text = kept.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? text : kept + "\n\n" + text
+    }
+    AccessibilityNotification.Announcement(announcement).post()
+    return true
+  }
+  /// Puts a user's earlier message (and attachments) into the composer draft, refusing cleanly while a send is in flight.
+  func reuseMessageInComposer(_ message: Message) {
+    guard let left = putRetriedMessageInDraft(message) else {
+      let waiting = "Your message is still sending. Try again once it has gone."
+      notice = waiting
+      AccessibilityNotification.Announcement(waiting).post()
+      return
+    }
+    let spoken = left > 0
+      ? "Your message is in the message box, without \(left) of its files: a message can carry only \(UploadRules.maxAttachments)."
+      : "Your message is in the message box."
+    notice = spoken
+    AccessibilityNotification.Announcement(spoken).post()
   }
 }

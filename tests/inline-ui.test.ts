@@ -1,6 +1,11 @@
 import Fastify from "fastify";
 import { expect, it } from "vitest";
-import { parseInlineDocument, inlineUiInstructions } from "../src/shared/inline-ui";
+import {
+  MAX_INLINE_UI_DRAFT,
+  parseInlineDocument,
+  inlineUiInstructions,
+  sanitizeInlineDraft,
+} from "../src/shared/inline-ui";
 import { installInlineUi, inlineUiShellPolicy } from "../src/server/inline-ui";
 import { installSecurityHeaders } from "../src/server/security-headers";
 import { Script } from "node:vm";
@@ -47,7 +52,18 @@ it("serves only a static isolated shell without relaxing app script policy", asy
     const page = await app.inject("/");
     expect(page.headers["content-security-policy"]).not.toContain("script-src 'unsafe-inline'");
     expect(page.headers["x-frame-options"]).toBe("DENY");
+    expect(inlineUiShell).toContain("wildbots-draft");
   } finally {
     await app.close();
   }
+});
+
+it("sanitizes and caps opt-in wildbots-draft strings", () => {
+  expect(sanitizeInlineDraft(null)).toBeNull();
+  expect(sanitizeInlineDraft(42)).toBeNull();
+  expect(sanitizeInlineDraft("   \u0000\u0007  ")).toBeNull();
+  expect(sanitizeInlineDraft("  Hello\u0000\n\tWorld\u007f  ")).toBe("Hello\n\tWorld");
+  expect(sanitizeInlineDraft("a".repeat(MAX_INLINE_UI_DRAFT + 250))?.length).toBe(
+    MAX_INLINE_UI_DRAFT,
+  );
 });

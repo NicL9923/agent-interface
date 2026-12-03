@@ -1,13 +1,29 @@
-import { useLayoutEffect, useRef, useState } from "react";
-import type { InlineDocument } from "../shared/inline-ui";
+import { useContext, useId, useLayoutEffect, useRef, useState } from "react";
+import { sanitizeInlineDraft, type InlineDocument } from "../shared/inline-ui";
+import { TranscriptTools } from "../app/ReplyActions";
+import { Button } from "./ui/button";
+import { Dialog } from "./ui/dialog";
+import { Icon } from "./Icon";
 
-export function InlineUi({ document }: { document: InlineDocument }) {
+function InlineUiFrame({
+  document,
+  generation,
+  fullscreen = false,
+  onStateChange,
+  onDraft,
+}: {
+  document: InlineDocument;
+  generation: number;
+  fullscreen?: boolean;
+  onStateChange?: (state: "loading" | "ready" | "failed") => void;
+  onDraft?: (text: string) => void;
+}) {
   const frame = useRef<HTMLIFrameElement>(null);
   const [height, setHeight] = useState(240);
-  const [state, setState] = useState<"loading" | "ready" | "failed">("loading");
-  const [generation, setGeneration] = useState(0);
+  const callbacks = useRef({ onStateChange, onDraft });
+  callbacks.current = { onStateChange, onDraft };
   useLayoutEffect(() => {
-    setState("loading");
+    callbacks.current.onStateChange?.("loading");
     setHeight(240);
     const send = (data: unknown) => frame.current?.contentWindow?.postMessage(data, "*");
     const theme = () => {
@@ -35,22 +51,27 @@ export function InlineUi({ document }: { document: InlineDocument }) {
         },
       });
     };
-    const timeout = window.setTimeout(() => setState("failed"), 10000);
+    const timeout = window.setTimeout(() => callbacks.current.onStateChange?.("failed"), 10000);
     const receive = (event: MessageEvent) => {
       if (event.source !== frame.current?.contentWindow) return;
       if (event.data?.type === "wildbots-ready")
         send({ type: "wildbots-init", html: document.html });
       if (event.data?.type === "wildbots-loaded") {
         clearTimeout(timeout);
-        setState("ready");
+        callbacks.current.onStateChange?.("ready");
         theme();
       }
       if (
+        !fullscreen &&
         event.data?.type === "wildbots-size" &&
         typeof event.data.height === "number" &&
         Number.isFinite(event.data.height)
       )
         setHeight(Math.max(80, Math.min(1600, Math.ceil(event.data.height))));
+      if (event.data?.type === "wildbots-draft") {
+        const text = sanitizeInlineDraft(event.data.text);
+        if (text) callbacks.current.onDraft?.(text);
+      }
     };
     window.addEventListener("message", receive);
     const observer = new MutationObserver(theme);
@@ -66,7 +87,46 @@ export function InlineUi({ document }: { document: InlineDocument }) {
       observer.disconnect();
       media.removeEventListener("change", theme);
     };
-  }, [document.html, generation]);
+  }, [document.html, generation, fullscreen]);
+  return (
+    <iframe
+      key={generation}
+      ref={frame}
+      src="/inline-ui"
+      title={document.title}
+      sandbox="allow-scripts"
+      referrerPolicy="no-referrer"
+      allow="camera 'none'; microphone 'none'; geolocation 'none'; clipboard-read 'none'; clipboard-write 'none'"
+      className={
+        fullscreen
+          ? "block min-h-[70vh] w-full flex-1 border-0 bg-transparent"
+          : "block w-full border-0 bg-transparent"
+      }
+      style={fullscreen ? undefined : { height }}
+    />
+  );
+}
+
+export function InlineUi({ document }: { document: InlineDocument }) {
+  const tools = useContext(TranscriptTools);
+  const dialogTitleId = useId();
+  const [state, setState] = useState<"loading" | "ready" | "failed">("loading");
+  const [generation, setGeneration] = useState(0);
+  const [expanded, setExpanded] = useState(false);
+  const [copiedSource, setCopiedSource] = useState<"idle" | "copied" | "failed">("idle");
+  const handleDraft = (text: string) => {
+    setExpanded(false);
+    tools?.draftUpdate?.(text, "Added to your message.");
+  };
+  const copySource = async () => {
+    try {
+      await navigator.clipboard.writeText(document.html);
+      setCopiedSource("copied");
+      tools?.announce("Source copied.");
+    } catch {
+      setCopiedSource("failed");
+    }
+  };
   return (
     <div className="inline-ui my-4 min-w-0">
       {state === "loading" && (
@@ -77,36 +137,87 @@ export function InlineUi({ document }: { document: InlineDocument }) {
       {state === "failed" && (
         <p role="status">This view couldn't load. You can retry or inspect its source.</p>
       )}
-      <iframe
-        key={generation}
-        ref={frame}
-        src="/inline-ui"
-        title={document.title}
-        sandbox="allow-scripts"
-        referrerPolicy="no-referrer"
-        allow="camera 'none'; microphone 'none'; geolocation 'none'; clipboard-read 'none'; clipboard-write 'none'"
-        className="block w-full border-0 bg-transparent"
-        style={{ height }}
+      <InlineUiFrame
+        document={document}
+        generation={generation}
+        onStateChange={setState}
+        onDraft={handleDraft}
       />
-      <div className="inline-ui-controls mt-2 flex items-center justify-between gap-3 text-xs text-muted-text">
+      <div className="inline-ui-controls mt-2 flex flex-wrap items-center justify-between gap-2 text-xs text-muted-text">
         <span>{document.title} · Generated view</span>
-        <button
-          type="button"
-          className="shrink-0"
-          onClick={() => setGeneration((value) => value + 1)}
-        >
-          {state === "failed" ? "Retry view" : "Reset view"}
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            className="shrink-0"
+            onClick={() => setGeneration((value) => value + 1)}
+          >
+            {state === "failed" ? "Retry view" : "Reset view"}
+          </button>
+          <button
+            type="button"
+            className="inline-flex shrink-0 items-center gap-1"
+            onClick={() => setExpanded(true)}
+            aria-label={`Expand ${document.title}`}
+          >
+            <Icon name="expand" size={14} /> Expand
+          </button>
+        </div>
       </div>
       <details className="mt-2 text-xs text-muted-text">
         <summary>View source</summary>
+        <div className="mt-2 flex items-center justify-end gap-2">
+          <Button
+            type="button"
+            className="inline-flex min-h-8 items-center gap-1.5 px-2.5 py-1 text-xs"
+            onClick={() => void copySource()}
+          >
+            <Icon name={copiedSource === "copied" ? "check" : "copy"} size={14} />
+            {copiedSource === "copied" ? "Copied" : "Copy source"}
+          </Button>
+        </div>
+        {copiedSource === "failed" && (
+          <p role="alert" className="form-error mt-1">
+            This browser didn't allow copying. Select the source to copy it instead.
+          </p>
+        )}
         <pre
           tabIndex={0}
-          className="max-h-[360px] overflow-auto whitespace-pre-wrap rounded-lg bg-rail p-3 text-ink"
+          className="mt-1.5 max-h-[360px] overflow-auto rounded-lg bg-rail p-3 whitespace-pre-wrap text-ink"
         >
           {document.html}
         </pre>
       </details>
+      {expanded && (
+        <Dialog
+          open={expanded}
+          className="inline-ui-dialog m-auto flex h-[min(88dvh,920px)] w-[min(1120px,calc(100vw-32px))] flex-col overflow-hidden rounded-[22px] border border-line bg-surface p-0 text-ink backdrop:bg-[#101a1480] backdrop:backdrop-blur-[3px]"
+          aria-labelledby={dialogTitleId}
+          onCancel={() => setExpanded(false)}
+          onClose={() => setExpanded(false)}
+        >
+          <header className="flex shrink-0 items-center justify-between gap-3 border-b border-line px-4 py-3">
+            <h2 id={dialogTitleId} className="m-0 truncate text-base font-semibold">
+              {document.title}
+            </h2>
+            <Button
+              type="button"
+              className="inline-flex min-h-9 shrink-0 items-center gap-1.5 px-3 py-1.5"
+              aria-label="Close expanded view"
+              onClick={() => setExpanded(false)}
+            >
+              <Icon name="close" size={16} /> Close
+            </Button>
+          </header>
+          <div className="flex min-h-0 flex-1 flex-col overflow-auto p-4">
+            <InlineUiFrame
+              document={document}
+              generation={generation}
+              fullscreen
+              onDraft={handleDraft}
+            />
+          </div>
+        </Dialog>
+      )}
     </div>
   );
 }

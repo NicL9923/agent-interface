@@ -459,6 +459,71 @@ enum RetryTurn {
   static let unconfirmedNotice = "The server hasn't confirmed the retry yet. It's being checked and won't be sent again. If it never arrives, send the message again from the message box."
 }
 
+/// The latest settled assistant reply that can be regenerated ("Try again"), paired with the
+/// preceding human prompt, matching `regenerateTarget` in `src/app/transcript-logic.ts`.
+enum RegenerateReply {
+  struct Target: Equatable {
+    var replyId: String
+    var prompt: Message
+  }
+  static func target(_ conversation: Conversation) -> Target? {
+    guard conversation.activity.state == .idle || conversation.activity.state == .done else { return nil }
+    var replyIndex: Int?
+    for index in conversation.messages.indices.reversed() {
+      let message = conversation.messages[index]
+      if message.role == "tool" || message.isProgressLine || message.isInternalActivity || message.isToolActivity { continue }
+      if message.id.hasSuffix("-inflight") { return nil }
+      if message.role == "assistant", !message.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        replyIndex = index
+        break
+      }
+      if message.isHumanMessage { return nil }
+    }
+    guard let replyIndex else { return nil }
+    for index in (0..<replyIndex).reversed() {
+      let candidate = conversation.messages[index]
+      if candidate.isHumanMessage, !candidate.id.hasSuffix("-inflight"),
+        !candidate.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !(candidate.files ?? []).isEmpty
+      {
+        return Target(replyId: conversation.messages[replyIndex].id, prompt: candidate)
+      }
+    }
+    return nil
+  }
+}
+
+/// Lightweight message and context size summary for the open conversation, matching
+/// `conversationContextSummary` in `src/app/transcript-logic.ts`.
+struct ConversationContextSummary: Equatable {
+  var loaded: Int
+  var total: Int
+  var earlier: Int
+  var words: Int
+  var chars: Int
+  init(_ conversation: Conversation) {
+    var loaded = 0
+    var words = 0
+    var chars = 0
+    for message in conversation.messages {
+      if message.role == "tool" || message.isProgressLine || message.isInternalActivity || message.isToolActivity
+        || message.id.hasSuffix("-inflight")
+      { continue }
+      loaded += 1
+      let text = message.text.trimmingCharacters(in: .whitespacesAndNewlines)
+      if !text.isEmpty {
+        chars += text.utf16.count
+        words += text.split(whereSeparator: \.isWhitespace).count
+      }
+    }
+    let earlier = conversation.earlier ?? 0
+    self.loaded = loaded
+    self.earlier = earlier
+    self.total = loaded + earlier
+    self.words = words
+    self.chars = chars
+  }
+}
+
 private struct DisclosureIdentifierKey: EnvironmentKey { static let defaultValue: String? = nil }
 extension EnvironmentValues {
   /// The identifier a transcript disclosure gives its toggle, and not the rows inside it.

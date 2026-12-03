@@ -14,6 +14,7 @@ struct BotProfileView: View {
   @Environment(\.dismiss) private var dismiss
   @Environment(\.dynamicTypeSize) private var typeSize
   @State private var sectionFor: Bot?
+  @State private var copiedSession = false
   /// The list's content height, once measured, so the sheet can fit it.
   @State private var contentHeight: CGFloat?
   private let clock = MinuteClock.shared
@@ -63,6 +64,39 @@ struct BotProfileView: View {
       else { Text(Self.lastActivity(bot, now: clock.now)).foregroundStyle(Palette.muted) }
     }.accessibilityIdentifier("profileLastActivity")
     LabeledContent("Who sees it") { Text(Self.audience(bot)).foregroundStyle(Palette.muted) }
+    if let conversation = store.conversation, conversation.botId == bot.id {
+      let summary = ConversationContextSummary(conversation)
+      VStack(alignment: .leading, spacing: 6) {
+        LabeledContent("This conversation") {
+          if summary.loaded == 0 {
+            Text("No messages in this session yet").foregroundStyle(Palette.muted)
+          } else {
+            VStack(alignment: .trailing, spacing: 2) {
+              Text(summary.earlier > 0
+                ? "\(summary.loaded.formatted()) of \(summary.total.formatted()) messages loaded"
+                : "\(summary.loaded.formatted()) \(summary.loaded == 1 ? "message" : "messages")")
+                .foregroundStyle(Palette.muted)
+              Text("~\(summary.words.formatted()) \(summary.words == 1 ? "word" : "words") · \(summary.chars.formatted()) chars\(summary.earlier > 0 ? " in view" : "")")
+                .font(.caption).foregroundStyle(Palette.muted)
+            }
+          }
+        }
+        if store.bootstrap?.preferences.presentation == "advanced", let sessionId = conversation.sessionId {
+          HStack(spacing: 8) {
+            Text("Session").font(.caption).foregroundStyle(Palette.muted)
+            Text(sessionId).font(.caption.monospaced()).foregroundStyle(.primary).textSelection(.enabled).lineLimit(1).truncationMode(.middle)
+            Spacer(minLength: 4)
+            Button {
+              UIPasteboard.general.string = sessionId
+              copiedSession = true
+              AccessibilityNotification.Announcement("Copied session ID.").post()
+            } label: {
+              Label(copiedSession ? "Copied" : "Copy", systemImage: copiedSession ? "checkmark" : "doc.on.doc")
+            }.buttonStyle(.bordered).controlSize(.mini).accessibilityIdentifier("profileCopySession")
+          }
+        }
+      }.accessibilityIdentifier("profileConversationContext")
+    }
   }
   /// Four equal tiles in a row; at the largest text sizes, two rows of two.
   private var actions: some View {

@@ -35,10 +35,12 @@ import { AttentionList } from "./AttentionList";
 import { ActionConfirmationCard } from "../components/ActionConfirmationCard";
 import { botCapability } from "./harness";
 import { FindBar } from "./FindBar";
+import { request as apiRequest } from "../client-api";
 import { MessageMeta, QuoteSelection, TranscriptTools } from "./ReplyActions";
 import { useReplySpeech } from "./use-reply-speech";
+import { useSavedItems } from "./use-saved-items";
 import { useTalkLive } from "./talk-live";
-import { quoteBlock } from "./transcript-logic";
+import { quoteBlock, regenerateTarget } from "./transcript-logic";
 import { RoutineRunCard } from "../components/RoutineRunCard";
 import { placeRuns, type RoutineRun } from "../shared/routine-runs";
 import { useRoutineRuns } from "./use-routine-runs";
@@ -247,19 +249,31 @@ export const Conversation = memo(function Conversation({
   const announce = useStableCallback((text: string) =>
     setNotice((previous) => ({ id: (previous?.id ?? 0) + 1, text })),
   );
-  const quote = useStableCallback((text: string) => {
-    if (onDraft(`${quoteBlock(text)}\n\n`) === false)
-      return announce("Your message is still sending. Quote once it has gone.");
-    announce("Quoted in your message.");
-    // The composer is outside the transcript; its field takes the caret after the quote.
+  const focusComposerEnd = () => {
+    // The composer is outside the transcript; its field takes the caret at the end.
     requestAnimationFrame(() => {
       const field = document.getElementById("message");
       if (!(field instanceof HTMLTextAreaElement)) return;
       field.focus();
       field.setSelectionRange(field.value.length, field.value.length);
     });
+  };
+  const quote = useStableCallback((text: string) => {
+    if (onDraft(`${quoteBlock(text)}\n\n`) === false)
+      return announce("Your message is still sending. Quote once it has gone.");
+    announce("Quoted in your message.");
+    focusComposerEnd();
   });
-  // A refused retry's words go back in the message box beside whatever the person already wrote.
+  const draftUpdate = useStableCallback(
+    (text: string, announcement: string = "Added to your message.") => {
+      if (!text.trim()) return;
+      if (onDraft(text) === false)
+        return announce("Your message is still sending. Try again once it has gone.");
+      announce(announcement);
+      focusComposerEnd();
+    },
+  );
+  // A refused retry's words, or a reused user prompt, go into the message box beside whatever the person already wrote.
   const putBack = useStableCallback((original: Message) => {
     const left = onDraft(original.text, original.files);
     if (left === false)
@@ -269,7 +283,7 @@ export const Conversation = memo(function Conversation({
         ? `Your message is in the message box, without ${left} of its files: a message can carry only ${MAX_ATTACHMENTS}.`
         : "Your message is in the message box.",
     );
-    requestAnimationFrame(() => document.getElementById("message")?.focus());
+    focusComposerEnd();
   });
   // Live Talk owns the speaker, so replies are not read aloud while it runs.
   const talking = useTalkLive();
@@ -312,14 +326,88 @@ export const Conversation = memo(function Conversation({
   });
   // A reply already playing stops only once the chat shows it is disconnected; starting one is refused at once (`tools.unavailable`).
   const speech = useReplySpeech(botId, connectionShown || talking);
+  const savedReplies = useSavedItems(botId, conversation?.sessionId, connectionLost, announce);
+  // The row reads as thinking before Hermes reports the new turn (see awaitingTurn), so the failed turn's retry steps aside.
+  const startingTurn =
+    activeStates.includes(state) && !activeStates.includes(canonical?.activity.state ?? "idle");
+  const regenBlocked = !!echo || startingTurn || connectionLost || !chatCap.supported || running;
+  const regenTarget = useMemo(
+    () =>
+      canonical?.botId === botId && !regenBlocked
+        ? regenerateTarget(canonical.messages, canonical.activity.state)
+        : undefined,
+    [canonical, botId, regenBlocked],
+  );
+  const [regenerating, setRegenerating] = useState(false);
+  const regenInFlight = useRef(false);
+  const botRef = useRef(botId);
+  botRef.current = botId;
+  useEffect(() => {
+    regenInFlight.current = false;
+    setRegenerating(false);
+  }, [botId]);
+  const regenerate = useStableCallback((replyId: string) => {
+    if (
+      regenInFlight.current ||
+      !regenTarget ||
+      regenTarget.replyId !== replyId ||
+      connectionLost ||
+      !chatCap.supported
+    )
+      return;
+    const forBot = botId;
+    const promptMessage = regenTarget.prompt;
+    regenInFlight.current = true;
+    setRegenerating(true);
+    setError("");
+    void (async () => {
+      try {
+        const receiptResult = await apiRequest("POST /bots/:id/messages", {
+          params: { id: forBot },
+          body: {
+            requestId: crypto.randomUUID(),
+            text: promptMessage.text,
+            attachments: promptMessage.files ?? [],
+            ...(reviewed ? { reviewedInterruption: true } : {}),
+          },
+        });
+        if (botRef.current !== forBot) return;
+        if (receiptResult.status === "rejected" || receiptResult.status === "interrupted") {
+          setError(receiptResult.message || "WildBots didn't start a new reply.");
+        } else {
+          announce("Asked for another reply.");
+          history.refresh();
+        }
+      } catch (cause) {
+        if (botRef.current === forBot) {
+          setError(
+            cause instanceof Error ? cause.message : "Couldn't try again. Try again in a moment.",
+          );
+        }
+      } finally {
+        if (botRef.current === forBot) {
+          regenInFlight.current = false;
+          setRegenerating(false);
+        }
+      }
+    })();
+  });
   const tools = useMemo<TranscriptTools>(
     () => ({
       botId,
       sessionId: conversation?.sessionId,
       unavailable: connectionLost,
       quote,
+      draftUpdate,
+      reusePrompt: putBack,
       announce,
       speech,
+      savedItems: savedReplies.items,
+      savingIds: savedReplies.busy,
+      toggleSave: savedReplies.toggle,
+      regenerateReplyId: regenTarget?.replyId,
+      regenerating,
+      regenerate,
       reviewedInterruption: reviewed,
       formKey: boot.formKey,
       startFormSend,
@@ -330,8 +418,16 @@ export const Conversation = memo(function Conversation({
       conversation?.sessionId,
       connectionLost,
       quote,
+      draftUpdate,
+      putBack,
       announce,
       speech,
+      savedReplies.items,
+      savedReplies.busy,
+      savedReplies.toggle,
+      regenTarget?.replyId,
+      regenerating,
+      regenerate,
       reviewed,
       boot.formKey,
       startFormSend,
@@ -339,9 +435,6 @@ export const Conversation = memo(function Conversation({
     ],
   );
   const frame = useRef<HTMLDivElement>(null);
-  // The row reads as thinking before Hermes reports the new turn (see awaitingTurn), so the failed turn's retry steps aside.
-  const startingTurn =
-    activeStates.includes(state) && !activeStates.includes(canonical?.activity.state ?? "idle");
   const retry = useTurnRetry({
     botId,
     userId: boot.user.id,
