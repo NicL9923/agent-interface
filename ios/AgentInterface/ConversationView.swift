@@ -60,9 +60,12 @@ struct ConversationView: View {
   @State private var earlierEdgeVisible = false
   @State private var unseen = 0
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
-  @State private var fileSheetOpen = false
-  /// The file a reply's chip opened the artifacts sheet on.
-  @State private var fileFocus: String?
+  private struct ArtifactSheetPresentation: Identifiable {
+    let id = UUID()
+    var focus: String?
+  }
+  /// The Artifacts sheet presentation, carrying the optional file chip focus atomically.
+  @State private var artifactSheet: ArtifactSheetPresentation?
   @State private var profileOpen = false
   @Namespace private var profileZoom
   @State private var modelOpen = false
@@ -176,9 +179,9 @@ struct ConversationView: View {
       configureTranscriptControllers()
     }
     .sheet(isPresented: $modelOpen) { ChatModelSheet(botId: bot.id).appStore(store) }
-    .sheet(isPresented: $fileSheetOpen) {
-      ConversationFilesView(focus: fileFocus, onJumpToMessage: { messageId in
-        fileSheetOpen = false
+    .sheet(item: $artifactSheet) { presentation in
+      ConversationFilesView(focus: presentation.focus, onJumpToMessage: { messageId in
+        artifactSheet = nil
         Task { await store.openConversation(botId: bot.id, atMessage: messageId) }
       }).appStore(store).coveringChat(store)
     }
@@ -221,8 +224,7 @@ struct ConversationView: View {
       case .focusComposer:
         composerFocused = true
       case .artifacts:
-        fileFocus = nil
-        fileSheetOpen = true
+        artifactSheet = ArtifactSheetPresentation(focus: nil)
       default:
         break
       }
@@ -319,7 +321,7 @@ struct ConversationView: View {
     profileAction = nil
     switch action {
     case .find: openFind()
-    case .artifacts: fileFocus = nil; fileSheetOpen = true
+    case .artifacts: artifactSheet = ArtifactSheetPresentation(focus: nil)
     case .settings: edit()
     case nil: break
     }
@@ -533,7 +535,7 @@ struct ConversationView: View {
       TranscriptTurns(turns: store.turns, advanced: advanced, delivery: store.outgoing,
         liveTurn: store.activity.active ? store.turns.last?.id : nil, runSlots: runSlots, botId: bot.id,
         replyFiles: store.replyFiles, revisions: store.draftRevisions, inspectedToolCall: inspectedToolCall, unreadAnchor: unreadAnchor)
-        .environment(\.openReplyFile, { id in fileFocus = id; fileSheetOpen = true })
+        .environment(\.openReplyFile, { id in artifactSheet = ArtifactSheetPresentation(focus: id) })
         .environment(\.foundMessage, findTarget ?? highlighted)
         .environment(\.hideRoutineRuns, { run in
           store.setRunsShown(botId: bot.id, routineId: run.routineId, shown: false)
