@@ -72,6 +72,18 @@ import SwiftUI
     XCTAssertFalse(shows(active: false), "Only while the turn runs")
     XCTAssertFalse(shows(dismissed: "t2"), "Dismissed for this turn")
     XCTAssertTrue(shows(dismissed: "t1"), "A new turn shows it again")
+    XCTAssertTrue(
+      ComputerPeekRules.available(selected: true, computerOpen: false, active: true, toolNames: ["browser_click"]),
+      "A dismissed turn still keeps the restore pill available"
+    )
+    XCTAssertFalse(
+      ComputerPeekRules.available(selected: true, computerOpen: true, active: true, toolNames: ["browser_click"]),
+      "Full computer view hides the restore pill too"
+    )
+    XCTAssertFalse(
+      ComputerPeekRules.available(selected: true, computerOpen: false, active: false, toolNames: ["browser_click"]),
+      "Finished turns hide the restore pill"
+    )
   }
   func testExplicitLoginDecodesAndOnlyItsRequesterMayAnswer() throws {
     let json = #"{"epoch":"e","sessionId":"s","method":"vault.save_login","origin":"https://kvm.example.test","site":"kvm.example.test","explicit":{"label":"Comet KVM","purpose":"Why","profile":"patch","requestedBy":{"id":"one","name":"One"}}}"#

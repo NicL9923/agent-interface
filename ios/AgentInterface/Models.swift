@@ -843,6 +843,30 @@ struct InflightDelta: Codable, Equatable {
   var activity: Activity
   var toolCalls: [ToolCall]?
 }
+struct ActionConfirmationField: Codable, Equatable {
+  var label: String
+  var value: String
+}
+struct ActionConfirmation: Codable, Identifiable, Equatable {
+  var id: String
+  var botId: String
+  var botName: String? = nil
+  var kind: String? = nil
+  var title: String
+  var summary: String
+  var target: String? = nil
+  var fields: [ActionConfirmationField]? = nil
+  var status: String
+  var kindLabel: String {
+    switch kind {
+    case "send_email": "Send email"
+    case "delete_data": "Delete data"
+    case "publish": "Publish"
+    case "payment": "Payment"
+    default: "External action"
+    }
+  }
+}
 struct Conversation: Codable, Equatable {
   var attention: [Attention]?
   var botId: String
@@ -867,6 +891,8 @@ struct Conversation: Codable, Equatable {
   /// began. Compare with `ConversationVersion.compare`. Absent from an older server or a runtime
   /// that does not track one.
   var version: String? = nil
+  /// Pending action confirmations for this assistant's conversation. Older servers omit it.
+  var confirmations: [ActionConfirmation]? = nil
   /// The messages with a turn's saved messages in place of everything from the turn on, and no live
   /// reply. Matches `placeTurn` in src/shared/inflight.ts.
   static func placeTurn(_ messages: [Message], turn: TurnRows) -> [Message]? {

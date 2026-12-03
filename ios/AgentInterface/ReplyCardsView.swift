@@ -50,13 +50,15 @@ enum ReplyCards {
   }
   /// Splits a reply into prose, cards and, when `inlineUi` allows it, inline UI. Without it a
   /// wildbots-html fence stays a code block, as the web shows it outside assistant replies.
+  /// When `readOnlyOnly` is true (e.g. group assistant messages), only stateless read-only cards
+  /// (`event` and `email`) render as cards; stateful cards remain code blocks.
   /// Messages render on every update, so results are reused like MarkdownCache's blocks. A reply
   /// still streaming changes with every patch, so it is not `cached`.
-  static func parse(_ text: String, inlineUi: Bool = true, cached: Bool = true) -> [ReplyContentPart] {
-    guard cached else { return parseFresh(text, inlineUi: inlineUi) }
-    let key = ((inlineUi ? "1" : "0") + text) as NSString
+  static func parse(_ text: String, inlineUi: Bool = true, cached: Bool = true, readOnlyOnly: Bool = false) -> [ReplyContentPart] {
+    guard cached else { return parseFresh(text, inlineUi: inlineUi, readOnlyOnly: readOnlyOnly) }
+    let key = ((inlineUi ? "1" : "0") + (readOnlyOnly ? "R" : "A") + text) as NSString
     if let cached = parsed.object(forKey: key) { return cached.parts }
-    let parts = parseFresh(text, inlineUi: inlineUi)
+    let parts = parseFresh(text, inlineUi: inlineUi, readOnlyOnly: readOnlyOnly)
     // A large reply still renders, but cannot evict every ordinary answer from the cache.
     if text.utf16.count <= 100_000 { parsed.setObject(Parsed(parts), forKey: key, cost: text.utf16.count * 2) }
     return parts
@@ -73,7 +75,8 @@ enum ReplyCards {
     return cache
   }()
   static func clearCache() { parsed.removeAllObjects() }
-  static func parseFresh(_ text: String, inlineUi: Bool = true) -> [ReplyContentPart] {
+  private static let readOnlyCardTypes: Set<String> = ["event", "email"]
+  static func parseFresh(_ text: String, inlineUi: Bool = true, readOnlyOnly: Bool = false) -> [ReplyContentPart] {
     guard text.utf16.count <= 200_000 else { return [.init(id: 0, markdown: text)] }
     var parts: [ReplyContentPart] = []
     var cursor = text.startIndex
@@ -91,6 +94,7 @@ enum ReplyCards {
       guard
         let data = String(text[payload]).data(using: .utf8), strictJSON(data),
         let doc = try? JSONDecoder().decode(ReplyCardDocument.self, from: data), valid(doc) else { continue }
+      if readOnlyOnly && !doc.cards.allSatisfy({ readOnlyCardTypes.contains($0.type) }) { continue }
       if cursor < whole.lowerBound { parts.append(.init(id: parts.count, markdown: String(text[cursor..<whole.lowerBound]))) }
       parts.append(.init(id: parts.count, cards: doc.cards.map(ReplyActionRules.normalized))); cursor = whole.upperBound
     }

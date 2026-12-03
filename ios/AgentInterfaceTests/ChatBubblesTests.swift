@@ -316,6 +316,20 @@ final class ChatBubblesTests: XCTestCase {
     XCTAssertEqual(kinds(GroupBubbles.segments("First\n\n```wildbots-cards\n{\"version\":1,\"cards\":[]}\n```\n\nLast")), ["bubble(1)", "code", "bubble(1)"])
     XCTAssertEqual(kinds(GroupBubbles.segments("")), [])
   }
+  /// Group assistant messages render safe read-only Inline UI and read-only reply cards (event, email),
+  /// while user messages and stateful cards (checklist, form) stay plain Markdown/code blocks.
+  func testGroupAssistantMessagesRenderSafeInlineUiAndReadOnlyCards() {
+    let inlineText = "Summary:\n\n```wildbots-html\n{\"version\":1,\"title\":\"Status\",\"html\":\"<p>All good</p>\"}\n```"
+    XCTAssertEqual(GroupBubbles.parts(inlineText, isMember: true).compactMap(\.inline).count, 1)
+    XCTAssertEqual(GroupBubbles.parts(inlineText, isMember: false).compactMap(\.inline).count, 0)
+
+    let eventText = "Proposal:\n\n```agent-ui\n{\"version\":1,\"cards\":[{\"id\":\"dinner\",\"type\":\"event\",\"title\":\"Dinner\",\"start\":\"2026-10-03T18:00:00-05:00\"}]}\n```"
+    XCTAssertEqual(GroupBubbles.parts(eventText, isMember: true).flatMap { $0.cards ?? [] }.map(\.id), ["dinner"])
+    XCTAssertEqual(GroupBubbles.parts(eventText, isMember: false).flatMap { $0.cards ?? [] }.count, 0)
+
+    let checklistText = "List:\n\n```agent-ui\n{\"version\":1,\"cards\":[{\"id\":\"tasks\",\"type\":\"checklist\",\"title\":\"Tasks\",\"items\":[{\"id\":\"a\",\"text\":\"One\"}]}]}\n```"
+    XCTAssertEqual(GroupBubbles.parts(checklistText, isMember: true).flatMap { $0.cards ?? [] }.count, 0)
+  }
   /// The person's solid bubbles in a group take the app's green, which keeps white text, white links and inline code,
   /// a white quote and its bar, and a checked box readable; Increase Contrast gives it an edge against the transcript.
   @MainActor func testAGroupsSolidBubbleKeepsEverythingInItReadable() throws {

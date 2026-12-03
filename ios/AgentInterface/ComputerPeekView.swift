@@ -4,17 +4,43 @@ import SwiftUI
 /// The web's `peeking`: an assistant is selected, the full computer view is not open, and the
 /// running turn's tools use the computer. Dismissing hides it for that turn only.
 enum ComputerPeekRules {
-  static func shows(selected: Bool, computerOpen: Bool, active: Bool, toolNames: [String], turn: String?, dismissedTurn: String?) -> Bool {
+  /// Whether the running turn uses the computer and can show a live desktop preview or its restore pill.
+  static func available(selected: Bool, computerOpen: Bool, active: Bool, toolNames: [String]) -> Bool {
     guard selected, !computerOpen, active else { return false }
-    if let turn, turn == dismissedTurn { return false }
     return toolNames.contains { ComputerHandoff.usesComputer($0) }
+  }
+  static func shows(selected: Bool, computerOpen: Bool, active: Bool, toolNames: [String], turn: String?, dismissedTurn: String?) -> Bool {
+    guard available(selected: selected, computerOpen: computerOpen, active: active, toolNames: toolNames) else { return false }
+    if let turn, turn == dismissedTurn { return false }
+    return true
+  }
+}
+
+/// Compact corner pill shown when the user hides the live desktop peek or its stream disconnects.
+struct ComputerPeekRestorePill: View {
+  var label: String
+  var systemImage: String
+  var identifier: String
+  var action: () -> Void
+  var body: some View {
+    Button(action: action) {
+      Label(label, systemImage: systemImage)
+        .font(.footnote.weight(.semibold))
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .glassSurface(Capsule(), interactive: true)
+    }
+    .buttonStyle(.plain)
+    .accessibilityLabel(label)
+    .accessibilityIdentifier(identifier)
+    .padding(12)
   }
 }
 
 /// A small live view of the shared desktop, docked in the transcript's corner while an assistant
 /// uses the computer. It watches only, with its own ticket that never takes control, and tapping
-/// it opens the full computer view. A failed or dropped connection removes it; it exists only
-/// while shown, so hidden or dismissed it holds no connection.
+/// it opens the full computer view. A failed or dropped connection collapses it to a reconnect pill,
+/// holding no connection until restored.
 struct ComputerPeekView: View {
   var name: String
   var open: () -> Void
@@ -26,9 +52,21 @@ struct ComputerPeekView: View {
   @State private var phase = Phase.connecting
   @State private var ticket: DesktopTicket?
   @State private var typing = DesktopTyping()
+  @State private var attempt = 0
   private var width: CGFloat { sizeClass == .regular ? 240 : 168 }
   var body: some View {
-    if phase != .gone {
+    if phase == .gone {
+      ComputerPeekRestorePill(
+        label: "Reconnect desktop preview",
+        systemImage: "arrow.clockwise",
+        identifier: "computerPeekReconnect"
+      ) {
+        ticket = nil
+        phase = .connecting
+        attempt += 1
+      }
+      .transition(reduceMotion ? .identity : .opacity)
+    } else {
       ZStack(alignment: .topTrailing) {
         Button(action: open) { screen }
           .buttonStyle(.plain)
@@ -44,7 +82,7 @@ struct ComputerPeekView: View {
       .frame(width: width, height: width * 0.625)
       .padding(12)
       .transition(reduceMotion ? .identity : .opacity)
-      .task { await attach() }
+      .task(id: attempt) { await attach() }
     }
   }
   private var screen: some View {

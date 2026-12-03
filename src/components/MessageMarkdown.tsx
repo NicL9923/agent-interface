@@ -43,6 +43,7 @@ export function resetHighlighterForTest() {
 interface ReplyContextValue {
   text: string;
   inlineUi?: boolean;
+  readOnlyCards?: boolean;
   actionableIds: Set<string>;
   botId?: string;
   messageId?: string;
@@ -50,6 +51,7 @@ interface ReplyContextValue {
   unavailable?: boolean;
 }
 const ReplyContext = createContext<ReplyContextValue | null>(null);
+const READ_ONLY_CARD_TYPES = new Set(["event", "email"]);
 function MessagePre({
   children,
   node,
@@ -73,10 +75,16 @@ function MessagePre({
     language === "wildbots-html" && context?.inlineUi && closed ? parseInlineDocument(code) : null;
   if (inline) return <InlineUi key={code} document={inline} />;
   const document =
-    language === "agent-ui" && context?.botId && context.messageId
+    language === "agent-ui" &&
+    ((context?.botId && context.messageId) || (context?.readOnlyCards && closed))
       ? parseReplyDocument(code)
       : null;
+  const cardsAllowed =
+    document &&
+    (!context?.readOnlyCards ||
+      document.cards.every((card) => READ_ONLY_CARD_TYPES.has(card.type)));
   return document &&
+    cardsAllowed &&
     context &&
     document.cards.every((card) => context.actionableIds.has(card.id)) ? (
     <ReplyCards
@@ -331,6 +339,7 @@ type MessageMarkdownProps = {
   userId?: string;
   unavailable?: boolean;
   inlineUi?: boolean;
+  readOnlyCards?: boolean;
 };
 /** Whether a reply's prose sits in bubbles; see bubbleRuns. Classic replies render flat. */
 type ReplyStyle = { bubbles?: boolean };
@@ -357,6 +366,7 @@ export const MessageMarkdown = memo(function MessageMarkdown({
 export const sameBlock = (a: MessageMarkdownProps, b: MessageMarkdownProps) =>
   a.text === b.text &&
   a.inlineUi === b.inlineUi &&
+  a.readOnlyCards === b.readOnlyCards &&
   a.botId === b.botId &&
   a.userId === b.userId &&
   a.unavailable === b.unavailable &&
@@ -424,10 +434,12 @@ export function parseBlock({
   userId,
   unavailable,
   inlineUi = false,
+  readOnlyCards = false,
 }: MessageMarkdownProps): ReplyPiece[] {
   const context: ReplyContextValue = {
     text,
     inlineUi,
+    readOnlyCards,
     actionableIds: new Set(replyCardsFromText(text).map((card) => card.id)),
     botId,
     messageId,
@@ -487,9 +499,9 @@ type Parsed = { props: MessageMarkdownProps; pieces: ReplyPiece[] };
  */
 function useParsedBlocks(texts: string[], props: MessageMarkdownProps): Parsed[] {
   const kept = useRef<Parsed[]>([]);
-  const { botId, messageId, userId, unavailable, inlineUi } = props;
+  const { botId, messageId, userId, unavailable, inlineUi, readOnlyCards } = props;
   const parsed = texts.map((text, index) => {
-    const block = { text, botId, messageId, userId, unavailable, inlineUi };
+    const block = { text, botId, messageId, userId, unavailable, inlineUi, readOnlyCards };
     const old = kept.current[index];
     return old && sameBlock(old.props, block) ? old : { props: block, pieces: parseBlock(block) };
   });

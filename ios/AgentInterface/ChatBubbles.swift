@@ -356,9 +356,17 @@ enum GroupBubbles {
   /// A group has no one assistant's color, and any member's would read as that member speaking, so the person's solid
   /// bubbles take the app's green, light `Palette.accent`, which `SolidBubble.fill` keeps as it is.
   static let solidColor = "#246F59"
-  /// A group message's pieces: the whole text is Markdown, so a card fence stays code, as Classic shows it.
+  /// A group message's pieces: the whole text is Markdown when called without `isMember`.
   static func segments(_ text: String) -> [ReplySegment] {
     ReplyBubbles.segments([ReplyContentPart(id: 0, markdown: text)], streaming: false)
+  }
+  /// Group assistant messages may render safe read-only Inline UI and read-only reply cards (event, email).
+  static func parts(_ text: String, isMember: Bool) -> [ReplyContentPart] {
+    guard isMember else { return [ReplyContentPart(id: 0, markdown: text)] }
+    return ReplyCards.parse(text, inlineUi: true, readOnlyOnly: true)
+  }
+  static func segments(_ text: String, isMember: Bool) -> [ReplySegment] {
+    ReplyBubbles.segments(parts(text, isMember: isMember), streaming: false)
   }
   /// How a group message is laid out in a chat style. Classic keeps the log: flat Markdown, with the person's own row
   /// in its wash. Bubbles lays every message out as a reply and puts the person's own at the trailing edge.
@@ -370,7 +378,7 @@ enum GroupBubbles {
     let own = isOwn(event, userId: userId)
     switch style {
     case .classic: return .classic(own: own)
-    case .bubbles: return .bubbles(own: own, segments: segments(event.payload.text ?? ""))
+    case .bubbles: return .bubbles(own: own, segments: segments(event.payload.text ?? "", isMember: event.kind == "message.member"))
     }
   }
   /// Whether the signed-in person wrote this message. A routine's post arrives as a person's message from a `cron:`

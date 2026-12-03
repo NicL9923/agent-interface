@@ -341,11 +341,18 @@ export const Conversation = memo(function Conversation({
         document.activeElement instanceof HTMLElement ? document.activeElement : null;
       setFinding(true);
     };
+    const openArtifacts = (event: Event) => {
+      const detail = (event as CustomEvent<{ botId?: string }>).detail;
+      if (detail?.botId && detail.botId !== botId) return;
+      setArtifactFocus({});
+    };
     window.addEventListener("keydown", open);
     window.addEventListener("wildbots:find", requested);
+    window.addEventListener("wildbots:artifacts", openArtifacts);
     return () => {
       window.removeEventListener("keydown", open);
       window.removeEventListener("wildbots:find", requested);
+      window.removeEventListener("wildbots:artifacts", openArtifacts);
     };
   }, [findable, scroll, botId]);
   const exchangeBots = useMemo(

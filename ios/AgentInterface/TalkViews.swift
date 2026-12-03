@@ -34,6 +34,7 @@ struct TalkPanel: View {
   var talk: TalkController
   var name: String
   @Environment(\.colorScheme) private var scheme
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
   var body: some View {
     switch talk.status {
     case .idle:
@@ -79,9 +80,18 @@ struct TalkPanel: View {
           .buttonStyle(.borderedProminent).tint(Palette.danger).accessibilityLabel("End talk")
       }.dynamicTypeSize(...DynamicTypeSize.accessibility2)
       if !talk.captions.you.isEmpty || !talk.captions.assistant.isEmpty {
-        VStack(alignment: .leading, spacing: 4) {
-          if !talk.captions.you.isEmpty { caption("You", talk.captions.you) }
-          if !talk.captions.assistant.isEmpty { caption(name, talk.captions.assistant) }
+        ScrollViewReader { proxy in
+          ScrollView {
+            VStack(alignment: .leading, spacing: 4) {
+              if !talk.captions.you.isEmpty { caption("You", talk.captions.you) }
+              if !talk.captions.assistant.isEmpty { caption(name, talk.captions.assistant) }
+              Color.clear.frame(height: 1).id("talk-captions-end")
+            }
+          }
+          .frame(maxHeight: 112)
+          .onChange(of: talk.captions.you) { _, _ in scrollCaptions(proxy) }
+          .onChange(of: talk.captions.assistant) { _, _ in scrollCaptions(proxy) }
+          .onAppear { scrollCaptions(proxy) }
         }.accessibilityElement(children: .combine).accessibilityIdentifier("talkCaptions")
       }
       if !talk.error.isEmpty {
@@ -92,9 +102,15 @@ struct TalkPanel: View {
       .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(Palette.line, lineWidth: 1))
       .accessibilityElement(children: .contain).accessibilityLabel("Live talk with \(name)")
   }
+  private func scrollCaptions(_ proxy: ScrollViewProxy) {
+    Task { @MainActor in
+      if reduceMotion { proxy.scrollTo("talk-captions-end", anchor: .bottom) }
+      else { withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo("talk-captions-end", anchor: .bottom) } }
+    }
+  }
   private func caption(_ who: String, _ text: String) -> some View {
     (Text(who + "  ").font(.caption.weight(.semibold)).foregroundStyle(Palette.muted) + Text(text).font(.footnote))
-      .lineLimit(3).frame(maxWidth: .infinity, alignment: .leading)
+      .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
   }
 }
 

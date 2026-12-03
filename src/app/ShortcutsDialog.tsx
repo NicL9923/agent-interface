@@ -5,7 +5,19 @@ import { Dialog } from "../components/ui/dialog";
 import { formatCombo, shortcuts, type ShortcutId } from "./shortcuts";
 import { useEnterSends } from "./enter-key";
 
-const order: ShortcutId[] = ["palette", "pinned", "find", "stop", "undo", "help"];
+const order: ShortcutId[] = [
+  "palette",
+  "pinned",
+  "find",
+  "focusComposer",
+  "jumpLatest",
+  "artifacts",
+  "prevTurn",
+  "nextTurn",
+  "stop",
+  "undo",
+  "help",
+];
 /** What Enter does depends on the device's pointers. See enter-key.ts. */
 const composerKeys = (enterSends: boolean): [string, string][] => [
   ...(enterSends

@@ -1,3 +1,4 @@
+import { useEffect, useLayoutEffect, useRef } from "react";
 import type { Talk } from "../app/use-talk";
 import { cn } from "../lib/utils";
 import { Icon } from "./Icon";
@@ -17,6 +18,19 @@ const panelShell =
 
 /** The live conversation above the composer: what is happening, the latest words from each side, mute and end. */
 export function TalkPanel({ talk, name }: { talk: Talk; name: string }) {
+  const captionsRef = useRef<HTMLDivElement>(null);
+  const followCaptions = useRef(true);
+  const { you, assistant } = talk.captions;
+  useEffect(() => {
+    if (talk.status === "idle" || (!you && !assistant)) {
+      followCaptions.current = true;
+    }
+  }, [talk.status, you, assistant]);
+  useLayoutEffect(() => {
+    const box = captionsRef.current;
+    if (!box || !followCaptions.current) return;
+    box.scrollTop = box.scrollHeight;
+  }, [you, assistant]);
   if (talk.status === "idle") {
     const message = talk.error || talk.notice;
     if (!message) return null;
@@ -44,7 +58,6 @@ export function TalkPanel({ talk, name }: { talk: Talk; name: string }) {
       </div>
     );
   }
-  const { you, assistant } = talk.captions;
   const activeVoice = talk.status === "listening" || talk.status === "speaking";
   const waiting = talk.status === "thinking" || talk.status === "working";
   const barDelays = [
@@ -111,7 +124,15 @@ export function TalkPanel({ talk, name }: { talk: Talk; name: string }) {
         </div>
       </div>
       {(you || assistant) && (
-        <div className="talk-captions mt-1.5 mr-1.5 mb-0.5 grid max-h-[7.5em] gap-1 overflow-y-auto">
+        <div
+          ref={captionsRef}
+          className="talk-captions mt-1.5 mr-1.5 mb-0.5 grid max-h-[7.5em] gap-1 overflow-y-auto"
+          onScroll={() => {
+            const box = captionsRef.current;
+            if (!box) return;
+            followCaptions.current = box.scrollHeight - box.clientHeight - box.scrollTop < 16;
+          }}
+        >
           {you && (
             <p className="m-0 text-sm leading-[1.45] text-ink [overflow-wrap:anywhere]">
               <span className="talk-who mr-1.5 text-xs font-semibold text-muted-text">You</span>

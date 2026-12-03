@@ -275,10 +275,11 @@ struct RootView: View {
       let id = store.pinnedForShortcuts[index].id
       Task { await store.select(id) }
     case .find:
-      guard store.viewingBotId == nil else { return }
+      let inGroup = UIDevice.current.userInterfaceIdiom == .phone ? path.last == .room : (destination == .room && openedRoom != nil)
+      guard store.viewingBotId == nil, !inGroup else { return }
       store.searchFocusPending = true
       destination = .find; path = [.search]; compactColumn = .detail
-    case .stop: break
+    case .stop, .focusComposer, .jumpLatest, .artifacts: break
     case .quickSwitch: if store.bootstrap != nil { quickSwitcherOpen = true }
     }
   }

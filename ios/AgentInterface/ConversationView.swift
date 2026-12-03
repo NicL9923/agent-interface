@@ -193,6 +193,18 @@ struct ConversationView: View {
       ChatHandoff.describe(activity, bot: bot, server: store.api?.baseURL)
     }
     .findShortcut(botId: bot.id, open: openFind)
+    .onChange(of: store.keyboardCommand) { _, command in
+      guard let command, store.viewingBotId == bot.id else { return }
+      switch command.kind {
+      case .focusComposer:
+        composerFocused = true
+      case .artifacts:
+        fileFocus = nil
+        fileSheetOpen = true
+      default:
+        break
+      }
+    }
   }
   /// Only an error the banner shows, as it comes into view, and each once: a failed poll is the connection's
   /// news, said once by the store.
@@ -323,7 +335,8 @@ struct ConversationView: View {
     if after != before { AccessibilityNotification.Announcement(after == 1 ? "1 match" : "\(after) matches").post() }
   }
   private var pendingCardIDs: [String] {
-    store.conversation?.attention?.map { "attention-" + $0.id } ?? []
+    (store.conversation?.attention?.map { "attention-" + $0.id } ?? [])
+      + (store.conversation?.confirmations?.map { "confirmation-" + $0.id } ?? [])
   }
   private var transcript: some View {
     ScrollViewReader { proxy in
@@ -352,6 +365,9 @@ struct ConversationView: View {
       .onChange(of: store.focusedMessage, initial: true) { _, _ in showFocus(proxy) }
       .onChange(of: store.transcript?.messages.count) { _, _ in if store.focusedMessage != nil { showFocus(proxy) } }
       .onChange(of: store.attentionScrollRequest) { _, request in if request != nil { showAttention(proxy) } }
+      .onChange(of: store.keyboardCommand) { _, command in
+        if command?.kind == .jumpLatest, store.viewingBotId == bot.id { jumpToLatest(proxy) }
+      }
       .onChange(of: pendingCardIDs) { _, ids in
         if let attentionPosition, !ids.contains(attentionPosition) {
           self.openingCard = nil
@@ -488,8 +504,12 @@ struct ConversationView: View {
         })
       // The row says what the assistant is doing. A lost connection is the notice's news, not the assistant's.
       if store.activityRowShown { liveActivity }
-      // A request this device just settled keeps its line a moment after Hermes stops listing it.
-      ForEach(SettledRequests.shared.lingering(botId: bot.id, listed: Set((store.conversation?.attention ?? []).map(\.id)))) { SettledReceiptRow(text: $0.text) }
+      // A request or confirmation this device just settled keeps its line a moment after Hermes stops listing it.
+      let listedRequests = Set(
+        (store.conversation?.attention ?? []).map(\.id)
+          + (store.conversation?.confirmations ?? []).map { "confirm:\($0.id)" }
+      )
+      ForEach(SettledRequests.shared.lingering(botId: bot.id, listed: listedRequests)) { SettledReceiptRow(text: $0.text) }
       // Questions and secure requests come before approvals, as on the web.
       ForEach(store.conversation?.attention ?? []) { request in
         let target = "attention-" + request.id
@@ -502,6 +522,18 @@ struct ConversationView: View {
           scrollToLatest(proxy)
         }).id(target)
           .onGeometryChange(for: OpeningCardMetrics?.self) { OpeningCardMetrics($0) } action: { openingCardMoved($0, target, proxy) }
+      }
+      ForEach(store.conversation?.confirmations ?? []) { item in
+        let target = "confirmation-" + item.id
+        ActionConfirmationCardView(
+          confirmation: item,
+          disabled: !store.connected,
+          onDone: { Task { await store.refreshConversation() } }
+        )
+        .padding(14)
+        .background(Palette.raised(scheme), in: RoundedRectangle(cornerRadius: 16))
+        .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Palette.line))
+        .id(target)
       }
       // The end of the real content, then room for a sent message to sit at the top.
       Color.clear.frame(height: 0)
@@ -627,6 +659,7 @@ struct ConversationView: View {
     attentionPosition = nil
     store.attentionScrollRequest = nil
     let target = store.conversation?.attention?.first.map { "attention-" + $0.id }
+      ?? store.conversation?.confirmations?.first.map { "confirmation-" + $0.id }
     guard let target else { return }
     following = false
     Task { @MainActor in
@@ -773,12 +806,17 @@ struct ConversationView: View {
       .accessibilityIdentifier("retryTurn")
   }
   /// The watch-only desktop view docked above the composer while the turn's tools use the computer.
-  /// Dismissing hides it until the next turn.
+  /// Dismissing collapses it to a compact restore pill for the remainder of the turn.
   @ViewBuilder private var computerPeek: some View {
     let turn = store.turns.last?.id
+    let tools = store.conversation?.toolCalls?.map(\.name) ?? []
     if ComputerPeekRules.shows(selected: true, computerOpen: store.openComputer != nil, active: store.activity.active,
-      toolNames: store.conversation?.toolCalls?.map(\.name) ?? [], turn: turn, dismissedTurn: peekDismissedTurn) {
+      toolNames: tools, turn: turn, dismissedTurn: peekDismissedTurn) {
       ComputerPeekView(name: bot.name, open: { store.openComputer = ComputerOpening(take: false) }, dismiss: { peekDismissedTurn = turn })
+    } else if ComputerPeekRules.available(selected: true, computerOpen: store.openComputer != nil, active: store.activity.active, toolNames: tools) {
+      ComputerPeekRestorePill(label: "Show live desktop", systemImage: "desktopcomputer", identifier: "computerPeekRestore") {
+        peekDismissedTurn = nil
+      }
     }
   }
   private var composer: some View {

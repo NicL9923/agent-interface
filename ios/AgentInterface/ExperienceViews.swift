@@ -180,36 +180,24 @@ struct TodayView: View {
         if let confirmations = value.confirmations, !confirmations.isEmpty {
           Section {
             ForEach(confirmations) { confirmation in
-              VStack(alignment: .leading, spacing: 8) {
-                if let botName = confirmation.botName, !botName.isEmpty {
-                  Text(botName).font(.caption.weight(.medium)).foregroundStyle(Palette.muted)
-                }
-                Text(confirmation.title).font(.headline)
-                if !confirmation.summary.isEmpty {
-                  Text(confirmation.summary).font(.subheadline).foregroundStyle(.secondary)
-                }
-                if let target = confirmation.target, !target.isEmpty {
-                  Text(target).font(.caption).foregroundStyle(Palette.muted)
-                }
-                if let fields = confirmation.fields, !fields.isEmpty {
-                  VStack(alignment: .leading, spacing: 4) {
-                    ForEach(Array(fields.enumerated()), id: \.offset) { _, field in
-                      HStack(alignment: .firstTextBaseline, spacing: 6) {
-                        Text("\(field.label):").font(.caption.weight(.semibold)).foregroundStyle(Palette.muted)
-                        Text(field.value).font(.caption).foregroundStyle(.primary)
-                      }
-                    }
-                  }
-                }
-                HStack(spacing: 12) {
-                  Button("Approve") {
-                    Task { await decideConfirmation(botId: confirmation.botId, id: confirmation.id, decision: "approved") }
-                  }.buttonStyle(.accentProminent).disabled(busy)
-                  Button("Decline", role: .destructive) {
-                    Task { await decideConfirmation(botId: confirmation.botId, id: confirmation.id, decision: "declined") }
-                  }.buttonStyle(.bordered).disabled(busy)
-                }
-              }.padding(.vertical, 4).buttonStyle(.borderless)
+              ActionConfirmationCardView(
+                confirmation: ActionConfirmation(
+                  id: confirmation.id,
+                  botId: confirmation.botId,
+                  botName: confirmation.botName,
+                  kind: confirmation.kind,
+                  title: confirmation.title,
+                  summary: confirmation.summary,
+                  target: confirmation.target,
+                  fields: confirmation.fields?.map { ActionConfirmationField(label: $0.label, value: $0.value) },
+                  status: confirmation.status
+                ),
+                disabled: busy,
+                showBotName: true,
+                onOpen: { open($0) },
+                onDone: { applied = nil; Task { await load(manual: true) } },
+                onError: { error = $0 }
+              )
             }
           } header: { sectionTitle("Actions to confirm") }
             .listRowBackground(Palette.raised(scheme))
@@ -399,12 +387,6 @@ struct TodayView: View {
       if marked != nil { await load() }
     }
   }
-  private func decideConfirmation(botId: String, id: String, decision: String) async {
-    let ok: Void? = await store.run(busy: $busy, error: $error) {
-      try await $0.api.decideConfirmation(botId: botId, id: id, decision: decision)
-    }
-    if ok != nil { applied = nil; await load(manual: true) }
-  }
   private func decideProposal(_ proposal: TodayLearningProposal, decision: String) async {
     let ok: EmptyResponse? = await store.run(busy: $busy, error: $error) {
       try await $0.api.write(
@@ -427,12 +409,118 @@ extension APIClient {
   func markTodaySeen(_ snapshot: TodayOverview) async throws {
     let _: [String: Bool] = try await write("/today/seen", ["seenAt": snapshot.generatedAt, "frontier": snapshot.frontier], method: "PUT")
   }
-  func decideConfirmation(botId: String, id: String, decision: String) async throws {
-    struct Body: Encodable { var decision: String }
+  func decideConfirmation(botId: String, id: String, decision: String, note: String? = nil) async throws {
+    struct Body: Encodable { var decision: String; var note: String? }
+    let trimmed = note?.trimmingCharacters(in: .whitespacesAndNewlines)
     let _: EmptyResponse = try await write(
       "/bots/\(APIClient.component(botId))/confirmations/\(APIClient.component(id))",
-      Body(decision: decision)
+      Body(decision: decision, note: trimmed?.isEmpty == false ? trimmed : nil)
     )
+  }
+}
+
+/// Interactive confirmation card shared by Today and 1:1 chat. Pressing Return on the optional note
+/// field submits Approve, and settling records a lingering receipt in `SettledRequests`.
+struct ActionConfirmationCardView: View {
+  var confirmation: ActionConfirmation
+  var disabled = false
+  var showBotName = false
+  var onOpen: ((String) -> Void)? = nil
+  var onDone: (() -> Void)? = nil
+  var onError: ((String?) -> Void)? = nil
+  @Environment(AppStore.self) private var store
+  @Environment(\.colorScheme) private var scheme
+  @State private var note = ""
+  @State private var busy = false
+  @State private var settled: String?
+  @State private var cardError: String?
+  var body: some View {
+    VStack(alignment: .leading, spacing: 8) {
+      HStack {
+        Text(confirmation.kindLabel)
+          .font(.caption.weight(.semibold))
+          .foregroundStyle(Palette.attention)
+          .padding(.horizontal, 8).padding(.vertical, 2)
+          .background(Palette.attention.opacity(0.16), in: Capsule())
+        Spacer()
+        if showBotName, let botName = confirmation.botName, !botName.isEmpty {
+          Text(botName).font(.caption.weight(.medium)).foregroundStyle(Palette.muted)
+        }
+      }
+      Text(confirmation.title).font(.headline)
+      if !confirmation.summary.isEmpty {
+        Text(confirmation.summary).font(.subheadline).foregroundStyle(.secondary)
+      }
+      if let target = confirmation.target, !target.isEmpty {
+        Text(target).font(.caption).foregroundStyle(Palette.muted)
+      }
+      if let fields = confirmation.fields, !fields.isEmpty {
+        VStack(alignment: .leading, spacing: 4) {
+          ForEach(Array(fields.enumerated()), id: \.offset) { _, field in
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+              Text("\(field.label):").font(.caption.weight(.semibold)).foregroundStyle(Palette.muted)
+              Text(field.value).font(.caption).foregroundStyle(.primary)
+            }
+          }
+        }
+        .padding(8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Palette.surface(scheme), in: RoundedRectangle(cornerRadius: 8))
+      }
+      if let settled {
+        Text(settled == "approved" ? "Approved. Continuing…" : "Declined.")
+          .font(.footnote).foregroundStyle(Palette.muted)
+      } else {
+        TextField("Optional note…", text: $note)
+          .textFieldStyle(.roundedBorder)
+          .submitLabel(.done)
+          .disabled(busy || disabled)
+          .onSubmit {
+            guard !busy, !disabled, settled == nil else { return }
+            Task { await decide("approved") }
+          }
+          .accessibilityIdentifier("confirmationNote.\(confirmation.id)")
+        HStack(spacing: 12) {
+          Button("Approve") { Task { await decide("approved") } }
+            .buttonStyle(.accentProminent)
+            .disabled(busy || disabled)
+          Button("Decline", role: .destructive) { Task { await decide("declined") } }
+            .buttonStyle(.bordered)
+            .disabled(busy || disabled)
+          if let onOpen {
+            Button("Open chat") { onOpen(confirmation.botId) }
+              .buttonStyle(.bordered)
+              .disabled(busy)
+          }
+        }
+        if let cardError, onError == nil {
+          ErrorBanner(message: cardError)
+        }
+      }
+    }
+    .padding(.vertical, 4)
+    .buttonStyle(.borderless)
+    .accessibilityElement(children: .contain)
+    .accessibilityIdentifier("confirmation.\(confirmation.id)")
+  }
+  private func decide(_ decision: String) async {
+    guard !busy, !disabled, settled == nil else { return }
+    cardError = nil
+    onError?(nil)
+    let ok: Void? = await store.run(
+      busy: $busy,
+      error: Binding(get: { cardError }, set: { cardError = $0; onError?($0) })
+    ) {
+      try await $0.api.decideConfirmation(botId: confirmation.botId, id: confirmation.id, decision: decision, note: note)
+    }
+    guard ok != nil else { return }
+    settled = decision
+    SettledRequests.shared.remember(
+      botId: confirmation.botId,
+      requestId: "confirm:\(confirmation.id)",
+      text: decision == "approved" ? "Approved: \(confirmation.title)" : "Declined: \(confirmation.title)"
+    )
+    onDone?()
   }
 }
 

@@ -3,7 +3,7 @@ import SwiftUI
 /// A hardware keyboard shortcut, delivered to whichever screen owns it. Home opens pinned
 /// assistants and Search; the open chat finds and stops. The number keeps repeats distinct.
 struct KeyboardCommand: Equatable {
-  enum Kind: Equatable { case pinned(Int), find, stop, quickSwitch }
+  enum Kind: Equatable { case pinned(Int), find, stop, quickSwitch, focusComposer, jumpLatest, artifacts }
   var number: Int
   var kind: Kind
 }
@@ -39,6 +39,12 @@ struct AssistantCommands: Commands {
       Button("Go to…") { store.command(.quickSwitch) }.keyboardShortcut("k", modifiers: .command)
         .disabled(store.bootstrap == nil)
       Button("Find") { store.command(.find) }.keyboardShortcut("f", modifiers: .command)
+        .disabled(store.bootstrap == nil)
+      Button("Focus Composer") { store.command(.focusComposer) }.keyboardShortcut("/", modifiers: .command)
+        .disabled(store.bootstrap == nil)
+      Button("Jump to Latest") { store.command(.jumpLatest) }.keyboardShortcut("l", modifiers: [.command, .shift])
+        .disabled(store.bootstrap == nil)
+      Button("Open Artifacts") { store.command(.artifacts) }.keyboardShortcut("a", modifiers: [.command, .shift])
         .disabled(store.bootstrap == nil)
       Button("Stop active work") { store.command(.stop) }.keyboardShortcut(".", modifiers: .command)
         .disabled(store.bootstrap == nil)
