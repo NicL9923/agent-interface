@@ -293,8 +293,29 @@ describe("streaming Markdown", () => {
     ]);
   });
 
-  it("parses the whole reply when a rule spans it", () => {
-    expect(streamingBlocks("Cards\n\n```agent-ui\n{}\n```")).toBeNull();
+  it("splits settled prose before agent-ui and wildbots-html fences while keeping multi-block card validation intact", () => {
+    expect(streamingBlocks("Cards\n\n```agent-ui\n{}\n```")).toEqual([
+      "Cards",
+      "```agent-ui\n{}\n```",
+    ]);
+    expect(streamingBlocks('Intro.\n\nDetails.\n\n```agent-ui\n{"version":1')).toEqual([
+      "Intro.",
+      "Details.",
+      '```agent-ui\n{"version":1',
+    ]);
+    // Multiple agent-ui fences stay grouped in the tail block so duplicate IDs / 8-card limits are judged together.
+    expect(
+      streamingBlocks("Intro.\n\n```agent-ui\n{}\n```\n\nMiddle.\n\n```agent-ui\n{}\n```"),
+    ).toEqual(["Intro.", "```agent-ui\n{}\n```\n\nMiddle.\n\n```agent-ui\n{}\n```"]);
+    expect(streamingBlocks('Intro.\n\n```wildbots-html\n{"version":1\n```\n\nAfter.')).toEqual([
+      "Intro.",
+      '```wildbots-html\n{"version":1\n```',
+      "After.",
+    ]);
+    // A reference-link definition after an agent-ui fence still triggers a whole-reply parse.
+    expect(
+      streamingBlocks("See [docs][1].\n\n```agent-ui\n{}\n```\n\n[1]: https://example.test"),
+    ).toBeNull();
   });
 
   // Outside a fence each line ties blocks together; inside one it is code and the blocks hold.
@@ -955,5 +976,162 @@ describe("markdown anchors", () => {
     const [anchor, external] = [...container.querySelectorAll("a")];
     expect(anchor.getAttribute("target")).toBeNull();
     expect(external.getAttribute("target")).toBe("_blank");
+  });
+});
+
+describe("streaming placeholders, code block upgrades, breaks, and first-party image lightbox", () => {
+  it("shows calm shimmer placeholders for unclosed streaming agent-ui and wildbots-html fences", async () => {
+    stubMatchMedia();
+    const openCard = 'Here is the plan:\n\n```agent-ui\n{"version":1,"cards":[{"id":"feed"';
+    await act(async () =>
+      root.render(
+        createElement(ReplyMarkdown, {
+          text: openCard,
+          live: true,
+          botId: "ranch",
+          messageId: "m1",
+          inlineUi: true,
+        }),
+      ),
+    );
+    expect(container.querySelector(".markdown-pending-card")?.textContent).toContain(
+      "Preparing card…",
+    );
+    expect(container.querySelector("pre")).toBeNull();
+    expect(container.textContent).not.toContain('"version":1');
+
+    // Once streaming stops without a closing fence, it falls back to a normal code block.
+    await act(async () =>
+      root.render(
+        createElement(ReplyMarkdown, {
+          text: openCard,
+          live: false,
+          botId: "ranch",
+          messageId: "m1",
+          inlineUi: true,
+        }),
+      ),
+    );
+    expect(container.querySelector(".markdown-pending-card")).toBeNull();
+    expect(container.querySelector("pre code")).not.toBeNull();
+
+    const openHtml = 'Building view:\n\n```wildbots-html\n{"version":1,"title":"Planner"';
+    await act(async () =>
+      root.render(
+        createElement(ReplyMarkdown, {
+          key: "html-live",
+          text: openHtml,
+          live: true,
+          inlineUi: true,
+        }),
+      ),
+    );
+    expect(container.querySelector(".markdown-pending-card")?.textContent).toContain(
+      "Building interactive view…",
+    );
+    expect(container.querySelector("pre")).toBeNull();
+  });
+
+  it("toggles wrap/unwrap, collapses long finished code blocks, and shows 2-second Copied feedback", async () => {
+    vi.useFakeTimers();
+    const longLines = Array.from(
+      { length: 30 },
+      (_, index) => `const line${index + 1} = ${index + 1};`,
+    ).join("\n");
+    await render(`\`\`\`ts\n${longLines}\n\`\`\``);
+
+    const wrapButton = container.querySelector<HTMLButtonElement>(".markdown-code-wrap")!;
+    const pre = container.querySelector("pre")!;
+    expect(wrapButton.textContent).toBe("Wrap");
+    expect(wrapButton.getAttribute("aria-pressed")).toBe("false");
+    expect(pre.classList.contains("is-wrapped")).toBe(false);
+    await act(async () => wrapButton.click());
+    expect(wrapButton.textContent).toBe("Unwrap");
+    expect(wrapButton.getAttribute("aria-pressed")).toBe("true");
+    expect(pre.classList.contains("is-wrapped")).toBe(true);
+
+    const body = container.querySelector(".markdown-code-body")!;
+    const toggle = container.querySelector<HTMLButtonElement>(".markdown-code-toggle")!;
+    expect(body.classList.contains("is-collapsed")).toBe(true);
+    expect(toggle.textContent).toBe("Expand (30 lines)");
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    await act(async () => toggle.click());
+    expect(body.classList.contains("is-collapsed")).toBe(false);
+    expect(toggle.textContent).toBe("Collapse");
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+
+    const copyButton = container.querySelector<HTMLButtonElement>(".markdown-code-copy")!;
+    await act(async () => copyButton.click());
+    expect(copyButton.textContent).toBe("Copied");
+    expect(container.querySelector('[role="status"]')?.textContent).toBe("Code copied.");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2000);
+    });
+    expect(copyButton.textContent).toBe("Copy code");
+
+    // A streaming (unclosed) long block never collapses until closed.
+    await act(async () =>
+      root.render(createElement(StreamingMarkdown, { text: `\`\`\`ts\n${longLines}`, live: true })),
+    );
+    expect(container.querySelector(".markdown-code-toggle")).toBeNull();
+    expect(container.querySelector(".markdown-code-body.is-collapsed")).toBeNull();
+    vi.useRealTimers();
+  });
+
+  it("renders first-party /api/files/ Markdown images as thumbnails opening an in-app lightbox", async () => {
+    for (const [name, open] of [
+      ["showModal", true],
+      ["close", false],
+    ] as const) {
+      Object.defineProperty(HTMLDialogElement.prototype, name, {
+        configurable: true,
+        value(this: HTMLDialogElement) {
+          this.open = open;
+        },
+      });
+    }
+    await render(
+      "![Pasture photo](/api/files/pasture-1) and ![External](https://cdn.example.test/a.png)",
+    );
+    const thumb = container.querySelector<HTMLButtonElement>(".markdown-inline-image")!;
+    expect(thumb).not.toBeNull();
+    expect(thumb.querySelector("img")?.getAttribute("src")).toBe("/api/files/pasture-1");
+    // External image stays a safe text link, never an <img>.
+    const externalLink = container.querySelector<HTMLAnchorElement>(
+      'a[href="https://cdn.example.test/a.png"]',
+    )!;
+    expect(externalLink.textContent).toBe("Open image: External");
+
+    await act(async () => thumb.click());
+    const dialog = document.querySelector<HTMLDialogElement>("dialog.image-lightbox")!;
+    expect(dialog.open).toBe(true);
+    expect(dialog.querySelector("a[download]")?.getAttribute("href")).toBe("/api/files/pasture-1");
+    expect(dialog.querySelector('a[target="_blank"]')?.getAttribute("href")).toBe(
+      "/api/files/pasture-1",
+    );
+    const zoomBtn = [...dialog.querySelectorAll("button")].find(
+      (btn) => btn.textContent === "Zoom",
+    )!;
+    await act(async () => zoomBtn.click());
+    expect(zoomBtn.textContent).toBe("Reset zoom");
+    const closeBtn = dialog.querySelector<HTMLButtonElement>(
+      'button[aria-label="Close image preview"]',
+    )!;
+    await act(async () => closeBtn.click());
+    expect(document.querySelector("dialog.image-lightbox")).toBeNull();
+  });
+
+  it("preserves single line breaks in prose when breaks is enabled", async () => {
+    await act(async () =>
+      root.render(
+        createElement(MessageMarkdown, {
+          text: "> Quoted 1\n> Quoted 2\n\nLine 1\nLine 2 with **bold** and `a\nb`",
+          breaks: true,
+        }),
+      ),
+    );
+    expect(container.querySelectorAll("blockquote br")).toHaveLength(1);
+    expect(container.querySelectorAll("p br")).toHaveLength(2);
+    expect(container.querySelector("strong")?.textContent).toBe("bold");
   });
 });

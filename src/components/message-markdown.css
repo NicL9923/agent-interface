@@ -159,8 +159,41 @@
     -webkit-box-decoration-break: clone;
   }
   /* The rail color nearly matches a bubble's fill; the page color reads as a chip on it in both themes. */
-  .reply-bubble :not(pre) > code {
+  .reply-bubble :not(pre) > code,
+  .message-bubble .message-markdown :not(pre) > code {
     background: var(--surface);
+  }
+  /* Own 1:1 user bubble: keep quotes, links, and inline code legible on both tinted and solid fills. */
+  .message-bubble .message-markdown blockquote {
+    border-left-color: var(--message-meta);
+    color: var(--message-meta);
+  }
+  .conversation-panel[data-tint][data-own-bubble="solid"]
+    .message-bubble
+    .message-markdown
+    :not(pre)
+    > code {
+    background: rgb(0 0 0 / 22%);
+  }
+  .conversation-panel[data-tint][data-own-bubble="solid"]
+    .message-bubble
+    .message-markdown
+    blockquote {
+    border-left-color: color-mix(in srgb, #fff 75%, transparent);
+    color: inherit;
+  }
+  .conversation-panel[data-tint][data-own-bubble="solid"]
+    .message-bubble
+    .message-markdown
+    .markdown-code-block {
+    color: var(--ink);
+  }
+  .conversation-panel[data-tint][data-own-bubble="solid"]
+    .message-bubble
+    .message-markdown
+    .markdown-code-block
+    .hljs {
+    --code-keyword: var(--attention);
   }
   .markdown-code-block {
     margin: 1em 0;
@@ -169,6 +202,7 @@
     border: 1px solid var(--line);
     border-radius: 12px;
     background: var(--raised);
+    color: var(--ink);
   }
   .markdown-code-header {
     display: flex;
@@ -184,11 +218,50 @@
     font-size: 0.75rem;
     overflow-wrap: anywhere;
   }
-  .markdown-code-header button {
+  .markdown-code-actions {
+    display: flex;
     flex-shrink: 0;
+    align-items: center;
+    gap: 6px;
+  }
+  .markdown-code-header button {
+    display: inline-flex;
+    flex-shrink: 0;
+    align-items: center;
+    gap: 5px;
     min-height: 36px;
     padding: 5px 10px;
     font-size: 0.75rem;
+  }
+  .markdown-code-body {
+    position: relative;
+  }
+  .markdown-code-body.is-collapsed pre {
+    max-height: calc(18 * 1.6em + 28px);
+    overflow-y: hidden;
+  }
+  .markdown-code-body.is-collapsed::after {
+    content: "";
+    position: absolute;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    height: 48px;
+    border-radius: 0 0 11px 11px;
+    background: linear-gradient(to bottom, transparent, var(--raised));
+    pointer-events: none;
+  }
+  .markdown-code-footer {
+    display: flex;
+    justify-content: center;
+    padding: 6px 12px 10px;
+    border-top: 1px solid var(--line);
+  }
+  .markdown-code-toggle {
+    min-height: 32px;
+    padding: 4px 12px;
+    font-size: 0.75rem;
+    color: var(--muted);
   }
   .message-markdown pre {
     margin: 0;
@@ -199,8 +272,68 @@
     overflow-wrap: normal;
     line-height: 1.6;
   }
+  .message-markdown pre.is-wrapped {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
   .message-markdown pre code {
     font-size: 0.875rem;
+  }
+  /* Calm placeholder while an agent-ui or wildbots-html fence streams in, before its closing fence arrives. */
+  .markdown-pending-card {
+    margin: 1em 0;
+    padding: 14px 16px;
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    background: var(--raised);
+  }
+  .markdown-pending-label {
+    font-size: 0.8125rem;
+    color: var(--muted);
+  }
+  .markdown-pending-bars {
+    display: grid;
+    gap: 8px;
+    margin-top: 10px;
+  }
+  .markdown-pending-bars span {
+    display: block;
+    height: 10px;
+    width: 78%;
+    border-radius: 6px;
+    background: linear-gradient(100deg, var(--rail) 30%, var(--surface) 50%, var(--rail) 70%);
+    background-size: 300% 100%;
+  }
+  .markdown-pending-bars span:last-child {
+    width: 52%;
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .markdown-pending-bars span {
+      animation: skeleton-sweep 1.6s ease-in-out infinite;
+    }
+  }
+  /* Inline first-party Markdown image thumbnail button (opens in-app lightbox). */
+  .markdown-inline-image {
+    display: inline-block;
+    max-width: min(100%, 420px);
+    padding: 0;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    background: var(--raised);
+    overflow: hidden;
+    cursor: zoom-in;
+    vertical-align: bottom;
+  }
+  .markdown-inline-image img {
+    display: block;
+    max-height: 360px;
+    max-width: 100%;
+    height: auto;
+    object-fit: contain;
+  }
+  .markdown-inline-image:focus-visible {
+    outline: 3px solid var(--accent);
+    outline-offset: 3px;
   }
   .markdown-copy-status {
     display: block;
@@ -314,7 +447,8 @@
     }
   }
   /* Highlighted code changes color only, never weight or size, so painting it moves nothing. */
-  .message-markdown .hljs {
+  .message-markdown .hljs,
+  .artifact-text-preview .hljs {
     --code-keyword: var(--accent);
     --code-string: var(--attention);
     --code-number: var(--danger);

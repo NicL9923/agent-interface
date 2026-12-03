@@ -234,12 +234,20 @@ struct MarkdownView: View {
   let text: String
   /// A reply still arriving: parsed from its last settled block and kept out of the shared caches.
   var streaming = false
+  /// Preserve single line breaks as hard breaks (used for 1:1 user chat messages).
+  var softBreaks = false
+  /// When true, hugs the content width instead of expanding to fill the column (used inside `PersonBubble`).
+  var hugsContent = false
   var body: some View {
     let parsed = streaming
-      ? MarkdownCache.shared.streamingBlocks(text) : (blocks: MarkdownCache.shared.blocks(text), settled: Int.max)
-    MarkdownBlocksView(blocks: parsed.blocks, settled: parsed.settled)
-      .frame(maxWidth: .infinity, alignment: .leading)
-      .markdownLinks()
+      ? MarkdownCache.shared.streamingBlocks(text)
+      : (blocks: MarkdownCache.shared.blocks(text, softBreaks: softBreaks), settled: Int.max)
+    let blocks = MarkdownBlocksView(blocks: parsed.blocks, settled: parsed.settled)
+    if hugsContent {
+      blocks.markdownLinks()
+    } else {
+      blocks.frame(maxWidth: .infinity, alignment: .leading).markdownLinks()
+    }
   }
 }
 extension View {
@@ -297,7 +305,7 @@ struct MarkdownBlockView: View {
   var body: some View {
     switch block {
     case .paragraph(let text):
-      Text(inline(text)).textSelection(.enabled).lineSpacing(4)
+      paragraphView(text)
     case .heading(let level, let text):
       Text(inline(text)).font(Self.headingFont(level)).textSelection(.enabled)
         .padding(.top, 4).accessibilityAddTraits(.isHeader)
@@ -314,6 +322,25 @@ struct MarkdownBlockView: View {
       Rectangle().fill(Palette.line).frame(height: 1).padding(.vertical, 4).accessibilityHidden(true)
     case .table(let table):
       MarkdownTableView(table: table)
+    }
+  }
+  @ViewBuilder private func paragraphView(_ text: String) -> some View {
+    let pieces = Markdown.paragraphPieces(text)
+    if pieces.count == 1, case .text(let only) = pieces[0] {
+      Text(inline(only)).textSelection(.enabled).lineSpacing(4)
+    } else {
+      VStack(alignment: .leading, spacing: 8) {
+        ForEach(Array(pieces.enumerated()), id: \.offset) { _, piece in
+          switch piece {
+          case .text(let chunk):
+            if !chunk.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+              Text(inline(chunk)).textSelection(.enabled).lineSpacing(4)
+            }
+          case .managedImage(let image):
+            MarkdownInlineImageView(image: image)
+          }
+        }
+      }
     }
   }
   private func inline(_ text: String) -> AttributedString {
@@ -417,36 +444,125 @@ struct MarkdownTableView: View {
     }
   }
 }
-/// A code block with the web's header: the language or "Code", and a copy button with a status.
+/// Inline thumbnail for a first-party `/api/files/...` Markdown image, opening in Quick Look on tap.
+struct MarkdownInlineImageView: View {
+  var image: Markdown.ManagedImage
+  @Environment(AppStore.self) private var store: AppStore?
+  @Environment(\.zoomNamespace) private var zoomNamespace
+  @Environment(\.openManagedFile) private var openManagedFile
+  var body: some View {
+    let fileId = image.fileId
+    let sourceId = fileId.map { "md-file-\($0)" } ?? "md-file"
+    Button {
+      guard let fileId else { return }
+      let file = store?.conversation?.files.first { $0.id == fileId }
+        ?? FileRef(id: fileId, name: image.alt.isEmpty ? "Image" : image.alt, mime: "image/png", url: image.path)
+      if let openManagedFile {
+        openManagedFile(file, sourceId)
+      } else {
+        store?.open(file, sourceId: sourceId)
+      }
+    } label: {
+      AuthenticatedImage(path: image.path)
+        .scaledToFit()
+        .frame(maxHeight: 260)
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Palette.line))
+    }
+    .buttonStyle(.plain)
+    .disabled(fileId == nil)
+    .zoomSource(id: sourceId, in: zoomNamespace)
+    .accessibilityLabel(image.alt.isEmpty ? "View image" : "View image: \(image.alt)")
+    .accessibilityHint("Download and preview this image in Quick Look.")
+  }
+}
+
+/// A code block with the web's header: the language or "Code", wrap toggle, copy feedback, and
+/// collapse/expand for long finished blocks.
 struct MarkdownCodeBlock: View {
   // Apply the design to the Font value so the app's rounded design cannot replace it.
   static let codeFont: Font = .footnote.monospaced()
+  static let collapseLineThreshold = 24
+  static let collapsedPreviewLines = 18
+
+  static func lineCount(_ code: String) -> Int {
+    guard !code.isEmpty else { return 0 }
+    let trimmed = code.hasSuffix("\n") ? String(code.dropLast()) : code
+    return trimmed.split(separator: "\n", omittingEmptySubsequences: false).count
+  }
+
+  static func isCollapsible(_ code: String, settled: Bool) -> Bool {
+    settled && lineCount(code) > collapseLineThreshold
+  }
+
+  static func previewText(_ code: String, maxLines: Int = collapsedPreviewLines) -> String {
+    let lines = code.split(separator: "\n", omittingEmptySubsequences: false)
+    guard lines.count > maxLines else { return code }
+    return lines.prefix(maxLines).joined(separator: "\n")
+  }
+
   var code: String
   var language: String?
   @Environment(\.colorScheme) private var scheme
   @Environment(\.markdownSettled) private var settled
   @State private var copied = false
+  @State private var copyResetTask: Task<Void, Never>?
+  @State private var wrapped = false
+  @State private var expanded = false
+
+  private var lines: Int { Self.lineCount(code) }
+  private var collapsible: Bool { Self.isCollapsible(code, settled: settled) }
+  private var collapsed: Bool { collapsible && !expanded }
+
   var body: some View {
+    let displayCode = collapsed ? Self.previewText(code) : code
     VStack(alignment: .leading, spacing: 0) {
-      HStack(spacing: 12) {
+      HStack(spacing: 10) {
         Text(language ?? "Code").font(.caption).foregroundStyle(Palette.muted).lineLimit(1)
         Spacer()
-        Button("Copy code", systemImage: "doc.on.doc", action: copy).font(.caption)
+        Button(wrapped ? "Unwrap" : "Wrap", systemImage: wrapped ? "arrow.left.and.right" : "arrow.turn.down.left") {
+          wrapped.toggle()
+        }.font(.caption).accessibilityIdentifier("codeWrapToggle")
+        Button(copied ? "Copied" : "Copy code", systemImage: copied ? "checkmark" : "doc.on.doc", action: copy)
+          .font(.caption).accessibilityIdentifier("codeCopyButton")
       }.padding(.horizontal, 12).padding(.vertical, 8)
       Rectangle().fill(Palette.line).frame(height: 1)
-      ScrollView(.horizontal) {
-        // Colored once the block can no longer change; a block still streaming stays plain.
-        Group {
-          if let colored = MarkdownCache.shared.highlighted(code, language: language, settled: settled, style: CodeTheme.style) {
-            Text(colored)
-          } else { Text(code) }
-        }.font(Self.codeFont).textSelection(.enabled).padding(14)
+      ZStack(alignment: .bottom) {
+        if wrapped {
+          codeText(displayCode)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(14)
+        } else {
+          ScrollView(.horizontal) {
+            codeText(displayCode).padding(14)
+          }
+        }
+        if collapsed {
+          LinearGradient(colors: [.clear, Palette.raised(scheme)], startPoint: .top, endPoint: .bottom)
+            .frame(height: 44)
+            .allowsHitTesting(false)
+        }
       }.accessibilityLabel(language.map { "\($0) code block" } ?? "Code block")
+      if collapsible {
+        Rectangle().fill(Palette.line).frame(height: 1)
+        Button {
+          expanded.toggle()
+        } label: {
+          Text(expanded ? "Collapse" : "Expand (\(lines) lines)")
+            .font(.caption.weight(.medium))
+            .foregroundStyle(Palette.muted)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 8)
+            .contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityIdentifier("codeCollapseToggle")
+      }
       if copied {
         Text("Code copied.").font(.caption).foregroundStyle(Palette.muted).padding([.horizontal, .bottom], 14)
       }
     }.background(Palette.raised(scheme), in: RoundedRectangle(cornerRadius: 12))
       .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Palette.line))
+      .onDisappear { copyResetTask?.cancel() }
       .draggable(code) {
         Text(String(code.prefix(120)))
           .font(Self.codeFont)
@@ -455,10 +571,26 @@ struct MarkdownCodeBlock: View {
           .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
       }
   }
+
+  @ViewBuilder private func codeText(_ value: String) -> some View {
+    // Colored once the block can no longer change; a block still streaming stays plain.
+    Group {
+      if let colored = MarkdownCache.shared.highlighted(value, language: language, settled: settled, style: CodeTheme.style) {
+        Text(colored)
+      } else { Text(value) }
+    }.font(Self.codeFont).textSelection(.enabled)
+  }
+
   private func copy() {
     UIPasteboard.general.string = code
     copied = true
     AccessibilityNotification.Announcement("Code copied.").post()
+    copyResetTask?.cancel()
+    copyResetTask = Task { @MainActor in
+      try? await Task.sleep(for: .seconds(2))
+      guard !Task.isCancelled else { return }
+      copied = false
+    }
   }
 }
 

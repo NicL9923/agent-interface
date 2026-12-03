@@ -284,7 +284,7 @@ struct AttachmentUpload: Identifiable {
     }
   }
 }
-struct FileRef: Codable, Identifiable, Equatable {
+struct FileRef: Codable, Identifiable, Equatable, Hashable {
   var id: String
   var name: String
   var mime: String

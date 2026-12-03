@@ -685,7 +685,11 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
     setDraft((previous) => ({
       ...previous,
       dirty: true,
-      text: previous.text.trim() ? `${previous.text.trimEnd()}\n\n${text}` : text,
+      text: text
+        ? previous.text.trim()
+          ? `${previous.text.trimEnd()}\n\n${text}`
+          : text
+        : previous.text,
       attachments: [
         ...previous.attachments,
         ...added.filter((file) => !previous.attachments.some((kept) => kept.id === file.id)),
@@ -1031,6 +1035,7 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
               onScroll={scrolled}
               onRoutineResults={openRoutineRun}
               onHideRoutineRuns={hideRoutineRuns}
+              readThroughAt={readThrough[botId]}
               computerOpen={panel?.kind === "computer"}
               reviewed={reviewed}
               onDraft={addToDraft}

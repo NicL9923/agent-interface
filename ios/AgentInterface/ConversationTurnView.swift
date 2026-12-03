@@ -66,16 +66,27 @@ struct TranscriptTurns: View, Equatable {
   /// Each reply's file chips and each revised email draft, by message; see AppStore.replyFiles.
   var replyFiles: [String: [Artifact]] = [:]
   var revisions: [String: DraftRevision] = [:]
+  /// Visit-stable unread boundary captured when opening the chat; nil when nothing is unread.
+  var unreadAnchor: TranscriptUnreadAnchor? = nil
   /// One keyed list, so an opened run card stays open when a new turn lands after it.
   private enum Row: Identifiable {
-    case run(RoutineRun), turn(ConversationTurn)
-    var id: String { switch self { case .run(let run): run.key; case .turn(let turn): turn.id } }
+    case run(RoutineRun), day(TranscriptDateDivider), unread, turn(ConversationTurn)
+    var id: String {
+      switch self {
+      case .run(let run): run.key
+      case .day(let divider): "day-" + divider.key
+      case .unread: "unread-divider"
+      case .turn(let turn): turn.id
+      }
+    }
   }
   private var rows: [Row] {
-    guard !runSlots.isEmpty else { return turns.map(Row.turn) }
+    let plan = TranscriptDividers.plan(turns: turns, unreadAnchor: unreadAnchor)
     var rows: [Row] = []
     for (index, turn) in turns.enumerated() {
       if index < runSlots.count { rows += runSlots[index].map(Row.run) }
+      if index < plan.days.count, let divider = plan.days[index] { rows.append(.day(divider)) }
+      if plan.unreadIndex == index { rows.append(.unread) }
       rows.append(.turn(turn))
     }
     if turns.count < runSlots.count { rows += runSlots[turns.count].map(Row.run) }
@@ -91,6 +102,10 @@ struct TranscriptTurns: View, Equatable {
           delivery: turn.messages.contains { $0.id == delivery?.id } ? delivery : nil, live: turn.id == liveTurn,
           files: replyFiles.filter { ids.contains($0.key) },
           revisions: revisions.filter { ids.contains(String($0.key.prefix { $0 != "\n" })) })
+      case .day(let divider):
+        TranscriptDayDividerView(divider: divider)
+      case .unread:
+        TranscriptUnreadDividerView()
       case .run(let run):
         RoutineRunCard(run: run, botId: botId).id(run.key)
       }

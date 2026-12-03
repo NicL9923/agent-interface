@@ -118,6 +118,7 @@ struct ReplySegment: Identifiable {
     case block(MarkdownBlock, settled: Bool)
     case inline(InlineDocument)
     case cards([ReplyCard])
+    case pendingCard(PendingCardKind)
   }
   var id: Int
   var kind: Kind
@@ -127,11 +128,12 @@ struct ReplySegment: Identifiable {
 enum ReplyBubbles {
   /// Prose sits in a bubble. Everything else, including any block a later parser adds, stays out. A
   /// list or quote is prose only when everything inside it is, so one holding a code block, table or
-  /// rule renders full width as in the classic style, its structure intact. Images are inline links
-  /// in this parser, so they stay prose.
+  /// rule renders full width as in the classic style, its structure intact. A paragraph holding only
+  /// managed `/api/files/...` images is media and stands outside the bubble, as on the web.
   static func isProse(_ block: MarkdownBlock) -> Bool {
     switch block {
-    case .paragraph, .heading: true
+    case .paragraph(let text): !Markdown.isOnlyManagedImages(text)
+    case .heading: true
     case .list(let list): list.items.allSatisfy { $0.blocks.allSatisfy(isProse) }
     case .quote(let blocks): blocks.allSatisfy(isProse)
     case .code, .rule, .table: false
@@ -163,6 +165,7 @@ enum ReplyBubbles {
         }
         closeRun()
       }
+      if let pending = part.pending { add(.pendingCard(pending)) }
       if let inline = part.inline { add(.inline(inline)) }
       if let cards = part.cards { add(.cards(cards)) }
     }
@@ -268,6 +271,7 @@ struct BubbledReplyView: View {
             .frame(maxWidth: .infinity, alignment: .leading).markdownLinks()
         case .inline(let inline): InlineUiView(document: inline)
         case .cards(let cards): ForEach(cards) { card in InteractiveReplyCard(card: card, messageId: messageId) }
+        case .pendingCard(let kind): PendingCardPlaceholderView(kind: kind)
         }
       }
     }.frame(maxWidth: .infinity, alignment: .leading)

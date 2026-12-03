@@ -54,6 +54,11 @@ struct UnreadChats: Equatable {
   func unread(_ bot: Bot, open: String?) -> Bool {
     bot.unread == true && bot.id != open && seen[bot.id] != (bot.lastMessage?.at ?? "")
   }
+  /// The latest message timestamp seen in this session for `botId`, if recorded and non-empty.
+  func seenAt(_ botId: String) -> String? {
+    guard let value = seen[botId], !value.isEmpty else { return nil }
+    return value
+  }
 }
 
 /// One shared minute tick for every time label on a screen, instead of a timeline per row.
