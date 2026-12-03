@@ -447,6 +447,7 @@ struct ConversationView: View {
           readThroughAt: store.readHere.seenAt(id))
         following = true
         placed = false
+        earlierEdgeVisible = false
         unseen = 0
         visibleMessage = nil
         openingCard = nil
@@ -603,10 +604,15 @@ struct ConversationView: View {
         Text(store.loadingEarlier ? "Loading earlier messages…" : earlierFailed ? "Try loading earlier messages again" : "Show earlier messages")
       }
     }.buttonStyle(.bordered).disabled(store.loadingEarlier || !store.connected).frame(maxWidth: .infinity)
-      .onGeometryChange(for: Bool.self) { geometry in geometry.frame(in: .named("transcript")).maxY >= -600 } action: { earlierEdgeVisible = $0 }
-      .task(id: "\(store.conversation?.earlier ?? 0):\(earlierEdgeVisible):\(placed)") {
+      .onGeometryChange(for: Bool.self) { geometry in geometry.frame(in: .named("transcript")).maxY >= -600 } action: {
+        earlierEdgeVisible = $0
+        if !$0 && atEnd && following && store.conversation != nil { placed = true }
+      }
+      .task(id: "\(store.conversation?.earlier ?? 0):\(earlierEdgeVisible):\(placed):\(following)") {
         // A failed page waits for the button, as on the web, instead of retrying on every scroll.
-        guard earlierEdgeVisible, placed, !earlierFailed, store.connected, !store.loadingEarlier else { return }
+        // Auto-paging runs only once the reader has scrolled away from the bottom (`!following`),
+        // never while opening at the latest message.
+        guard earlierEdgeVisible, placed, !following, !earlierFailed, store.connected, !store.loadingEarlier else { return }
         loadEarlier(proxy)
       }
   }
@@ -655,7 +661,7 @@ struct ConversationView: View {
     if atLatest != atEnd { atEnd = atLatest }
     // History pages in only once the opened chat is seen at its end, not while it is still at
     // the top waiting for the first scroll.
-    if atLatest && following && store.conversation != nil { placed = true }
+    if atLatest && following && store.conversation != nil && !earlierEdgeVisible { placed = true }
     if next.height != previous.height {
       if following { scrollToLatest(proxy) }
       // A reloaded window can finish its layout after the scroll to the found message.
