@@ -66,16 +66,29 @@ struct TranscriptTurns: View, Equatable {
   /// Each reply's file chips and each revised email draft, by message; see AppStore.replyFiles.
   var replyFiles: [String: [Artifact]] = [:]
   var revisions: [String: DraftRevision] = [:]
+  /// When a step in `WorkTapeView` is tapped, opens the matching turn's work disclosure and tool call.
+  var inspectedToolCall: InspectedToolCall? = nil
+  /// Visit-stable unread boundary captured when opening the chat; nil when nothing is unread.
+  var unreadAnchor: TranscriptUnreadAnchor? = nil
   /// One keyed list, so an opened run card stays open when a new turn lands after it.
   private enum Row: Identifiable {
-    case run(RoutineRun), turn(ConversationTurn)
-    var id: String { switch self { case .run(let run): run.key; case .turn(let turn): turn.id } }
+    case run(RoutineRun), day(TranscriptDateDivider), unread, turn(ConversationTurn)
+    var id: String {
+      switch self {
+      case .run(let run): run.key
+      case .day(let divider): "day-" + divider.key
+      case .unread: "unread-divider"
+      case .turn(let turn): turn.id
+      }
+    }
   }
   private var rows: [Row] {
-    guard !runSlots.isEmpty else { return turns.map(Row.turn) }
+    let plan = TranscriptDividers.plan(turns: turns, unreadAnchor: unreadAnchor)
     var rows: [Row] = []
     for (index, turn) in turns.enumerated() {
       if index < runSlots.count { rows += runSlots[index].map(Row.run) }
+      if index < plan.days.count, let divider = plan.days[index] { rows.append(.day(divider)) }
+      if plan.unreadIndex == index { rows.append(.unread) }
       rows.append(.turn(turn))
     }
     if turns.count < runSlots.count { rows += runSlots[turns.count].map(Row.run) }
@@ -90,7 +103,12 @@ struct TranscriptTurns: View, Equatable {
         ConversationTurnView(turn: turn, advanced: advanced,
           delivery: turn.messages.contains { $0.id == delivery?.id } ? delivery : nil, live: turn.id == liveTurn,
           files: replyFiles.filter { ids.contains($0.key) },
-          revisions: revisions.filter { ids.contains(String($0.key.prefix { $0 != "\n" })) })
+          revisions: revisions.filter { ids.contains(String($0.key.prefix { $0 != "\n" })) },
+          inspectedCall: inspectedToolCall?.turnId == turn.id ? inspectedToolCall : nil)
+      case .day(let divider):
+        TranscriptDayDividerView(divider: divider)
+      case .unread:
+        TranscriptUnreadDividerView()
       case .run(let run):
         RoutineRunCard(run: run, botId: botId).id(run.key)
       }
@@ -106,10 +124,12 @@ struct ConversationTurnView: View, Equatable {
   /// File chips by reply, and revised email drafts, for this turn's messages only.
   var files: [String: [Artifact]] = [:]
   var revisions: [String: DraftRevision] = [:]
+  var inspectedCall: InspectedToolCall? = nil
+  @State private var workExpanded = false
   @Environment(\.transcriptConnected) private var connected
   @Environment(\.transcriptRecipient) private var recipient
   nonisolated static func == (a: Self, b: Self) -> Bool {
-    a.turn == b.turn && a.advanced == b.advanced && a.delivery == b.delivery && a.live == b.live && a.files == b.files && a.revisions == b.revisions
+    a.turn == b.turn && a.advanced == b.advanced && a.delivery == b.delivery && a.live == b.live && a.files == b.files && a.revisions == b.revisions && a.inspectedCall == b.inspectedCall
   }
   var body: some View {
     let visible = turn.displayMessages.filter { $0.isConversationVisible || $0.isAgentExchange }
@@ -135,17 +155,47 @@ struct ConversationTurnView: View, Equatable {
   /// All of a turn's intermediate work behind one row, so the conversation reads as messages.
   /// Expanded, it shows the grouped views as they were: reasoning, tool calls and each activity group.
   private var work: some View {
-    DisclosureGroup {
+    let hasSpecificCall = inspectedCall.map { target in
+      turn.intermediateGroups.contains { group in group.messages.contains { $0.toolCall?.id == target.callId } }
+    } ?? false
+    return DisclosureGroup(isExpanded: $workExpanded) {
       VStack(alignment: .leading, spacing: 12) {
         if advanced && !turn.reasoning.isEmpty { reasoning }
-        ForEach(turn.intermediateGroups) { activityGroup($0) }
+        ForEach(turn.intermediateGroups) { group in
+          ActivityGroupDisclosure(
+            group: group,
+            advanced: advanced,
+            connected: connected,
+            recipient: recipient,
+            inspectedCall: inspectedCall,
+            expandAllFallback: inspectedCall != nil && !hasSpecificCall
+          )
+        }
       }
     } label: {
       WorkLabel(summary: WorkSummary(turn), live: live, connected: connected)
     }.font(.subheadline).disclosureIdentifier("turnWork")
+      .id("turn-work-\(turn.id)")
+      .onChange(of: inspectedCall, initial: true) { _, target in
+        if target?.turnId == turn.id { workExpanded = true }
+      }
   }
-  private func activityGroup(_ group: CoordinationGroup) -> some View {
-    DisclosureGroup {
+  private var reasoning: some View {
+    ReasoningDisclosure(parts: turn.reasoning)
+  }
+}
+
+private struct ActivityGroupDisclosure: View {
+  var group: CoordinationGroup
+  var advanced: Bool
+  var connected: Bool
+  var recipient: String
+  var inspectedCall: InspectedToolCall?
+  var expandAllFallback: Bool
+  @State private var expanded = false
+
+  var body: some View {
+    DisclosureGroup(isExpanded: $expanded) {
       ForEach(group.messages) { message in
         activityRow(message)
         ForEach(message.files ?? []) { FileAttachmentView(file: $0) }
@@ -159,13 +209,23 @@ struct ConversationTurnView: View, Equatable {
         }
       }
     }.disclosureIdentifier(group.id)
+      .onChange(of: inspectedCall, initial: true) { _, target in
+        guard let target else { return }
+        if expandAllFallback || group.messages.contains(where: { $0.toolCall?.id == target.callId }) {
+          expanded = true
+        }
+      }
   }
   /// As the web's ToolCalls: an agent exchange first, then a tool call, then other activity.
   @ViewBuilder private func activityRow(_ message: Message) -> some View {
     if message.isAgentExchange {
       AgentExchangeView(message: message, recipient: recipient)
     } else if let call = message.toolCall {
-      if advanced { ToolActivityView(message: message) } else { ActionReceiptView(call: call) }
+      if advanced {
+        ToolActivityView(message: message, inspectedCall: inspectedCall)
+      } else {
+        ActionReceiptView(call: call, inspectedCall: inspectedCall)
+      }
     } else {
       DisclosureGroup(activityTitle(message)) {
         ToolOutputView(text: message.text.isEmpty ? "The tool exposed no result." : message.text)
@@ -177,9 +237,6 @@ struct ConversationTurnView: View, Equatable {
     let title = message.presentationOrigin?.title ?? message.toolName ?? message.activityGroup
     let time = message.createdAt.map { When.format($0, inline: true) } ?? ""
     return time.isEmpty ? title : "\(title) · \(time)"
-  }
-  private var reasoning: some View {
-    ReasoningDisclosure(parts: turn.reasoning)
   }
 }
 /// A turn's reasoning parts in one disclosure, as plain paragraphs, counted when there are several.
@@ -415,6 +472,71 @@ enum RetryTurn {
   static let refusedNotice = "The server didn't take the retry."
   static let checkingNotice = "Checking whether the retry arrived…"
   static let unconfirmedNotice = "The server hasn't confirmed the retry yet. It's being checked and won't be sent again. If it never arrives, send the message again from the message box."
+}
+
+/// The latest settled assistant reply that can be regenerated ("Try again"), paired with the
+/// preceding human prompt, matching `regenerateTarget` in `src/app/transcript-logic.ts`.
+enum RegenerateReply {
+  struct Target: Equatable {
+    var replyId: String
+    var prompt: Message
+  }
+  static func target(_ conversation: Conversation) -> Target? {
+    guard conversation.activity.state == .idle || conversation.activity.state == .done else { return nil }
+    var replyIndex: Int?
+    for index in conversation.messages.indices.reversed() {
+      let message = conversation.messages[index]
+      if message.role == "tool" || message.isProgressLine || message.isInternalActivity || message.isToolActivity { continue }
+      if message.id.hasSuffix("-inflight") { return nil }
+      if message.role == "assistant", !message.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        replyIndex = index
+        break
+      }
+      if message.isHumanMessage { return nil }
+    }
+    guard let replyIndex else { return nil }
+    for index in (0..<replyIndex).reversed() {
+      let candidate = conversation.messages[index]
+      if candidate.isHumanMessage, !candidate.id.hasSuffix("-inflight"),
+        !candidate.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !(candidate.files ?? []).isEmpty
+      {
+        return Target(replyId: conversation.messages[replyIndex].id, prompt: candidate)
+      }
+    }
+    return nil
+  }
+}
+
+/// Lightweight message and context size summary for the open conversation, matching
+/// `conversationContextSummary` in `src/app/transcript-logic.ts`.
+struct ConversationContextSummary: Equatable {
+  var loaded: Int
+  var total: Int
+  var earlier: Int
+  var words: Int
+  var chars: Int
+  init(_ conversation: Conversation) {
+    var loaded = 0
+    var words = 0
+    var chars = 0
+    for message in conversation.messages {
+      if message.role == "tool" || message.isProgressLine || message.isInternalActivity || message.isToolActivity
+        || message.id.hasSuffix("-inflight")
+      { continue }
+      loaded += 1
+      let text = message.text.trimmingCharacters(in: .whitespacesAndNewlines)
+      if !text.isEmpty {
+        chars += text.utf16.count
+        words += text.split(whereSeparator: \.isWhitespace).count
+      }
+    }
+    let earlier = conversation.earlier ?? 0
+    self.loaded = loaded
+    self.earlier = earlier
+    self.total = loaded + earlier
+    self.words = words
+    self.chars = chars
+  }
 }
 
 private struct DisclosureIdentifierKey: EnvironmentKey { static let defaultValue: String? = nil }

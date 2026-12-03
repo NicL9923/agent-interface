@@ -10,12 +10,82 @@ import {
   conversationArtifacts,
   fileKind,
   fileTypeNames as typeNames,
+  replyArtifacts,
   type Artifact,
   type FileKind,
 } from "../shared/artifacts";
 import type { Bot, Conversation, FileRef } from "../shared/types";
 import { Icon } from "./Icon";
+import { MessageMarkdown, loadCodeHighlighter } from "./MessageMarkdown";
 import { cn } from "../lib/utils";
+
+const extensionLanguage: Record<string, string> = {
+  ts: "typescript",
+  mts: "typescript",
+  cts: "typescript",
+  tsx: "typescript",
+  js: "javascript",
+  mjs: "javascript",
+  cjs: "javascript",
+  jsx: "javascript",
+  json: "json",
+  jsonc: "json",
+  json5: "json",
+  py: "python",
+  swift: "swift",
+  rs: "rust",
+  go: "go",
+  java: "java",
+  kt: "kotlin",
+  kts: "kotlin",
+  rb: "ruby",
+  php: "php",
+  c: "c",
+  h: "c",
+  cpp: "cpp",
+  cc: "cpp",
+  cxx: "cpp",
+  hpp: "cpp",
+  css: "css",
+  scss: "css",
+  less: "css",
+  html: "xml",
+  htm: "xml",
+  xml: "xml",
+  svg: "xml",
+  plist: "xml",
+  yml: "yaml",
+  yaml: "yaml",
+  toml: "ini",
+  ini: "ini",
+  sh: "bash",
+  bash: "bash",
+  zsh: "bash",
+  sql: "sql",
+  diff: "diff",
+  patch: "diff",
+  md: "markdown",
+  markdown: "markdown",
+};
+
+/** Determines a highlight.js language from a file's extension or MIME type. */
+export function artifactLanguage(file: Pick<FileRef, "name" | "mime">): string | undefined {
+  const dot = file.name.lastIndexOf(".");
+  if (dot > 0 && dot < file.name.length - 1) {
+    const ext = file.name.slice(dot + 1).toLowerCase();
+    if (Object.hasOwn(extensionLanguage, ext)) return extensionLanguage[ext];
+  }
+  const mime = file.mime.split(";", 1)[0]?.trim().toLowerCase();
+  if (mime === "application/json") return "json";
+  if (mime === "text/markdown") return "markdown";
+  return undefined;
+}
+
+/** Whether a text artifact should offer a Markdown Preview / Source toggle. */
+export function isMarkdownArtifact(file: Pick<FileRef, "name" | "mime">): boolean {
+  const mime = file.mime.split(";", 1)[0]?.trim().toLowerCase();
+  return mime === "text/markdown" || /\.(?:md|markdown)$/i.test(file.name);
+}
 
 const kinds: { value: FileKind | "all"; label: string }[] = [
   { value: "all", label: "All types" },
@@ -75,10 +145,14 @@ export function ArtifactsButton({
   bot,
   conversation,
   unavailable = false,
+  onJumpToMessage,
+  onAttachToDraft,
 }: {
   bot: Bot;
   conversation?: ConversationWindow | null;
   unavailable?: boolean;
+  onJumpToMessage?: (messageId: string) => void;
+  onAttachToDraft?: (file: FileRef) => void;
 }) {
   const [open, setOpen] = useState(false);
   const current = conversation?.botId === bot.id ? conversation : undefined;
@@ -112,6 +186,8 @@ export function ArtifactsButton({
           bot={bot}
           conversation={conversation}
           unavailable={unavailable}
+          onJumpToMessage={onJumpToMessage}
+          onAttachToDraft={onAttachToDraft}
           onClose={() => setOpen(false)}
         />
       )}
@@ -128,12 +204,16 @@ export function ArtifactsPanel({
   conversation,
   unavailable = false,
   focus,
+  onJumpToMessage,
+  onAttachToDraft,
   onClose,
 }: {
   bot: Pick<Bot, "id" | "name">;
   conversation?: ConversationWindow | null;
   unavailable?: boolean;
   focus?: string;
+  onJumpToMessage?: (messageId: string) => void;
+  onAttachToDraft?: (file: FileRef) => void;
   onClose: () => void;
 }) {
   const current = conversation?.botId === bot.id ? conversation : undefined;
@@ -141,7 +221,27 @@ export function ArtifactsPanel({
   // chips use. Opening the list again retries a failed read.
   const earlier = useEarlierFiles(bot.id, current, true, true);
   const older = earlier.messages;
-  const artifacts = useMemo(() => artifactsFor(current, older), [current, older]);
+  const artifacts = useMemo(() => {
+    const listed = artifactsFor(current, older);
+    if (!current) return listed;
+    // Map tool-only artifacts to their visible reply row when available, so Jump to message lands
+    // directly on the conversation turn's reply.
+    const chips = replyArtifacts(current.messages, listed, older ?? []);
+    const replyByFile = new Map<string, string>();
+    for (const [replyId, items] of chips) {
+      for (const item of items) replyByFile.set(item.file.id, replyId);
+    }
+    const toolIds = new Set(
+      current.messages.filter((message) => message.role === "tool").map((message) => message.id),
+    );
+    return listed.map((artifact) => {
+      const replyId = replyByFile.get(artifact.file.id);
+      if (replyId && (!artifact.messageId || toolIds.has(artifact.messageId))) {
+        return { ...artifact, messageId: replyId };
+      }
+      return artifact;
+    });
+  }, [current, older]);
   return (
     <ArtifactsView
       bot={bot}
@@ -158,6 +258,8 @@ export function ArtifactsPanel({
               : undefined
       }
       unavailable={unavailable}
+      onJumpToMessage={onJumpToMessage}
+      onAttachToDraft={onAttachToDraft}
       onClose={onClose}
     />
   );
@@ -170,6 +272,8 @@ function ArtifactsView({
   earlier,
   unavailable,
   focus,
+  onJumpToMessage,
+  onAttachToDraft,
   onClose,
 }: {
   bot: Pick<Bot, "id" | "name">;
@@ -178,6 +282,8 @@ function ArtifactsView({
   earlier?: "loading" | "failed";
   unavailable: boolean;
   focus?: string;
+  onJumpToMessage?: (messageId: string) => void;
+  onAttachToDraft?: (file: FileRef) => void;
   onClose: () => void;
 }) {
   const titleId = useId();
@@ -348,6 +454,9 @@ function ArtifactsView({
             <ArtifactDetail
               key={`${selected.file.id}:${selected.file.url}:${selected.file.mime}`}
               artifact={selected}
+              onJumpToMessage={onJumpToMessage}
+              onAttachToDraft={onAttachToDraft}
+              onClose={onClose}
             />
           )}
         </div>
@@ -356,8 +465,18 @@ function ArtifactsView({
   );
 }
 
-function ArtifactDetail({ artifact }: { artifact: Artifact }) {
-  const { file, source } = artifact;
+function ArtifactDetail({
+  artifact,
+  onJumpToMessage,
+  onAttachToDraft,
+  onClose,
+}: {
+  artifact: Artifact;
+  onJumpToMessage?: (messageId: string) => void;
+  onAttachToDraft?: (file: FileRef) => void;
+  onClose: () => void;
+}) {
+  const { file, source, messageId } = artifact;
   const url = managedFileUrl(file);
   const external = url ? undefined : sourceUrl(file);
   const linkClass =
@@ -374,7 +493,7 @@ function ArtifactDetail({ artifact }: { artifact: Artifact }) {
           {fileSize(file.size) && ` · ${fileSize(file.size)}`}
         </p>
       </header>
-      <div className="artifact-preview flex min-h-[100px] flex-[1_0_auto] flex-col items-center justify-center gap-3 px-6 py-3 has-[.artifact-text-preview]:justify-start phone:pr-[max(18px,env(safe-area-inset-right))] phone:pl-[max(18px,env(safe-area-inset-left))] [&>audio]:w-full [&>audio]:max-w-[440px] [&>img]:block [&>img]:max-h-[360px] [&>img]:max-w-full [&>img]:rounded-lg [&>img]:object-contain phone:[&>img]:max-h-[240px] [&>video]:block [&>video]:max-h-[360px] [&>video]:max-w-full [&>video]:rounded-lg [&>video]:object-contain phone:[&>video]:max-h-[240px] [&_p]:text-sm [&_p]:leading-[1.6] [&_p]:text-muted-text [&_p]:[overflow-wrap:anywhere]">
+      <div className="artifact-preview flex min-h-[100px] flex-[1_0_auto] flex-col items-center justify-center gap-3 px-6 py-3 has-[.artifact-pdf-preview]:justify-start has-[.artifact-text-preview]:justify-start phone:pr-[max(18px,env(safe-area-inset-right))] phone:pl-[max(18px,env(safe-area-inset-left))] [&>audio]:w-full [&>audio]:max-w-[440px] [&>img]:block [&>img]:max-h-[360px] [&>img]:max-w-full [&>img]:rounded-lg [&>img]:object-contain phone:[&>img]:max-h-[240px] [&>video]:block [&>video]:max-h-[360px] [&>video]:max-w-full [&>video]:rounded-lg [&>video]:object-contain phone:[&>video]:max-h-[240px] [&_p]:text-sm [&_p]:leading-[1.6] [&_p]:text-muted-text [&_p]:[overflow-wrap:anywhere]">
         {!url ? (
           <p>
             {external
@@ -386,6 +505,30 @@ function ArtifactDetail({ artifact }: { artifact: Artifact }) {
         )}
       </div>
       <div className="artifact-actions flex shrink-0 flex-wrap gap-2.5 px-6 pt-4 pb-[22px] phone:pt-3 phone:pr-[max(18px,env(safe-area-inset-right))] phone:pb-[18px] phone:pl-[max(18px,env(safe-area-inset-left))]">
+        {messageId && onJumpToMessage && (
+          <Button
+            type="button"
+            className={cn(linkClass, "artifact-jump-button bg-transparent")}
+            onClick={() => {
+              onJumpToMessage(messageId);
+              onClose();
+            }}
+          >
+            <Icon name="up" size={17} /> Jump to message
+          </Button>
+        )}
+        {onAttachToDraft && (
+          <Button
+            type="button"
+            className={cn(linkClass, "artifact-attach-button bg-transparent")}
+            onClick={() => {
+              onAttachToDraft(file);
+              onClose();
+            }}
+          >
+            <Icon name="attach" size={17} /> Attach to draft
+          </Button>
+        )}
         {url && (
           <>
             <a className={linkClass} href={url} download={file.name}>
@@ -424,9 +567,15 @@ function FilePreview({ file, url }: { file: FileRef; url: string }) {
   if (kind === "text") return <TextPreview file={file} url={url} />;
   if (kind === "document")
     return (
-      <div className="artifact-placeholder max-w-[340px] text-center [&>.icon]:mx-auto [&>.icon]:mb-4 [&>.icon]:text-muted-text">
-        <Icon name="file" size={48} />
-        <p>Open this PDF in a new tab to view the document, or download a copy.</p>
+      <div className="artifact-pdf-preview flex w-full flex-col gap-2 self-stretch">
+        <iframe
+          src={url}
+          title={`Preview of ${file.name}`}
+          className="h-[min(420px,52dvh)] w-full rounded-[10px] border border-line bg-raised"
+        />
+        <p className="m-0 text-xs text-muted-text">
+          If the PDF does not display inline, use Open file or Download below.
+        </p>
       </div>
     );
   if (kind === "other")
@@ -556,6 +705,47 @@ function TextPreview({ file, url }: { file: FileRef; url: string }) {
     errorMessage: (cause) =>
       cause instanceof Error ? cause.message : "The preview could not be loaded.",
   });
+  const markdown = isMarkdownArtifact(file);
+  const language = artifactLanguage(file);
+  const [mode, setMode] = useState<"preview" | "source">(markdown ? "preview" : "source");
+  const [html, setHtml] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
+  const [copyStatus, setCopyStatus] = useState("");
+  const copyTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const text = preview.data?.text ?? "";
+
+  useEffect(() => () => clearTimeout(copyTimer.current), []);
+  useEffect(() => {
+    if (!preview.data || !language || !text || (markdown && mode === "preview")) {
+      setHtml(null);
+      return;
+    }
+    const controller = new AbortController();
+    loadCodeHighlighter().then(
+      (module) => {
+        if (!controller.signal.aborted) setHtml(module.highlight(text, language));
+      },
+      () => {
+        /* Plain text still reads fine. */
+      },
+    );
+    return () => {
+      controller.abort();
+    };
+  }, [preview.data, text, language, markdown, mode]);
+
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(true);
+      setCopyStatus("Contents copied.");
+      clearTimeout(copyTimer.current);
+      copyTimer.current = setTimeout(() => setCopied(false), 2000);
+    } catch {
+      setCopyStatus("Couldn't copy. Select the text and copy it manually.");
+    }
+  }
+
   return preview.error ? (
     <div className="artifact-preview-error w-full [&_p]:!text-danger" role="alert">
       <p>{preview.error}</p>
@@ -564,13 +754,83 @@ function TextPreview({ file, url }: { file: FileRef; url: string }) {
   ) : !preview.data ? (
     <p role="status">Loading preview…</p>
   ) : (
-    <div className="artifact-text-preview w-full self-stretch">
-      <pre
-        aria-label={`Contents of ${file.name}`}
-        className="m-0 max-h-[400px] overflow-auto whitespace-pre-wrap rounded-[10px] bg-rail p-4 font-mono text-sm leading-[1.6] [overflow-wrap:anywhere]"
-      >
-        {preview.data.text || "This file is empty."}
-      </pre>
+    <div className="artifact-text-preview flex w-full flex-col gap-2 self-stretch">
+      <div className="artifact-text-toolbar flex flex-wrap items-center justify-between gap-2">
+        {markdown ? (
+          <div
+            className="artifact-mode-toggle inline-flex rounded-lg border border-line bg-rail p-0.5"
+            role="group"
+            aria-label="Markdown view mode"
+          >
+            <Button
+              type="button"
+              className={cn(
+                "min-h-8 rounded-md border-0 px-3 py-1 text-xs",
+                mode === "preview"
+                  ? "bg-surface font-semibold text-ink shadow-xs"
+                  : "bg-transparent text-muted-text",
+              )}
+              aria-pressed={mode === "preview"}
+              onClick={() => setMode("preview")}
+            >
+              Preview
+            </Button>
+            <Button
+              type="button"
+              className={cn(
+                "min-h-8 rounded-md border-0 px-3 py-1 text-xs",
+                mode === "source"
+                  ? "bg-surface font-semibold text-ink shadow-xs"
+                  : "bg-transparent text-muted-text",
+              )}
+              aria-pressed={mode === "source"}
+              onClick={() => setMode("source")}
+            >
+              Source
+            </Button>
+          </div>
+        ) : (
+          <span className="text-xs text-muted-text">{language ? language : "Plain text"}</span>
+        )}
+        <div className="flex items-center gap-2">
+          <span className="sr-only" role="status">
+            {copyStatus}
+          </span>
+          <Button
+            type="button"
+            className="artifact-copy-button inline-flex min-h-8 items-center gap-1.5 rounded-lg border border-line bg-raised px-3 py-1 text-xs text-ink hover:bg-accent-soft"
+            onClick={() => void copy()}
+          >
+            <Icon name={copied ? "check" : "copy"} size={14} />
+            {copied ? "Copied" : "Copy"}
+          </Button>
+        </div>
+      </div>
+      {markdown && mode === "preview" ? (
+        <div
+          aria-label={`Rendered preview of ${file.name}`}
+          className="artifact-markdown-preview max-h-[400px] overflow-auto rounded-[10px] border border-line bg-raised p-4 text-ink"
+        >
+          {text ? (
+            <MessageMarkdown text={text} bubbles={false} />
+          ) : (
+            <p className="m-0 text-sm text-muted-text">This file is empty.</p>
+          )}
+        </div>
+      ) : (
+        <pre
+          aria-label={`Contents of ${file.name}`}
+          className="m-0 max-h-[400px] overflow-auto whitespace-pre-wrap rounded-[10px] bg-rail p-4 font-mono text-sm leading-[1.6] [overflow-wrap:anywhere]"
+        >
+          {!text ? (
+            "This file is empty."
+          ) : html ? (
+            <code className="hljs" dangerouslySetInnerHTML={{ __html: html }} />
+          ) : (
+            <code>{text}</code>
+          )}
+        </pre>
+      )}
       {preview.data.truncated && (
         <p className="artifact-preview-status m-0 !text-sm">
           Showing the first 256 KB. Download the file to read the rest.

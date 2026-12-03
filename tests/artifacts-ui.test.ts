@@ -286,7 +286,7 @@ describe("conversation artifacts", () => {
     expect(container.querySelector(".artifact-preview img")).toBeNull();
   });
 
-  it("provides playback controls for supported media and opens PDFs without embedding an active document", async () => {
+  it("provides playback controls for supported media and previews PDFs inline with open and download links", async () => {
     conversation.files = [
       file("audio", "field-recording.mp3", "audio/mpeg"),
       file("video", "pasture-survey.mp4", "video/mp4"),
@@ -300,11 +300,91 @@ describe("conversation artifacts", () => {
     expect(container.querySelector("video")?.controls).toBe(true);
     expect(container.querySelector("video")?.playsInline).toBe(true);
     await select("plan.pdf");
-    expect(container.textContent).toContain("Open this PDF in a new tab");
-    expect(container.querySelector("iframe, object, embed")).toBeNull();
+    const frame = container.querySelector<HTMLIFrameElement>("iframe")!;
+    expect(frame).not.toBeNull();
+    expect(frame.getAttribute("src")).toBe("/api/files/pdf");
+    expect(frame.getAttribute("title")).toBe("Preview of plan.pdf");
     expect(container.querySelector('a[download="plan.pdf"]')?.getAttribute("href")).toBe(
       "/api/files/pdf",
     );
+    expect(container.querySelector('a[target="_blank"]')?.getAttribute("href")).toBe(
+      "/api/files/pdf",
+    );
+  });
+
+  it("highlights code previews, copies text, toggles Markdown preview/source, and triggers jump and attach actions", async () => {
+    const writeText = vi.fn<(value: string) => Promise<void>>().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    const plan = file("plan", "plan.md", "text/markdown");
+    const script = file("script", "check.ts", "text/plain");
+    conversation.files = [plan, script];
+    conversation.messages = [
+      { id: "u1", role: "user", text: "Create plan and script" },
+      { id: "t1", role: "tool", text: "", files: [script] },
+      { id: "a1", role: "assistant", text: "Done", files: [plan] },
+    ];
+    fetchFile.mockImplementation(async (url: string) => {
+      if (url === "/api/files/plan") return new Response("# Ranch Plan\n\nFeed **horses**.");
+      if (url === "/api/files/script") return new Response("const gate: number = 4;\n");
+      return new Response("");
+    });
+    const jumped: string[] = [];
+    const attached: FileRef[] = [];
+    await act(async () =>
+      root.render(
+        createElement(ArtifactsButton, {
+          bot,
+          conversation,
+          onJumpToMessage: (id) => jumped.push(id),
+          onAttachToDraft: (item) => attached.push(item),
+        }),
+      ),
+    );
+    await open();
+
+    // Markdown file starts in Preview mode rendering Markdown via MessageMarkdown.
+    expect(container.querySelector(".artifact-markdown-preview h1")?.textContent).toBe(
+      "Ranch Plan",
+    );
+    expect(container.querySelector(".artifact-markdown-preview strong")?.textContent).toBe(
+      "horses",
+    );
+    // Toggle to Source mode.
+    const sourceBtn = [...container.querySelectorAll("button")].find(
+      (btn) => btn.textContent === "Source",
+    )!;
+    await act(async () => sourceBtn.click());
+    await act(async () => {
+      await vi.dynamicImportSettled();
+    });
+    expect(container.querySelector(".artifact-text-preview pre")?.textContent).toContain(
+      "# Ranch Plan",
+    );
+
+    // Copy button copies text and shows Copied feedback.
+    const copyBtn = container.querySelector<HTMLButtonElement>(".artifact-copy-button")!;
+    await act(async () => copyBtn.click());
+    expect(writeText).toHaveBeenLastCalledWith("# Ranch Plan\n\nFeed **horses**.");
+    expect(copyBtn.textContent).toBe("Copied");
+
+    // Select TypeScript code file and verify syntax highlighting + tool-to-reply jump resolution.
+    await select("check.ts");
+    await act(async () => {
+      await vi.dynamicImportSettled();
+    });
+    expect(
+      container.querySelector(".artifact-text-preview code.hljs .hljs-keyword")?.textContent,
+    ).toBe("const");
+
+    const jumpBtn = container.querySelector<HTMLButtonElement>(".artifact-jump-button")!;
+    await act(async () => jumpBtn.click());
+    expect(jumped).toEqual(["a1"]);
+
+    // Reopen and attach to draft.
+    await open();
+    const attachBtn = container.querySelector<HTMLButtonElement>(".artifact-attach-button")!;
+    await act(async () => attachBtn.click());
+    expect(attached.map((item) => item.id)).toEqual(["plan"]);
   });
 
   it("reports text download failures and retries only when asked", async () => {

@@ -9,6 +9,7 @@ export function ActionReceipt({ call }: { call: ToolCall }) {
         "action-receipt my-2.5 rounded-xl border border-line p-3",
         value.failed && "failed border-danger",
       )}
+      data-tool-call-id={call.id}
     >
       <summary>
         {value.label} · {call.name}

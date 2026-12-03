@@ -66,7 +66,9 @@ export function DecisionsNotice({
 export function reviewFirstDecision(root: ParentNode = document) {
   const card =
     root.querySelector<HTMLElement>("[data-attention-id]") ??
-    root.querySelector<HTMLElement>(".transcript .approval-card");
+    root.querySelector<HTMLElement>(
+      ".transcript .approval-card, .transcript .action-confirmation-card",
+    );
   if (!card) return false;
   const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
   card.scrollIntoView?.({ block: "center", behavior: reduced ? "auto" : "smooth" });

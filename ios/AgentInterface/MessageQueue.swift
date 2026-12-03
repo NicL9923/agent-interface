@@ -8,6 +8,34 @@ struct QueuedMessage: Codable, Identifiable, Equatable {
   var attachments: [FileRef]?
   var senderId: String?
   var createdAt: String?
+  var priority: String? = nil
+}
+
+/// Pure formatting helpers for queued messages, mirroring `src/components/QueuePanel.tsx`.
+enum MessageQueueRules {
+  static let longTextCharacters = 140
+
+  static func isLongText(_ text: String) -> Bool {
+    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    return trimmed.count > longTextCharacters || trimmed.split(separator: "\n", omittingEmptySubsequences: false).count > 2
+  }
+
+  static func attachmentSymbol(for mime: String) -> String {
+    if mime.hasPrefix("image/") { return "photo" }
+    if mime.hasPrefix("video/") { return "film" }
+    if mime.hasPrefix("audio/") { return "waveform" }
+    if mime == "application/pdf" || mime.hasPrefix("text/") { return "doc.text" }
+    return "paperclip"
+  }
+
+  static func attachmentKind(for mime: String) -> String {
+    if mime.hasPrefix("image/") { return "Image" }
+    if mime.hasPrefix("video/") { return "Video" }
+    if mime.hasPrefix("audio/") { return "Audio" }
+    if mime == "application/pdf" { return "PDF" }
+    if mime.hasPrefix("text/") { return "Text" }
+    return "File"
+  }
 }
 /// A bot's queued messages, in the order they will run.
 struct BotQueue: Codable, Equatable {
@@ -77,25 +105,63 @@ extension APIClient {
   func before(moving index: Int, up: Bool) -> String? {
     up ? items[index - 1].id : (index + 2 < items.count ? items[index + 2].id : nil)
   }
+  /// Cancels every waiting queued message sequentially from back to front. Items that already
+  /// started (409) are skipped gracefully so the remaining queue stays accurate.
+  @discardableResult func clearAll(_ api: APIClient, botId: String) async -> Bool {
+    guard !busy, !items.isEmpty else { return false }
+    busy = true; error = nil
+    defer { busy = false }
+    let ids = items.reversed().map(\.id)
+    var latest: [QueuedMessage]?
+    var cancelled = 0
+    var skippedStarted = 0
+    for id in ids {
+      do {
+        latest = try await api.cancelQueued(botId, id).items
+        cancelled += 1
+      } catch let failure as APIError where failure.status == 409 {
+        skippedStarted += 1
+        continue
+      } catch {
+        if let latest { items = latest } else { await load(api, botId: botId) }
+        self.error = error.localizedDescription
+        return false
+      }
+    }
+    if let latest { items = latest } else { await load(api, botId: botId) }
+    let announcement = skippedStarted > 0
+      ? "Cleared \(cancelled) queued \(cancelled == 1 ? "message" : "messages"). \(skippedStarted) already started."
+      : "Cleared all \(cancelled) queued messages."
+    AccessibilityNotification.Announcement(announcement).post()
+    return true
+  }
 }
 
 /// Messages sent during a turn on a harness without native steering wait here for the next turn. It
 /// shows above the message box only while at least one waits, and never for a Hermes bot.
 struct MessageQueuePanel: View {
   var bot: Bot
+  /// Called after moving a queued item into the composer draft so the composer can take focus.
+  var onMoveToDraft: (() -> Void)? = nil
   @Environment(AppStore.self) private var store
   @Environment(\.colorScheme) private var scheme
   @State private var control = MessageQueueController()
   @State private var editingId: String?
   @State private var draft = ""
+  @State private var expandedIds: Set<String> = []
+  @State private var confirmClearAll = false
   @FocusState private var editorFocused: Bool
   private var supported: Bool { store.bootstrap?.supportsQueue(bot) == true }
+  private var canMoveToDraft: Bool { store.draftReady && !store.sending && !store.sendingDraft }
   var body: some View {
     Group {
       if supported && !control.items.isEmpty { panel }
     }
     // A turn that starts or ends changes the queue, so the read starts over then.
     .task(id: "\(bot.id)|\(store.active)|\(store.scope ?? "")|\(supported)") { await poll() }
+    .onChange(of: control.items.count) { _, count in
+      if count <= 1 { confirmClearAll = false }
+    }
   }
   private func poll() async {
     guard supported, let api = store.api else { control.items = []; return }
@@ -108,10 +174,21 @@ struct MessageQueuePanel: View {
   private var panel: some View {
     VStack(alignment: .leading, spacing: 6) {
       HStack(spacing: 6) {
-        Image(systemName: "text.line.first.and.arrowtriangle.forward").foregroundStyle(Palette.accent).accessibilityHidden(true)
-        Text(control.items.count == 1 ? "1 message queued" : "\(control.items.count) messages queued").font(.footnote.weight(.semibold))
-        Text("· sends after the current reply").font(.footnote).foregroundStyle(Palette.muted).lineLimit(1)
-      }.accessibilityElement(children: .combine).accessibilityAddTraits(.isHeader)
+        HStack(spacing: 6) {
+          Image(systemName: "text.line.first.and.arrowtriangle.forward").foregroundStyle(Palette.accent).accessibilityHidden(true)
+          Text(control.items.count == 1 ? "1 message queued" : "\(control.items.count) messages queued").font(.footnote.weight(.semibold))
+          Text("· sends after the current reply").font(.footnote).foregroundStyle(Palette.muted).lineLimit(1)
+        }.accessibilityElement(children: .combine).accessibilityAddTraits(.isHeader)
+        Spacer(minLength: 4)
+        if control.items.count > 1 {
+          Button("Clear all") { confirmClearAll = true }
+            .font(.footnote.weight(.medium))
+            .foregroundStyle(Palette.muted)
+            .buttonStyle(.borderless)
+            .disabled(control.busy || !store.connected)
+            .accessibilityIdentifier("queue.clearAll")
+        }
+      }
       ForEach(Array(control.items.enumerated()), id: \.element.id) { index, item in
         if index > 0 { Divider() }
         if editingId == item.id { editor(item) } else { row(item, index) }
@@ -121,34 +198,101 @@ struct MessageQueuePanel: View {
       }
     }.padding(.horizontal, 12).padding(.vertical, 8)
       .background(Palette.raised(scheme), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+      .confirmationDialog(
+        "Clear all \(control.items.count) queued messages?",
+        isPresented: $confirmClearAll,
+        titleVisibility: .visible
+      ) {
+        Button("Clear all", role: .destructive) {
+          guard let api = store.api else { return }
+          Task {
+            if await control.clearAll(api, botId: bot.id),
+              let editingId, !control.items.contains(where: { $0.id == editingId }) {
+              self.editingId = nil
+            }
+          }
+        }
+      }
       .accessibilityElement(children: .contain).accessibilityIdentifier("messageQueue")
   }
   private func row(_ item: QueuedMessage, _ index: Int) -> some View {
     let number = index + 1
-    let preview = item.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && item.attachments?.isEmpty == false
-      ? "Attachments only" : item.text
-    return HStack(spacing: 8) {
-      Text(preview).font(.subheadline).lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
-      Button { run("Sending it now.") { try await $0.sendQueuedNow(bot.id, item.id) } } label: {
-        Label("Send now", systemImage: "arrow.up").font(.footnote.weight(.semibold)).labelStyle(.titleAndIcon)
+    let trimmed = item.text.trimmingCharacters(in: .whitespacesAndNewlines)
+    let attachments = item.attachments ?? []
+    let preview = trimmed.isEmpty && !attachments.isEmpty ? "Attachments only" : item.text
+    let expanded = expandedIds.contains(item.id)
+    let longText = MessageQueueRules.isLongText(preview)
+    let alreadyNext = index == 0 && item.priority == "send_now"
+    return HStack(alignment: .top, spacing: 8) {
+      VStack(alignment: .leading, spacing: 4) {
+        Group {
+          if item.priority == "send_now" {
+            Text(preview) + Text(" · Next up").foregroundStyle(Palette.muted)
+          } else {
+            Text(preview)
+          }
+        }
+        .font(.subheadline)
+        .lineLimit(expanded ? nil : 2)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        if longText {
+          Button(expanded ? "Show less" : "Show more") {
+            if expanded { expandedIds.remove(item.id) } else { expandedIds.insert(item.id) }
+          }
+          .font(.caption.weight(.medium))
+          .foregroundStyle(Palette.accent)
+          .buttonStyle(.plain)
+          .accessibilityIdentifier("queue.expand.\(item.id)")
+        }
+        if !attachments.isEmpty {
+          WrapLayout(spacing: 4, lineSpacing: 4) {
+            ForEach(attachments) { file in
+              HStack(spacing: 4) {
+                Image(systemName: MessageQueueRules.attachmentSymbol(for: file.mime))
+                  .font(.caption2)
+                  .accessibilityHidden(true)
+                Text(file.name)
+                  .font(.caption)
+                  .lineLimit(1)
+                  .truncationMode(.middle)
+              }
+              .foregroundStyle(Palette.muted)
+              .padding(.horizontal, 8)
+              .padding(.vertical, 3)
+              .background(Palette.rail(scheme), in: Capsule())
+              .overlay(Capsule().strokeBorder(Palette.line, lineWidth: 1))
+              .accessibilityLabel("\(file.name), \(MessageQueueRules.attachmentKind(for: file.mime))")
+              .accessibilityIdentifier("queue.attachment.\(file.id)")
+            }
+          }
+        }
+      }
+      Button { run("Moved to the front of the queue.") { try await $0.sendQueuedNow(bot.id, item.id) } } label: {
+        Label(alreadyNext ? "Next up" : "Send next", systemImage: "arrow.up").font(.footnote.weight(.semibold)).labelStyle(.titleAndIcon)
           .frame(minHeight: 44).contentShape(Rectangle())
-      }.buttonStyle(.borderless).accessibilityLabel("Send queued message \(number) now")
+      }.buttonStyle(.borderless).disabled(control.busy || !store.connected || alreadyNext)
+        .accessibilityLabel("Send queued message \(number) now")
         .accessibilityIdentifier("queue.sendNow.\(item.id)")
       Menu {
         Button { draft = item.text; editingId = item.id; editorFocused = true } label: { Label("Edit", systemImage: "pencil") }
         Button { move(index, up: true) } label: { Label("Move up", systemImage: "arrow.up.to.line") }.disabled(index == 0)
         Button { move(index, up: false) } label: { Label("Move down", systemImage: "arrow.down.to.line") }
           .disabled(index == control.items.count - 1)
+        Button { moveToDraft(item) } label: {
+          Label("Move to draft", systemImage: "arrow.uturn.backward")
+        }.disabled(!canMoveToDraft)
         Button(role: .destructive) { run("Cancelled the message.") { try await $0.cancelQueued(bot.id, item.id) } } label: {
           Label("Cancel message", systemImage: "xmark")
         }
       } label: {
         Image(systemName: "ellipsis.circle").font(.body).frame(width: 44, height: 44).contentShape(Rectangle())
-      }.accessibilityLabel("More for queued message \(number)").accessibilityIdentifier("queue.more.\(item.id)")
-    }.disabled(control.busy || editingId != nil)
+      }.disabled(control.busy || !store.connected)
+        .accessibilityLabel("More for queued message \(number)").accessibilityIdentifier("queue.more.\(item.id)")
+    }
   }
   private func editor(_ item: QueuedMessage) -> some View {
-    let unchanged = draft == item.text || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    let hasAttachments = !(item.attachments?.isEmpty ?? true)
+    let unchanged = draft == item.text || (draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !hasAttachments)
     return VStack(alignment: .trailing, spacing: 6) {
       TextField("Queued message", text: $draft, axis: .vertical).lineLimit(1...6).focused($editorFocused)
         .textFieldStyle(.roundedBorder).accessibilityIdentifier("queue.editor")
@@ -163,11 +307,26 @@ struct MessageQueuePanel: View {
               editingId = nil
             }
           }
-        }.buttonStyle(.accentProminent).disabled(control.busy || unchanged).accessibilityIdentifier("queue.save")
+        }.buttonStyle(.accentProminent).disabled(control.busy || !store.connected || unchanged).accessibilityIdentifier("queue.save")
       }
     }.onChange(of: control.items) { _, items in
       // A message that started or was removed elsewhere ends its edit.
       if !items.contains(where: { $0.id == item.id }) { editingId = nil }
+    }
+  }
+  private func moveToDraft(_ item: QueuedMessage) {
+    guard let api = store.api, canMoveToDraft else { return }
+    Task {
+      let ok = await control.change(api, botId: bot.id, done: "Moved the queued message to your draft.") {
+        try await api.cancelQueued(bot.id, item.id)
+      }
+      guard ok else { return }
+      if let skipped = store.moveQueuedMessageToDraft(item), skipped > 0 {
+        AccessibilityNotification.Announcement(
+          "Moved to draft without \(skipped) \(skipped == 1 ? "file" : "files"): a message can carry only \(UploadRules.maxAttachments)."
+        ).post()
+      }
+      onMoveToDraft?()
     }
   }
   private func move(_ index: Int, up: Bool) {

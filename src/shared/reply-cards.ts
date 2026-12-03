@@ -379,6 +379,40 @@ export function replyCardsFromText(text: string): ReplyCard[] {
 /** Card types whose checks or notes the server saves for each person. The others hold nothing. */
 export const savesState = (card: ReplyCard): card is ChecklistCard | ItineraryCard =>
   card.type === "checklist" || card.type === "itinerary";
+
+/** Whether the person has checked at least one item or added at least one note on this card. */
+export function hasReplyCardProgress(
+  card: ChecklistCard | ItineraryCard,
+  state: ReplyCardState,
+): boolean {
+  if (card.type === "checklist") {
+    const ids = new Set(card.items.map((item) => item.id));
+    return state.checkedIds.some((id) => ids.has(id));
+  }
+  return card.items.some((item) => !!state.notes[item.id]?.trim());
+}
+
+/** A crisp progress summary from a checklist or itinerary card, ready to join the composer draft. */
+export function replyCardProgressText(
+  card: ChecklistCard | ItineraryCard,
+  state: ReplyCardState,
+): string {
+  if (card.type === "checklist") {
+    const checked = new Set(state.checkedIds);
+    const done = card.items.filter((item) => checked.has(item.id)).length;
+    const lines = card.items.map((item) => `- [${checked.has(item.id) ? "x" : " "}] ${item.text}`);
+    return [`Update on "${card.title}" (${done}/${card.items.length} done):`, ...lines].join("\n");
+  }
+  const notes = card.items.flatMap((item) => {
+    const note = state.notes[item.id]?.trim();
+    if (!note) return [];
+    const heading = item.time ? `${item.title} (${item.time})` : item.title;
+    return note.includes("\n")
+      ? [`- ${heading}:`, ...note.split(/\r\n|\r|\n/).map((line) => `  ${line}`)]
+      : [`- ${heading}: ${note}`];
+  });
+  return [`Notes on "${card.title}":`, ...notes].join("\n");
+}
 export function validReplyCardState(card: ReplyCard, state: ReplyCardState): boolean {
   const ids = new Set(savesState(card) ? card.items.map((item) => item.id) : []);
   return (

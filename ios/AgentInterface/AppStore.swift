@@ -482,17 +482,24 @@ final class AppStore: NSObject, ASWebAuthenticationPresentationContextProviding 
     for case let id? in ids { if let bot = bootstrap?.bots.first(where: { $0.id == id }) { next.read(bot) } }
     if next != readHere { readHere = next }
   }
+  private var selectedBot: Bot? {
+    selectedBotId.flatMap { id in bootstrap?.bots.first { $0.id == id } }
+  }
   var canSend: Bool {
-    draftReady && connected && !sending && !uploads.uploading && !uploads.items.contains { $0.botId == selectedBotId } && pending == nil
+    let activeAllowed = supports(.steering, for: selectedBot) || supports(.queueManagement, for: selectedBot)
+    return draftReady && connected && !sending && !uploads.uploading && !uploads.items.contains { $0.botId == selectedBotId } && pending == nil
       && draft.text.utf16.count <= Self.maxMessageLength
       && (!draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         || !draft.attachments.isEmpty)
-      && supports(active ? .steering : .chat)
+      && (active ? activeAllowed : supports(.chat, for: selectedBot))
       && (activity != .interrupted || interruptionReviewed)
   }
   /// The server's limit, counted in UTF-16 code units as JavaScript counts string length.
   nonisolated static let maxMessageLength = 50_000
   func supports(_ key: CapabilityKey) -> Bool { bootstrap?[capability: key]?.supported == true }
+  func supports(_ key: CapabilityKey, for bot: Bot?) -> Bool {
+    bootstrap?.supports(key, for: bot) == true
+  }
   func reason(_ key: CapabilityKey) -> String {
     bootstrap?[capability: key]?.reason
       ?? "This capability is unavailable on this WildBots server."

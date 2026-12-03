@@ -426,6 +426,33 @@ export function FormReplyCard({
       });
   };
   const [confirmEdit, setConfirmEdit] = useState(false);
+  const [copiedAnswers, setCopiedAnswers] = useState<"idle" | "copied" | "failed">("idle");
+  const copyAnswers = async () => {
+    try {
+      await navigator.clipboard.writeText(formAnswerText(card, answers));
+      setCopiedAnswers("copied");
+      tools?.announce("Copied answers.");
+    } catch {
+      setCopiedAnswers("failed");
+    }
+  };
+  const editAndResend = () => {
+    const known = keepKnownAnswers(readSaved(key), {
+      attempt,
+      answers,
+      state: "sent",
+      elsewhere,
+    });
+    const nextAnswers = restore(card, known.answers);
+    setAnswers(nextAnswers);
+    setAttempt(attempt + 1);
+    setElsewhere(false);
+    setStatus("editing");
+    setProblems(Object.create(null));
+    setError("");
+    setCopiedAnswers("idle");
+    save({ attempt: attempt + 1, answers: nextAnswers, state: "editing" }, { from: attempt });
+  };
   if (status === "interrupted")
     return (
       <>
@@ -473,6 +500,22 @@ export function FormReplyCard({
         >
           <Icon name="check" size={16} /> Sent
         </p>
+        <div className="actions">
+          {!elsewhere && (
+            <Button type="button" onClick={() => void copyAnswers()}>
+              <Icon name={copiedAnswers === "copied" ? "check" : "copy"} size={16} />{" "}
+              {copiedAnswers === "copied" ? "Copied" : "Copy answers"}
+            </Button>
+          )}
+          <Button type="button" disabled={unavailable} onClick={editAndResend}>
+            <Icon name="pencil" size={16} /> Edit & resend
+          </Button>
+        </div>
+        {copiedAnswers === "failed" && (
+          <p role="alert" className="form-error">
+            This browser didn't allow copying. Select the answers to copy them instead.
+          </p>
+        )}
       </>
     );
   async function retryChecking() {

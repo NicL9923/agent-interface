@@ -26,7 +26,10 @@ export function AttentionList({
   onDone?: () => void;
 }) {
   const settled = useSettledRequests(botId);
-  const listed = new Set(conversation?.attention?.map((request) => request.id));
+  const listed = new Set([
+    ...(conversation?.attention?.map((request) => request.id) ?? []),
+    ...(conversation?.confirmations?.map((item) => `confirm:${item.id}`) ?? []),
+  ]);
   return (
     <>
       {settled

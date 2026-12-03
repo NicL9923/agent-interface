@@ -225,6 +225,43 @@ import XCTest
     XCTAssertEqual(parse("one\\\ntwo"), [.paragraph("one\ntwo")])
     XCTAssertEqual(parse("one\\\\\ntwo"), [.paragraph("one\\\\ two")])
     XCTAssertEqual(parse("a\r\nb"), [.paragraph("a b")])
+    // 1:1 user messages opt into softBreaks so single Enter newlines remain line breaks.
+    XCTAssertEqual(Markdown.parse("line 1\nline 2\n\n> quoted 1\n> quoted 2", softBreaks: true), [
+      .paragraph("line 1\nline 2"),
+      .quote([.paragraph("quoted 1\nquoted 2")]),
+    ])
+  }
+
+  func testManagedFileImagesSplitInlineAndRejectUnsafePaths() {
+    XCTAssertTrue(Markdown.isManagedFilePath("/api/files/barn-photo.png"))
+    XCTAssertFalse(Markdown.isManagedFilePath("/api/files/"))
+    XCTAssertFalse(Markdown.isManagedFilePath("/api/files/../secret"))
+    XCTAssertFalse(Markdown.isManagedFilePath("/api/files/%2e%2e/secret"))
+    XCTAssertFalse(Markdown.isManagedFilePath("https://example.test/api/files/photo.png"))
+
+    XCTAssertEqual(
+      Markdown.paragraphPieces("Here: ![Barn](/api/files/barn-1) and ![External](https://x.test/a.png)"),
+      [
+        .text("Here: "),
+        .managedImage(.init(path: "/api/files/barn-1", alt: "Barn")),
+        .text(" and ![External](https://x.test/a.png)"),
+      ])
+    XCTAssertEqual(
+      Markdown.paragraphPieces("`![Code](/api/files/not-image)`"),
+      [.text("`![Code](/api/files/not-image)`")])
+    XCTAssertTrue(Markdown.isOnlyManagedImages("![Barn](/api/files/barn-1)"))
+    XCTAssertFalse(Markdown.isOnlyManagedImages("Look: ![Barn](/api/files/barn-1)"))
+  }
+
+  func testCodeBlockCollapseThresholdAndPreview() {
+    let shortCode = (1...24).map { "line \($0)" }.joined(separator: "\n")
+    let longCode = (1...30).map { "line \($0)" }.joined(separator: "\n")
+    XCTAssertEqual(MarkdownCodeBlock.lineCount(shortCode + "\n"), 24)
+    XCTAssertEqual(MarkdownCodeBlock.lineCount(longCode), 30)
+    XCTAssertFalse(MarkdownCodeBlock.isCollapsible(shortCode, settled: true))
+    XCTAssertFalse(MarkdownCodeBlock.isCollapsible(longCode, settled: false), "Never collapse while streaming")
+    XCTAssertTrue(MarkdownCodeBlock.isCollapsible(longCode, settled: true))
+    XCTAssertEqual(MarkdownCodeBlock.lineCount(MarkdownCodeBlock.previewText(longCode)), 18)
   }
 
   func testRawHTMLIsSkippedLikeSkipHtml() {

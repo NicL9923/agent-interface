@@ -314,6 +314,7 @@ struct GroupConversationView: View {
   @Environment(AppStore.self) private var store
   @Environment(\.colorScheme) private var scheme
   @Environment(\.dynamicTypeSize) private var typeSize
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @State private var state: GroupState?
   @State private var events: [GroupEvent] = []
   @State private var cursor = 0
@@ -321,6 +322,14 @@ struct GroupConversationView: View {
   @State private var draft = ""
   @State private var threadId = ""
   @State private var replyToId = ""
+  @State private var filterThreadId: String?
+  @State private var unseenCount = 0
+  @State private var findOpen = false
+  @State private var findQuery = ""
+  @State private var findTarget: String?
+  @FocusState private var findFocused: Bool
+  @State private var highlightedEventId: String?
+  @State private var visible = false
   @State private var sentScrollRequest: UUID?
   @State private var followingLatest = false
   @State private var suppressPageFollow = false
@@ -350,73 +359,105 @@ struct GroupConversationView: View {
   static func identity(_ room: GroupRoom, missing: Bool) -> (title: String, members: String?) {
     missing ? ("Group chat", nil) : (room.name, room.members.map { "\($0.display_name ?? $0.profile) (@\($0.handle))" }.joined(separator: " · "))
   }
+  private var findMatches: [GroupEvent] {
+    let needle = findQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    guard !needle.isEmpty else { return [] }
+    return messages.filter { ($0.payload.text ?? "").lowercased().contains(needle) }
+  }
+  private var filteredTranscript: [TranscriptEntry] {
+    guard let filterThreadId else { return transcript }
+    return transcript.filter { $0.event.payload.thread_id == filterThreadId }
+  }
+  private var threadCounts: [String: Int] {
+    var counts: [String: Int] = [:]
+    for event in messages {
+      if let tid = event.payload.thread_id { counts[tid, default: 0] += 1 }
+    }
+    return counts
+  }
   var body: some View {
     let identity = Self.identity(room, missing: missing)
     let roots = threadRoots
     ScrollViewReader { proxy in
-    List {
-      if missing || error != nil || state == nil {
-        Section {
-          if missing { Text("That group chat is no longer available to you.").font(.footnote) }
-          else if let error { ErrorBanner(message: error) }
-          if state == nil && error == nil && !missing { ProgressView("Opening group…") }
-        }
+    VStack(spacing: 0) {
+      if findOpen && state != nil && !missing { findBar(proxy) }
+      if let activeFilter = filterThreadId, state != nil && !missing {
+        threadFilterBanner(activeFilter, root: roots[activeFilter])
       }
-      Section {
-        ForEach(transcript) { entry in
-          if let handoff = GroupActivity.assignment(entry.event, members: members) {
-            Text(handoff).font(.footnote).foregroundStyle(Palette.muted).listRowBackground(Color.clear).id(entry.id)
-          } else {
-            let startsThreadRun = entry.event.payload.thread_id != entry.previousThread
-            messageRow(entry.event, root: startsThreadRun ? entry.event.payload.thread_id.flatMap { roots[$0] } : nil).id(entry.id)
+      List {
+        if missing || error != nil || state == nil {
+          Section {
+            if missing { Text("That group chat is no longer available to you.").font(.footnote) }
+            else if let error { ErrorBanner(message: error) }
+            if state == nil && error == nil && !missing { ProgressView("Opening group…") }
           }
         }
-        if more { Button("Load more messages") { Task { await load() } }.listRowBackground(Color.clear) }
-        if state != nil && !missing && messages.isEmpty {
-          Text("Start a discussion. Use @handle to address an assistant.").font(.footnote).foregroundStyle(Palette.muted).listRowBackground(Color.clear)
-        }
-      } header: {
-        if let members = identity.members {
-          VStack(alignment: .leading, spacing: 4) {
-            Text(members).font(.footnote).foregroundStyle(Palette.muted)
-            if let purpose = state?.context?.purpose, !purpose.isEmpty { Text(purpose).font(.footnote).foregroundStyle(.primary) }
-          }.textCase(nil)
-        }
-      }
-      if state?.driver_status?.working == true || !(state?.driver_status?.pending_actions.isEmpty ?? true) {
         Section {
-          if state?.driver_status?.working == true { Button("Stop discussion", role: .destructive) { Task { await stop() } }.disabled(busy || !canSend || !store.householdReachable) }
-          ForEach(state?.driver_status?.pending_actions ?? []) { action in
-            Text("The last turn from \(requester(action)) is unconfirmed. Open this group again to review it before retrying.").font(.footnote)
+          ForEach(filteredTranscript) { entry in
+            if let handoff = GroupActivity.assignment(entry.event, members: members) {
+              Text(handoff).font(.footnote).foregroundStyle(Palette.muted).listRowBackground(Color.clear).id(entry.id)
+            } else {
+              let startsThreadRun = entry.event.payload.thread_id != entry.previousThread
+              messageRow(entry.event, root: startsThreadRun ? entry.event.payload.thread_id.flatMap { roots[$0] } : nil, proxy: proxy).id(entry.id)
+            }
+          }
+          if more { Button("Load more messages") { Task { await load() } }.listRowBackground(Color.clear) }
+          if state != nil && !missing && messages.isEmpty {
+            Text("Start a discussion. Use @handle to address an assistant.").font(.footnote).foregroundStyle(Palette.muted).listRowBackground(Color.clear)
+          }
+        } header: {
+          if let members = identity.members {
+            VStack(alignment: .leading, spacing: 4) {
+              Text(members).font(.footnote).foregroundStyle(Palette.muted)
+              if let purpose = state?.context?.purpose, !purpose.isEmpty { Text(purpose).font(.footnote).foregroundStyle(.primary) }
+            }.textCase(nil)
           }
         }
-      }
-      if !working.isEmpty && !missing {
-        Section {
-          ForEach(working) { line in
-            HStack(spacing: 8) {
-              assistantAvatar(line.memberId)
-              VStack(alignment: .leading, spacing: 2) {
-                Text(line.sentence).font(.subheadline).foregroundStyle(Palette.muted)
-                if let round = line.round { Text(round).font(.caption).foregroundStyle(Palette.muted) }
-              }
-            }.accessibilityElement(children: .combine).accessibilityIdentifier("groupActivity.\(line.memberId)")
+        if state?.driver_status?.working == true || !(state?.driver_status?.pending_actions.isEmpty ?? true) {
+          Section {
+            if state?.driver_status?.working == true { Button("Stop discussion", role: .destructive) { Task { await stop() } }.disabled(busy || !canSend || !store.householdReachable) }
+            ForEach(state?.driver_status?.pending_actions ?? []) { action in
+              Text("The last turn from \(requester(action)) is unconfirmed. Open this group again to review it before retrying.").font(.footnote)
+            }
           }
         }
+        if !working.isEmpty && !missing {
+          Section {
+            ForEach(working) { line in
+              HStack(spacing: 8) {
+                assistantAvatar(line.memberId)
+                VStack(alignment: .leading, spacing: 2) {
+                  Text(line.sentence).font(.subheadline).foregroundStyle(Palette.muted)
+                  if let round = line.round { Text(round).font(.caption).foregroundStyle(Palette.muted) }
+                }
+              }.accessibilityElement(children: .combine).accessibilityIdentifier("groupActivity.\(line.memberId)")
+            }
+          }
+        }
+        if state != nil {
+          Color.clear.frame(height: 1).id("group-end").listRowInsets(EdgeInsets()).listRowSeparator(.hidden).listRowBackground(Color.clear)
+            .onAppear { followingLatest = true; unseenCount = 0 }.onDisappear { followingLatest = false }
+        }
       }
-      if state != nil {
-        Color.clear.frame(height: 1).id("group-end").listRowInsets(EdgeInsets()).listRowSeparator(.hidden).listRowBackground(Color.clear)
-          .onAppear { followingLatest = true }.onDisappear { followingLatest = false }
+      .householdListBackground()
+      .environment(\.ownBubbleFill, ownBubbleFill)
+      .overlay(alignment: .bottom) {
+        if state != nil && !missing && !followingLatest && !messages.isEmpty {
+          jumpToLatestButton(proxy)
+        }
       }
+      .safeAreaInset(edge: .bottom) { composer }
     }
-    .householdListBackground()
-    .environment(\.ownBubbleFill, ownBubbleFill)
-    .safeAreaInset(edge: .bottom) { composer }
     .navigationTitle(identity.title).refreshable { await load() }
     .toolbar {
-      if state?.context != nil && !missing {
-        ToolbarItem(placement: .primaryAction) {
-          Button { settingsOpen = true } label: { Label("Group settings", systemImage: "gearshape") }.accessibilityIdentifier("groupSettings")
+      if state != nil && !missing {
+        ToolbarItemGroup(placement: .primaryAction) {
+          Button { openFind() } label: { Label("Find in group", systemImage: "magnifyingglass") }
+            .accessibilityIdentifier("groupFind")
+          if state?.context != nil {
+            Button { settingsOpen = true } label: { Label("Group settings", systemImage: "gearshape") }
+              .accessibilityIdentifier("groupSettings")
+          }
         }
       }
     }
@@ -425,10 +466,28 @@ struct GroupConversationView: View {
         NavigationStack { GroupSettingsView(roomId: room.id, name: state.room.name, members: state.room.members, context: context) { Task { await load() } } }
       }
     }
+    .onAppear { visible = true }
+    .onDisappear { visible = false }
+    .onChange(of: store.keyboardCommand) { _, command in
+      guard visible, !missing, let command else { return }
+      switch command.kind {
+      case .find: openFind()
+      case .focusComposer: composerFocused = true
+      case .jumpLatest: jumpToLatest(proxy)
+      default: break
+      }
+    }
+    .onChange(of: findQuery) { _, _ in
+      findTarget = nil
+      if let newest = findMatches.last {
+        findTarget = newest.id
+        jumpToEvent(newest.id, proxy: proxy)
+      }
+    }
     .task(id: "\(store.scope ?? ""):\(room.id)") {
       loadGeneration += 1
       settingsOpen = false
-      state = nil; events = []; cursor = 0; more = false; applied = nil; threadId = ""; replyToId = ""; sentScrollRequest = nil; followingLatest = false; suppressPageFollow = false
+      state = nil; events = []; cursor = 0; more = false; applied = nil; threadId = ""; replyToId = ""; filterThreadId = nil; unseenCount = 0; findOpen = false; findQuery = ""; findTarget = nil; highlightedEventId = nil; sentScrollRequest = nil; followingLatest = false; suppressPageFollow = false
       draft = UserDefaults.standard.string(forKey: key + ":draft") ?? ""
       if let data = UserDefaults.standard.data(forKey: key) { pending = try? JSONDecoder().decode(GroupSend.self, from: data) }
       await load()
@@ -441,6 +500,111 @@ struct GroupConversationView: View {
     .onChange(of: messages.last?.id) { _, _ in if followingLatest && !suppressPageFollow { scrollToLatest(proxy) } }
     .onChange(of: sentScrollRequest) { _, request in if request != nil { scrollToLatest(proxy) } }
     }
+  }
+  private func openFind() {
+    findOpen = true
+    Task { @MainActor in findFocused = true }
+  }
+  private func closeFind() {
+    findOpen = false
+    findQuery = ""
+    findTarget = nil
+  }
+  private func stepFind(_ delta: Int, proxy: ScrollViewProxy) {
+    let list = findMatches
+    guard !list.isEmpty else { findTarget = nil; return }
+    let current = findTarget.flatMap { id in list.firstIndex { $0.id == id } }
+    let index: Int
+    if let current { index = (current + delta + list.count) % list.count }
+    else { index = delta < 0 ? list.count - 1 : 0 }
+    let target = list[index]
+    findTarget = target.id
+    jumpToEvent(target.id, proxy: proxy)
+  }
+  private func findBar(_ proxy: ScrollViewProxy) -> some View {
+    let list = findMatches
+    let position = findTarget.flatMap { id in list.firstIndex { $0.id == id } }
+    let needle = findQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+    let status = needle.isEmpty ? "" : list.isEmpty ? "No matches" : "\((position ?? list.count - 1) + 1) of \(list.count)"
+    return HStack {
+      TextField("Find in group", text: $findQuery)
+        .textFieldStyle(.roundedBorder)
+        .submitLabel(.search)
+        .onSubmit { stepFind(-1, proxy: proxy) }
+        .accessibilityIdentifier("findGroup")
+        .focused($findFocused)
+      Text(status).font(.caption).monospacedDigit().foregroundStyle(Palette.muted)
+        .accessibilityIdentifier("findGroupStatus")
+      Button { stepFind(-1, proxy: proxy) } label: { Image(systemName: "chevron.up") }
+        .accessibilityLabel("Older match").disabled(list.isEmpty)
+      Button { stepFind(1, proxy: proxy) } label: { Image(systemName: "chevron.down") }
+        .accessibilityLabel("Newer match").disabled(list.isEmpty)
+      Button { closeFind() } label: { Image(systemName: "xmark") }
+        .accessibilityLabel("Close find")
+    }.padding(.horizontal).padding(.vertical, 8).background(.regularMaterial)
+  }
+  private func threadFilterBanner(_ activeThreadId: String, root: GroupEvent?) -> some View {
+    HStack(spacing: 8) {
+      Image(systemName: "line.3.horizontal.decrease.circle.fill").foregroundStyle(Palette.accent).accessibilityHidden(true)
+      VStack(alignment: .leading, spacing: 2) {
+        Text("Showing thread").font(.footnote.weight(.semibold))
+        if let root {
+          Text(context(root)).font(.caption).foregroundStyle(Palette.muted).lineLimit(1)
+        }
+      }.frame(maxWidth: .infinity, alignment: .leading)
+      Button("Show all") { filterThreadId = nil }
+        .font(.footnote.weight(.semibold))
+        .accessibilityIdentifier("groupShowAllMessages")
+    }
+    .padding(.horizontal, 14).padding(.vertical, 8)
+    .background(Palette.accentSoft)
+    .accessibilityIdentifier("groupThreadFilterBanner")
+  }
+  private func jumpToLatestButton(_ proxy: ScrollViewProxy) -> some View {
+    let label = unseenCount == 0 ? "Jump to latest" : "\(unseenCount) new \(unseenCount == 1 ? "message" : "messages")"
+    return Button { jumpToLatest(proxy) } label: {
+      Label(label, systemImage: "arrow.down").font(.subheadline).padding(.horizontal, 16).padding(.vertical, 10)
+        .glassSurface(Capsule(), interactive: true)
+    }
+    .buttonStyle(.plain)
+    .accessibilityLabel(unseenCount == 0 ? label : label + ", jump to latest")
+    .accessibilityIdentifier("groupJumpToLatest")
+    .padding(.bottom, 12)
+    .transition(.opacity)
+  }
+  private func jumpToLatest(_ proxy: ScrollViewProxy) {
+    unseenCount = 0
+    Task { @MainActor in
+      if reduceMotion { proxy.scrollTo("group-end", anchor: .bottom) }
+      else { withAnimation(.easeOut(duration: 0.3)) { proxy.scrollTo("group-end", anchor: .bottom) } }
+    }
+  }
+  private func jumpToEvent(_ eventId: String, proxy: ScrollViewProxy) {
+    if filterThreadId != nil && !filteredTranscript.contains(where: { $0.id == eventId }) {
+      filterThreadId = nil
+    }
+    highlightedEventId = eventId
+    Task { @MainActor in
+      if reduceMotion { proxy.scrollTo(eventId, anchor: .center) }
+      else { withAnimation(.easeOut(duration: 0.3)) { proxy.scrollTo(eventId, anchor: .center) } }
+      // Timer: clears the jump/find highlight after 2.4 seconds, matching web.
+      try? await Task.sleep(for: .seconds(2.4))
+      if highlightedEventId == eventId { highlightedEventId = nil }
+    }
+  }
+  private func copyMessage(_ text: String) {
+    UIPasteboard.general.string = text
+    AccessibilityNotification.Announcement("Copied").post()
+  }
+  private func quoteMessage(_ text: String) {
+    guard !busy, pending == nil, canSend else { return }
+    let block = ReplyQuote.block(text)
+    let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+    let combined = trimmed.isEmpty ? block : trimmed + "\n\n" + block
+    draft = GroupLimits.clip(combined, to: GroupLimits.message)
+    UserDefaults.standard.set(draft, forKey: key + ":draft")
+    composerFocused = true
+    AccessibilityNotification.Announcement("Quoted in your message.").post()
   }
   private func scrollToLatest(_ proxy: ScrollViewProxy) {
     Task { @MainActor in proxy.scrollTo("group-end", anchor: .bottom) }
@@ -529,18 +693,38 @@ struct GroupConversationView: View {
     guard style == .bubbles, store.bootstrap?.preferences.ownBubbleChoice == .solid, let fill = SolidBubble.fill(GroupBubbles.solidColor) else { return nil }
     return Color(hex: fill)
   }
-  @ViewBuilder private func messageRow(_ event: GroupEvent, root: GroupEvent?) -> some View {
+  @ViewBuilder private func messageRow(_ event: GroupEvent, root: GroupEvent?, proxy: ScrollViewProxy) -> some View {
     switch GroupBubbles.row(event, userId: store.bootstrap?.user.id, style: style) {
-    case .classic(let own): classicRow(event, root: root, own: own)
-    case .bubbles(let own, let segments): bubbleRow(event, root: root, own: own, segments: segments)
+    case .classic(let own): classicRow(event, root: root, own: own, proxy: proxy)
+    case .bubbles(let own, let segments): bubbleRow(event, root: root, own: own, segments: segments, proxy: proxy)
+    }
+  }
+  private func isHighlighted(_ event: GroupEvent) -> Bool {
+    highlightedEventId == event.id || findTarget == event.id
+  }
+  @ViewBuilder private func messageContextMenu(_ event: GroupEvent) -> some View {
+    let text = event.payload.text ?? ""
+    if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+      Button("Copy message", systemImage: "doc.on.doc") { copyMessage(text) }
+      Button("Quote in reply", systemImage: "text.quote") { quoteMessage(text) }
+        .disabled(busy || pending != nil || !canSend)
+    }
+    if let thread = event.payload.thread_id {
+      Button("Reply in thread", systemImage: "arrowshape.turn.up.left") {
+        threadId = thread; replyToId = event.id; composerFocused = true
+      }.disabled(busy || pending != nil || !canSend)
+      Button(filterThreadId == thread ? "Show all messages" : "Show thread", systemImage: "line.3.horizontal.decrease.circle") {
+        filterThreadId = filterThreadId == thread ? nil : thread
+      }
     }
   }
   /// Bubbles: the speaker line, then the message laid out as a reply, with the person's own at the trailing edge and
   /// everyone else's at the leading edge. The bubbles separate the rows, so the rows lose their cards.
-  private func bubbleRow(_ event: GroupEvent, root: GroupEvent?, own: Bool, segments: [ReplySegment]) -> some View {
+  private func bubbleRow(_ event: GroupEvent, root: GroupEvent?, own: Bool, segments: [ReplySegment], proxy: ScrollViewProxy) -> some View {
     // At an accessibility size the time goes under the name, which otherwise wraps a word to a line beside it.
     let speakerLine = typeSize.isAccessibilitySize
       ? AnyLayout(VStackLayout(alignment: own ? .trailing : .leading, spacing: 2)) : AnyLayout(HStackLayout(alignment: .center, spacing: 12))
+    let highlighted = isHighlighted(event)
     return VStack(alignment: own ? .trailing : .leading, spacing: 0) {
       speakerLine {
         HStack(alignment: .center, spacing: 8) {
@@ -553,12 +737,21 @@ struct GroupConversationView: View {
       // One stop for VoiceOver, so the speaker is read right before what they said.
       .accessibilityElement(children: .combine).accessibilityIdentifier("groupSpeaker-\(event.id)")
       .padding(.bottom, 6)
-      if let root, root.id != event.id { threadContext(root).padding(.bottom, 6) }
+      if let root, root.id != event.id { threadContext(root, thread: event.payload.thread_id, proxy: proxy).padding(.bottom, 6) }
       BubbledReplyView(segments: segments, messageId: event.id, endsReply: true, own: own)
-      if let thread = event.payload.thread_id { replyInThread(event, thread: thread).padding(.top, 4) }
+      if let thread = event.payload.thread_id {
+        HStack(spacing: 12) {
+          replyInThread(event, thread: thread)
+          if (threadCounts[thread] ?? 0) > 1 || filterThreadId == thread {
+            threadFilterButton(thread)
+          }
+        }.padding(.top, 4)
+      }
     }.frame(maxWidth: .infinity, alignment: own ? .trailing : .leading)
       .overlay(alignment: .leading) { if replyToId == event.id { selectionBar } }
-      .listRowBackground(replyToId == event.id ? Palette.accentSoft : Color.clear)
+      .overlay { if highlighted { RoundedRectangle(cornerRadius: 12).stroke(Palette.accent, lineWidth: 2).padding(-4) } }
+      .contextMenu { messageContextMenu(event) }
+      .listRowBackground(replyToId == event.id || highlighted ? Palette.accentSoft : Color.clear)
       .listRowSeparator(.hidden)
       .listRowInsets(EdgeInsets(top: 10, leading: 12, bottom: 10, trailing: 12))
   }
@@ -566,9 +759,24 @@ struct GroupConversationView: View {
     Text(failed ? "Routine failed" : "Routine").font(.caption.weight(.semibold)).foregroundStyle(Palette.muted)
       .padding(.horizontal, 8).padding(.vertical, 2).overlay(Capsule().strokeBorder(Palette.line))
   }
-  private func threadContext(_ root: GroupEvent) -> some View {
-    Text("In thread with \(context(root))").font(.footnote).foregroundStyle(Palette.muted)
-      .padding(.leading, 8).overlay(alignment: .leading) { Rectangle().fill(Palette.accent).frame(width: 2) }
+  private func threadContext(_ root: GroupEvent, thread: String?, proxy: ScrollViewProxy) -> some View {
+    let _ = thread
+    return Button { jumpToEvent(root.id, proxy: proxy) } label: {
+      Text("In thread with \(context(root))").font(.footnote).foregroundStyle(Palette.muted)
+        .multilineTextAlignment(.leading)
+        .padding(.leading, 8).overlay(alignment: .leading) { Rectangle().fill(Palette.accent).frame(width: 2) }
+    }
+    .buttonStyle(.plain)
+    .accessibilityHint("Scrolls to the start of this thread")
+  }
+  private func threadFilterButton(_ thread: String) -> some View {
+    let active = filterThreadId == thread
+    return Button(active ? "Show all" : "Show thread") {
+      filterThreadId = active ? nil : thread
+    }
+    .font(.caption.weight(.medium))
+    .buttonStyle(.bordered)
+    .controlSize(.mini)
   }
   private func replyInThread(_ event: GroupEvent, thread: String) -> some View {
     Button("Reply in thread") { threadId = thread; replyToId = event.id; composerFocused = true }
@@ -577,21 +785,38 @@ struct GroupConversationView: View {
   }
   private var selectionBar: some View { Rectangle().fill(Palette.accent).frame(width: 3).padding(.vertical, 6).offset(x: -8) }
   /// Classic: the group's log, each message a card at the column's width with the person's own in the rail wash.
-  private func classicRow(_ event: GroupEvent, root: GroupEvent?, own: Bool) -> some View {
-    VStack(alignment: .leading, spacing: 8) {
+  private func classicRow(_ event: GroupEvent, root: GroupEvent?, own: Bool, proxy: ScrollViewProxy) -> some View {
+    let highlighted = isHighlighted(event)
+    let isMember = event.kind == "message.member"
+    let parts = GroupBubbles.parts(event.payload.text ?? "", isMember: isMember)
+    return VStack(alignment: .leading, spacing: 8) {
       HStack(alignment: .center, spacing: 8) {
-        if event.kind == "message.member" { assistantAvatar(event.payload.member_id ?? event.actor?.id) }
+        if isMember { assistantAvatar(event.payload.member_id ?? event.actor?.id) }
         Text(author(event)).font(.subheadline.bold())
         if let routine = GroupActivity.scheduledPost(event) { routineTag(routine.failed) }
         Spacer()
         Text(When.format(Date(timeIntervalSince1970: event.created_at))).font(.caption).foregroundStyle(Palette.muted)
       }
-      if let root, root.id != event.id { threadContext(root) }
-      MarkdownView(text: event.payload.text ?? "")
-      if let thread = event.payload.thread_id { replyInThread(event, thread: thread) }
+      if let root, root.id != event.id { threadContext(root, thread: event.payload.thread_id, proxy: proxy) }
+      ForEach(parts) { part in
+        if let markdown = part.markdown { MarkdownView(text: markdown) }
+        if let inline = part.inline { InlineUiView(document: inline) }
+        if let cards = part.cards { ForEach(cards) { card in InteractiveReplyCard(card: card, messageId: event.id) } }
+      }
+      if let thread = event.payload.thread_id {
+        HStack(spacing: 12) {
+          replyInThread(event, thread: thread)
+          if (threadCounts[thread] ?? 0) > 1 || filterThreadId == thread {
+            threadFilterButton(thread)
+          }
+        }
+      }
     }.overlay(alignment: .leading) {
       if replyToId == event.id { selectionBar }
-    }.listRowBackground(replyToId == event.id ? Palette.accentSoft : own ? Palette.rail(scheme) : Palette.raised(scheme))
+    }.overlay {
+      if highlighted { RoundedRectangle(cornerRadius: 10).stroke(Palette.accent, lineWidth: 2) }
+    }.contextMenu { messageContextMenu(event) }
+      .listRowBackground(replyToId == event.id || highlighted ? Palette.accentSoft : own ? Palette.rail(scheme) : Palette.raised(scheme))
   }
   private func author(_ event: GroupEvent) -> String {
     if let routine = GroupActivity.scheduledPost(event) { return routine.name }
@@ -653,11 +878,20 @@ struct GroupConversationView: View {
     }
   }
   private func apply(_ value: GroupState, _ page: GroupPage) {
+    let previousCursor = cursor
     suppressPageFollow = more || page.has_more
-    state = value; error = nil; let known = Set(events.map(\.id)); events += page.events.filter { !known.contains($0.id) }; events.sort { $0.seq < $1.seq }; cursor = page.cursor; more = page.has_more
+    state = value; error = nil
+    let known = Set(events.map(\.id))
+    let added = page.events.filter { !known.contains($0.id) }
+    if previousCursor > 0 && !followingLatest {
+      let incoming = added.filter { $0.seq > previousCursor && ["message.user", "message.member"].contains($0.kind) }
+      unseenCount += incoming.count
+    }
+    events += added; events.sort { $0.seq < $1.seq }; cursor = page.cursor; more = page.has_more
   }
   private func send() async {
-    let input = pending ?? GroupSend(requestId: UUID().uuidString.lowercased(), threadId: threadId.isEmpty ? UUID().uuidString.lowercased() : threadId, text: draft.trimmingCharacters(in: .whitespacesAndNewlines))
+    let targetThread = !threadId.isEmpty ? threadId : (filterThreadId ?? UUID().uuidString.lowercased())
+    let input = pending ?? GroupSend(requestId: UUID().uuidString.lowercased(), threadId: targetThread, text: draft.trimmingCharacters(in: .whitespacesAndNewlines))
     error = nil
     let receipt = await store.sendGroupMessage(input, room: path, savedAs: key, busy: $busy, error: $error) { pending = $0 }
     guard receipt != nil else { return }

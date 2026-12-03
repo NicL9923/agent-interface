@@ -156,7 +156,31 @@
 .work-tape-more { padding: 0 6px; font-size: 0.6875rem; font-variant-numeric: tabular-nums; }
 .work-tape-step.is-completed { background: var(--accent-soft); color: var(--accent); }
 .work-tape-step.is-failed { background: color-mix(in srgb, var(--danger) 14%, var(--raised)); color: var(--danger); }
-.work-tape-step.is-running { position: relative; overflow: hidden; color: var(--ink); box-shadow: inset 0 0 0 1.5px var(--accent); }
+.work-tape-step.is-running { position: relative; color: var(--ink); box-shadow: inset 0 0 0 1.5px var(--accent); }
+.work-tape-button {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: inherit;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+.work-tape-button:hover:enabled {
+  background: color-mix(in srgb, currentColor 12%, transparent);
+}
+.work-tape-button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+@media (pointer: coarse) {
+  /* Keep the visual 24px chip compact while giving fingers an easier touch target. */
+  .work-tape-button::after { content: ""; position: absolute; inset: -6px; }
+}
 
 /* The live desktop docked in the transcript's corner while an assistant uses the computer. */
 .computer-peek {
@@ -165,6 +189,12 @@
   bottom: 16px;
   z-index: 3;
   width: clamp(150px, 22vw, 240px);
+}
+.computer-peek-pill {
+  position: absolute;
+  right: 16px;
+  bottom: 16px;
+  z-index: 3;
 }
 .computer-peek-screen {
   position: relative;
@@ -216,8 +246,10 @@
 .computer-peek-close:hover:enabled { background: var(--accent-soft); }
 @media (max-width: 620px) {
   .computer-peek { right: 12px; bottom: 12px; width: 132px; }
+  .computer-peek-pill { right: 12px; bottom: 12px; }
   /* Above the phone's floating message box, which the transcript runs under. */
-  .transcript-frame .computer-peek { bottom: calc(12px + var(--composer-overlap, 0px)); }
+  .transcript-frame .computer-peek,
+  .transcript-frame .computer-peek-pill { bottom: calc(12px + var(--composer-overlap, 0px)); }
   .computer-peek-close { width: 32px; height: 32px; }
 }
 @media (pointer: coarse) {
@@ -315,6 +347,8 @@
     content: "";
     position: absolute;
     inset: 0;
+    border-radius: inherit;
+    pointer-events: none;
     background: linear-gradient(100deg, transparent 30%, color-mix(in srgb, var(--accent) 22%, transparent) 50%, transparent 70%);
     background-size: 250% 100%;
     animation: tape-shimmer 1.4s linear infinite;

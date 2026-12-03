@@ -872,17 +872,15 @@ describe("a failed conversation read", () => {
       ],
     };
     await opened();
-    // Which reply each parse since the last check belonged to.
+    // Which message each parse since the last check belonged to.
     const parsedSince = () =>
       parses
         .splice(0)
         .map(
           (text) =>
-            conversation.messages.find(
-              (message) => message.role === "assistant" && message.text.includes(text.trim()),
-            )?.id ?? text,
+            conversation.messages.find((message) => message.text.includes(text.trim()))?.id ?? text,
         );
-    expect(new Set(parsedSince())).toEqual(new Set(["a1", "p2", "a2", "a3"]));
+    expect(new Set(parsedSince())).toEqual(new Set(["q1", "a1", "q2", "p2", "a2", "q3", "a3"]));
     // The first turn shows neither a card nor a running tool. Its rows only render with their turn, and
     // no public API reports a skipped render, so this reads the props object React keeps on each row:
     // renderedProps throws if a React upgrade stops keeping it, rather than passing.

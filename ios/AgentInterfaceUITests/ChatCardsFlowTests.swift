@@ -72,7 +72,9 @@ import XCTest
     destination.tap()
     XCTAssertEqual(problems.count, 2)
     destination.typeWhenFocused("Marfa")
-    element(app, "form.trip.lodging.1").tap()
+    let lodging = element(app, "form.trip.lodging.1")
+    reveal(lodging, in: app)
+    lodging.tap()
     // Tapping one spelling of "Café" selects that option alone.
     let composed = element(app, "form.trip.cafe.0"), decomposed = element(app, "form.trip.cafe.1")
     reveal(decomposed, in: app)

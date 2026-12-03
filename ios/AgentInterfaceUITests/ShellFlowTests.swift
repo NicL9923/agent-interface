@@ -258,7 +258,7 @@ import XCTest
     for style in ["bubbles", "classic"] {
       let app = openStyledGroup(["AGENT_INTERFACE_UI_CHAT_STYLE": style])
       func frame(_ element: XCUIElement) -> CGRect { element.revealInGroup(app); return element.frame }
-      func starting(_ label: String) -> XCUIElement { app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", label)).firstMatch }
+      func starting(_ label: String) -> XCUIElement { app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", label)).firstMatch }
       let othersFrames = others.map { frame(app.staticTexts[$0]) }
       let ownFrames = own.map { frame(app.staticTexts[$0]) }
       let leading = othersFrames.map(\.minX).min()!

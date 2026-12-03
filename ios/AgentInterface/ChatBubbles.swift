@@ -118,6 +118,7 @@ struct ReplySegment: Identifiable {
     case block(MarkdownBlock, settled: Bool)
     case inline(InlineDocument)
     case cards([ReplyCard])
+    case pendingCard(PendingCardKind)
   }
   var id: Int
   var kind: Kind
@@ -127,11 +128,12 @@ struct ReplySegment: Identifiable {
 enum ReplyBubbles {
   /// Prose sits in a bubble. Everything else, including any block a later parser adds, stays out. A
   /// list or quote is prose only when everything inside it is, so one holding a code block, table or
-  /// rule renders full width as in the classic style, its structure intact. Images are inline links
-  /// in this parser, so they stay prose.
+  /// rule renders full width as in the classic style, its structure intact. A paragraph holding only
+  /// managed `/api/files/...` images is media and stands outside the bubble, as on the web.
   static func isProse(_ block: MarkdownBlock) -> Bool {
     switch block {
-    case .paragraph, .heading: true
+    case .paragraph(let text): !Markdown.isOnlyManagedImages(text)
+    case .heading: true
     case .list(let list): list.items.allSatisfy { $0.blocks.allSatisfy(isProse) }
     case .quote(let blocks): blocks.allSatisfy(isProse)
     case .code, .rule, .table: false
@@ -163,6 +165,7 @@ enum ReplyBubbles {
         }
         closeRun()
       }
+      if let pending = part.pending { add(.pendingCard(pending)) }
       if let inline = part.inline { add(.inline(inline)) }
       if let cards = part.cards { add(.cards(cards)) }
     }
@@ -268,6 +271,7 @@ struct BubbledReplyView: View {
             .frame(maxWidth: .infinity, alignment: .leading).markdownLinks()
         case .inline(let inline): InlineUiView(document: inline)
         case .cards(let cards): ForEach(cards) { card in InteractiveReplyCard(card: card, messageId: messageId) }
+        case .pendingCard(let kind): PendingCardPlaceholderView(kind: kind)
         }
       }
     }.frame(maxWidth: .infinity, alignment: .leading)
@@ -356,9 +360,17 @@ enum GroupBubbles {
   /// A group has no one assistant's color, and any member's would read as that member speaking, so the person's solid
   /// bubbles take the app's green, light `Palette.accent`, which `SolidBubble.fill` keeps as it is.
   static let solidColor = "#246F59"
-  /// A group message's pieces: the whole text is Markdown, so a card fence stays code, as Classic shows it.
+  /// A group message's pieces: the whole text is Markdown when called without `isMember`.
   static func segments(_ text: String) -> [ReplySegment] {
     ReplyBubbles.segments([ReplyContentPart(id: 0, markdown: text)], streaming: false)
+  }
+  /// Group assistant messages may render safe read-only Inline UI and read-only reply cards (event, email).
+  static func parts(_ text: String, isMember: Bool) -> [ReplyContentPart] {
+    guard isMember else { return [ReplyContentPart(id: 0, markdown: text)] }
+    return ReplyCards.parse(text, inlineUi: true, readOnlyOnly: true)
+  }
+  static func segments(_ text: String, isMember: Bool) -> [ReplySegment] {
+    ReplyBubbles.segments(parts(text, isMember: isMember), streaming: false)
   }
   /// How a group message is laid out in a chat style. Classic keeps the log: flat Markdown, with the person's own row
   /// in its wash. Bubbles lays every message out as a reply and puts the person's own at the trailing edge.
@@ -370,7 +382,7 @@ enum GroupBubbles {
     let own = isOwn(event, userId: userId)
     switch style {
     case .classic: return .classic(own: own)
-    case .bubbles: return .bubbles(own: own, segments: segments(event.payload.text ?? ""))
+    case .bubbles: return .bubbles(own: own, segments: segments(event.payload.text ?? "", isMember: event.kind == "message.member"))
     }
   }
   /// Whether the signed-in person wrote this message. A routine's post arrives as a person's message from a `cron:`

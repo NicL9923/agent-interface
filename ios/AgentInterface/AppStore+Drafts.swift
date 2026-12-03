@@ -231,4 +231,22 @@ extension AppStore {
     next.attachments = missing + current.attachments
     return next
   }
+  /// Restores a cancelled queued message into the open composer draft, appending cleanly after
+  /// existing text and attachments up to `UploadRules.maxAttachments`. Returns how many files did
+  /// not fit, or nil when the draft cannot change now (e.g. while a send is in flight).
+  @discardableResult func moveQueuedMessageToDraft(_ item: QueuedMessage) -> Int? {
+    guard let id = selectedBotId, draftReady, !sendingDraft, !sending else { return nil }
+    let files = item.attachments ?? []
+    let missing = files.filter { file in !draft.attachments.contains { $0.id == file.id } }
+    let added = Array(missing.prefix(max(0, attachmentSlots(id))))
+    editComposer { draft in
+      let incoming = item.text
+      if !incoming.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        let kept = String(draft.text.reversed().drop(while: \.isWhitespace).reversed())
+        draft.text = kept.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? incoming : kept + "\n\n" + incoming
+      }
+      draft.attachments += added.filter { file in !draft.attachments.contains { $0.id == file.id } }
+    }
+    return missing.count - added.count
+  }
 }

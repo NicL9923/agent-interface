@@ -71,7 +71,7 @@ struct StatusDock: View {
   @State private var checkingConnection = false
 
   private var decisions: Int {
-    store.conversation?.attention?.count ?? 0
+    (store.conversation?.attention?.count ?? 0) + (store.conversation?.confirmations?.count ?? 0)
   }
   var body: some View {
     let items = DockItem.items(connectionLost: store.connectionCardShown, uncertain: store.pending != nil && !store.sending,
