@@ -720,17 +720,17 @@ function TextPreview({ file, url }: { file: FileRef; url: string }) {
       setHtml(null);
       return;
     }
-    let active = true;
+    const controller = new AbortController();
     loadCodeHighlighter().then(
       (module) => {
-        if (active) setHtml(module.highlight(text, language));
+        if (!controller.signal.aborted) setHtml(module.highlight(text, language));
       },
       () => {
         /* Plain text still reads fine. */
       },
     );
     return () => {
-      active = false;
+      controller.abort();
     };
   }, [preview.data, text, language, markdown, mode]);
 
