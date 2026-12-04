@@ -838,13 +838,16 @@ struct ConversationView: View {
     if distance < viewportHeight * 3 && !reduceMotion {
       withAnimation(.easeOut(duration: 0.3)) { proxy.scrollTo("latest", anchor: .bottom) }
     } else {
+      let lastTurn = store.turns.last?.id
+      if let lastTurn { proxy.scrollTo(lastTurn, anchor: .bottom) }
       proxy.scrollTo("latest", anchor: .bottom)
       Task { @MainActor in
-        for _ in 0..<3 {
-          await Task.yield()
+        for _ in 0..<5 {
+          try? await Task.sleep(for: .milliseconds(32))
           guard following, !userInteracting else { return }
+          if let lastTurn { proxy.scrollTo(lastTurn, anchor: .bottom) }
           proxy.scrollTo("latest", anchor: .bottom)
-          if atEnd { break }
+          if content.top + content.height - viewportHeight <= 4 { break }
         }
       }
     }
