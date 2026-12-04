@@ -616,6 +616,14 @@ struct BotListView: View {
         pendingGroup = GroupCreation.pending(scope: store.scope); Task { await store.refreshGroups() }; store.prefetchLikelyChats()
         // The profile menu's Usage line reads from this, so it is ready, and no older than a minute, before the menu opens.
         Task { await store.refreshAccountUsageIfStale() }
+        // Warm UIKit's TextKit2 / UITextView stack once while idle on Home so the first bot tap
+        // doesn't stall waiting for cold UITextView initialization.
+        if AppStore.shouldHydrateBootSnapshotOnInit {
+          Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(250))
+            ComposerTextView.prewarmTextSystemIfNeeded()
+          }
+        }
       }
       // A reply that makes a chat unread is the likeliest next tap, so it is read ahead too.
       .onChange(of: store.likelyChatIds) { _, _ in store.prefetchLikelyChats() }
