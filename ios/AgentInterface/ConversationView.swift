@@ -78,6 +78,8 @@ struct ConversationView: View {
   }
   /// The Artifacts sheet presentation, carrying the optional file chip focus atomically.
   @State private var artifactSheet: ArtifactSheetPresentation?
+  /// Shared `SelectTextSheet` presentation hosted once at the conversation root instead of per message row.
+  @State private var selectingTextMessage: Message?
   @State private var profileOpen = false
   @Namespace private var profileZoom
   @State private var modelOpen = false
@@ -208,6 +210,7 @@ struct ConversationView: View {
       }.appStore(store).coveringChat(store)
     }
     .sheet(isPresented: $profileOpen, onDismiss: profileClosed) { profileSheet }
+    .sheet(item: $selectingTextMessage) { SelectTextSheet(message: $0) }
     // On screen, even under a sheet, the conversation is polled and streamed; elsewhere it is not.
     .onAppear {
       if !visible { store.conversationShown(bot.id, true) }
@@ -426,7 +429,7 @@ struct ConversationView: View {
         // the transcript pinning to the bottom. Following resumes once the reader reaches the end.
         .onChange(of: latestTrigger) { _, _ in openingCard = nil; attentionPosition = nil; unreadAnchor = nil; following = false; anchorNext = true }
         .onChange(of: findTarget) { _, id in
-          if let id { openingCard = nil; attentionPosition = nil; following = false; proxy.scrollTo(id, anchor: .top) }
+          if let id { openingCard = nil; attentionPosition = nil; following = false; scrollToMessage(id, anchor: .top, proxy: proxy) }
         }
         // VoiceOver reads each settled reply once, as the web's live region does.
         .onChange(of: store.replyAnnouncement) { _, reply in
@@ -480,21 +483,30 @@ struct ConversationView: View {
   }
   private func transcriptScroll(_ proxy: ScrollViewProxy) -> some View {
     ScrollView {
-      // Not lazy: like the web's page, every loaded turn has a real height, so the latest
-      // message and a held place can be scrolled to exactly.
+      // LazyVStack virtualizes off-screen turns so tapping a cached chat only builds and measures
+      // the bottom turns visible on Frame 0 instead of laying out all 20 turns before the push animates.
       transcriptRows(proxy).scrollTargetLayout().padding(EdgeInsets(top: 16, leading: 16, bottom: 6, trailing: 16)).coordinateSpace(name: OpeningCardMetrics.contentSpace)
         .frame(maxWidth: 752, alignment: .leading).frame(maxWidth: .infinity)
+        .disclosureGroupStyle(TranscriptDisclosureStyle())
         .environment(\.transcriptConnected, store.connected)
         .environment(\.transcriptRecipient, bot.name)
         .environment(\.transcriptUserId, store.bootstrap?.user.id)
         .environment(\.transcriptSharedChat, bot.othersCanWrite)
         .environment(\.transcriptOwnRows, store.ownRows)
+        .environment(\.transcriptHasSession, store.conversation?.sessionId != nil)
+        .environment(\.selectMessageText, { selectingTextMessage = $0 })
+        .environment(\.openReplyFile, { id in artifactSheet = ArtifactSheetPresentation(focus: id) })
+        .environment(\.foundMessage, findTarget ?? highlighted)
+        .environment(\.hideRoutineRuns, { run in
+          store.setRunsShown(botId: bot.id, routineId: run.routineId, shown: false)
+          runUndo.show(UndoToast(message: "Hid \(run.routineName) runs from this chat", change: .routineRuns(botId: bot.id, routineId: run.routineId)))
+        })
         .environment(\.chatBubbles, chatPreferences.chatStyleChoice == .bubbles)
         .environment(\.ownBubbleFill, ownBubbleFill)
         .environment(\.sentAnchor, anchoredMessage)
         .environment(\.scrollTranscript, { id in
           openingCard = nil
-          if reduceMotion { proxy.scrollTo(id, anchor: .center) } else { withAnimation(.easeOut(duration: 0.3)) { proxy.scrollTo(id, anchor: .center) } }
+          scrollToMessage(id, anchor: .center, animated: true, proxy: proxy)
         })
         .onPreferenceChange(SentAnchorTop.self) { anchorTop = $0 }
         .onGeometryChange(for: TranscriptMetrics.self) { geometry in
@@ -522,7 +534,7 @@ struct ConversationView: View {
       viewportHeight = $0
       // The keyboard or a rotation resizes the view; a follower stays at the end, and a found
       // message stays in view.
-      if following { scrollToLatest(proxy) } else if let held { Task { @MainActor in proxy.scrollTo(held, anchor: .top) } }
+      if following { scrollToLatest(proxy) } else if let held { Task { @MainActor in scrollToMessage(held, anchor: .top, proxy: proxy) } }
       else { placeOpeningCard(proxy) }
     }
     .modifier(OnDrag(action: {
@@ -539,7 +551,7 @@ struct ConversationView: View {
     .accessibilityIdentifier("conversationTranscript")
   }
   private func transcriptRows(_ proxy: ScrollViewProxy) -> some View {
-    VStack(alignment: .leading, spacing: 18) {
+    LazyVStack(alignment: .leading, spacing: 18) {
       if (store.conversation?.earlier ?? 0) > 0 { earlierButton(proxy) }
       // The transcript includes a message still on its way.
       if store.conversation != nil && (store.conversation?.earlier ?? 0) == 0 && store.transcript?.messages.isEmpty == false {
@@ -549,12 +561,6 @@ struct ConversationView: View {
       TranscriptTurns(turns: store.turns, advanced: advanced, delivery: store.outgoing,
         liveTurn: store.activity.active ? store.turns.last?.id : nil, runSlots: runSlots, botId: bot.id,
         replyFiles: store.replyFiles, revisions: store.draftRevisions, inspectedToolCall: inspectedToolCall, unreadAnchor: unreadAnchor)
-        .environment(\.openReplyFile, { id in artifactSheet = ArtifactSheetPresentation(focus: id) })
-        .environment(\.foundMessage, findTarget ?? highlighted)
-        .environment(\.hideRoutineRuns, { run in
-          store.setRunsShown(botId: bot.id, routineId: run.routineId, shown: false)
-          runUndo.show(UndoToast(message: "Hid \(run.routineName) runs from this chat", change: .routineRuns(botId: bot.id, routineId: run.routineId)))
-        })
       // The row says what the assistant is doing. A lost connection is the notice's news, not the assistant's.
       if store.activityRowShown { liveActivity(proxy) }
       // A request or confirmation this device just settled keeps its line a moment after Hermes stops listing it.
@@ -608,6 +614,7 @@ struct ConversationView: View {
         earlierEdgeVisible = $0
         if !$0 && atEnd && following && store.conversation != nil { placed = true }
       }
+      .onDisappear { earlierEdgeVisible = false }
       .task(id: "\(store.conversation?.earlier ?? 0):\(earlierEdgeVisible):\(placed):\(following)") {
         // A failed page waits for the button, as on the web, instead of retrying on every scroll.
         // Auto-paging runs only once the reader has scrolled away from the bottom (`!following`),
@@ -665,7 +672,7 @@ struct ConversationView: View {
     if next.height != previous.height {
       if following { scrollToLatest(proxy) }
       // A reloaded window can finish its layout after the scroll to the found message.
-      else if let held { Task { @MainActor in proxy.scrollTo(held, anchor: .top) } }
+      else if let held { Task { @MainActor in scrollToMessage(held, anchor: .top, proxy: proxy) } }
       else { placeOpeningCard(proxy) }
       return
     }
@@ -675,11 +682,29 @@ struct ConversationView: View {
     else if distance < 24 && anchorRoom == 0 && openingCard == nil { following = true }
     if atLatest { unseen = 0; jumpingUntil = .distantPast }
   }
+  /// Scrolls to a message even when its enclosing `ConversationTurnView` has not yet been
+  /// materialized by `LazyVStack`: first scrolls to the turn's top-level ID to realize it, then
+  /// refines to the exact message ID inside that turn.
+  private func scrollToMessage(_ id: String, anchor: UnitPoint, animated: Bool = false, proxy: ScrollViewProxy) {
+    let turnId = store.turns.first { $0.messages.contains { $0.id == id } }?.id
+    let jump = {
+      if let turnId, turnId != id { proxy.scrollTo(turnId, anchor: anchor) }
+      proxy.scrollTo(id, anchor: anchor)
+    }
+    if animated && !reduceMotion { withAnimation(.easeOut(duration: 0.3)) { jump() } } else { jump() }
+    if let turnId, turnId != id {
+      Task { @MainActor in
+        await Task.yield()
+        if animated && !reduceMotion { withAnimation(.easeOut(duration: 0.3)) { proxy.scrollTo(id, anchor: anchor) } }
+        else { proxy.scrollTo(id, anchor: anchor) }
+      }
+    }
+  }
   /// Puts the sent message at the top of the transcript.
   private func scrollToAnchor(_ proxy: ScrollViewProxy) {
     guard let id = anchoredMessage else { return }
     Task { @MainActor in
-      if reduceMotion { proxy.scrollTo(id, anchor: .top) } else { withAnimation(.easeOut(duration: 0.3)) { proxy.scrollTo(id, anchor: .top) } }
+      scrollToMessage(id, anchor: .top, animated: true, proxy: proxy)
     }
   }
   /// Scrolls to the message search or find opened the chat at, once it is loaded, and highlights it.
@@ -698,7 +723,7 @@ struct ConversationView: View {
     highlight(focus.messageId)
     // At the top, as the transcript's scroll position holds its top row: a centered message drifted
     // out of a short, keyboard-sized view when a later layout pass restored that position.
-    Task { @MainActor in proxy.scrollTo(focus.messageId, anchor: .top) }
+    Task { @MainActor in scrollToMessage(focus.messageId, anchor: .top, proxy: proxy) }
   }
   /// Outlines a message for a moment. Meanwhile a page of history added above keeps it in view.
   private func highlight(_ id: String) {
@@ -844,6 +869,7 @@ struct ConversationView: View {
     let targetId = hasCallInTurn ? "tool-call-\(callId)" : "turn-work-\(turn.id)"
     following = false
     Task { @MainActor in
+      proxy.scrollTo(turn.id, anchor: .center)
       await Task.yield()
       if reduceMotion {
         proxy.scrollTo(targetId, anchor: .center)
@@ -925,7 +951,7 @@ struct ConversationView: View {
       earlierFailed = (store.conversation?.earlier ?? 0) > 0 && store.conversation?.messages.first?.id == first
       // A message just opened from find or search stays in view as history pages in above it.
       // It waits for the layout pass that adds the page, as scrolling to the latest message does.
-      if let held, !following { Task { @MainActor in proxy.scrollTo(held, anchor: .top) } }
+      if let held, !following { Task { @MainActor in scrollToMessage(held, anchor: .top, proxy: proxy) } }
       else if let anchor, !following { proxy.scrollTo(anchor, anchor: .top) }
     }
   }

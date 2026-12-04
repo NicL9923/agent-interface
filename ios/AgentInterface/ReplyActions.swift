@@ -187,10 +187,11 @@ struct ReplyActions: ViewModifier {
   var message: Message
   @Environment(AppStore.self) private var store: AppStore?
   @Environment(\.transcriptConnected) private var connected
+  @Environment(\.transcriptHasSession) private var hasSession
+  @Environment(\.selectMessageText) private var selectMessageText
   @Environment(SpeechController.self) private var speech: SpeechController?
   @Environment(SavedRepliesController.self) private var savedReplies: SavedRepliesController?
   @Environment(RegenerateController.self) private var regenerate: RegenerateController?
-  @State private var selecting = false
   private var eligible: Bool {
     message.role == "assistant" && !message.isProgressLine && !message.isInternalActivity && !message.isToolActivity
       && !message.id.hasSuffix("-inflight") && !message.text.isEmpty
@@ -207,17 +208,16 @@ struct ReplyActions: ViewModifier {
       content.contextMenu {
         Button("Copy message", systemImage: "doc.on.doc", action: copy)
         Button("Reuse in composer", systemImage: "square.and.pencil", action: reuse)
-        Button("Select text", systemImage: "character.cursor.ibeam") { selecting = true }
+        Button("Select text", systemImage: "character.cursor.ibeam") { selectMessageText?(message) }
       }
         .accessibilityAction(named: "Copy message", copy)
         .accessibilityAction(named: "Reuse in composer", reuse)
-        .accessibilityAction(named: "Select text") { selecting = true }
-        .sheet(isPresented: $selecting) { SelectTextSheet(message: message) }
+        .accessibilityAction(named: "Select text") { selectMessageText?(message) }
     } else if eligible {
       let saveTitle = isSaving ? (isSaved ? "Removing…" : "Saving…") : isSaved ? "Remove from saved" : "Save reply"
       content.contextMenu {
         Button("Copy answer", systemImage: "doc.on.doc", action: copy)
-        Button("Select text", systemImage: "character.cursor.ibeam") { selecting = true }
+        Button("Select text", systemImage: "character.cursor.ibeam") { selectMessageText?(message) }
         if let speech {
           Button(listenTitle(speech), systemImage: "speaker.wave.2") { speech.toggle(message) }
             .disabled(!connected && speech.current?.id != message.id)
@@ -225,7 +225,7 @@ struct ReplyActions: ViewModifier {
         Button("Quote in reply", systemImage: "text.quote", action: quote)
         ShareLink(item: message.text) { Label("Share answer", systemImage: "square.and.arrow.up") }
         Button(saveTitle, systemImage: isSaved ? "bookmark.fill" : "bookmark", action: toggleSave)
-          .disabled(isSaving || !connected || store?.conversation?.sessionId == nil)
+          .disabled(isSaving || !connected || !hasSession)
         if canTryAgain {
           Button(regenerate?.busy == true ? "Trying again…" : "Try again", systemImage: "arrow.clockwise", action: tryAgain)
             .disabled(regenerate?.busy == true || !connected)
@@ -236,8 +236,7 @@ struct ReplyActions: ViewModifier {
       .accessibilityAction(named: "Quote in reply", quote)
       .accessibilityAction(named: isSaved ? "Remove from saved" : "Save reply", toggleSave)
       .accessibilityAction(named: "Try again") { if canTryAgain { tryAgain() } }
-      .accessibilityAction(named: "Select text") { selecting = true }
-      .sheet(isPresented: $selecting) { SelectTextSheet(message: message) }
+      .accessibilityAction(named: "Select text") { selectMessageText?(message) }
     } else { content }
   }
   private func listenTitle(_ speech: SpeechController) -> String {

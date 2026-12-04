@@ -1,4 +1,6 @@
 import Foundation
+import SwiftUI
+import UIKit
 import XCTest
 
 @testable import AgentInterface
@@ -605,5 +607,79 @@ import XCTest
 
     XCTAssertEqual(beforeAnchor, afterCaughtUp)
     XCTAssertNotEqual(beforeAnchor, withUnread)
+  }
+
+  /// Opening a cached 20-turn rich Markdown chat must switch selection synchronously and lay out
+  /// Frame 0 of `ConversationView` without blocking the main thread on off-screen turns.
+  func testConversationViewFrameZeroLayoutWithTwentyRichMarkdownTurns() throws {
+    let root = temporaryDirectory()
+    let origin = URL(string: "https://layout-\(UUID().uuidString.lowercased()).example.test")!
+    let store = AppStore(
+      host: origin.absoluteString,
+      offlineLibraryRoot: root,
+      widgetSnapshotURL: nil,
+      hydrateBootSnapshot: false
+    )
+    defer { clean(origin, store) }
+    store.bootstrap = try decode(Self.bootstrapJSON(bots: ["alpha", "beta"]))
+    var rawMessages: [[String: Any]] = []
+    for index in 1...20 {
+      rawMessages.append([
+        "id": "u-\(index)",
+        "role": "user",
+        "text": "Turn \(index): Please compare options for **scheduling** and summarize the trade-offs in a quick note.",
+        "createdAt": String(format: "2026-11-10T10:%02d:00Z", index),
+      ])
+      rawMessages.append([
+        "id": "a-\(index)",
+        "role": "assistant",
+        "text": """
+          ### Plan \(index)
+
+          Here is a breakdown for step \(index) with **bold** highlights, `inline_code`, and a link to https://example.com/plan/\(index).
+
+          - First item covering the morning checklist and timing details
+          - Second item covering coordination notes across the household
+          - Third item verifying completion before evening
+
+          ```swift
+          let step = \(index)
+          print("Step \\(step) ready")
+          ```
+          """,
+        "createdAt": String(format: "2026-11-10T10:%02d:30Z", index),
+      ])
+    }
+    let richChat: Conversation = try decode(Self.conversationJSON(botId: "beta", messages: rawMessages))
+    store.conversationCache["beta"] = richChat
+    MarkdownCache.shared.prewarm(messages: richChat.messages)
+
+    let clock = ContinuousClock()
+    let selectStart = clock.now
+    let prep = store.prepareSelection("beta", navigate: false)
+    let selectElapsed = selectStart.duration(to: clock.now)
+
+    let bot = try XCTUnwrap(store.bot)
+    XCTAssertEqual(bot.id, "beta")
+    XCTAssertEqual(prep.id, "beta")
+    XCTAssertEqual(store.turns.count, 20)
+
+    let layoutStart = clock.now
+    let host = UIHostingController(rootView: NavigationStack {
+      ConversationView(bot: bot, edit: {}).appStore(store)
+    })
+    let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 393, height: 852))
+    window.rootViewController = host
+    window.makeKeyAndVisible()
+    host.view.layoutIfNeeded()
+    let layoutElapsed = layoutStart.duration(to: clock.now)
+    window.isHidden = true
+
+    let selectMs = Double(selectElapsed.components.seconds) * 1000 + Double(selectElapsed.components.attoseconds) / 1e15
+    let layoutMs = Double(layoutElapsed.components.seconds) * 1000 + Double(layoutElapsed.components.attoseconds) / 1e15
+    print(String(format: "[LaunchResumePerf] prepareSelection=%.2fms frame0Layout=%.2fms", selectMs, layoutMs))
+
+    XCTAssertLessThan(selectMs, 100, "Synchronous prepareSelection took \(selectMs)ms")
+    XCTAssertLessThan(layoutMs, 500, "Frame-0 ConversationView layout took \(layoutMs)ms")
   }
 }
