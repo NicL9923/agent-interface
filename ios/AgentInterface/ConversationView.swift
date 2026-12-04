@@ -29,6 +29,16 @@ private struct CoveringChat: ViewModifier {
 }
 extension View {
   func coveringChat(_ store: AppStore) -> some View { modifier(CoveringChat(store: store)) }
+
+  /// Starts tall chat transcripts at their latest message on Frame 0 (iOS 18+) without bottom-aligning
+  /// short conversations or empty states, eliminating the initial top-then-snap-to-bottom flicker.
+  @ViewBuilder func transcriptInitialBottomAnchor() -> some View {
+    if #available(iOS 18, *) {
+      defaultScrollAnchor(.bottom, for: .initialOffset)
+    } else {
+      self
+    }
+  }
 }
 
 struct ConversationView: View {
@@ -49,7 +59,9 @@ struct ConversationView: View {
   @State private var latestTrigger = 0
   @State private var viewportHeight: CGFloat = 0
   /// The message box floating over the transcript's bottom, which the transcript keeps room for.
-  @State private var composerHeight: CGFloat = 0
+  /// Seeded with the standard single-line composer height so Frame 0 already clears the composer
+  /// before `onGeometryChange` refines it to the exact measured height.
+  @State private var composerHeight: CGFloat = 72
   @State private var content = TranscriptMetrics()
   /// Following keeps the latest message in view as replies and cards grow, as on the web.
   @State private var following = true
@@ -435,6 +447,7 @@ struct ConversationView: View {
           readThroughAt: store.readHere.seenAt(id))
         following = true
         placed = false
+        earlierEdgeVisible = false
         unseen = 0
         visibleMessage = nil
         openingCard = nil
@@ -489,6 +502,7 @@ struct ConversationView: View {
           return TranscriptMetrics(top: frame.minY, height: frame.height)
         } action: { contentMoved(to: $0, proxy) }
     }
+    .transcriptInitialBottomAnchor()
     .scrollPosition(id: $visibleMessage, anchor: .top)
     .coordinateSpace(name: "transcript")
     .undoToast($runUndo, above: composerHeight) { change in Task { await store.undo(change) } }
@@ -590,10 +604,15 @@ struct ConversationView: View {
         Text(store.loadingEarlier ? "Loading earlier messages…" : earlierFailed ? "Try loading earlier messages again" : "Show earlier messages")
       }
     }.buttonStyle(.bordered).disabled(store.loadingEarlier || !store.connected).frame(maxWidth: .infinity)
-      .onGeometryChange(for: Bool.self) { geometry in geometry.frame(in: .named("transcript")).maxY >= -600 } action: { earlierEdgeVisible = $0 }
-      .task(id: "\(store.conversation?.earlier ?? 0):\(earlierEdgeVisible):\(placed)") {
+      .onGeometryChange(for: Bool.self) { geometry in geometry.frame(in: .named("transcript")).maxY >= -600 } action: {
+        earlierEdgeVisible = $0
+        if !$0 && atEnd && following && store.conversation != nil { placed = true }
+      }
+      .task(id: "\(store.conversation?.earlier ?? 0):\(earlierEdgeVisible):\(placed):\(following)") {
         // A failed page waits for the button, as on the web, instead of retrying on every scroll.
-        guard earlierEdgeVisible, placed, !earlierFailed, store.connected, !store.loadingEarlier else { return }
+        // Auto-paging runs only once the reader has scrolled away from the bottom (`!following`),
+        // never while opening at the latest message.
+        guard earlierEdgeVisible, placed, !following, !earlierFailed, store.connected, !store.loadingEarlier else { return }
         loadEarlier(proxy)
       }
   }
@@ -642,7 +661,7 @@ struct ConversationView: View {
     if atLatest != atEnd { atEnd = atLatest }
     // History pages in only once the opened chat is seen at its end, not while it is still at
     // the top waiting for the first scroll.
-    if atLatest && following && store.conversation != nil { placed = true }
+    if atLatest && following && store.conversation != nil && !earlierEdgeVisible { placed = true }
     if next.height != previous.height {
       if following { scrollToLatest(proxy) }
       // A reloaded window can finish its layout after the scroll to the found message.

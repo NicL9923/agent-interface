@@ -42,6 +42,7 @@ extension AppStore {
         cachedChats = [id]
         recentChats = [id]
         conversation = chat
+        prewarmConversation(chat)
       }
       let cachedDraft: Draft? = read(key(.draft, id))
       draft = cachedDraft ?? Draft()
@@ -64,6 +65,7 @@ extension AppStore {
     // Sends still unsettled come back before any draft is ready, so nothing joins a sent copy.
     loadPendings(knownBots)
     conversationCache = snapshot.conversations
+    for chat in snapshot.conversations.values { prewarmConversation(chat) }
     conversationCapturedAt = snapshot.capturedAt
     cachedChats = Set(snapshot.conversations.keys)
     recentChats = Array(snapshot.conversations.keys.sorted())
@@ -93,6 +95,7 @@ extension AppStore {
         conversationCapturedAt[botId] = cachedAt
         cachedChats.insert(botId)
         if !recentChats.contains(botId) { recentChats.insert(botId, at: 0) }
+        prewarmConversation(cachedChat)
       } else if botId == selectedBotId,
         cachedChats.contains(botId),
         offlineSavedAt != nil,
@@ -104,6 +107,7 @@ extension AppStore {
         conversationCache[botId] = cachedChat
         conversationCapturedAt[botId] = cachedAt
         conversation = cachedChat
+        prewarmConversation(cachedChat)
       }
     }
     while recentChats.count > OfflineLibrary.maximumChats {

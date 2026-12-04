@@ -91,8 +91,8 @@ enum ReplyCards {
   /// NSCache is thread-safe, and its entries are immutable.
   nonisolated(unsafe) private static let parsed: NSCache<NSString, Parsed> = {
     let cache = NSCache<NSString, Parsed>()
-    cache.countLimit = 128
-    cache.totalCostLimit = 4 * 1024 * 1024
+    cache.countLimit = 512
+    cache.totalCostLimit = 8 * 1024 * 1024
     return cache
   }()
   static func clearCache() { parsed.removeAllObjects() }

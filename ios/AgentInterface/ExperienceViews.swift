@@ -365,8 +365,12 @@ struct TodayView: View {
     value.items.filter { $0.error == nil && [.thinking, .working, .waiting].contains($0.activity.state) }
   }
   private func open(_ bot: String, routine: String? = nil) {
+    let selection = store.prepareSelection(bot, navigate: false)
     openBot()
-    Task { await store.select(bot); if let routine { store.routineResult = RoutineResultDestination(botId: bot, routineId: routine) } }
+    Task {
+      await store.completeSelection(selection)
+      if let routine { store.routineResult = RoutineResultDestination(botId: bot, routineId: routine) }
+    }
   }
   /// A background poll leaves the controls alone and keeps an earlier error until a read succeeds, like the web.
   private func load(manual: Bool = false) async {

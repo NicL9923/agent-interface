@@ -22,6 +22,14 @@ extension PrimitiveButtonStyle where Self == AccentProminentButtonStyle {
   static var accentProminent: AccentProminentButtonStyle { AccentProminentButtonStyle() }
 }
 
+/// Immediate, non-scaling touch-down feedback for home assistant tiles and rows.
+private struct BotPressButtonStyle: ButtonStyle {
+  func makeBody(configuration: Configuration) -> some View {
+    configuration.label
+      .opacity(configuration.isPressed ? 0.65 : 1)
+  }
+}
+
 struct RootView: View {
   @Environment(AppStore.self) private var store
   @Environment(\.colorScheme) private var scheme
@@ -52,8 +60,6 @@ struct RootView: View {
   #endif
   @State private var quickSettingsRequested = false
   @State private var quickUsageRequested = false
-  @Namespace private var homeZoom
-  @State private var zoomBotId: String?
   var body: some View {
     Group {
       if store.bootstrap == nil {
@@ -240,23 +246,21 @@ struct RootView: View {
     NavigationStack(path: $path) {
       BotListView(destination: destination, openedRoomId: openedRoom?.id, openPreferences: { preferencesOpen = true }, openUsage: { usageOpen = true },
         edit: { settingsBot = $0 }, create: { creatingBot = true },
-        openBot: { zoomBotId = nil; destination = .conversation; path = [.chat] },
-        openPinnedBot: { id in zoomBotId = id; destination = .conversation; path = [.chat] },
+        openBot: { destination = .conversation; path = [.chat] },
         openToday: { path = [.today] },
         openRoom: { open($0) }, newGroup: { creatingGroup = true }, creatingGroup: creatingGroup,
-        openDiscovery: { path = [.search] }, homeZoom: homeZoom)
+        openDiscovery: { path = [.search] })
         .navigationDestination(for: HomeRoute.self) { route in pushed(route) }
     }
   }
   @ViewBuilder private func pushed(_ route: HomeRoute) -> some View {
     switch route {
-    case .today: TodayView(openBot: { zoomBotId = nil; destination = .conversation; openChat() })
+    case .today: TodayView(openBot: { destination = .conversation; openChat() })
     case .room: if let room = openedRoom { GroupConversationView(room: room, canSend: store.groupCatalog?.canSend ?? false).id(room.id) }
     case .search: DiscoveryView()
     case .chat:
       if let bot = store.bot {
         ConversationView(bot: bot, edit: { settingsBot = bot }).id(bot.id)
-          .zoomTransition(sourceID: zoomBotId == bot.id ? "pinned-\(bot.id)" : nil, in: homeZoom)
       }
     }
   }
@@ -273,7 +277,8 @@ struct RootView: View {
     case .pinned(let index):
       guard store.pinnedForShortcuts.indices.contains(index) else { return }
       let id = store.pinnedForShortcuts[index].id
-      Task { await store.select(id) }
+      let selection = store.prepareSelection(id)
+      Task { await store.completeSelection(selection) }
     case .find:
       let inGroup = UIDevice.current.userInterfaceIdiom == .phone ? path.last == .room : (destination == .room && openedRoom != nil)
       guard store.viewingBotId == nil, !inGroup else { return }
@@ -289,9 +294,10 @@ struct RootView: View {
     let phone = UIDevice.current.userInterfaceIdiom == .phone
     switch target {
     case .bot(let id):
+      let selection = store.prepareSelection(id, navigate: false)
       destination = .conversation
       if phone { path = [.chat] } else { compactColumn = .detail }
-      Task { await store.select(id) }
+      Task { await store.completeSelection(selection) }
     case .settings: quickSettingsRequested = true
     case .usage: quickUsageRequested = true
     case .today: destination = .today; path = [.today]; compactColumn = .detail
@@ -494,14 +500,12 @@ struct BotListView: View {
   var edit: (Bot) -> Void
   var create: () -> Void
   var openBot: () -> Void
-  var openPinnedBot: ((String) -> Void)? = nil
   var openToday: () -> Void
   var openRoom: (GroupRoom) -> Void
   var newGroup: () -> Void
   /// True while the new-group sheet is up, so a request it leaves saved shows here once it closes.
   var creatingGroup = false
   var openDiscovery: () -> Void
-  var homeZoom: Namespace.ID? = nil
   @State private var checkingConnection = false
   /// The assistant a new home section is being named for.
   @State private var sectionFor: Bot?
@@ -715,14 +719,17 @@ struct BotListView: View {
     // The open chat's own loss stays in that chat, so its row shows what Hermes last said.
     lost ? .disconnected : bot.id == store.followedBotId ? store.listedActivity : bot.activity
   }
-  private func open(_ bot: Bot, fromPin: Bool = false) {
-    if fromPin, let openPinnedBot { openPinnedBot(bot.id) } else { openBot() }
-    Task { await store.select(bot.id) }
+  private func open(_ bot: Bot) {
+    // Select synchronously before pushing so Frame 0 of the horizontal push already shows this
+    // assistant's cached conversation and draft, with no wrong-bot flash or mid-transition rebuild.
+    let selection = store.prepareSelection(bot.id, navigate: false)
+    openBot()
+    Task { await store.completeSelection(selection) }
   }
   private func pinnedTile(_ bot: Bot) -> some View {
     let activity = state(bot)
     let unread = store.unread(bot)
-    return Button { open(bot, fromPin: true) } label: {
+    return Button { open(bot) } label: {
       VStack(spacing: 8) {
         AvatarView(avatar: bot.avatar ?? AvatarConfig(), state: activity == .done || activity == .blocked ? .idle : activity,
           size: sizeClass == .compact ? 92 : 60, name: bot.name, botId: bot.id)
@@ -736,9 +743,8 @@ struct BotListView: View {
         if activity.captioned { ActivityLabel(state: activity) }
       }.frame(maxWidth: .infinity).padding(.vertical, 10).padding(.horizontal, 4)
         .contentShape(RoundedRectangle(cornerRadius: 16))
-    }.buttonStyle(.plain).accessibilityValue(unread ? "Unread" : "")
+    }.buttonStyle(BotPressButtonStyle()).accessibilityValue(unread ? "Unread" : "")
       .background(selectionVisible && destination == .conversation && bot.id == store.selectedBotId ? Palette.accentSoft : Color.clear, in: RoundedRectangle(cornerRadius: 16))
-      .zoomSource(id: "pinned-\(bot.id)", in: homeZoom)
       .accessibilityAddTraits(destination == .conversation && bot.id == store.selectedBotId ? .isSelected : [])
       .accessibilityIdentifier("bot.\(bot.id)")
       .contextMenu { botMenu(bot) }
@@ -766,7 +772,7 @@ struct BotListView: View {
           }
         }.frame(maxWidth: .infinity, alignment: .leading)
       }.padding(12).contentShape(RoundedRectangle(cornerRadius: 18))
-    }.buttonStyle(.plain).accessibilityLabel("\(bot.name), main assistant").accessibilityValue(unread ? "Unread" : "")
+    }.buttonStyle(BotPressButtonStyle()).accessibilityLabel("\(bot.name), main assistant").accessibilityValue(unread ? "Unread" : "")
       .background(Palette.accentSoft.opacity(selectionVisible && destination == .conversation && bot.id == store.selectedBotId ? 1 : 0.45), in: RoundedRectangle(cornerRadius: 18))
       .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(Palette.accent.opacity(0.25)))
       .accessibilityAddTraits(destination == .conversation && bot.id == store.selectedBotId ? .isSelected : [])
@@ -805,7 +811,7 @@ struct BotListView: View {
           }
         }.frame(maxWidth: .infinity, alignment: .leading)
       }.padding(.horizontal, 10).padding(.vertical, 12).contentShape(Rectangle())
-    }.buttonStyle(.plain).accessibilityValue(unread ? "Unread" : "")
+    }.buttonStyle(BotPressButtonStyle()).accessibilityValue(unread ? "Unread" : "")
       .background(selectionVisible && destination == .conversation && bot.id == store.selectedBotId ? Palette.accentSoft : Color.clear, in: RoundedRectangle(cornerRadius: 16))
       .accessibilityAddTraits(destination == .conversation && bot.id == store.selectedBotId ? .isSelected : [])
       .accessibilityIdentifier("bot.\(bot.id)")

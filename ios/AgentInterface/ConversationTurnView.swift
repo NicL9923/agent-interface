@@ -70,6 +70,13 @@ struct TranscriptTurns: View, Equatable {
   var inspectedToolCall: InspectedToolCall? = nil
   /// Visit-stable unread boundary captured when opening the chat; nil when nothing is unread.
   var unreadAnchor: TranscriptUnreadAnchor? = nil
+  nonisolated static func == (a: Self, b: Self) -> Bool {
+    a.turns == b.turns && a.advanced == b.advanced && a.delivery == b.delivery && a.liveTurn == b.liveTurn
+      && a.runSlots == b.runSlots && a.botId == b.botId && a.replyFiles == b.replyFiles
+      && a.revisions == b.revisions && a.inspectedToolCall == b.inspectedToolCall
+      && TranscriptDividers.unreadTurnIndex(turns: a.turns, anchor: a.unreadAnchor)
+        == TranscriptDividers.unreadTurnIndex(turns: b.turns, anchor: b.unreadAnchor)
+  }
   /// One keyed list, so an opened run card stays open when a new turn lands after it.
   private enum Row: Identifiable {
     case run(RoutineRun), day(TranscriptDateDivider), unread, turn(ConversationTurn)
