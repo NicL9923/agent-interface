@@ -392,6 +392,8 @@ struct ConversationView: View {
         .onChange(of: store.outgoing?.id) { _, id in
           guard anchorNext, let id else { return }
           anchorNext = false
+          anchorTop = nil
+          anchorFilled = nil
           sentAnchor = id
           sentAnchorText = store.transcript?.messages.first { $0.id == id }?.text
           sentAnchorMessage = nil
@@ -404,7 +406,10 @@ struct ConversationView: View {
         .onChange(of: anchorRoom) { old, room in
           // The room below the sent message exists only after a layout pass, and grows again if the
           // keyboard dismisses; keep the sent message pinned to the top whenever room expands.
-          if room > 0 && (anchorScrollPending || room > old) { anchorScrollPending = false; scrollToAnchor(proxy) }
+          if room > 0 && (anchorScrollPending || room > old) {
+            anchorScrollPending = true
+            scrollToAnchor(proxy)
+          }
         }
         .onChange(of: store.sending) { _, sending in if !sending && store.outgoing == nil { anchorNext = false } }
         .onChange(of: store.receipt) { _, receipt in
@@ -458,7 +463,7 @@ struct ConversationView: View {
         openingCard = nil
         attentionPosition = nil
         earlierFailed = false
-        sentAnchor = nil; anchorNext = false
+        sentAnchor = nil; anchorNext = false; anchorScrollPending = false; anchorTop = nil; anchorFilled = nil
         if store.focusedMessage?.botId == id { showFocus(proxy) }
         else if let request = store.conversation?.attention?.first, request.kind == "clarify" {
           following = false
@@ -491,7 +496,7 @@ struct ConversationView: View {
     ScrollView {
       // LazyVStack virtualizes off-screen turns so tapping a cached chat only builds and measures
       // the bottom turns visible on Frame 0 and never stalls scrolling after opening.
-      transcriptRows(proxy).scrollTargetLayout().padding(EdgeInsets(top: 16, leading: 16, bottom: 6, trailing: 16)).coordinateSpace(name: OpeningCardMetrics.contentSpace)
+      transcriptRows(proxy).padding(EdgeInsets(top: 16, leading: 16, bottom: 6, trailing: 16)).coordinateSpace(name: OpeningCardMetrics.contentSpace)
         .frame(maxWidth: 752, alignment: .leading).frame(maxWidth: .infinity)
         .disclosureGroupStyle(TranscriptDisclosureStyle())
         .environment(\.transcriptConnected, store.connected)
@@ -510,11 +515,11 @@ struct ConversationView: View {
         .environment(\.chatBubbles, chatPreferences.chatStyleChoice == .bubbles)
         .environment(\.ownBubbleFill, ownBubbleFill)
         .environment(\.sentAnchor, anchoredMessage)
+        .environment(\.reportSentAnchorTop, { id, top in if id == anchoredMessage { anchorTop = top } })
         .environment(\.scrollTranscript, { id in
           openingCard = nil
           scrollToMessage(id, anchor: .center, animated: true, proxy: proxy)
         })
-        .onPreferenceChange(SentAnchorTop.self) { anchorTop = $0 }
         .onGeometryChange(for: TranscriptMetrics.self) { geometry in
           let frame = geometry.frame(in: .named("transcript"))
           return TranscriptMetrics(top: frame.minY, height: frame.height)
@@ -553,6 +558,7 @@ struct ConversationView: View {
     .modifier(OnDrag(action: {
       openingCard = nil
       attentionPosition = nil
+      anchorScrollPending = false
       if following { following = false }
       if held != nil { held = nil }
       if !placed && store.conversation != nil { placed = true }
@@ -566,50 +572,53 @@ struct ConversationView: View {
     .accessibilityIdentifier("conversationTranscript")
   }
   private func transcriptRows(_ proxy: ScrollViewProxy) -> some View {
-    LazyVStack(alignment: .leading, spacing: 18) {
-      if (store.conversation?.earlier ?? 0) > 0 { earlierButton(proxy) }
-      // The transcript includes a message still on its way.
-      if store.conversation != nil && (store.conversation?.earlier ?? 0) == 0 && store.transcript?.messages.isEmpty == false {
-        Text("This is the start of your conversation with \(bot.name).").font(.caption).foregroundStyle(Palette.muted).frame(maxWidth: .infinity)
-      }
-      emptyState
-      TranscriptTurns(turns: store.turns, advanced: advanced, delivery: store.outgoing,
-        liveTurn: store.activity.active ? store.turns.last?.id : nil, runSlots: runSlots, botId: bot.id,
-        replyFiles: store.replyFiles, revisions: store.draftRevisions, inspectedToolCall: inspectedToolCall, unreadAnchor: unreadAnchor)
-      // The row says what the assistant is doing. A lost connection is the notice's news, not the assistant's.
-      if store.activityRowShown { liveActivity(proxy) }
-      // A request or confirmation this device just settled keeps its line a moment after Hermes stops listing it.
-      let listedRequests = Set(
-        (store.conversation?.attention ?? []).map(\.id)
-          + (store.conversation?.confirmations ?? []).map { "confirm:\($0.id)" }
-      )
-      ForEach(SettledRequests.shared.lingering(botId: bot.id, listed: listedRequests)) { SettledReceiptRow(text: $0.text) }
-      // Questions and secure requests come before approvals, as on the web.
-      ForEach(store.conversation?.attention ?? []) { request in
-        let target = "attention-" + request.id
-        AttentionView(request: request, botId: bot.id, interacted: {
-          openingCard = nil
-          if atEnd { following = true }
-        }, sendStarted: {
-          openingCard = nil; attentionPosition = nil
-          following = true
-          scrollToLatest(proxy)
-        }).id(target)
-          .onGeometryChange(for: OpeningCardMetrics?.self) { OpeningCardMetrics($0) } action: { openingCardMoved($0, target, proxy) }
-      }
-      ForEach(store.conversation?.confirmations ?? []) { item in
-        let target = "confirmation-" + item.id
-        ActionConfirmationCardView(
-          confirmation: item,
-          disabled: !store.connected,
-          onDone: { Task { await store.refreshConversation() } }
+    VStack(alignment: .leading, spacing: 0) {
+      LazyVStack(alignment: .leading, spacing: 18) {
+        if (store.conversation?.earlier ?? 0) > 0 { earlierButton(proxy) }
+        // The transcript includes a message still on its way.
+        if store.conversation != nil && (store.conversation?.earlier ?? 0) == 0 && store.transcript?.messages.isEmpty == false {
+          Text("This is the start of your conversation with \(bot.name).").font(.caption).foregroundStyle(Palette.muted).frame(maxWidth: .infinity)
+        }
+        emptyState
+        TranscriptTurns(turns: store.turns, advanced: advanced, delivery: store.outgoing,
+          liveTurn: store.activity.active ? store.turns.last?.id : nil, runSlots: runSlots, botId: bot.id,
+          replyFiles: store.replyFiles, revisions: store.draftRevisions, inspectedToolCall: inspectedToolCall, unreadAnchor: unreadAnchor)
+        // The row says what the assistant is doing. A lost connection is the notice's news, not the assistant's.
+        if store.activityRowShown { liveActivity(proxy) }
+        // A request or confirmation this device just settled keeps its line a moment after Hermes stops listing it.
+        let listedRequests = Set(
+          (store.conversation?.attention ?? []).map(\.id)
+            + (store.conversation?.confirmations ?? []).map { "confirm:\($0.id)" }
         )
-        .padding(14)
-        .background(Palette.raised(scheme), in: RoundedRectangle(cornerRadius: 16))
-        .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Palette.line))
-        .id(target)
-      }
-      // The end of the real content, then room for a sent message to sit at the top.
+        ForEach(SettledRequests.shared.lingering(botId: bot.id, listed: listedRequests)) { SettledReceiptRow(text: $0.text) }
+        // Questions and secure requests come before approvals, as on the web.
+        ForEach(store.conversation?.attention ?? []) { request in
+          let target = "attention-" + request.id
+          AttentionView(request: request, botId: bot.id, interacted: {
+            openingCard = nil
+            if atEnd { following = true }
+          }, sendStarted: {
+            openingCard = nil; attentionPosition = nil
+            following = true
+            scrollToLatest(proxy)
+          }).id(target)
+            .onGeometryChange(for: OpeningCardMetrics?.self) { OpeningCardMetrics($0) } action: { openingCardMoved($0, target, proxy) }
+        }
+        ForEach(store.conversation?.confirmations ?? []) { item in
+          let target = "confirmation-" + item.id
+          ActionConfirmationCardView(
+            confirmation: item,
+            disabled: !store.connected,
+            onDone: { Task { await store.refreshConversation() } }
+          )
+          .padding(14)
+          .background(Palette.raised(scheme), in: RoundedRectangle(cornerRadius: 16))
+          .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Palette.line))
+          .id(target)
+        }
+      }.scrollTargetLayout()
+      // Kept outside LazyVStack so SendAnchor room, contentEnd, composer clearance, and the
+      // "latest" target are always materialized with exact real heights.
       Color.clear.frame(height: 0)
         .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named(SentAnchorTop.space)).minY } action: { contentEnd = $0 }
       if anchorRoom > 0 { Color.clear.frame(height: anchorRoom).accessibilityHidden(true) }
@@ -689,6 +698,10 @@ struct ConversationView: View {
       // never triggers a redundant scroll jump that flickers or interrupts an immediate drag.
       if previous.height > 0 {
         if following { scrollToLatest(proxy) }
+        else if anchorScrollPending && anchoredMessage != nil && anchorRoom > 0 && !userInteracting {
+          anchorScrollPending = false
+          scrollToAnchor(proxy)
+        }
         // A reloaded window can finish its layout after the scroll to the found message.
         else if let held { Task { @MainActor in scrollToMessage(held, anchor: .top, proxy: proxy) } }
         else { placeOpeningCard(proxy) }
@@ -801,13 +814,22 @@ struct ConversationView: View {
     attentionPosition = nil
     following = anchorRoom == 0
     unseen = 0
+    // Keep `following` active while LazyVStack settles across multi-page jumps.
+    jumpingUntil = Date().addingTimeInterval(1.5)
     // A short trip glides; a long one jumps rather than scrolling through pages of history.
     let distance = content.top + content.height - viewportHeight
     if distance < viewportHeight * 3 && !reduceMotion {
-      jumpingUntil = Date().addingTimeInterval(1)
       withAnimation(.easeOut(duration: 0.3)) { proxy.scrollTo("latest", anchor: .bottom) }
     } else {
       proxy.scrollTo("latest", anchor: .bottom)
+      Task { @MainActor in
+        for _ in 0..<3 {
+          await Task.yield()
+          guard following, !userInteracting else { return }
+          proxy.scrollTo("latest", anchor: .bottom)
+          if atEnd { break }
+        }
+      }
     }
     saveReadPosition()
   }
@@ -1049,9 +1071,7 @@ struct MessageView: View {
     }
       .modifier(SendingMessage(delivery: delivery, solid: solidFill != nil))
       .background {
-        if sentAnchor == message.id {
-          GeometryReader { Color.clear.preference(key: SentAnchorTop.self, value: $0.frame(in: .named(SentAnchorTop.space)).minY) }
-        }
+        if sentAnchor == message.id { SentAnchorTracker(id: message.id) }
       }
       .modifier(ReplyActions(message: message))
       .modifier(DraggableReplyText(message: message))
@@ -1906,17 +1926,31 @@ struct ReplyWatch: Equatable {
 
 /// Where the sent message held at the top starts, in the transcript content's own coordinates, so
 /// scrolling does not change it.
-struct SentAnchorTop: PreferenceKey {
+enum SentAnchorTop {
   static let space = "transcriptContent"
-  static let defaultValue: CGFloat? = nil
-  static func reduce(value: inout CGFloat?, nextValue: () -> CGFloat?) { value = nextValue() ?? value }
+}
+private struct SentAnchorTracker: View {
+  var id: String
+  @Environment(\.reportSentAnchorTop) private var report
+  var body: some View {
+    Color.clear.onGeometryChange(for: CGFloat.self) {
+      $0.frame(in: .named(SentAnchorTop.space)).minY
+    } action: { top in
+      report(id, top)
+    }
+  }
 }
 private struct SentAnchorKey: EnvironmentKey { static let defaultValue: String? = nil }
+private struct ReportSentAnchorTopKey: EnvironmentKey { static let defaultValue: @MainActor (String, CGFloat) -> Void = { _, _ in } }
 private struct ScrollTranscriptKey: EnvironmentKey { static let defaultValue: @MainActor (String) -> Void = { _ in } }
 extension EnvironmentValues {
   var sentAnchor: String? {
     get { self[SentAnchorKey.self] }
     set { self[SentAnchorKey.self] = newValue }
+  }
+  var reportSentAnchorTop: @MainActor (String, CGFloat) -> Void {
+    get { self[ReportSentAnchorTopKey.self] }
+    set { self[ReportSentAnchorTopKey.self] = newValue }
   }
   /// Scrolls the transcript to a view's ID, as a question card does to move on to the next question.
   var scrollTranscript: @MainActor (String) -> Void {
