@@ -547,9 +547,17 @@ struct ConversationView: View {
     } action: { nextHeight in
       let previousHeight = viewportHeight
       viewportHeight = nextHeight
-      // Only re-anchor on an actual viewport resize (keyboard show/hide or rotation), never on
-      // initial mount measurement (`previousHeight == 0`).
-      guard previousHeight > 0 && previousHeight != nextHeight else { return }
+      guard nextHeight > 0 && previousHeight != nextHeight else { return }
+      if previousHeight == 0 {
+        // Frame 0 already lands at the bottom via `.defaultScrollAnchor(.bottom, for: .initialOffset)`;
+        // only recover if the initial layout missed the bottom while following.
+        guard content.height > 0 else { return }
+        let atLatest = content.top + content.height - nextHeight < 100
+        if atLatest != atEnd { atEnd = atLatest }
+        if atLatest && following && store.conversation != nil && !earlierEdgeVisible { placed = true }
+        if following && !atLatest { scrollToLatest(proxy) }
+        return
+      }
       if following { scrollToLatest(proxy) }
       else if anchoredMessage != nil && anchorRoom > 0 { scrollToAnchor(proxy) }
       else if let held { Task { @MainActor in scrollToMessage(held, anchor: .top, proxy: proxy) } }
@@ -559,6 +567,7 @@ struct ConversationView: View {
       openingCard = nil
       attentionPosition = nil
       anchorScrollPending = false
+      jumpingUntil = .distantPast
       if following { following = false }
       if held != nil { held = nil }
       if !placed && store.conversation != nil { placed = true }
@@ -687,6 +696,7 @@ struct ConversationView: View {
   private func contentMoved(to next: TranscriptMetrics, _ proxy: ScrollViewProxy) {
     let previous = content
     content = next
+    guard viewportHeight > 0 else { return }
     let distance = next.top + next.height - viewportHeight
     let atLatest = distance < 100
     if atLatest != atEnd { atEnd = atLatest }
@@ -694,8 +704,8 @@ struct ConversationView: View {
     // the top waiting for the first scroll.
     if atLatest && following && store.conversation != nil && !earlierEdgeVisible { placed = true }
     if next.height != previous.height {
-      // Only re-pin on real content growth after initial layout (`previous.height > 0`) so Frame 0
-      // never triggers a redundant scroll jump that flickers or interrupts an immediate drag.
+      // Only re-pin on real content growth after initial layout (`previous.height > 0`), or when
+      // initial layout missed the bottom (`!atLatest`), so Frame 0 never flickers when already anchored.
       if previous.height > 0 {
         if following { scrollToLatest(proxy) }
         else if anchorScrollPending && anchoredMessage != nil && anchorRoom > 0 && !userInteracting {
@@ -706,14 +716,21 @@ struct ConversationView: View {
         else if let held { Task { @MainActor in scrollToMessage(held, anchor: .top, proxy: proxy) } }
         else { placeOpeningCard(proxy) }
       } else {
-        if let held { Task { @MainActor in scrollToMessage(held, anchor: .top, proxy: proxy) } }
+        if following && !atLatest { scrollToLatest(proxy) }
+        else if let held { Task { @MainActor in scrollToMessage(held, anchor: .top, proxy: proxy) } }
         else { placeOpeningCard(proxy) }
       }
       return
     }
-    // Leaving the end stops following; it starts again only at the true end, and not while a sent
-    // message is held at the top with room still below it.
-    if following { if !atLatest && Date() >= jumpingUntil { following = false } }
+    // On iOS 18+, `OnDrag` stops following on the reader's own drag, so `LazyVStack` height/offset
+    // jitter never turns off following on launch. iOS 17 has no scroll phase and falls back to position.
+    if following {
+      if #unavailable(iOS 18) {
+        if !atLatest && Date() >= jumpingUntil { following = false }
+      } else if !atLatest && !userInteracting && Date() >= jumpingUntil && !placed {
+        scrollToLatest(proxy)
+      }
+    }
     else if distance < 24 && anchorRoom == 0 && openingCard == nil { following = true }
     if atLatest { unseen = 0; jumpingUntil = .distantPast }
   }
