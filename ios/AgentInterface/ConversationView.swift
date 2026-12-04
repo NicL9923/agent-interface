@@ -71,6 +71,7 @@ struct ConversationView: View {
   /// A smooth jump reports positions short of the end until it lands.
   @State private var jumpingUntil = Date.distantPast
   @State private var earlierEdgeVisible = false
+  @State private var anchoringEarlier = false
   @State private var unseen = 0
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   private struct ArtifactSheetPresentation: Identifiable {
@@ -458,6 +459,7 @@ struct ConversationView: View {
         placed = false
         content = TranscriptMetrics()
         earlierEdgeVisible = false
+        anchoringEarlier = false
         unseen = 0
         visibleMessage = nil
         openingCard = nil
@@ -646,11 +648,11 @@ struct ConversationView: View {
         if !$0 && atEnd && following && store.conversation != nil { placed = true }
       }
       .onDisappear { earlierEdgeVisible = false }
-      .task(id: "\(store.conversation?.earlier ?? 0):\(earlierEdgeVisible):\(placed):\(following)") {
+      .task(id: "\(store.conversation?.earlier ?? 0):\(earlierEdgeVisible):\(placed):\(following):\(anchoringEarlier)") {
         // A failed page waits for the button, as on the web, instead of retrying on every scroll.
         // Auto-paging runs only once the reader has scrolled away from the bottom (`!following`),
-        // never while opening at the latest message.
-        guard earlierEdgeVisible, placed, !following, !earlierFailed, store.connected, !store.loadingEarlier else { return }
+        // never while opening at the latest message or while anchoring the previous page.
+        guard earlierEdgeVisible, placed, !following, !anchoringEarlier, !earlierFailed, store.connected, !store.loadingEarlier else { return }
         loadEarlier(proxy)
       }
   }
@@ -1006,17 +1008,31 @@ struct ConversationView: View {
   }
   private func loadEarlier(_ proxy: ScrollViewProxy) {
     let first = store.conversation?.messages.first?.id
-    // The scroll position holds the turn in view while history is added above it. Before the
-    // reader has scrolled there is none, so the oldest loaded turn is held instead.
-    let anchor = visibleMessage == nil ? store.turns.first?.id : nil
-    Task {
+    // Hold the reader's current turn (never a day divider that shifts onto the new page) in view
+    // after prepending earlier history into `LazyVStack`, and block chained auto-loads until the
+    // scroll position has settled off the top edge.
+    let anchor = visibleMessage.flatMap { id in store.turns.contains { $0.id == id } ? id : nil } ?? store.turns.first?.id
+    anchoringEarlier = true
+    Task { @MainActor in
+      defer { anchoringEarlier = false }
       await store.loadEarlier()
+      let loaded = store.conversation?.messages.first?.id != first
       // The store reports a failed page as an error and leaves the window as it was.
-      earlierFailed = (store.conversation?.earlier ?? 0) > 0 && store.conversation?.messages.first?.id == first
+      earlierFailed = (store.conversation?.earlier ?? 0) > 0 && !loaded
+      guard loaded, !following else { return }
       // A message just opened from find or search stays in view as history pages in above it.
-      // It waits for the layout pass that adds the page, as scrolling to the latest message does.
-      if let held, !following { Task { @MainActor in scrollToMessage(held, anchor: .top, proxy: proxy) } }
-      else if let anchor, !following { Task { @MainActor in proxy.scrollTo(anchor, anchor: .top) } }
+      // Otherwise restore the turn that was at the top before the page arrived so `LazyVStack`
+      // does not jump past the newly prepended turns.
+      if let held {
+        scrollToMessage(held, anchor: .top, proxy: proxy)
+      } else if let anchor {
+        for _ in 0..<2 {
+          await Task.yield()
+          guard !following else { return }
+          proxy.scrollTo(anchor, anchor: .top)
+        }
+      }
+      try? await Task.sleep(for: .milliseconds(150))
     }
   }
 }
