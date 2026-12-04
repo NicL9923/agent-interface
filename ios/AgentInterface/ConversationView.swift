@@ -626,16 +626,15 @@ struct ConversationView: View {
         .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Palette.line))
         .id(target)
       }
-      // Under the floating message box, so the latest message ends above it. Kept as the last
-      // direct LazyVStack child so `scrollTo("latest")` always targets a real layout item.
-      Color.clear.frame(height: composerHeight).accessibilityHidden(true).id("latest")
     }
     .scrollTargetLayout()
     .coordinateSpace(name: SentAnchorTop.space)
-    .onGeometryChange(for: CGFloat.self) { max(0, $0.size.height - composerHeight) } action: { contentEnd = $0 }
-    // Keep SendAnchor room as padding outside LazyVStack so it is never virtualized while
-    // LazyVStack stays the ScrollView's direct target layout (preserving `.scrollPosition`).
-    .padding(.bottom, anchorRoom)
+    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentEnd = $0 }
+    // Keep SendAnchor room, composer clearance, and the "latest" target outside LazyVStack's
+    // children (as padding + overlay) so they are never virtualized while LazyVStack stays the
+    // ScrollView's direct target layout (preserving `.scrollPosition` across earlier-history prepends).
+    .padding(.bottom, anchorRoom + composerHeight)
+    .overlay(alignment: .bottom) { Color.clear.frame(height: 1).allowsHitTesting(false).id("latest") }
   }
   private func earlierButton(_ proxy: ScrollViewProxy) -> some View {
     Button { loadEarlier(proxy) } label: {
@@ -739,6 +738,7 @@ struct ConversationView: View {
   /// materialized by `LazyVStack`: first scrolls to the turn's top-level ID to realize it, then
   /// refines to the exact message ID inside that turn.
   private func scrollToMessage(_ id: String, anchor: UnitPoint, animated: Bool = false, proxy: ScrollViewProxy) {
+    visibleMessage = nil
     let turnId = store.turns.first { $0.messages.contains { $0.id == id } }?.id
     let jump = {
       if let turnId, turnId != id { proxy.scrollTo(turnId, anchor: anchor) }
@@ -756,6 +756,7 @@ struct ConversationView: View {
   /// Puts the sent message at the top of the transcript.
   private func scrollToAnchor(_ proxy: ScrollViewProxy) {
     guard let id = anchoredMessage else { return }
+    visibleMessage = nil
     Task { @MainActor in
       if reduceMotion { proxy.scrollTo(id, anchor: .top) } else { withAnimation(.easeOut(duration: 0.3)) { proxy.scrollTo(id, anchor: .top) } }
     }
@@ -824,12 +825,16 @@ struct ConversationView: View {
     guard !userInteracting else { return }
     Task { @MainActor in
       guard following, !userInteracting else { return }
+      visibleMessage = nil
       proxy.scrollTo("latest", anchor: .bottom)
     }
   }
   private func jumpToLatest(_ proxy: ScrollViewProxy) {
     openingCard = nil
     attentionPosition = nil
+    // Clear `.scrollPosition(id:)` before programmatic scrolling so SwiftUI does not re-pin
+    // the ScrollView back to the old top turn on the state update that hides the jump pill.
+    visibleMessage = nil
     following = anchorRoom == 0
     unseen = 0
     // Keep `following` active while LazyVStack settles across multi-page jumps.
@@ -841,17 +846,23 @@ struct ConversationView: View {
     } else {
       // First jump directly to the last turn so LazyVStack materializes it in one hop, then settle
       // onto "latest" below it on the next frame so it clears the floating composer.
-      if let lastTurn = store.turns.last?.id {
+      let lastTurn = store.turns.last?.id
+      if let lastTurn {
         proxy.scrollTo(lastTurn, anchor: .bottom)
       } else {
         proxy.scrollTo("latest", anchor: .bottom)
       }
       Task { @MainActor in
-        for _ in 0..<5 {
+        for step in 0..<6 {
           try? await Task.sleep(for: .milliseconds(32))
           guard following, !userInteracting else { return }
-          proxy.scrollTo("latest", anchor: .bottom)
-          if content.top + content.height - viewportHeight <= 4 { break }
+          visibleMessage = nil
+          if step == 0, let lastTurn {
+            proxy.scrollTo(lastTurn, anchor: .bottom)
+          } else {
+            proxy.scrollTo("latest", anchor: .bottom)
+            if content.top + content.height - viewportHeight <= 4 { break }
+          }
         }
       }
     }
