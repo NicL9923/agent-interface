@@ -626,15 +626,16 @@ struct ConversationView: View {
         .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Palette.line))
         .id(target)
       }
+      // Under the floating message box, so the latest message ends above it. Kept as the last
+      // direct LazyVStack child so `scrollTo("latest")` always targets a real layout item.
+      Color.clear.frame(height: composerHeight).accessibilityHidden(true).id("latest")
     }
     .scrollTargetLayout()
     .coordinateSpace(name: SentAnchorTop.space)
-    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentEnd = $0 }
-    // Keep SendAnchor room, composer clearance, and the "latest" target outside LazyVStack's
-    // children (as padding + overlay) so they are never virtualized while LazyVStack stays the
-    // ScrollView's direct target layout (preserving `.scrollPosition` across earlier-history prepends).
-    .padding(.bottom, anchorRoom + composerHeight)
-    .overlay(alignment: .bottom) { Color.clear.frame(height: 1).allowsHitTesting(false).id("latest") }
+    .onGeometryChange(for: CGFloat.self) { max(0, $0.size.height - composerHeight) } action: { contentEnd = $0 }
+    // Keep SendAnchor room as padding outside LazyVStack so it is never virtualized while
+    // LazyVStack stays the ScrollView's direct target layout (preserving `.scrollPosition`).
+    .padding(.bottom, anchorRoom)
   }
   private func earlierButton(_ proxy: ScrollViewProxy) -> some View {
     Button { loadEarlier(proxy) } label: {
@@ -838,14 +839,17 @@ struct ConversationView: View {
     if distance < viewportHeight * 3 && !reduceMotion {
       withAnimation(.easeOut(duration: 0.3)) { proxy.scrollTo("latest", anchor: .bottom) }
     } else {
-      let lastTurn = store.turns.last?.id
-      if let lastTurn { proxy.scrollTo(lastTurn, anchor: .bottom) }
-      proxy.scrollTo("latest", anchor: .bottom)
+      // First jump directly to the last turn so LazyVStack materializes it in one hop, then settle
+      // onto "latest" below it on the next frame so it clears the floating composer.
+      if let lastTurn = store.turns.last?.id {
+        proxy.scrollTo(lastTurn, anchor: .bottom)
+      } else {
+        proxy.scrollTo("latest", anchor: .bottom)
+      }
       Task { @MainActor in
         for _ in 0..<5 {
           try? await Task.sleep(for: .milliseconds(32))
           guard following, !userInteracting else { return }
-          if let lastTurn { proxy.scrollTo(lastTurn, anchor: .bottom) }
           proxy.scrollTo("latest", anchor: .bottom)
           if content.top + content.height - viewportHeight <= 4 { break }
         }
