@@ -48,27 +48,7 @@ struct ConversationView: View {
   @Environment(\.colorScheme) private var scheme
   @Environment(\.horizontalSizeClass) private var sizeClass
   private let reachability = NetworkReachability.shared
-  /// Selects the smallest trailing slice of `turns` that comfortably fills an iPhone viewport
-  /// (at least 2 turns, up to 6 short turns, stopping once ~1,200 UTF-16 units of visible text
-  /// have been included) so Frame 0 starts the navigation push immediately without blank space
-  /// on short-message chats or main-thread layout stalls on long Markdown replies.
-  static func initialTailCount(for turns: [ConversationTurn]) -> Int {
-    guard turns.count > 2 else { return turns.count }
-    let minTurns = 2
-    let maxTurns = min(6, turns.count)
-    let charBudget = 1_200
-    var chars = 0
-    var count = 0
-    for turn in turns.reversed() {
-      count += 1
-      for message in turn.messages where message.isConversationVisible {
-        chars += message.text.utf16.count
-      }
-      if count >= maxTurns || (count >= minTurns && chars >= charBudget) { break }
-    }
-    return count
-  }
-  @State private var fullTranscriptReady = false
+  @State private var userInteracting = false
   @State private var earlierFailed = false
   @State private var visibleMessage: String?
   @State private var openedBot: String?
@@ -91,6 +71,7 @@ struct ConversationView: View {
   /// A smooth jump reports positions short of the end until it lands.
   @State private var jumpingUntil = Date.distantPast
   @State private var earlierEdgeVisible = false
+  @State private var anchoringEarlier = false
   @State private var unseen = 0
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   private struct ArtifactSheetPresentation: Identifiable {
@@ -141,6 +122,8 @@ struct ConversationView: View {
   @State private var sentAnchorMessage: String?
   @State private var anchorTop: CGFloat?
   @State private var contentEnd: CGFloat = 0
+  /// Stable identity-equatable relay so `SentAnchorTracker` never invalidates on body re-renders.
+  @State private var sentAnchorRelay = SentAnchorRelay()
   /// The anchored message whose reply has filled the screen, so it reserves no more room.
   @State private var anchorFilled: String?
   /// Whether the reader sits at the end, where the jump control has nothing to jump to.
@@ -185,7 +168,9 @@ struct ConversationView: View {
       // room as tall as the box, so its end, and anything placed there, rests just above it.
       transcript.overlay(alignment: .bottomTrailing) { computerPeek.padding(.bottom, composerHeight) }
         .overlay(alignment: .bottom) {
-          composer.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { composerHeight = $0 }
+          composer.onGeometryChange(for: CGFloat.self) { $0.size.height.rounded() } action: { next in
+            if abs(composerHeight - next) > 0.5 { composerHeight = next }
+          }
         }
     }.modifier(ReadingChat(botId: bot.id)).background(Palette.surface(scheme)).navigationTitle(bot.name)
     .navigationBarTitleDisplayMode(.inline)
@@ -196,7 +181,7 @@ struct ConversationView: View {
         ToolbarItem(placement: .topBarTrailing) { modelButton(iconOnly: true) }
       }
     }
-    .onChange(of: bot.id) { _, _ in fullTranscriptReady = false; earlierFailed = false; unreadAnchor = nil; speech.reset(); savedReplies.reset(); regenerate.reset(); configureSpeech(); configureTranscriptControllers() }
+    .onChange(of: bot.id) { _, _ in earlierFailed = false; unreadAnchor = nil; speech.reset(); savedReplies.reset(); regenerate.reset(); configureSpeech(); configureTranscriptControllers() }
     .environment(speech)
     .environment(savedReplies)
     .environment(regenerate)
@@ -412,6 +397,8 @@ struct ConversationView: View {
         .onChange(of: store.outgoing?.id) { _, id in
           guard anchorNext, let id else { return }
           anchorNext = false
+          anchorTop = nil
+          anchorFilled = nil
           sentAnchor = id
           sentAnchorText = store.transcript?.messages.first { $0.id == id }?.text
           sentAnchorMessage = nil
@@ -422,9 +409,12 @@ struct ConversationView: View {
           if room == 0, anchorTop != nil, let message = anchoredMessage { anchorFilled = message }
         }
         .onChange(of: anchorRoom) { old, room in
-          // The room below the sent message exists only after a layout pass, so the scroll that puts
-          // the message at the top runs again once it does.
-          if anchorScrollPending && room > 0 && old == 0 { anchorScrollPending = false; scrollToAnchor(proxy) }
+          // The room below the sent message exists only after a layout pass, and grows again if the
+          // keyboard dismisses; keep the sent message pinned to the top whenever room expands.
+          if room > 0 && (anchorScrollPending || room - old > 1) {
+            anchorScrollPending = true
+            scrollToAnchor(proxy)
+          }
         }
         .onChange(of: store.sending) { _, sending in if !sending && store.outgoing == nil { anchorNext = false } }
         .onChange(of: store.receipt) { _, receipt in
@@ -448,16 +438,9 @@ struct ConversationView: View {
         }
         // After Send, the new message is held near the top and its reply grows below it, instead of
         // the transcript pinning to the bottom. Following resumes once the reader reaches the end.
-        .onChange(of: latestTrigger) { _, _ in
-          if !fullTranscriptReady { fullTranscriptReady = true }
-          openingCard = nil; attentionPosition = nil; unreadAnchor = nil; following = false; anchorNext = true
-        }
+        .onChange(of: latestTrigger) { _, _ in openingCard = nil; attentionPosition = nil; unreadAnchor = nil; following = false; anchorNext = true }
         .onChange(of: findTarget) { _, id in
-          if let id {
-            if !fullTranscriptReady { fullTranscriptReady = true }
-            openingCard = nil; attentionPosition = nil; following = false
-            Task { @MainActor in proxy.scrollTo(id, anchor: .top) }
-          }
+          if let id { openingCard = nil; attentionPosition = nil; following = false; scrollToMessage(id, anchor: .top, proxy: proxy) }
         }
         // VoiceOver reads each settled reply once, as the web's live region does.
         .onChange(of: store.replyAnnouncement) { _, reply in
@@ -478,13 +461,15 @@ struct ConversationView: View {
           readThroughAt: store.readHere.seenAt(id))
         following = true
         placed = false
+        content = TranscriptMetrics()
         earlierEdgeVisible = false
+        anchoringEarlier = false
         unseen = 0
         visibleMessage = nil
         openingCard = nil
         attentionPosition = nil
         earlierFailed = false
-        sentAnchor = nil; anchorNext = false
+        sentAnchor = nil; anchorNext = false; anchorScrollPending = false; anchorTop = nil; anchorFilled = nil
         if store.focusedMessage?.botId == id { showFocus(proxy) }
         else if let request = store.conversation?.attention?.first, request.kind == "clarify" {
           following = false
@@ -492,7 +477,11 @@ struct ConversationView: View {
           attentionPosition = openingCard
           placeOpeningCard(proxy)
         }
-        else { scrollToLatest(proxy) }
+        else {
+          // On iOS 18+, `.defaultScrollAnchor(.bottom, for: .initialOffset)` already lands at the
+          // bottom on Frame 0 without a follow-up scroll jump; only iOS 17 needs an explicit scroll.
+          if #unavailable(iOS 18) { scrollToLatest(proxy) }
+        }
       }
       .onChange(of: store.focusedMessage, initial: true) { _, _ in showFocus(proxy) }
       .onChange(of: store.transcript?.messages.count) { _, _ in if store.focusedMessage != nil { showFocus(proxy) } }
@@ -509,40 +498,15 @@ struct ConversationView: View {
         }
       }
   }
-  /// Number of trailing turns to render on Frame 0 before expanding older turns above the fold.
-  private var tailCount: Int { Self.initialTailCount(for: store.turns) }
-  /// True while opening a long cached chat at its latest message so Frame 0 only lays out the
-  /// trailing turns visible in the viewport instead of blocking the push animation.
-  private var deferOlderTurns: Bool {
-    !fullTranscriptReady
-      && store.turns.count > tailCount
-      && store.focusedMessage?.botId != bot.id
-      && store.conversation?.attention?.first?.kind != "clarify"
-      && !findOpen
-  }
-  private var displayedTurns: [ConversationTurn] {
-    deferOlderTurns ? Array(store.turns.suffix(tailCount)) : store.turns
-  }
-  private var displayedRunSlots: [[RoutineRun]] {
-    let slots = runSlots
-    guard deferOlderTurns, !slots.isEmpty else { return slots }
-    return Array(slots.suffix(displayedTurns.count + 1))
-  }
-  private func expandFullTranscript(_ proxy: ScrollViewProxy) {
-    guard !fullTranscriptReady else { return }
-    var transaction = Transaction()
-    transaction.disablesAnimations = true
-    withTransaction(transaction) {
-      fullTranscriptReady = true
-      if following { proxy.scrollTo("latest", anchor: .bottom) }
-    }
-  }
   private func transcriptScroll(_ proxy: ScrollViewProxy) -> some View {
-    ScrollView {
-      // Not lazy: like the web's page, every loaded turn keeps a real height so SendAnchor, find,
-      // and earlier-history paging are exact; Frame 0 renders only the bottom `initialTailTurns`
-      // turns and expands the rest once the push transition settles.
-      transcriptRows(proxy).scrollTargetLayout().padding(EdgeInsets(top: 16, leading: 16, bottom: 6, trailing: 16)).coordinateSpace(name: OpeningCardMetrics.contentSpace)
+    sentAnchorRelay.box.onTop = { id, top in
+      guard id == anchoredMessage, abs((anchorTop ?? -.infinity) - top) > 0.5 else { return }
+      anchorTop = top
+    }
+    return ScrollView {
+      // LazyVStack virtualizes off-screen turns so tapping a cached chat only builds and measures
+      // the bottom turns visible on Frame 0 and never stalls scrolling after opening.
+      transcriptRows(proxy).padding(EdgeInsets(top: 16, leading: 16, bottom: 6, trailing: 16)).coordinateSpace(name: OpeningCardMetrics.contentSpace)
         .frame(maxWidth: 752, alignment: .leading).frame(maxWidth: .infinity)
         .disclosureGroupStyle(TranscriptDisclosureStyle())
         .environment(\.transcriptConnected, store.connected)
@@ -561,30 +525,22 @@ struct ConversationView: View {
         .environment(\.chatBubbles, chatPreferences.chatStyleChoice == .bubbles)
         .environment(\.ownBubbleFill, ownBubbleFill)
         .environment(\.sentAnchor, anchoredMessage)
+        .environment(\.sentAnchorRelay, sentAnchorRelay)
         .environment(\.scrollTranscript, { id in
           openingCard = nil
-          if !fullTranscriptReady { fullTranscriptReady = true }
-          Task { @MainActor in
-            if reduceMotion { proxy.scrollTo(id, anchor: .center) } else { withAnimation(.easeOut(duration: 0.3)) { proxy.scrollTo(id, anchor: .center) } }
-          }
+          scrollToMessage(id, anchor: .center, animated: true, proxy: proxy)
         })
-        .onPreferenceChange(SentAnchorTop.self) { anchorTop = $0 }
         .onGeometryChange(for: TranscriptMetrics.self) { geometry in
           let frame = geometry.frame(in: .named("transcript"))
           return TranscriptMetrics(top: frame.minY, height: frame.height)
         } action: { contentMoved(to: $0, proxy) }
     }
+    // Separate the loading placeholder from the loaded transcript so an uncached chat gets a fresh
+    // `.initialOffset` at the bottom the moment its first page arrives, without flashing the top.
+    .id(store.conversation != nil)
     .transcriptInitialBottomAnchor()
     .scrollPosition(id: $visibleMessage, anchor: .top)
     .coordinateSpace(name: "transcript")
-    .task(id: "\(bot.id):\(deferOlderTurns)") {
-      guard deferOlderTurns else { return }
-      // Wait for the ~350ms native navigation push transition to finish before laying out
-      // off-screen turns above the viewport.
-      try? await Task.sleep(for: .milliseconds(380))
-      guard !Task.isCancelled else { return }
-      expandFullTranscript(proxy)
-    }
     .undoToast($runUndo, above: composerHeight) { change in Task { await store.undo(change) } }
     // Runs reread every minute, every 15 seconds while one runs, and when a saved message arrives.
     .task(id: "\(store.scope ?? ""):\(bot.id):\(runsEnabled):\(store.conversation?.messages.last { !$0.id.hasSuffix("-inflight") }?.id ?? "")") {
@@ -598,24 +554,36 @@ struct ConversationView: View {
     .onGeometryChange(for: CGFloat.self) {
       // The whole frame, under the message box too: the transcript's end includes room for the box.
       $0.size.height
-    } action: {
-      viewportHeight = $0
-      // The keyboard or a rotation resizes the view; a follower stays at the end, and a found
-      // message stays in view.
-      if following { scrollToLatest(proxy) } else if let held { Task { @MainActor in proxy.scrollTo(held, anchor: .top) } }
+    } action: { nextHeight in
+      let previousHeight = viewportHeight
+      viewportHeight = nextHeight
+      guard nextHeight > 0 && previousHeight != nextHeight else { return }
+      if previousHeight == 0 {
+        // Frame 0 already lands at the bottom via `.defaultScrollAnchor(.bottom, for: .initialOffset)`;
+        // only recover if the initial layout missed the bottom while following.
+        guard content.height > 0 else { return }
+        let atLatest = content.top + content.height - nextHeight < 100
+        if atLatest != atEnd { atEnd = atLatest }
+        if atLatest && following && store.conversation != nil && !earlierEdgeVisible { placed = true }
+        if following && !atLatest { scrollToLatest(proxy) }
+        return
+      }
+      if following { scrollToLatest(proxy) }
+      else if anchoredMessage != nil && anchorRoom > 0 { scrollToAnchor(proxy) }
+      else if let held { Task { @MainActor in scrollToMessage(held, anchor: .top, proxy: proxy) } }
       else { placeOpeningCard(proxy) }
     }
     .modifier(OnDrag(action: {
-      if !fullTranscriptReady { expandFullTranscript(proxy) }
       openingCard = nil
       attentionPosition = nil
+      anchorScrollPending = false
+      jumpingUntil = .distantPast
       if following { following = false }
       if held != nil { held = nil }
       if !placed && store.conversation != nil { placed = true }
     }, beganScrolling: {
-      if !fullTranscriptReady { expandFullTranscript(proxy) }
       openingCard = nil; attentionPosition = nil
-    }))
+    }, interactingChanged: { userInteracting = $0 }))
     .scrollDismissesKeyboard(.interactively)
     // A short chat cannot be dragged, so a tap anywhere on the transcript puts the keyboard away
     // too. It runs beside the transcript's own buttons and links rather than instead of them.
@@ -623,15 +591,15 @@ struct ConversationView: View {
     .accessibilityIdentifier("conversationTranscript")
   }
   private func transcriptRows(_ proxy: ScrollViewProxy) -> some View {
-    VStack(alignment: .leading, spacing: 18) {
-      if !deferOlderTurns && (store.conversation?.earlier ?? 0) > 0 { earlierButton(proxy) }
+    LazyVStack(alignment: .leading, spacing: 18) {
+      if (store.conversation?.earlier ?? 0) > 0 { earlierButton(proxy) }
       // The transcript includes a message still on its way.
-      if !deferOlderTurns && store.conversation != nil && (store.conversation?.earlier ?? 0) == 0 && store.transcript?.messages.isEmpty == false {
+      if store.conversation != nil && (store.conversation?.earlier ?? 0) == 0 && store.transcript?.messages.isEmpty == false {
         Text("This is the start of your conversation with \(bot.name).").font(.caption).foregroundStyle(Palette.muted).frame(maxWidth: .infinity)
       }
       emptyState
-      TranscriptTurns(turns: displayedTurns, advanced: advanced, delivery: store.outgoing,
-        liveTurn: store.activity.active ? store.turns.last?.id : nil, runSlots: displayedRunSlots, botId: bot.id,
+      TranscriptTurns(turns: store.turns, advanced: advanced, delivery: store.outgoing,
+        liveTurn: store.activity.active ? store.turns.last?.id : nil, runSlots: runSlots, botId: bot.id,
         replyFiles: store.replyFiles, revisions: store.draftRevisions, inspectedToolCall: inspectedToolCall, unreadAnchor: unreadAnchor)
       // The row says what the assistant is doing. A lost connection is the notice's news, not the assistant's.
       if store.activityRowShown { liveActivity(proxy) }
@@ -666,14 +634,17 @@ struct ConversationView: View {
         .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Palette.line))
         .id(target)
       }
-      // The end of the real content, then room for a sent message to sit at the top.
-      Color.clear.frame(height: 0)
-        .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named(SentAnchorTop.space)).minY } action: { contentEnd = $0 }
-      if anchorRoom > 0 { Color.clear.frame(height: anchorRoom).accessibilityHidden(true) }
-      // Under the floating message box, so the latest message ends above it.
-      Color.clear.frame(height: composerHeight).accessibilityHidden(true)
-      Color.clear.frame(height: 1).id("latest")
-    }.coordinateSpace(name: SentAnchorTop.space)
+    }
+    .scrollTargetLayout()
+    .coordinateSpace(name: SentAnchorTop.space)
+    .onGeometryChange(for: CGFloat.self) { $0.size.height.rounded() } action: { next in
+      if abs(contentEnd - next) > 0.5 { contentEnd = next }
+    }
+    // Keep SendAnchor room, composer clearance, and the "latest" target outside LazyVStack's
+    // children (as padding + overlay) so they are never virtualized while LazyVStack stays the
+    // ScrollView's direct target layout (preserving `.scrollPosition` across earlier-history prepends).
+    .padding(.bottom, anchorRoom + composerHeight + 18)
+    .overlay(alignment: .bottom) { Color.clear.frame(height: 1).allowsHitTesting(false).id("latest") }
   }
   private func earlierButton(_ proxy: ScrollViewProxy) -> some View {
     Button { loadEarlier(proxy) } label: {
@@ -687,11 +658,11 @@ struct ConversationView: View {
         if !$0 && atEnd && following && store.conversation != nil { placed = true }
       }
       .onDisappear { earlierEdgeVisible = false }
-      .task(id: "\(store.conversation?.earlier ?? 0):\(earlierEdgeVisible):\(placed):\(following)") {
+      .task(id: "\(store.conversation?.earlier ?? 0):\(earlierEdgeVisible):\(placed):\(following):\(anchoringEarlier)") {
         // A failed page waits for the button, as on the web, instead of retrying on every scroll.
         // Auto-paging runs only once the reader has scrolled away from the bottom (`!following`),
-        // never while opening at the latest message.
-        guard earlierEdgeVisible, placed, !following, !earlierFailed, store.connected, !store.loadingEarlier else { return }
+        // never while opening at the latest message or while anchoring the previous page.
+        guard earlierEdgeVisible, placed, !following, !anchoringEarlier, !earlierFailed, store.connected, !store.loadingEarlier else { return }
         loadEarlier(proxy)
       }
   }
@@ -735,6 +706,7 @@ struct ConversationView: View {
   private func contentMoved(to next: TranscriptMetrics, _ proxy: ScrollViewProxy) {
     let previous = content
     content = next
+    guard viewportHeight > 0 else { return }
     let distance = next.top + next.height - viewportHeight
     let atLatest = distance < 100
     if atLatest != atEnd { atEnd = atLatest }
@@ -742,21 +714,59 @@ struct ConversationView: View {
     // the top waiting for the first scroll.
     if atLatest && following && store.conversation != nil && !earlierEdgeVisible { placed = true }
     if next.height != previous.height {
-      if following { scrollToLatest(proxy) }
-      // A reloaded window can finish its layout after the scroll to the found message.
-      else if let held { Task { @MainActor in proxy.scrollTo(held, anchor: .top) } }
-      else { placeOpeningCard(proxy) }
+      // Only re-pin on real content growth after initial layout (`previous.height > 0`), or when
+      // initial layout missed the bottom (`!atLatest`), so Frame 0 never flickers when already anchored.
+      if previous.height > 0 {
+        if following { scrollToLatest(proxy) }
+        else if anchorScrollPending && anchoredMessage != nil && anchorRoom > 0 && !userInteracting {
+          anchorScrollPending = false
+          scrollToAnchor(proxy)
+        }
+        // A reloaded window can finish its layout after the scroll to the found message.
+        else if let held { Task { @MainActor in scrollToMessage(held, anchor: .top, proxy: proxy) } }
+        else { placeOpeningCard(proxy) }
+      } else {
+        if following && !atLatest { scrollToLatest(proxy) }
+        else if let held { Task { @MainActor in scrollToMessage(held, anchor: .top, proxy: proxy) } }
+        else { placeOpeningCard(proxy) }
+      }
       return
     }
-    // Leaving the end stops following; it starts again only at the true end, and not while a sent
-    // message is held at the top with room still below it.
-    if following { if !atLatest && Date() >= jumpingUntil { following = false } }
-    else if distance < 24 && anchorRoom == 0 && openingCard == nil { following = true }
+    // On iOS 18+, `OnDrag` stops following on the reader's own drag, so `LazyVStack` height/offset
+    // jitter never turns off following on launch. iOS 17 has no scroll phase and falls back to position.
+    if following {
+      if #unavailable(iOS 18) {
+        if !atLatest && Date() >= jumpingUntil { following = false }
+      } else if !atLatest && !userInteracting && Date() >= jumpingUntil && !placed {
+        scrollToLatest(proxy)
+      }
+    }
+    else if distance < 24 && anchorRoom == 0 && openingCard == nil && !userInteracting && next.top < 0 { following = true }
     if atLatest { unseen = 0; jumpingUntil = .distantPast }
+  }
+  /// Scrolls to a message even when its enclosing `ConversationTurnView` has not yet been
+  /// materialized by `LazyVStack`: first scrolls to the turn's top-level ID to realize it, then
+  /// refines to the exact message ID inside that turn.
+  private func scrollToMessage(_ id: String, anchor: UnitPoint, animated: Bool = false, proxy: ScrollViewProxy) {
+    visibleMessage = nil
+    let turnId = store.turns.first { $0.messages.contains { $0.id == id } }?.id
+    let jump = {
+      if let turnId, turnId != id { proxy.scrollTo(turnId, anchor: anchor) }
+      proxy.scrollTo(id, anchor: anchor)
+    }
+    if animated && !reduceMotion { withAnimation(.easeOut(duration: 0.3)) { jump() } } else { jump() }
+    if let turnId, turnId != id {
+      Task { @MainActor in
+        await Task.yield()
+        if animated && !reduceMotion { withAnimation(.easeOut(duration: 0.3)) { proxy.scrollTo(id, anchor: anchor) } }
+        else { proxy.scrollTo(id, anchor: anchor) }
+      }
+    }
   }
   /// Puts the sent message at the top of the transcript.
   private func scrollToAnchor(_ proxy: ScrollViewProxy) {
     guard let id = anchoredMessage else { return }
+    visibleMessage = nil
     Task { @MainActor in
       if reduceMotion { proxy.scrollTo(id, anchor: .top) } else { withAnimation(.easeOut(duration: 0.3)) { proxy.scrollTo(id, anchor: .top) } }
     }
@@ -766,7 +776,6 @@ struct ConversationView: View {
     guard let focus = store.focusedMessage, focus.botId == bot.id,
       store.transcript?.messages.contains(where: { $0.id == focus.messageId }) == true
     else { return }
-    if !fullTranscriptReady { fullTranscriptReady = true }
     openingCard = nil
     attentionPosition = nil
     store.focusedMessage = nil
@@ -778,7 +787,7 @@ struct ConversationView: View {
     highlight(focus.messageId)
     // At the top, as the transcript's scroll position holds its top row: a centered message drifted
     // out of a short, keyboard-sized view when a later layout pass restored that position.
-    Task { @MainActor in proxy.scrollTo(focus.messageId, anchor: .top) }
+    Task { @MainActor in scrollToMessage(focus.messageId, anchor: .top, proxy: proxy) }
   }
   /// Outlines a message for a moment. Meanwhile a page of history added above keeps it in view.
   private func highlight(_ id: String) {
@@ -820,22 +829,52 @@ struct ConversationView: View {
       proxy.scrollTo(target, anchor: .top)
     }
   }
-  /// Waits for the layout pass that changed the content, then shows its end.
+  /// Waits for the layout pass that changed the content, then shows its end — never interrupting
+  /// an active user touch/drag on the scroll view.
   private func scrollToLatest(_ proxy: ScrollViewProxy) {
-    Task { @MainActor in proxy.scrollTo("latest", anchor: .bottom) }
+    guard !userInteracting else { return }
+    Task { @MainActor in
+      guard following, !userInteracting else { return }
+      visibleMessage = nil
+      proxy.scrollTo("latest", anchor: .bottom)
+    }
   }
   private func jumpToLatest(_ proxy: ScrollViewProxy) {
     openingCard = nil
     attentionPosition = nil
+    // Clear `.scrollPosition(id:)` before programmatic scrolling so SwiftUI does not re-pin
+    // the ScrollView back to the old top turn on the state update that hides the jump pill.
+    visibleMessage = nil
     following = anchorRoom == 0
     unseen = 0
+    // Keep `following` active while LazyVStack settles across multi-page jumps.
+    jumpingUntil = Date().addingTimeInterval(1.5)
     // A short trip glides; a long one jumps rather than scrolling through pages of history.
     let distance = content.top + content.height - viewportHeight
     if distance < viewportHeight * 3 && !reduceMotion {
-      jumpingUntil = Date().addingTimeInterval(1)
       withAnimation(.easeOut(duration: 0.3)) { proxy.scrollTo("latest", anchor: .bottom) }
     } else {
-      proxy.scrollTo("latest", anchor: .bottom)
+      // First jump directly to the last turn so LazyVStack materializes it in one hop, then settle
+      // onto "latest" below it on the next frame so it clears the floating composer.
+      let lastTurn = store.turns.last?.id
+      if let lastTurn {
+        proxy.scrollTo(lastTurn, anchor: .bottom)
+      } else {
+        proxy.scrollTo("latest", anchor: .bottom)
+      }
+      Task { @MainActor in
+        for step in 0..<6 {
+          try? await Task.sleep(for: .milliseconds(32))
+          guard following, !userInteracting else { return }
+          visibleMessage = nil
+          if step == 0, let lastTurn {
+            proxy.scrollTo(lastTurn, anchor: .bottom)
+          } else {
+            proxy.scrollTo("latest", anchor: .bottom)
+            if content.top + content.height - viewportHeight <= 4 { break }
+          }
+        }
+      }
     }
     saveReadPosition()
   }
@@ -997,17 +1036,31 @@ struct ConversationView: View {
   }
   private func loadEarlier(_ proxy: ScrollViewProxy) {
     let first = store.conversation?.messages.first?.id
-    // The scroll position holds the turn in view while history is added above it. Before the
-    // reader has scrolled there is none, so the oldest loaded turn is held instead.
-    let anchor = visibleMessage == nil ? store.turns.first?.id : nil
-    Task {
+    // Hold the reader's current turn (never a day divider that shifts onto the new page) in view
+    // after prepending earlier history into `LazyVStack`, and block chained auto-loads until the
+    // scroll position has settled off the top edge.
+    let anchor = visibleMessage.flatMap { id in store.turns.contains { $0.id == id } ? id : nil } ?? store.turns.first?.id
+    anchoringEarlier = true
+    Task { @MainActor in
+      defer { anchoringEarlier = false }
       await store.loadEarlier()
+      let loaded = store.conversation?.messages.first?.id != first
       // The store reports a failed page as an error and leaves the window as it was.
-      earlierFailed = (store.conversation?.earlier ?? 0) > 0 && store.conversation?.messages.first?.id == first
+      earlierFailed = (store.conversation?.earlier ?? 0) > 0 && !loaded
+      guard loaded, !following else { return }
       // A message just opened from find or search stays in view as history pages in above it.
-      // It waits for the layout pass that adds the page, as scrolling to the latest message does.
-      if let held, !following { Task { @MainActor in proxy.scrollTo(held, anchor: .top) } }
-      else if let anchor, !following { proxy.scrollTo(anchor, anchor: .top) }
+      // Otherwise restore the turn that was at the top before the page arrived so `LazyVStack`
+      // does not jump past the newly prepended turns.
+      if let held {
+        scrollToMessage(held, anchor: .top, proxy: proxy)
+      } else if let anchor {
+        for _ in 0..<2 {
+          await Task.yield()
+          guard !following else { return }
+          proxy.scrollTo(anchor, anchor: .top)
+        }
+      }
+      try? await Task.sleep(for: .milliseconds(150))
     }
   }
 }
@@ -1077,9 +1130,7 @@ struct MessageView: View {
     }
       .modifier(SendingMessage(delivery: delivery, solid: solidFill != nil))
       .background {
-        if sentAnchor == message.id {
-          GeometryReader { Color.clear.preference(key: SentAnchorTop.self, value: $0.frame(in: .named(SentAnchorTop.space)).minY) }
-        }
+        if sentAnchor == message.id { SentAnchorTracker(id: message.id) }
       }
       .modifier(ReplyActions(message: message))
       .modifier(DraggableReplyText(message: message))
@@ -1934,17 +1985,41 @@ struct ReplyWatch: Equatable {
 
 /// Where the sent message held at the top starts, in the transcript content's own coordinates, so
 /// scrolling does not change it.
-struct SentAnchorTop: PreferenceKey {
+enum SentAnchorTop {
   static let space = "transcriptContent"
-  static let defaultValue: CGFloat? = nil
-  static func reduce(value: inout CGFloat?, nextValue: () -> CGFloat?) { value = nextValue() ?? value }
+}
+/// Identity-equatable relay for `SentAnchorTracker` so passing it through the environment never
+/// invalidates `SentAnchorTracker` on `ConversationView.body` re-renders (preventing layout loops).
+struct SentAnchorRelay: Equatable, Sendable {
+  final class Box: @unchecked Sendable {
+    @MainActor var onTop: (@MainActor (String, CGFloat) -> Void)?
+    nonisolated init() {}
+  }
+  let box = Box()
+  nonisolated static func == (lhs: Self, rhs: Self) -> Bool { lhs.box === rhs.box }
+}
+private struct SentAnchorTracker: View {
+  var id: String
+  @Environment(\.sentAnchorRelay) private var relay
+  var body: some View {
+    Color.clear.onGeometryChange(for: CGFloat.self) {
+      $0.frame(in: .named(SentAnchorTop.space)).minY.rounded()
+    } action: { top in
+      relay?.box.onTop?(id, top)
+    }
+  }
 }
 private struct SentAnchorKey: EnvironmentKey { static let defaultValue: String? = nil }
+private struct SentAnchorRelayKey: EnvironmentKey { static let defaultValue: SentAnchorRelay? = nil }
 private struct ScrollTranscriptKey: EnvironmentKey { static let defaultValue: @MainActor (String) -> Void = { _ in } }
 extension EnvironmentValues {
   var sentAnchor: String? {
     get { self[SentAnchorKey.self] }
     set { self[SentAnchorKey.self] = newValue }
+  }
+  var sentAnchorRelay: SentAnchorRelay? {
+    get { self[SentAnchorRelayKey.self] }
+    set { self[SentAnchorRelayKey.self] = newValue }
   }
   /// Scrolls the transcript to a view's ID, as a question card does to move on to the next question.
   var scrollTranscript: @MainActor (String) -> Void {
@@ -1959,9 +2034,11 @@ extension EnvironmentValues {
 private struct OnDrag: ViewModifier {
   var action: () -> Void
   var beganScrolling: () -> Void = {}
+  var interactingChanged: (Bool) -> Void = { _ in }
   func body(content: Content) -> some View {
     if #available(iOS 18.0, *) {
       content.onScrollPhaseChange { _, phase in
+        interactingChanged(phase == .tracking || phase == .interacting)
         if phase == .tracking || phase == .interacting || phase == .animating { beganScrolling() }
         if phase == .interacting { action() }
       }

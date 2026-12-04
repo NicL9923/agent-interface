@@ -853,10 +853,17 @@ struct FormReplyCardView: View {
   /// Restores what this device saved, or looks up where the form stands when it saved nothing.
   private func open() async {
     guard !loaded else { return }
-    loaded = true
     bot = store?.selectedBotId
     let start = FormAnswers.start(card)
-    guard let saved = readSaved() else { answers = start; await lookUp(); return }
+    guard let saved = readSaved() else {
+      answers = start
+      await lookUp()
+      // Only mark loaded after lookup completes; LazyVStack can cancel `.task` when scrolled
+      // off-screen mid-lookup, and returning must retry instead of staying stuck in `.looking`.
+      if !Task.isCancelled && status != .looking { loaded = true }
+      return
+    }
+    loaded = true
     answers = start.merging(saved.answers.filter { start.keys.contains($0.key) }) { $1 }
     attempt = saved.attempt; elsewhere = saved.elsewhere == true
     switch saved.state {
