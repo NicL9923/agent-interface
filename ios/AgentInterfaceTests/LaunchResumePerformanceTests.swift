@@ -687,21 +687,12 @@ import XCTest
     let selectMs = Double(selectElapsed.components.seconds) * 1000 + Double(selectElapsed.components.attoseconds) / 1e15
     print(String(format: "[LaunchResumePerf] prepareSelection=%.2fms", selectMs))
 
-    // First and second Frame-0 opens with tail-first 5-turn deferral + prewarmed Markdown/SyntaxHighlighter.
-    let firstTailMs = measureLayout("conv20TailFirst1", NavigationStack { ConversationView(bot: betaBot, edit: {}).appStore(store) })
-    let secondTailMs = measureLayout("conv20TailFirst2", NavigationStack { ConversationView(bot: betaBot, edit: {}).appStore(store) })
+    // First and second Frame-0 opens with LazyVStack + prewarmed Markdown/SyntaxHighlighter.
+    let firstLazyMs = measureLayout("conv20LazyFirst1", NavigationStack { ConversationView(bot: betaBot, edit: {}).appStore(store) })
+    let secondLazyMs = measureLayout("conv20LazyFirst2", NavigationStack { ConversationView(bot: betaBot, edit: {}).appStore(store) })
 
-    // Compare against an eager 20-turn VStack baseline to verify tail-first cuts Frame-0 cost dramatically.
+    // Compare against an eager 20-turn VStack baseline to verify LazyVStack cuts Frame-0 cost dramatically.
     let turns = store.turns
-    XCTAssertLessThanOrEqual(ConversationView.initialTailCount(for: turns), 3, "Long Markdown turns cap Frame 0 to 2-3 turns")
-    let shortTurns = (1...10).map { i in
-      ConversationTurn(id: "s-\(i)", messages: [
-        Message(id: "su-\(i)", role: "user", text: "Hi \(i)"),
-        Message(id: "sa-\(i)", role: "assistant", text: "Ok \(i)"),
-      ])
-    }
-    XCTAssertEqual(ConversationView.initialTailCount(for: shortTurns), 6, "Short 1-line turns fill the viewport up to 6 turns")
-
     let full20Ms = measureLayout("eagerVStack20Baseline", ScrollView {
       VStack(alignment: .leading, spacing: 18) {
         TranscriptTurns(turns: turns, advanced: false, botId: "beta")
@@ -709,8 +700,8 @@ import XCTest
     }.appStore(store))
 
     XCTAssertLessThan(selectMs, 100, "Synchronous prepareSelection took \(selectMs)ms")
-    XCTAssertLessThan(secondTailMs, 200, "Warm Frame-0 tail-first ConversationView layout took \(secondTailMs)ms")
-    XCTAssertGreaterThan(firstTailMs, 0)
+    XCTAssertLessThan(secondLazyMs, 200, "Warm Frame-0 LazyVStack ConversationView layout took \(secondLazyMs)ms")
+    XCTAssertGreaterThan(firstLazyMs, 0)
     XCTAssertGreaterThan(full20Ms, 0)
   }
 }

@@ -317,10 +317,16 @@ import UIKit
     let earlier = app.staticTexts["Fixture question 35"]
     XCTAssertFalse(earlier.exists, "Opening at the latest message loaded earlier history")
     // Reading back pages in turns 21 to 40, then 1 to 20, until the conversation's start.
+    // With a lazy transcript, track turn 35 as we scroll past turns 21 to 40 on the way to turn 1.
     let start = app.staticTexts["This is the start of your conversation with Ranch hand."]
-    for _ in 0..<30 where !start.exists { app.swipeDown(velocity: .fast) }
+    var sawEarlier = earlier.exists
+    for _ in 0..<30 where !start.exists {
+      if earlier.exists { sawEarlier = true }
+      app.swipeDown(velocity: .fast)
+    }
+    if earlier.exists { sawEarlier = true }
     XCTAssertTrue(start.exists, "Earlier history did not load while scrolling up")
-    XCTAssertTrue(earlier.exists)
+    XCTAssertTrue(sawEarlier, "Earlier history (turns 21 to 40) did not render while scrolling up")
     XCTAssertTrue(jump.waitForExistence(timeout: 5))
     jump.tap()
     expectation(for: NSPredicate(format: "hittable == true"), evaluatedWith: latest)
