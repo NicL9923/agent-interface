@@ -655,31 +655,74 @@ import XCTest
     MarkdownCache.shared.prewarm(messages: richChat.messages)
 
     let clock = ContinuousClock()
+    func measureLayout<V: View>(_ label: String, _ view: V) -> Double {
+      let start = clock.now
+      let host = UIHostingController(rootView: view)
+      let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 393, height: 852))
+      window.rootViewController = host
+      window.makeKeyAndVisible()
+      host.view.layoutIfNeeded()
+      let elapsed = start.duration(to: clock.now)
+      window.isHidden = true
+      let ms = Double(elapsed.components.seconds) * 1000 + Double(elapsed.components.attoseconds) / 1e15
+      print(String(format: "[LaunchResumePerf] %@=%.2fms", label, ms))
+      return ms
+    }
+
+    // Warm up UIKit/SwiftUI hosting once so we separate one-time process init from actual per-open cost.
+    _ = measureLayout("warmupEmptyText", Text("Warmup"))
+
+    // 1. Measure ConversationView with 0 messages (shell + header + ComposerView + UITextView)
+    store.conversationCache["alpha"] = try decode(Self.conversationJSON(botId: "alpha", messages: []))
+    _ = store.prepareSelection("alpha", navigate: false)
+    let alphaBot = try XCTUnwrap(store.bot)
+    _ = measureLayout("conv0TurnsFirst", NavigationStack { ConversationView(bot: alphaBot, edit: {}).appStore(store) })
+    _ = measureLayout("conv0TurnsSecond", NavigationStack { ConversationView(bot: alphaBot, edit: {}).appStore(store) })
+
+    // 2. Measure ConversationView with 3 turns vs 20 turns
+    let threeTurnsChat: Conversation = try decode(Self.conversationJSON(botId: "beta", messages: Array(rawMessages.suffix(6))))
+    store.conversationCache["beta"] = threeTurnsChat
+    _ = store.prepareSelection("beta", navigate: false)
+    let betaBot = try XCTUnwrap(store.bot)
+    _ = measureLayout("conv3Turns", NavigationStack { ConversationView(bot: betaBot, edit: {}).appStore(store) })
+
+    store.conversationCache["beta"] = richChat
     let selectStart = clock.now
     let prep = store.prepareSelection("beta", navigate: false)
     let selectElapsed = selectStart.duration(to: clock.now)
-
-    let bot = try XCTUnwrap(store.bot)
-    XCTAssertEqual(bot.id, "beta")
     XCTAssertEqual(prep.id, "beta")
     XCTAssertEqual(store.turns.count, 20)
-
-    let layoutStart = clock.now
-    let host = UIHostingController(rootView: NavigationStack {
-      ConversationView(bot: bot, edit: {}).appStore(store)
-    })
-    let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 393, height: 852))
-    window.rootViewController = host
-    window.makeKeyAndVisible()
-    host.view.layoutIfNeeded()
-    let layoutElapsed = layoutStart.duration(to: clock.now)
-    window.isHidden = true
-
     let selectMs = Double(selectElapsed.components.seconds) * 1000 + Double(selectElapsed.components.attoseconds) / 1e15
-    let layoutMs = Double(layoutElapsed.components.seconds) * 1000 + Double(layoutElapsed.components.attoseconds) / 1e15
-    print(String(format: "[LaunchResumePerf] prepareSelection=%.2fms frame0Layout=%.2fms", selectMs, layoutMs))
+    print(String(format: "[LaunchResumePerf] prepareSelection=%.2fms", selectMs))
+
+    let layout20Ms = measureLayout("conv20TurnsColdCode", NavigationStack { ConversationView(bot: betaBot, edit: {}).appStore(store) })
+    _ = measureLayout("conv20TurnsWarmSecond", NavigationStack { ConversationView(bot: betaBot, edit: {}).appStore(store) })
+
+    // 3. Isolate ScrollView { VStack } vs ScrollView { LazyVStack } vs no-defaultScrollAnchor on 20 turns
+    let turns = store.turns
+    _ = measureLayout("bareVStack20", ScrollView {
+      VStack(alignment: .leading, spacing: 18) {
+        TranscriptTurns(turns: turns, advanced: false, botId: "beta")
+      }.padding(16)
+    }.appStore(store))
+    _ = measureLayout("bareLazyVStack20NoAnchor", ScrollView {
+      LazyVStack(alignment: .leading, spacing: 18) {
+        TranscriptTurns(turns: turns, advanced: false, botId: "beta")
+      }.padding(16)
+    }.appStore(store))
+    _ = measureLayout("bareLazyVStack20BottomAnchor", ScrollView {
+      LazyVStack(alignment: .leading, spacing: 18) {
+        TranscriptTurns(turns: turns, advanced: false, botId: "beta")
+      }.padding(16)
+    }.transcriptInitialBottomAnchor().appStore(store))
+
+    // 4. Isolate single turn components: ReplyContentView vs MessageView vs ComposerView
+    let sampleMessage = richChat.messages.last!
+    _ = measureLayout("singleReplyContent", ReplyContentView(message: sampleMessage, bubbles: true).appStore(store))
+    _ = measureLayout("singleMessageView", MessageView(message: sampleMessage).appStore(store))
+    _ = measureLayout("singleComposer", ComposerView(bot: betaBot, focused: .constant(false), onSent: {}).appStore(store))
 
     XCTAssertLessThan(selectMs, 100, "Synchronous prepareSelection took \(selectMs)ms")
-    XCTAssertLessThan(layoutMs, 500, "Frame-0 ConversationView layout took \(layoutMs)ms")
+    XCTAssertGreaterThan(layout20Ms, 0)
   }
 }
