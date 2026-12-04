@@ -693,6 +693,15 @@ import XCTest
 
     // Compare against an eager 20-turn VStack baseline to verify tail-first cuts Frame-0 cost dramatically.
     let turns = store.turns
+    XCTAssertLessThanOrEqual(ConversationView.initialTailCount(for: turns), 3, "Long Markdown turns cap Frame 0 to 2-3 turns")
+    let shortTurns = (1...10).map { i in
+      ConversationTurn(id: "s-\(i)", messages: [
+        Message(id: "su-\(i)", role: "user", text: "Hi \(i)"),
+        Message(id: "sa-\(i)", role: "assistant", text: "Ok \(i)"),
+      ])
+    }
+    XCTAssertEqual(ConversationView.initialTailCount(for: shortTurns), 6, "Short 1-line turns fill the viewport up to 6 turns")
+
     let full20Ms = measureLayout("eagerVStack20Baseline", ScrollView {
       VStack(alignment: .leading, spacing: 18) {
         TranscriptTurns(turns: turns, advanced: false, botId: "beta")

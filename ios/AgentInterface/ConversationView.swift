@@ -48,10 +48,26 @@ struct ConversationView: View {
   @Environment(\.colorScheme) private var scheme
   @Environment(\.horizontalSizeClass) private var sizeClass
   private let reachability = NetworkReachability.shared
-  /// Number of most-recent turns rendered on Frame 0 before expanding the rest of the loaded
-  /// window above the fold. 5 turns comfortably fill an iPhone viewport while cutting Frame-0
-  /// layout cost by ~4x; the remaining turns join the `VStack` once the push animation finishes.
-  static let initialTailTurns = 5
+  /// Selects the smallest trailing slice of `turns` that comfortably fills an iPhone viewport
+  /// (at least 2 turns, up to 6 short turns, stopping once ~1,200 UTF-16 units of visible text
+  /// have been included) so Frame 0 starts the navigation push immediately without blank space
+  /// on short-message chats or main-thread layout stalls on long Markdown replies.
+  static func initialTailCount(for turns: [ConversationTurn]) -> Int {
+    guard turns.count > 2 else { return turns.count }
+    let minTurns = 2
+    let maxTurns = min(6, turns.count)
+    let charBudget = 1_200
+    var chars = 0
+    var count = 0
+    for turn in turns.reversed() {
+      count += 1
+      for message in turn.messages where message.isConversationVisible {
+        chars += message.text.utf16.count
+      }
+      if count >= maxTurns || (count >= minTurns && chars >= charBudget) { break }
+    }
+    return count
+  }
   @State private var fullTranscriptReady = false
   @State private var earlierFailed = false
   @State private var visibleMessage: String?
@@ -493,17 +509,19 @@ struct ConversationView: View {
         }
       }
   }
+  /// Number of trailing turns to render on Frame 0 before expanding older turns above the fold.
+  private var tailCount: Int { Self.initialTailCount(for: store.turns) }
   /// True while opening a long cached chat at its latest message so Frame 0 only lays out the
-  /// bottom `initialTailTurns` turns visible in the viewport instead of blocking the push animation.
+  /// trailing turns visible in the viewport instead of blocking the push animation.
   private var deferOlderTurns: Bool {
     !fullTranscriptReady
-      && store.turns.count > Self.initialTailTurns
+      && store.turns.count > tailCount
       && store.focusedMessage?.botId != bot.id
       && store.conversation?.attention?.first?.kind != "clarify"
       && !findOpen
   }
   private var displayedTurns: [ConversationTurn] {
-    deferOlderTurns ? Array(store.turns.suffix(Self.initialTailTurns)) : store.turns
+    deferOlderTurns ? Array(store.turns.suffix(tailCount)) : store.turns
   }
   private var displayedRunSlots: [[RoutineRun]] {
     let slots = runSlots
