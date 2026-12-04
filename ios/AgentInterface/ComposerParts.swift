@@ -5,6 +5,17 @@ import UniformTypeIdentifiers
 /// The message text view. A UIKit text view, because SwiftUI's text field can neither take a
 /// pasted image nor tell a hardware Return from the on-screen keyboard's.
 struct ComposerTextView: UIViewRepresentable {
+  @MainActor private static var textSystemWarmed = false
+  /// Warms UIKit's TextKit2 / `UITextView` stack once while idle on Home so the very first chat
+  /// open does not pay the ~200-400ms cold `UITextView` initialization cost during the push tap.
+  @MainActor static func prewarmTextSystemIfNeeded() {
+    guard !textSystemWarmed else { return }
+    textSystemWarmed = true
+    let warm = UITextView(frame: CGRect(x: 0, y: 0, width: 100, height: 44))
+    warm.font = .preferredFont(forTextStyle: .body)
+    warm.text = " "
+    warm.layoutIfNeeded()
+  }
   /// Padding inside the text view itself so the full 44pt composer row is a direct touch target.
   static let contentInsets = UIEdgeInsets(top: 11, left: 6, bottom: 11, right: 6)
   static let minimumHeight: CGFloat = 44

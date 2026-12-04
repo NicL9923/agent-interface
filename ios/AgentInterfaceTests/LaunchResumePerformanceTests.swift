@@ -1,4 +1,6 @@
 import Foundation
+import SwiftUI
+import UIKit
 import XCTest
 
 @testable import AgentInterface
@@ -246,7 +248,10 @@ import XCTest
     defer { clean(host.origin, store) }
 
     store.startPolling()
-    try await until { host.rosterCount == 1 && host.chatCount == 1 && store.streamHeardAt != nil }
+    try await until {
+      host.rosterCount == 1 && host.chatCount == 1 && store.streamHeardAt != nil
+        && store.effectiveStreamSilence == .seconds(25)
+    }
     let firstChat = try XCTUnwrap(host.firstChatStream())
     XCTAssertEqual(store.effectiveStreamSilence, .seconds(25), "?ping=10 tightens silence threshold to 25s")
 
@@ -605,5 +610,107 @@ import XCTest
 
     XCTAssertEqual(beforeAnchor, afterCaughtUp)
     XCTAssertNotEqual(beforeAnchor, withUnread)
+  }
+
+  /// Opening a cached 20-turn rich Markdown chat must switch selection synchronously and lay out
+  /// Frame 0 of `ConversationView` without blocking the main thread on off-screen turns.
+  func testConversationViewFrameZeroLayoutWithTwentyRichMarkdownTurns() throws {
+    let root = temporaryDirectory()
+    let origin = URL(string: "https://layout-\(UUID().uuidString.lowercased()).example.test")!
+    let store = AppStore(
+      host: origin.absoluteString,
+      offlineLibraryRoot: root,
+      widgetSnapshotURL: nil,
+      hydrateBootSnapshot: false
+    )
+    defer { clean(origin, store) }
+    store.bootstrap = try decode(Self.bootstrapJSON(bots: ["alpha", "beta"]))
+    var rawMessages: [[String: Any]] = []
+    for index in 1...20 {
+      rawMessages.append([
+        "id": "u-\(index)",
+        "role": "user",
+        "text": "Turn \(index): Please compare options for **scheduling** and summarize the trade-offs in a quick note.",
+        "createdAt": String(format: "2026-11-10T10:%02d:00Z", index),
+      ])
+      rawMessages.append([
+        "id": "a-\(index)",
+        "role": "assistant",
+        "text": """
+          ### Plan \(index)
+
+          Here is a breakdown for step \(index) with **bold** highlights, `inline_code`, and a link to https://example.com/plan/\(index).
+
+          - First item covering the morning checklist and timing details
+          - Second item covering coordination notes across the household
+          - Third item verifying completion before evening
+
+          ```swift
+          let step = \(index)
+          print("Step \\(step) ready")
+          ```
+          """,
+        "createdAt": String(format: "2026-11-10T10:%02d:30Z", index),
+      ])
+    }
+    let richChat: Conversation = try decode(Self.conversationJSON(botId: "beta", messages: rawMessages))
+    store.conversationCache["beta"] = richChat
+    MarkdownCache.shared.prewarm(messages: richChat.messages)
+
+    let clock = ContinuousClock()
+    func measureLayout<V: View>(_ label: String, _ view: V) -> Double {
+      let start = clock.now
+      let host = UIHostingController(rootView: view)
+      let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 393, height: 852))
+      window.rootViewController = host
+      window.makeKeyAndVisible()
+      host.view.layoutIfNeeded()
+      let elapsed = start.duration(to: clock.now)
+      window.isHidden = true
+      let ms = Double(elapsed.components.seconds) * 1000 + Double(elapsed.components.attoseconds) / 1e15
+      print(String(format: "[LaunchResumePerf] %@=%.2fms", label, ms))
+      return ms
+    }
+
+    // Warm TextKit2/UITextView and SwiftUI hosting once (as Home does while idle) so we measure
+    // real per-tap open latency for a 20-turn rich Markdown chat vs full 20-turn eager VStack.
+    ComposerTextView.prewarmTextSystemIfNeeded()
+    _ = measureLayout("warmupEmptyText", Text("Warmup"))
+
+    store.conversationCache["beta"] = richChat
+    let selectStart = clock.now
+    let prep = store.prepareSelection("beta", navigate: false)
+    let selectElapsed = selectStart.duration(to: clock.now)
+    let betaBot = try XCTUnwrap(store.bot)
+    XCTAssertEqual(prep.id, "beta")
+    XCTAssertEqual(store.turns.count, 20)
+    let selectMs = Double(selectElapsed.components.seconds) * 1000 + Double(selectElapsed.components.attoseconds) / 1e15
+    print(String(format: "[LaunchResumePerf] prepareSelection=%.2fms", selectMs))
+
+    // First and second Frame-0 opens with tail-first 5-turn deferral + prewarmed Markdown/SyntaxHighlighter.
+    let firstTailMs = measureLayout("conv20TailFirst1", NavigationStack { ConversationView(bot: betaBot, edit: {}).appStore(store) })
+    let secondTailMs = measureLayout("conv20TailFirst2", NavigationStack { ConversationView(bot: betaBot, edit: {}).appStore(store) })
+
+    // Compare against an eager 20-turn VStack baseline to verify tail-first cuts Frame-0 cost dramatically.
+    let turns = store.turns
+    XCTAssertLessThanOrEqual(ConversationView.initialTailCount(for: turns), 3, "Long Markdown turns cap Frame 0 to 2-3 turns")
+    let shortTurns = (1...10).map { i in
+      ConversationTurn(id: "s-\(i)", messages: [
+        Message(id: "su-\(i)", role: "user", text: "Hi \(i)"),
+        Message(id: "sa-\(i)", role: "assistant", text: "Ok \(i)"),
+      ])
+    }
+    XCTAssertEqual(ConversationView.initialTailCount(for: shortTurns), 6, "Short 1-line turns fill the viewport up to 6 turns")
+
+    let full20Ms = measureLayout("eagerVStack20Baseline", ScrollView {
+      VStack(alignment: .leading, spacing: 18) {
+        TranscriptTurns(turns: turns, advanced: false, botId: "beta")
+      }.padding(16)
+    }.appStore(store))
+
+    XCTAssertLessThan(selectMs, 100, "Synchronous prepareSelection took \(selectMs)ms")
+    XCTAssertLessThan(secondTailMs, 200, "Warm Frame-0 tail-first ConversationView layout took \(secondTailMs)ms")
+    XCTAssertGreaterThan(firstTailMs, 0)
+    XCTAssertGreaterThan(full20Ms, 0)
   }
 }

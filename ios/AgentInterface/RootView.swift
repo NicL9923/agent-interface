@@ -616,6 +616,14 @@ struct BotListView: View {
         pendingGroup = GroupCreation.pending(scope: store.scope); Task { await store.refreshGroups() }; store.prefetchLikelyChats()
         // The profile menu's Usage line reads from this, so it is ready, and no older than a minute, before the menu opens.
         Task { await store.refreshAccountUsageIfStale() }
+        // Warm UIKit's TextKit2 / UITextView stack once while idle on Home so the first bot tap
+        // doesn't stall waiting for cold UITextView initialization.
+        if AppStore.shouldHydrateBootSnapshotOnInit {
+          Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(250))
+            ComposerTextView.prewarmTextSystemIfNeeded()
+          }
+        }
       }
       // A reply that makes a chat unread is the likeliest next tap, so it is read ahead too.
       .onChange(of: store.likelyChatIds) { _, _ in store.prefetchLikelyChats() }
@@ -745,7 +753,7 @@ struct BotListView: View {
         .contentShape(RoundedRectangle(cornerRadius: 16))
     }.buttonStyle(BotPressButtonStyle()).accessibilityValue(unread ? "Unread" : "")
       .background(selectionVisible && destination == .conversation && bot.id == store.selectedBotId ? Palette.accentSoft : Color.clear, in: RoundedRectangle(cornerRadius: 16))
-      .accessibilityAddTraits(destination == .conversation && bot.id == store.selectedBotId ? .isSelected : [])
+      .accessibilityAddTraits(selectionVisible && destination == .conversation && bot.id == store.selectedBotId ? .isSelected : [])
       .accessibilityIdentifier("bot.\(bot.id)")
       .contextMenu { botMenu(bot) }
   }
@@ -775,7 +783,7 @@ struct BotListView: View {
     }.buttonStyle(BotPressButtonStyle()).accessibilityLabel("\(bot.name), main assistant").accessibilityValue(unread ? "Unread" : "")
       .background(Palette.accentSoft.opacity(selectionVisible && destination == .conversation && bot.id == store.selectedBotId ? 1 : 0.45), in: RoundedRectangle(cornerRadius: 18))
       .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(Palette.accent.opacity(0.25)))
-      .accessibilityAddTraits(destination == .conversation && bot.id == store.selectedBotId ? .isSelected : [])
+      .accessibilityAddTraits(selectionVisible && destination == .conversation && bot.id == store.selectedBotId ? .isSelected : [])
       .accessibilityIdentifier("mainBot.\(bot.id)")
       .contextMenu { botMenu(bot) }
   }
@@ -813,7 +821,7 @@ struct BotListView: View {
       }.padding(.horizontal, 10).padding(.vertical, 12).contentShape(Rectangle())
     }.buttonStyle(BotPressButtonStyle()).accessibilityValue(unread ? "Unread" : "")
       .background(selectionVisible && destination == .conversation && bot.id == store.selectedBotId ? Palette.accentSoft : Color.clear, in: RoundedRectangle(cornerRadius: 16))
-      .accessibilityAddTraits(destination == .conversation && bot.id == store.selectedBotId ? .isSelected : [])
+      .accessibilityAddTraits(selectionVisible && destination == .conversation && bot.id == store.selectedBotId ? .isSelected : [])
       .accessibilityIdentifier("bot.\(bot.id)")
       .contextMenu { botMenu(bot) }
       .swipeAction(isPinned(bot) ? "Unpin" : "Pin", symbol: isPinned(bot) ? "pin.slash" : "pin", enabled: canPin) { togglePin(bot) }

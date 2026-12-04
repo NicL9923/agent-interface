@@ -129,7 +129,7 @@ enum DraftDiff {
   /// are never matched. A card naming itself or a later card revises nothing.
   static func previousDrafts(_ messages: [Message]) -> [String: ReplyCard] {
     var drafts: [String: ReplyCard] = [:], revisions: [String: ReplyCard] = [:]
-    for message in messages where message.role == "assistant" {
+    for message in messages where message.role == "assistant" && message.text.contains("agent-ui") {
       for card in ReplyCards.parse(message.text).flatMap({ $0.cards ?? [] }) where card.type == "email" {
         let (draft, revises) = lineage(card.id)
         if let revises, let previous = drafts[revises] { revisions[key(message.id, card.id)] = previous }

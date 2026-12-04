@@ -238,6 +238,7 @@ struct MessageMetaRow: View {
   @Environment(SavedRepliesController.self) private var savedReplies: SavedRepliesController?
   @Environment(RegenerateController.self) private var regenerate: RegenerateController?
   @Environment(\.transcriptConnected) private var connected
+  @Environment(\.transcriptHasSession) private var hasSession
   @State private var copied = false
   private var reply: Bool { message.role == "assistant" }
   var body: some View {
@@ -294,7 +295,7 @@ struct MessageMetaRow: View {
       .accessibilityLabel(label)
       .accessibilityValue(saved ? "Saved" : "Not saved")
       .accessibilityIdentifier("toggleSaveReply")
-      .disabled(busy || !connected || store?.conversation?.sessionId == nil)
+      .disabled(busy || !connected || !hasSession)
   }
   private func tryAgain(_ regenerate: RegenerateController) -> some View {
     Button { regenerate.run(replyId: message.id, store: store, connected: connected) } label: {
