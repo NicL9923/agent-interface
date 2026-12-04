@@ -874,6 +874,7 @@ struct SettledReceiptRow: View {
     Label(text, systemImage: "checkmark").font(.subheadline).padding(.horizontal, 14).padding(.vertical, 10)
       .frame(maxWidth: .infinity, alignment: .leading)
       .background(Palette.accentSoft, in: RoundedRectangle(cornerRadius: 10))
+      .accessibilityElement(children: .combine)
       .accessibilityIdentifier("settledReceipt")
   }
 }

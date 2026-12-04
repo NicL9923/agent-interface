@@ -122,6 +122,8 @@ struct ConversationView: View {
   @State private var sentAnchorMessage: String?
   @State private var anchorTop: CGFloat?
   @State private var contentEnd: CGFloat = 0
+  /// Stable identity-equatable relay so `SentAnchorTracker` never invalidates on body re-renders.
+  @State private var sentAnchorRelay = SentAnchorRelay()
   /// The anchored message whose reply has filled the screen, so it reserves no more room.
   @State private var anchorFilled: String?
   /// Whether the reader sits at the end, where the jump control has nothing to jump to.
@@ -166,7 +168,9 @@ struct ConversationView: View {
       // room as tall as the box, so its end, and anything placed there, rests just above it.
       transcript.overlay(alignment: .bottomTrailing) { computerPeek.padding(.bottom, composerHeight) }
         .overlay(alignment: .bottom) {
-          composer.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { composerHeight = $0 }
+          composer.onGeometryChange(for: CGFloat.self) { $0.size.height.rounded() } action: { next in
+            if abs(composerHeight - next) > 0.5 { composerHeight = next }
+          }
         }
     }.modifier(ReadingChat(botId: bot.id)).background(Palette.surface(scheme)).navigationTitle(bot.name)
     .navigationBarTitleDisplayMode(.inline)
@@ -407,7 +411,7 @@ struct ConversationView: View {
         .onChange(of: anchorRoom) { old, room in
           // The room below the sent message exists only after a layout pass, and grows again if the
           // keyboard dismisses; keep the sent message pinned to the top whenever room expands.
-          if room > 0 && (anchorScrollPending || room > old) {
+          if room > 0 && (anchorScrollPending || room - old > 1) {
             anchorScrollPending = true
             scrollToAnchor(proxy)
           }
@@ -495,7 +499,11 @@ struct ConversationView: View {
       }
   }
   private func transcriptScroll(_ proxy: ScrollViewProxy) -> some View {
-    ScrollView {
+    sentAnchorRelay.box.onTop = { id, top in
+      guard id == anchoredMessage, abs((anchorTop ?? -.infinity) - top) > 0.5 else { return }
+      anchorTop = top
+    }
+    return ScrollView {
       // LazyVStack virtualizes off-screen turns so tapping a cached chat only builds and measures
       // the bottom turns visible on Frame 0 and never stalls scrolling after opening.
       transcriptRows(proxy).padding(EdgeInsets(top: 16, leading: 16, bottom: 6, trailing: 16)).coordinateSpace(name: OpeningCardMetrics.contentSpace)
@@ -517,7 +525,7 @@ struct ConversationView: View {
         .environment(\.chatBubbles, chatPreferences.chatStyleChoice == .bubbles)
         .environment(\.ownBubbleFill, ownBubbleFill)
         .environment(\.sentAnchor, anchoredMessage)
-        .environment(\.reportSentAnchorTop, { id, top in if id == anchoredMessage { anchorTop = top } })
+        .environment(\.sentAnchorRelay, sentAnchorRelay)
         .environment(\.scrollTranscript, { id in
           openingCard = nil
           scrollToMessage(id, anchor: .center, animated: true, proxy: proxy)
@@ -629,11 +637,13 @@ struct ConversationView: View {
     }
     .scrollTargetLayout()
     .coordinateSpace(name: SentAnchorTop.space)
-    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentEnd = $0 }
+    .onGeometryChange(for: CGFloat.self) { $0.size.height.rounded() } action: { next in
+      if abs(contentEnd - next) > 0.5 { contentEnd = next }
+    }
     // Keep SendAnchor room, composer clearance, and the "latest" target outside LazyVStack's
     // children (as padding + overlay) so they are never virtualized while LazyVStack stays the
     // ScrollView's direct target layout (preserving `.scrollPosition` across earlier-history prepends).
-    .padding(.bottom, anchorRoom + composerHeight)
+    .padding(.bottom, anchorRoom + composerHeight + 18)
     .overlay(alignment: .bottom) { Color.clear.frame(height: 1).allowsHitTesting(false).id("latest") }
   }
   private func earlierButton(_ proxy: ScrollViewProxy) -> some View {
@@ -731,7 +741,7 @@ struct ConversationView: View {
         scrollToLatest(proxy)
       }
     }
-    else if distance < 24 && anchorRoom == 0 && openingCard == nil { following = true }
+    else if distance < 24 && anchorRoom == 0 && openingCard == nil && !userInteracting && next.top < 0 { following = true }
     if atLatest { unseen = 0; jumpingUntil = .distantPast }
   }
   /// Scrolls to a message even when its enclosing `ConversationTurnView` has not yet been
@@ -1978,28 +1988,38 @@ struct ReplyWatch: Equatable {
 enum SentAnchorTop {
   static let space = "transcriptContent"
 }
+/// Identity-equatable relay for `SentAnchorTracker` so passing it through the environment never
+/// invalidates `SentAnchorTracker` on `ConversationView.body` re-renders (preventing layout loops).
+struct SentAnchorRelay: Equatable, Sendable {
+  final class Box: @unchecked Sendable {
+    @MainActor var onTop: (@MainActor (String, CGFloat) -> Void)?
+    nonisolated init() {}
+  }
+  let box = Box()
+  nonisolated static func == (lhs: Self, rhs: Self) -> Bool { lhs.box === rhs.box }
+}
 private struct SentAnchorTracker: View {
   var id: String
-  @Environment(\.reportSentAnchorTop) private var report
+  @Environment(\.sentAnchorRelay) private var relay
   var body: some View {
     Color.clear.onGeometryChange(for: CGFloat.self) {
-      $0.frame(in: .named(SentAnchorTop.space)).minY
+      $0.frame(in: .named(SentAnchorTop.space)).minY.rounded()
     } action: { top in
-      report(id, top)
+      relay?.box.onTop?(id, top)
     }
   }
 }
 private struct SentAnchorKey: EnvironmentKey { static let defaultValue: String? = nil }
-private struct ReportSentAnchorTopKey: EnvironmentKey { static let defaultValue: @MainActor (String, CGFloat) -> Void = { _, _ in } }
+private struct SentAnchorRelayKey: EnvironmentKey { static let defaultValue: SentAnchorRelay? = nil }
 private struct ScrollTranscriptKey: EnvironmentKey { static let defaultValue: @MainActor (String) -> Void = { _ in } }
 extension EnvironmentValues {
   var sentAnchor: String? {
     get { self[SentAnchorKey.self] }
     set { self[SentAnchorKey.self] = newValue }
   }
-  var reportSentAnchorTop: @MainActor (String, CGFloat) -> Void {
-    get { self[ReportSentAnchorTopKey.self] }
-    set { self[ReportSentAnchorTopKey.self] = newValue }
+  var sentAnchorRelay: SentAnchorRelay? {
+    get { self[SentAnchorRelayKey.self] }
+    set { self[SentAnchorRelayKey.self] = newValue }
   }
   /// Scrolls the transcript to a view's ID, as a question card does to move on to the next question.
   var scrollTranscript: @MainActor (String) -> Void {
