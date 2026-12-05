@@ -190,8 +190,343 @@ describe("native delegation policy, main assistant check-ins, and routine group 
     const mainSpec = driver.specs.find((s) => s.botId === "alice-main");
     expect(mainSpec?.systemPrompt).toContain("# Household assistants");
     expect(mainSpec?.systemPrompt).toContain("Alice's main assistant");
+    expect(mainSpec?.systemPrompt).toContain("asynchronous one-way handoff");
+    expect(mainSpec?.systemPrompt).toContain('{ status: "sent" }');
     expect(mainSpec?.systemPrompt).toContain("`alice-side` (Alice Side)");
     expect(mainSpec?.systemPrompt).toContain("`shared-ops` (Shared Ops)");
+  });
+
+  it("gates WildBots MCP prompt sections when wildbots MCP is disabled while keeping main-assistant identity", async () => {
+    const { store, runtime, driver } = await setup();
+    store.personalState.savePreferences("local-one", {
+      ...store.personalState.preferences("local-one"),
+      mainBotId: "alice-main",
+    });
+    const mainBot = store.managedBots.getManagedBot("alice-main")!;
+    store.managedBots.upsertManagedBot({ ...mainBot, enabledMcpServers: [] });
+    const sharedBot = store.managedBots.getManagedBot("shared-ops")!;
+    store.managedBots.upsertManagedBot({ ...sharedBot, enabledMcpServers: [] });
+
+    await runtime.submit({
+      requestId: "req-main-no-mcp",
+      botId: "alice-main",
+      senderId: "local-one",
+      text: "hello",
+      attachments: [],
+    });
+    await runtime.submit({
+      requestId: "req-shared-no-mcp",
+      botId: "shared-ops",
+      senderId: "local-one",
+      text: "hello",
+      attachments: [],
+    });
+    await new Promise((resolve) => setTimeout(resolve, 40));
+
+    const mainSpec = driver.specs.find((s) => s.botId === "alice-main");
+    expect(mainSpec?.systemPrompt).toContain("# Household assistants");
+    expect(mainSpec?.systemPrompt).toContain("Alice's main assistant in WildBots.");
+    expect(mainSpec?.systemPrompt).not.toContain("# Memory & skills");
+    expect(mainSpec?.systemPrompt).not.toContain("# Vault & secrets");
+    expect(mainSpec?.systemPrompt).not.toContain("# Tasks & external actions");
+    expect(mainSpec?.systemPrompt).not.toContain("message_bot");
+    expect(mainSpec?.systemPrompt).not.toContain("`alice-side`");
+
+    const sharedSpec = driver.specs.find((s) => s.botId === "shared-ops");
+    expect(sharedSpec?.systemPrompt).not.toContain("# Household assistants");
+    expect(sharedSpec?.systemPrompt).not.toContain("# Memory & skills");
+    expect(sharedSpec?.systemPrompt).not.toContain("# Vault & secrets");
+    expect(sharedSpec?.systemPrompt).not.toContain("# Tasks & external actions");
+    expect(sharedSpec?.systemPrompt).not.toContain("message_bot");
+  });
+
+  it("persists agent activity origin on bot handoff prompts and replies so Home preview stays unaffected", async () => {
+    const { store, runtime, driver } = await setup();
+
+    // First, complete a normal human turn so alice-side has a Home conversation preview.
+    driver.nextReply = () => "Your morning agenda is ready.";
+    await runtime.submit({
+      requestId: "req-human-agenda",
+      botId: "alice-side",
+      senderId: "local-one",
+      text: "Show my agenda",
+      attachments: [],
+    });
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    expect(store.transcripts.latestPreview("alice-side")?.text).toBe(
+      "Your morning agenda is ready.",
+    );
+
+    // Now deliver a bot-to-bot handoff from alice-main to alice-side.
+    driver.nextReply = () => "Internal handoff reply that should stay in activity.";
+    await runtime.deliverBotMessage({
+      sourceBotId: "alice-main",
+      targetBotId: "alice-side",
+      message: "Sync calendar behind the scenes.",
+    });
+    await new Promise((resolve) => setTimeout(resolve, 40));
+
+    const page = store.transcripts.listPage("alice-side", { limit: 20 });
+    const handoffPrompt = page.messages.find((m) =>
+      m.text.includes("Sync calendar behind the scenes."),
+    );
+    const handoffReply = page.messages.find((m) =>
+      m.text.includes("Internal handoff reply that should stay in activity."),
+    );
+    const expectedOrigin = {
+      kind: "agent",
+      visibility: "activity",
+      name: "Alice Main",
+      handle: "alice-main",
+    };
+    expect(handoffPrompt?.origin).toEqual(expectedOrigin);
+    expect(handoffReply?.origin).toEqual(expectedOrigin);
+
+    // Home preview / bot listing must still show the human turn reply, not the bot handoff reply.
+    expect(store.transcripts.latestPreview("alice-side")?.text).toBe(
+      "Your morning agenda is ready.",
+    );
+    const bots = await runtime.listBots();
+    expect(bots.find((b) => b.id === "alice-side")?.lastMessage?.text).toBe(
+      "Your morning agenda is ready.",
+    );
+  });
+
+  it("rejects self-messaging, interrupted targets, and bot-to-bot hop chains beyond 3 hops, and omits senderName on bot handoffs", async () => {
+    const { runtime } = await setup();
+    const receivedInputs: { botId: string; input: HarnessTurnInput }[] = [];
+    const pendingTurns = new Map<
+      string,
+      {
+        input: HarnessTurnInput;
+        listener?: (event: HarnessEvent) => void;
+        finish: (text?: string) => void;
+      }
+    >();
+
+    // Use a manual-control driver so we can inspect active handoff turns, senderName, and hop chains.
+    const dir = await mkdtemp(join(tmpdir(), "wildbots-handoff-guards-"));
+    const manualDriver: HarnessDriver = {
+      id: "claude-code",
+      displayName: "Claude Code",
+      capabilities: {
+        nativeSteering: false,
+        resumable: true,
+        supportsMcp: true,
+        supportsImages: false,
+        supportsReasoning: false,
+        supportsSpeed: false,
+      },
+      async probe() {
+        return { available: true };
+      },
+      async listModels() {
+        return [
+          {
+            id: "anthropic",
+            name: "Anthropic",
+            authenticated: true,
+            models: [{ id: "claude-sonnet-4-6", name: "Claude Sonnet", available: true }],
+          },
+        ];
+      },
+      async openSession(spec) {
+        let listener: ((event: HarnessEvent) => void) | undefined;
+        return {
+          id: spec.sessionKey,
+          providerSessionId: `provider-${spec.sessionKey}`,
+          events(fn) {
+            listener = fn;
+            return () => {
+              listener = undefined;
+            };
+          },
+          async startTurn(input) {
+            receivedInputs.push({ botId: spec.botId, input });
+            listener?.({ type: "turn.started", turnId: input.turnId });
+            pendingTurns.set(spec.botId, {
+              input,
+              listener,
+              finish(text = "done") {
+                listener?.({ type: "turn.completed", turnId: input.turnId, text });
+              },
+            });
+          },
+          async answerQuestion() {},
+          async interrupt() {},
+          async close() {},
+        };
+      },
+    };
+    const guardStore = new Store(join(dir, "app.sqlite"));
+    guardStore.accounts.user({ id: "local-one", email: "one@localhost.invalid", name: "Alice" });
+    guardStore.managedBots.upsertCredential({
+      id: "cred-claude",
+      label: "Claude key",
+      kind: "api_key",
+      vendor: "anthropic",
+      envVar: "TEST_ANTHROPIC_KEY",
+      allowedHarnesses: ["claude-code"],
+    });
+    process.env.TEST_ANTHROPIC_KEY = "test-key";
+    for (const [id, name] of [
+      ["bot-a", "Bot A"],
+      ["bot-b", "Bot B"],
+    ] as const) {
+      guardStore.managedBots.upsertManagedBot({
+        id,
+        name,
+        description: `${name} helper`,
+        instructions: `You are ${name}.`,
+        harness: "claude-code",
+        model: "claude-sonnet-4-6",
+        provider: "anthropic",
+        reasoning: "",
+        speed: "",
+        ownerId: "local-one",
+        ownerOsUser: "",
+        shared: true,
+        credentialId: "cred-claude",
+        enabledTools: [],
+        enabledSkills: [],
+        enabledMcpServers: ["wildbots"],
+        createdAt: 1,
+        updatedAt: 1,
+      });
+    }
+    const guardRuntime = createHarnessRuntime({
+      store: guardStore,
+      drivers: { "claude-code": manualDriver },
+      workspaceRoot: join(dir, "harness"),
+      files: fileSigner(guardStore.files.fileKeys()),
+    });
+    cleanups.push(async () => {
+      delete process.env.TEST_ANTHROPIC_KEY;
+      await guardRuntime.close();
+      guardStore.close();
+      await rm(dir, { recursive: true, force: true });
+    });
+
+    // 1. Self-message is rejected with a clear Conflict error.
+    await expect(
+      runtime.deliverBotMessage({
+        sourceBotId: "alice-main",
+        targetBotId: "alice-main",
+        message: "Talking to myself",
+      }),
+    ).rejects.toThrow("An assistant cannot message itself.");
+
+    // 2. Human turn preserves senderName on driverInput.
+    await guardRuntime.submit({
+      requestId: "req-human-claude",
+      botId: "bot-a",
+      senderId: "local-one",
+      text: "Kick off work",
+      attachments: [],
+    });
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(receivedInputs[0]?.input.senderName).toBe("Alice");
+
+    // 3. Hop 1 (A -> B): succeeds, omits senderName so Claude Code does not double-prefix, and sets inflight origin.
+    await guardRuntime.deliverBotMessage({
+      sourceBotId: "bot-a",
+      targetBotId: "bot-b",
+      message: "Hop 1",
+    });
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(receivedInputs[1]?.botId).toBe("bot-b");
+    expect(receivedInputs[1]?.input.senderName).toBeUndefined();
+    expect(receivedInputs[1]?.input.text).toBe("Message from Bot A (@bot-a): Hop 1");
+    expect(guardRuntime.inflight("bot-b")?.message.origin).toEqual({
+      kind: "agent",
+      visibility: "activity",
+      name: "Bot A",
+      handle: "bot-a",
+    });
+
+    // Tool messages emitted during a handoff turn also inherit the handoff origin.
+    const hop1Turn = pendingTurns.get("bot-b")!;
+    hop1Turn.listener?.({
+      type: "tool.started",
+      turnId: hop1Turn.input.turnId,
+      callId: "call-1",
+      name: "mcp__wildbots__memory_read",
+      arguments: "{}",
+    });
+    hop1Turn.listener?.({
+      type: "tool.completed",
+      turnId: hop1Turn.input.turnId,
+      callId: "call-1",
+      name: "mcp__wildbots__memory_read",
+      output: "ok",
+    });
+    const hop1ToolMsg = guardStore.transcripts
+      .listPage("bot-b", { limit: 10 })
+      .messages.find((m) => m.role === "tool");
+    expect(hop1ToolMsg?.origin).toEqual({
+      kind: "agent",
+      visibility: "activity",
+      name: "Bot A",
+      handle: "bot-a",
+    });
+
+    // Finish bot-a's human turn so bot-a can accept hop 2 immediately.
+    pendingTurns.get("bot-a")!.finish("sent to B");
+    pendingTurns.delete("bot-a");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    // Hop 2 (B -> A): succeeds while B is at depth 1.
+    await guardRuntime.deliverBotMessage({
+      sourceBotId: "bot-b",
+      targetBotId: "bot-a",
+      message: "Hop 2",
+    });
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(pendingTurns.has("bot-a")).toBe(true);
+
+    // Finish bot-b's hop 1 turn so bot-b can accept hop 3 immediately.
+    pendingTurns.get("bot-b")!.finish("sent to A");
+    pendingTurns.delete("bot-b");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    // Hop 3 (A -> B): succeeds while A is at depth 2.
+    await guardRuntime.deliverBotMessage({
+      sourceBotId: "bot-a",
+      targetBotId: "bot-b",
+      message: "Hop 3",
+    });
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(pendingTurns.has("bot-b")).toBe(true);
+
+    // Finish bot-a's hop 2 turn.
+    pendingTurns.get("bot-a")!.finish("sent to B again");
+    pendingTurns.delete("bot-a");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    // Hop 4 (B -> A): rejected because B is at depth 3 (nextDepth = 4 > MAX_BOT_HANDOFF_HOPS).
+    await expect(
+      guardRuntime.deliverBotMessage({
+        sourceBotId: "bot-b",
+        targetBotId: "bot-a",
+        message: "Hop 4 should fail",
+      }),
+    ).rejects.toThrow(
+      "Bot-to-bot handoff limit reached. Let a household member step in before continuing.",
+    );
+
+    // 4. Interrupted target rejects incoming handoff instead of silently enqueueing.
+    await guardRuntime.stop("bot-b");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    await expect(
+      guardRuntime.deliverBotMessage({
+        sourceBotId: "bot-a",
+        targetBotId: "bot-b",
+        message: "Are you awake?",
+      }),
+    ).rejects.toThrow(
+      "Bot B is paused on an interrupted turn and cannot accept handoff messages right now.",
+    );
+    expect(guardStore.queue.list("bot-b")).toHaveLength(0);
   });
 
   it("activates a Main Assistant and creates managed check-ins natively through the HTTP API", async () => {

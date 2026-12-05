@@ -1243,6 +1243,7 @@ describe("creating an assistant", () => {
       ["/bots/ranch-hand/avatar", "PUT"],
     ]);
     expect(vi.mocked(write).mock.calls[0][1]).toMatchObject({ name: "Ranch hand", model: "test" });
+    expect(vi.mocked(write).mock.calls[0][1]).not.toHaveProperty("enabledMcpServers");
     expect(vi.mocked(write).mock.calls[1][1]).toMatchObject({ mode: "geometric", shape: "cactus" });
     expect(onClose).toHaveBeenCalledTimes(1);
     // The new assistant's chat opens, rather than leaving the person where they were.
@@ -1301,6 +1302,26 @@ describe("creating an assistant", () => {
     expect(container.querySelector(".avatar-failure")).toBeNull();
     expect(container.querySelector('[data-slot="form-message"][role="status"]')?.textContent).toBe(
       "Saved",
+    );
+  });
+
+  it("preserves server-defaulted enabledMcpServers when editing after a failed avatar save", async () => {
+    vi.mocked(write).mockImplementation(async <T>(path: string) => {
+      if (path === "/bots") return { ...created, enabledMcpServers: ["wildbots"] } as T;
+      if (path.endsWith("/avatar")) throw new Error("Avatar service unavailable.");
+      return {} as T;
+    });
+    await toRole();
+    await act(async () => button("Create assistant")!.click());
+    expect(vi.mocked(write).mock.calls[0][1]).not.toHaveProperty("enabledMcpServers");
+    vi.mocked(write).mockClear();
+    vi.mocked(write).mockResolvedValue({});
+    await typeInto(container.querySelector<HTMLInputElement>("#assistant-name")!, "Ranch helper");
+    await click("Save changes");
+    expect(write).toHaveBeenCalledWith(
+      "/bots/ranch-hand",
+      expect.objectContaining({ name: "Ranch helper", enabledMcpServers: ["wildbots"] }),
+      "PATCH",
     );
   });
 });

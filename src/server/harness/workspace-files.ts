@@ -108,24 +108,28 @@ export function createWorkspaceFileStore({
   const workspace = realpathSync(root);
   const workspaces = join(workspace, "workspaces");
   const uploads = join(workspace, "uploads");
+  const artifacts = join(workspace, "artifacts");
   // Isolated CLI sign-ins, one private directory per provider account, never inside a workspace.
   const authRoot = join(workspace, "auth");
   ensureWorkspaceDirectory(workspaces);
   ensureWorkspaceDirectory(uploads);
+  ensureWorkspaceDirectory(artifacts);
   ensureWorkspaceDirectory(authRoot);
 
   const grantedCwdAcls = new Map<string, string>();
   const botCwdAclKeys = new Map<string, Set<string>>();
 
   const attachmentDirectory = (bot: Pick<ManagedBotRecord, "id">) => join(uploads, bot.id);
+  const artifactDirectory = (bot: Pick<ManagedBotRecord, "id">) => join(artifacts, bot.id);
 
   function ownsFile(file: RegisteredFile, bot: ManagedBotRecord): boolean {
-    return (
-      file.kind === "upload" &&
-      file.botId === bot.id &&
-      dirname(file.path) === attachmentDirectory(bot) &&
-      attachmentName.test(basename(file.path))
-    );
+    if (file.botId !== bot.id || !attachmentName.test(basename(file.path))) return false;
+    if (file.kind === "upload") return dirname(file.path) === attachmentDirectory(bot);
+    if (file.kind === "artifact") {
+      const dir = dirname(file.path);
+      return dir === artifacts || dir === artifactDirectory(bot);
+    }
+    return false;
   }
 
   function verifiedFile(id: string, bot?: ManagedBotRecord) {
@@ -174,10 +178,12 @@ export function createWorkspaceFileStore({
     return cwd;
   }
 
-  async function openAttachment(path: string) {
-    // Unlike a workspace, an attachment directory is never writable by the harness.
-    for (const parent of [uploads, dirname(path)]) {
-      if (!(await lstat(parent).catch(() => undefined))?.isDirectory()) throw missingFile();
+  async function openAttachment(path: string, rootDir = uploads) {
+    // Unlike a workspace, an attachment or artifact directory is never writable by the harness.
+    const parent = dirname(path);
+    const dirs = parent === rootDir ? [rootDir] : [rootDir, parent];
+    for (const dir of dirs) {
+      if (!(await lstat(dir).catch(() => undefined))?.isDirectory()) throw missingFile();
     }
     return openRegular(path);
   }
@@ -194,13 +200,20 @@ export function createWorkspaceFileStore({
     const user = otherHarnessUser(effectiveOsUserFor(bot));
     const attachments = await Promise.all(
       input.files.map(async ({ id }) => {
-        const { path, name, mime } = verifiedFile(id, bot);
-        const { file, stat } = await openAttachment(path);
+        const { path, name, mime, kind } = verifiedFile(id, bot);
+        const rootDir = kind === "artifact" ? artifacts : uploads;
+        const { file, stat } = await openAttachment(path, rootDir);
         await file.close();
         if (stat.size > MAX_UPLOAD_BYTES)
           throw new InvalidInput("Attachment is too large.", "file_too_large");
         if (user) {
-          await grantTraversal(attachmentDirectory(bot), user, uploads);
+          const parent = dirname(path);
+          if (parent === rootDir) {
+            await grantAcl(workspace, user, "--x");
+            await grantAcl(rootDir, user, "--x");
+          } else {
+            await grantTraversal(parent, user, rootDir);
+          }
           await grantAcl(path, user, "r--");
         }
         return { id, path, name, mime };
@@ -262,8 +275,8 @@ export function createWorkspaceFileStore({
       throw new InvalidInput("Invalid download size limit.");
     const owner = botId === undefined ? undefined : getBot(botId);
     if (botId !== undefined && !owner) throw missingFile();
-    const { path, name, mime } = verifiedFile(id, owner);
-    const { file, stat } = await openAttachment(path);
+    const { path, name, mime, kind } = verifiedFile(id, owner);
+    const { file, stat } = await openAttachment(path, kind === "artifact" ? artifacts : uploads);
     if (stat.size > maxBytes) {
       await file.close();
       throw httpError(413, "This attachment exceeds the download size limit.", {
@@ -294,6 +307,7 @@ export function createWorkspaceFileStore({
     // Reused bot IDs must not reopen an old file, queue, or transcript.
     await rm(join(workspaces, id), { recursive: true, force: true });
     await rm(join(uploads, id), { recursive: true, force: true });
+    await rm(join(artifacts, id), { recursive: true, force: true });
   }
 
   function clearAclCache() {
@@ -305,6 +319,7 @@ export function createWorkspaceFileStore({
     authRoot,
     workspaces,
     uploads,
+    artifacts,
     cwdFor,
     normalizedFiles,
     driverInput,

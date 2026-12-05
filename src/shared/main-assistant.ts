@@ -1,4 +1,5 @@
 import type { Bot, Message, Preferences } from "./types.js";
+import { handoffTarget, isBotHandoffTool } from "./message-origin.js";
 
 /**
  * A member's main assistant and its check-ins: who may be one, how often it checks in, and how a
@@ -116,14 +117,8 @@ export function exchangePartner(
   currentBotId: string,
 ): Bot | undefined {
   let name = incomingName;
-  if (!name) {
-    try {
-      const target = (JSON.parse(message.toolCall?.arguments || "{}") as { target?: unknown })
-        .target;
-      if (typeof target === "string") name = target;
-    } catch {
-      return undefined;
-    }
+  if (!name && message.toolCall && isBotHandoffTool(message.toolCall.name)) {
+    name = handoffTarget(message.toolCall.arguments);
   }
   const wanted = name?.trim().replace(/^@/, "").toLowerCase();
   if (!wanted) return undefined;

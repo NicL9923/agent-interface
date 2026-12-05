@@ -1276,4 +1276,83 @@ describe("private assistant redaction across tools, restarts and failed creation
       ownerId: "local-one",
     });
   });
+
+  it("recognizes bare and MCP-prefixed bot handoff tools with botId or target without over-redacting shared-to-shared calls", async () => {
+    const s = await setup();
+    const roster = new Roster(
+      {
+        listBots: async () => [
+          { id: secret, name: secretName, model: "test", shared: false, activity: "idle" },
+          { id: "family", name: "Family", model: "test", shared: true, activity: "idle" },
+        ],
+      },
+      s.store,
+    );
+    const redact = await redactAgents(s.store, roster, "local-two");
+
+    const toolNames = [
+      "message_bot",
+      "message_agent",
+      "mcp__wildbots__message_bot",
+      "wildbots/message_bot",
+      "mcp_wildbots_message_bot",
+    ];
+
+    for (const name of toolNames) {
+      // Shared-to-shared calls with either `botId` or `target` stay visible when another user owns a private bot.
+      for (const payload of [
+        { botId: "family", message: "Dinner is ready" },
+        { target: "family", message: "Dinner is ready" },
+      ]) {
+        const call = {
+          id: `shared-${name}`,
+          name,
+          status: "completed" as const,
+          arguments: JSON.stringify(payload),
+          result: JSON.stringify({ status: "sent" }),
+        };
+        expect(redact.call(call)).toEqual(call);
+        const msg = redact.message({
+          id: `msg-shared-${name}`,
+          role: "tool",
+          text: "sent",
+          toolName: name,
+          toolCall: call,
+        });
+        expect(msg.text).toBe("sent");
+        expect(msg.toolCall).toEqual(call);
+      }
+
+      // Calls targeting a private bot (by ID or name) with either `botId` or `target` are redacted.
+      for (const payload of [
+        { botId: secret, message: "Private update" },
+        { target: secret, message: "Private update" },
+        { botId: secretName, message: "Private update" },
+        { target: secretName, message: "Private update" },
+      ]) {
+        const redacted = redact.call({
+          id: `private-${name}`,
+          name,
+          status: "completed",
+          arguments: JSON.stringify(payload),
+          result: "Secret result",
+        });
+        expect(redacted.arguments).toBe(JSON.stringify({ target: "another member's assistant" }));
+        expect(redacted.result).toBeUndefined();
+      }
+
+      // Calls with unparseable or missing targets fail closed when hidden bots exist.
+      for (const rawArgs of [undefined, "", "{bad-json", JSON.stringify({ message: "hi" })]) {
+        const redacted = redact.call({
+          id: `missing-${name}`,
+          name,
+          status: "completed",
+          arguments: rawArgs,
+          result: "Opaque result",
+        });
+        expect(redacted.arguments).toBe(JSON.stringify({ target: "another member's assistant" }));
+        expect(redacted.result).toBeUndefined();
+      }
+    }
+  });
 });

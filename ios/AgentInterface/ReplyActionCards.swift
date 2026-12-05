@@ -296,7 +296,7 @@ struct T3Thread: Equatable, Identifiable {
   var error: String?
 
   static let hostedApp = "https://app.t3.codes"
-  static func isLaunch(_ name: String) -> Bool { name.range(of: #"(^|_)t3_thread_launch$"#, options: .regularExpression) != nil }
+  static func isLaunch(_ name: String) -> Bool { name.range(of: #"(^|[_/])t3_thread_launch$"#, options: .regularExpression) != nil }
   private static func json(_ text: String?) -> Any? {
     guard let text else { return nil }
     return (try? JSONSerialization.jsonObject(with: Data(text.utf8), options: [.fragmentsAllowed])) ?? text
@@ -307,26 +307,57 @@ struct T3Thread: Equatable, Identifiable {
     guard !single.isEmpty else { return nil }
     return single.count > max ? String(single.prefix(max - 1)).trimmingCharacters(in: .whitespaces) + "…" : single
   }
-  /// T3 Code's answer inside Hermes's wrapping: the first object that names a thread, at most three layers down.
+  private static func mcpTextBlocks(_ object: [String: Any]) -> [String] {
+    guard let content = object["content"] as? [Any] else { return [] }
+    return content.compactMap { item in
+      guard let block = item as? [String: Any],
+        block["type"] as? String == "text",
+        let text = block["text"] as? String,
+        !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+      else { return nil }
+      return text
+    }
+  }
+  /// T3 Code's answer inside Hermes's or MCP's wrapping: the first object that names a thread, at most three layers down.
   private static func answer(_ text: String?) -> [String: Any]? {
-    var value = json(text)
-    for _ in 0..<3 {
-      guard let object = value as? [String: Any] else { return nil }
-      if object["threadId"] is String { return object }
-      if let structured = object["structuredContent"] as? [String: Any], structured["threadId"] is String { return structured }
-      guard let next = object["result"] else { return nil }
-      value = (next as? String).flatMap { json($0) } ?? next
+    answerValue(json(text), depth: 0)
+  }
+  private static func answerValue(_ value: Any?, depth: Int) -> [String: Any]? {
+    guard depth < 3, let object = value as? [String: Any] else { return nil }
+    if object["isError"] as? Bool == true { return nil }
+    if object["threadId"] is String { return object }
+    if let structured = object["structuredContent"] as? [String: Any], structured["threadId"] is String { return structured }
+    if let next = object["result"] {
+      return answerValue((next as? String).flatMap { json($0) } ?? next, depth: depth + 1)
+    }
+    for block in mcpTextBlocks(object) {
+      if let found = answerValue(json(block), depth: depth + 1) { return found }
     }
     return nil
   }
   private static func reportedError(_ call: ToolCall) -> String? {
     if let error = call.error { return words(error, 300) }
-    var value = json(call.result)
-    for _ in 0..<3 {
-      guard let object = value as? [String: Any] else { return nil }
-      if let error = object["error"] as? String { return words(error, 300) }
-      if let error = object["error"] as? [String: Any], let message = error["message"] as? String { return words(message, 300) }
-      value = (object["result"] as? String).flatMap { json($0) } ?? object["result"]
+    return reportedErrorValue(json(call.result), depth: 0, treatContentAsError: call.status == "failed")
+  }
+  private static func reportedErrorValue(_ value: Any?, depth: Int, treatContentAsError: Bool) -> String? {
+    guard depth < 3, let object = value as? [String: Any] else { return nil }
+    if let error = object["error"] as? String { return words(error, 300) }
+    if let error = object["error"] as? [String: Any], let message = error["message"] as? String { return words(message, 300) }
+    if let next = object["result"] {
+      if let nested = reportedErrorValue((next as? String).flatMap { json($0) } ?? next, depth: depth + 1, treatContentAsError: treatContentAsError) {
+        return nested
+      }
+    }
+    let blocks = mcpTextBlocks(object)
+    if !blocks.isEmpty {
+      for block in blocks {
+        if let nested = reportedErrorValue(json(block), depth: depth + 1, treatContentAsError: treatContentAsError) {
+          return nested
+        }
+      }
+      if object["isError"] as? Bool == true || treatContentAsError {
+        return words(blocks.joined(separator: " "), 300)
+      }
     }
     return nil
   }

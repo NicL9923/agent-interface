@@ -544,11 +544,12 @@ function parseSseOrJson(body: string, contentType: string): Rpc {
 function httpClient(spec: ServerSpec): Client {
   let nextId = 1;
   let sessionId: string | undefined;
+  let protocolVersion: string | undefined;
   const headers = () => ({
     accept: "application/json, text/event-stream",
     "content-type": "application/json",
-    "mcp-protocol-version": PROTOCOL,
     ...(spec.headers ?? {}),
+    ...(protocolVersion === undefined ? {} : { "mcp-protocol-version": protocolVersion }),
     ...(sessionId === undefined ? {} : { "mcp-session-id": sessionId }),
   });
   const post = async (payload: unknown, signal?: AbortSignal) => {
@@ -565,6 +566,10 @@ function httpClient(spec: ServerSpec): Client {
       if (body.length === 0) return undefined;
       const parsed = parseSseOrJson(body, response.headers.get("content-type") ?? "");
       if (parsed.error) throw new Error(parsed.error.message ?? "MCP " + method + " returned an error");
+      if (method === "initialize") {
+        const negotiated = (parsed.result as { protocolVersion?: unknown } | undefined)?.protocolVersion;
+        if (typeof negotiated === "string" && negotiated.length > 0) protocolVersion = negotiated;
+      }
       return parsed.result;
     },
     async notify(method, params) {

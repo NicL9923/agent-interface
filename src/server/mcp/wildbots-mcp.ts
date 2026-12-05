@@ -53,7 +53,7 @@ export type SecretInputOutcome =
   | { status: "submitted"; save?: { value: string; createdBy: string } };
 
 export interface WildbotsMcpOptions {
-  store: Pick<Store, "transcripts" | "managedBots" | "presentations">;
+  store: Pick<Store, "managedBots" | "presentations">;
   secrets: SecretRepository;
   onSecretRequest?: (
     request: SecretInputRequest,
@@ -148,26 +148,6 @@ function builtInTools(options: WildbotsMcpOptions, assertSession: (ctx: McpBotCo
     });
   }
   add(
-    "chat_search",
-    "Search this assistant's chat history.",
-    { query: stringInput(2_000), limit: { type: "integer", minimum: 1, maximum: 50 } },
-    ["query"],
-    (ctx, args) => {
-      const query = textArg(args, "query", 2_000);
-      const limit = args.limit === undefined ? 10 : args.limit;
-      if (typeof limit !== "number" || !Number.isInteger(limit) || limit < 1 || limit > 50)
-        throw new InvalidInput("Choose a search limit from 1 to 50.");
-      // FTS highlighting can split a literal secret before redaction.
-      const hits = store.transcripts.search([ctx.botId], query, { limit, highlight: false });
-      return {
-        hits: hits.map((hit) => ({
-          ...hit,
-          snippet: secrets.redactForBot(ctx.botId, hit.snippet),
-        })),
-      };
-    },
-  );
-  add(
     "secret_list",
     "List the names of secrets available to this assistant.",
     {},
@@ -193,6 +173,8 @@ function builtInTools(options: WildbotsMcpOptions, assertSession: (ctx: McpBotCo
       { name: stringInput(128), prompt: stringInput(2_000) },
       ["name", "prompt"],
       async (ctx, args, signal) => {
+        if (ctx.scheduled === true)
+          throw new Conflict("No person is present in this unattended run to enter a secret.");
         const name = textArg(args, "name", 128);
         const prompt = secrets.redactForBot(ctx.botId, textArg(args, "prompt", 2_000));
         let outcome: SecretInputOutcome;
@@ -386,7 +368,11 @@ export async function createWildbotsMcpServer(options: WildbotsMcpOptions) {
     const id = typeof input.id === "string" || typeof input.id === "number" ? input.id : undefined;
     const params = input.params;
     const protocol = req.headers["mcp-protocol-version"];
-    if (protocol !== undefined && protocol !== session.protocolVersion)
+    if (
+      (input.method !== "initialize" || id === undefined) &&
+      protocol !== undefined &&
+      protocol !== session.protocolVersion
+    )
       return rpcError(res, id ?? null, -32600, "Unsupported MCP protocol version", 400);
     if (id === undefined) {
       if (
@@ -480,6 +466,7 @@ export async function createWildbotsMcpServer(options: WildbotsMcpOptions) {
   return {
     createSessionSpec(botContext: McpBotContext): {
       spec: HarnessMcpServerSpec;
+      touch: () => void;
       revoke: () => void;
     } {
       if (closing) throw new Error("The WildBots MCP server is closed.");
@@ -498,16 +485,21 @@ export async function createWildbotsMcpServer(options: WildbotsMcpOptions) {
         timer = undefined;
         controller.abort();
       };
+      const touch = () => {
+        if (controller.signal.aborted || !sessions.has(id)) return;
+        if (Date.now() >= session.expiresAt) {
+          revoke();
+          return;
+        }
+        session.expiresAt = Date.now() + sessionTtlMs;
+        if (timer) clearTimeout(timer);
+        timer = setTimeout(revoke, sessionTtlMs).unref();
+      };
       const session: Session = {
         context,
         expected: digest(secret),
         signal: controller.signal,
-        touch: () => {
-          if (controller.signal.aborted || !sessions.has(id)) return;
-          session.expiresAt = Date.now() + sessionTtlMs;
-          if (timer) clearTimeout(timer);
-          timer = setTimeout(revoke, sessionTtlMs).unref();
-        },
+        touch,
         revoke,
         expiresAt: Date.now() + sessionTtlMs,
         calls: new Map(),
@@ -521,6 +513,7 @@ export async function createWildbotsMcpServer(options: WildbotsMcpOptions) {
           url: `http://${address}${path}`,
           headers: { Authorization: `Bearer ${id}.${secret}` },
         },
+        touch,
         revoke,
       };
     },

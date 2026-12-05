@@ -376,6 +376,10 @@ describe("native harnesses in the live server", () => {
     await until(() => claude.opened.length === 3, "session rotation on mcp/model change");
     expect((await pingMcp(secondMcp)).status).toBe(401);
     expect(claude.opened[2].spec.mcpServers).toEqual([]);
+    expect(claude.opened[2].spec.systemPrompt).not.toContain("# Memory & skills");
+    expect(claude.opened[2].spec.systemPrompt).not.toContain("# Vault & secrets");
+    expect(claude.opened[2].spec.systemPrompt).not.toContain("# Tasks & external actions");
+    expect(claude.opened[2].spec.systemPrompt).not.toContain("message_bot");
   });
 
   it("uploads an attachment to a native assistant and downloads it again", async () => {

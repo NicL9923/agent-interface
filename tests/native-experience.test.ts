@@ -109,7 +109,7 @@ async function setup() {
     credentialId: "cred-1",
     enabledTools: [],
     enabledSkills: [],
-    enabledMcpServers: [],
+    enabledMcpServers: ["wildbots"],
     createdAt: 1_790_000_000_000,
     updatedAt: 1_790_000_000_000,
   };

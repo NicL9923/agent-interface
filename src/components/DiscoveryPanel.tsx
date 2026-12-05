@@ -22,7 +22,7 @@ import {
 } from "./AgentExchange";
 import { ActionReceipt } from "./ActionReceipt";
 import { MessageMarkdown } from "./MessageMarkdown";
-import { isActivityMessage, messageOrigin } from "../shared/message-origin";
+import { isActivityMessage, isBotHandoffTool, messageOrigin } from "../shared/message-origin";
 import { withoutBotTag } from "../shared/event-copy";
 import { Icon } from "./Icon";
 import { routineResultLabel, snippetParts } from "../shared/discovery";
@@ -396,7 +396,7 @@ export function DiscoveryPanel({
                       </summary>
                       <MessageMarkdown text={message.text} />
                     </details>
-                  ) : message.toolCall && message.toolCall.name !== "message_agent" ? (
+                  ) : message.toolCall && !isBotHandoffTool(message.toolCall.name) ? (
                     <ActionReceipt call={message.toolCall} />
                   ) : (
                     <MessageMarkdown text={message.text} />

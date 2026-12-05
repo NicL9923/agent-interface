@@ -757,34 +757,46 @@ export function createNativeIntegrationsHandler({
           }),
         );
         const storedMcps = listStoredMcp(bot);
-        const mcpConnections = await Promise.all(
-          storedMcps.map(async (entry) => {
-            const { server, scope } = entry;
-            const checkedMs = server.checkedAt ? Date.parse(server.checkedAt) : Number.NaN;
-            const fresh =
-              !forceRefresh &&
-              Number.isFinite(checkedMs) &&
-              nowMs() - checkedMs < AUTO_CHECK_TTL_MS;
-            if (fresh) return toMcpConnection(bot, entry);
-            if (server.auth === "oauth" && !server.oauth?.accessToken) {
-              return toMcpConnection(bot, entry);
-            }
-            if (!forceRefresh && !probeMcp && !fetchImpl && process.env.VITEST) {
-              return toMcpConnection(bot, entry);
-            }
-            const token = activeTokenFor(server);
-            const probed = await runProbe(server.url, token).catch(() => undefined);
-            if (!probed) return toMcpConnection(bot, entry);
-            const updated: StoredMcpServer = {
-              ...server,
-              checkedAt: now(),
-              lastStatus: probed.status,
-              lastDetail: probed.detail,
-            };
-            saveStoredMcp(scope, updated);
-            return toMcpConnection(bot, { server: updated, scope });
-          }),
-        );
+        const mcpConnections = (
+          await Promise.all(
+            storedMcps.map(async (entry): Promise<IntegrationConnection | undefined> => {
+              const { server, scope } = entry;
+              const checkedMs = server.checkedAt ? Date.parse(server.checkedAt) : Number.NaN;
+              const fresh =
+                !forceRefresh &&
+                Number.isFinite(checkedMs) &&
+                nowMs() - checkedMs < AUTO_CHECK_TTL_MS;
+              if (fresh) return toMcpConnection(bot, entry);
+              if (server.auth === "oauth" && !server.oauth?.accessToken) {
+                return toMcpConnection(bot, entry);
+              }
+              if (!forceRefresh && !probeMcp && !fetchImpl && process.env.VITEST) {
+                return toMcpConnection(bot, entry);
+              }
+              const current = ensureRecordRevision(scope, server);
+              if (!current) return undefined;
+              const expectedRevision = current.recordRevision;
+              const token = activeTokenFor(current);
+              const probed = await runProbe(current.url, token).catch(() => undefined);
+              const latest = readExactScopeMcp(scope, current.name);
+              if (!latest) return undefined;
+              if (!probed || !recordMatchesRevision(scope, current.name, expectedRevision)) {
+                return toMcpConnection(bot, { server: latest, scope });
+              }
+              const updated = saveStoredMcp(
+                scope,
+                {
+                  ...latest,
+                  checkedAt: now(),
+                  lastStatus: probed.status,
+                  lastDetail: probed.detail,
+                },
+                { preserveRevision: true },
+              );
+              return toMcpConnection(bot, { server: updated, scope });
+            }),
+          )
+        ).filter((item): item is IntegrationConnection => item !== undefined);
         const connections: IntegrationConnection[] = [
           ...keyConnections,
           appleConnection(bot),

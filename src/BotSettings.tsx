@@ -63,7 +63,7 @@ function formFromBot(bot: Bot | null, boot: Bootstrap): BotForm {
     provider: modelSource?.provider,
     ...(bot?.credential?.id ? { credentialId: bot.credential.id } : {}),
     shared: bot?.shared ?? true,
-    enabledMcpServers: bot?.enabledMcpServers ?? [],
+    ...(bot?.enabledMcpServers !== undefined ? { enabledMcpServers: bot.enabledMcpServers } : {}),
   };
 }
 function useCompactSettings() {
@@ -346,8 +346,15 @@ function LoadedBotSettings({
         }
         onSaved();
         if (!failure && !portraitNext) return onClose();
+        const nextForm: BotForm = {
+          ...submitted,
+          ...(saved.enabledMcpServers !== undefined
+            ? { enabledMcpServers: saved.enabledMcpServers }
+            : {}),
+        };
         setCreated(saved);
-        setBaseline({ form: submitted, avatar: saved.avatar || defaultAvatar });
+        setForm(nextForm);
+        setBaseline({ form: nextForm, avatar: saved.avatar || defaultAvatar });
         setTab("profile");
         setAtIndex(false);
         if (failure) setAvatarFailure(failure);

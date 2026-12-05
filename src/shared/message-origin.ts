@@ -1,6 +1,32 @@
 import type { Message, MessageOrigin } from "./types";
 import { agentEnvelope } from "./collaboration";
 
+const BOT_HANDOFF_TOOL = /^(?:mcp__[^/\s]+__|mcp_[^/\s]+_|[^/\s]+\/)?message_(?:bot|agent)$/;
+
+/** Whether a tool name is WildBots' bot-to-bot handoff tool, bare or with a harness MCP prefix. */
+export const isBotHandoffTool = (name: string) => BOT_HANDOFF_TOOL.test(name.trim());
+
+/** Target assistant identifier from a `message_bot` / `message_agent` tool-call argument payload. */
+export function handoffTarget(
+  raw: string | Record<string, unknown> | undefined,
+): string | undefined {
+  let args: unknown = raw;
+  if (typeof args === "string") {
+    try {
+      args = JSON.parse(args);
+    } catch {
+      return undefined;
+    }
+  }
+  if (!args || typeof args !== "object" || Array.isArray(args)) return undefined;
+  const record = args as Record<string, unknown>;
+  for (const key of ["botId", "target"] as const) {
+    const value = record[key];
+    if (typeof value === "string" && value.trim()) return value.trim();
+  }
+  return undefined;
+}
+
 export const activityLabels: Record<MessageOrigin["kind"], string> = {
   human: "Messages",
   agent: "Bot messages",
@@ -41,12 +67,11 @@ export function messageOrigin(message: Message): MessageOrigin | undefined {
   const names = (message.toolCall?.name || message.toolName || "")
     .split(",")
     .map((name) => name.trim());
-  const kind =
-    names.includes("message_bot") || names.includes("message_agent")
-      ? "agent"
-      : names.some((name) => /^(delegate_task|spawn_agent|subagent|task)$/.test(name))
-        ? "subagent"
-        : undefined;
+  const kind = names.some(isBotHandoffTool)
+    ? "agent"
+    : names.some((name) => /^(delegate_task|spawn_agent|subagent|task)$/.test(name))
+      ? "subagent"
+      : undefined;
   if (kind && (message.role === "tool" || !message.text.trim()))
     return { kind, visibility: "activity" };
   return undefined;

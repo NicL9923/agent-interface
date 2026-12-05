@@ -27,7 +27,16 @@ const stores: Store[] = [];
 afterEach(() => stores.splice(0).forEach((store) => store.close()));
 
 function fixture(
-  options: { onRequestCode?: () => Promise<{ status: "submitted"; code: string }> } = {},
+  options: {
+    onRequestLogin?: () => Promise<{
+      status: "saved";
+      loginId: string;
+      label: string;
+      origin: string;
+      identifier: string;
+    }>;
+    onRequestCode?: () => Promise<{ status: "submitted"; code: string }>;
+  } = {},
 ) {
   const store = new Store(":memory:");
   stores.push(store);
@@ -63,6 +72,7 @@ function fixture(
     assertSession: () => {
       if (!session) throw new Conflict("This assistant's session is no longer available.");
     },
+    onRequestLogin: options.onRequestLogin,
     onRequestCode: options.onRequestCode,
     now: () => clock,
   });
@@ -159,5 +169,49 @@ describe("vault browser tools", () => {
     const result = await f.tools.callTool(ctx, "vault_request_code", { origin: login.origin });
     expect(result.isError).toBeUndefined();
     expect(f.events).toEqual(["totp:start", "totp:end"]);
+  });
+
+  it("refuses vault_request_login and vault_request_code immediately during scheduled runs", async () => {
+    let loginCalls = 0;
+    let codeCalls = 0;
+    const f = fixture({
+      onRequestLogin: async () => {
+        loginCalls += 1;
+        return {
+          status: "saved",
+          loginId: "new",
+          label: "Bank",
+          origin: login.origin,
+          identifier: "alice",
+        };
+      },
+      onRequestCode: async () => {
+        codeCalls += 1;
+        return { status: "submitted", code: "123456" };
+      },
+    });
+    const scheduledCtx = { ...ctx, scheduled: true };
+
+    const loginRes = await f.tools.callTool(scheduledCtx, "vault_request_login", {
+      origin: login.origin,
+      label: "Bank",
+      purpose: "Sign in",
+    });
+    expect(loginRes).toMatchObject({
+      isError: true,
+      structuredContent: { ok: false, error: { code: "no_person" } },
+    });
+
+    const codeRes = await f.tools.callTool(scheduledCtx, "vault_request_code", {
+      origin: login.origin,
+    });
+    expect(codeRes).toMatchObject({
+      isError: true,
+      structuredContent: { ok: false, error: { code: "no_person" } },
+    });
+
+    expect(loginCalls).toBe(0);
+    expect(codeCalls).toBe(0);
+    expect(f.events).toEqual([]);
   });
 });

@@ -416,7 +416,7 @@ struct BotSettingsView: View {
       Section {
         pageLink(.logins, detail: "Passwords saved for this assistant's profile", systemImage: "person.badge.key")
       }
-      if advanced || !McpServerChoices.names(available: availableMcpServers, enabled: form.enabledMcpServers).isEmpty {
+      if advanced || !McpServerChoices.names(available: availableMcpServers, enabled: form.enabledMcpServers ?? []).isEmpty {
         mcpSection.disabled(busy || !detailLoaded)
       }
     }.householdListBackground().accessibilityIdentifier("settings.access")
@@ -446,7 +446,8 @@ struct BotSettingsView: View {
     }.accessibilityIdentifier("settingsPage.\(route.title.lowercased())")
   }
   @ViewBuilder private var mcpSection: some View {
-    let names = McpServerChoices.names(available: availableMcpServers, enabled: form.enabledMcpServers)
+    let enabled = form.enabledMcpServers ?? []
+    let names = McpServerChoices.names(available: availableMcpServers, enabled: enabled)
     Section {
       if names.isEmpty {
         Text("No MCP servers are configured for this assistant.").foregroundStyle(Palette.muted)
@@ -455,8 +456,8 @@ struct BotSettingsView: View {
         let unconfigured = detailLoaded && !availableMcpServers.contains(name)
         HStack {
           Toggle(isOn: Binding(
-            get: { form.enabledMcpServers.contains(name) },
-            set: { form.enabledMcpServers = McpServerChoices.toggled(form.enabledMcpServers, name, on: $0) })) {
+            get: { (form.enabledMcpServers ?? []).contains(name) },
+            set: { form.enabledMcpServers = McpServerChoices.toggled(form.enabledMcpServers ?? [], name, on: $0) })) {
             VStack(alignment: .leading, spacing: 2) {
               Text(name)
               if unconfigured {
@@ -467,9 +468,9 @@ struct BotSettingsView: View {
             }
           }
           .accessibilityIdentifier("mcpServer.\(name)")
-          if unconfigured && form.enabledMcpServers.contains(name) {
+          if unconfigured && (form.enabledMcpServers ?? []).contains(name) {
             Button("Remove", role: .destructive) {
-              form.enabledMcpServers = McpServerChoices.toggled(form.enabledMcpServers, name, on: false)
+              form.enabledMcpServers = McpServerChoices.toggled(form.enabledMcpServers ?? [], name, on: false)
             }
             .font(.caption)
             .buttonStyle(.borderless)
@@ -1135,6 +1136,7 @@ struct BotSettingsView: View {
       var value = form
       value.confirmModel = confirmed
       let created: Bot = try await api.write("/bots", value, method: "POST")
+      if let servers = created.enabledMcpServers { form.enabledMcpServers = servers }
       savedForm = form
       do {
         try await putAvatar(created.id, api, avatar)
