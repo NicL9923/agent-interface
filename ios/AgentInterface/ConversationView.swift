@@ -1660,19 +1660,23 @@ enum RoleDiscussion {
 }
 
 /// A message between assistants. Incoming ones carry an envelope; outgoing ones are a
-/// `message_agent` call whose arguments name the target, as the web's AgentExchange reads them.
+/// `message_bot` / `message_agent` call whose arguments name the target, as the web's AgentExchange reads them.
 struct AgentHandoff {
+  private static func isHandoffCall(_ message: Message) -> Bool {
+    message.toolCall.map { isBotHandoffTool($0.name) } ?? false
+  }
   /// The tool call can share a saved row with a normal reply. Its narration stays in chat.
   static func exchangeMessage(_ message: Message) -> Message? {
     let narration = message.role == "assistant" && (!message.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !(message.files?.isEmpty ?? true))
-    if message.isAgentExchange && message.toolCall?.name != "message_agent" {
+    let handoff = isHandoffCall(message)
+    if message.isAgentExchange && !handoff {
       if message.toolCall != nil && !narration { return nil }
       var reply = message
       reply.toolCall = nil
       return reply
     }
     if message.isAgentExchange && !narration { return message }
-    guard message.toolCall?.name == "message_agent" else { return nil }
+    guard handoff else { return nil }
     var exchange = message
     exchange.id = "agent-call:" + message.id
     exchange.role = "tool"
@@ -1689,7 +1693,7 @@ struct AgentHandoff {
         narration.toolCall = nil
         return [narration, exchange]
       }
-      if message.isAgentExchange, let call = message.toolCall, call.name != "message_agent", var work = workMessage(message) {
+      if message.isAgentExchange, let call = message.toolCall, !isBotHandoffTool(call.name), var work = workMessage(message) {
         work.id = "agent-tool:" + message.id
         return exchange.map { [$0, work] } ?? [work]
       }
@@ -1699,7 +1703,7 @@ struct AgentHandoff {
   }
   /// Tools called while replying to a bot stay in the ordinary work fold.
   static func workMessage(_ message: Message) -> Message? {
-    if message.isAgentExchange, let call = message.toolCall, call.name != "message_agent" {
+    if message.isAgentExchange, let call = message.toolCall, !isBotHandoffTool(call.name) {
       var work = message
       work.role = "tool"
       work.text = ""
@@ -1724,11 +1728,12 @@ struct AgentHandoff {
     else if message.role == "user", let name = message.presentationOrigin?.name { incoming = (name, message.text) }
     if incoming == nil {
       if let name = message.presentationOrigin?.name { target = name }
+      if let namedTarget = handoffTarget(from: message.toolCall?.arguments) { target = namedTarget }
       if let data = message.toolCall?.arguments?.data(using: .utf8),
-        let arguments = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        let arguments = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+        let value = arguments["message"] as? String
       {
-        if let value = arguments["target"] as? String { target = value }
-        if let value = arguments["message"] as? String { body = value }
+        body = value
       }
     }
     summary = message.toolCall?.status == "running" ? "Sending message…" : message.toolCall?.status == "failed" ? "Delivery failed" : "View handoff and response"

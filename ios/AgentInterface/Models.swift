@@ -231,7 +231,7 @@ struct BotInput: Encodable, Equatable {
   var instructions = ""
   var model = ""
   var provider: String?
-  var enabledMcpServers: [String] = []
+  var enabledMcpServers: [String]? = nil
   var shared = true
   /// Sent only after the person agrees that the assistant disappears for everyone else.
   var confirmPrivate: Bool?
@@ -247,7 +247,7 @@ struct BotInput: Encodable, Equatable {
     instructions = bot?.instructions ?? ""
     model = bot?.model ?? fallback?.model ?? ""
     provider = bot?.provider ?? fallback?.provider
-    enabledMcpServers = bot?.enabledMcpServers ?? []
+    enabledMcpServers = bot?.enabledMcpServers
     shared = bot?.shared ?? true
   }
   /// Whether saving makes an assistant everyone could see this person's personal one.
@@ -295,6 +295,31 @@ struct Sender: Codable, Equatable {
   var id: String
   var name: String
 }
+private let botHandoffToolPattern = try! NSRegularExpression(
+  pattern: #"^(?:mcp__[^/\s]+__|mcp_[^/\s]+_|[^/\s]+/)?message_(?:bot|agent)$"#
+)
+
+/// Whether a tool name is WildBots' bot-to-bot handoff tool, bare or with a harness MCP prefix.
+func isBotHandoffTool(_ name: String) -> Bool {
+  let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+  return botHandoffToolPattern.firstMatch(in: trimmed, range: NSRange(trimmed.startIndex..., in: trimmed)) != nil
+}
+
+/// Target assistant identifier from a `message_bot` / `message_agent` tool-call argument payload.
+func handoffTarget(from rawArguments: String?) -> String? {
+  guard let rawArguments,
+    let data = rawArguments.data(using: .utf8),
+    let args = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+  else { return nil }
+  for key in ["botId", "target"] {
+    if let value = args[key] as? String {
+      let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+      if !trimmed.isEmpty { return trimmed }
+    }
+  }
+  return nil
+}
+
 struct MessageOrigin: Codable, Equatable {
   var kind: String
   var visibility: String
@@ -332,8 +357,8 @@ struct Message: Codable, Identifiable, Equatable {
       }
     }
     let names = displayToolName.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
-    if role == "tool" || text.isEmpty {
-      if names.contains("message_agent") { return MessageOrigin(kind: "agent", visibility: "activity") }
+    if role == "tool" || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+      if names.contains(where: isBotHandoffTool) { return MessageOrigin(kind: "agent", visibility: "activity") }
       if names.contains(where: { ["delegate_task", "spawn_agent", "subagent", "task"].contains($0) }) { return MessageOrigin(kind: "subagent", visibility: "activity") }
     }
     return nil
@@ -363,7 +388,7 @@ struct Message: Codable, Identifiable, Equatable {
     return (String(text[nameRange]).trimmingCharacters(in: .whitespaces), String(text[bodyRange]), handle)
   }
   /// As the web's `isAgentExchange`: any message whose origin is another assistant, including an
-  /// incoming "Message from" envelope and an outgoing `message_agent` call.
+  /// incoming "Message from" envelope and an outgoing `message_bot` / `message_agent` call.
   var isAgentExchange: Bool { presentationOrigin?.kind == "agent" }
   /// A reply renders as Markdown: the assistant's, and a scheduled delivery.
   var isReply: Bool { role == "assistant" || presentationOrigin?.kind == "scheduled" }

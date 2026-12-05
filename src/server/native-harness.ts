@@ -1,3 +1,4 @@
+import { join } from "node:path";
 import type { HarnessOption, RealtimeSessionInput, Runtime } from "../shared/types.js";
 import type { ManagedBotRecord } from "../shared/harness.js";
 import { isGrokTalkVoice } from "../shared/voice.js";
@@ -110,14 +111,20 @@ export function wildbotsServer(mcp: WildbotsMcp, bot: ManagedBotRecord): Harness
       shared: bot.shared,
     }),
     // `scheduled` is the session's origin: interactive chats pass false, routines pass true.
-    open: ({ sessionKey, scheduled }) =>
-      mcp.createSessionSpec({
+    open: ({ sessionKey, scheduled }) => {
+      const session = mcp.createSessionSpec({
         botId: bot.id,
         ownerId,
         shared: bot.shared,
         sessionKey,
         ...(scheduled === undefined ? {} : { scheduled }),
-      }),
+      });
+      return {
+        spec: session.spec,
+        touch: session.touch,
+        revoke: session.revoke,
+      };
+    },
   };
 }
 
@@ -220,6 +227,7 @@ export async function composeServerRuntime({
         ]
       : []),
   ];
+  const openAiImageKey = process.env.OPENAI_API_KEY?.trim() || undefined;
   const mcp = await createWildbotsMcpServer({
     store,
     secrets: store.secrets,
@@ -231,6 +239,15 @@ export async function composeServerRuntime({
       if (!deliverMessage) throw new Error("Assistant messaging is not ready yet.");
       await deliverMessage({ sourceBotId: source.botId, targetBotId, message });
     },
+    ...(openAiImageKey
+      ? {
+          imageGeneration: {
+            apiKey: openAiImageKey,
+            outputDir: join(config.nativeHarness.workspaceRoot, "artifacts"),
+            files,
+          },
+        }
+      : {}),
     extraToolProviders,
   });
   runtimeScope.addFinalizer(() => mcp.close());

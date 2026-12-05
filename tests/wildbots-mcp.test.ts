@@ -16,6 +16,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { assertBotHandoffAllowed } from "../src/server/credential-policy.js";
 import { fileSigner } from "../src/server/file-signer.js";
+import { createWorkspaceFileStore } from "../src/server/harness/workspace-files.js";
 import {
   createWildbotsMcpServer,
   type McpToolResult,
@@ -206,18 +207,27 @@ describe("WildBots loopback MCP", () => {
     expect((await send(idleExpiring, rpc("ping"))).status).toBe(401);
   });
 
-  it("extends the expiry timer on active MCP usage and still revokes immediately on revoke()", async () => {
+  it("extends the expiry timer on active MCP usage and touch(), and ignores touch() after revoke()", async () => {
     const mcp = await listen({ sessionTtlMs: 90 });
     const session = mcp.createSessionSpec(personal);
     for (let step = 0; step < 3; step += 1) {
       await new Promise((resolve) => setTimeout(resolve, 45));
       expect((await send(session, rpc("ping"))).status).toBe(200);
     }
+    // External keepalive via touch() extends TTL even without MCP requests.
+    for (let step = 0; step < 3; step += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 45));
+      session.touch();
+    }
+    expect((await send(session, rpc("ping"))).status).toBe(200);
     session.revoke();
+    // touch() after revoke() must be a safe no-op and must not resurrect the session.
+    expect(() => session.touch()).not.toThrow();
     expect((await send(session, rpc("ping"))).status).toBe(401);
 
     const idle = mcp.createSessionSpec(personal);
     await new Promise((resolve) => setTimeout(resolve, 130));
+    expect(() => idle.touch()).not.toThrow();
     expect((await send(idle, rpc("ping"))).status).toBe(401);
   });
 
@@ -242,7 +252,20 @@ describe("WildBots loopback MCP", () => {
     expect(await (await send(session, rpc("tools/list"))).json()).toMatchObject({
       error: { message: "MCP session is not initialized" },
     });
-    await connect(session);
+    // initialize accepts a pre-populated MCP-Protocol-Version header and negotiates from params.protocolVersion.
+    const initWithHeader = await send(
+      session,
+      rpc("initialize", {
+        protocolVersion: "2025-06-18",
+        capabilities: {},
+        clientInfo: { name: "test", version: "1" },
+      }),
+      { "MCP-Protocol-Version": "2025-06-18" },
+    );
+    expect(initWithHeader.status).toBe(200);
+    expect(await initWithHeader.json()).toMatchObject({
+      result: { protocolVersion: "2025-06-18" },
+    });
     const badProtocol = await send(session, rpc("ping"), { "MCP-Protocol-Version": "2024-11-05" });
     expect(badProtocol.status).toBe(400);
     expect(await badProtocol.json()).toMatchObject({
@@ -277,14 +300,14 @@ describe("WildBots loopback MCP", () => {
         },
       ],
     });
-    const allowedTools = ["chat_search", "private_extension"];
+    const allowedTools = ["secret_list", "private_extension"];
     const session = await connect(
       mcp.createSessionSpec({ ...personal, sessionKey: "session-a", allowedTools }),
     );
     allowedTools.push("secret_get");
     const list = await send(session, rpc("tools/list"));
     const { result } = (await list.json()) as RpcReply<{ tools: { name: string }[] }>;
-    expect(result.tools.map(({ name }) => name)).toEqual(["chat_search", "private_extension"]);
+    expect(result.tools.map(({ name }) => name)).toEqual(["secret_list", "private_extension"]);
     expect((await call(session, "secret_get", { name: "anything" })).error).toMatchObject({
       message: "Tool not available",
     });
@@ -393,11 +416,19 @@ describe("WildBots loopback MCP", () => {
     const bot = store.managedBots.getManagedBot(personal.botId)!;
     const server = wildbotsServer(mcp, bot);
     for (const scheduled of [false, true, undefined]) {
-      const { spec } = server.open!({
+      const opened = server.open!({
         sessionKey: `k-${scheduled}`,
         ...(scheduled === undefined ? {} : { scheduled }),
       });
-      await call(await connect({ spec, revoke() {} }), "who");
+      expect(typeof opened.touch).toBe("function");
+      await call(
+        await connect({
+          spec: opened.spec,
+          touch: opened.touch ?? (() => {}),
+          revoke: opened.revoke ?? (() => {}),
+        }),
+        "who",
+      );
     }
     expect(seen).toEqual([false, true, undefined]);
   });
@@ -413,36 +444,13 @@ describe("WildBots loopback MCP", () => {
     expect(() => mcp.createSessionSpec(personal)).toThrow("session is no longer available");
   });
 
-  it("searches only the session bot's transcript and redacts a matching secret", async () => {
-    const value = "orchard-credential";
+  it("does not expose the removed duplicate chat_search built-in tool", async () => {
     const session = await connect((await listen()).createSessionSpec(personal));
-    secrets.setSecret(ownerScope("alice"), "orchard_key", value, "alice");
-    store.transcripts.appendMessages(
-      personal.botId,
-      [{ id: "mine", role: "assistant", text: "orchard details with " + value }],
-      "harness",
-    );
-    store.transcripts.appendMessages(
-      other.botId,
-      [{ id: "theirs", role: "assistant", text: "orchard details with the other owner's note" }],
-      "harness",
-    );
-
-    const { result } = await call(session, "chat_search", {
-      query: "orchard",
-      botId: other.botId,
-      limit: 10,
-    });
-    expect(result.structuredContent).toMatchObject({
-      hits: [
-        { botId: personal.botId, messageId: "mine", snippet: "orchard details with [REDACTED]" },
-      ],
-    });
-    expect(JSON.stringify(result)).not.toContain(value);
-    const badLimit = await call(session, "chat_search", { query: "orchard", limit: 0 });
-    expect(badLimit.result).toMatchObject({
-      isError: true,
-      content: [{ type: "text", text: "Choose a search limit from 1 to 50." }],
+    const list = await send(session, rpc("tools/list"));
+    const { result } = (await list.json()) as RpcReply<{ tools: { name: string }[] }>;
+    expect(result.tools.map(({ name }) => name)).not.toContain("chat_search");
+    expect((await call(session, "chat_search", { query: "orchard" })).error).toMatchObject({
+      message: "Tool not available",
     });
   });
 });
@@ -801,6 +809,103 @@ describe("WildBots MCP callbacks", () => {
         (await call(session, "image_generate", { prompt: "one red pixel" })).result.isError,
       ).toBe(true);
       expect(await readdir(redirected)).toEqual([]);
+    } finally {
+      await new Promise<void>((resolve) => provider.close(() => resolve()));
+    }
+  });
+
+  it("refuses secret_request immediately on scheduled runs without invoking onSecretRequest", async () => {
+    const onSecretRequest = vi.fn(async (): Promise<SecretInputOutcome> => ({
+      status: "submitted",
+    }));
+    const mcp = await listen({ onSecretRequest });
+    const session = await connect(
+      mcp.createSessionSpec({ ...personal, sessionKey: "routine-1", scheduled: true }),
+    );
+    const { result } = await call(session, "secret_request", {
+      name: "api_key",
+      prompt: "Enter your API key.",
+    });
+    expect(result).toMatchObject({
+      isError: true,
+      content: [
+        { type: "text", text: "No person is present in this unattended run to enter a secret." },
+      ],
+    });
+    expect(onSecretRequest).not.toHaveBeenCalled();
+  });
+
+  it("recognizes generated image artifacts as owned and downloadable in workspace-files while blocking cross-bot access", async () => {
+    const png = Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg==",
+      "base64",
+    );
+    const provider = createServer((req, res) => {
+      if (req.url !== "/v1/images/generations" || req.method !== "POST") {
+        res.statusCode = 404;
+        return res.end();
+      }
+      res.end(JSON.stringify({ data: [{ b64_json: png.toString("base64") }] }));
+    });
+    provider.listen(0, "127.0.0.1");
+    await once(provider, "listening");
+    try {
+      const address = provider.address();
+      if (!address || typeof address === "string") throw new Error("No provider address");
+      const files = fileSigner(store.files.fileKeys());
+      const workspaceRoot = join(directory, "ws");
+      const workspaceFiles = createWorkspaceFileStore({
+        workspaceRoot,
+        files,
+        getBot: (id) => store.managedBots.getManagedBot(id),
+        requireBot: (id) => {
+          const bot = store.managedBots.getManagedBot(id);
+          if (!bot) throw new Error("Missing bot");
+          return bot;
+        },
+        effectiveOsUserFor: () => undefined,
+        isDeleting: () => false,
+        isClosed: () => false,
+        assertOpen: () => {},
+        trackPreparation: (_botId, work) => work,
+      });
+      const mcp = await listen({
+        imageGeneration: {
+          files,
+          outputDir: join(workspaceRoot, "artifacts"),
+          baseUrl: `http://127.0.0.1:${address.port}/v1`,
+          apiKey: "synthetic-image-key",
+        },
+      });
+      const session = await connect(mcp.createSessionSpec(personal));
+      const response = await call(session, "image_generate", { prompt: "one red pixel" });
+      expect(response.result.isError).toBeUndefined();
+      const file = response.result.structuredContent?.file as FileRef;
+
+      expect(workspaceFiles.fileBotId(file.id)).toBe(personal.botId);
+      const downloaded = await workspaceFiles.download(file.id, 1024, personal.botId);
+      expect(downloaded.mime).toBe("image/png");
+      expect(downloaded.size).toBe(png.length);
+      expect(Buffer.from(await new Response(downloaded.body).arrayBuffer())).toEqual(png);
+
+      // Another bot cannot download personal's artifact.
+      await expect(workspaceFiles.download(file.id, 1024, other.botId)).rejects.toMatchObject({
+        code: "file_not_found",
+      });
+
+      // An artifact signed outside the artifacts directory is still refused.
+      const outside = files.signFile({
+        path: join(directory, "outside.png"),
+        name: "outside.png",
+        mime: "image/png",
+        botId: personal.botId,
+        kind: "artifact",
+        version: 1,
+      });
+      expect(workspaceFiles.fileBotId(outside.id)).toBeUndefined();
+      await expect(workspaceFiles.download(outside.id, 1024, personal.botId)).rejects.toMatchObject(
+        { code: "file_not_found" },
+      );
     } finally {
       await new Promise<void>((resolve) => provider.close(() => resolve()));
     }

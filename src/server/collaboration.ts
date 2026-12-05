@@ -384,7 +384,7 @@ export async function routineRooms(
     };
   });
   if (chosen.length && !open.routineDelivery)
-    throw httpError(409, "This Hermes version cannot post routine results in group chats.");
+    throw httpError(409, "This WildBots runtime cannot post routine results in group chats.");
   if (chosen.some((roomId) => !open.rooms.has(roomId)))
     throw httpError(400, "Choose group chats you can open.");
   // The same rule a sharing change checks again: nobody who cannot see the assistant may open the room.
@@ -423,7 +423,7 @@ export async function installCollaborationRoutes(
     const p = z.object({ botId: id, routineId: id }).parse(req.params);
     await profile(signedIn(req).id, p.botId);
     if (!runtime.routineResults)
-      throw httpError(409, "Routine history is unavailable on this Hermes integration.");
+      throw httpError(409, "Routine history is unavailable on this WildBots runtime.");
     return runErrorsFor(
       runtime,
       store,
@@ -478,7 +478,7 @@ export async function installCollaborationRoutes(
       .parse(req.query);
     await profile(signedIn(req).id, botId);
     if (!runtime.routineResults)
-      throw httpError(409, "Routine history is unavailable on this Hermes integration.");
+      throw httpError(409, "Routine history is unavailable on this WildBots runtime.");
     const page = await assistantRuns(botId);
     const from = since ? Date.parse(since) : -Infinity;
     // A check-in that found something is its own message in the chat, and one that found nothing says
@@ -509,14 +509,14 @@ export async function installCollaborationRoutes(
     const p = z.object({ botId: id, routineId: id, resultId: id }).parse(req.params);
     await profile(signedIn(req).id, p.botId);
     if (!runtime.routineOutput)
-      throw httpError(409, "Routine output is unavailable on this Hermes integration.");
+      throw httpError(409, "Routine output is unavailable on this WildBots runtime.");
     const output = await runtime.routineOutput(p.botId, p.routineId, p.resultId);
     const redact = await redactAgents(store, roster, signedIn(req).id);
     return { ...output, messages: output.messages.map(redact.message) };
   });
   async function request(input: GroupRequest) {
     if (!runtime.groupRequest)
-      throw httpError(409, "Hosted group chats are unavailable on this Hermes integration.");
+      throw httpError(409, "Hosted group chats are unavailable on this WildBots runtime.");
     return runtime.groupRequest(input);
   }
   async function room(userId: string, roomId: string) {
@@ -582,7 +582,7 @@ export async function installCollaborationRoutes(
         supported: false,
         canSend: false,
         rooms: [],
-        reason: "Hosted group chats are unavailable on this Hermes integration.",
+        reason: "Hosted group chats are unavailable on this WildBots runtime.",
       } satisfies GroupCatalog;
     const userId = signedIn(req).id;
     const allowed = await sees(userId);

@@ -33,11 +33,13 @@ export interface HarnessMcpServerSpec {
    */
   fingerprint?: string;
   /**
-   * Materializes a plain server spec for one newly opened harness session and returns an optional
-   * `revoke` callback invoked when that harness session is disposed.
+   * Materializes a plain server spec for one newly opened harness session and returns optional
+   * `touch` (extending ephemeral credentials while the session stays active) and `revoke`
+   * callbacks invoked when that harness session is disposed.
    */
   open?: (context: { sessionKey: string; scheduled?: boolean }) => {
     spec: HarnessMcpServerSpec;
+    touch?: () => void;
     revoke?: () => void;
   };
 }
@@ -64,20 +66,33 @@ function stripMcpLifecycle(server: HarnessMcpServerSpec): HarnessMcpServerSpec {
 
 /**
  * Materializes dynamic per-session MCP servers (such as WildBots loopback MCP) into plain specs
- * suitable for harness drivers, returning an idempotent `revoke` callback that cleans up every
- * minted MCP session. Rolls back any already-opened sessions if a later server throws.
+ * suitable for harness drivers, returning a `touch` keepalive callback and an idempotent `revoke`
+ * callback that cleans up every minted MCP session. Rolls back any already-opened sessions if a
+ * later server throws.
  */
 export function materializeMcpServers(
   servers: readonly HarnessMcpServerSpec[] | undefined,
   sessionKey: string,
   options?: { scheduled?: boolean },
-): { mcpServers: HarnessMcpServerSpec[] | undefined; revoke: () => void } {
-  if (!servers) return { mcpServers: undefined, revoke: () => {} };
+): { mcpServers: HarnessMcpServerSpec[] | undefined; touch: () => void; revoke: () => void } {
+  if (!servers) return { mcpServers: undefined, touch: () => {}, revoke: () => {} };
+  const touchers: (() => void)[] = [];
   const revokers: (() => void)[] = [];
   let revoked = false;
+  const touch = () => {
+    if (revoked) return;
+    for (const fn of touchers) {
+      try {
+        fn();
+      } catch {
+        // Best-effort keepalive across all opened MCP sessions.
+      }
+    }
+  };
   const revoke = () => {
     if (revoked) return;
     revoked = true;
+    touchers.length = 0;
     for (const fn of revokers.splice(0).reverse()) {
       try {
         fn();
@@ -93,10 +108,11 @@ export function materializeMcpServers(
         sessionKey,
         ...(options?.scheduled !== undefined ? { scheduled: options.scheduled } : {}),
       });
+      if (opened.touch) touchers.push(opened.touch);
       if (opened.revoke) revokers.push(opened.revoke);
       return stripMcpLifecycle(opened.spec);
     });
-    return { mcpServers, revoke };
+    return { mcpServers, touch, revoke };
   } catch (error) {
     revoke();
     throw error;

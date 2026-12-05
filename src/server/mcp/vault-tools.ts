@@ -326,6 +326,11 @@ export function createVaultMcpTools({
         if (name === "vault_request_login") {
           if (!onRequestLogin)
             return toolFailure("unavailable", "Interactive login requests are not configured.");
+          if (ctx.scheduled === true)
+            return toolFailure(
+              "no_person",
+              "No person is present in this unattended run to provide a login.",
+            );
           const parsed = requestLoginSchema.safeParse(args ?? {});
           if (!parsed.success)
             return toolFailure("invalid_arguments", parsed.error.issues[0].message);
@@ -356,6 +361,11 @@ export function createVaultMcpTools({
         if (name === "vault_request_code") {
           if (!browserBridge || !onRequestCode)
             return toolFailure("browser_unavailable", "The shared browser is not configured.");
+          if (ctx.scheduled === true)
+            return toolFailure(
+              "no_person",
+              "No person is present in this unattended run to provide a verification code.",
+            );
           const parsed = requestCodeSchema.safeParse(args ?? {});
           if (!parsed.success)
             return toolFailure("invalid_arguments", parsed.error.issues[0].message);

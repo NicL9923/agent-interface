@@ -119,7 +119,7 @@ export class BackgroundWorker {
     private sendBadge?: ApnsBadgeSender,
   ) {
     this.loop = new FailureTracker(log, "Background worker");
-    this.discovery = new FailureTracker(log, "Hermes event discovery");
+    this.discovery = new FailureTracker(log, "WildBots event discovery");
     this.push = new FailureTracker(log, "Push delivery");
     this.clears = new FailureTracker(log, "Notification clearing");
     if (!sendApns && config.apns) {

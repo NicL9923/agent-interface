@@ -1091,4 +1091,185 @@ describe("native integration credential handling", () => {
       }),
     ).resolves.toMatchObject({ status: "cancelled" });
   });
+
+  it("does not clobber a concurrent revision update or resurrect a disconnected MCP server during list() auto-probe", async () => {
+    let clockMs = 1_790_000_000_000;
+    let releaseProbe!: () => void;
+    let probeStarted!: () => void;
+    const probeGate = new Promise<void>((resolve) => {
+      releaseProbe = resolve;
+    });
+    const probeEntered = new Promise<void>((resolve) => {
+      probeStarted = resolve;
+    });
+
+    const store = new Store(":memory:");
+    cleanups.push(() => store.close());
+    store.managedBots.upsertCredential({
+      id: "cred-1",
+      label: "Test key",
+      kind: "api_key",
+      vendor: "openai",
+      envVar: "OPENAI_API_KEY",
+      allowedHarnesses: ["codex"],
+    });
+    store.managedBots.upsertManagedBot({
+      id: "alpha",
+      name: "Alpha",
+      description: "",
+      instructions: "",
+      harness: "codex",
+      model: "model-1",
+      provider: "openai",
+      reasoning: "",
+      speed: "",
+      ownerId: "one",
+      ownerOsUser: "alice",
+      shared: true,
+      credentialId: "cred-1",
+      enabledTools: [],
+      enabledSkills: [],
+      enabledMcpServers: ["wildbots", "oauth-srv", "doomed-srv"],
+      createdAt: clockMs,
+      updatedAt: clockMs,
+    });
+    let gateFirst = true;
+    const probeMcp = vi.fn(
+      async (url: string, _token: string | undefined): Promise<McpProbeResult> => {
+        if (gateFirst && url.includes("oauth-srv")) {
+          gateFirst = false;
+          probeStarted();
+          await probeGate;
+          return { status: "unavailable", detail: "Stale probe result" };
+        }
+        return { status: "connected", detail: "Reachable." };
+      },
+    );
+    const handler = createNativeIntegrationsHandler({
+      store,
+      requireBot: (id) => {
+        const bot = store.managedBots.getManagedBot(id);
+        if (!bot) throw new NotFound("Assistant not found.");
+        return bot;
+      },
+      env: {},
+      probeMcp,
+      now: () => new Date(clockMs).toISOString(),
+      nowMs: () => clockMs,
+    });
+
+    // Seed an OAuth server whose last check is stale (> AUTO_CHECK_TTL_MS).
+    const initialCheckedAt = new Date(clockMs - 600_000).toISOString();
+    store.secrets.setSecret(
+      { kind: "bot", id: "alpha" },
+      "mcp:oauth-srv",
+      JSON.stringify({
+        name: "oauth-srv",
+        url: "https://oauth-srv.example.test/mcp",
+        auth: "oauth",
+        recordRevision: "rev-initial",
+        oauth: {
+          authorizationEndpoint: "https://oauth-srv.example.test/oauth/authorize",
+          tokenEndpoint: "https://oauth-srv.example.test/oauth/token",
+          issuer: "https://oauth-srv.example.test",
+          resource: "https://oauth-srv.example.test/mcp",
+          clientId: "cid",
+          redirectUri: "https://wildbots.example.test/integrations/mcp/callback",
+          accessToken: "token-v1",
+          refreshToken: "refresh-v1",
+          expiresAt: clockMs + 3_600_000,
+        },
+        createdAt: initialCheckedAt,
+        checkedAt: initialCheckedAt,
+        lastStatus: "connected",
+        lastDetail: "Initial ok",
+      }),
+      "integrations",
+    );
+
+    // 1. Start list() auto-probe; while it is awaiting the probe, simulate a concurrent OAuth token rotation.
+    const listPromise = handler.handle({
+      operation: "list",
+      profile: "alpha",
+      refresh: true,
+    }) as Promise<IntegrationCatalog>;
+    await probeEntered;
+
+    store.secrets.setSecret(
+      { kind: "bot", id: "alpha" },
+      "mcp:oauth-srv",
+      JSON.stringify({
+        name: "oauth-srv",
+        url: "https://oauth-srv.example.test/mcp",
+        auth: "oauth",
+        recordRevision: "rev-rotated",
+        oauth: {
+          authorizationEndpoint: "https://oauth-srv.example.test/oauth/authorize",
+          tokenEndpoint: "https://oauth-srv.example.test/oauth/token",
+          issuer: "https://oauth-srv.example.test",
+          resource: "https://oauth-srv.example.test/mcp",
+          clientId: "cid",
+          redirectUri: "https://wildbots.example.test/integrations/mcp/callback",
+          accessToken: "token-v2",
+          refreshToken: "refresh-v2",
+          expiresAt: clockMs + 7_200_000,
+        },
+        createdAt: initialCheckedAt,
+        checkedAt: new Date(clockMs).toISOString(),
+        lastStatus: "connected",
+        lastDetail: "Rotated ok",
+      }),
+      "integrations",
+    );
+
+    releaseProbe();
+    const catalog = await listPromise;
+
+    // Concurrent rotation must NOT be clobbered by the stale probe result.
+    const storedAfter = JSON.parse(
+      store.secrets.listScopeSecrets({ kind: "bot", id: "alpha" }, "mcp:")[0]!.value,
+    ) as { recordRevision: string; oauth: { accessToken: string }; lastStatus: string };
+    expect(storedAfter.recordRevision).toBe("rev-rotated");
+    expect(storedAfter.oauth.accessToken).toBe("token-v2");
+    expect(storedAfter.lastStatus).toBe("connected");
+    expect(catalog.connections.find((c) => c.id === "mcp:oauth-srv")).toMatchObject({
+      status: "connected",
+      detail: "Rotated ok",
+    });
+
+    // 2. Normal list() auto-probe preserves recordRevision on status-only writes.
+    await handler.handle({ operation: "list", profile: "alpha", refresh: true });
+    const storedAfterCleanProbe = JSON.parse(
+      store.secrets.listScopeSecrets({ kind: "bot", id: "alpha" }, "mcp:")[0]!.value,
+    ) as { recordRevision: string; oauth: { accessToken: string }; lastDetail: string };
+    expect(storedAfterCleanProbe.recordRevision).toBe("rev-rotated");
+    expect(storedAfterCleanProbe.oauth.accessToken).toBe("token-v2");
+    expect(storedAfterCleanProbe.lastDetail).toBe("Reachable.");
+
+    // 3. Concurrent disconnect during list() auto-probe must NOT resurrect the deleted server.
+    let releaseDeleteProbe!: () => void;
+    let deleteProbeStarted!: () => void;
+    const deleteProbeGate = new Promise<void>((resolve) => {
+      releaseDeleteProbe = resolve;
+    });
+    const deleteProbeEntered = new Promise<void>((resolve) => {
+      deleteProbeStarted = resolve;
+    });
+    probeMcp.mockImplementationOnce(async () => {
+      deleteProbeStarted();
+      await deleteProbeGate;
+      return { status: "connected", detail: "Reachable." };
+    });
+    const listDuringDelete = handler.handle({
+      operation: "list",
+      profile: "alpha",
+      refresh: true,
+    }) as Promise<IntegrationCatalog>;
+    await deleteProbeEntered;
+    await handler.handle({ operation: "disconnect", profile: "alpha", id: "mcp:oauth-srv" });
+    releaseDeleteProbe();
+    const afterDeleteCatalog = await listDuringDelete;
+    expect(afterDeleteCatalog.connections.find((c) => c.id === "mcp:oauth-srv")).toBeUndefined();
+    expect(store.secrets.listScopeSecrets({ kind: "bot", id: "alpha" }, "mcp:")).toEqual([]);
+  });
 });

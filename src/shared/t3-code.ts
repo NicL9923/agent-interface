@@ -52,31 +52,67 @@ const words = (value: unknown, max: number) => {
 };
 
 /** Whether a tool name is T3 Code's thread launch, called directly or through an MCP prefix. */
-export const isT3ThreadLaunch = (name: string) => /(?:^|_)t3_thread_launch$/.test(name);
+export const isT3ThreadLaunch = (name: string) => /(?:^|[_/])t3_thread_launch$/.test(name);
 
-/** T3 Code's answer inside Hermes's wrapping: the first object that names a thread, at most three layers down. */
-function launchResult(text: string | undefined): Fields | undefined {
-  let value = json(text);
-  for (let depth = 0; depth < 3 && isFields(value); depth++) {
-    if (typeof value.threadId === "string") return value;
-    if (isFields(value.structuredContent) && typeof value.structuredContent.threadId === "string")
-      return value.structuredContent;
-    if (!Object.hasOwn(value, "result")) return undefined;
-    value = typeof value.result === "string" ? json(value.result) : value.result;
+/** Text blocks from a standard MCP `{ content: [{ type: "text", text }] }` payload. */
+function mcpTextBlocks(value: Fields): string[] {
+  if (!Array.isArray(value.content)) return [];
+  const parts: string[] = [];
+  for (const item of value.content) {
+    if (isFields(item) && item.type === "text" && typeof item.text === "string" && item.text.trim())
+      parts.push(item.text);
+  }
+  return parts;
+}
+
+/** T3 Code's answer inside Hermes's or MCP's wrapping: the first object that names a thread, at most three layers down. */
+function launchResultValue(value: unknown, depth: number): Fields | undefined {
+  if (depth >= 3 || !isFields(value)) return undefined;
+  if (value.isError === true) return undefined;
+  if (typeof value.threadId === "string") return value;
+  if (isFields(value.structuredContent) && typeof value.structuredContent.threadId === "string")
+    return value.structuredContent;
+  if (Object.hasOwn(value, "result")) {
+    const next = typeof value.result === "string" ? json(value.result) : value.result;
+    return launchResultValue(next, depth + 1);
+  }
+  for (const block of mcpTextBlocks(value)) {
+    const found = launchResultValue(json(block), depth + 1);
+    if (found) return found;
   }
   return undefined;
 }
-/** The error T3 Code or Hermes reported, if the answer is one. */
-function launchError(call: ToolCall): string | undefined {
-  if (call.error) return words(call.error, 300);
-  let value = json(call.result);
-  for (let depth = 0; depth < 3 && isFields(value); depth++) {
-    if (typeof value.error === "string") return words(value.error, 300);
-    if (isFields(value.error) && typeof value.error.message === "string")
-      return words(value.error.message, 300);
-    value = typeof value.result === "string" ? json(value.result) : value.result;
+function launchResult(text: string | undefined): Fields | undefined {
+  return launchResultValue(json(text), 0);
+}
+/** The error T3 Code, MCP, or Hermes reported, if the answer is one. */
+function launchErrorValue(
+  value: unknown,
+  depth: number,
+  treatContentAsError: boolean,
+): string | undefined {
+  if (depth >= 3 || !isFields(value)) return undefined;
+  if (typeof value.error === "string") return words(value.error, 300);
+  if (isFields(value.error) && typeof value.error.message === "string")
+    return words(value.error.message, 300);
+  if (Object.hasOwn(value, "result")) {
+    const next = typeof value.result === "string" ? json(value.result) : value.result;
+    const nested = launchErrorValue(next, depth + 1, treatContentAsError);
+    if (nested) return nested;
+  }
+  const blocks = mcpTextBlocks(value);
+  if (blocks.length) {
+    for (const block of blocks) {
+      const nested = launchErrorValue(json(block), depth + 1, treatContentAsError);
+      if (nested) return nested;
+    }
+    if (value.isError === true || treatContentAsError) return words(blocks.join(" "), 300);
   }
   return undefined;
+}
+function launchError(call: ToolCall): string | undefined {
+  if (call.error) return words(call.error, 300);
+  return launchErrorValue(json(call.result), 0, call.status === "failed");
 }
 
 // T3 Code escapes even URL-safe punctuation in a hosted link, so a sentence's period never joins an ID.

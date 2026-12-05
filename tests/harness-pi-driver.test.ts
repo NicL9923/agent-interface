@@ -2,8 +2,8 @@ import { existsSync } from "node:fs";
 import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type {
   HarnessEvent,
@@ -12,9 +12,14 @@ import type {
 } from "../src/server/harness/driver.js";
 import {
   createPiDriver,
+  PI_BRIDGE_EXTENSION_SOURCE,
+  PI_MCP_CONFIG_ENV,
   piThinkingLevel,
   type PiDriverOptions,
 } from "../src/server/harness/pi-driver.js";
+import { createWildbotsMcpServer } from "../src/server/mcp/wildbots-mcp.js";
+import { SecretRepository } from "../src/server/store-secrets.js";
+import { Store } from "../src/server/store.js";
 
 const MOCK = fileURLToPath(new URL("./fixtures/harness/pi-mock-rpc.mjs", import.meta.url));
 
@@ -496,6 +501,139 @@ describe("bridge extension and cleanup", () => {
       ),
     ).rejects.toThrow("exited with code 1");
     expect(await bridgeDirs()).toEqual([]);
+  });
+
+  it("connects the Pi MCP bridge end-to-end against a real WildBots MCP server (initialize, tools/list, tools/call)", async () => {
+    const store = new Store(path.join(dir, "mcp.sqlite"));
+    const secrets = new SecretRepository(store);
+    store.managedBots.upsertCredential({
+      id: "pi-test-key",
+      label: "OpenRouter API key",
+      vendor: "openrouter",
+      kind: "api_key",
+      allowedHarnesses: ["pi"],
+      envVar: "OPENROUTER_API_KEY",
+    });
+    store.managedBots.upsertManagedBot({
+      id: "pi-bot",
+      name: "Pi Bot",
+      description: "",
+      instructions: "",
+      harness: "pi",
+      model: "google/gemini-2.5-pro",
+      provider: "openrouter",
+      reasoning: "",
+      speed: "",
+      ownerId: "alice",
+      ownerOsUser: "wildbots",
+      shared: false,
+      credentialId: "pi-test-key",
+      enabledTools: [],
+      enabledSkills: [],
+      enabledMcpServers: ["wildbots"],
+    });
+    secrets.setSecret({ kind: "bot", id: "pi-bot" }, "api_token", "pi-e2e-secret", "alice");
+    const mcp = await createWildbotsMcpServer({ store, secrets });
+    const sessionSpec = mcp.createSessionSpec({
+      botId: "pi-bot",
+      ownerId: "alice",
+      shared: false,
+      sessionKey: "pi-session-1",
+    });
+
+    const seenProtocolHeaders: Array<{ method: string; header: string | null }> = [];
+    const originalFetch = globalThis.fetch;
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const parsedBody =
+        typeof init?.body === "string" ? (JSON.parse(init.body) as { method?: string }) : undefined;
+      if (parsedBody?.method) {
+        const hdrs = new Headers(init?.headers);
+        seenProtocolHeaders.push({
+          method: parsedBody.method,
+          header: hdrs.get("mcp-protocol-version"),
+        });
+      }
+      return originalFetch(input, init);
+    });
+
+    const configPath = path.join(dir, "mcp-config.json");
+    await writeFile(configPath, JSON.stringify({ servers: [sessionSpec.spec] }));
+    const bridgePath = path.join(dir, "wildbots-pi-bridge-test.ts");
+    // Substitute the Pi-host-provided `typebox` import so Node/Vitest can load the exact bridge source.
+    const runnableSource = PI_BRIDGE_EXTENSION_SOURCE.replace(
+      'import { Type } from "typebox";',
+      "const Type = { Unsafe: (value: unknown) => value, Object: (props: unknown, opts: unknown) => ({ type: 'object', properties: props, ...(opts as object) }) };",
+    );
+    await writeFile(bridgePath, runnableSource);
+
+    const prevConfig = process.env[PI_MCP_CONFIG_ENV];
+    process.env[PI_MCP_CONFIG_ENV] = configPath;
+    try {
+      const mod = (await import(pathToFileURL(bridgePath).href)) as {
+        default: (pi: unknown) => Promise<void>;
+      };
+      const registered: Array<{
+        name: string;
+        execute: (
+          id: string,
+          params: Record<string, unknown>,
+          signal?: AbortSignal,
+        ) => Promise<{ content: Array<{ type: string; text?: string }> }>;
+      }> = [];
+      const warnings: string[] = [];
+      const handlers = new Map<string, Array<(event: unknown, ctx: unknown) => Promise<void>>>();
+      const fakePi = {
+        on(name: string, fn: (event: unknown, ctx: unknown) => Promise<void>) {
+          const list = handlers.get(name) ?? [];
+          list.push(fn);
+          handlers.set(name, list);
+        },
+        registerTool(tool: (typeof registered)[number]) {
+          registered.push(tool);
+        },
+      };
+
+      await mod.default(fakePi);
+      for (const fn of handlers.get("session_start") ?? []) {
+        await fn(
+          {},
+          {
+            ui: {
+              notify: (msg: string) => warnings.push(msg),
+            },
+          },
+        );
+      }
+
+      expect(warnings).toEqual([]);
+      const toolNames = registered.map((t) => t.name);
+      expect(toolNames).toContain("mcp__wildbots__secret_list");
+      expect(toolNames).toContain("mcp__wildbots__secret_get");
+
+      const listTool = registered.find((t) => t.name === "mcp__wildbots__secret_list")!;
+      const listResult = await listTool.execute("call-1", {});
+      expect(JSON.parse(listResult.content[0]!.text!)).toEqual({ names: ["api_token"] });
+
+      const getTool = registered.find((t) => t.name === "mcp__wildbots__secret_get")!;
+      const getResult = await getTool.execute("call-2", { name: "api_token" });
+      expect(JSON.parse(getResult.content[0]!.text!)).toEqual({ value: "pi-e2e-secret" });
+
+      // initialize must NOT send mcp-protocol-version; subsequent requests must send the negotiated version.
+      expect(seenProtocolHeaders[0]).toEqual({ method: "initialize", header: null });
+      expect(seenProtocolHeaders.slice(1)).toEqual([
+        { method: "notifications/initialized", header: "2025-06-18" },
+        { method: "tools/list", header: "2025-06-18" },
+        { method: "tools/call", header: "2025-06-18" },
+        { method: "tools/call", header: "2025-06-18" },
+      ]);
+    } finally {
+      if (prevConfig === undefined) delete process.env[PI_MCP_CONFIG_ENV];
+      else process.env[PI_MCP_CONFIG_ENV] = prevConfig;
+      fetchSpy.mockRestore();
+      sessionSpec.revoke();
+      await mcp.close();
+      store.close();
+    }
   });
 });
 

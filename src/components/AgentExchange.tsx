@@ -3,7 +3,7 @@ import { exchangePartner } from "../shared/main-assistant";
 import { Button } from "./ui/button";
 import { createContext, useContext, type ReactNode } from "react";
 import { agentEnvelope } from "../shared/collaboration";
-import { messageOrigin } from "../shared/message-origin";
+import { handoffTarget, isBotHandoffTool, messageOrigin } from "../shared/message-origin";
 import { Avatar } from "./Avatar";
 import { When } from "./When";
 import { Icon } from "./Icon";
@@ -11,16 +11,19 @@ import { Icon } from "./Icon";
 export function isAgentExchange(message: Message) {
   return messageOrigin(message)?.kind === "agent";
 }
+const isHandoffCall = (message: Message) =>
+  !!message.toolCall && isBotHandoffTool(message.toolCall.name);
 /** An assistant can narrate a handoff and make its tool call in the same saved row. Keep both. */
 export function exchangeMessage(message: Message): Message | undefined {
   const narration =
     message.role === "assistant" && (!!message.text.trim() || !!message.files?.length);
-  if (isAgentExchange(message) && message.toolCall?.name !== "message_agent") {
+  const handoff = isHandoffCall(message);
+  if (isAgentExchange(message) && !handoff) {
     if (message.toolCall && !narration) return undefined;
     return message.toolCall ? { ...message, toolCall: undefined } : message;
   }
   if (isAgentExchange(message) && !narration) return message;
-  if (message.toolCall?.name !== "message_agent") return undefined;
+  if (!handoff) return undefined;
   return {
     ...message,
     id: `agent-call:${message.id}`,
@@ -32,7 +35,7 @@ export function exchangeMessage(message: Message): Message | undefined {
 }
 /** Provenance can also mark an assistant's ordinary tool calls as agent activity. Keep those in work. */
 export function exchangeWork(message: Message): Message | undefined {
-  if (isAgentExchange(message) && message.toolCall && message.toolCall.name !== "message_agent") {
+  if (isAgentExchange(message) && message.toolCall && !isHandoffCall(message)) {
     return { ...message, role: "tool", text: "", origin: undefined, files: undefined };
   }
   return exchangeMessage(message) ? undefined : message;
@@ -42,7 +45,7 @@ export function exchangeDisplay(message: Message): Message[] {
   const exchange = exchangeMessage(message);
   if (exchange && exchange.id !== message.id)
     return [{ ...message, toolCall: undefined }, exchange];
-  if (isAgentExchange(message) && message.toolCall && message.toolCall.name !== "message_agent") {
+  if (isAgentExchange(message) && message.toolCall && !isHandoffCall(message)) {
     const work = { ...exchangeWork(message)!, id: `agent-tool:${message.id}` };
     return exchange ? [exchange, work] : [work];
   }
@@ -107,9 +110,10 @@ function exchange(message: Message, recipient: string, bots: Bot[], currentBotId
   let target = origin?.name || "another assistant",
     body = "";
   if (!incoming) {
+    const namedTarget = handoffTarget(message.toolCall?.arguments);
+    if (namedTarget) target = namedTarget;
     try {
       const args = JSON.parse(message.toolCall?.arguments || "{}");
-      if (typeof args.target === "string") target = args.target;
       if (typeof args.message === "string") body = args.message;
     } catch {
       /* Keep the native result available. */

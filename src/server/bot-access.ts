@@ -1,6 +1,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { agentEnvelope } from "../shared/collaboration.js";
 import { assistantNotFoundMessage } from "../shared/errors.js";
+import { handoffTarget, isBotHandoffTool } from "../shared/message-origin.js";
 import type { Bot, Message, Runtime, ToolCall } from "../shared/types.js";
 import { routePattern } from "./route-path.js";
 import { httpError } from "./http-error.js";
@@ -191,13 +192,6 @@ export async function redactAgents(store: Store, roster: Roster, userId: string)
     );
   const named = (value: unknown) =>
     typeof value === "string" && (handles.has(value) || labels.has(value.toLowerCase()));
-  const target = (args?: string) => {
-    try {
-      return (JSON.parse(args ?? "") as { target?: unknown }).target;
-    } catch {
-      return undefined;
-    }
-  };
   // Any tool detail mentioning a hidden assistant is hidden, whatever the tool, as in a combined
   // "message_agent, web_search" batch. A handoff whose target cannot be read counts as hidden too.
   // IDs and handles match exactly. Names match as whole words, ignoring case, with Unicode word
@@ -212,13 +206,13 @@ export async function redactAgents(store: Store, roster: Roster, userId: string)
   const mentions = (value?: string) =>
     !!value &&
     ([...handles].some((id) => value.includes(id)) || words.some((word) => word.test(value)));
-  const handoff = (name?: string) =>
-    !!name?.split(",").some((part) => part.trim() === "message_bot");
-  const hides = (call: ToolCall) =>
-    mentions(call.arguments) ||
-    mentions(call.result) ||
-    mentions(call.error) ||
-    (handoff(call.name) && (named(target(call.arguments)) || !target(call.arguments)));
+  const handoff = (name?: string) => !!name?.split(",").some((part) => isBotHandoffTool(part));
+  const hides = (call: ToolCall) => {
+    if (mentions(call.arguments) || mentions(call.result) || mentions(call.error)) return true;
+    if (!handoff(call.name)) return false;
+    const target = handoffTarget(call.arguments);
+    return !target || named(target);
+  };
   const call = (call: ToolCall): ToolCall =>
     hides(call)
       ? {

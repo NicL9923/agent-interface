@@ -6,8 +6,12 @@ import {
   AgentExchange,
   AgentExchangeGroup,
   ExchangeBots,
+  exchangeDisplay,
+  exchangeMessage,
   exchangeRuns,
+  exchangeWork,
 } from "../src/components/AgentExchange";
+import { exchangePartner } from "../src/shared/main-assistant";
 import type { Bot, Message } from "../src/shared/types";
 import { mountRoot, stubMatchMedia, reducedMotionOnly } from "./ui-harness";
 
@@ -181,4 +185,55 @@ it("keeps distinct avatar routes when two bots have the same display name", asyn
   );
   const routes = container.querySelectorAll('summary [role="group"]');
   expect(routes).toHaveLength(2);
+});
+
+it("renders outgoing MCP-prefixed message_bot calls with botId targets and splits narrated handoffs", async () => {
+  for (const toolName of ["message_bot", "mcp__wildbots__message_bot", "wildbots/message_bot"]) {
+    const callMessage: Message = {
+      id: `out-${toolName}`,
+      role: "tool",
+      text: "",
+      toolName,
+      toolCall: {
+        id: `call-${toolName}`,
+        name: toolName,
+        arguments: JSON.stringify({ botId: "planner", message: "Check the north gate." }),
+        status: "completed",
+        result: "Delivered",
+      },
+    };
+    expect(exchangePartner(callMessage, undefined, bots, "ranch")?.id).toBe("planner");
+    expect(exchangeMessage(callMessage)?.id).toBe(callMessage.id);
+    expect(exchangeWork(callMessage)).toBeUndefined();
+    await render(callMessage);
+    expect(container.querySelector('[role="group"]')?.getAttribute("aria-label")).toBe(
+      "Ranch hand to Planner",
+    );
+    expect(container.querySelector(".message-text")?.textContent).toBe("Check the north gate.");
+    expect(container.querySelector("button")?.textContent).toBe("Open Planner's chat");
+
+    const narrated: Message = {
+      id: `nar-${toolName}`,
+      role: "assistant",
+      text: "I asked Planner to check the north gate.",
+      toolCall: callMessage.toolCall,
+    };
+    const split = exchangeDisplay(narrated);
+    expect(split).toHaveLength(2);
+    expect(split[0].toolCall).toBeUndefined();
+    expect(split[1].id).toBe(`agent-call:nar-${toolName}`);
+    expect(split[1].origin?.kind).toBe("agent");
+  }
+  const ordinary: Message = {
+    id: "other",
+    role: "tool",
+    text: "",
+    toolCall: {
+      id: "call-other",
+      name: "web_search",
+      arguments: JSON.stringify({ botId: "planner" }),
+      status: "completed",
+    },
+  };
+  expect(exchangePartner(ordinary, undefined, bots, "ranch")).toBeUndefined();
 });

@@ -40,12 +40,15 @@ describe("T3 Code thread launches", () => {
       "mcp_t3code_t3_thread_launch",
       "mcp_t3_code_t3_thread_launch",
       "mcp__t3-code__t3_thread_launch",
+      "t3code/t3_thread_launch",
+      "t3-code/t3_thread_launch",
     ])
       expect(isT3ThreadLaunch(name)).toBe(true);
     for (const name of [
       "t3_thread_launcher",
       "mcp_t3code_t3_thread_launch_now",
       "xt3_thread_launch",
+      "t3code/t3_thread_list",
       "t3_thread_list",
       "terminal",
     ])
@@ -72,6 +75,52 @@ describe("T3 Code thread launches", () => {
       answer.link,
     );
     expect(t3ThreadLaunch(call({ result: JSON.stringify(answer) }))?.url).toBe(answer.link);
+  });
+
+  it("reads Codex MCP slash-prefixed launches and standard MCP content text payloads", () => {
+    const mcpResult = JSON.stringify({
+      content: [{ type: "text", text: JSON.stringify(answer) }],
+    });
+    expect(
+      t3ThreadLaunch(call({ name: "t3code/t3_thread_launch", result: mcpResult })),
+    ).toMatchObject({
+      state: "started",
+      title: "Fix the gate sensor",
+      model: "Claude Opus 5.5",
+      url: answer.link,
+    });
+    expect(
+      t3ThreadLaunch(
+        call({
+          name: "t3code/t3_thread_launch",
+          result: JSON.stringify({
+            isError: true,
+            content: [{ type: "text", text: "Project not found" }],
+          }),
+        }),
+      ),
+    ).toMatchObject({ state: "failed", error: "Project not found" });
+    expect(
+      t3ThreadLaunch(
+        call({
+          name: "t3code/t3_thread_launch",
+          result: JSON.stringify({
+            isError: true,
+            content: [{ type: "text", text: JSON.stringify({ error: "Access denied" }) }],
+          }),
+        }),
+      ),
+    ).toMatchObject({ state: "failed", error: "Access denied" });
+    expect(
+      t3ThreadLaunch(
+        call({
+          name: "t3code/t3_thread_launch",
+          result: JSON.stringify({
+            content: [{ type: "text", text: "Done" }],
+          }),
+        }),
+      ),
+    ).toMatchObject({ state: "failed", error: "T3 Code didn't report the new thread." });
   });
 
   it("shows a launch in flight from its arguments alone, with no link yet", () => {

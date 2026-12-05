@@ -197,4 +197,56 @@ describe("HarnessSessionCoordinator", () => {
     expect(coordinator.session("group:room-b:alpha")).toBeUndefined();
     expect(coordinator.session("group:room-a:beta")).toBe(betaRoomA);
   });
+
+  it("touches opened MCP handles on warm reuse, warm refresh, and turn release, and revokes on disposal", async () => {
+    const { coordinator, driver, spec } = setup();
+    let touches = 0;
+    let revokes = 0;
+    const mcpSpec = {
+      ...spec("alpha"),
+      mcpServers: [
+        {
+          name: "wildbots",
+          transport: "http" as const,
+          fingerprint: "wildbots:alpha",
+          open: () => ({
+            spec: {
+              name: "wildbots",
+              transport: "http" as const,
+              url: "http://127.0.0.1:9999/mcp",
+            },
+            touch: () => {
+              touches += 1;
+            },
+            revoke: () => {
+              revokes += 1;
+            },
+          }),
+        },
+      ],
+    };
+
+    await coordinator.warm("alpha", driver, mcpSpec, () => {});
+    expect(touches).toBe(0);
+    expect(revokes).toBe(0);
+
+    // Refreshing an already-warm idle session touches the MCP bearer token.
+    await coordinator.warm("alpha", driver, mcpSpec, () => {});
+    expect(touches).toBe(1);
+
+    // Reusing a warm session in open() touches the MCP bearer token.
+    const turn = { runId: "run-touch-1", promptSeq: 1 };
+    coordinator.reserve("alpha", turn);
+    await coordinator.open("alpha", turn, driver, mcpSpec, () => {});
+    expect(touches).toBe(2);
+
+    // Releasing the turn into idle touches the MCP bearer token again.
+    coordinator.release("alpha", turn);
+    expect(touches).toBe(3);
+
+    // Retiring the session revokes the MCP session cleanly.
+    await coordinator.retireSession("alpha");
+    expect(revokes).toBe(1);
+    expect(touches).toBe(3);
+  });
 });

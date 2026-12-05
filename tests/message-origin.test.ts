@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
+  handoffTarget,
   isActivityMessage,
+  isBotHandoffTool,
   isConversationReply,
   isProgressLine,
   messageOrigin,
@@ -61,11 +63,46 @@ describe("message provenance", () => {
     ]);
     expect(rows.map(isActivityMessage)).toEqual([true, false]);
   });
-  it("keeps bot handoffs separate from delegation, including tool batches", () => {
-    expect(
-      messageOrigin({ id: "dm", role: "tool", text: "", toolName: "message_agent, web_search" })
-        ?.kind,
-    ).toBe("agent");
+  it("keeps bot handoffs separate from delegation, including tool batches and MCP prefixes", () => {
+    for (const name of [
+      "message_bot",
+      "message_agent",
+      " message_bot ",
+      "mcp__wildbots__message_bot",
+      "mcp__wildbots__message_agent",
+      "wildbots/message_bot",
+      "wildbots/message_agent",
+      "mcp_wildbots_message_bot",
+      "mcp_wildbots_message_agent",
+    ]) {
+      expect(isBotHandoffTool(name), name).toBe(true);
+    }
+    for (const name of [
+      "",
+      "delegate_task",
+      "message_bot_v2",
+      "xmessage_bot",
+      "a/b/message_bot",
+      "mcp__a/b__message_bot",
+    ]) {
+      expect(isBotHandoffTool(name), name).toBe(false);
+    }
+    expect(handoffTarget(JSON.stringify({ botId: "planner", message: "Hi" }))).toBe("planner");
+    expect(handoffTarget(JSON.stringify({ target: "ranch", message: "Hi" }))).toBe("ranch");
+    expect(handoffTarget({ botId: " planner ", target: "ranch" })).toBe("planner");
+    expect(handoffTarget({ botId: "  ", target: "ranch" })).toBe("ranch");
+    expect(handoffTarget("{bad json")).toBeUndefined();
+    expect(handoffTarget(undefined)).toBeUndefined();
+    for (const toolName of [
+      "message_agent, web_search",
+      "message_bot",
+      "mcp__wildbots__message_bot",
+      "wildbots/message_bot, web_search",
+    ]) {
+      expect(messageOrigin({ id: "dm", role: "tool", text: "", toolName })?.kind, toolName).toBe(
+        "agent",
+      );
+    }
     expect(
       messageOrigin({ id: "child", role: "tool", text: "", toolName: "delegate_task" })?.kind,
     ).toBe("subagent");

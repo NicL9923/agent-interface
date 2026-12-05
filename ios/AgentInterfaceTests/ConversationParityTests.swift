@@ -132,6 +132,58 @@ import XCTest
     XCTAssertFalse(Message(id: "u", role: "user", text: "Hello", sender: Sender(id: "p", name: "Pat")).isAgentExchange)
   }
 
+  func testBotHandoffHelpersAndExchangeSupportMessageBotAndMcpPrefixes() {
+    for name in [
+      "message_bot",
+      "message_agent",
+      " message_bot ",
+      "mcp__wildbots__message_bot",
+      "mcp__wildbots__message_agent",
+      "wildbots/message_bot",
+      "wildbots/message_agent",
+      "mcp_wildbots_message_bot",
+      "mcp_wildbots_message_agent",
+    ] {
+      XCTAssertTrue(isBotHandoffTool(name), name)
+    }
+    for name in ["", "delegate_task", "message_bot_v2", "xmessage_bot", "a/b/message_bot", "mcp__a/b__message_bot"] {
+      XCTAssertFalse(isBotHandoffTool(name), name)
+    }
+    XCTAssertEqual(handoffTarget(from: #"{"botId":"planner","message":"Hi"}"#), "planner")
+    XCTAssertEqual(handoffTarget(from: #"{"target":"ranch","message":"Hi"}"#), "ranch")
+    XCTAssertEqual(handoffTarget(from: #"{"botId":" planner ","target":"ranch"}"#), "planner")
+    XCTAssertEqual(handoffTarget(from: #"{"botId":"  ","target":"ranch"}"#), "ranch")
+    XCTAssertNil(handoffTarget(from: "not json"))
+    XCTAssertNil(handoffTarget(from: nil))
+
+    let bots = [
+      Bot(id: "ranch", name: "Ranch hand", model: "test", shared: true, activity: .idle),
+      Bot(id: "planner", name: "Planner", model: "test", shared: true, activity: .idle),
+    ]
+    for name in ["message_bot", "mcp__wildbots__message_bot", "wildbots/message_bot"] {
+      let call = ToolCall(id: "c-\(name)", name: name, arguments: #"{"botId":"planner","message":"Check the gate"}"#, status: "completed", result: "Delivered")
+      let toolRow = Message(id: "out-\(name)", role: "tool", text: "", toolName: name, toolCall: call)
+      XCTAssertTrue(toolRow.isAgentExchange, name)
+      XCTAssertEqual(AgentHandoff.exchangeMessage(toolRow)?.id, toolRow.id, name)
+      XCTAssertNil(AgentHandoff.workMessage(toolRow), name)
+      let handoff = AgentHandoff(message: toolRow)
+      XCTAssertEqual(handoff.target, "planner", name)
+      XCTAssertEqual(handoff.body, "Check the gate", name)
+      let route = handoff.route(bots: bots, currentBotId: "ranch", recipient: "Ranch hand")
+      XCTAssertEqual(route.receiver, "Planner", name)
+      XCTAssertEqual(route.partner?.id, "planner", name)
+
+      let narrated = Message(id: "nar-\(name)", role: "assistant", text: "I asked Planner.", toolCall: call)
+      let split = AgentHandoff.displayMessages([narrated])
+      XCTAssertEqual(split.count, 2, name)
+      XCTAssertNil(split[0].toolCall, name)
+      XCTAssertEqual(split[1].id, "agent-call:nar-\(name)", name)
+      XCTAssertEqual(split[1].origin?.kind, "agent", name)
+    }
+    let batched = Message(id: "batch", role: "tool", text: "", toolName: "wildbots/message_bot, web_search")
+    XCTAssertEqual(batched.presentationOrigin?.kind, "agent")
+  }
+
   func testOnlyRepliesRenderAsMarkdown() {
     XCTAssertTrue(Message(id: "a", role: "assistant", text: "**Done**").isReply)
     XCTAssertTrue(Message(id: "s", role: "user", text: "[Cron delivery: Morning]\n**Weather**").isReply)

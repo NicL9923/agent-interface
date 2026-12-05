@@ -51,6 +51,16 @@ final class SettingsParityTests: XCTestCase {
     input.harness = "claude-code"
     XCTAssertEqual(try encoded(input)["harness"] as? String, "claude-code")
   }
+  func testBotInputOmitsEnabledMcpServersWhenNilAndEncodesWhenProvided() throws {
+    let encoded = { (value: BotInput) in try JSONSerialization.jsonObject(with: JSONEncoder().encode(value)) as? [String: Any] ?? [:] }
+    let created = BotInput(bot: nil)
+    XCTAssertNil(created.enabledMcpServers)
+    XCTAssertNil(try encoded(created)["enabledMcpServers"], "POST /bots must omit enabledMcpServers on create so the server defaults wildbots")
+    let existing = BotInput(bot: Bot(id: "ranch", name: "Ranch", model: "m", enabledMcpServers: ["wildbots", "calendar"], shared: true, activity: .idle))
+    XCTAssertEqual(try encoded(existing)["enabledMcpServers"] as? [String], ["wildbots", "calendar"])
+    let cleared = BotInput(bot: Bot(id: "ranch", name: "Ranch", model: "m", enabledMcpServers: [], shared: true, activity: .idle))
+    XCTAssertEqual(try encoded(cleared)["enabledMcpServers"] as? [String], [])
+  }
   func testMcpSwitchesListEveryServerOnceSortedAndToggleOnlyTheirOwn() {
     XCTAssertEqual(McpServerChoices.names(available: ["github", "calendar"], enabled: ["retired", "calendar"]), ["calendar", "github", "retired"],
       "An enabled server the profile no longer lists stays visible so it can be turned off")

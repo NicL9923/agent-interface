@@ -491,7 +491,7 @@ struct HistoryMessageRow: View {
       AgentExchangeView(message: message, recipient: recipient, botId: botId)
     } else if message.isInternalActivity {
       DisclosureGroup(message.presentationOrigin?.title ?? "Activity details") { MarkdownView(text: message.text) }
-    } else if let call = message.toolCall, call.name != "message_agent" {
+    } else if let call = message.toolCall, !isBotHandoffTool(call.name) {
       ActionReceiptView(call: call)
     } else if message.isReply {
       MarkdownView(text: message.text)

@@ -73,6 +73,7 @@ export interface HarnessSessionCoordinatorOptions {
 type LiveSession<T> = {
   session: HarnessSession;
   scope: Scope.Closeable;
+  touchMcp: () => void;
   harness: HarnessDriverId;
   model: string;
   fingerprint: string;
@@ -238,6 +239,7 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
     if (slot?.active === turn) {
       slot.active = undefined;
       if (slot.live && !slot.opening && !slot.closing) {
+        slot.live.touchMcp();
         slot.live.idleSince = this.now();
         this.enforceIdleLimit();
         this.scheduleReaper();
@@ -266,6 +268,7 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
       live.onEvent = onEvent;
       live.idleSince = undefined;
       live.openMode = "reused";
+      live.touchMcp();
       return live.session;
     }
 
@@ -296,6 +299,7 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
         slot,
         opened.session,
         opened.scope,
+        opened.touchMcp,
         driver.id,
         spec.model,
         fingerprint,
@@ -344,6 +348,7 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
       !this.isOverBudget(existing.live)
     ) {
       existing.live.onEvent = onEvent;
+      existing.live.touchMcp();
       existing.live.idleSince = this.now();
       this.scheduleReaper();
       return existing.live.session;
@@ -382,6 +387,7 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
         slot,
         opened.session,
         opened.scope,
+        opened.touchMcp,
         driver.id,
         spec.model,
         fingerprint,
@@ -519,6 +525,7 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
   }): Promise<{
     session: HarnessSession;
     scope: Scope.Closeable;
+    touchMcp: () => void;
     mode: "fresh" | "resumed";
     syncedMemoryHash: string;
     syncedTasksHash: string;
@@ -573,11 +580,11 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
 
     if (canResume && stored) {
       const resumeSessionKey = randomUUID();
-      const { mcpServers, revoke: revokeMcp } = materializeMcpServers(
-        spec.mcpServers,
-        resumeSessionKey,
-        { scheduled },
-      );
+      const {
+        mcpServers,
+        touch: touchMcp,
+        revoke: revokeMcp,
+      } = materializeMcpServers(spec.mcpServers, resumeSessionKey, { scheduled });
       try {
         const { session, scope } = await acquireScopedSession(
           {
@@ -591,6 +598,7 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
         return {
           session,
           scope,
+          touchMcp,
           mode: "resumed",
           syncedMemoryHash: stored.syncedMemoryHash,
           syncedTasksHash: stored.syncedTasksHash,
@@ -614,7 +622,11 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
     const handoffBeforeSeq =
       beforeSeq ?? (fallbackLastSeq !== undefined ? fallbackLastSeq + 1 : undefined);
     const systemPrompt = this.handoff(botId, handoffBeforeSeq, spec.systemPrompt);
-    const { mcpServers, revoke: revokeMcp } = materializeMcpServers(spec.mcpServers, sessionKey, {
+    const {
+      mcpServers,
+      touch: touchMcp,
+      revoke: revokeMcp,
+    } = materializeMcpServers(spec.mcpServers, sessionKey, {
       scheduled,
     });
     const { session, scope } = await acquireScopedSession(
@@ -629,6 +641,7 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
     return {
       session,
       scope,
+      touchMcp,
       mode: "fresh",
       syncedMemoryHash: dynamicHashes?.memoryHash ?? "",
       syncedTasksHash: dynamicHashes?.tasksHash ?? "",
@@ -657,6 +670,7 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
     slot: Slot<T>,
     session: HarnessSession,
     scope: Scope.Closeable,
+    touchMcp: () => void,
     harness: HarnessDriverId,
     model: string,
     fingerprint: string,
@@ -673,6 +687,7 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
     const entry: LiveSession<T> = {
       session,
       scope,
+      touchMcp,
       harness,
       model,
       fingerprint,
