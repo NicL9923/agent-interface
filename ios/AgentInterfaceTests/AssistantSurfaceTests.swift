@@ -336,6 +336,7 @@ import os
     store.buzz(.failed); let buzz = store.haptic
     store.buzz(.failed)
     XCTAssertNotEqual(buzz, store.haptic)
+    XCTAssertEqual(Haptic.sent.feedback, .impact(weight: .heavy, intensity: 0.75))
     XCTAssertEqual(Haptic.failed.feedback, .error); XCTAssertEqual(Haptic.replied.feedback, .success)
   }
   func testSwipeActionTracksOnlyMostlyHorizontalLeftDrags() {

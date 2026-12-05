@@ -6,7 +6,7 @@ enum Haptic: Equatable {
   case sent, replied, decided, failed
   var feedback: SensoryFeedback {
     switch self {
-    case .sent: .impact(weight: .light)
+    case .sent: .impact(weight: .heavy, intensity: 0.75)
     case .replied: .success
     case .decided: .impact(weight: .medium)
     case .failed: .error
