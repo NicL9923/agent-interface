@@ -158,8 +158,8 @@ names the assistant on screen for Siri. Chat and Today links on the household se
 to it too. The domain comes from `LINK_DOMAIN` in `tools/generate-project.mjs`; another household
 sets its own server there before building. A link for a different server shows a notice.
 
-Haptics are subtle: a light tap when a send is accepted, a soft success when a reply
-finishes in the open chat, a firmer tap when an approval is decided, and an error
+Haptics are subtle: a single thump when a send is accepted, a soft success when a reply
+finishes in the open chat, a medium tap when an approval is decided, and an error
 for a refused send or a failed approval or stop. A typed stop phrase that ends Hermes's voice chat is accepted but admits
 nothing: it keeps the draft, plays neither tap, and the chat says why, as on the web. A message
 Hermes puts into the running turn reads as added guidance. Swipe an assistant row left to pin
