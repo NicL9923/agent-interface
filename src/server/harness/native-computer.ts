@@ -450,13 +450,14 @@ function parseKeySpec(keySpec: string): {
 }
 
 export interface BrowserPageBridge {
-  currentOrigin(signal?: AbortSignal): Promise<{ origin: string; url: string }>;
+  currentOrigin(signal?: AbortSignal, botId?: string): Promise<{ origin: string; url: string }>;
   fillLoginFields(
     input: {
       expectedOrigins: readonly string[];
       identifier: string;
       password: string;
       submit?: boolean;
+      botId?: string;
     },
     signal?: AbortSignal,
   ): Promise<{
@@ -466,7 +467,12 @@ export interface BrowserPageBridge {
     submitted: boolean;
   }>;
   fillTotpField(
-    input: { expectedOrigins: readonly string[]; code: string; submit?: boolean },
+    input: {
+      expectedOrigins: readonly string[];
+      code: string;
+      submit?: boolean;
+      botId?: string;
+    },
     signal?: AbortSignal,
   ): Promise<{ origin: string; filledCode: boolean; submitted: boolean }>;
 }
@@ -1174,6 +1180,10 @@ export function createNativeComputerService(
       );
   }
 
+  /**
+   * Defense-in-depth serialization beneath `ComputerLeaseLock`, also enforcing the
+   * post-`ensureRunning()` human-control check and lease-scoped cleanup for direct callers.
+   */
   async function runWithBotLease<T>(
     botId: string | undefined,
     signal: AbortSignal | undefined,
@@ -1202,31 +1212,11 @@ export function createNativeComputerService(
         }
       }
     });
-    // Advance the queue only after `run` settles (never early on waiter abort).
     botQueue = run.then(
       () => undefined,
       () => undefined,
     );
-
-    if (!signal) return run;
-    return new Promise<T>((resolve, reject) => {
-      const onAbort = () => reject(new Error("Aborted"));
-      if (signal.aborted) {
-        onAbort();
-        return;
-      }
-      signal.addEventListener("abort", onAbort, { once: true });
-      run.then(
-        (value) => {
-          signal.removeEventListener("abort", onAbort);
-          resolve(value);
-        },
-        (error) => {
-          signal.removeEventListener("abort", onAbort);
-          reject(error);
-        },
-      );
-    });
+    return run;
   }
 
   const backend: ComputerBackend = {
@@ -1376,10 +1366,10 @@ export function createNativeComputerService(
   }
 
   const browserBridge: BrowserPageBridge = {
-    async currentOrigin(signal) {
+    async currentOrigin(signal, botId) {
       if (!config || !configured || !cdp)
         throw new Conflict("The shared browser is not configured on this host.");
-      return runWithBotLease(undefined, signal, () =>
+      return runWithBotLease(botId, signal, () =>
         cdp.withPage(async (send) => {
           const res = await evaluateInIsolatedWorld(
             send,
@@ -1391,10 +1381,13 @@ export function createNativeComputerService(
         }, signal),
       );
     },
-    async fillLoginFields({ expectedOrigins, identifier, password, submit = false }, signal) {
+    async fillLoginFields(
+      { expectedOrigins, identifier, password, submit = false, botId },
+      signal,
+    ) {
       if (!config || !configured || !cdp)
         throw new Conflict("The shared browser is not configured on this host.");
-      return runWithBotLease(undefined, signal, () =>
+      return runWithBotLease(botId, signal, () =>
         cdp.withPage(async (send) => {
           // Re-check origin atomically inside an isolated world before injecting the password so a
           // race/redirect or tampered page prototype can NEVER leak a credential to another origin!
@@ -1424,10 +1417,10 @@ export function createNativeComputerService(
         }, signal),
       );
     },
-    async fillTotpField({ expectedOrigins, code, submit = false }, signal) {
+    async fillTotpField({ expectedOrigins, code, submit = false, botId }, signal) {
       if (!config || !configured || !cdp)
         throw new Conflict("The shared browser is not configured on this host.");
-      return runWithBotLease(undefined, signal, () =>
+      return runWithBotLease(botId, signal, () =>
         cdp.withPage(async (send) => {
           const res = await evaluateInIsolatedWorld(
             send,

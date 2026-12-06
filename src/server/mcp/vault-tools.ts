@@ -252,6 +252,7 @@ export function createVaultMcpTools({
                 identifier: current.identifier,
                 password: current.password,
                 submit: parsed.data.submit ?? false,
+                botId: ctx.botId,
               },
               lease,
             );
@@ -301,6 +302,7 @@ export function createVaultMcpTools({
                 expectedOrigins: originsOf(current),
                 code: generateTotpCode(current.otpSecret, now()),
                 submit: parsed.data.submit ?? false,
+                botId: ctx.botId,
               },
               lease,
             );
@@ -392,6 +394,7 @@ export function createVaultMcpTools({
                 expectedOrigins: [origin],
                 code: outcome.code,
                 submit: parsed.data.submit ?? false,
+                botId: ctx.botId,
               },
               lease,
             );
