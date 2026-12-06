@@ -9,7 +9,11 @@ import type {
   HarnessDriverId,
   HarnessProbeResult,
 } from "../src/server/harness/driver.js";
-import { createServerHarnessRuntime } from "../src/server/harness/wiring.js";
+import {
+  createHarnessRuntime,
+  type HarnessRuntime,
+  type HarnessRuntimeOptions,
+} from "../src/server/harness/runtime.js";
 import { fileSigner } from "../src/server/file-signer.js";
 import { Store } from "../src/server/store.js";
 import { localLogin } from "./helpers/server.js";
@@ -64,17 +68,18 @@ async function setup(appOwnsStore = false) {
   const codex = new ProbeOnlyDriver("codex");
   const grok = new ProbeOnlyDriver("grok");
   let clock = 1_000;
-  const compose = () => {
-    const server = createServerHarnessRuntime({
+  const compose = (overrides: Partial<HarnessRuntimeOptions> = {}) => {
+    const runtime = createHarnessRuntime({
       store,
       drivers: { codex, grok },
       workspaceRoot: join(directory, "sandbox"),
       files: fileSigner(store.files.fileKeys()),
       probeTtlMs: 30_000,
       now: () => clock,
+      ...overrides,
     });
-    if (!appOwnsStore) cleanups.push(() => server.runtime.close());
-    return server;
+    if (!appOwnsStore) cleanups.push(() => runtime.close());
+    return runtime;
   };
   const advance = (ms: number) => {
     clock += ms;
@@ -83,11 +88,7 @@ async function setup(appOwnsStore = false) {
 }
 
 /** A personal Codex assistant owned by `ownerId`, saved through the native runtime the way the app saves one. */
-async function nativeBot(
-  store: Store,
-  harnessRuntime: ReturnType<typeof createServerHarnessRuntime>["harnessRuntime"],
-  ownerId: string,
-) {
+async function nativeBot(store: Store, harnessRuntime: HarnessRuntime, ownerId: string) {
   store.accounts.user({ id: ownerId, name: ownerId, email: `${ownerId}@example.invalid` });
   store.managedBots.upsertCredential({
     id: "codex-subscription",
@@ -114,7 +115,7 @@ function claim(store: Store, botId: string, requestId: string, runId: string) {
   return store.queue.claimNext(botId, runId);
 }
 
-describe("createServerHarnessRuntime startup", () => {
+describe("createHarnessRuntime startup", () => {
   it("interrupts a running row no runtime recovers, so the next message on that queue can start", async () => {
     const { store, compose } = await setup();
     expect(claim(store, "barn", "crashed", "crashed-run")).toMatchObject({ status: "running" });
@@ -128,9 +129,9 @@ describe("createServerHarnessRuntime startup", () => {
     // Before the sweep, the crashed row holds the queue shut.
     expect(store.queue.claimNext("barn", "blocked-run")).toBeUndefined();
 
-    const { sweptQueueItems } = compose();
+    const runtime = compose();
 
-    expect(sweptQueueItems).toBe(1);
+    expect(runtime.sweptQueueItems).toBe(1);
     expect(store.queue.list("barn", { includeSettled: true })).toMatchObject([
       { requestId: "crashed", status: "interrupted" },
       { requestId: "next", status: "queued" },
@@ -144,28 +145,67 @@ describe("createServerHarnessRuntime startup", () => {
   it("leaves a native assistant's crashed row to the harness runtime, which records why it stopped", async () => {
     const { store, compose } = await setup();
     const first = compose();
-    const planner = await nativeBot(store, first.harnessRuntime, "sam");
-    await first.runtime.close();
+    const planner = await nativeBot(store, first, "sam");
+    await first.close();
     claim(store, planner.id, "orphaned", "orphaned-run");
 
     const restarted = compose();
 
     // The runtime settled it from its own records, so the sweep found nothing left running.
     expect(restarted.sweptQueueItems).toBe(0);
-    expect(await restarted.harnessRuntime.lookupSubmission("orphaned")).toMatchObject({
+    expect(await restarted.lookupSubmission("orphaned")).toMatchObject({
       status: "interrupted",
       runId: "orphaned-run",
     });
-    expect((await restarted.harnessRuntime.discoverEvents("")).events).toEqual([
+    expect((await restarted.discoverEvents("")).events).toEqual([
       expect.objectContaining({ kind: "interrupted", runId: "orphaned-run" }),
     ]);
   });
+
+  it("defers queue recovery and drain until start() when autoStart is false", async () => {
+    const { store, compose } = await setup();
+    const first = compose();
+    const planner = await nativeBot(store, first, "sam");
+    await first.close();
+    expect(claim(store, "barn", "crashed", "crashed-run")).toMatchObject({ status: "running" });
+    store.queue.enqueue({
+      botId: planner.id,
+      requestId: "pending",
+      senderId: "sam",
+      senderName: "Sam",
+      text: "wait for mcp wiring",
+    });
+
+    const deferred = compose({ autoStart: false });
+    await Promise.resolve();
+    expect(deferred.sweptQueueItems).toBe(0);
+    expect(store.queue.list("barn", { includeSettled: true })).toMatchObject([
+      { requestId: "crashed", status: "running" },
+    ]);
+    expect(store.queue.list(planner.id, { includeSettled: true })).toMatchObject([
+      { requestId: "pending", status: "queued" },
+    ]);
+
+    let wiredBotId: string | undefined;
+    deferred.setDefaultMcpServers((bot) => {
+      wiredBotId = bot.id;
+      return [];
+    });
+    expect(deferred.start()).toBe(1);
+    expect(deferred.sweptQueueItems).toBe(1);
+    // Repeated start() is idempotent.
+    expect(deferred.start()).toBe(1);
+    expect(store.queue.list("barn", { includeSettled: true })).toMatchObject([
+      { requestId: "crashed", status: "interrupted" },
+    ]);
+    expect(wiredBotId).toBeUndefined();
+  });
 });
 
-describe("createServerHarnessRuntime routing", () => {
+describe("createHarnessRuntime routing", () => {
   it("lists native assistants on /bots and reads their conversations", async () => {
     const { store, compose } = await setup(true);
-    const { runtime, harnessRuntime } = compose();
+    const runtime = compose();
     const { app } = await createApp(
       loadConfig({ LOCAL_DEV_AUTH: "true", APP_DATABASE: ":memory:" }),
       runtime,
@@ -173,7 +213,7 @@ describe("createServerHarnessRuntime routing", () => {
     );
     cleanups.push(() => app.close());
     const headers = await localLogin(app, origin);
-    const planner = await nativeBot(store, harnessRuntime, "local-one");
+    const planner = await nativeBot(store, runtime, "local-one");
 
     const roster = await app.inject({ url: "/api/bots", headers });
     expect(roster.statusCode).toBe(200);
@@ -190,13 +230,16 @@ describe("createServerHarnessRuntime routing", () => {
   });
 });
 
-describe("createServerHarnessRuntime probeHarnesses", () => {
+describe("createHarnessRuntime harnessOptions", () => {
   it("probes each registered harness once per cache window, sharing one round between concurrent reads", async () => {
     const { codex, grok, compose, advance } = await setup();
     grok.result = { available: false, reason: "Grok is not signed in." };
-    const { probeHarnesses } = compose();
+    const runtime = compose();
 
-    const [first, concurrent] = await Promise.all([probeHarnesses(), probeHarnesses()]);
+    const [first, concurrent] = await Promise.all([
+      runtime.harnessOptions(),
+      runtime.harnessOptions(),
+    ]);
     expect(first).toEqual([
       { id: "codex", available: true, reason: undefined },
       { id: "grok", available: false, reason: "Grok is not signed in." },
@@ -205,12 +248,12 @@ describe("createServerHarnessRuntime probeHarnesses", () => {
     expect([codex.probes, grok.probes]).toEqual([1, 1]);
 
     advance(29_999);
-    await probeHarnesses();
+    await runtime.harnessOptions();
     expect([codex.probes, grok.probes]).toEqual([1, 1]);
 
     grok.result = { available: true };
     advance(1);
-    expect(await probeHarnesses()).toEqual([
+    expect(await runtime.harnessOptions()).toEqual([
       { id: "codex", available: true, reason: undefined },
       { id: "grok", available: true, reason: undefined },
     ]);
@@ -220,19 +263,19 @@ describe("createServerHarnessRuntime probeHarnesses", () => {
   it("reports a probe that throws as unavailable instead of failing the read", async () => {
     const { codex, compose } = await setup();
     codex.result = new Error("spawn EACCES");
-    const { probeHarnesses } = compose();
+    const runtime = compose();
 
-    await expect(probeHarnesses()).resolves.toEqual([
+    await expect(runtime.harnessOptions()).resolves.toEqual([
       { id: "codex", available: false, reason: "The harness probe failed." },
       { id: "grok", available: true, reason: undefined },
     ]);
   });
 
-  it("shares the probe cache and in-flight round between runtime.status() and probeHarnesses(), bypassing on reconnect()", async () => {
+  it("shares the probe cache and in-flight round between runtime.status() and harnessOptions(), bypassing on reconnect()", async () => {
     const { codex, grok, compose, advance } = await setup();
-    const { runtime, probeHarnesses } = compose();
+    const runtime = compose();
 
-    const [status, options] = await Promise.all([runtime.status(), probeHarnesses()]);
+    const [status, options] = await Promise.all([runtime.status(), runtime.harnessOptions()]);
     expect(status).toEqual({ connected: true, code: "ready" });
     expect(options).toEqual([
       { id: "codex", available: true, reason: undefined },

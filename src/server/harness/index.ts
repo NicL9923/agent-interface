@@ -13,16 +13,13 @@ export { createGrokDriver, type GrokDriverOptions } from "./grok-driver.js";
 export { createPiDriver, type PiDriverOptions } from "./pi-driver.js";
 export {
   createHarnessRuntime,
+  harnessRuntimeId,
+  HARNESS_PROBE_TTL_MS,
+  listOwnerPersonalBots,
+  type HarnessRuntime,
   type HarnessRuntimeOptions,
   type HarnessVoiceDelegate,
 } from "./runtime.js";
-export {
-  createServerHarnessRuntime,
-  harnessRuntimeId,
-  HARNESS_PROBE_TTL_MS,
-  type ServerHarnessRuntime,
-  type ServerHarnessRuntimeOptions,
-} from "./wiring.js";
 export * from "./session-coordinator.js";
 export * from "./process-spawn.js";
 

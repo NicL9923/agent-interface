@@ -208,3 +208,36 @@ export function nextRecurringRoutineTime(
     return nextCronTime(expr, timezone, now);
   return recurringTime(expr, timezone, now, due);
 }
+
+export function parseNativeSchedule(schedule: string): {
+  kind: Exclude<NativeRoutineKind, "heartbeat">;
+  expression: string;
+} {
+  const trimmed = schedule.trim();
+  if (/^(?:once\b|\d{4}-\d{2}-\d{2}T)/i.test(trimmed))
+    return { kind: "once", expression: trimmed.replace(/^once\s+/i, "") };
+  const interval = /^(?:every\s+)?(\d+)\s*([mhd])$/i.exec(trimmed);
+  if (interval) {
+    const multiplier: Record<string, number> = { m: minuteMs, h: hourMs, d: dayMs };
+    return {
+      kind: "interval",
+      expression: String(Number(interval[1]) * multiplier[interval[2]!.toLowerCase()]!),
+    };
+  }
+  return { kind: "cron", expression: trimmed };
+}
+
+export function formatRoutineSchedule(routine: {
+  kind: NativeRoutineKind;
+  scheduleExpr: string;
+}): string {
+  if (routine.kind === "interval") {
+    const ms = Number(routine.scheduleExpr);
+    if (Number.isFinite(ms) && ms > 0) {
+      if (ms % dayMs === 0) return `every ${ms / dayMs}d`;
+      if (ms % hourMs === 0) return `every ${ms / hourMs}h`;
+      if (ms % minuteMs === 0) return `every ${ms / minuteMs}m`;
+    }
+  }
+  return routine.scheduleExpr;
+}

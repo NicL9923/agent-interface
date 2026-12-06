@@ -512,4 +512,249 @@ process.on("SIGTERM", () => server.close(() => process.exit(0)));
       .filter(Boolean).length;
     expect(hitsAfterPolls).toBe(hitsAfterStart);
   });
+
+  it("refuses bot execute and browserBridge fills if a human takes control while startup is in flight", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "wildbots-computer-toctou-"));
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+    const vncPort = await unusedPort();
+    const { cdpPort, commands } = await fakeChrome(() => ({}));
+
+    const gateFile = join(dir, "go");
+    const startedFile = join(dir, "started");
+    const delayedVnc = join(dir, "delayed-vnc.mjs");
+    writeFileSync(
+      delayedVnc,
+      `#!${process.execPath}
+import { existsSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
+writeFileSync(${JSON.stringify(startedFile)}, "1");
+const port = Number(process.argv[process.argv.indexOf("-rfbport") + 1]);
+const server = createServer((s) => s.end());
+const timer = setInterval(() => {
+  if (existsSync(${JSON.stringify(gateFile)})) {
+    clearInterval(timer);
+    server.listen(port, "127.0.0.1");
+  }
+}, 20);
+process.on("SIGTERM", () => {
+  clearInterval(timer);
+  server.close(() => process.exit(0));
+});
+`,
+    );
+    chmodSync(delayedVnc, 0o755);
+
+    const svc = createNativeComputerService(
+      {
+        stateDirectory: join(dir, "state"),
+        vncPort,
+        cdpPort,
+        display: ":95",
+        geometry: "1280x800",
+        vncBin: delayedVnc,
+        chromeBin: "/bin/true",
+      },
+      { vncReadyTimeoutMs: 5_000, shutdownGraceMs: 200 },
+    );
+    cleanups.push(() => svc.close());
+
+    const controller = new AbortController();
+    const pendingClick = svc.backend.execute(
+      { name: "computer_click", args: { x: 10, y: 20 } },
+      botCtx,
+      controller.signal,
+    );
+    const pendingFill = svc.browserBridge.fillLoginFields(
+      {
+        expectedOrigins: ["https://example.test"],
+        identifier: "alice",
+        password: "secret",
+      },
+      controller.signal,
+    );
+
+    // Wait until ensureRunning() has launched VNC and is waiting for it to listen.
+    await vi.waitFor(() => expect(readFileSync(startedFile, "utf8")).toBe("1"));
+
+    // Human takes over before startup finishes.
+    await svc.computerRequest({
+      action: "take",
+      actorId: "one",
+      actorName: "Alice",
+      viewerId: "viewer_1234567890abcdef",
+    });
+    // Now allow VNC startup to finish.
+    writeFileSync(gateFile, "go");
+
+    await expect(pendingClick).rejects.toThrow(Conflict);
+    await expect(pendingClick).rejects.toThrow("Alice currently has control");
+    await expect(pendingFill).rejects.toThrow(Conflict);
+    await expect(pendingFill).rejects.toThrow("Alice currently has control");
+    expect(commands).toEqual([]);
+
+    const status = (await svc.computerRequest({
+      action: "status",
+      actorId: "one",
+    })) as ComputerStatus;
+    expect(status.control).toEqual({ kind: "human", name: "Alice", mine: true });
+  });
+
+  it("serializes concurrent bot CDP actions so leases and Fetch.enable guards never interleave", async () => {
+    let releaseFirstNav!: () => void;
+    let firstNavStarted!: () => void;
+    const firstNavGate = new Promise<void>((resolve) => {
+      releaseFirstNav = resolve;
+    });
+    const firstNavReady = new Promise<void>((resolve) => {
+      firstNavStarted = resolve;
+    });
+
+    const timeline: string[] = [];
+    const { cdpPort } = await fakeChrome(async (method, params) => {
+      timeline.push(method);
+      if (method === "Page.navigate" && params.url === "https://first.example/") {
+        firstNavStarted();
+        await firstNavGate;
+        return {};
+      }
+      if (method === "Runtime.evaluate") {
+        return {
+          result: { value: JSON.stringify({ url: "https://first.example/", title: "First" }) },
+        };
+      }
+      return {};
+    });
+
+    const vncServer = createTcpServer((s) => s.end());
+    const vncPort = await listen(vncServer);
+    cleanups.push(() => new Promise<void>((resolve) => vncServer.close(() => resolve())));
+
+    const svc = createNativeComputerService(
+      {
+        stateDirectory: "/tmp/fake-computer-serial",
+        vncPort,
+        cdpPort,
+        display: ":94",
+        geometry: "1280x800",
+      },
+      {
+        externalProcesses: true,
+        lookup: async () => [{ address: "93.184.216.34", family: 4 }],
+      },
+    );
+    cleanups.push(() => svc.close());
+
+    const controller = new AbortController();
+    const botA = { ...botCtx, botId: "bot-a" };
+    const botB = { ...botCtx, botId: "bot-b" };
+
+    const navA = svc.backend.execute(
+      { name: "browser_navigate", args: { url: "https://first.example/" } },
+      botA,
+      controller.signal,
+    );
+    await firstNavReady;
+
+    // Start botB while botA holds the lease inside navigateGuarded (Fetch.enable is active).
+    const typeB = svc.backend.execute(
+      { name: "computer_type", args: { text: "hello" } },
+      botB,
+      controller.signal,
+    );
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // BotB must NOT have dispatched Input.insertText yet, and control must still belong to bot-a.
+    expect(timeline).not.toContain("Input.insertText");
+    const duringA = (await svc.computerRequest({ action: "status" })) as ComputerStatus;
+    expect(duringA.control).toMatchObject({ kind: "bot", botId: "bot-a" });
+
+    releaseFirstNav();
+    await Promise.all([navA, typeB]);
+
+    // Fetch.disable for botA must complete strictly BEFORE botB's Input.insertText runs.
+    const disableIndex = timeline.indexOf("Fetch.disable");
+    const insertIndex = timeline.indexOf("Input.insertText");
+    expect(disableIndex).toBeGreaterThan(-1);
+    expect(insertIndex).toBeGreaterThan(disableIndex);
+
+    const afterBoth = (await svc.computerRequest({ action: "status" })) as ComputerStatus;
+    expect(afterBoth.control).toEqual({ kind: "idle" });
+  });
+
+  it("settles a handoff requested while a human already holds control and scopes multi-bot handoffs FIFO", async () => {
+    const svc = createNativeComputerService(
+      {
+        stateDirectory: "/tmp/fake-computer-handoff",
+        vncPort: await unusedPort(),
+        cdpPort: await unusedPort(),
+        display: ":93",
+        geometry: "1280x800",
+      },
+      { externalProcesses: true, handoffTimeoutMs: 5_000 },
+    );
+    cleanups.push(() => svc.close());
+
+    // Case 1: human already holds control before requestHandoff is called -> release settles immediately.
+    await svc.computerRequest({
+      action: "take",
+      actorId: "one",
+      actorName: "Alice",
+      viewerId: "viewer_aaaaaaaaaaaaaaaa",
+    });
+    const alreadyTaken = svc.requestHandoff(
+      { botId: "bot-a", sessionId: "s-a", reason: "Need login", whatToDo: "Sign in" },
+      new AbortController().signal,
+    );
+    await svc.computerRequest({
+      action: "release",
+      actorId: "one",
+      actorName: "Alice",
+      viewerId: "viewer_aaaaaaaaaaaaaaaa",
+    });
+    await expect(alreadyTaken).resolves.toBe("handed_back");
+
+    // Case 2: two bots request handoffs concurrently -> first take+release settles bot-a only,
+    // leaving bot-b pending until a second take+release.
+    const handoffA = svc.requestHandoff(
+      { botId: "bot-a", sessionId: "s-a", reason: "Task A", whatToDo: "Do A" },
+      new AbortController().signal,
+    );
+    const handoffB = svc.requestHandoff(
+      { botId: "bot-b", sessionId: "s-b", reason: "Task B", whatToDo: "Do B" },
+      new AbortController().signal,
+    );
+
+    await svc.computerRequest({
+      action: "take",
+      actorId: "one",
+      actorName: "Alice",
+      viewerId: "viewer_aaaaaaaaaaaaaaaa",
+    });
+    await svc.computerRequest({
+      action: "release",
+      actorId: "one",
+      actorName: "Alice",
+      viewerId: "viewer_aaaaaaaaaaaaaaaa",
+    });
+
+    await expect(handoffA).resolves.toBe("handed_back");
+    expect(svc.listHandoffs("bot-a")).toEqual([]);
+    expect(svc.listHandoffs("bot-b")).toHaveLength(1);
+
+    await svc.computerRequest({
+      action: "take",
+      actorId: "one",
+      actorName: "Alice",
+      viewerId: "viewer_aaaaaaaaaaaaaaaa",
+    });
+    await svc.computerRequest({
+      action: "release",
+      actorId: "one",
+      actorName: "Alice",
+      viewerId: "viewer_aaaaaaaaaaaaaaaa",
+    });
+    await expect(handoffB).resolves.toBe("handed_back");
+    expect(svc.listHandoffs("bot-b")).toEqual([]);
+  });
 });
