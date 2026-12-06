@@ -78,6 +78,8 @@ type LiveSession<T> = {
   model: string;
   fingerprint: string;
   openMode: SessionOpenMode;
+  /** True when a warmed resumed session has not yet been exercised by a real turn. */
+  unverifiedResume: boolean;
   providerSessionId?: string;
   syncedMemoryHash: string;
   syncedTasksHash: string;
@@ -90,12 +92,16 @@ type LiveSession<T> = {
   contextWindow?: number;
 };
 
+type SlotPhase<T> =
+  | { kind: "empty" }
+  | { kind: "opening"; epoch: number; promise: Promise<HarnessSession | undefined> }
+  | { kind: "live"; epoch: number; session: LiveSession<T> }
+  | { kind: "closing"; epoch: number; promise: Promise<void> };
+
 type Slot<T> = {
   epoch: number;
   active?: T;
-  live?: LiveSession<T>;
-  opening?: Promise<HarnessSession | undefined>;
-  closing?: Promise<void>;
+  phase: SlotPhase<T>;
 };
 
 const sessionFingerprint = (
@@ -159,13 +165,36 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
     return this.slots.get(botId)?.active;
   }
 
+  private liveOf(slot: Slot<T> | undefined): LiveSession<T> | undefined {
+    return slot?.phase.kind === "live" ? slot.phase.session : undefined;
+  }
+
+  private async settleTransition(slot: Slot<T>): Promise<void> {
+    while (slot.phase.kind === "opening" || slot.phase.kind === "closing") {
+      await Promise.allSettled([slot.phase.promise]);
+    }
+  }
+
+  private async drainSlot(botId: string, slot: Slot<T>, targetEpoch: number): Promise<void> {
+    while (slot.phase.kind !== "empty" && slot.phase.epoch < targetEpoch) {
+      if (slot.phase.kind === "closing") {
+        await slot.phase.promise;
+      } else if (slot.phase.kind === "opening") {
+        await Promise.allSettled([slot.phase.promise]);
+      } else {
+        await this.dispose(botId, slot, targetEpoch);
+      }
+    }
+    this.prune(botId, slot);
+  }
+
   session(botId: string): HarnessSession | undefined {
-    return this.slots.get(botId)?.live?.session;
+    return this.liveOf(this.slots.get(botId))?.session;
   }
 
   /** Returns live session continuity metadata (open mode, synced context hashes, lastSeq). */
   liveInfo(botId: string): LiveSessionInfo | undefined {
-    const live = this.slots.get(botId)?.live;
+    const live = this.liveOf(this.slots.get(botId));
     if (!live) return undefined;
     return {
       mode: live.openMode,
@@ -197,7 +226,7 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
       persist?: boolean;
     },
   ) {
-    const live = this.slots.get(botId)?.live;
+    const live = this.liveOf(this.slots.get(botId));
     if (!live) return;
     if (update.lastSeq !== undefined && update.lastSeq > live.lastSeq)
       live.lastSeq = update.lastSeq;
@@ -227,10 +256,11 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
   }
 
   reserve(botId: string, turn: T) {
-    const slot = this.slots.get(botId) ?? { epoch: 0 };
+    const slot = this.slots.get(botId) ?? { epoch: 0, phase: { kind: "empty" } };
     if (slot.active) throw new Error("A harness turn is already active.");
     slot.active = turn;
-    if (slot.live) slot.live.idleSince = undefined;
+    const live = this.liveOf(slot);
+    if (live) live.idleSince = undefined;
     this.slots.set(botId, slot);
   }
 
@@ -238,9 +268,9 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
     const slot = this.slots.get(botId);
     if (slot?.active === turn) {
       slot.active = undefined;
-      if (slot.live && !slot.opening && !slot.closing) {
-        slot.live.touchMcp();
-        slot.live.idleSince = this.now();
+      if (slot.phase.kind === "live") {
+        slot.phase.session.touchMcp();
+        slot.phase.session.idleSince = this.now();
         this.enforceIdleLimit();
         this.scheduleReaper();
       }
@@ -258,27 +288,45 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
   ): Promise<HarnessSession | undefined> {
     const slot = this.slots.get(botId);
     if (!slot || slot.active !== turn || this.closed) return;
-    await Promise.allSettled([slot.opening, slot.closing]);
-    if (slot.active !== turn || this.closed) return;
+    await this.settleTransition(slot);
+    if (this.slots.get(botId) !== slot || slot.active !== turn || this.closed) return;
 
     const scheduled = metadata?.scheduled ?? false;
     const fingerprint = sessionFingerprint(driver, spec, metadata?.fingerprintPrompt, scheduled);
-    const live = slot.live;
+    const live = this.liveOf(slot);
     if (live?.fingerprint === fingerprint && !this.isOverBudget(live)) {
       live.onEvent = onEvent;
       live.idleSince = undefined;
-      live.openMode = "reused";
+      if (live.unverifiedResume) {
+        live.unverifiedResume = false;
+      } else {
+        live.openMode = "reused";
+      }
       live.touchMcp();
       return live.session;
     }
 
     const rotatingOverBudget = Boolean(live && this.isOverBudget(live));
     const epoch = slot.epoch;
-    const opening = (async () => {
-      if (live) await this.dispose(botId, slot);
-      if (rotatingOverBudget) this.sessions?.clearSession(botId);
-      if (slot.active !== turn || slot.epoch !== epoch || this.closed) return;
+    if (live) {
+      await this.dispose(botId, slot, epoch + 1);
+      await this.settleTransition(slot);
+    }
+    if (rotatingOverBudget && slot.epoch === epoch && !this.closed) {
+      this.sessions?.clearSession(botId);
+    }
+    if (
+      this.slots.get(botId) !== slot ||
+      slot.active !== turn ||
+      slot.epoch !== epoch ||
+      this.closed ||
+      slot.phase.kind !== "empty"
+    ) {
+      this.prune(botId, slot);
+      return;
+    }
 
+    const opening = (async () => {
       const opened = await this.openOrResume({
         botId,
         driver,
@@ -297,6 +345,7 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
       const entry = this.attachSession(
         botId,
         slot,
+        epoch,
         opened.session,
         opened.scope,
         opened.touchMcp,
@@ -304,6 +353,7 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
         spec.model,
         fingerprint,
         opened.mode,
+        false,
         opened.syncedMemoryHash,
         opened.syncedTasksHash,
         opened.lastSeq,
@@ -312,13 +362,15 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
         opened.contextWindow,
         onEvent,
       );
-      return slot.live === entry && slot.active === turn ? opened.session : undefined;
+      return this.liveOf(slot) === entry && slot.active === turn ? opened.session : undefined;
     })();
-    slot.opening = opening;
+    slot.phase = { kind: "opening", epoch, promise: opening };
     try {
       return await opening;
     } finally {
-      if (slot.opening === opening) slot.opening = undefined;
+      if (slot.phase.kind === "opening" && slot.phase.promise === opening) {
+        slot.phase = { kind: "empty" };
+      }
       this.prune(botId, slot);
     }
   }
@@ -336,35 +388,57 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
   ): Promise<HarnessSession | undefined> {
     if (this.closed) return;
     const existing = this.slots.get(botId);
-    if (existing?.active || existing?.opening || existing?.closing) {
-      return existing.live?.session;
+    if (
+      existing?.active ||
+      existing?.phase.kind === "opening" ||
+      existing?.phase.kind === "closing"
+    ) {
+      return this.liveOf(existing)?.session;
     }
 
     const scheduled = metadata?.scheduled ?? false;
     const fingerprint = sessionFingerprint(driver, spec, metadata?.fingerprintPrompt, scheduled);
+    const existingLive = this.liveOf(existing);
     if (
-      existing?.live &&
-      existing.live.fingerprint === fingerprint &&
-      !this.isOverBudget(existing.live)
+      existingLive &&
+      existingLive.fingerprint === fingerprint &&
+      !this.isOverBudget(existingLive)
     ) {
-      existing.live.onEvent = onEvent;
-      existing.live.touchMcp();
-      existing.live.idleSince = this.now();
+      existingLive.onEvent = onEvent;
+      existingLive.touchMcp();
+      existingLive.idleSince = this.now();
       this.scheduleReaper();
-      return existing.live.session;
+      return existingLive.session;
     }
 
-    const rotatingOverBudget = Boolean(existing?.live && this.isOverBudget(existing.live));
-    const slot = existing ?? { epoch: 0 };
+    const rotatingOverBudget = Boolean(existingLive && this.isOverBudget(existingLive));
+    const slot = existing ?? { epoch: 0, phase: { kind: "empty" } };
     this.slots.set(botId, slot);
     const epoch = slot.epoch;
-    const opening = (async () => {
-      if (slot.live) await this.dispose(botId, slot);
-      if (rotatingOverBudget) this.sessions?.clearSession(botId);
-      // A turn reserved the slot while the old session closed. Its prompt may already be in the
-      // transcript, so a warm handoff read now could embed it; the turn opens its own session.
-      if (slot.active || slot.epoch !== epoch || this.closed) return;
+    if (existingLive) {
+      await this.dispose(botId, slot, epoch + 1);
+      await this.settleTransition(slot);
+    }
+    if (rotatingOverBudget && slot.epoch === epoch && !this.closed) {
+      this.sessions?.clearSession(botId);
+    }
+    // A turn reserved the slot while the old session closed (or pruned & recreated the slot).
+    // Its prompt may already be in the transcript, so a warm handoff read now could embed it;
+    // the turn opens its own session.
+    const current = this.slots.get(botId);
+    if (
+      (current && current !== slot) ||
+      slot.active ||
+      slot.epoch !== epoch ||
+      this.closed ||
+      slot.phase.kind !== "empty"
+    ) {
+      this.prune(botId, slot);
+      return;
+    }
+    this.slots.set(botId, slot);
 
+    const opening = (async () => {
       const latestSeq = this.transcripts.listPage(botId, { limit: 1 }).newestSeq ?? 0;
       const opened = await this.openOrResume({
         botId,
@@ -385,6 +459,7 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
       const entry = this.attachSession(
         botId,
         slot,
+        epoch,
         opened.session,
         opened.scope,
         opened.touchMcp,
@@ -392,6 +467,7 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
         spec.model,
         fingerprint,
         opened.mode,
+        opened.mode === "resumed",
         opened.syncedMemoryHash,
         opened.syncedTasksHash,
         opened.lastSeq,
@@ -403,15 +479,18 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
         // handoff, so the session is not idle.
         slot.active ? undefined : this.now(),
       );
-      return slot.live === entry ? opened.session : undefined;
+      return this.liveOf(slot) === entry ? opened.session : undefined;
     })();
-    slot.opening = opening;
+    slot.phase = { kind: "opening", epoch, promise: opening };
     try {
       return await opening;
     } finally {
-      if (slot.opening === opening) slot.opening = undefined;
-      if (slot.live && !slot.active && !slot.closing) {
-        slot.live.idleSince ??= this.now();
+      if (slot.phase.kind === "opening" && slot.phase.promise === opening) {
+        slot.phase = { kind: "empty" };
+      }
+      const live = this.liveOf(slot);
+      if (live && !slot.active) {
+        live.idleSince ??= this.now();
         this.enforceIdleLimit();
         this.scheduleReaper();
       }
@@ -423,17 +502,22 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
   async reapIdle(): Promise<void> {
     if (this.idleTtlMs <= 0) return;
     const now = this.now();
-    const expired: [string, Slot<T>][] = [];
+    const expired: [string, Slot<T>, number][] = [];
     for (const [botId, slot] of [...this.slots.entries()]) {
-      if (slot.active || slot.opening || slot.closing || !slot.live) continue;
-      if (slot.live.idleSince === undefined) continue;
-      if (now - slot.live.idleSince >= this.idleTtlMs) expired.push([botId, slot]);
+      if (slot.active || slot.phase.kind !== "live") continue;
+      if (slot.phase.session.idleSince === undefined) continue;
+      if (now - slot.phase.session.idleSince >= this.idleTtlMs) {
+        expired.push([botId, slot, slot.phase.epoch]);
+      }
     }
     if (expired.length) {
       await Effect.runPromise(
         Effect.forEach(
           expired,
-          ([botId, slot]) => Effect.exit(fromPromise(() => this.dispose(botId, slot))),
+          ([botId, slot, epoch]) =>
+            slot.active
+              ? Effect.void
+              : Effect.exit(fromPromise(() => this.dispose(botId, slot, epoch + 1))),
           { concurrency: "unbounded" },
         ),
       );
@@ -447,9 +531,7 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
     const slot = this.slots.get(botId);
     if (!slot) return;
     slot.epoch += 1;
-    const disposal = this.dispose(botId, slot);
-    await Promise.all([Promise.allSettled([slot.opening]), disposal]);
-    this.prune(botId, slot);
+    await this.drainSlot(botId, slot, slot.epoch);
   }
 
   async closeBot(botId: string) {
@@ -497,9 +579,7 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
     if (!slot) return;
     slot.active = undefined;
     slot.epoch += 1;
-    const disposal = this.dispose(botId, slot);
-    await Promise.all([Promise.allSettled([slot.opening]), disposal]);
-    this.prune(botId, slot);
+    await this.drainSlot(botId, slot, slot.epoch);
   }
 
   private async openOrResume({
@@ -668,6 +748,7 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
   private attachSession(
     botId: string,
     slot: Slot<T>,
+    epoch: number,
     session: HarnessSession,
     scope: Scope.Closeable,
     touchMcp: () => void,
@@ -675,6 +756,7 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
     model: string,
     fingerprint: string,
     openMode: SessionOpenMode,
+    unverifiedResume: boolean,
     syncedMemoryHash: string,
     syncedTasksHash: string,
     lastSeq: number,
@@ -692,6 +774,7 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
       model,
       fingerprint,
       openMode,
+      unverifiedResume,
       providerSessionId: session.providerSessionId,
       syncedMemoryHash,
       syncedTasksHash,
@@ -703,12 +786,12 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
       contextTokens,
       contextWindow,
     };
-    slot.live = entry;
+    slot.phase = { kind: "live", epoch, session: entry };
     const unsubscribe = session.events((event) => {
-      if (slot.live !== entry) return;
+      if (this.liveOf(slot) !== entry) return;
       const active = slot.active;
       if (event.type === "session.closed") {
-        void this.dispose(botId, slot).catch(() => {});
+        void this.dispose(botId, slot, epoch + 1).catch(() => {});
         entry.onEvent(active, event);
       } else if (event.type === "session.ready") {
         if (event.providerSessionId) {
@@ -753,7 +836,7 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
         entry.onEvent(active, event);
       }
     });
-    if (slot.live !== entry) {
+    if (this.liveOf(slot) !== entry) {
       unsubscribe();
     } else {
       Effect.runSync(
@@ -767,19 +850,31 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
   }
 
   private enforceIdleLimit() {
-    const idle: { botId: string; slot: Slot<T>; idleSince: number; order: number }[] = [];
+    const idle: {
+      botId: string;
+      slot: Slot<T>;
+      epoch: number;
+      idleSince: number;
+      order: number;
+    }[] = [];
     let order = 0;
     for (const [botId, slot] of this.slots.entries()) {
-      if (slot.active || slot.opening || slot.closing || !slot.live) continue;
-      if (slot.live.idleSince === undefined) continue;
-      idle.push({ botId, slot, idleSince: slot.live.idleSince, order: order++ });
+      if (slot.active || slot.phase.kind !== "live") continue;
+      if (slot.phase.session.idleSince === undefined) continue;
+      idle.push({
+        botId,
+        slot,
+        epoch: slot.phase.epoch,
+        idleSince: slot.phase.session.idleSince,
+        order: order++,
+      });
     }
     if (idle.length <= this.maxIdleSessions) return;
     idle.sort((a, b) => a.idleSince - b.idleSince || a.order - b.order);
     const evictCount = idle.length - this.maxIdleSessions;
     for (let i = 0; i < evictCount; i += 1) {
       const target = idle[i]!;
-      void this.dispose(target.botId, target.slot).catch(() => {});
+      void this.dispose(target.botId, target.slot, target.epoch + 1).catch(() => {});
     }
   }
 
@@ -792,9 +887,9 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
     if (this.closed || this.idleTtlMs <= 0) return;
     let earliestExpiry: number | undefined;
     for (const slot of this.slots.values()) {
-      if (slot.active || slot.opening || slot.closing || !slot.live) continue;
-      if (slot.live.idleSince === undefined) continue;
-      const expiresAt = slot.live.idleSince + this.idleTtlMs;
+      if (slot.active || slot.phase.kind !== "live") continue;
+      if (slot.phase.session.idleSince === undefined) continue;
+      const expiresAt = slot.phase.session.idleSince + this.idleTtlMs;
       if (earliestExpiry === undefined || expiresAt < earliestExpiry) earliestExpiry = expiresAt;
     }
     if (earliestExpiry === undefined) return;
@@ -814,29 +909,34 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
     });
   }
 
-  private dispose(botId: string, slot: Slot<T>): Promise<void> {
-    if (slot.closing) return slot.closing;
-    const live = slot.live;
-    if (!live) return Promise.resolve();
-    slot.live = undefined;
-    const closing = Effect.runPromise(Scope.close(live.scope, Exit.void)).finally(() => {
-      slot.closing = undefined;
-      this.prune(botId, slot);
-      this.scheduleReaper();
-    });
-    slot.closing = closing;
-    return closing;
+  private async dispose(botId: string, slot: Slot<T>, maxEpoch?: number): Promise<void> {
+    while (true) {
+      const { phase } = slot;
+      if (phase.kind === "closing") {
+        if (maxEpoch !== undefined && phase.epoch >= maxEpoch) return;
+        await phase.promise;
+        continue;
+      }
+      if (phase.kind !== "live") return;
+      if (maxEpoch !== undefined && phase.epoch >= maxEpoch) return;
+      const { epoch, session: live } = phase;
+      const closing = Effect.runPromise(Scope.close(live.scope, Exit.void)).finally(() => {
+        if (slot.phase.kind === "closing" && slot.phase.promise === closing) {
+          slot.phase = { kind: "empty" };
+        }
+        this.prune(botId, slot);
+        this.scheduleReaper();
+      });
+      slot.phase = { kind: "closing", epoch, promise: closing };
+      await closing;
+      return;
+    }
   }
 
   private prune(botId: string, slot: Slot<T>) {
-    if (
-      this.slots.get(botId) === slot &&
-      !slot.active &&
-      !slot.live &&
-      !slot.opening &&
-      !slot.closing
-    )
+    if (this.slots.get(botId) === slot && !slot.active && slot.phase.kind === "empty") {
       this.slots.delete(botId);
+    }
   }
 
   private handoff(

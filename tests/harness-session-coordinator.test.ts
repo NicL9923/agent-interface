@@ -81,13 +81,17 @@ afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
 
-function setup() {
+function setup(withSessions = false) {
   const store = new Store(":memory:");
   let clock = 1_000;
   const coordinator = new HarnessSessionCoordinator<{ runId: string; promptSeq: number }>(
     store.transcripts,
     0.75,
-    { idleTtlMs: 60_000, now: () => clock },
+    {
+      idleTtlMs: 60_000,
+      now: () => clock,
+      ...(withSessions ? { sessions: store.sessions } : {}),
+    },
   );
   const driver = new FakeDriver();
   cleanups.push(async () => {
@@ -101,6 +105,7 @@ function setup() {
     fullPermissions: true,
   });
   return {
+    store,
     coordinator,
     driver,
     spec,
@@ -248,5 +253,119 @@ describe("HarnessSessionCoordinator", () => {
     await coordinator.retireSession("alpha");
     expect(revokes).toBe(1);
     expect(touches).toBe(3);
+  });
+
+  it("preserves mode='resumed' for the first turn after warming a persisted session, then marks subsequent turns 'reused'", async () => {
+    const { coordinator, driver, spec, advance } = setup(true);
+    const botSpec = spec("alpha");
+
+    // Establish and persist a provider session on turn 1, then reap it while idle.
+    const firstTurn = { runId: "r-seed", promptSeq: 1 };
+    coordinator.reserve("alpha", firstTurn);
+    await coordinator.open("alpha", firstTurn, driver, botSpec, () => {});
+    expect(coordinator.liveInfo("alpha")?.mode).toBe("fresh");
+    coordinator.markSynced("alpha", { lastSeq: 1, persist: true });
+    coordinator.release("alpha", firstTurn);
+    advance(60_001);
+    await coordinator.reapIdle();
+    expect(coordinator.session("alpha")).toBeUndefined();
+
+    // Warm resumes the persisted session.
+    let seenResumeId: string | undefined;
+    driver.nextOpen = async (openSpec) => {
+      seenResumeId = openSpec.resumeSessionId;
+      const session = new FakeSession(openSpec.sessionKey);
+      driver.opened.push(session);
+      return session;
+    };
+    await coordinator.warm("alpha", driver, botSpec, () => {});
+    expect(seenResumeId).toBe(driver.opened[0]!.providerSessionId);
+    expect(coordinator.liveInfo("alpha")?.mode).toBe("resumed");
+
+    // First real turn on the warmed resumed session must still see mode === "resumed".
+    const t2 = { runId: "r-2", promptSeq: 2 };
+    coordinator.reserve("alpha", t2);
+    await coordinator.open("alpha", t2, driver, botSpec, () => {});
+    expect(coordinator.liveInfo("alpha")?.mode).toBe("resumed");
+    coordinator.release("alpha", t2);
+
+    // Next turn on that verified live session transitions to mode === "reused".
+    const t3 = { runId: "r-3", promptSeq: 3 };
+    coordinator.reserve("alpha", t3);
+    await coordinator.open("alpha", t3, driver, botSpec, () => {});
+    expect(coordinator.liveInfo("alpha")?.mode).toBe("reused");
+    coordinator.release("alpha", t3);
+
+    // A warmed fresh session (no persisted resume) still reports "reused" on its first turn.
+    await coordinator.warm("beta", driver, spec("beta"), () => {});
+    expect(coordinator.liveInfo("beta")?.mode).toBe("fresh");
+    const tb = { runId: "rb-1", promptSeq: 1 };
+    coordinator.reserve("beta", tb);
+    await coordinator.open("beta", tb, driver, spec("beta"), () => {});
+    expect(coordinator.liveInfo("beta")?.mode).toBe("reused");
+    coordinator.release("beta", tb);
+  });
+
+  it("serializes open() behind async close triggered by session.closed during warm() so retireSession() never leaks S2", async () => {
+    const { coordinator, driver, spec } = setup();
+    let releaseWarm!: (s: FakeSession) => void;
+    let warmEntered!: () => void;
+    const warmGate = new Promise<FakeSession>((resolve) => {
+      releaseWarm = resolve;
+    });
+    const warmReady = new Promise<void>((resolve) => {
+      warmEntered = resolve;
+    });
+    let releaseS1Close!: () => void;
+    let s1CloseEntered!: () => void;
+    const s1CloseGate = new Promise<void>((resolve) => {
+      releaseS1Close = resolve;
+    });
+    const s1CloseStarted = new Promise<void>((resolve) => {
+      s1CloseEntered = resolve;
+    });
+
+    driver.nextOpen = async () => {
+      warmEntered();
+      return warmGate;
+    };
+
+    const warming = coordinator.warm("alpha", driver, spec("alpha"), () => {});
+    await warmReady;
+
+    const turn = { runId: "run-race", promptSeq: 1 };
+    coordinator.reserve("alpha", turn);
+    const opening = coordinator.open("alpha", turn, driver, spec("alpha"), () => {});
+
+    const s1 = new FakeSession("s1");
+    s1.beforeClose = async () => {
+      s1CloseEntered();
+      await s1CloseGate;
+    };
+    driver.opened.push(s1);
+    releaseWarm(s1);
+    await warming;
+
+    // Emit session.closed right as warm() completes so dispose(s1) enters "closing".
+    s1.emit({ type: "session.closed", unexpected: true });
+    await s1CloseStarted;
+
+    // S2 must NOT open while S1 is still closing.
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(driver.opened).toHaveLength(1);
+
+    releaseS1Close();
+    const s2 = await opening;
+    expect(s2).toBeDefined();
+    expect(s2).not.toBe(s1);
+    expect(driver.opened).toHaveLength(2);
+    expect(s1.closed).toBe(true);
+
+    // Retiring the slot closes S2 cleanly with zero leak.
+    await coordinator.retireSession("alpha");
+    expect(driver.opened[1]!.closed).toBe(true);
+    expect(coordinator.session("alpha")).toBeUndefined();
+    coordinator.release("alpha", turn);
   });
 });

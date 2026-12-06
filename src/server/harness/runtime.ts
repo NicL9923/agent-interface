@@ -29,7 +29,6 @@ import {
   type Message,
   type MessageOrigin,
   type RealtimeSessionInput,
-  type Routine,
   type Runtime,
   type RuntimeEvent,
   type Submission,
@@ -39,8 +38,6 @@ import {
 } from "../../shared/types.js";
 import type { TalkSession, TalkVoice, VoiceAudio, VoiceTranscript } from "../../shared/voice.js";
 import type { HarnessFallbackConfig } from "../config.js";
-import type { RoutineOutput, RoutineResult } from "../../shared/collaboration.js";
-import type { RoutineRunStatus } from "../../shared/routine-runs.js";
 import { assertCredentialPolicy } from "../credential-policy.js";
 import {
   resolveCredentialEnv as resolveSharedCredentialEnv,
@@ -48,16 +45,13 @@ import {
 } from "../credential-env.js";
 import { VENDOR_KEY_ENVIRONMENT } from "../provider-methods.js";
 import type { FileSigner } from "../file-signer.js";
-import { firstRoutineTime, validateQuietHours } from "../native-routine-schedule.js";
 import {
   pruningDue,
   runLearningReview,
   runPruningConsolidation,
   type InvokeModel,
 } from "../memory-learning.js";
-import { NativeScheduler } from "../scheduler.js";
 import type { Store } from "../store.js";
-import type { NativeRoutine, NativeRoutineRun } from "../store-native-routines.js";
 import {
   HARNESS_DRIVER_IDS,
   materializeMcpServers,
@@ -70,17 +64,17 @@ import {
 import { readConversationHistory } from "./conversation-history.js";
 import { createModelCatalog, DEFAULT_PROBE_TTL_MS } from "./model-catalog.js";
 import type { NativeComputerService } from "./native-computer.js";
-import { createNativeExperienceHandler, parseNativeSchedule } from "./native-experience.js";
+import { createNativeExperienceHandler } from "./native-experience.js";
 import { createNativeGroupAdapter } from "./native-groups.js";
 import { createNativeIntegrationsHandler } from "./native-integrations.js";
+import { createNativeRoutinesService } from "./native-routines.js";
 import {
   createNativeVaultService,
   type CodeInputOutcome,
   type LoginInputOutcome,
 } from "./native-vault.js";
 import type { SecretInputOutcome } from "../mcp/wildbots-mcp.js";
-import { filterHarnessEnv, otherHarnessUser } from "./process-spawn.js";
-import { runRoutineScript } from "./routine-script.js";
+import { otherHarnessUser } from "./process-spawn.js";
 import {
   DEFAULT_IDLE_SESSION_TTL_MS,
   DEFAULT_MAX_IDLE_SESSIONS,
@@ -98,7 +92,23 @@ import {
 } from "./session-context.js";
 import { createWorkspaceFileStore } from "./workspace-files.js";
 
-const runtimeId = "harness";
+/** The runtime ID native harness bots run under. */
+export const harnessRuntimeId = "harness";
+/** How long one round of harness probes answers `/api/bootstrap` before the binaries run again. */
+export const HARNESS_PROBE_TTL_MS = DEFAULT_PROBE_TTL_MS;
+
+/** Active personal assistant IDs owned by `ownerId`. */
+export function listOwnerPersonalBots(
+  store: Pick<Store, "managedBots">,
+  ownerId: string,
+): string[] {
+  return store.managedBots
+    .listManagedBots()
+    .filter((row) => row.archivedAt == null && row.shared === false && row.ownerId === ownerId)
+    .map((row) => row.id);
+}
+
+const runtimeId = harnessRuntimeId;
 const eventPrefix = `${runtimeId}:`;
 const eventId = (runId: string) =>
   runId.startsWith(eventPrefix) ? runId : `${eventPrefix}${runId}`;
@@ -213,6 +223,8 @@ export interface HarnessRuntimeOptions {
   grantAcl?: (path: string, user: string, permissions: string) => Promise<void>;
   /** Starts the background native routine scheduler. Default false. */
   startScheduler?: boolean;
+  /** Runs crash-recovery queue sweep, initial drain, and optional scheduler on construction. Default true. */
+  autoStart?: boolean;
   /** Enables background checkpointing, pre-rotation memory flush, and periodic consolidation. Defaults to `startScheduler`. */
   backgroundMaintenance?: boolean;
   /** Automatic fallback harness/model used when a primary harness fails before streaming a reply. */
@@ -221,8 +233,10 @@ export interface HarnessRuntimeOptions {
   fallbackCooldownMs?: number;
   /** Live Talk, transcription, and speech synthesis provider for native bots. */
   voice?: HarnessVoiceDelegate;
-  /** Native shared desktop and browser service. */
-  computer?: NativeComputerService;
+  /** Native shared desktop and browser service, or a factory receiving the runtime's handoff change notifier. */
+  computer?:
+    | NativeComputerService
+    | ((onHandoffChanged: (botId: string) => void) => NativeComputerService);
   /** Optional dedicated Unix user (e.g. `wildbots-shared`) defaulted for shared bots when opted in. */
   sharedOsUser?: string;
 }
@@ -261,6 +275,7 @@ export function createHarnessRuntime({
   groupSessionIdleTtlMs = DEFAULT_GROUP_SESSION_IDLE_TTL_MS,
   grantAcl,
   startScheduler = false,
+  autoStart = true,
   backgroundMaintenance = startScheduler,
   fallback,
   fallbackCooldownMs = DEFAULT_FALLBACK_COOLDOWN_MS,
@@ -268,6 +283,9 @@ export function createHarnessRuntime({
   computer,
   sharedOsUser,
 }: HarnessRuntimeOptions) {
+  let defaultMcpServerProvider = defaultMcpServers;
+  let started = false;
+  let sweptQueueItemsCount = 0;
   /** At most one background maintenance run per bot; deleteBot and close abort and await it. */
   const maintenanceTasks = new Map<
     string,
@@ -386,6 +404,16 @@ export function createHarnessRuntime({
     changed(botId, urgent ? "urgent" : undefined, turn ? `${bootId}:0:${generation}` : undefined);
     if (turn) notifyTurnFollowers(botId);
   }
+
+  function notifyHandoffChanged(botId: string) {
+    if (!closed) {
+      structural(botId);
+      rosterChanged();
+    }
+  }
+
+  const resolvedComputer =
+    typeof computer === "function" ? computer(notifyHandoffChanged) : computer;
 
   function credentialFor(bot: ManagedBotRecord) {
     const credential = bot.credentialId && store.managedBots.getCredential(bot.credentialId);
@@ -613,8 +641,6 @@ export function createHarnessRuntime({
     return { state: "idle" };
   }
 
-  const ROUTINE_ROOMS_PREFIX = "routine_rooms:";
-
   function delegationScopeFor(bot: ManagedBotRecord) {
     const activeBots = store.managedBots
       .listManagedBots()
@@ -652,76 +678,6 @@ export function createHarnessRuntime({
       personal,
       shared,
     };
-  }
-
-  function routineRoomsFor(routine: Pick<NativeRoutine, "id" | "deliverToGroupId">): string[] {
-    const row = store.db
-      .prepare("SELECT value FROM metadata WHERE key=?")
-      .get(`${ROUTINE_ROOMS_PREFIX}${routine.id}`) as { value: string } | undefined;
-    if (row) {
-      try {
-        const parsed = JSON.parse(row.value) as unknown;
-        if (Array.isArray(parsed)) {
-          return [
-            ...new Set(parsed.filter((item): item is string => typeof item === "string" && !!item)),
-          ];
-        }
-      } catch {
-        /* Fall back to deliverToGroupId. */
-      }
-    }
-    return routine.deliverToGroupId ? [routine.deliverToGroupId] : [];
-  }
-
-  const ROUTINE_META_PREFIX = "native_routine_meta:";
-  type RoutineExtraMeta = {
-    provider?: string | null;
-    skills?: string[];
-    contextFrom?: string[] | null;
-  };
-
-  function routineMetaFor(routineId: string): RoutineExtraMeta {
-    const row = store.db
-      .prepare("SELECT value FROM metadata WHERE key=?")
-      .get(`${ROUTINE_META_PREFIX}${routineId}`) as { value: string } | undefined;
-    if (!row) return {};
-    try {
-      const parsed = JSON.parse(row.value) as RoutineExtraMeta;
-      return parsed && typeof parsed === "object" ? parsed : {};
-    } catch {
-      return {};
-    }
-  }
-
-  function writeRoutineMeta(routineId: string, meta: RoutineExtraMeta) {
-    const key = `${ROUTINE_META_PREFIX}${routineId}`;
-    const cleaned: RoutineExtraMeta = {
-      ...(meta.provider ? { provider: meta.provider } : {}),
-      ...(meta.skills?.length ? { skills: [...new Set(meta.skills)] } : {}),
-      ...(meta.contextFrom?.length ? { contextFrom: [...new Set(meta.contextFrom)] } : {}),
-    };
-    if (!Object.keys(cleaned).length) {
-      store.db.prepare("DELETE FROM metadata WHERE key=?").run(key);
-      return;
-    }
-    store.db
-      .prepare(
-        "INSERT INTO metadata(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-      )
-      .run(key, JSON.stringify(cleaned));
-  }
-
-  function writeRoutineRooms(routineId: string, roomIds: string[]) {
-    const key = `${ROUTINE_ROOMS_PREFIX}${routineId}`;
-    if (!roomIds.length) {
-      store.db.prepare("DELETE FROM metadata WHERE key=?").run(key);
-      return;
-    }
-    store.db
-      .prepare(
-        "INSERT INTO metadata(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-      )
-      .run(key, JSON.stringify([...new Set(roomIds)]));
   }
 
   function toBot(bot: ManagedBotRecord, detail = false): Bot {
@@ -1177,12 +1133,7 @@ export function createHarnessRuntime({
     const entries = store.memory.listEntries(bot.id, "active");
     if (entries.length) memoryParts.push(`# Memory\n${store.memory.renderMemoryMarkdown(bot.id)}`);
     if (!bot.shared && bot.ownerId && store.memory.sharedPersonalMemoryEnabled(bot.id)) {
-      const siblingIds = store.managedBots
-        .listManagedBots()
-        .filter(
-          (row) => row.archivedAt == null && row.shared === false && row.ownerId === bot.ownerId,
-        )
-        .map((row) => row.id);
+      const siblingIds = listOwnerPersonalBots(store, bot.ownerId);
       const sharedFacts = store.memory.renderSharedOwnerMemoryMarkdown(
         bot.ownerId,
         bot.id,
@@ -1289,53 +1240,6 @@ export function createHarnessRuntime({
         if (maintenanceTasks.get(botId) === task) maintenanceTasks.delete(botId);
       }
     })();
-  }
-
-  const parseRoutineSchedule = parseNativeSchedule;
-
-  function formatRoutineSchedule(routine: NativeRoutine): string {
-    if (routine.kind === "interval") {
-      const ms = Number(routine.scheduleExpr);
-      if (Number.isFinite(ms) && ms > 0) {
-        if (ms % 86_400_000 === 0) return `every ${ms / 86_400_000}d`;
-        if (ms % 3_600_000 === 0) return `every ${ms / 3_600_000}h`;
-        if (ms % 60_000 === 0) return `every ${ms / 60_000}m`;
-      }
-    }
-    return routine.scheduleExpr;
-  }
-
-  function mapRoutineRunStatus(status: NativeRoutineRun["status"]): RoutineRunStatus {
-    if (status === "completed" || status === "suppressed") return "succeeded";
-    if (status === "interrupted") return "stopped";
-    return status;
-  }
-
-  function toRoutine(routine: NativeRoutine): Routine {
-    const roomIds = routineRoomsFor(routine);
-    const meta = routineMetaFor(routine.id);
-    return {
-      id: routine.id,
-      botId: routine.botId,
-      name: routine.name,
-      prompt: routine.prompt,
-      schedule: formatRoutineSchedule(routine),
-      enabled: routine.enabled,
-      model: routine.modelOverride,
-      provider: meta.provider ?? null,
-      ...(meta.skills?.length ? { skills: meta.skills } : {}),
-      ...(meta.contextFrom?.length ? { contextFrom: meta.contextFrom } : {}),
-      timezone: routine.timezone,
-      quietHours: routine.quietHours,
-      missedPolicy: routine.missedPolicy,
-      script: routine.scriptCommand,
-      noAgent: routine.scriptCommand !== null && !routine.prompt.trim(),
-      roomIds,
-      running: routine.lastStatus === "running",
-      nextRunAt: routine.nextRunAt ? new Date(routine.nextRunAt).toISOString() : undefined,
-      lastRunAt: routine.lastRunAt ? new Date(routine.lastRunAt).toISOString() : undefined,
-      lastStatus: routine.lastStatus ? mapRoutineRunStatus(routine.lastStatus) : undefined,
-    };
   }
 
   async function executeOneShotOn(
@@ -1601,44 +1505,6 @@ export function createHarnessRuntime({
     }
   }
 
-  async function runRoutinePrompt(
-    routine: NativeRoutine,
-    promptText: string,
-    signal: AbortSignal,
-  ): Promise<string> {
-    const bot = requireBot(routine.botId);
-    const meta = routineMetaFor(routine.id);
-    const sections: string[] = [];
-    if (meta.skills?.length) {
-      sections.push(`Use these skills for this routine if applicable: ${meta.skills.join(", ")}.`);
-    }
-    if (meta.contextFrom?.length) {
-      const snippets: string[] = [];
-      for (const ref of meta.contextFrom) {
-        const targetRoutineId = ref === "self" ? routine.id : ref;
-        const latest = store.nativeRoutines
-          .listRuns(targetRoutineId)
-          .slice(0, 3)
-          .find((run) => run.outputText?.trim());
-        if (latest?.outputText) {
-          snippets.push(
-            `Previous run (${ref === "self" ? routine.name : targetRoutineId}):\n${latest.outputText.slice(0, 2000)}`,
-          );
-        }
-      }
-      if (snippets.length) sections.push(snippets.join("\n\n"));
-    }
-    sections.push(promptText);
-    return runOneShotPrompt(
-      bot,
-      `routine-${routine.id}`,
-      sections.join("\n\n"),
-      signal,
-      routine.modelOverride,
-      meta.provider ?? null,
-    );
-  }
-
   const nativeGroups = createNativeGroupAdapter({
     store,
     executeTurn: (bot, prompt, signal, roomId) => runGroupPrompt(roomId, bot, prompt, signal),
@@ -1708,7 +1574,7 @@ export function createHarnessRuntime({
 
   function mcpServersFor(bot: ManagedBotRecord): HarnessMcpServerSpec[] {
     return dedupeMcpServers([
-      ...defaultMcpServers(bot),
+      ...defaultMcpServerProvider(bot),
       ...nativeIntegrations.mcpServersForBot(bot.id),
     ]);
   }
@@ -1720,7 +1586,7 @@ export function createHarnessRuntime({
     const allowed = new Set(enabledNames);
     const custom = await nativeIntegrations.prepareMcpServersForBot(bot.id, enabledNames);
     return dedupeMcpServers([
-      ...defaultMcpServers(bot).filter(({ name }) => allowed.has(name)),
+      ...defaultMcpServerProvider(bot).filter(({ name }) => allowed.has(name)),
       ...custom,
     ]);
   }
@@ -1741,6 +1607,21 @@ export function createHarnessRuntime({
     if (!allowed.length) return baseEnv;
     return { ...Object.fromEntries(allowed), ...baseEnv };
   }
+
+  const nativeRoutines = createNativeRoutinesService({
+    store,
+    runtimeId,
+    assertOpen,
+    getBot,
+    requireBot,
+    cwdFor,
+    effectiveOsUserFor,
+    mergedEnvFor,
+    redactText,
+    runOneShotPrompt,
+    deliverToGroup: (roomId, input) => nativeGroups.deliverRoutine(roomId, input),
+    onDelivered: (botId) => structural(botId),
+  });
 
   function assertDelegationAllowed(sourceBotId: string, targetBotId: string) {
     const source = getBot(sourceBotId);
@@ -1789,7 +1670,40 @@ export function createHarnessRuntime({
     rosterChanged();
   }
 
-  let scheduler: NativeScheduler | undefined;
+  function setDefaultMcpServers(provider: (bot: ManagedBotRecord) => HarnessMcpServerSpec[]) {
+    assertOpen();
+    defaultMcpServerProvider = provider;
+  }
+
+  function start(): number {
+    assertOpen();
+    if (started) return sweptQueueItemsCount;
+    started = true;
+    // A server exit may have left a claimed item behind. Recover its existing outcome or
+    // report an interruption. Only unclaimed work can ever be dispatched from the queue.
+    for (const bot of store.managedBots.listManagedBots().filter(({ id }) => getBot(id))) {
+      for (const item of store.queue.list(bot.id).filter(({ status }) => status === "running")) {
+        const row = queueAdmission(item.requestId);
+        if (!row?.runId) {
+          store.queue.markRunningInterrupted(bot.id);
+          continue;
+        }
+        const outcome = store.events.runOutcome(bot.id, row.runId);
+        if (outcome === "completed") store.queue.complete(bot.id, item.id);
+        else {
+          if (!outcome) recordOutcome(bot, row.runId, "interrupted");
+          store.queue.markRunningInterrupted(bot.id);
+        }
+      }
+      queueMicrotask(() => drain(bot.id));
+    }
+    // Whatever is still running belongs to no live dispatcher: an archived assistant or a row from
+    // before a crash. Each would hold its assistant's queue shut forever, because a claim waits for
+    // no running row.
+    sweptQueueItemsCount = store.queue.markRunningInterrupted();
+    if (startScheduler) nativeRoutines.start();
+    return sweptQueueItemsCount;
+  }
 
   async function prepareTurn(turn: ActiveTurn, override?: ResolvedTarget) {
     const { bot, runId } = turn;
@@ -2338,7 +2252,9 @@ export function createHarnessRuntime({
       const securePending =
         options.window?.before === undefined ? nativeVault.listPending(botId) : [];
       const handoffPending =
-        options.window?.before === undefined && computer ? computer.listHandoffs(botId) : [];
+        options.window?.before === undefined && resolvedComputer
+          ? resolvedComputer.listHandoffs(botId)
+          : [];
       const questionPending = current
         ? [...current.questions.values()].map(({ request }) => request)
         : [];
@@ -2384,7 +2300,7 @@ export function createHarnessRuntime({
       const expectedVersion = checkedVersion(bot.id, input.conversationVersion);
       const botId = bot.id;
       nativeVault.cancelPending(botId, { actor: input.senderId });
-      computer?.cancelHandoffs(botId, "user_replied_in_chat");
+      resolvedComputer?.cancelHandoffs(botId, "user_replied_in_chat");
       store.queue.enqueue({
         botId,
         requestId: input.requestId,
@@ -2448,7 +2364,7 @@ export function createHarnessRuntime({
       const files = normalizedFiles(bot, input.attachments);
       checkedVersion(bot.id, input.conversationVersion);
       nativeVault.cancelPending(bot.id, { actor: input.senderId });
-      computer?.cancelHandoffs(bot.id, "user_replied_in_chat");
+      resolvedComputer?.cancelHandoffs(bot.id, "user_replied_in_chat");
       const name = senderName(input.senderId);
       if (!store.submissions.submission(input.requestId))
         store.submissions.intent(recordedInput(input));
@@ -2677,172 +2593,13 @@ export function createHarnessRuntime({
       store.memory.setActiveSkills(bot.id, ids, "human");
       rosterChanged();
     },
-    async routines(botId) {
-      if (botId !== undefined) {
-        const bot = requireBot(botId);
-        return store.nativeRoutines.list(bot.id).map(toRoutine);
-      }
-      return store.managedBots
-        .listManagedBots()
-        .filter(({ id }) => getBot(id))
-        .flatMap(({ id }) => store.nativeRoutines.list(id).map(toRoutine));
-    },
-    async saveRoutine(input: Omit<Routine, "id">, id?: string) {
-      assertOpen();
-      const bot = requireBot(input.botId);
-      const schedule = parseRoutineSchedule(input.schedule);
-      const prompt = input.noAgent ? "" : (input.prompt ?? "");
-      const scriptCommand = input.script?.trim() || null;
-      if (!prompt.trim() && !scriptCommand && !input.skills?.length)
-        throw new InvalidInput("Enter a routine prompt or script command.");
-      const defaultTimezone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
-      const timestamp = Date.now();
-      if (id === undefined) {
-        const roomIds = [...new Set(input.roomIds ?? [])];
-        const created = store.nativeRoutines.create(
-          {
-            botId: bot.id,
-            name: input.name.trim(),
-            kind: schedule.kind,
-            scheduleExpr: schedule.expression,
-            timezone: input.timezone?.trim() || defaultTimezone,
-            prompt,
-            scriptCommand,
-            modelOverride: input.model ?? null,
-            enabled: input.enabled,
-            missedPolicy: input.missedPolicy ?? "skip",
-            quietHours: input.quietHours ?? null,
-            deliverToGroupId: roomIds[0] ?? null,
-          },
-          timestamp,
-        );
-        writeRoutineRooms(created.id, roomIds);
-        writeRoutineMeta(created.id, {
-          provider: input.provider ?? null,
-          skills: input.skills,
-          contextFrom: input.contextFrom ?? null,
-        });
-        return toRoutine(created);
-      }
-      const existing = store.nativeRoutines.get(id);
-      if (!existing || existing.botId !== bot.id) throw new NotFound("Routine not found.");
-      const prevMeta = routineMetaFor(id);
-      const roomIds =
-        input.roomIds !== undefined ? [...new Set(input.roomIds)] : routineRoomsFor(existing);
-      const deliverToGroupId = roomIds[0] ?? null;
-      // The group-delivery policy depends on the assistant's credential, not on which room, so
-      // checking the first room covers every room.
-      store.nativeRoutines.assertRoutineGroupDeliveryAllowed({ botId: bot.id, deliverToGroupId });
-      const nextTimezone = input.timezone?.trim() || existing.timezone;
-      const nextModel = input.model !== undefined ? input.model : existing.modelOverride;
-      const nextQuietHours =
-        input.quietHours !== undefined ? input.quietHours : existing.quietHours;
-      // Create validates quiet hours in the store; an update writes them directly.
-      if (input.quietHours) validateQuietHours(input.quietHours);
-      const nextMissedPolicy =
-        input.missedPolicy !== undefined && input.missedPolicy !== null
-          ? input.missedPolicy
-          : existing.missedPolicy;
-      const next = input.enabled
-        ? firstRoutineTime(schedule.kind, schedule.expression, nextTimezone, timestamp)
-        : null;
-      store.db
-        .prepare(
-          `UPDATE native_routines
-           SET name=?, kind=?, schedule_expr=?, timezone=?, prompt=?, script_command=?, model_override=?,
-               enabled=?, missed_policy=?, quiet_hours_json=?, deliver_to_group_id=?, next_run_at=?, updated_at=?
-           WHERE id=? AND bot_id=?`,
-        )
-        .run(
-          input.name.trim(),
-          schedule.kind,
-          schedule.expression,
-          nextTimezone,
-          prompt,
-          scriptCommand,
-          nextModel,
-          Number(input.enabled),
-          nextMissedPolicy,
-          nextQuietHours ? JSON.stringify(nextQuietHours) : null,
-          deliverToGroupId,
-          next,
-          timestamp,
-          id,
-          bot.id,
-        );
-      writeRoutineRooms(id, roomIds);
-      writeRoutineMeta(id, {
-        provider: input.provider !== undefined ? input.provider : prevMeta.provider,
-        skills: input.skills !== undefined ? input.skills : prevMeta.skills,
-        contextFrom: input.contextFrom !== undefined ? input.contextFrom : prevMeta.contextFrom,
-      });
-      return toRoutine(store.nativeRoutines.get(id)!);
-    },
-    async deleteRoutine(id, botId) {
-      assertOpen();
-      const bot = requireBot(botId);
-      const existing = store.nativeRoutines.get(id);
-      if (!existing || existing.botId !== bot.id) throw new NotFound("Routine not found.");
-      scheduler?.stopRun(id);
-      store.db.prepare("DELETE FROM native_routines WHERE id=? AND bot_id=?").run(id, bot.id);
-      writeRoutineRooms(id, []);
-      writeRoutineMeta(id, {});
-    },
-    async setRoutineEnabled(botId, routineId, enabled) {
-      assertOpen();
-      const bot = requireBot(botId);
-      const existing = store.nativeRoutines.get(routineId);
-      if (!existing || existing.botId !== bot.id) throw new NotFound("Routine not found.");
-      const timestamp = Date.now();
-      const next = enabled
-        ? firstRoutineTime(existing.kind, existing.scheduleExpr, existing.timezone, timestamp)
-        : null;
-      store.db
-        .prepare(
-          "UPDATE native_routines SET enabled=?, next_run_at=?, updated_at=? WHERE id=? AND bot_id=?",
-        )
-        .run(Number(enabled), next, timestamp, routineId, bot.id);
-    },
-    async stopRoutineRun(botId, routineId) {
-      requireBot(botId);
-      return scheduler?.stopRun(routineId) ?? false;
-    },
-    async routineResults(botId, routineId): Promise<RoutineResult[]> {
-      const bot = requireBot(botId);
-      const existing = store.nativeRoutines.get(routineId);
-      if (!existing || existing.botId !== bot.id) throw new NotFound("Routine not found.");
-      return store.nativeRoutines.listRuns(routineId).map((run) => ({
-        id: run.id,
-        title: existing.name,
-        startedAt: new Date(run.startedAt).toISOString(),
-        finishedAt: run.finishedAt ? new Date(run.finishedAt).toISOString() : undefined,
-        status: mapRoutineRunStatus(run.status),
-        preview: run.outputText ? excerpt(run.outputText) : undefined,
-        previewOnly: false,
-        error: run.error ?? undefined,
-      }));
-    },
-    async routineOutput(botId, routineId, resultId): Promise<RoutineOutput> {
-      const bot = requireBot(botId);
-      const existing = store.nativeRoutines.get(routineId);
-      if (!existing || existing.botId !== bot.id) throw new NotFound("Routine not found.");
-      const run = store.nativeRoutines.listRuns(routineId).find((item) => item.id === resultId);
-      if (!run) throw new NotFound("Routine output not found.");
-      const text = run.outputText ?? run.error ?? "";
-      return {
-        messages: text
-          ? [
-              {
-                id: `routine-output-${run.id}`,
-                role: "assistant",
-                text,
-                createdAt: new Date(run.finishedAt ?? run.startedAt).toISOString(),
-              },
-            ]
-          : [],
-        previewOnly: false,
-      };
-    },
+    routines: nativeRoutines.routines,
+    saveRoutine: nativeRoutines.saveRoutine,
+    deleteRoutine: nativeRoutines.deleteRoutine,
+    setRoutineEnabled: nativeRoutines.setRoutineEnabled,
+    stopRoutineRun: nativeRoutines.stopRoutineRun,
+    routineResults: nativeRoutines.routineResults,
+    routineOutput: nativeRoutines.routineOutput,
     deliverBotMessage,
     groupRequest: (input) => {
       assertOpen();
@@ -2864,17 +2621,17 @@ export function createHarnessRuntime({
       assertOpen();
       return nativeIntegrations.handle(input);
     },
-    ...(computer
+    ...(resolvedComputer
       ? {
           computerRequest: (input: Parameters<NativeComputerService["computerRequest"]>[0]) => {
             assertOpen();
-            return computer.computerRequest(input);
+            return resolvedComputer.computerRequest(input);
           },
-          ...(computer.enabled
+          ...(resolvedComputer.enabled
             ? {
                 connectComputerDisplay: (
                   attachment: Parameters<NativeComputerService["connectComputerDisplay"]>[0],
-                ) => computer.connectComputerDisplay(attachment),
+                ) => resolvedComputer.connectComputerDisplay(attachment),
               }
             : {}),
         }
@@ -2898,12 +2655,13 @@ export function createHarnessRuntime({
           },
         }
       : {}),
-    notifyHandoffChanged(botId: string) {
-      if (!closed) {
-        structural(botId);
-        rosterChanged();
-      }
+    get sweptQueueItems() {
+      return sweptQueueItemsCount;
     },
+    computer: resolvedComputer,
+    setDefaultMcpServers,
+    start,
+    notifyHandoffChanged,
     close() {
       return (closing ??= (async () => {
         closed = true;
@@ -2916,7 +2674,7 @@ export function createHarnessRuntime({
           if (turn) finish(turn, "interrupted", "The harness runtime closed.");
         }
         const results = await Promise.allSettled([
-          scheduler?.stop(),
+          nativeRoutines.stop(),
           coordinator.close(),
           groupCoordinator.close(),
           ...[...maintenanceTasks.values()].map(({ promise }) => promise),
@@ -2936,6 +2694,8 @@ export function createHarnessRuntime({
       })());
     },
   } satisfies Runtime & {
+    readonly sweptQueueItems: number;
+    readonly computer?: NativeComputerService;
     harnessOptions(): Promise<HarnessOption[]>;
     warmSession(botId: string): Promise<void>;
     retireCredentialSessions(credentialId: string): Promise<void>;
@@ -2956,6 +2716,8 @@ export function createHarnessRuntime({
       input: { botId: string; site?: string; hint?: string },
       signal: AbortSignal,
     ): Promise<CodeInputOutcome>;
+    setDefaultMcpServers(provider: (bot: ManagedBotRecord) => HarnessMcpServerSpec[]): void;
+    start(): number;
     notifyHandoffChanged(botId: string): void;
   };
 
@@ -2963,96 +2725,14 @@ export function createHarnessRuntime({
     store,
     requireBot,
     isBusy: (botId) => active(botId) !== undefined,
-    runRoutineNow: (routineId) => scheduler!.runNow(routineId),
-    routineResults: (botId, routineId) => runtime.routineResults(botId, routineId),
-    routineOutput: (botId, routineId, resultId) =>
-      runtime.routineOutput(botId, routineId, resultId),
+    runRoutineNow: (routineId) => nativeRoutines.runNow(routineId),
+    routineResults: nativeRoutines.routineResults,
+    routineOutput: nativeRoutines.routineOutput,
     modelProviders: async (botId) => (await runtime.modelOptions(botId)).providers,
     now: clock,
   });
 
-  // A server exit may have left a claimed item behind. Recover its existing outcome or
-  // report an interruption. Only unclaimed work can ever be dispatched from the queue.
-  for (const bot of store.managedBots.listManagedBots().filter(({ id }) => getBot(id))) {
-    for (const item of store.queue.list(bot.id).filter(({ status }) => status === "running")) {
-      const row = queueAdmission(item.requestId);
-      if (!row?.runId) {
-        store.queue.markRunningInterrupted(bot.id);
-        continue;
-      }
-      const outcome = store.events.runOutcome(bot.id, row.runId);
-      if (outcome === "completed") store.queue.complete(bot.id, item.id);
-      else {
-        if (!outcome) recordOutcome(bot, row.runId, "interrupted");
-        store.queue.markRunningInterrupted(bot.id);
-      }
-    }
-    queueMicrotask(() => drain(bot.id));
-  }
-
-  scheduler = new NativeScheduler(store.nativeRoutines, {
-    tickIntervalMs: 15_000,
-    executeRun: async (routine, _run, signal) => {
-      const bot = requireBot(routine.botId);
-      const cwd = await cwdFor(bot);
-      let scriptOutput = "";
-      if (routine.scriptCommand) {
-        // The script runs as the assistant's Unix account with only its integration environment.
-        const output = await runRoutineScript({
-          command: routine.scriptCommand,
-          cwd,
-          osUser: effectiveOsUserFor(bot),
-          env: filterHarnessEnv(mergedEnvFor(bot, undefined)),
-          signal,
-          redact: (text) => redactText(bot.id, text),
-        });
-        scriptOutput = redactText(bot.id, output);
-        if (!routine.prompt.trim()) return scriptOutput;
-      }
-      const promptText = scriptOutput
-        ? `[Script output for routine "${routine.name}"]\n${scriptOutput}\n\n${routine.prompt}`
-        : routine.prompt;
-      return runRoutinePrompt(routine, promptText, signal);
-    },
-    onDeliver: async (routine, run, outputText) => {
-      const trimmed = redactText(routine.botId, outputText).trim();
-      if (!trimmed || /^[\p{P}\s`]*\[SILENT\][\p{P}\s`]*$/iu.test(trimmed)) return false;
-      const at = new Date().toISOString();
-      const text = `[Cron delivery: ${routine.name}]\n\n${trimmed}`;
-      store.transcripts.appendMessages(
-        routine.botId,
-        [
-          {
-            id: `routine-run-${run.id}`,
-            role: "assistant",
-            text,
-            createdAt: at,
-            origin: {
-              kind: "scheduled",
-              visibility: "conversation",
-              name: routine.name,
-              title: routine.name,
-            },
-          },
-        ],
-        runtimeId,
-      );
-      structural(routine.botId);
-      const roomIds = routineRoomsFor(routine);
-      for (const roomId of roomIds) {
-        const room = store.nativeGroups.getRoom(roomId);
-        if (!room || room.archivedAt !== undefined) continue;
-        nativeGroups.deliverRoutine(roomId, {
-          routineId: routine.id,
-          routineName: routine.name,
-          text: trimmed,
-        });
-      }
-      return true;
-    },
-  });
-  if (startScheduler) scheduler.start();
-
+  if (autoStart) start();
   return runtime;
 }
 

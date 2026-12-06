@@ -7,9 +7,13 @@ import { createDirectVoiceService, createGrokVoiceService } from "./direct-voice
 import { makeManagedScope } from "./effect-support.js";
 import type { FileSigner } from "./file-signer.js";
 import type { HarnessDriver, HarnessDriverId, HarnessMcpServerSpec } from "./harness/driver.js";
-import { createDefaultHarnessDrivers, type HarnessVoiceDelegate } from "./harness/index.js";
+import {
+  createDefaultHarnessDrivers,
+  createHarnessRuntime,
+  listOwnerPersonalBots,
+  type HarnessVoiceDelegate,
+} from "./harness/index.js";
 import { createNativeComputerService } from "./harness/native-computer.js";
-import { createServerHarnessRuntime } from "./harness/wiring.js";
 import { createProviderAccounts, type ProviderAccountsService } from "./provider-accounts.js";
 import { createProviderUpdater } from "./provider-updates.js";
 import { createComputerMcpTools } from "./mcp/computer-tools.js";
@@ -155,163 +159,127 @@ export async function composeServerRuntime({
     },
   };
   const runtimeScope = makeManagedScope("sequential");
-  let onHandoffChanged: ((botId: string) => void) | undefined;
-  const computer = createNativeComputerService(config.computerDesktop, {
-    botName: (botId) => store.managedBots.getManagedBot(botId)?.name || botId,
-    onHandoffChanged: (botId) => onHandoffChanged?.(botId),
-  });
-  runtimeScope.addFinalizer(() => computer.close());
-  let deliverMessage:
-    | ((input: { sourceBotId: string; targetBotId: string; message: string }) => Promise<void>)
-    | undefined;
-  let requestSecret:
-    | ((
-        input: { botId: string; name: string; prompt: string },
-        signal: AbortSignal,
-      ) => Promise<import("./mcp/wildbots-mcp.js").SecretInputOutcome>)
-    | undefined;
-  let requestLogin:
-    | ((
-        input: { botId: string; origin: string; label: string; purpose: string },
-        signal: AbortSignal,
-      ) => Promise<import("./harness/native-vault.js").LoginInputOutcome>)
-    | undefined;
-  let requestCode:
-    | ((
-        input: { botId: string; site?: string; hint?: string },
-        signal: AbortSignal,
-      ) => Promise<import("./harness/native-vault.js").CodeInputOutcome>)
-    | undefined;
-  const ownerPersonalBots = (ownerId: string) =>
-    store.managedBots
-      .listManagedBots()
-      .filter((row) => row.archivedAt == null && row.shared === false && row.ownerId === ownerId)
-      .map((row) => row.id);
-  const extraToolProviders: McpToolProvider[] = [
-    memoryToolProvider(store.memory, ownerPersonalBots),
-    createTranscriptMcpTools({
-      transcripts: store.transcripts,
-      redact: (botId, value) => store.secrets.redactForBot(botId, value),
-    }),
-    createTaskMcpTools(store.tasks),
-    createConfirmationMcpTools(store.confirmations),
-    createMacMcpTools({ store, relay }),
-    createVaultMcpTools({
-      secrets: store.secrets,
-      assertSession: (ctx) => assertBotSession(store, ctx),
-      browserBridge: computer.enabled ? computer.browserBridge : undefined,
-      onRequestLogin: async ({ origin, label, purpose, context }, signal) => {
-        if (!requestLogin) throw new Error("Interactive login requests are not ready yet.");
-        return requestLogin({ botId: context.botId, origin, label, purpose }, signal);
-      },
-      onRequestCode: async ({ site, hint, context }, signal) => {
-        if (!requestCode) throw new Error("Interactive code requests are not ready yet.");
-        return requestCode({ botId: context.botId, site, hint }, signal);
-      },
-    }),
-    ...(computer.enabled
-      ? [
-          createComputerMcpTools({
-            backend: computer.backend,
-            onHandoffRequest: (ctx, card, signal) =>
-              computer.requestHandoff(
-                {
-                  botId: ctx.botId,
-                  sessionId: ctx.sessionKey ?? ctx.botId,
-                  reason: card.reason,
-                  whatToDo: card.whatToDo,
-                },
-                signal,
-              ),
-          }),
-        ]
-      : []),
-  ];
-  const openAiImageKey = process.env.OPENAI_API_KEY?.trim() || undefined;
-  const mcp = await createWildbotsMcpServer({
-    store,
-    secrets: store.secrets,
-    onSecretRequest: async ({ name, prompt, context }, signal) => {
-      if (!requestSecret) throw new Error("Secure input requests are not ready yet.");
-      return requestSecret({ botId: context.botId, name, prompt }, signal);
-    },
-    onMessageBot: async ({ source, targetBotId, message }) => {
-      if (!deliverMessage) throw new Error("Assistant messaging is not ready yet.");
-      await deliverMessage({ sourceBotId: source.botId, targetBotId, message });
-    },
-    ...(openAiImageKey
+  const directVoice = createDirectVoiceService();
+  const grokVoice = createGrokVoiceService();
+  const openAiDirect = directVoice.status().available;
+  const grokAvailable = grokVoice.status().available;
+  const mintRealtime = (input: RealtimeSessionInput) => {
+    if (isGrokTalkVoice(input.voice)) return grokVoice.realtimeSession(input);
+    return directVoice.realtimeSession(input);
+  };
+  const voice: HarnessVoiceDelegate = {
+    liveVoice: async () =>
+      openAiDirect || grokAvailable
+        ? { supported: true }
+        : { supported: false, reason: "Configure OPENAI_API_KEY or XAI_API_KEY for live voice." },
+    ...(openAiDirect || grokAvailable ? { realtimeSession: mintRealtime } : {}),
+    ...(openAiDirect
       ? {
-          imageGeneration: {
-            apiKey: openAiImageKey,
-            outputDir: join(config.nativeHarness.workspaceRoot, "artifacts"),
-            files,
-          },
+          transcribeVoice: (botId, input) => directVoice.transcribeVoice(botId, input),
+          synthesizeVoice: (botId, text, chosen) =>
+            directVoice.synthesizeVoice(botId, text, chosen),
         }
       : {}),
-    extraToolProviders,
+  };
+  const harnessRuntime = createHarnessRuntime({
+    store,
+    drivers: activeDrivers,
+    workspaceRoot: config.nativeHarness.workspaceRoot,
+    files,
+    startScheduler: true,
+    autoStart: false,
+    fallback: config.nativeHarness.fallback,
+    voice,
+    computer: (onHandoffChanged) =>
+      createNativeComputerService(config.computerDesktop, {
+        botName: (botId) => store.managedBots.getManagedBot(botId)?.name || botId,
+        onHandoffChanged,
+      }),
+    sharedOsUser: config.nativeHarness.sharedOsUser,
   });
-  runtimeScope.addFinalizer(() => mcp.close());
+  const computer = harnessRuntime.computer!;
+  runtimeScope.addFinalizer(() => computer.close());
   try {
-    const directVoice = createDirectVoiceService();
-    const grokVoice = createGrokVoiceService();
-    const openAiDirect = directVoice.status().available;
-    const grokAvailable = grokVoice.status().available;
-    const mintRealtime = (input: RealtimeSessionInput) => {
-      if (isGrokTalkVoice(input.voice)) return grokVoice.realtimeSession(input);
-      return directVoice.realtimeSession(input);
-    };
-    const voice: HarnessVoiceDelegate = {
-      liveVoice: async () =>
-        openAiDirect || grokAvailable
-          ? { supported: true }
-          : { supported: false, reason: "Configure OPENAI_API_KEY or XAI_API_KEY for live voice." },
-      ...(openAiDirect || grokAvailable ? { realtimeSession: mintRealtime } : {}),
-      ...(openAiDirect
+    const extraToolProviders: McpToolProvider[] = [
+      memoryToolProvider(store.memory, (ownerId) => listOwnerPersonalBots(store, ownerId)),
+      createTranscriptMcpTools({
+        transcripts: store.transcripts,
+        redact: (botId, value) => store.secrets.redactForBot(botId, value),
+      }),
+      createTaskMcpTools(store.tasks),
+      createConfirmationMcpTools(store.confirmations),
+      createMacMcpTools({ store, relay }),
+      createVaultMcpTools({
+        secrets: store.secrets,
+        assertSession: (ctx) => assertBotSession(store, ctx),
+        browserBridge: computer.enabled ? computer.browserBridge : undefined,
+        onRequestLogin: ({ origin, label, purpose, context }, signal) =>
+          harnessRuntime.requestLogin({ botId: context.botId, origin, label, purpose }, signal),
+        onRequestCode: ({ site, hint, context }, signal) =>
+          harnessRuntime.requestCode({ botId: context.botId, site, hint }, signal),
+      }),
+      ...(computer.enabled
+        ? [
+            createComputerMcpTools({
+              backend: computer.backend,
+              onHandoffRequest: (ctx, card, signal) =>
+                computer.requestHandoff(
+                  {
+                    botId: ctx.botId,
+                    sessionId: ctx.sessionKey ?? ctx.botId,
+                    reason: card.reason,
+                    whatToDo: card.whatToDo,
+                  },
+                  signal,
+                ),
+            }),
+          ]
+        : []),
+    ];
+    const openAiImageKey = process.env.OPENAI_API_KEY?.trim() || undefined;
+    const mcp = await createWildbotsMcpServer({
+      store,
+      secrets: store.secrets,
+      onSecretRequest: ({ name, prompt, context }, signal) =>
+        harnessRuntime.requestSecret({ botId: context.botId, name, prompt }, signal),
+      onMessageBot: ({ source, targetBotId, message }) =>
+        harnessRuntime.deliverBotMessage({ sourceBotId: source.botId, targetBotId, message }),
+      ...(openAiImageKey
         ? {
-            transcribeVoice: (botId, input) => directVoice.transcribeVoice(botId, input),
-            synthesizeVoice: (botId, text, chosen) =>
-              directVoice.synthesizeVoice(botId, text, chosen),
+            imageGeneration: {
+              apiKey: openAiImageKey,
+              outputDir: join(config.nativeHarness.workspaceRoot, "artifacts"),
+              files,
+            },
           }
         : {}),
-    };
-    const server = createServerHarnessRuntime({
-      store,
-      drivers: activeDrivers,
-      workspaceRoot: config.nativeHarness.workspaceRoot,
-      files,
-      defaultMcpServers: (bot) => [wildbotsServer(mcp, bot)],
-      startScheduler: true,
-      fallback: config.nativeHarness.fallback,
-      voice,
-      computer,
-      sharedOsUser: config.nativeHarness.sharedOsUser,
+      extraToolProviders,
     });
+    runtimeScope.addFinalizer(() => mcp.close());
+    harnessRuntime.setDefaultMcpServers((bot) => [wildbotsServer(mcp, bot)]);
+    const sweptQueueItems = harnessRuntime.start();
     const providerAccounts = createProviderAccounts({
       store,
       drivers: activeDrivers,
       workspaceRoot: config.nativeHarness.workspaceRoot,
       updater: createProviderUpdater(),
       onChanged: (credential) =>
-        void server.harnessRuntime.retireCredentialSessions(credential.id).catch(() => undefined),
+        void harnessRuntime.retireCredentialSessions(credential.id).catch(() => undefined),
     });
-    deliverMessage = server.harnessRuntime.deliverBotMessage;
-    requestSecret = server.harnessRuntime.requestSecret;
-    requestLogin = server.harnessRuntime.requestLogin;
-    requestCode = server.harnessRuntime.requestCode;
-    onHandoffChanged = (botId) => server.harnessRuntime.notifyHandoffChanged(botId);
     return {
-      runtime: server.runtime,
-      probeHarnesses: server.probeHarnesses,
+      runtime: harnessRuntime,
+      probeHarnesses: () => harnessRuntime.harnessOptions(),
       attachMacs: (broker) => {
         macs = broker;
       },
-      sweptQueueItems: server.sweptQueueItems,
+      sweptQueueItems,
       providerAccounts,
       close: async () => {
         await runtimeScope.close().catch(() => undefined);
       },
     };
   } catch (error) {
+    await harnessRuntime.close().catch(() => undefined);
     await runtimeScope.close().catch(() => undefined);
     throw error;
   }

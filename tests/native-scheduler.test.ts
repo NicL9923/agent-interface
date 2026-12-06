@@ -714,4 +714,190 @@ describe("durable native scheduler", () => {
       );
     });
   });
+
+  describe("routine repository mutations and metadata cleanup", () => {
+    const metadataRow = (key: string) =>
+      database.db.prepare("SELECT value FROM metadata WHERE key=?").get(key) as
+        | { value: string }
+        | undefined;
+
+    it("validates quiet hours, prompt/script, and updates fields and metadata atomically", () => {
+      const routine = repository.create(
+        {
+          botId: "bot-a",
+          name: "Morning check",
+          prompt: "Check weather.",
+          kind: "interval",
+          scheduleExpr: "60000",
+          timezone: "UTC",
+        },
+        start,
+        {
+          rooms: ["room-1"],
+          meta: { provider: "openai", skills: ["weather"] },
+        },
+      );
+
+      expect(() =>
+        repository.update(
+          routine.id,
+          "bot-a",
+          {
+            name: "Bad quiet hours",
+            kind: "interval",
+            scheduleExpr: "60000",
+            timezone: "UTC",
+            prompt: "Still valid",
+            scriptCommand: null,
+            modelOverride: null,
+            enabled: true,
+            missedPolicy: "skip",
+            quietHours: { start: "25:00", end: "07:00" },
+            deliverToGroupId: null,
+          },
+          start + 1000,
+        ),
+      ).toThrow("HH:MM");
+      expect(repository.get(routine.id)?.name).toBe("Morning check");
+
+      expect(() =>
+        repository.update(
+          routine.id,
+          "bot-a",
+          {
+            name: "Empty",
+            kind: "interval",
+            scheduleExpr: "60000",
+            timezone: "UTC",
+            prompt: "   ",
+            scriptCommand: null,
+            modelOverride: null,
+            enabled: true,
+            missedPolicy: "skip",
+            quietHours: null,
+            deliverToGroupId: null,
+          },
+          start + 1000,
+        ),
+      ).toThrow("Enter a routine prompt or script command.");
+
+      const updated = repository.update(
+        routine.id,
+        "bot-a",
+        {
+          name: "Evening check",
+          kind: "interval",
+          scheduleExpr: "120000",
+          timezone: "America/Chicago",
+          prompt: "Check calendar.",
+          scriptCommand: null,
+          modelOverride: "gpt-5",
+          enabled: true,
+          missedPolicy: "run_once",
+          quietHours: { start: "22:00", end: "06:30" },
+          deliverToGroupId: null,
+        },
+        start + 5_000,
+        {
+          rooms: ["room-2", "room-3"],
+          meta: { provider: "anthropic", skills: ["cal"], contextFrom: ["self"] },
+        },
+      );
+
+      expect(updated).toMatchObject({
+        id: routine.id,
+        name: "Evening check",
+        scheduleExpr: "120000",
+        timezone: "America/Chicago",
+        prompt: "Check calendar.",
+        modelOverride: "gpt-5",
+        missedPolicy: "run_once",
+        quietHours: { start: "22:00", end: "06:30" },
+        nextRunAt: start + 5_000 + 120_000,
+      });
+      expect(repository.getRooms(updated)).toEqual(["room-2", "room-3"]);
+      expect(repository.getMeta(routine.id)).toEqual({
+        provider: "anthropic",
+        skills: ["cal"],
+        contextFrom: ["self"],
+      });
+    });
+
+    it("toggles enabled state and recomputes nextRunAt while guarding bot ownership", () => {
+      const routine = create("toggle", { botId: "bot-a", scheduleExpr: "60000" });
+
+      const disabled = repository.setEnabled(routine.id, "bot-a", false, start + 1000);
+      expect(disabled).toMatchObject({ enabled: false, nextRunAt: null });
+
+      const reenabled = repository.setEnabled(routine.id, "bot-a", true, start + 2000);
+      expect(reenabled).toMatchObject({ enabled: true, nextRunAt: start + 62_000 });
+
+      expect(() => repository.setEnabled(routine.id, "bot-b", false, start + 3000)).toThrow(
+        "Routine not found.",
+      );
+      expect(() => repository.setEnabled("missing", "bot-a", false, start + 3000)).toThrow(
+        "Routine not found.",
+      );
+    });
+
+    it("cleans up routine_rooms and native_routine_meta rows on delete and forgetBot (including inside an outer transaction)", () => {
+      const a1 = repository.create(
+        {
+          botId: "bot-a",
+          name: "A1",
+          prompt: "Check A1.",
+          kind: "interval",
+          scheduleExpr: "60000",
+        },
+        start,
+        { rooms: ["room-a1"], meta: { provider: "openai", skills: ["s1"] } },
+      );
+      const a2 = repository.create(
+        {
+          botId: "bot-a",
+          name: "A2",
+          prompt: "Check A2.",
+          kind: "interval",
+          scheduleExpr: "60000",
+        },
+        start,
+        { rooms: ["room-a2"], meta: { provider: "grok", contextFrom: ["self"] } },
+      );
+      const b1 = repository.create(
+        {
+          botId: "bot-b",
+          name: "B1",
+          prompt: "Check B1.",
+          kind: "interval",
+          scheduleExpr: "60000",
+        },
+        start,
+        { rooms: ["room-b1"], meta: { provider: "anthropic", skills: ["s2"] } },
+      );
+
+      // Wrong bot cannot delete another bot's routine or metadata.
+      expect(repository.delete(a2.id, "bot-b")).toBe(false);
+      expect(metadataRow(`routine_rooms:${a2.id}`)).toBeDefined();
+
+      // Deleting a1 removes both its row and metadata, leaving a2 and b1 intact.
+      expect(repository.delete(a1.id, "bot-a")).toBe(true);
+      expect(repository.get(a1.id)).toBeUndefined();
+      expect(metadataRow(`routine_rooms:${a1.id}`)).toBeUndefined();
+      expect(metadataRow(`native_routine_meta:${a1.id}`)).toBeUndefined();
+      expect(metadataRow(`routine_rooms:${a2.id}`)).toBeDefined();
+      expect(metadataRow(`native_routine_meta:${a2.id}`)).toBeDefined();
+
+      // Forgetting bot-a inside a parent transaction (matching RetentionRepository.forgetBot)
+      // removes a2's row and metadata without touching bot-b.
+      database.transaction(() => {
+        repository.forgetBot("bot-a");
+      });
+      expect(repository.get(a2.id)).toBeUndefined();
+      expect(metadataRow(`routine_rooms:${a2.id}`)).toBeUndefined();
+      expect(metadataRow(`native_routine_meta:${a2.id}`)).toBeUndefined();
+      expect(repository.get(b1.id)).toBeDefined();
+      expect(metadataRow(`routine_rooms:${b1.id}`)).toBeDefined();
+      expect(metadataRow(`native_routine_meta:${b1.id}`)).toBeDefined();
+    });
+  });
 });

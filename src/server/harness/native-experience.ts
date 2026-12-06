@@ -18,12 +18,14 @@ import type { Message, ModelProvider } from "../../shared/types.js";
 import {
   firstRoutineTime,
   nextRecurringRoutineTime,
-  type NativeRoutineKind,
+  parseNativeSchedule,
 } from "../native-routine-schedule.js";
 import type { NativeRoutineRun } from "../store-native-routines.js";
 import { memoryEntryDigest } from "../store-memory.js";
 import type { TranscriptMessage } from "../store-transcripts.js";
 import type { Store } from "../store.js";
+
+export { parseNativeSchedule };
 
 const HISTORY_PAGE_SIZE = 50;
 const MAX_PREVIEW_RUNS = 5;
@@ -35,24 +37,6 @@ const publicMessage = ({
   sourceRowId: _row,
   ...message
 }: TranscriptMessage): Message => message;
-
-export function parseNativeSchedule(schedule: string): {
-  kind: Exclude<NativeRoutineKind, "heartbeat">;
-  expression: string;
-} {
-  const trimmed = schedule.trim();
-  if (/^(?:once\b|\d{4}-\d{2}-\d{2}T)/i.test(trimmed))
-    return { kind: "once", expression: trimmed.replace(/^once\s+/i, "") };
-  const interval = /^(?:every\s+)?(\d+)\s*([mhd])$/i.exec(trimmed);
-  if (interval) {
-    const multiplier: Record<string, number> = { m: 60_000, h: 3_600_000, d: 86_400_000 };
-    return {
-      kind: "interval",
-      expression: String(Number(interval[1]) * multiplier[interval[2]!.toLowerCase()]!),
-    };
-  }
-  return { kind: "cron", expression: trimmed };
-}
 
 function previewSchedule(
   botId: string,

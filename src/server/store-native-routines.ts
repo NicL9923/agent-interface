@@ -69,6 +69,34 @@ export type CreateNativeRoutine = Omit<
 > &
   Partial<Pick<NativeRoutine, RoutineDefaults>>;
 
+export interface UpdateNativeRoutine {
+  name: string;
+  kind: NativeRoutineKind;
+  scheduleExpr: string;
+  timezone: string;
+  prompt: string;
+  scriptCommand: string | null;
+  modelOverride: string | null;
+  enabled: boolean;
+  missedPolicy: NativeRoutineMissedPolicy;
+  quietHours: QuietHours | null;
+  deliverToGroupId: string | null;
+}
+
+export interface RoutineExtraMeta {
+  provider?: string | null;
+  skills?: string[];
+  contextFrom?: string[] | null;
+}
+
+export interface SaveRoutineExtras {
+  rooms?: readonly string[];
+  meta?: RoutineExtraMeta;
+}
+
+const ROUTINE_ROOMS_PREFIX = "routine_rooms:";
+const ROUTINE_META_PREFIX = "native_routine_meta:";
+
 export type NativeRoutineClaim = { routine: NativeRoutine; run: NativeRoutineRun };
 type RoutineRow = Omit<NativeRoutine, "enabled" | "tryOnce" | "quietHours"> & {
   enabled: number;
@@ -109,7 +137,11 @@ export class NativeRoutineRepository {
     return this.database.db;
   }
 
-  create(input: CreateNativeRoutine, now = Date.now()): NativeRoutine {
+  private write<T>(operation: () => T): T {
+    return this.db.isTransaction ? operation() : this.database.transaction(operation);
+  }
+
+  create(input: CreateNativeRoutine, now = Date.now(), extras?: SaveRoutineExtras): NativeRoutine {
     const {
       id = randomUUID(),
       botId,
@@ -126,11 +158,11 @@ export class NativeRoutineRepository {
       quietHours = null,
       deliverToGroupId = null,
     } = input;
-    if (!prompt.trim() && !scriptCommand?.trim())
+    if (!prompt.trim() && !scriptCommand?.trim() && !extras?.meta?.skills?.length)
       throw new InvalidInput("Enter a routine prompt or script command.");
     if (quietHours) validateQuietHours(quietHours);
     const firstRun = firstRoutineTime(kind, scheduleExpr.trim(), timezone, now);
-    return this.database.transaction(() => {
+    return this.write(() => {
       this.assertRoutineGroupDeliveryAllowed({ botId, deliverToGroupId });
       const row = this.db
         .prepare(`INSERT INTO native_routines(id,bot_id,name,kind,schedule_expr,timezone,prompt,script_command,
@@ -155,8 +187,151 @@ export class NativeRoutineRepository {
           now,
           now,
         ) as RoutineRow;
+      if (extras?.rooms !== undefined) this.setRooms(row.id, extras.rooms);
+      if (extras?.meta !== undefined) this.setMeta(row.id, extras.meta);
       return readRoutine(row);
     });
+  }
+
+  update(
+    id: string,
+    botId: string,
+    input: UpdateNativeRoutine,
+    now = Date.now(),
+    extras?: SaveRoutineExtras,
+  ): NativeRoutine {
+    const scheduleExpr = input.scheduleExpr.trim();
+    if (!input.prompt.trim() && !input.scriptCommand?.trim() && !extras?.meta?.skills?.length)
+      throw new InvalidInput("Enter a routine prompt or script command.");
+    if (input.quietHours) validateQuietHours(input.quietHours);
+    const firstRun = firstRoutineTime(input.kind, scheduleExpr, input.timezone, now);
+    return this.write(() => {
+      const existing = this.get(id);
+      if (!existing || existing.botId !== botId) throw new NotFound("Routine not found.");
+      this.assertRoutineGroupDeliveryAllowed({ botId, deliverToGroupId: input.deliverToGroupId });
+      const row = this.db
+        .prepare(
+          `UPDATE native_routines
+           SET name=?, kind=?, schedule_expr=?, timezone=?, prompt=?, script_command=?, model_override=?,
+               enabled=?, missed_policy=?, quiet_hours_json=?, deliver_to_group_id=?, next_run_at=?, updated_at=?
+           WHERE id=? AND bot_id=? RETURNING ${routineColumns}`,
+        )
+        .get(
+          input.name,
+          input.kind,
+          scheduleExpr,
+          input.timezone,
+          input.prompt,
+          input.scriptCommand,
+          input.modelOverride,
+          Number(input.enabled),
+          input.missedPolicy,
+          input.quietHours === null ? null : JSON.stringify(input.quietHours),
+          input.deliverToGroupId,
+          input.enabled ? firstRun : null,
+          now,
+          id,
+          botId,
+        ) as RoutineRow;
+      if (extras?.rooms !== undefined) this.setRooms(id, extras.rooms);
+      if (extras?.meta !== undefined) this.setMeta(id, extras.meta);
+      return readRoutine(row);
+    });
+  }
+
+  delete(id: string, botId?: string): boolean {
+    return this.write(() => {
+      const changes =
+        botId === undefined
+          ? this.db.prepare("DELETE FROM native_routines WHERE id=?").run(id).changes
+          : this.db.prepare("DELETE FROM native_routines WHERE id=? AND bot_id=?").run(id, botId)
+              .changes;
+      if (Number(changes) === 0) return false;
+      this.setRooms(id, []);
+      this.setMeta(id, {});
+      return true;
+    });
+  }
+
+  setEnabled(id: string, botId: string, enabled: boolean, now = Date.now()): NativeRoutine {
+    return this.write(() => {
+      const existing = this.get(id);
+      if (!existing || existing.botId !== botId) throw new NotFound("Routine not found.");
+      const next = enabled
+        ? firstRoutineTime(existing.kind, existing.scheduleExpr, existing.timezone, now)
+        : null;
+      const row = this.db
+        .prepare(
+          `UPDATE native_routines SET enabled=?, next_run_at=?, updated_at=?
+           WHERE id=? AND bot_id=? RETURNING ${routineColumns}`,
+        )
+        .get(Number(enabled), next, now, id, botId) as RoutineRow;
+      return readRoutine(row);
+    });
+  }
+
+  getRooms(routine: Pick<NativeRoutine, "id" | "deliverToGroupId">): string[] {
+    const row = this.db
+      .prepare("SELECT value FROM metadata WHERE key=?")
+      .get(`${ROUTINE_ROOMS_PREFIX}${routine.id}`) as { value: string } | undefined;
+    if (row) {
+      try {
+        const parsed = JSON.parse(row.value) as unknown;
+        if (Array.isArray(parsed)) {
+          return [
+            ...new Set(parsed.filter((item): item is string => typeof item === "string" && !!item)),
+          ];
+        }
+      } catch {
+        /* Fall back to deliverToGroupId. */
+      }
+    }
+    return routine.deliverToGroupId ? [routine.deliverToGroupId] : [];
+  }
+
+  setRooms(routineId: string, roomIds: readonly string[]): void {
+    const key = `${ROUTINE_ROOMS_PREFIX}${routineId}`;
+    const unique = [...new Set(roomIds.filter((item) => !!item))];
+    if (!unique.length) {
+      this.db.prepare("DELETE FROM metadata WHERE key=?").run(key);
+      return;
+    }
+    this.db
+      .prepare(
+        "INSERT INTO metadata(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+      )
+      .run(key, JSON.stringify(unique));
+  }
+
+  getMeta(routineId: string): RoutineExtraMeta {
+    const row = this.db
+      .prepare("SELECT value FROM metadata WHERE key=?")
+      .get(`${ROUTINE_META_PREFIX}${routineId}`) as { value: string } | undefined;
+    if (!row) return {};
+    try {
+      const parsed = JSON.parse(row.value) as RoutineExtraMeta;
+      return parsed && typeof parsed === "object" ? parsed : {};
+    } catch {
+      return {};
+    }
+  }
+
+  setMeta(routineId: string, meta: RoutineExtraMeta): void {
+    const key = `${ROUTINE_META_PREFIX}${routineId}`;
+    const cleaned: RoutineExtraMeta = {
+      ...(meta.provider ? { provider: meta.provider } : {}),
+      ...(meta.skills?.length ? { skills: [...new Set(meta.skills)] } : {}),
+      ...(meta.contextFrom?.length ? { contextFrom: [...new Set(meta.contextFrom)] } : {}),
+    };
+    if (!Object.keys(cleaned).length) {
+      this.db.prepare("DELETE FROM metadata WHERE key=?").run(key);
+      return;
+    }
+    this.db
+      .prepare(
+        "INSERT INTO metadata(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+      )
+      .run(key, JSON.stringify(cleaned));
   }
 
   get(id: string): NativeRoutine | undefined {
@@ -344,6 +519,17 @@ export class NativeRoutineRepository {
   }
 
   forgetBot(botId: string): void {
-    this.db.prepare("DELETE FROM native_routines WHERE bot_id=?").run(botId);
+    this.write(() => {
+      const ids = (
+        this.db.prepare("SELECT id FROM native_routines WHERE bot_id=?").all(botId) as {
+          id: string;
+        }[]
+      ).map((row) => row.id);
+      for (const id of ids) {
+        this.setRooms(id, []);
+        this.setMeta(id, {});
+      }
+      this.db.prepare("DELETE FROM native_routines WHERE bot_id=?").run(botId);
+    });
   }
 }

@@ -486,10 +486,15 @@ export interface NativeComputerService {
   close(): Promise<void>;
 }
 
-type ControlState =
+type ControlLease =
   | { kind: "idle" }
   | { kind: "human"; actorId: string; actorName: string; viewerId: string }
-  | { kind: "bot"; botId: string };
+  | { kind: "bot"; leaseId: string; botId?: string };
+
+type HandoffState =
+  | { kind: "waiting" }
+  | { kind: "taken"; viewerId: string; actorId: string }
+  | { kind: "settled" };
 
 /**
  * Native Shared Computer service: supervises `Xtigervnc` + Chrome/Chromium CDP on loopback,
@@ -796,7 +801,8 @@ export function createNativeComputerService(
   let vncReady = false;
   const isManagedVncAlive = () =>
     Boolean(vncReady && vncProc && vncProc.exitCode === null && vncProc.signalCode === null);
-  let control: ControlState = { kind: "idle" };
+  let control: ControlLease = { kind: "idle" };
+  let botQueue: Promise<void> = Promise.resolve();
   const allowPrivateHosts = options.allowPrivateHosts ?? false;
   const vncReadyTimeoutMs = options.vncReadyTimeoutMs ?? 8_000;
   const chromeReadyTimeoutMs = options.chromeReadyTimeoutMs ?? 10_000;
@@ -806,7 +812,7 @@ export function createNativeComputerService(
     botId: string;
     epoch: string;
     sessionId: string;
-    taken: boolean;
+    state: HandoffState;
     attention: AttentionRequest;
     settle: (outcome: ComputerHandoffOutcome) => void;
   };
@@ -1058,11 +1064,13 @@ export function createNativeComputerService(
         control.kind === "human"
           ? { kind: "human", name: control.actorName, mine: control.actorId === actorId }
           : control.kind === "bot"
-            ? {
-                kind: "bot",
-                botId: control.botId,
-                name: options.botName?.(control.botId) || control.botId,
-              }
+            ? control.botId
+              ? {
+                  kind: "bot",
+                  botId: control.botId,
+                  name: options.botName?.(control.botId) || control.botId,
+                }
+              : { kind: "bot", name: "Assistant" }
             : { kind: "idle" };
       return {
         available: true,
@@ -1102,7 +1110,21 @@ export function createNativeComputerService(
           actorName: input.actorName,
           viewerId: input.viewerId,
         };
-        for (const pending of handoffs.values()) pending.taken = true;
+        let hasTaken = false;
+        for (const pending of handoffs.values()) {
+          if (pending.state.kind === "taken") {
+            pending.state = { kind: "taken", viewerId: input.viewerId, actorId: input.actorId };
+            hasTaken = true;
+          }
+        }
+        if (!hasTaken) {
+          for (const pending of handoffs.values()) {
+            if (pending.state.kind === "waiting") {
+              pending.state = { kind: "taken", viewerId: input.viewerId, actorId: input.actorId };
+              break;
+            }
+          }
+        }
         return statusFor(input.actorId);
       }
       case "release": {
@@ -1110,9 +1132,15 @@ export function createNativeComputerService(
           control.kind === "human" &&
           (control.viewerId === input.viewerId || control.actorId === input.actorId)
         ) {
+          const { viewerId, actorId } = control;
           control = { kind: "idle" };
           for (const pending of [...handoffs.values()]) {
-            if (pending.taken) pending.settle("handed_back");
+            if (
+              pending.state.kind === "taken" &&
+              (pending.state.viewerId === viewerId || pending.state.actorId === actorId)
+            ) {
+              pending.settle("handed_back");
+            }
           }
         }
         return statusFor(input.actorId);
@@ -1146,6 +1174,61 @@ export function createNativeComputerService(
       );
   }
 
+  async function runWithBotLease<T>(
+    botId: string | undefined,
+    signal: AbortSignal | undefined,
+    fn: () => Promise<T>,
+  ): Promise<T> {
+    if (signal?.aborted) throw new Error("Aborted");
+    if (closed) throw new Conflict("The shared desktop service is closed.");
+    assertBotControlAllowed();
+
+    const previous = botQueue;
+    const run = previous.then(async () => {
+      if (signal?.aborted) throw new Error("Aborted");
+      if (closed) throw new Conflict("The shared desktop service is closed.");
+      assertBotControlAllowed();
+      await ensureRunning();
+      if (signal?.aborted) throw new Error("Aborted");
+      if (closed) throw new Conflict("The shared desktop service is closed.");
+      assertBotControlAllowed();
+      const leaseId = `lease_${randomBytes(8).toString("hex")}`;
+      control = { kind: "bot", leaseId, ...(botId ? { botId } : {}) };
+      try {
+        return await fn();
+      } finally {
+        if (control.kind === "bot" && control.leaseId === leaseId) {
+          control = { kind: "idle" };
+        }
+      }
+    });
+    // Advance the queue only after `run` settles (never early on waiter abort).
+    botQueue = run.then(
+      () => undefined,
+      () => undefined,
+    );
+
+    if (!signal) return run;
+    return new Promise<T>((resolve, reject) => {
+      const onAbort = () => reject(new Error("Aborted"));
+      if (signal.aborted) {
+        onAbort();
+        return;
+      }
+      signal.addEventListener("abort", onAbort, { once: true });
+      run.then(
+        (value) => {
+          signal.removeEventListener("abort", onAbort);
+          resolve(value);
+        },
+        (error) => {
+          signal.removeEventListener("abort", onAbort);
+          reject(error);
+        },
+      );
+    });
+  }
+
   const backend: ComputerBackend = {
     async execute(action: ComputerAction, ctx: McpToolContext, signal: AbortSignal) {
       if (!config || !configured || !cdp)
@@ -1172,12 +1255,8 @@ export function createNativeComputerService(
         }
         return { ...current, ...(url ? { url } : {}), ...(title ? { title } : {}) };
       }
-      assertBotControlAllowed();
-      await ensureRunning();
-      const previousControl = control;
-      control = { kind: "bot", botId: ctx.botId };
-      try {
-        return await cdp.withPage(async (send, onEvent) => {
+      return runWithBotLease(ctx.botId, signal, () =>
+        cdp.withPage(async (send, onEvent) => {
           switch (action.name) {
             case "computer_screenshot": {
               const shot = await send("Page.captureScreenshot", { format: "png" });
@@ -1263,11 +1342,8 @@ export function createNativeComputerService(
                 : { url: "", title: "", text: "" };
             }
           }
-        }, signal);
-      } finally {
-        if (control.kind === "bot" && control.botId === ctx.botId)
-          control = previousControl.kind === "human" ? previousControl : { kind: "idle" };
-      }
+        }, signal),
+      );
     },
   };
 
@@ -1303,79 +1379,79 @@ export function createNativeComputerService(
     async currentOrigin(signal) {
       if (!config || !configured || !cdp)
         throw new Conflict("The shared browser is not configured on this host.");
-      assertBotControlAllowed();
-      await ensureRunning();
-      return cdp.withPage(async (send) => {
-        const res = await evaluateInIsolatedWorld(
-          send,
-          "JSON.stringify({ url: location.href, origin: location.origin })",
-        );
-        const value = (res.result as { value?: string } | undefined)?.value;
-        const parsed = value ? (JSON.parse(value) as { url?: string; origin?: string }) : {};
-        return { url: parsed.url ?? "", origin: parsed.origin ?? "" };
-      }, signal);
+      return runWithBotLease(undefined, signal, () =>
+        cdp.withPage(async (send) => {
+          const res = await evaluateInIsolatedWorld(
+            send,
+            "JSON.stringify({ url: location.href, origin: location.origin })",
+          );
+          const value = (res.result as { value?: string } | undefined)?.value;
+          const parsed = value ? (JSON.parse(value) as { url?: string; origin?: string }) : {};
+          return { url: parsed.url ?? "", origin: parsed.origin ?? "" };
+        }, signal),
+      );
     },
     async fillLoginFields({ expectedOrigins, identifier, password, submit = false }, signal) {
       if (!config || !configured || !cdp)
         throw new Conflict("The shared browser is not configured on this host.");
-      assertBotControlAllowed();
-      await ensureRunning();
-      return cdp.withPage(async (send) => {
-        // Re-check origin atomically inside an isolated world before injecting the password so a
-        // race/redirect or tampered page prototype can NEVER leak a credential to another origin!
-        const res = await evaluateInIsolatedWorld(
-          send,
-          buildFillLoginExpression({
-            expectedOrigins,
-            identifier,
-            password,
-            submit,
-          }),
-        );
-        const raw = (res.result as { value?: string } | undefined)?.value;
-        const parsed = raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
-        const origin = typeof parsed.origin === "string" ? parsed.origin : "";
-        if (parsed.error === "origin_mismatch") {
-          throw new Conflict(
-            `The browser is on ${origin || "an unknown origin"}, not ${expectedOrigins[0]}. Navigate to the saved login's site first.`,
+      return runWithBotLease(undefined, signal, () =>
+        cdp.withPage(async (send) => {
+          // Re-check origin atomically inside an isolated world before injecting the password so a
+          // race/redirect or tampered page prototype can NEVER leak a credential to another origin!
+          const res = await evaluateInIsolatedWorld(
+            send,
+            buildFillLoginExpression({
+              expectedOrigins,
+              identifier,
+              password,
+              submit,
+            }),
           );
-        }
-        return {
-          origin,
-          filledUsername: Boolean(parsed.filledUsername),
-          filledPassword: Boolean(parsed.filledPassword),
-          submitted: Boolean(parsed.submitted),
-        };
-      }, signal);
+          const raw = (res.result as { value?: string } | undefined)?.value;
+          const parsed = raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
+          const origin = typeof parsed.origin === "string" ? parsed.origin : "";
+          if (parsed.error === "origin_mismatch") {
+            throw new Conflict(
+              `The browser is on ${origin || "an unknown origin"}, not ${expectedOrigins[0]}. Navigate to the saved login's site first.`,
+            );
+          }
+          return {
+            origin,
+            filledUsername: Boolean(parsed.filledUsername),
+            filledPassword: Boolean(parsed.filledPassword),
+            submitted: Boolean(parsed.submitted),
+          };
+        }, signal),
+      );
     },
     async fillTotpField({ expectedOrigins, code, submit = false }, signal) {
       if (!config || !configured || !cdp)
         throw new Conflict("The shared browser is not configured on this host.");
-      assertBotControlAllowed();
-      await ensureRunning();
-      return cdp.withPage(async (send) => {
-        const res = await evaluateInIsolatedWorld(
-          send,
-          buildFillTotpExpression({
-            expectedOrigins,
-            code,
-            submit,
-          }),
-        );
-        const raw = (res.result as { value?: string } | undefined)?.value;
-        const parsed = raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
-        const origin = typeof parsed.origin === "string" ? parsed.origin : "";
-        if (parsed.error === "origin_mismatch") {
-          throw new Conflict(
-            `The browser is on ${origin || "an unknown origin"}, not ${expectedOrigins[0]}. Navigate to the saved login's site first.`,
+      return runWithBotLease(undefined, signal, () =>
+        cdp.withPage(async (send) => {
+          const res = await evaluateInIsolatedWorld(
+            send,
+            buildFillTotpExpression({
+              expectedOrigins,
+              code,
+              submit,
+            }),
           );
-        }
-        return {
-          origin,
-          filledCode: Boolean(parsed.filledCode),
-          submitted: Boolean(parsed.submitted),
-        };
-      }, signal);
+          const raw = (res.result as { value?: string } | undefined)?.value;
+          const parsed = raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
+          const origin = typeof parsed.origin === "string" ? parsed.origin : "";
+          if (parsed.error === "origin_mismatch") {
+            throw new Conflict(
+              `The browser is on ${origin || "an unknown origin"}, not ${expectedOrigins[0]}. Navigate to the saved login's site first.`,
+            );
+          }
+          return {
+            origin,
+            filledCode: Boolean(parsed.filledCode),
+            submitted: Boolean(parsed.submitted),
+          };
+        }, signal),
+      );
     },
   };
 
@@ -1384,22 +1460,23 @@ export function createNativeComputerService(
     signal: AbortSignal,
   ): Promise<ComputerHandoffOutcome> {
     if (!config || !configured) return Promise.resolve("computer_unavailable");
-    if (signal.aborted) return Promise.resolve("cancelled");
+    if (closed || signal.aborted) return Promise.resolve("cancelled");
     const id = `handoff_${randomBytes(8).toString("hex")}`;
     const epoch = `ep_${randomBytes(6).toString("hex")}`;
     const deferred = Deferred.makeUnsafe<ComputerHandoffOutcome>();
-    const settle = (outcome: ComputerHandoffOutcome) => {
-      if (Deferred.doneUnsafe(deferred, Exit.succeed(outcome))) {
-        handoffs.delete(id);
-        options.onHandoffChanged?.(input.botId);
-      }
-    };
-    handoffs.set(id, {
+    const hasTakenHandoff = [...handoffs.values()].some(
+      (pending) => pending.state.kind === "taken",
+    );
+    const initialState: HandoffState =
+      control.kind === "human" && !hasTakenHandoff
+        ? { kind: "taken", viewerId: control.viewerId, actorId: control.actorId }
+        : { kind: "waiting" };
+    const entry: PendingHandoff = {
       id,
       botId: input.botId,
       epoch,
       sessionId: input.sessionId,
-      taken: false,
+      state: initialState,
       attention: {
         id,
         kind: "computer",
@@ -1412,8 +1489,16 @@ export function createNativeComputerService(
           whatToDo: input.whatToDo,
         },
       },
-      settle,
-    });
+      settle: (outcome: ComputerHandoffOutcome) => {
+        if (entry.state.kind === "settled") return;
+        entry.state = { kind: "settled" };
+        if (Deferred.doneUnsafe(deferred, Exit.succeed(outcome))) {
+          handoffs.delete(id);
+          options.onHandoffChanged?.(input.botId);
+        }
+      },
+    };
+    handoffs.set(id, entry);
     options.onHandoffChanged?.(input.botId);
     const waitEffect = withTimeout(Deferred.await(deferred), handoffTimeoutMs, {
       unref: true,
@@ -1421,6 +1506,7 @@ export function createNativeComputerService(
       Effect.map((outcome) => Option.getOrElse(outcome, () => "timed_out" as const)),
       Effect.ensuring(
         Effect.sync(() => {
+          entry.state = { kind: "settled" };
           if (handoffs.delete(id)) options.onHandoffChanged?.(input.botId);
         }),
       ),
