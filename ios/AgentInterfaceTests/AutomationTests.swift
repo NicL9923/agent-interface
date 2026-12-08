@@ -239,12 +239,12 @@ private final class AutomationFixtureServer: @unchecked Sendable {
     server.enqueue("GET", path + "/revisions", try JSONSerialization.data(withJSONObject: ["revisions": [revisionPayload(status: "applied", undoneBy: "rev-2")]]))
 
     let control = LearningControls(botId: "ranch")
-    XCTAssertTrue(await control.refresh(store))
-    XCTAssertTrue(await control.decideProposal(store, revisionId: "rev-1", approve: true))
+    let loaded = await control.refresh(store); XCTAssertTrue(loaded)
+    let approved = await control.decideProposal(store, revisionId: "rev-1", approve: true); XCTAssertTrue(approved)
     XCTAssertEqual(control.value?.pending.count, 0)
-    XCTAssertTrue(await control.loadRevisions(store))
+    let revisionsLoaded = await control.loadRevisions(store); XCTAssertTrue(revisionsLoaded)
     XCTAssertEqual(control.revisions?.count, 1)
-    XCTAssertTrue(await control.undoRevision(store, revisionId: "rev-1"))
+    let undone = await control.undoRevision(store, revisionId: "rev-1"); XCTAssertTrue(undone)
     XCTAssertEqual(control.revisions?.first?.undoneBy, "rev-2")
   }
 
