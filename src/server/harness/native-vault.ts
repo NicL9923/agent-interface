@@ -16,7 +16,12 @@ import type {
 } from "../../shared/vault.js";
 import { httpError } from "../http-error.js";
 import type { SecretInputOutcome } from "../mcp/wildbots-mcp.js";
-import { isReservedSecretName, visibleScopes, type SecretScope } from "../store-secrets.js";
+import {
+  isReservedSecretName,
+  resolveSecretWriteScope,
+  visibleScopes,
+  type SecretScope,
+} from "../store-secrets.js";
 import type { Store } from "../store.js";
 
 const LOGIN_PREFIX = "login:";
@@ -199,20 +204,12 @@ export function createNativeVaultService({
     requested?: VaultItemScope,
     canManageHousehold = true,
   ): SecretScope {
-    if (!requested || requested === "bot") return { kind: "bot", id: bot.id };
-    if (requested === "household") {
-      if (!canManageHousehold) {
-        throw httpError(
-          403,
-          "Only a household integration administrator can change household vault entries.",
-        );
-      }
-      return { kind: "household", id: "" };
-    }
-    if (bot.shared || !bot.ownerId) {
-      throw new InvalidInput("Personal (owner) scope is only available for personal assistants.");
-    }
-    return { kind: "owner", id: bot.ownerId };
+    return resolveSecretWriteScope(
+      bot,
+      requested,
+      canManageHousehold,
+      "Only a household integration administrator can change household vault entries.",
+    );
   }
 
   function scopesForBot(bot: ManagedBotRecord): SecretScope[] {

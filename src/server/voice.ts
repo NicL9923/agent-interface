@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
+import { MAX_MESSAGE_TEXT } from "../shared/api.js";
 import { isConversationReply } from "../shared/message-origin.js";
 import type { Message, Runtime } from "../shared/types.js";
 import type { VoiceAudio, VoiceTranscript } from "../shared/voice.js";
@@ -103,7 +104,7 @@ export async function registerVoiceRoutes(
       }
       if (!input) throw httpError(400, "Choose an audio recording.");
       const result = await runtime.transcribeVoice!(botId, input);
-      if (typeof result.text !== "string" || result.text.length > 50000)
+      if (typeof result.text !== "string" || result.text.length > MAX_MESSAGE_TEXT)
         throw httpError(502, "The voice service returned an invalid transcript.");
       return reply.header("Cache-Control", "private, no-store").send({
         text: result.text.trim(),

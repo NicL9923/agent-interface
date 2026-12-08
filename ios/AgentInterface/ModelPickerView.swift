@@ -867,7 +867,7 @@ struct ProviderAccountsView: View {
     }
   }
   private func renameAccount(_ account: ProviderAccount) async {
-    let nextLabel = renamedLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+    let nextLabel = String(renamedLabel.trimmingCharacters(in: .whitespacesAndNewlines).prefix(Harness.maxAccountLabel))
     guard !nextLabel.isEmpty else { return }
     busyId = account.id; error = nil; notice = nil
     struct PatchBody: Encodable { var label: String }
@@ -970,7 +970,7 @@ struct ProviderConnectSheet: View {
                 Task { await connect() }
               }.disabled(busy)
             }
-            if method?.sources.contains("cli_login") ?? (harness == "codex" || harness == "claude-code") {
+            if method?.sources.contains("cli_login") ?? Harness.supportsCliLogin(harness) {
               Button(harness == "codex"
                 ? "Sign in with ChatGPT (device code)"
                 : harness == "claude-code"
@@ -1055,7 +1055,7 @@ struct ProviderConnectSheet: View {
     let effectiveScope = source == "cli_login"
       ? "personal"
       : (overview?.canManageHousehold == true ? scope : "personal")
-    let trimmedLabel = label.trimmingCharacters(in: .whitespacesAndNewlines)
+    let trimmedLabel = String(label.trimmingCharacters(in: .whitespacesAndNewlines).prefix(Harness.maxAccountLabel))
     let resolvedEnv = envVar.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
       ? method?.defaultEnvVar
       : envVar.trimmingCharacters(in: .whitespacesAndNewlines)

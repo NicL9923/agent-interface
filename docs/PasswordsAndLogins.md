@@ -67,4 +67,3 @@ Access checks and fixed secret-safe errors follow the
 The local encryption boundary is described above because protecting stored data
 also depends on key access, as explained in the
 [OWASP cryptographic storage guidance](https://cheatsheetseries.owasp.org/cheatsheets/Cryptographic_Storage_Cheat_Sheet.html).
-Both references were checked on October 2, 2026.

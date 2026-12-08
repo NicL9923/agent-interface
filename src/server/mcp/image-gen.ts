@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { lstat, mkdir, open, realpath, rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { Conflict } from "../../shared/errors.js";
-import type { FileRef } from "../../shared/types.js";
+import { validBotId, type FileRef } from "../../shared/types.js";
 import { MAX_UPLOAD_BYTES } from "../../shared/uploads.js";
 import type { FileSigner } from "../file-signer.js";
 
@@ -130,8 +130,12 @@ export async function generateImageTool({
     signal?.throwIfAborted();
     throw providerError();
   }
+  if (!validBotId(botId)) throw new Error("Invalid assistant ID.");
   const extension = imageFormat(image);
-  const destination = resolve(outputDir);
+  const rootDir = resolve(outputDir);
+  await mkdir(rootDir, { recursive: true, mode: 0o700 });
+  if (!(await lstat(rootDir)).isDirectory()) throw new Error("Invalid image output directory.");
+  const destination = join(await realpath(rootDir), botId);
   await mkdir(destination, { recursive: true, mode: 0o700 });
   if (!(await lstat(destination)).isDirectory()) throw new Error("Invalid image output directory.");
   const directory = await realpath(destination);

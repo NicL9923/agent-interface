@@ -10,9 +10,29 @@ struct CheckInSettings: Codable, Equatable {
   var timezone: String
 }
 
+struct MorningBriefSettings: Codable, Equatable {
+  var enabled: Bool
+  /// 24-hour local HH:MM delivery time (e.g. "07:30").
+  var timeOfDay: String
+  /// Named IANA timezone for daily scheduling.
+  var timezone: String
+}
+
 enum MainAssistant {
   static let hours = 1...4
   static let defaultHours = 2
+  static let defaultMorningBriefTime = "07:30"
+  static func dateForClockTime(_ value: String) -> Date {
+    let parts = value.split(separator: ":").compactMap { Int($0) }
+    var comps = Calendar.current.dateComponents([.year, .month, .day], from: Date())
+    comps.hour = parts.count == 2 ? parts[0] : 7
+    comps.minute = parts.count == 2 ? parts[1] : 30
+    return Calendar.current.date(from: comps) ?? Date()
+  }
+  static func clockTime(from date: Date) -> String {
+    let comps = Calendar.current.dateComponents([.hour, .minute], from: date)
+    return String(format: "%02d:%02d", comps.hour ?? 7, comps.minute ?? 30)
+  }
   static func eligible(_ bot: Bot, userId: String) -> Bool { !bot.shared && bot.ownerId == userId }
   /// Why an assistant can't be this member's main one, or nil when it can.
   static func ineligibleReason(_ bot: Bot, userId: String) -> String? {
@@ -84,6 +104,20 @@ extension AppStore {
       timezone: TimeZone.current.identifier)
     let currentGeneration = generation
     let saved: Preferences = try await applyingSaved(currentGeneration) { try await savingPreferences { try await api.write("/preferences/check-ins", body, method: "PUT") } }
+    if currentGeneration == generation { bootstrap?.preferences = saved }
+  }
+  /// Turns Morning brief on or off, or changes its daily HH:MM delivery time.
+  func setMorningBrief(enabled: Bool? = nil, timeOfDay: String? = nil) async throws {
+    guard let api else { return }
+    let current = bootstrap?.preferences.morningBrief
+    let body = MorningBriefSettings(
+      enabled: enabled ?? current?.enabled ?? false,
+      timeOfDay: timeOfDay ?? current?.timeOfDay ?? MainAssistant.defaultMorningBriefTime,
+      timezone: TimeZone.current.identifier)
+    let currentGeneration = generation
+    let saved: Preferences = try await applyingSaved(currentGeneration) {
+      try await savingPreferences { try await api.write("/preferences/morning-brief", body, method: "PUT") }
+    }
     if currentGeneration == generation { bootstrap?.preferences = saved }
   }
   func dismissMainSuggestion() {
@@ -181,7 +215,9 @@ struct MainAssistantSection: View {
     let preferences = store.bootstrap?.preferences
     let isMain = preferences?.mainBotId == bot.id
     let checkIns = preferences?.checkIns
+    let morningBrief = preferences?.morningBrief
     let on = isMain && checkIns?.enabled == true
+    let briefOn = isMain && morningBrief?.enabled == true
     let canCheckIn = isMain && store.bootstrap?[capability: .routines]?.supported == true
     Section {
       Button { run { try await store.setMainAssistant(isMain ? nil : bot.id) } } label: {
@@ -196,6 +232,17 @@ struct MainAssistantSection: View {
             set: { hours in run { try await store.setCheckIns(enabled: true, everyHours: hours) } })) {
             ForEach(Array(MainAssistant.hours), id: \.self) { Text(MainAssistant.frequencyLabel($0)).tag($0) }
           }.disabled(busy || !store.homeCanOrganize).accessibilityIdentifier("checkInFrequency")
+        }
+        Toggle("Morning brief", isOn: Binding(get: { briefOn }, set: { value in run { try await store.setMorningBrief(enabled: value) } }))
+          .disabled(busy || !store.homeCanOrganize).accessibilityIdentifier("morningBrief")
+        if briefOn {
+          DatePicker(
+            "Delivery time",
+            selection: Binding(
+              get: { MainAssistant.dateForClockTime(morningBrief?.timeOfDay ?? MainAssistant.defaultMorningBriefTime) },
+              set: { date in run { try await store.setMorningBrief(enabled: true, timeOfDay: MainAssistant.clockTime(from: date)) } }),
+            displayedComponents: .hourAndMinute
+          ).disabled(busy || !store.homeCanOrganize).accessibilityIdentifier("morningBriefTime")
         }
       }
     } footer: {

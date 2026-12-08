@@ -32,7 +32,7 @@ enum ProviderIconKey: String, CaseIterable {
     case "codex": return .openai
     case "claude-code", "claude": return .anthropic
     case "grok": return .xai
-    default: return fromProvider
+    default: return harnessSlug == "pi" ? .generic : key(for: harnessSlug)
     }
   }
 }

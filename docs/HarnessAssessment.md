@@ -11,7 +11,7 @@ recovery through the same application contract. Removing unused menus or bundled
 skills alone would not justify a rewrite.
 
 The strongest reason to own the runtime is already visible in this repository.
-The [Hermes extension](../src/hermes/extension.py) wraps private turn-completion,
+The `src/hermes/extension.py` wraps private turn-completion,
 task-marker and continuation functions because the app needs precise task
 completion and interruption behavior. Pinning Hermes and testing those hooks
 contains the risk, but does not make those private functions stable interfaces.

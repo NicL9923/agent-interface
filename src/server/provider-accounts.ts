@@ -4,6 +4,7 @@ import { join, resolve } from "node:path";
 import { Conflict, InvalidInput, NotFound } from "../shared/errors.js";
 import {
   credentialSourceOf,
+  MAX_ACCOUNT_LABEL,
   type CredentialRecord,
   type CredentialSource,
   type NativeHarnessKind,
@@ -607,7 +608,8 @@ export function createProviderAccounts({
         throw new InvalidInput(`${driver.displayName} uses ${method.vendor} accounts.`);
       const id = `acct_${randomBytes(12).toString("base64url")}`;
       const label =
-        input.label?.trim().slice(0, 120) || `${driver.displayName} ${SOURCE_LABELS[input.source]}`;
+        input.label?.trim().slice(0, MAX_ACCOUNT_LABEL) ||
+        `${driver.displayName} ${SOURCE_LABELS[input.source]}`;
       const ownerId = input.scope === "personal" ? actor.userId : undefined;
       const base = {
         id,
@@ -681,7 +683,7 @@ export function createProviderAccounts({
       input: UpdateProviderAccountInput,
     ): Promise<ProviderAccount> {
       let credential = managedAccount(id, actor);
-      const label = input.label?.trim().slice(0, 120);
+      const label = input.label?.trim().slice(0, MAX_ACCOUNT_LABEL);
       if (input.label !== undefined && !label) throw new InvalidInput("Enter a name.");
       if (input.apiKey !== undefined && credentialSourceOf(credential) !== "stored_key")
         throw new InvalidInput("Only a stored API key can be replaced.");

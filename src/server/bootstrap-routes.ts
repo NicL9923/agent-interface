@@ -213,7 +213,9 @@ export function installBootstrapRoutes(
       })
       .parse(req.query);
     if (!runtime.modelOptions) throw httpError(409, "This runtime does not expose model options.");
-    // An older client asks with botId alone and gets the one-harness catalog it always did.
+    // An older client asks with botId alone and gets the one-harness catalog it always did,
+    // while still scoping personal credential redaction to the signed-in viewer.
+    const userId = signedIn(req).id;
     if (
       scope === undefined &&
       harness === undefined &&
@@ -221,14 +223,14 @@ export function installBootstrapRoutes(
       shared === undefined &&
       !refresh
     )
-      return runtime.modelOptions(botId);
+      return runtime.modelOptions(botId, { userId });
     return runtime.modelOptions(botId, {
       scope,
       harness,
       credentialId,
       ...(shared !== undefined ? { shared: shared === "1" } : {}),
       refresh: refresh === "1",
-      userId: signedIn(req).id,
+      userId,
     });
   });
 }

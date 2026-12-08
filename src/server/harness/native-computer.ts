@@ -797,6 +797,8 @@ export function createNativeComputerService(
     chromeReadyTimeoutMs?: number;
     /** SIGTERM -> SIGKILL grace timeout during close() in ms (defaults to 2s). */
     shutdownGraceMs?: number;
+    /** Grace window in ms before releasing human control after an abnormal display WS close (defaults to 30s). */
+    disconnectGraceMs?: number;
   } = {},
 ): NativeComputerService {
   const cdp = config ? new CdpClient(config.cdpPort) : undefined;
@@ -813,6 +815,16 @@ export function createNativeComputerService(
   const vncReadyTimeoutMs = options.vncReadyTimeoutMs ?? 8_000;
   const chromeReadyTimeoutMs = options.chromeReadyTimeoutMs ?? 10_000;
   const shutdownGraceMs = options.shutdownGraceMs ?? 2_000;
+  const disconnectGraceMs = options.disconnectGraceMs ?? 30_000;
+  const activeDisplayBridges = new Map<string, Set<TcpRfbBridge>>();
+  const disconnectReleaseTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  const clearDisconnectTimer = (viewerId: string) => {
+    const timer = disconnectReleaseTimers.get(viewerId);
+    if (timer) {
+      clearTimeout(timer);
+      disconnectReleaseTimers.delete(viewerId);
+    }
+  };
   type PendingHandoff = {
     id: string;
     botId: string;
@@ -1089,6 +1101,26 @@ export function createNativeComputerService(
     })();
   }
 
+  function releaseHumanControl(matcher: { viewerId?: string; actorId?: string }): void {
+    if (control.kind !== "human") return;
+    if (
+      (matcher.viewerId !== undefined && control.viewerId === matcher.viewerId) ||
+      (matcher.actorId !== undefined && control.actorId === matcher.actorId)
+    ) {
+      const { viewerId, actorId } = control;
+      clearDisconnectTimer(viewerId);
+      control = { kind: "idle" };
+      for (const pending of [...handoffs.values()]) {
+        if (
+          pending.state.kind === "taken" &&
+          (pending.state.viewerId === viewerId || pending.state.actorId === actorId)
+        ) {
+          pending.settle("handed_back");
+        }
+      }
+    }
+  }
+
   async function computerRequest(
     input: ComputerRequest,
   ): Promise<ComputerStatus | ComputerAttachment> {
@@ -1110,6 +1142,8 @@ export function createNativeComputerService(
       case "take": {
         if (!config || !configured)
           throw new Conflict("The shared desktop is not configured on this host.");
+        if (control.kind === "human") clearDisconnectTimer(control.viewerId);
+        clearDisconnectTimer(input.viewerId);
         control = {
           kind: "human",
           actorId: input.actorId,
@@ -1134,21 +1168,7 @@ export function createNativeComputerService(
         return statusFor(input.actorId);
       }
       case "release": {
-        if (
-          control.kind === "human" &&
-          (control.viewerId === input.viewerId || control.actorId === input.actorId)
-        ) {
-          const { viewerId, actorId } = control;
-          control = { kind: "idle" };
-          for (const pending of [...handoffs.values()]) {
-            if (
-              pending.state.kind === "taken" &&
-              (pending.state.viewerId === viewerId || pending.state.actorId === actorId)
-            ) {
-              pending.settle("handed_back");
-            }
-          }
-        }
+        releaseHumanControl({ viewerId: input.viewerId, actorId: input.actorId });
         return statusFor(input.actorId);
       }
       case "handoff": {
@@ -1167,10 +1187,41 @@ export function createNativeComputerService(
     }
   }
 
-  function connectComputerDisplay(_attachment: ComputerAttachment): WebSocket {
+  function connectComputerDisplay(attachment: ComputerAttachment): WebSocket {
     if (!config || !configured)
       throw new Conflict("The shared desktop is not configured on this host.");
-    return new TcpRfbBridge("127.0.0.1", config.vncPort) as unknown as WebSocket;
+    const bridge = new TcpRfbBridge("127.0.0.1", config.vncPort);
+    const viewerId = attachment.viewerId;
+    if (viewerId) {
+      clearDisconnectTimer(viewerId);
+      let bridges = activeDisplayBridges.get(viewerId);
+      if (!bridges) {
+        bridges = new Set();
+        activeDisplayBridges.set(viewerId, bridges);
+      }
+      bridges.add(bridge);
+      bridge.once("close", (code: number) => {
+        const current = activeDisplayBridges.get(viewerId);
+        current?.delete(bridge);
+        if (current && current.size === 0) activeDisplayBridges.delete(viewerId);
+        if (activeDisplayBridges.has(viewerId)) return;
+        if (control.kind !== "human" || control.viewerId !== viewerId) return;
+        if (code === 1000 || code === 1001) {
+          releaseHumanControl({ viewerId });
+          return;
+        }
+        clearDisconnectTimer(viewerId);
+        const timer = setTimeout(() => {
+          disconnectReleaseTimers.delete(viewerId);
+          if (!activeDisplayBridges.has(viewerId)) {
+            releaseHumanControl({ viewerId });
+          }
+        }, disconnectGraceMs);
+        timer.unref();
+        disconnectReleaseTimers.set(viewerId, timer);
+      });
+    }
+    return bridge as unknown as WebSocket;
   }
 
   function assertBotControlAllowed() {
@@ -1227,7 +1278,7 @@ export function createNativeComputerService(
         const current = await statusFor();
         let url: string | undefined;
         let title: string | undefined;
-        if (current.browserReady) {
+        if (current.browserReady && control.kind !== "human") {
           try {
             const info = await cdp.withPage(async (send) => {
               const res = await send("Runtime.evaluate", {
@@ -1525,6 +1576,9 @@ export function createNativeComputerService(
     closed = true;
     vncProc = undefined;
     vncReady = false;
+    for (const timer of disconnectReleaseTimers.values()) clearTimeout(timer);
+    disconnectReleaseTimers.clear();
+    activeDisplayBridges.clear();
     for (const entry of [...handoffs.values()]) entry.settle("cancelled");
     await serviceScope.close();
     if (starting) {

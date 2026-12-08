@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { request } from "../client-api";
 import { routeUrl } from "../shared/api";
-import type { NativeHarnessKind } from "../shared/harness";
+import { MAX_ACCOUNT_LABEL, type NativeHarnessKind } from "../shared/harness";
 import type { ProviderAccount, ProviderAccountsOverview } from "../shared/provider-accounts";
 import { harnessLabel } from "../app/harness";
 import { clearModelCache } from "../app/model-cache";
@@ -307,7 +307,7 @@ export function ProviderAccountsPanel({ onChanged }: { onChanged?: () => void })
             <Input
               type="text"
               required
-              maxLength={80}
+              maxLength={MAX_ACCOUNT_LABEL}
               aria-label={`New label for ${account.label}`}
               placeholder="Account label"
               value={newLabel}

@@ -69,7 +69,7 @@ function isOtherMemberPersonal(
   credential: CredentialRecord | undefined,
   viewerId: string | undefined,
 ): boolean {
-  return Boolean(credential?.ownerId && viewerId && credential.ownerId !== viewerId);
+  return Boolean(credential?.ownerId && credential.ownerId !== viewerId);
 }
 
 function connectionFor(
@@ -336,7 +336,7 @@ export function createModelCatalog({
   async function modelOptions(botId?: string, options: ModelOptionsRequest = {}) {
     const bot = botId === undefined ? undefined : requireBot(botId);
     const refresh = options.refresh === true;
-    const viewerId = options.userId;
+    const viewerId = options.userId ?? (bot && !bot.shared ? bot.ownerId : undefined);
     const target = {
       ownerId: bot
         ? bot.shared
@@ -346,12 +346,16 @@ export function createModelCatalog({
       shared: options.shared ?? (bot ? bot.shared : false),
     };
     if (options.scope === "all") {
+      const botCredential = bot?.credentialId
+        ? store.managedBots.getCredential(bot.credentialId)
+        : undefined;
+      const redactBotCredential = isOtherMemberPersonal(botCredential, viewerId);
       return {
         providers: await allCatalogs(target, refresh, bot, viewerId),
         provider: bot?.provider ?? "",
         model: bot?.model ?? "",
         ...(bot ? { harness: bot.harness } : {}),
-        ...(bot?.credentialId ? { credentialId: bot.credentialId } : {}),
+        ...(bot?.credentialId && !redactBotCredential ? { credentialId: bot.credentialId } : {}),
       };
     }
     if (options.harness !== undefined || options.credentialId !== undefined) {

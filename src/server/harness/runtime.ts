@@ -35,6 +35,7 @@ import {
   type SubmissionReceipt,
   type ToolCall,
   botIdFor,
+  validBotId,
 } from "../../shared/types.js";
 import type { TalkSession, TalkVoice, VoiceAudio, VoiceTranscript } from "../../shared/voice.js";
 import type { HarnessFallbackConfig } from "../config.js";
@@ -120,7 +121,6 @@ const submissionConflict = () => new Conflict(submissionConflictMessage, "submis
 const now = () => new Date().toISOString();
 const supported = (value: boolean) => ({ supported: value });
 const userMessageId = (item: { id: string }) => `harness-user-${item.id}`;
-const validBotId = (id: string) => /^[a-z0-9_-]+$/.test(id) && !/\s/.test(id);
 const vendorEnvironment = VENDOR_KEY_ENVIRONMENT;
 const MAX_BOT_HANDOFF_HOPS = 3;
 const HANDOFF_DEPTH_RE = /^handoff:d(\d+):/;
@@ -172,6 +172,7 @@ type ResolvedTarget = {
   /** Ambient names the credential strips from the harness process. */
   unset?: string[];
   osUser: string | undefined;
+  credentialRevision?: string;
   isFallback: boolean;
 };
 type LaunchTarget = {
@@ -181,6 +182,7 @@ type LaunchTarget = {
   env: Record<string, string> | undefined;
   unset?: string[];
   osUser: string | undefined;
+  credentialRevision?: string;
 };
 
 export interface HarnessVoiceDelegate {
@@ -428,6 +430,10 @@ export function createHarnessRuntime({
     return credential;
   }
 
+  const credentialRevisions = new Map<string, number>();
+  const credentialRevisionFor = (credential: CredentialRecord | undefined) =>
+    credential ? `${credential.id}:${credentialRevisions.get(credential.id) ?? 0}` : undefined;
+
   function resolveCredentialEnv(
     credential: CredentialRecord,
     harness: NativeHarnessKind = credential.allowedHarnesses[0],
@@ -608,6 +614,7 @@ export function createHarnessRuntime({
       // Always preserve the bot's Unix isolation account across fallback launches!
       osUser:
         requiredOsUser ?? (credential?.kind === "subscription" ? credential.osUser : undefined),
+      credentialRevision: credentialRevisionFor(credential),
       isFallback: true,
     };
   }
@@ -1401,7 +1408,7 @@ export function createHarnessRuntime({
         (current, event) => {
           current?.onEvent?.(event);
         },
-        { scheduled: true },
+        { scheduled: true, credentialRevision: target.credentialRevision },
       );
       if (!session) throw new Error("Group harness session closed before starting the turn.");
       if (signal.aborted) {
@@ -1485,7 +1492,8 @@ export function createHarnessRuntime({
     }
     try {
       const driver = requireDriver(bot);
-      const { env, unset } = resolveCredentialEnv(credentialFor(bot), bot.harness);
+      const credential = credentialFor(bot);
+      const { env, unset } = resolveCredentialEnv(credential, bot.harness);
       const result = await executePooledGroupOn(bot, slotKey, cwd, promptText, signal, {
         driver,
         model: bot.model,
@@ -1493,6 +1501,7 @@ export function createHarnessRuntime({
         env,
         unset,
         osUser: effectiveOsUserFor(bot),
+        credentialRevision: credentialRevisionFor(credential),
       });
       clearPrimaryCooldown(bot);
       return result;
@@ -1625,7 +1634,7 @@ export function createHarnessRuntime({
 
   function assertDelegationAllowed(sourceBotId: string, targetBotId: string) {
     const source = getBot(sourceBotId);
-    if (!source) return;
+    if (!source) throw new NotFound("Assistant not found.", "assistant_not_found");
     const policy = delegationScopeFor(source);
     const reachable = [...policy.personal, ...policy.shared].some(
       (item) => item.id === targetBotId,
@@ -1717,7 +1726,8 @@ export function createHarnessRuntime({
           turn.fallbackAttempted = true;
           target = cooledFallback;
         } else {
-          const { env, unset } = resolveCredentialEnv(credentialFor(bot), bot.harness);
+          const credential = credentialFor(bot);
+          const { env, unset } = resolveCredentialEnv(credential, bot.harness);
           target = {
             driver: turn.driver,
             model: bot.model,
@@ -1725,6 +1735,7 @@ export function createHarnessRuntime({
             env,
             unset,
             osUser: effectiveOsUserFor(bot),
+            credentialRevision: credentialRevisionFor(credential),
             isFallback: false,
           };
         }
@@ -1765,6 +1776,7 @@ export function createHarnessRuntime({
             tasksHash: promptParts.dynamic.tasksHash,
           },
           scheduled: isBotHandoff,
+          credentialRevision: target.credentialRevision,
         },
       );
       if (!session || closed || active(bot.id) !== turn || turn.stopping) return;
@@ -2067,18 +2079,38 @@ export function createHarnessRuntime({
       if (!driverId || !drivers[driverId])
         throw new InvalidInput("Choose a registered native harness.");
       const harness: NativeHarnessKind = driverId;
-      const ownerId =
-        input.ownerId ?? store.presentations.presentation(botId).ownerId ?? previous?.ownerId ?? "";
+      const ownerId = input.shared
+        ? ""
+        : (input.ownerId ??
+          store.presentations.presentation(botId).ownerId ??
+          previous?.ownerId ??
+          "");
       if (!input.shared && !ownerId)
         throw new InvalidInput("Choose an owner for this personal assistant.");
-      // An existing assistant keeps its account while that account still serves the harness, so a
-      // save never moves its billing silently. Otherwise the best usable account is picked.
-      const previousCredential =
-        previous?.credentialId && store.managedBots.getCredential(previous.credentialId);
-      const keptCredentialId =
-        previousCredential && previousCredential.allowedHarnesses.includes(harness)
-          ? previousCredential.id
-          : undefined;
+      // An existing assistant keeps its account while that account still serves the harness and
+      // policy, so a save never moves its billing silently. Otherwise the best usable account is picked.
+      const previousCredential = previous?.credentialId
+        ? store.managedBots.getCredential(previous.credentialId)
+        : undefined;
+      const canKeepPreviousCredential = (() => {
+        if (!previousCredential) return false;
+        try {
+          assertCredentialPolicy(
+            {
+              harness,
+              ownerId,
+              ownerOsUser: previousCredential.osUser ?? "",
+              shared: input.shared,
+            },
+            previousCredential,
+            { kind: "configure" },
+          );
+          return true;
+        } catch {
+          return false;
+        }
+      })();
+      const keptCredentialId = canKeepPreviousCredential ? previousCredential!.id : undefined;
       const credentialId =
         input.credentialId ??
         keptCredentialId ??
@@ -2487,16 +2519,25 @@ export function createHarnessRuntime({
       };
     },
     /**
-     * After a provider account signs out, changes key, or is deleted: retires the idle warm sessions
-     * that still run on it, so the next turn opens with the account's current auth.
+     * After a provider account signs out, changes key, or is deleted: retires the idle warm direct
+     * and group sessions that still run on it, and bumps its revision so active sessions rotate on
+     * their next turn instead of reusing pre-revocation auth.
      */
     async retireCredentialSessions(credentialId: string) {
-      await Promise.allSettled(
-        store.managedBots
-          .botsUsingCredential(credentialId)
-          .filter((bot) => !active(bot.id))
-          .map((bot) => coordinator.retireSession(bot.id)),
-      );
+      credentialRevisions.set(credentialId, (credentialRevisions.get(credentialId) ?? 0) + 1);
+      const bots = store.managedBots.botsUsingCredential(credentialId);
+      const botIds = new Set(bots.map((bot) => bot.id));
+      await Promise.allSettled([
+        ...bots.filter((bot) => !active(bot.id)).map((bot) => coordinator.retireSession(bot.id)),
+        ...(botIds.size
+          ? [
+              groupCoordinator.retireIdleMatching((key) => {
+                const suffix = key.slice(key.lastIndexOf(":") + 1);
+                return botIds.has(suffix);
+              }),
+            ]
+          : []),
+      ]);
     },
     async warmSession(botId: string) {
       if (closed || deleting.has(botId) || active(botId)) return;
@@ -2507,7 +2548,8 @@ export function createHarnessRuntime({
         (async () => {
           try {
             const driver = requireDriver(bot);
-            const { env, unset } = resolveCredentialEnv(credentialFor(bot), bot.harness);
+            const credential = credentialFor(bot);
+            const { env, unset } = resolveCredentialEnv(credential, bot.harness);
             const cwd = await cwdFor(bot);
             const preparedMcpServers = driver.capabilities.supportsMcp
               ? await prepareMcpServersFor(bot)
@@ -2539,6 +2581,7 @@ export function createHarnessRuntime({
                   tasksHash: promptParts.dynamic.tasksHash,
                 },
                 scheduled: false,
+                credentialRevision: credentialRevisionFor(credential),
               },
             );
           } catch {

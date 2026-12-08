@@ -1,9 +1,11 @@
-import type { RoutineOutput, RoutineResult } from "../../shared/collaboration.js";
+import type { GroupRoom, RoutineOutput, RoutineResult } from "../../shared/collaboration.js";
 import { InvalidInput, NotFound } from "../../shared/errors.js";
 import { excerpt } from "../../shared/event-copy.js";
 import type { ManagedBotRecord } from "../../shared/harness.js";
+import { isSilentAnswer } from "../../shared/main-assistant.js";
 import type { RoutineRunStatus } from "../../shared/routine-runs.js";
 import type { Routine } from "../../shared/types.js";
+import { roomLeaks } from "../collaboration.js";
 import { formatRoutineSchedule, parseNativeSchedule } from "../native-routine-schedule.js";
 import { NativeScheduler } from "../scheduler.js";
 import type { NativeRoutine, NativeRoutineRun } from "../store-native-routines.js";
@@ -168,7 +170,7 @@ export function createNativeRoutinesService({
     },
     onDeliver: async (routine, run, outputText) => {
       const trimmed = redactText(routine.botId, outputText).trim();
-      if (!trimmed || /^[\p{P}\s`]*\[SILENT\][\p{P}\s`]*$/iu.test(trimmed)) return false;
+      if (!trimmed || isSilentAnswer(trimmed)) return false;
       const at = new Date().toISOString();
       const text = `[Cron delivery: ${routine.name}]\n\n${trimmed}`;
       store.transcripts.appendMessages(
@@ -190,10 +192,32 @@ export function createNativeRoutinesService({
         runtimeId,
       );
       onDelivered(routine.botId);
+      const presentationFor = (botId: string) => {
+        const managed = getBot(botId);
+        if (!managed) return undefined;
+        const stored = store.presentations.presentation(botId);
+        return {
+          ...stored,
+          shared: stored.shared ?? managed.shared,
+          ownerId: stored.ownerId ?? (managed.ownerId || undefined),
+        };
+      };
+      const sourcePresentation = presentationFor(routine.botId);
       const roomIds = store.nativeRoutines.getRooms(routine);
       for (const roomId of roomIds) {
         const room = store.nativeGroups.getRoom(roomId);
         if (!room || room.archivedAt !== undefined) continue;
+        const groupRoom: GroupRoom = {
+          room_id: room.id,
+          name: room.name,
+          members: room.memberBotIds.map((profile) => ({
+            member_id: profile,
+            profile,
+            handle: profile,
+            display_name: profile,
+          })),
+        };
+        if (roomLeaks(sourcePresentation, groupRoom, presentationFor)) continue;
         deliverToGroup(roomId, {
           routineId: routine.id,
           routineName: routine.name,

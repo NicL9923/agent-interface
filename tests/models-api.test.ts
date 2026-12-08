@@ -58,7 +58,7 @@ it("requires sign-in for the scoped model catalog and explains unsupported Herme
     provider: "saved-provider",
     model: "saved-model",
   });
-  expect(s.modelOptions).toHaveBeenCalledExactlyOnceWith("house");
+  expect(s.modelOptions).toHaveBeenCalledExactlyOnceWith("house", { userId: "one" });
   delete s.runtime.modelOptions;
   expect((await s.app.inject({ url: "/api/models", headers: s.one })).statusCode).toBe(409);
 });

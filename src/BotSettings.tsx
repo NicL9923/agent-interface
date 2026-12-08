@@ -36,14 +36,14 @@ import {
   SharingField,
 } from "./app/bot-settings/BotFields";
 import { RoutineManager } from "./app/bot-settings/RoutineManager";
-const settingsSections = [
+import type { SettingsTab } from "./app/view";
+const settingsSections: readonly { id: SettingsTab; label: string }[] = [
   { id: "profile", label: "Profile" },
   { id: "behavior", label: "Behavior" },
   { id: "access", label: "Access" },
   { id: "automation", label: "Automation" },
   { id: "memory", label: "Memory & learning" },
-] as const;
-type SettingsTab = (typeof settingsSections)[number]["id"];
+];
 /** A phone shows the section list first; this is where Back returns. */
 type SettingsPlace = SettingsTab | "index";
 const sectionLabel = (id: SettingsTab) =>
@@ -102,7 +102,7 @@ function LoadedBotSettings({
   closer?: RefObject<SheetClose | null>;
   bot: Bot | "new";
   bootstrap: Bootstrap;
-  initialTab?: string;
+  initialTab?: SettingsTab;
   onClose: () => void;
   onSaved: () => void;
   /** Called once a new assistant exists, so the app can open its conversation. */

@@ -1,6 +1,6 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
-import type { ApiBody } from "../shared/api.js";
+import { MAX_MESSAGE_TEXT, type ApiBody } from "../shared/api.js";
 import { routineRoomId } from "../shared/collaboration.js";
 import type { RequireCapability, Runtime } from "../shared/types.js";
 import { apiRoute } from "./api-route.js";
@@ -16,7 +16,7 @@ import {
 import { allowedIdentity, type Config } from "./config.js";
 import { assertRoutineEditable } from "./experience.js";
 import { httpError } from "./http-error.js";
-import { id } from "./schemas.js";
+import { ianaTimezone, id, quietHoursSchema } from "./schemas.js";
 import type { Store } from "./store.js";
 import { assertNotManaged, managedRoutineKind } from "./main-assistant.js";
 
@@ -63,7 +63,7 @@ export function installRoutineRoutes(
   const routineSchema = z.object({
     botId: id,
     name: z.string().min(1).max(100),
-    prompt: z.string().max(50000),
+    prompt: z.string().max(MAX_MESSAGE_TEXT),
     schedule: z.string().min(1).max(500),
     enabled: z.boolean(),
     recipientIds: z.array(id).max(20),
@@ -75,14 +75,8 @@ export function installRoutineRoutes(
     script: z.string().trim().max(2000).nullable().optional(),
     noAgent: z.boolean().optional(),
     contextFrom: z.array(z.string().trim().min(1).max(200)).max(100).nullable().optional(),
-    timezone: z.string().trim().min(1).max(100).nullable().optional(),
-    quietHours: z
-      .object({
-        start: z.string().regex(/^\d{2}:\d{2}$/),
-        end: z.string().regex(/^\d{2}:\d{2}$/),
-      })
-      .nullable()
-      .optional(),
+    timezone: ianaTimezone.nullable().optional(),
+    quietHours: quietHoursSchema.nullable().optional(),
     missedPolicy: z.enum(["skip", "run_once"]).nullable().optional(),
   });
   const saveRoutine = async (

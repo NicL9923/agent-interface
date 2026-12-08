@@ -21,7 +21,7 @@ enum ActivityState: String, Codable, CaseIterable {
     case .waiting: return "Waiting"
     case .blocked: return "Needs your help"
     case .done: return "Done"
-    case .disconnected: return "Connection lost"
+    case .disconnected: return "Reconnecting"
     case .failed: return "Failed"
     case .interrupted: return "Interrupted"
     case .unknown: return "Status unknown"
@@ -142,13 +142,13 @@ struct Preferences: Codable, Equatable {
   var followBots: [String] = []
   /// Routines whose runs this person keeps out of their assistant's chat. Older servers omit it.
   var hiddenRoutineRuns: [HiddenRoutineRun]?
-  // --- Main assistant (MainAssistant.swift). Older servers omit all three. ---
   /// Server-owned: a preferences save never changes it, only PUT /preferences/main.
   var mainBotId: String?
   /// Server-owned like mainBotId: PUT /preferences/check-ins.
   var checkIns: CheckInSettings?
+  /// Server-owned like mainBotId: PUT /preferences/morning-brief.
+  var morningBrief: MorningBriefSettings?
   var mainSuggestionDismissed: Bool?
-  // --- End main assistant ---
   /// "bubbles" or "classic", and "tint" or "solid". Servers before them omit both, and an absent or
   /// unknown value reads as the default; see `ChatStyle` and `OwnBubble` in ChatBubbles.swift.
   var chatStyle: String?
@@ -1142,9 +1142,11 @@ struct Routine: Codable, Identifiable {
   var lastDeliveryError: String?
   /// A run is in flight now, which Stop run can end. Read only.
   var running: Bool?
-  /// "check-in": a member's main-assistant check-ins, changed only from its details. Read only; older servers omit it.
+  /// "check-in" or "morning-brief": managed main-assistant routines changed only from its details. Read only; older servers omit it.
   var managed: String? = nil
   var isCheckIn: Bool { managed == "check-in" }
+  var isMorningBrief: Bool { managed == "morning-brief" }
+  var isManaged: Bool { managed != nil }
   enum CodingKeys: String, CodingKey {
     case id, botId, name, prompt, schedule, enabled, recipientIds, roomIds, skills, model, provider
     case enabledToolsets, script, noAgent, contextFrom, nextRunAt, lastRunAt, lastStatus, lastError, lastDeliveryError, running, managed

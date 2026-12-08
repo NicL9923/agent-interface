@@ -1,7 +1,12 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { request } from "../client-api";
 import { routeUrl } from "../shared/api";
-import type { CredentialSource, NativeHarnessKind } from "../shared/harness";
+import {
+  MAX_ACCOUNT_LABEL,
+  PROVIDER_METHOD_DEFAULTS,
+  type CredentialSource,
+  type NativeHarnessKind,
+} from "../shared/harness";
 import type {
   ProviderAccount,
   ProviderAccountScope,
@@ -109,10 +114,8 @@ function buildMethodOptions(
   return options;
 }
 
-function defaultSourcesFor(harness: NativeHarnessKind): CredentialSource[] {
-  if (harness === "codex" || harness === "claude-code")
-    return ["cli_login", "stored_key", "host_env"];
-  return ["stored_key", "host_env"];
+function defaultSourcesFor(harness: NativeHarnessKind): readonly CredentialSource[] {
+  return PROVIDER_METHOD_DEFAULTS[harness].sources;
 }
 
 export function ProviderConnectDialog({
@@ -271,7 +274,7 @@ export function ProviderConnectDialog({
             : ({
                 id: next.accountId,
                 label: label.trim() || harnessLabel(harness),
-                vendor: method?.vendor ?? (harness === "codex" ? "openai" : "anthropic"),
+                vendor: method?.vendor ?? PROVIDER_METHOD_DEFAULTS[harness].vendor,
                 harnesses: [harness],
                 source: "cli_login",
                 scope: "personal",
@@ -609,7 +612,7 @@ export function ProviderConnectDialog({
                   type="text"
                   required
                   autoComplete="off"
-                  placeholder={method?.defaultEnvVar ?? "OPENAI_API_KEY"}
+                  placeholder={method?.defaultEnvVar ?? PROVIDER_METHOD_DEFAULTS[harness].envVar}
                   value={envVar}
                   disabled={busy}
                   onChange={(event) => setEnvVar(event.target.value)}
@@ -620,7 +623,7 @@ export function ProviderConnectDialog({
               Account label
               <Input
                 type="text"
-                maxLength={80}
+                maxLength={MAX_ACCOUNT_LABEL}
                 value={label}
                 disabled={busy}
                 onChange={(event) => setLabel(event.target.value)}

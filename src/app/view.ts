@@ -2,6 +2,7 @@ import { useEffect } from "react";
 import type { Bot, Preferences } from "../shared/types";
 import { useStableCallback } from "./use-stable-callback";
 export type View = "conversation" | "today" | "group" | "find" | "outputs";
+export type SettingsTab = "profile" | "behavior" | "access" | "automation" | "memory";
 /** An assistant's terminal card opened the shell; each opening is a new number. The command is pasted once, never run. */
 export type TerminalOpening = { at: number; command?: string };
 // Modal overlays. Only one can be interactive at a time.
@@ -18,7 +19,7 @@ export type Panel =
   | { kind: "integrations"; botId?: string }
   /** take asks the desktop to take control once it connects; each request is a new number. */
   | { kind: "computer"; tab?: "desktop" | "terminal"; take?: number; terminal?: TerminalOpening }
-  | { kind: "settings"; bot: Bot | "new"; initialTab?: string }
+  | { kind: "settings"; bot: Bot | "new"; initialTab?: SettingsTab }
   | { kind: "details"; botId: string; newSection?: boolean }
   | { kind: "routine"; botId: string; routineId: string; resultId?: string }
   | { kind: "braindump" }

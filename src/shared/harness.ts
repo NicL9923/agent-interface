@@ -14,6 +14,55 @@ export type CredentialKind = (typeof CREDENTIAL_KINDS)[number];
 export const CREDENTIAL_SOURCES = ["cli_login", "stored_key", "host_env"] as const;
 export type CredentialSource = (typeof CREDENTIAL_SOURCES)[number];
 
+export const CREDENTIAL_VENDORS = [
+  "anthropic",
+  "openai",
+  "xai",
+  "openrouter",
+  "google",
+  "custom",
+] as const;
+export type CredentialVendor = (typeof CREDENTIAL_VENDORS)[number];
+
+/** Maximum character length for provider account display labels across server, web, and iOS. */
+export const MAX_ACCOUNT_LABEL = 120;
+
+export interface ProviderMethodDefaults {
+  vendor: CredentialVendor;
+  sources: readonly CredentialSource[];
+  envVar: string;
+}
+
+/** Pure connection metadata per native harness, shared by server routes and client fallbacks. */
+export const PROVIDER_METHOD_DEFAULTS: Record<NativeHarnessKind, ProviderMethodDefaults> = {
+  codex: {
+    vendor: "openai",
+    sources: ["cli_login", "stored_key", "host_env"],
+    envVar: "OPENAI_API_KEY",
+  },
+  "claude-code": {
+    vendor: "anthropic",
+    sources: ["cli_login", "stored_key", "host_env"],
+    envVar: "ANTHROPIC_API_KEY",
+  },
+  antigravity: {
+    vendor: "google",
+    sources: ["cli_login", "stored_key", "host_env"],
+    envVar: "GEMINI_API_KEY",
+  },
+  grok: {
+    vendor: "xai",
+    sources: ["cli_login", "stored_key", "host_env"],
+    envVar: "XAI_API_KEY",
+  },
+  // Pi has no vendor sign-in of its own; it runs on provider keys such as OpenRouter's.
+  pi: {
+    vendor: "openrouter",
+    sources: ["stored_key", "host_env"],
+    envVar: "OPENROUTER_API_KEY",
+  },
+};
+
 export type CredentialHealthState = "connected" | "signed_out" | "invalid" | "unavailable";
 
 export function credentialSourceOf(
@@ -51,7 +100,7 @@ export interface ManagedBotRecord {
 export interface CredentialRecord {
   id: string;
   label: string;
-  vendor: "anthropic" | "openai" | "xai" | "openrouter" | "google" | "custom";
+  vendor: CredentialVendor;
   kind: CredentialKind;
   /** How this credential supplies auth: vendor CLI login, encrypted WildBots secret, or host env var. */
   source?: CredentialSource;

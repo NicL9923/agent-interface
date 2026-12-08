@@ -1679,8 +1679,7 @@ describe("scroll intent", () => {
   });
 });
 
-// A key counts as the reader scrolling only when it scrolls the transcript. What Chromium and WebKit do with
-// each key here was checked in both browsers: see docs/ledger/20261121T020029Z-web-client-defects-461.md.
+// A key counts as the reader scrolling only when it scrolls the transcript, matching Chromium and WebKit.
 describe("keys pressed inside the transcript", () => {
   // The transcript grows 500 px with each message, in a 300 px view.
   const height = () => 500 * container.querySelectorAll(".transcript [data-message-id]").length;

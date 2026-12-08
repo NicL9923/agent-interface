@@ -1639,7 +1639,8 @@ struct QuestionAnswers: Equatable {
 enum ActivitySentence {
   static let actions: [ActivityState: String] = [
     .idle: "ready", .thinking: "thinking", .working: "working", .waiting: "waiting for approval",
-    .blocked: "waiting for your input", .done: "done", .failed: "having trouble", .interrupted: "stopped",
+    .blocked: "waiting for your input", .done: "done", .disconnected: "reconnecting",
+    .failed: "having trouble", .interrupted: "stopped",
   ]
   static func text(name: String, state: ActivityState, detail: String?) -> String {
     let step = (detail ?? "").trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: #"[.…]+$"#, with: "", options: .regularExpression)

@@ -1,0 +1,42 @@
+name: Docs
+
+on:
+  pull_request:
+    paths:
+      - "**/*.md"
+      - "docs/**"
+      - "scripts/check-doc-budget.mjs"
+      - "scripts/doc-budget.json"
+      - ".github/workflows/docs.yml"
+  push:
+    branches: [main]
+    paths:
+      - "**/*.md"
+      - "docs/**"
+      - "scripts/check-doc-budget.mjs"
+      - "scripts/doc-budget.json"
+      - ".github/workflows/docs.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docs-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  docs:
+    name: Doc budgets, links and formatting
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          filter: blob:none
+      - uses: ./.github/actions/setup-node-pnpm
+      - name: Check documentation word budgets and Markdown links
+        run: node scripts/check-doc-budget.mjs
+      - name: Check formatting
+        run: pnpm run format:check

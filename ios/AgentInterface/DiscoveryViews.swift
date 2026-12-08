@@ -317,8 +317,8 @@ struct DiscoveryView: View {
             overview = try await api.get("/automations")
           } } }.disabled(busy)
         }
-        // Check-ins are turned off from the main assistant's details, never paused here.
-        if !row.isCheckIn {
+        // Managed main-assistant routines (check-ins and morning brief) are changed from the assistant's details, never paused here.
+        if !row.isManaged {
           Button(row.enabled ? "Pause" : "Resume") { Task { await perform { api in
             let _: EmptyResponse = try await api.write("/routines/\(APIClient.component(row.id))/state", ["enabled": !row.enabled], method: "PATCH")
             overview = try await api.get("/automations")

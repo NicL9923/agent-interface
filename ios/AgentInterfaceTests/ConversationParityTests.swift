@@ -51,13 +51,26 @@ import XCTest
     XCTAssertEqual(sentence(.working), "Ranch hand is working...")
   }
 
-  func testOtherStatesUseTheWebVerbsAndIgnoreTheDetail() {
+  func testOtherStatesUseTheWebVerbsAndIgnoreTheDetail() throws {
     XCTAssertEqual(sentence(.thinking, "Planning"), "Ranch hand is thinking...")
     XCTAssertEqual(sentence(.waiting, "Order hay"), "Ranch hand is waiting for approval...")
     XCTAssertEqual(sentence(.blocked), "Ranch hand is waiting for your input...")
+    XCTAssertEqual(sentence(.disconnected), "Ranch hand is reconnecting...")
     XCTAssertEqual(sentence(.failed), "Ranch hand is having trouble...")
     XCTAssertEqual(sentence(.interrupted), "Ranch hand is stopped...")
     XCTAssertEqual(sentence(.unknown), "Ranch hand's status is unknown")
+    struct ParityFile: Decodable {
+      struct Row: Decodable { var state: String; var label: String; var action: String }
+      var activityStates: [Row]
+    }
+    let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Vectors/ui-parity.json")
+    let vectors = try JSONDecoder().decode(ParityFile.self, from: Data(contentsOf: url))
+    XCTAssertEqual(vectors.activityStates.count, ActivityState.allCases.count)
+    for row in vectors.activityStates {
+      let state = try XCTUnwrap(ActivityState(rawValue: row.state), row.state)
+      XCTAssertEqual(state.label, row.label, row.state)
+      XCTAssertEqual(sentence(state), "Ranch hand is \(row.action)...", row.state)
+    }
   }
 
   func testDiscussRoleAppendsToTypedText() {

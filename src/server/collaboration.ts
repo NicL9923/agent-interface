@@ -158,6 +158,63 @@ export async function assertRoutinesStayPrivate(
   );
 }
 
+/**
+ * Refuses a group room membership change that would expose any private assistant's routines
+ * delivering into that room to another household member.
+ */
+async function assertRoomUpdateKeepsRoutinesPrivate(
+  runtime: Runtime,
+  store: Store,
+  userId: string,
+  roomId: string,
+  currentRoom: GroupRoom,
+  nextRoom: GroupRoom,
+) {
+  const unreadable = () =>
+    httpError(
+      409,
+      "WildBots couldn't check which routines post in this group chat, so nothing changed. Try again in a moment.",
+      { code: "routine_rooms_unknown" },
+    );
+  let current: (botId: string) => Presentation | undefined;
+  try {
+    current = await presentations(runtime, store);
+  } catch {
+    throw unreadable();
+  }
+  const nextProfiles = new Set(nextRoom.members.map((member) => member.profile));
+  const visibilityWidened = currentRoom.members.some((member) => {
+    if (member.target && member.target.kind !== "local") return true;
+    if (nextProfiles.has(member.profile)) return false;
+    const bot = current(member.profile);
+    return !bot || bot.shared === false;
+  });
+  if (!visibilityWidened) return;
+  let routines: Routine[];
+  try {
+    routines = (await runtime.routines()).filter((routine) => routine.roomIds?.includes(roomId));
+  } catch {
+    throw unreadable();
+  }
+  if (!routines.length) return;
+  const conflicts = routines.filter((routine) =>
+    roomLeaks(current(routine.botId), nextRoom, current),
+  );
+  if (!conflicts.length) return;
+  const sees = (id: string) => {
+    const bot = current(id);
+    return !!bot && visible(bot, userId);
+  };
+  const named = conflicts.map((routine) =>
+    sees(routine.botId) ? `"${routine.name}"` : "another member's routine",
+  );
+  throw httpError(
+    409,
+    `This would let people who can't see an assistant read its routine results: ${[...new Set(named)].join("; ")}. Remove this group chat from those routines, then try again.`,
+    { code: "routine_rooms" },
+  );
+}
+
 const roomToken = /room:([A-Za-z0-9][A-Za-z0-9._:-]*)(@[A-Za-z0-9_-]+)?/gi;
 export const hiddenRoomError = "Couldn't post in a group chat you can't open.";
 export function redactRooms(text: string, open: ReadonlySet<string> | undefined): string {
@@ -790,33 +847,47 @@ export async function installCollaborationRoutes(
     async (req, body) => {
       const { roomId } = z.object({ roomId: id }).parse(req.params);
       const userId = signedIn(req).id;
-      await room(userId, roomId);
-      let members: GroupMember[] | undefined;
-      if (body.botIds) {
-        const allowed = await bots(userId);
-        const chosen = body.botIds.map((botId) => {
-          const bot = allowed.find((entry) => entry.id === botId);
-          if (!bot) throw httpError(404, "Assistant not found");
-          return bot;
-        });
-        members = chosen.map((bot) => ({
-          member_id: bot.id,
-          profile: bot.id,
-          handle: bot.id,
-          display_name: bot.name,
-        }));
-      }
-      const requestId = `update:${createHash("sha256")
-        .update(JSON.stringify([userId, body.requestId]))
-        .digest("hex")}`;
-      return request({
-        operation: "update",
-        roomId,
-        requestId,
-        ...(body.name !== undefined ? { name: body.name } : {}),
-        ...(members !== undefined ? { members } : {}),
-        ...(body.maxRounds !== undefined ? { maxRounds: body.maxRounds } : {}),
-      }) as Promise<{ room: GroupRoom }>;
+      const runUpdate = async () => {
+        const currentState = await room(userId, roomId);
+        let members: GroupMember[] | undefined;
+        if (body.botIds) {
+          const allowed = await bots(userId);
+          const chosen = body.botIds.map((botId) => {
+            const bot = allowed.find((entry) => entry.id === botId);
+            if (!bot) throw httpError(404, "Assistant not found");
+            return bot;
+          });
+          members = chosen.map((bot) => ({
+            member_id: bot.id,
+            profile: bot.id,
+            handle: bot.id,
+            display_name: bot.name,
+          }));
+          await assertRoomUpdateKeepsRoutinesPrivate(
+            runtime,
+            store,
+            userId,
+            roomId,
+            currentState.room,
+            {
+              ...currentState.room,
+              members,
+            },
+          );
+        }
+        const requestId = `update:${createHash("sha256")
+          .update(JSON.stringify([userId, body.requestId]))
+          .digest("hex")}`;
+        return request({
+          operation: "update",
+          roomId,
+          requestId,
+          ...(body.name !== undefined ? { name: body.name } : {}),
+          ...(members !== undefined ? { members } : {}),
+          ...(body.maxRounds !== undefined ? { maxRounds: body.maxRounds } : {}),
+        }) as Promise<{ room: GroupRoom }>;
+      };
+      return body.botIds ? serialDelivery(store, runUpdate) : runUpdate();
     },
   );
   apiRoute(app, "DELETE /groups/:roomId", {}, async (req) => {

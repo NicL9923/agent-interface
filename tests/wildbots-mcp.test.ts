@@ -30,9 +30,9 @@ import { Store } from "../src/server/store.js";
 import type { ManagedBotRecord } from "../src/shared/harness.js";
 import type { FileRef } from "../src/shared/types.js";
 
-const personal = { botId: "personal", ownerId: "alice", shared: false };
-const shared = { botId: "shared", ownerId: "alice", shared: true };
-const other = { botId: "other", ownerId: "bob", shared: false };
+const personal = { botId: "personal", ownerId: "alice" as string | undefined, shared: false };
+const shared = { botId: "shared", ownerId: undefined as string | undefined, shared: true };
+const other = { botId: "other", ownerId: "bob" as string | undefined, shared: false };
 const botScope = (id: string): SecretScope => ({ kind: "bot", id });
 const ownerScope = (id: string): SecretScope => ({ kind: "owner", id });
 const household: SecretScope = { kind: "household", id: "" };
@@ -80,7 +80,7 @@ function register(bot: typeof personal, configuration: Partial<ManagedBotRecord>
     provider: "openai",
     reasoning: "",
     speed: "",
-    ownerId: bot.ownerId,
+    ownerId: bot.ownerId ?? "",
     ownerOsUser: "wildbots",
     shared: bot.shared,
     credentialId: "mcp-test-key",
@@ -785,7 +785,7 @@ describe("WildBots MCP callbacks", () => {
           botId: personal.botId,
           kind: "artifact",
           mime,
-          path: join(await realpath(storage), "generated", file.name),
+          path: join(await realpath(storage), "generated", personal.botId, file.name),
         });
         expect(await readFile(registered.path)).toEqual(bytes);
         expect((await stat(registered.path)).mode & 0o777).toBe(0o600);
@@ -906,6 +906,13 @@ describe("WildBots MCP callbacks", () => {
       await expect(workspaceFiles.download(outside.id, 1024, personal.botId)).rejects.toMatchObject(
         { code: "file_not_found" },
       );
+      // Deleting the bot removes its per-bot artifact directory so a reused bot ID cannot reopen it.
+      const registeredPath = files.fileValue(file.id).path;
+      await workspaceFiles.removeBotFiles(personal.botId);
+      await expect(stat(registeredPath)).rejects.toThrow();
+      await expect(workspaceFiles.download(file.id, 1024, personal.botId)).rejects.toMatchObject({
+        code: "file_not_found",
+      });
     } finally {
       await new Promise<void>((resolve) => provider.close(() => resolve()));
     }

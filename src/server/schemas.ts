@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { MAX_MESSAGE_TEXT } from "../shared/api.js";
 import { legacyMascotFamilies, mascotShape } from "../shared/avatar-legacy.js";
+import { CLOCK_24H_REGEX, isValidIanaTimezone } from "../shared/main-assistant.js";
 import type { LearningSettingsUpdate } from "../shared/memory.js";
 import type { QueueEditRequest, QueueListRequest, QueueReorderRequest } from "../shared/queue.js";
 import { avatarAccessories, avatarEyes, avatarShapes } from "../shared/types.js";
@@ -50,7 +51,7 @@ export const botInput = z.object({
   confirmModel: z.boolean().optional(),
   name: z.string().min(1).max(100),
   description: z.string().max(1000).optional(),
-  instructions: z.string().max(50000),
+  instructions: z.string().max(MAX_MESSAGE_TEXT),
   model: z.string().min(1).max(200),
   provider: z.string().min(1).max(200).optional(),
   harness: z.string().min(1).max(64).optional(),
@@ -66,22 +67,25 @@ export const botSaveRequest = botInput.extend({
   // Sharing someone's main assistant ends it being their main one and stops its check-ins.
   confirmMainCleared: z.boolean().optional(),
 });
-const quietClock = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/);
-const quietTime = quietClock.optional();
-const validTimezone = (value: string) => {
-  try {
-    new Intl.DateTimeFormat("en", { timeZone: value });
-    return true;
-  } catch {
-    return false;
-  }
-};
-const notificationTimezone = z.string().max(100).refine(validTimezone);
+export const clockTime = z.string().regex(CLOCK_24H_REGEX, "Enter quiet hours as HH:MM.");
+const quietTime = clockTime.optional();
+export const ianaTimezone = z
+  .string()
+  .trim()
+  .min(1)
+  .max(100)
+  .refine(isValidIanaTimezone, "Choose a valid IANA time zone.");
+export const quietHoursSchema = z
+  .object({
+    start: clockTime,
+    end: clockTime,
+  })
+  .refine((value) => value.start !== value.end, "Choose different quiet start and end times.");
 const batchMinutes = z.number().int().min(0).max(60);
 /** Notification settings as saved: a partial save's merged settings must pass this too. */
 export const notifications = z
   .object({
-    timezone: notificationTimezone,
+    timezone: ianaTimezone,
     quietStart: quietTime,
     quietEnd: quietTime,
     batchMinutes,
@@ -143,9 +147,9 @@ export const preferencesPatch = z.object({
   // Merged into the saved settings key by key; the result is checked against `notifications`.
   notifications: z
     .object({
-      timezone: notificationTimezone.optional(),
-      quietStart: quietClock.nullable().optional(),
-      quietEnd: quietClock.nullable().optional(),
+      timezone: ianaTimezone.optional(),
+      quietStart: clockTime.nullable().optional(),
+      quietEnd: clockTime.nullable().optional(),
       batchMinutes: batchMinutes.optional(),
     })
     .nullable()
@@ -153,9 +157,7 @@ export const preferencesPatch = z.object({
   hiddenRoutineRuns: shape.hiddenRoutineRuns.nullable(),
   mainSuggestionDismissed: shape.mainSuggestionDismissed.nullable(),
 });
-// --- Main assistant ---
-export const timezone = z.string().max(100).refine(validTimezone, "Choose a valid timezone.");
-// --- End main assistant ---
+export const timezone = ianaTimezone;
 
 export const learningSettingsBody = z
   .object({ autoApply: z.boolean(), sharePersonalMemory: z.boolean().optional() })

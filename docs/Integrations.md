@@ -51,7 +51,7 @@ does not delete snapshots already sent.
 
 ## Remote MCP presets
 
-The official defaults were verified on October 1, 2026:
+Official remote MCP endpoints:
 
 - GitHub: `https://api.githubcopilot.com/mcp/`. Append `readonly` to limit exposed
   tools. A scoped personal access token works without a host OAuth application.

@@ -1,0 +1,21 @@
+{
+  "budgets": {
+    ".agents/tools/README.md": 450,
+    "AGENTS.md": 350,
+    "README.md": 1650,
+    "docs/AvatarShapes.md": 850,
+    "docs/Dependencies.md": 850,
+    "docs/Hosting.md": 3300,
+    "docs/HouseholdExperience.md": 2550,
+    "docs/Integrations.md": 950,
+    "docs/MacLink.md": 2450,
+    "docs/PasswordsAndLogins.md": 850,
+    "docs/SharedComputer.md": 1500,
+    "docs/native-api.md": 20650,
+    "ios/README.md": 2050,
+    "ios/tools/README.md": 100,
+    "mac/README.md": 1150,
+    "mac/Sandbox/README.md": 500
+  },
+  "excluded": ["docs/HarnessAssessment.md", "ios/Parity.md"]
+}

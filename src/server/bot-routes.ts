@@ -48,15 +48,23 @@ export class BotDirectory {
   forget(botId: string) {
     this.details.delete(botId);
   }
-  /** nativeAvatar means Hermes keeps profile metadata, the avatar and the Talk voice; otherwise this app's store does. */
-  decorate(bot: Bot, nativeAvatar = false): Bot {
+  /** Omit another member's personal provider account id/label when returning bot details. */
+  private redactCredential(bot: Bot, viewerId?: string): Bot {
+    if (!bot.credential) return bot;
+    const stored = this.store.managedBots.getCredential(bot.credential.id);
+    if (!stored?.ownerId || stored.ownerId === viewerId) return bot;
+    const { credential: _, ...rest } = bot;
+    return rest;
+  }
+  /** nativeAvatar means the runtime keeps profile metadata, the avatar and the Talk voice; otherwise this app's store does. */
+  decorate(bot: Bot, nativeAvatar = false, viewerId?: string): Bot {
     const useNativeAvatar =
       bot.capabilities?.avatarMetadata?.supported ??
       (asksForNativeHarness(bot.harness) ? false : nativeAvatar);
     const voice = useNativeAvatar
       ? (bot.voice ?? this.store.presentations.voice(bot.id))
       : (this.store.presentations.voice(bot.id) ?? bot.voice);
-    const { voice: _, ...rest } = bot;
+    const { voice: _, ...rest } = this.redactCredential(bot, viewerId);
     return {
       ...rest,
       ...this.store.presentations.presentation(bot.id),
@@ -72,6 +80,7 @@ export class BotDirectory {
         availableMcpServers,
         enabledTools,
         enabledSkills,
+        credential,
         ...bot
       }) => bot,
     );
@@ -82,7 +91,7 @@ export class BotDirectory {
     for (const id of this.details.keys()) if (!ids.has(id)) this.details.delete(id);
     const reads = this.store.notifications.chatReads(userId);
     const rows = bots
-      .map((bot) => this.decorate(bot, nativeAvatar))
+      .map((bot) => this.decorate(bot, nativeAvatar, userId))
       .filter((bot) => visible(bot, userId))
       .map((bot) => withUnread(bot, reads.get(bot.id)));
     if (lean) return this.lean(rows);
@@ -95,6 +104,7 @@ export class BotDirectory {
           const detail = this.decorate(
             this.remember(await this.runtime.botDetail(bot.id)),
             nativeAvatar,
+            userId,
           );
           // The runtime's detail does not name itself; the roster row does.
           const { harness, capabilities } = bot;
@@ -111,8 +121,12 @@ export class BotDirectory {
             this.details.delete(bot.id);
             return undefined;
           }
-          // Undefined configuration keys in Hermes's lean rows must not erase saved settings.
-          return { ...this.details.get(bot.id), ...this.lean([bot])[0] };
+          // Undefined configuration keys in lean rows must not erase saved settings.
+          const cached = this.details.get(bot.id);
+          return {
+            ...(cached ? this.redactCredential(cached, userId) : undefined),
+            ...this.lean([bot])[0],
+          };
         }
       }),
     );
@@ -242,7 +256,11 @@ export function installBotRoutes(
         return bot;
       });
       roster.forget();
-      return directory.decorate(directory.remember(bot), await nativeAvatar(bot.id));
+      return directory.decorate(
+        directory.remember(bot),
+        await nativeAvatar(bot.id),
+        signedIn(req).id,
+      );
     },
   );
   apiRoute(app, "GET /bots/:id", {}, async (req) => {
@@ -251,7 +269,11 @@ export function installBotRoutes(
       ? await runtime.botDetail(botId)
       : (await runtime.listBots()).find((bot) => bot.id === botId);
     if (!value) throw httpError(404, "Bot not found");
-    return directory.decorate(directory.remember(value), await nativeAvatar(botId));
+    return directory.decorate(
+      directory.remember(value),
+      await nativeAvatar(botId),
+      signedIn(req).id,
+    );
   });
   apiRoute(app, "PATCH /bots/:id", { ...configurable, body: botSaveRequest }, async (req, body) => {
     const { confirmPrivate, confirmMainCleared, ...input } = body;
@@ -295,7 +317,7 @@ export function installBotRoutes(
     } finally {
       roster.forget();
     }
-    return directory.decorate(directory.remember(bot), await nativeAvatar(bot.id));
+    return directory.decorate(directory.remember(bot), await nativeAvatar(bot.id), userId);
   });
   apiRoute(app, "DELETE /bots/:id", {}, async (req) => {
     await requireCapability("botConfiguration", req.params.id);

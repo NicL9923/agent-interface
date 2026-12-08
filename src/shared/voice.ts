@@ -34,7 +34,7 @@ export const VOICE_MIMES = new Set([
 /** Window event the composer sends when recording starts, so a reply being read aloud stops. */
 export const STOP_SPEECH = "agent-interface:stop-speech";
 
-/** Live Talk: OpenAI Realtime voices. src/hermes/voice.py VOICES must match TALK_VOICES. */
+/** Live Talk: OpenAI Realtime voices. */
 export const TALK_VOICES = [
   "alloy",
   "ash",

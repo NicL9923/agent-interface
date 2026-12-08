@@ -426,7 +426,7 @@ enum ModelNames {
     }
     guard name.range(of: #"^(claude-(opus|sonnet|haiku|fable)|gemini|grok|composer)-\d"#, options: [.regularExpression, .caseInsensitive]) != nil else { return slug }
     var dotted = name
-    if let range = dotted.range(of: #"^(claude-[a-zA-Z]+-\d+)-(\d{1,2})(?=-|\[|$)"#, options: .regularExpression) {
+    if let range = dotted.range(of: #"^(claude-[a-zA-Z]+-\d+)-(\d{1,2})(?=-|\[|$)"#, options: [.regularExpression, .caseInsensitive]) {
       let matched = String(dotted[range]), cut = matched.lastIndex(of: "-")!
       dotted.replaceSubrange(range, with: String(matched[..<cut]) + "." + String(matched[matched.index(after: cut)...]))
     }
