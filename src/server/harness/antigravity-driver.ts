@@ -36,7 +36,7 @@ import {
   watchAntigravityPromptOutcome,
   type AntigravityTurnFailure,
 } from "./antigravity-outcome.js";
-import { checkVendorKey, reasoningInfo } from "./driver.js";
+import { checkVendorKey, isModelImageMime, reasoningInfo } from "./driver.js";
 import type {
   HarnessAttachment,
   HarnessAuthContext,
@@ -342,7 +342,7 @@ async function configureSession(
 }
 
 async function attachmentBlock(attachment: HarnessAttachment): Promise<AcpObject> {
-  if (attachment.mime.startsWith("image/")) {
+  if (isModelImageMime(attachment.mime)) {
     const data = await readFile(attachment.path, "base64");
     return { type: "image", mimeType: attachment.mime, data };
   }

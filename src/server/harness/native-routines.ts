@@ -4,7 +4,7 @@ import { excerpt } from "../../shared/event-copy.js";
 import type { ManagedBotRecord } from "../../shared/harness.js";
 import { isSilentAnswer } from "../../shared/main-assistant.js";
 import type { RoutineRunStatus } from "../../shared/routine-runs.js";
-import type { Routine } from "../../shared/types.js";
+import type { FileRef, Routine } from "../../shared/types.js";
 import { roomLeaks } from "../collaboration.js";
 import { formatRoutineSchedule, parseNativeSchedule } from "../native-routine-schedule.js";
 import { NativeScheduler } from "../scheduler.js";
@@ -34,6 +34,7 @@ export interface NativeRoutinesServiceOptions {
     signal: AbortSignal,
     modelOverride?: string | null,
     providerOverride?: string | null,
+    onArtifacts?: (files: FileRef[]) => void,
   ) => Promise<string>;
   deliverToGroup: (
     roomId: string,
@@ -106,10 +107,13 @@ export function createNativeRoutinesService({
     };
   }
 
+  const runArtifacts = new Map<string, FileRef[]>();
+
   async function runRoutinePrompt(
     routine: NativeRoutine,
     promptText: string,
     signal: AbortSignal,
+    onArtifacts?: (files: FileRef[]) => void,
   ): Promise<string> {
     const bot = requireBot(routine.botId);
     const meta = store.nativeRoutines.getMeta(routine.id);
@@ -141,12 +145,13 @@ export function createNativeRoutinesService({
       signal,
       routine.modelOverride,
       meta.provider ?? null,
+      onArtifacts,
     );
   }
 
   const scheduler = new NativeScheduler(store.nativeRoutines, {
     tickIntervalMs: 15_000,
-    executeRun: async (routine, _run, signal) => {
+    executeRun: async (routine, run, signal) => {
       const bot = requireBot(routine.botId);
       const cwd = await cwdFor(bot);
       let scriptOutput = "";
@@ -166,13 +171,32 @@ export function createNativeRoutinesService({
       const promptText = scriptOutput
         ? `[Script output for routine "${routine.name}"]\n${scriptOutput}\n\n${routine.prompt}`
         : routine.prompt;
-      return runRoutinePrompt(routine, promptText, signal);
+      try {
+        return await runRoutinePrompt(routine, promptText, signal, (files) => {
+          if (files.length) {
+            if (runArtifacts.size > 32) {
+              for (const id of runArtifacts.keys()) {
+                if (!store.nativeRoutines.isRunRunning(id)) runArtifacts.delete(id);
+              }
+            }
+            runArtifacts.set(run.id, files);
+          }
+        });
+      } catch (error) {
+        runArtifacts.delete(run.id);
+        throw error;
+      }
     },
     onDeliver: async (routine, run, outputText) => {
+      const files = runArtifacts.get(run.id);
+      runArtifacts.delete(run.id);
       const trimmed = redactText(routine.botId, outputText).trim();
-      if (!trimmed || isSilentAnswer(trimmed)) return false;
+      const visibleText = !trimmed || isSilentAnswer(trimmed) ? "" : trimmed;
+      if (!visibleText && !files?.length) return false;
       const at = new Date().toISOString();
-      const text = `[Cron delivery: ${routine.name}]\n\n${trimmed}`;
+      const text = visibleText
+        ? `[Cron delivery: ${routine.name}]\n\n${visibleText}`
+        : `[Cron delivery: ${routine.name}]`;
       store.transcripts.appendMessages(
         routine.botId,
         [
@@ -180,6 +204,7 @@ export function createNativeRoutinesService({
             id: `routine-run-${run.id}`,
             role: "assistant",
             text,
+            ...(files?.length ? { files } : {}),
             createdAt: at,
             origin: {
               kind: "scheduled",
@@ -192,6 +217,7 @@ export function createNativeRoutinesService({
         runtimeId,
       );
       onDelivered(routine.botId);
+      if (!visibleText) return true;
       const presentationFor = (botId: string) => {
         const managed = getBot(botId);
         if (!managed) return undefined;
@@ -221,7 +247,7 @@ export function createNativeRoutinesService({
         deliverToGroup(roomId, {
           routineId: routine.id,
           routineName: routine.name,
-          text: trimmed,
+          text: visibleText,
         });
       }
       return true;
@@ -362,17 +388,20 @@ export function createNativeRoutinesService({
       const run = store.nativeRoutines.listRuns(routineId).find((item) => item.id === resultId);
       if (!run) throw new NotFound("Routine output not found.");
       const text = run.outputText ?? run.error ?? "";
+      const files = store.transcripts.getMessageFiles(bot.id, `routine-run-${run.id}`);
       return {
-        messages: text
-          ? [
-              {
-                id: `routine-output-${run.id}`,
-                role: "assistant",
-                text,
-                createdAt: new Date(run.finishedAt ?? run.startedAt).toISOString(),
-              },
-            ]
-          : [],
+        messages:
+          text || files?.length
+            ? [
+                {
+                  id: `routine-output-${run.id}`,
+                  role: "assistant",
+                  text,
+                  ...(files?.length ? { files } : {}),
+                  createdAt: new Date(run.finishedAt ?? run.startedAt).toISOString(),
+                },
+              ]
+            : [],
         previewOnly: false,
       };
     },
@@ -386,6 +415,7 @@ export function createNativeRoutinesService({
     },
 
     stop() {
+      runArtifacts.clear();
       return scheduler.stop();
     },
   };

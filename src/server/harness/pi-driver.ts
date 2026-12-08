@@ -16,7 +16,7 @@ import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
 
 import type { ModelProvider, ReasoningLevel } from "../../shared/types.js";
-import { launchEnvironment } from "./driver.js";
+import { isModelImageMime, launchEnvironment } from "./driver.js";
 import type {
   HarnessAuthContext,
   HarnessDriver,
@@ -1148,7 +1148,7 @@ async function buildPromptPayload(input: HarnessTurnInput): Promise<{
   const files: string[] = [];
   for (const attachment of input.attachments ?? []) {
     files.push(`- ${attachment.name} (${attachment.mime}): ${attachment.path}`);
-    if (attachment.mime.startsWith("image/")) {
+    if (isModelImageMime(attachment.mime)) {
       const bytes = await readFile(attachment.path);
       images.push({ type: "image", data: bytes.toString("base64"), mimeType: attachment.mime });
     }

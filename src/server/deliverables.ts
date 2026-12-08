@@ -32,45 +32,57 @@ export function extractDeliverables(
 ): DeliverableItem[] {
   const items: DeliverableItem[] = [];
   const seenFiles = new Set<string>();
+  const replyByRun = new Map<string, string>();
+  for (const message of messages) {
+    if (message.role === "assistant" && message.runId && !message.interim) {
+      replyByRun.set(message.runId, message.id);
+    }
+  }
   for (let index = messages.length - 1; index >= 0; index--) {
     const message = messages[index];
-    if (message.role !== "assistant") continue;
-    const views = inlineViewsFromText(message.text);
-    views.forEach((doc, viewIndex) => {
-      items.push({
-        id: `view:${botId}:${message.id}:${viewIndex}`,
-        kind: "view",
-        botId,
-        botName,
-        messageId: message.id,
-        createdAt: message.createdAt ?? null,
-        title: doc.title,
-        subtitle: "Interactive view",
-        inlineDoc: doc,
+    if (message.role !== "assistant" && message.role !== "tool") continue;
+    if (message.role === "assistant") {
+      const views = inlineViewsFromText(message.text);
+      views.forEach((doc, viewIndex) => {
+        items.push({
+          id: `view:${botId}:${message.id}:${viewIndex}`,
+          kind: "view",
+          botId,
+          botName,
+          messageId: message.id,
+          createdAt: message.createdAt ?? null,
+          title: doc.title,
+          subtitle: "Interactive view",
+          inlineDoc: doc,
+        });
       });
-    });
-    const cards = replyCardsFromText(message.text);
-    for (const card of cards) {
-      if (card.type === "form") continue;
-      items.push({
-        id: `card:${botId}:${message.id}:${card.id}`,
-        kind: "card",
-        botId,
-        botName,
-        messageId: message.id,
-        createdAt: message.createdAt ?? null,
-        title: card.title,
-        subtitle:
-          card.type === "email"
-            ? card.subject || "Email draft"
-            : card.type === "event"
-              ? "Calendar event"
-              : card.type === "itinerary"
-                ? `Itinerary · ${card.items.length} items`
-                : `Checklist · ${card.items.length} items`,
-        card,
-      });
+      const cards = replyCardsFromText(message.text);
+      for (const card of cards) {
+        if (card.type === "form") continue;
+        items.push({
+          id: `card:${botId}:${message.id}:${card.id}`,
+          kind: "card",
+          botId,
+          botName,
+          messageId: message.id,
+          createdAt: message.createdAt ?? null,
+          title: card.title,
+          subtitle:
+            card.type === "email"
+              ? card.subject || "Email draft"
+              : card.type === "event"
+                ? "Calendar event"
+                : card.type === "itinerary"
+                  ? `Itinerary · ${card.items.length} items`
+                  : `Checklist · ${card.items.length} items`,
+          card,
+        });
+      }
     }
+    const targetMessageId =
+      message.role === "tool" && message.runId
+        ? (replyByRun.get(message.runId) ?? message.id)
+        : message.id;
     for (const file of message.files ?? []) {
       if (seenFiles.has(file.id)) continue;
       seenFiles.add(file.id);
@@ -79,7 +91,7 @@ export function extractDeliverables(
         kind: "file",
         botId,
         botName,
-        messageId: message.id,
+        messageId: targetMessageId,
         createdAt: message.createdAt ?? null,
         title: file.name,
         subtitle: file.mime,

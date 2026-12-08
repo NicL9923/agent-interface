@@ -26,7 +26,7 @@ import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import type { ModelProvider } from "../../shared/types.js";
 import { AcpRpcError, AcpStdio, acpRecord, deferred } from "./json-rpc-stdio.js";
-import { checkVendorKey, launchEnvironment } from "./driver.js";
+import { checkVendorKey, isModelImageMime, launchEnvironment } from "./driver.js";
 import { otherHarnessUser } from "./process-spawn.js";
 import type {
   HarnessAttachment,
@@ -248,7 +248,7 @@ async function configureSession(
 }
 
 async function attachmentBlock(attachment: HarnessAttachment): Promise<AcpObject> {
-  if (attachment.mime.startsWith("image/")) {
+  if (isModelImageMime(attachment.mime)) {
     const data = await readFile(attachment.path, "base64");
     return { type: "image", mimeType: attachment.mime, data };
   }

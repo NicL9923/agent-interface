@@ -24,6 +24,7 @@ import {
   type Bot,
   type BotInput,
   type Capability,
+  type FileRef,
   type Inflight,
   type HarnessOption,
   type Message,
@@ -151,6 +152,8 @@ type ActiveTurn = {
   rawText: string;
   rawReasoning: string;
   tools: Map<string, ToolCall>;
+  artifacts: Map<string, FileRef>;
+  unattachedArtifacts: Set<string>;
   questions: Map<string, PendingQuestion>;
   activity: Activity;
   terminal?: Terminal;
@@ -317,6 +320,7 @@ export function createHarnessRuntime({
   const rosterWatchers = new Set<() => void>();
   const deleting = new Set<string>();
   const preparations = new Map<string, Set<Promise<void>>>();
+  const oneShotArtifacts = new Map<string, FileRef[]>();
   const primaryCooldownUntil = new Map<string, number>();
   const bootId = randomUUID();
   let closed = false;
@@ -802,7 +806,27 @@ export function createHarnessRuntime({
           ? redactText(botId, turn.rawReasoning)
           : store.secrets.redactStreamForBot(botId, turn.rawReasoning);
     }
-    const reply: Message = { ...turn.reply, id: `harness-reply-${turn.runId}` };
+    const remainingArtifacts = [...turn.unattachedArtifacts]
+      .map((artifactId) => turn.artifacts.get(artifactId))
+      .filter((file): file is FileRef => file !== undefined);
+    turn.unattachedArtifacts.clear();
+    const fallbackFiles = remainingArtifacts.length
+      ? remainingArtifacts
+      : !turn.reply.text && !turn.reply.reasoning && turn.artifacts.size
+        ? [...turn.artifacts.values()]
+        : [];
+    const replyFiles = fallbackFiles.length
+      ? [
+          ...new Map(
+            [...(turn.reply.files ?? []), ...fallbackFiles].map((file) => [file.id, file]),
+          ).values(),
+        ]
+      : turn.reply.files;
+    const reply: Message = {
+      ...turn.reply,
+      id: `harness-reply-${turn.runId}`,
+      ...(replyFiles?.length ? { files: replyFiles } : {}),
+    };
     const unfinishedTools = [...turn.tools.values()]
       .filter(({ status }) => status === "running")
       .map((tool) =>
@@ -813,7 +837,10 @@ export function createHarnessRuntime({
           error: "Tool execution ended before it reported a result.",
         }),
       );
-    appendForTurn(turn, [...unfinishedTools, ...(reply.text || reply.reasoning ? [reply] : [])]);
+    appendForTurn(turn, [
+      ...unfinishedTools,
+      ...(reply.text || reply.reasoning || reply.files?.length ? [reply] : []),
+    ]);
     if (kind === "completed") {
       // Only a completed turn proves the live session took in this turn's memory, task, and
       // missed-message deltas. A failed or interrupted one leaves them to be sent again.
@@ -876,7 +903,7 @@ export function createHarnessRuntime({
     }
   }
 
-  function toolMessage(turn: ActiveTurn, toolCall: ToolCall): Message {
+  function toolMessage(turn: ActiveTurn, toolCall: ToolCall, matchedFiles?: FileRef[]): Message {
     return {
       id: `harness-tool-${turn.runId}-${toolCall.id}`,
       role: "tool",
@@ -884,9 +911,37 @@ export function createHarnessRuntime({
       text: toolCall.result ?? toolCall.error ?? "",
       toolName: toolCall.name,
       toolCall,
+      ...(matchedFiles?.length ? { files: matchedFiles } : {}),
       ...(turn.handoffOrigin && { origin: turn.handoffOrigin }),
       createdAt: toolCall.startedAt ?? toolCall.completedAt,
     };
+  }
+
+  function recordArtifact(input: {
+    botId: string;
+    sessionKey?: string;
+    scheduled?: boolean;
+    file: FileRef;
+  }) {
+    if (input.sessionKey && oneShotArtifacts.has(input.sessionKey)) {
+      const list = oneShotArtifacts.get(input.sessionKey)!;
+      if (!list.some(({ id }) => id === input.file.id)) list.push(input.file);
+      return;
+    }
+    const turn = active(input.botId);
+    if (!turn || turn.stopping) return;
+    // Bot-to-bot handoff turns run on the active session with `scheduled: true`, so match by
+    // `sessionKey` rather than rejecting `scheduled: true`. Require a matching `sessionId`
+    // whenever `sessionKey` is present so pooled group sessions never attach to a chat turn.
+    if (input.sessionKey) {
+      if (!turn.sessionId || turn.sessionId !== input.sessionKey) return;
+    } else if (input.scheduled === true) {
+      return;
+    }
+    if (!turn.artifacts.has(input.file.id)) {
+      turn.artifacts.set(input.file.id, input.file);
+      turn.unattachedArtifacts.add(input.file.id);
+    }
   }
 
   function tryResumeFallback(turn: ActiveTurn): boolean {
@@ -1017,8 +1072,28 @@ export function createHarnessRuntime({
           completedAt: now(),
         };
         turn.tools.set(event.callId, tool);
-        const message = toolMessage(turn, tool);
-        const previous = turn.messages.findIndex(({ id }) => id === message.id);
+        const matchedFiles: FileRef[] = [];
+        if (turn.unattachedArtifacts.size) {
+          const output = event.output ?? tool.result ?? "";
+          for (const artifactId of [...turn.unattachedArtifacts]) {
+            if (output.includes(artifactId)) {
+              const file = turn.artifacts.get(artifactId);
+              if (file) matchedFiles.push(file);
+              turn.unattachedArtifacts.delete(artifactId);
+            }
+          }
+        }
+        const messageId = `harness-tool-${turn.runId}-${tool.id}`;
+        const previous = turn.messages.findIndex(({ id }) => id === messageId);
+        const existingFiles = previous >= 0 ? turn.messages[previous]?.files : undefined;
+        const attachedFiles = matchedFiles.length
+          ? [
+              ...new Map(
+                [...(existingFiles ?? []), ...matchedFiles].map((file) => [file.id, file]),
+              ).values(),
+            ]
+          : existingFiles;
+        const message = toolMessage(turn, tool, attachedFiles);
         if (previous < 0) turn.messages.push(message);
         else turn.messages[previous] = message;
         appendForTurn(turn, [message]);
@@ -1096,6 +1171,14 @@ export function createHarnessRuntime({
           "# Tasks & external actions",
           "- For multi-step background work, create and update a tracked task via `task_create` / `task_update`. When work is ready for sign-off, set status to `ready_for_review` with a clear summary; only a household member can mark a task done.",
           "- Before executing any irreversible external side effect (sending an email or message, deleting external data, publishing publicly, making a payment, or modifying external records), call `action_confirm` with the exact target and fields and wait for approval.",
+        ].join("\n"),
+      );
+      baseSections.push(
+        [
+          "# Files & artifacts",
+          "- To share a file with the user, call `file_share` with either a `path` inside your workspace directory or UTF-8 text `content` with a `name` (for larger or binary files, write the file in your workspace first and pass `path`).",
+          "- `file_share` and `image_generate` return a signed `file` reference with a `/api/files/...` `url` and automatically add the file to the conversation's Artifacts panel and reply file chips.",
+          "- Link shared files in your reply with Markdown `[filename](url)` (or embed generated or shared images inline with `![alt](url)`). Never link raw local filesystem paths because household members cannot open them from the app.",
         ].join("\n"),
       );
     }
@@ -1255,15 +1338,21 @@ export function createHarnessRuntime({
     promptText: string,
     signal: AbortSignal,
     target: LaunchTarget,
+    onArtifacts?: (files: FileRef[]) => void,
   ): Promise<string> {
     const cwd = await cwdFor(bot);
     const turnId = `${sessionKeyPrefix}-${randomUUID()}`;
     const sessionKey = `${sessionKeyPrefix}-${randomUUID()}`;
+    const collectedArtifacts: FileRef[] = [];
+    oneShotArtifacts.set(sessionKey, collectedArtifacts);
     const rawMcpServers = target.driver.capabilities.supportsMcp
       ? await prepareMcpServersFor(bot)
       : undefined;
     // A cancel (such as deleting the assistant) that lands before the session opens must not open one.
-    signal.throwIfAborted();
+    if (signal.aborted) {
+      oneShotArtifacts.delete(sessionKey);
+      signal.throwIfAborted();
+    }
     const { mcpServers, revoke: revokeMcp } = materializeMcpServers(rawMcpServers, sessionKey, {
       scheduled: true,
     });
@@ -1285,6 +1374,7 @@ export function createHarnessRuntime({
         fullPermissions: true,
       });
     } catch (error) {
+      oneShotArtifacts.delete(sessionKey);
       revokeMcp();
       throw error;
     }
@@ -1329,8 +1419,10 @@ export function createHarnessRuntime({
       }
       signal.throwIfAborted();
       if (failure) throw new Error(failure);
+      if (collectedArtifacts.length) onArtifacts?.([...collectedArtifacts]);
       return redactText(bot.id, text.trim());
     } finally {
+      oneShotArtifacts.delete(sessionKey);
       revokeMcp();
       await session.close().catch(() => undefined);
     }
@@ -1343,22 +1435,31 @@ export function createHarnessRuntime({
     signal: AbortSignal,
     modelOverride?: string | null,
     providerOverride?: string | null,
+    onArtifacts?: (files: FileRef[]) => void,
   ): Promise<string> {
     if (!modelOverride && !providerOverride && isPrimaryInCooldown(bot)) {
       const target = resolveFallback(bot);
-      if (target) return executeOneShotOn(bot, sessionKeyPrefix, promptText, signal, target);
+      if (target)
+        return executeOneShotOn(bot, sessionKeyPrefix, promptText, signal, target, onArtifacts);
     }
     try {
       const driver = requireDriver(bot);
       const { env, unset } = resolveCredentialEnv(credentialFor(bot), bot.harness);
-      const result = await executeOneShotOn(bot, sessionKeyPrefix, promptText, signal, {
-        driver,
-        model: modelOverride ?? bot.model,
-        provider: providerOverride ?? (bot.provider || undefined),
-        env,
-        unset,
-        osUser: effectiveOsUserFor(bot),
-      });
+      const result = await executeOneShotOn(
+        bot,
+        sessionKeyPrefix,
+        promptText,
+        signal,
+        {
+          driver,
+          model: modelOverride ?? bot.model,
+          provider: providerOverride ?? (bot.provider || undefined),
+          env,
+          unset,
+          osUser: effectiveOsUserFor(bot),
+        },
+        onArtifacts,
+      );
       if (!modelOverride && !providerOverride) clearPrimaryCooldown(bot);
       return result;
     } catch (error) {
@@ -1366,7 +1467,7 @@ export function createHarnessRuntime({
       if (!modelOverride && !providerOverride) notePrimaryFailure(bot, errorText(error));
       const target = resolveFallback(bot);
       if (!target) throw error;
-      return executeOneShotOn(bot, sessionKeyPrefix, promptText, signal, target);
+      return executeOneShotOn(bot, sessionKeyPrefix, promptText, signal, target, onArtifacts);
     }
   }
 
@@ -1895,6 +1996,8 @@ export function createHarnessRuntime({
       rawReasoning: "",
       activity: { state: "thinking", runId, updatedAt: startedAt },
       tools: new Map(),
+      artifacts: new Map(),
+      unattachedArtifacts: new Set(),
       questions: new Map(),
     };
     coordinator.reserve(botId, turn);
@@ -2703,6 +2806,13 @@ export function createHarnessRuntime({
     },
     computer: resolvedComputer,
     setDefaultMcpServers,
+    workspaceDirFor: (botId: string) => cwdFor(requireBot(botId)),
+    trackBotWork<T>(botId: string, work: () => Promise<T>): Promise<T> {
+      assertOpen();
+      if (deleting.has(botId) || !getBot(botId)) throw missingBot();
+      return trackPreparation(botId, work());
+    },
+    recordArtifact,
     start,
     notifyHandoffChanged,
     close() {
@@ -2760,6 +2870,14 @@ export function createHarnessRuntime({
       signal: AbortSignal,
     ): Promise<CodeInputOutcome>;
     setDefaultMcpServers(provider: (bot: ManagedBotRecord) => HarnessMcpServerSpec[]): void;
+    workspaceDirFor(botId: string): Promise<string>;
+    trackBotWork<T>(botId: string, work: () => Promise<T>): Promise<T>;
+    recordArtifact(input: {
+      botId: string;
+      sessionKey?: string;
+      scheduled?: boolean;
+      file: FileRef;
+    }): void;
     start(): number;
     notifyHandoffChanged(botId: string): void;
   };

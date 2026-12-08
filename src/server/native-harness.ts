@@ -16,6 +16,7 @@ import {
 import { createNativeComputerService } from "./harness/native-computer.js";
 import { createProviderAccounts, type ProviderAccountsService } from "./provider-accounts.js";
 import { createProviderUpdater } from "./provider-updates.js";
+import { createArtifactMcpTools } from "./mcp/artifact-tools.js";
 import { createComputerMcpTools } from "./mcp/computer-tools.js";
 import { createConfirmationMcpTools } from "./mcp/confirmation-tools.js";
 import { createMacMcpTools, type MacLinkRelay } from "./mcp/mac-tools.js";
@@ -200,7 +201,26 @@ export async function composeServerRuntime({
   const computer = harnessRuntime.computer!;
   runtimeScope.addFinalizer(() => computer.close());
   try {
+    const artifactsDir = join(config.nativeHarness.workspaceRoot, "artifacts");
+    const onArtifactCreated: NonNullable<
+      Parameters<typeof createWildbotsMcpServer>[0]["onArtifactCreated"]
+    > = ({ context, file }) => {
+      harnessRuntime.recordArtifact({
+        botId: context.botId,
+        sessionKey: context.sessionKey,
+        scheduled: context.scheduled,
+        file,
+      });
+    };
     const extraToolProviders: McpToolProvider[] = [
+      createArtifactMcpTools({
+        outputDir: artifactsDir,
+        files,
+        resolveWorkspaceDir: (botId) => harnessRuntime.workspaceDirFor(botId),
+        redactForBot: (botId, text) => store.secrets.redactForBot(botId, text),
+        trackPreparation: (botId, work) => harnessRuntime.trackBotWork(botId, work),
+        onArtifactCreated,
+      }),
       memoryToolProvider(store.memory, (ownerId) => listOwnerPersonalBots(store, ownerId)),
       createTranscriptMcpTools({
         transcripts: store.transcripts,
@@ -244,11 +264,12 @@ export async function composeServerRuntime({
         harnessRuntime.requestSecret({ botId: context.botId, name, prompt }, signal),
       onMessageBot: ({ source, targetBotId, message }) =>
         harnessRuntime.deliverBotMessage({ sourceBotId: source.botId, targetBotId, message }),
+      onArtifactCreated,
       ...(openAiImageKey
         ? {
             imageGeneration: {
               apiKey: openAiImageKey,
-              outputDir: join(config.nativeHarness.workspaceRoot, "artifacts"),
+              outputDir: artifactsDir,
               files,
             },
           }
