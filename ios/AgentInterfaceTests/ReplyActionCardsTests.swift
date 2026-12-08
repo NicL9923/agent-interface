@@ -255,9 +255,6 @@ final class ReplyActionCardsTests: XCTestCase {
     for row in vectors.modelNames {
       XCTAssertEqual(ModelNames.format(row.slug), row.formatted, row.slug)
     }
-    XCTAssertEqual(ModelNames.display(name: "Custom Label", slug: "claude-opus-5-5"), "Custom Label")
-    XCTAssertEqual(ModelNames.display(name: "  ", slug: "Claude-Opus-5-5"), "Claude Opus 5.5")
-    XCTAssertEqual(ModelNames.display(name: nil, slug: "claude-opus-5-5"), "Claude Opus 5.5")
   }
 
   func testChecklistAndItineraryProgressFormattingMatchesTheWeb() throws {

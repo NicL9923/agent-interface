@@ -35,6 +35,7 @@ import {
   type SubmissionReceipt,
   type ToolCall,
   botIdFor,
+  validBotId,
 } from "../../shared/types.js";
 import type { TalkSession, TalkVoice, VoiceAudio, VoiceTranscript } from "../../shared/voice.js";
 import type { HarnessFallbackConfig } from "../config.js";
@@ -120,7 +121,6 @@ const submissionConflict = () => new Conflict(submissionConflictMessage, "submis
 const now = () => new Date().toISOString();
 const supported = (value: boolean) => ({ supported: value });
 const userMessageId = (item: { id: string }) => `harness-user-${item.id}`;
-const validBotId = (id: string) => /^[a-z0-9_-]+$/.test(id) && !/\s/.test(id);
 const vendorEnvironment = VENDOR_KEY_ENVIRONMENT;
 const MAX_BOT_HANDOFF_HOPS = 3;
 const HANDOFF_DEPTH_RE = /^handoff:d(\d+):/;
@@ -432,9 +432,7 @@ export function createHarnessRuntime({
 
   const credentialRevisions = new Map<string, number>();
   const credentialRevisionFor = (credential: CredentialRecord | undefined) =>
-    credential
-      ? `${credential.id}:${credential.updatedAt}:${credentialRevisions.get(credential.id) ?? 0}`
-      : undefined;
+    credential ? `${credential.id}:${credentialRevisions.get(credential.id) ?? 0}` : undefined;
 
   function resolveCredentialEnv(
     credential: CredentialRecord,

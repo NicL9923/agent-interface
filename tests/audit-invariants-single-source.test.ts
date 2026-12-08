@@ -34,7 +34,7 @@ import {
   type CredentialRecord,
 } from "../src/shared/harness.js";
 import { isSilentAnswer } from "../src/shared/main-assistant.js";
-import { displayModelName, formatModelSlugName } from "../src/shared/model-name.js";
+import { formatModelSlugName } from "../src/shared/model-name.js";
 import { resolveProviderIconKey } from "../src/shared/provider-icon.js";
 import {
   defaultPreferences,
@@ -714,15 +714,32 @@ describe("audit invariants and single-source regressions", () => {
       "reply-1",
       "reply-2",
     ]);
+
+    // Unknown or deleting source bots must fail closed on bot-to-bot handoff delivery.
+    await expect(
+      runtime.deliverBotMessage({
+        sourceBotId: "deleted-bot",
+        targetBotId: bot.id,
+        message: "hello",
+      }),
+    ).rejects.toMatchObject({ statusCode: 404, code: "assistant_not_found" });
   });
 
-  it("saves bot_presentation as private before runtime.saveBot on POST /api/channels", async () => {
+  it("saves bot_presentation as private before runtime.saveBot, copies avatar, and blocks name collisions on POST /api/channels", async () => {
     let presentationInsideSaveBot: { shared?: boolean; ownerId?: string } | undefined;
     let storeRef!: Store;
+    const customAvatar = {
+      mode: "geometric" as const,
+      shape: "hex" as const,
+      color: "#1084FE",
+      eyes: "oval" as const,
+      accessory: "none" as const,
+    };
     const runtime = fakeRuntime({
       close: async () => {},
       listBots: async () => [
         { id: "sage", name: "Sage", model: "m", shared: false, ownerId: "ada", activity: "idle" },
+        { id: "taken", name: "Taken", model: "m", shared: false, ownerId: "sam", activity: "idle" },
       ],
       botDetail: async () => ({
         id: "sage",
@@ -752,8 +769,26 @@ describe("audit invariants and single-source regressions", () => {
     cleanups.push(() => built.app.close());
 
     const ada = signIn(built.store, origin, "ada");
-    built.store.presentations.savePresentation("sage", { shared: false, ownerId: "ada" });
+    built.store.presentations.savePresentation("sage", {
+      shared: false,
+      ownerId: "ada",
+      avatar: customAvatar,
+    });
+    built.store.presentations.savePresentation("taken", { shared: false, ownerId: "sam" });
     built.store.personalState.savePreferences("ada", { ...defaultPreferences, mainBotId: "sage" });
+
+    // Colliding with another member's assistant returns 409 without touching their presentation.
+    const collision = await built.app.inject({
+      method: "POST",
+      url: "/api/channels",
+      headers: ada,
+      payload: { topic: "taken" },
+    });
+    expect(collision.statusCode).toBe(409);
+    expect(built.store.presentations.presentation("taken")).toEqual({
+      shared: false,
+      ownerId: "sam",
+    });
 
     const res = await built.app.inject({
       method: "POST",
@@ -763,6 +798,12 @@ describe("audit invariants and single-source regressions", () => {
     });
     expect(res.statusCode).toBe(200);
     expect(presentationInsideSaveBot).toEqual({ shared: false, ownerId: "ada" });
+    expect(built.store.presentations.presentation("medical")).toEqual({
+      shared: false,
+      ownerId: "ada",
+      avatar: customAvatar,
+    });
+    expect(res.json().bot.avatar).toEqual(customAvatar);
   });
 
   it("rejects invalid routine timezone and quiet-hours inputs at the API boundary", async () => {
@@ -864,7 +905,6 @@ describe("audit invariants and single-source regressions", () => {
     for (const row of vectors.modelNames) {
       expect(formatModelSlugName(row.slug), row.slug).toBe(row.formatted);
     }
-    expect(displayModelName("  ", "Claude-Opus-5-5")).toBe("Claude Opus 5.5");
     for (const row of vectors.providerIcons) {
       expect(
         resolveProviderIconKey(row.provider ?? undefined, row.harness ?? undefined),

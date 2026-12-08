@@ -23,9 +23,3 @@ export function formatModelSlugName(slug: string): string {
       .join(" ")
   );
 }
-
-/** Prefer a non-empty server display name, otherwise format the model slug consistently. */
-export function displayModelName(name: string | undefined | null, slug: string): string {
-  const trimmed = name?.trim();
-  return trimmed ? trimmed : formatModelSlugName(slug);
-}

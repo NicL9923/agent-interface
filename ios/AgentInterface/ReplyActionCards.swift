@@ -432,11 +432,6 @@ enum ModelNames {
     }
     return prefix + dotted.split(separator: "-", omittingEmptySubsequences: false).map { $0.prefix(1).uppercased() + $0.dropFirst() }.joined(separator: " ")
   }
-  /// Prefer a non-empty server display name, otherwise format the model slug consistently.
-  static func display(name: String?, slug: String) -> String {
-    let trimmed = (name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-    return trimmed.isEmpty ? format(slug) : trimmed
-  }
 }
 
 extension ConversationTurn {

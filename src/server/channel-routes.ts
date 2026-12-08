@@ -102,6 +102,8 @@ export function installChannelRoutes(
         ...(mainPresentation.avatar ? { avatar: mainPresentation.avatar } : {}),
       };
       const created = await serialDelivery(store, async () => {
+        if (await roster.has(id))
+          throw httpError(409, "An assistant with this name already exists. Choose another name.");
         await assertRoutinesStayPrivate(runtime, store, userId, id, nextPresentation);
         const prior = store.presentations.presentation(id);
         const version = store.presentations.swapPresentation(id, prior, nextPresentation);
@@ -115,7 +117,10 @@ export function installChannelRoutes(
         if (bot.id !== id) {
           if (version !== false) store.presentations.restorePresentation(id, version, prior);
           store.presentations.savePresentation(bot.id, nextPresentation);
+        } else if (mainPresentation.avatar) {
+          store.presentations.savePresentation(bot.id, nextPresentation);
         }
+        roster.forget();
         return bot;
       });
       store.memory.setSharedPersonalMemoryEnabled(created.id, true);
@@ -125,7 +130,6 @@ export function installChannelRoutes(
         ownerId: userId,
         topic: topic.replace(/^#+/, "").trim() || topic,
       });
-      roster.forget();
       const channel: TopicChannel = {
         botId: record.botId,
         parentBotId: record.parentBotId,

@@ -683,7 +683,7 @@ export function createProviderAccounts({
       input: UpdateProviderAccountInput,
     ): Promise<ProviderAccount> {
       let credential = managedAccount(id, actor);
-      const label = input.label?.trim().slice(0, 120);
+      const label = input.label?.trim().slice(0, MAX_ACCOUNT_LABEL);
       if (input.label !== undefined && !label) throw new InvalidInput("Enter a name.");
       if (input.apiKey !== undefined && credentialSourceOf(credential) !== "stored_key")
         throw new InvalidInput("Only a stored API key can be replaced.");
