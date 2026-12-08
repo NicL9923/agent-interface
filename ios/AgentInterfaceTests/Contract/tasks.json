@@ -1,0 +1,22 @@
+{
+  "request": "GET /api/tasks",
+  "response": {
+    "tasks": [
+      {
+        "id": "00000000-0000-4000-8000-000000000001",
+        "botId": "household",
+        "title": "Compare grocery prices",
+        "notes": "Check Market and Co-op weekly ads.",
+        "status": "ready_for_review",
+        "summary": "Co-op is $14 cheaper this week.",
+        "sourceMessageId": null,
+        "createdBy": "bot:household",
+        "createdAt": "2026-10-01T12:00:00.000Z",
+        "updatedAt": "2026-10-01T12:00:00.000Z",
+        "completedAt": null,
+        "completedBy": null,
+        "botName": "Household"
+      }
+    ]
+  }
+}

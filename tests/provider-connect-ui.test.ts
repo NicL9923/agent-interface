@@ -229,6 +229,38 @@ describe("ProviderConnectDialog", () => {
     expect(onConnected).not.toHaveBeenCalled();
     expect(container.textContent).toContain("Codex CLI could not start device-code login.");
   });
+
+  it("hides isolated CLI sign-in for Antigravity while keeping host sign-in and API key options", async () => {
+    vi.mocked(api).mockResolvedValue({
+      ...overview,
+      methods: [
+        {
+          harness: "antigravity",
+          displayName: "Antigravity",
+          vendor: "google",
+          cliAvailable: true,
+          cliVersion: "1.0.0",
+          sources: ["cli_login", "stored_key", "host_env"],
+          defaultEnvVar: "GEMINI_API_KEY",
+          hostLoginDetected: true,
+          hostLoginLabel: "nic@example.com",
+        },
+      ],
+    });
+    await act(async () =>
+      root.render(
+        createElement(ProviderConnectDialog, {
+          harness: "antigravity",
+          onClose: vi.fn(),
+          onConnected: vi.fn(),
+        }),
+      ),
+    );
+    expect(container.textContent).toContain("Use existing Antigravity sign-in");
+    expect(container.textContent).toContain("API key");
+    expect(container.textContent).not.toContain("Sign in to a separate");
+    expect(container.textContent).not.toContain("Start sign-in");
+  });
 });
 
 describe("ProviderAccountsPanel", () => {

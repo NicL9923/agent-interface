@@ -1,6 +1,7 @@
-import type { EarlierFiles } from "./history";
-import { continueOrigins, isConversationReply, messageOrigin } from "./message-origin";
-import type { FileRef, Message, MessageOrigin } from "./types";
+import type { EarlierFiles } from "./history.js";
+import { continueOrigins, isConversationReply, messageOrigin } from "./message-origin.js";
+import type { FileRef, Message, MessageOrigin } from "./types.js";
+import { normalizeMime } from "./uploads.js";
 
 /**
  * Which files a conversation holds and which reply each one came with. The Artifacts panel and the
@@ -20,16 +21,22 @@ const rasterTypes = new Set([
   "image/bmp",
 ]);
 const textTypes = new Set(["text/plain", "text/markdown", "text/csv", "application/json"]);
-const audioTypes = new Set([
+export const AUDIO_MIME_TYPES = [
   "audio/mpeg",
   "audio/mp4",
   "audio/ogg",
   "audio/wav",
   "audio/x-wav",
+  "audio/wave",
   "audio/webm",
   "audio/flac",
-]);
-const videoTypes = new Set(["video/mp4", "video/webm", "video/ogg"]);
+  "audio/m4a",
+  "audio/x-m4a",
+  "audio/aac",
+  "audio/mp3",
+] as const;
+const audioTypes = new Set<string>(AUDIO_MIME_TYPES);
+const videoTypes = new Set(["video/mp4", "video/webm", "video/ogg", "video/quicktime"]);
 /**
  * Exact MIME types safe to serve inline with `X-Content-Type-Options: nosniff`.
  * Explicitly excludes active document formats such as HTML, SVG, XML, and JavaScript.
@@ -41,9 +48,176 @@ export const SAFE_INLINE_MIME_TYPES: ReadonlySet<string> = new Set([
   ...audioTypes,
   ...videoTypes,
 ]);
+/**
+ * Extension-to-MIME map aligned with `src/server/mcp/artifact-tools.ts` and `ios/AgentInterface/Artifacts.swift`.
+ * Code and plain config formats map to `text/plain` so both clients open their syntax-highlighted
+ * text preview (which selects the language from the filename extension). Active formats such as
+ * HTML and SVG keep their true MIME type so clients refuse inline preview and the file route
+ * serves them as safe downloads (`application/octet-stream` + `attachment`).
+ */
+export const ARTIFACT_MIME_BY_EXTENSION: Readonly<Record<string, string>> = {
+  // Raster images
+  png: "image/png",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  webp: "image/webp",
+  gif: "image/gif",
+  avif: "image/avif",
+  bmp: "image/bmp",
+  ico: "image/x-icon",
+  // Active image/document formats (never previewed or served inline)
+  svg: "image/svg+xml",
+  html: "text/html",
+  htm: "text/html",
+  xml: "application/xml",
+  plist: "application/xml",
+  // Text, structured data, and source code
+  md: "text/markdown",
+  markdown: "text/markdown",
+  csv: "text/csv",
+  json: "application/json",
+  jsonc: "application/json",
+  json5: "application/json",
+  geojson: "application/json",
+  txt: "text/plain",
+  log: "text/plain",
+  tsv: "text/plain",
+  yml: "text/plain",
+  yaml: "text/plain",
+  toml: "text/plain",
+  ini: "text/plain",
+  cfg: "text/plain",
+  conf: "text/plain",
+  sh: "text/plain",
+  bash: "text/plain",
+  zsh: "text/plain",
+  py: "text/plain",
+  js: "text/plain",
+  mjs: "text/plain",
+  cjs: "text/plain",
+  jsx: "text/plain",
+  ts: "text/plain",
+  mts: "text/plain",
+  cts: "text/plain",
+  tsx: "text/plain",
+  swift: "text/plain",
+  rs: "text/plain",
+  go: "text/plain",
+  java: "text/plain",
+  kt: "text/plain",
+  kts: "text/plain",
+  rb: "text/plain",
+  php: "text/plain",
+  c: "text/plain",
+  h: "text/plain",
+  cpp: "text/plain",
+  cc: "text/plain",
+  cxx: "text/plain",
+  hpp: "text/plain",
+  css: "text/plain",
+  scss: "text/plain",
+  less: "text/plain",
+  sql: "text/plain",
+  diff: "text/plain",
+  patch: "text/plain",
+  ics: "text/plain",
+  vcf: "text/plain",
+  // Documents
+  pdf: "application/pdf",
+  rtf: "application/rtf",
+  docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+  // Audio
+  mp3: "audio/mpeg",
+  m4a: "audio/mp4",
+  ogg: "audio/ogg",
+  wav: "audio/wav",
+  webm: "audio/webm",
+  flac: "audio/flac",
+  // Video
+  mp4: "video/mp4",
+  ogv: "video/ogg",
+  mov: "video/quicktime",
+  // Archives
+  zip: "application/zip",
+  gz: "application/gzip",
+  tgz: "application/gzip",
+  tar: "application/x-tar",
+};
+
+export const ARTIFACT_LANGUAGE_BY_EXTENSION: Readonly<Record<string, string>> = {
+  ts: "typescript",
+  mts: "typescript",
+  cts: "typescript",
+  tsx: "typescript",
+  js: "javascript",
+  mjs: "javascript",
+  cjs: "javascript",
+  jsx: "javascript",
+  json: "json",
+  jsonc: "json",
+  json5: "json",
+  py: "python",
+  swift: "swift",
+  rs: "rust",
+  go: "go",
+  java: "java",
+  kt: "kotlin",
+  kts: "kotlin",
+  rb: "ruby",
+  php: "php",
+  c: "c",
+  h: "c",
+  cpp: "cpp",
+  cc: "cpp",
+  cxx: "cpp",
+  hpp: "cpp",
+  css: "css",
+  scss: "css",
+  less: "css",
+  html: "xml",
+  htm: "xml",
+  xml: "xml",
+  svg: "xml",
+  plist: "xml",
+  yml: "yaml",
+  yaml: "yaml",
+  toml: "ini",
+  ini: "ini",
+  sh: "bash",
+  bash: "bash",
+  zsh: "bash",
+  sql: "sql",
+  diff: "diff",
+  patch: "diff",
+  md: "markdown",
+  markdown: "markdown",
+};
+
+/** Determines a highlight.js language from a file's extension or MIME type. */
+export function artifactLanguage(file: Pick<FileRef, "name" | "mime">): string | undefined {
+  const dot = file.name.lastIndexOf(".");
+  if (dot > 0 && dot < file.name.length - 1) {
+    const ext = file.name.slice(dot + 1).toLowerCase();
+    if (Object.hasOwn(ARTIFACT_LANGUAGE_BY_EXTENSION, ext))
+      return ARTIFACT_LANGUAGE_BY_EXTENSION[ext];
+  }
+  const mime = normalizeMime(file.mime);
+  if (mime === "application/json") return "json";
+  if (mime === "text/markdown") return "markdown";
+  return undefined;
+}
+
+/** Whether a text artifact should offer a Markdown Preview / Source toggle. */
+export function isMarkdownArtifact(file: Pick<FileRef, "name" | "mime">): boolean {
+  const mime = normalizeMime(file.mime);
+  return mime === "text/markdown" || /\.(?:md|markdown)$/i.test(file.name);
+}
+
 /** Exact types only: HTML is not text and SVG is not an image, so neither previews as one. */
 export function fileKind(file: Pick<FileRef, "mime">): FileKind {
-  const mime = file.mime.split(";", 1)[0]!.trim().toLowerCase();
+  const mime = normalizeMime(file.mime);
   if (rasterTypes.has(mime)) return "image";
   if (textTypes.has(mime)) return "text";
   if (mime === "application/pdf") return "document";

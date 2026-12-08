@@ -4,6 +4,16 @@ export type NativeHarnessKind = (typeof NATIVE_HARNESS_KINDS)[number];
 export const HARNESS_KINDS = NATIVE_HARNESS_KINDS;
 export type HarnessKind = (typeof HARNESS_KINDS)[number];
 
+/** Normalizes harness identifiers and legacy aliases (`claude`, `agy`) to a canonical `NativeHarnessKind`. */
+export function normalizeHarnessId(id: string | undefined): NativeHarnessKind | undefined {
+  if (!id) return undefined;
+  const trimmed = id.trim().toLowerCase();
+  if (trimmed === "agy" || trimmed === "antigravity") return "antigravity";
+  if (trimmed === "claude" || trimmed === "claude-code") return "claude-code";
+  if (trimmed === "codex" || trimmed === "grok" || trimmed === "pi") return trimmed;
+  return undefined;
+}
+
 /** True when a harness identifier is present. */
 export const asksForNativeHarness = (harness: unknown) =>
   typeof harness === "string" && harness.trim().length > 0;
@@ -63,7 +73,17 @@ export const PROVIDER_METHOD_DEFAULTS: Record<NativeHarnessKind, ProviderMethodD
   },
 };
 
-export type CredentialHealthState = "connected" | "signed_out" | "invalid" | "unavailable";
+/** True when a harness supports interactive sign-in into a per-account isolated CLI home. */
+export const supportsIsolatedCliLogin = (harness: NativeHarnessKind): boolean =>
+  harness !== "pi" && harness !== "antigravity";
+
+export const CREDENTIAL_HEALTH_STATES = [
+  "connected",
+  "signed_out",
+  "invalid",
+  "unavailable",
+] as const;
+export type CredentialHealthState = (typeof CREDENTIAL_HEALTH_STATES)[number];
 
 export function credentialSourceOf(
   credential: Pick<CredentialRecord, "kind" | "source" | "envVar">,

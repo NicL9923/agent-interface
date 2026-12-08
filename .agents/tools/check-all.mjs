@@ -2,7 +2,7 @@
 /**
  * Run this repository's full check battery the same way in every worktree.
  *
- * The command is `.agents/tools/check-all`. It runs typecheck, lint, format, test, build and e2e in that order,
+ * The command is `.agents/tools/check-all`. It runs typecheck, lint, format, docs, test, build and e2e in that order,
  * stops at the first failure unless told to keep going, and prints one summary table.
  *
  * Around the checks it handles:
@@ -34,9 +34,24 @@ import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import { FAST_CHECKS } from "../../scripts/check-parallel.mjs";
 
 export const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
-export const CHECKS = ["typecheck", "lint", "format", "test", "build", "e2e"];
+export const FAST_CHECK_NAMES = {
+  typecheck: "typecheck",
+  lint: "lint",
+  "format:check": "format",
+  "check:docs": "docs",
+  test: "test",
+  "build:client": "build",
+};
+export const CHECKS = ["typecheck", "lint", "format", "docs", "test", "build", "e2e"];
+for (const script of FAST_CHECKS) {
+  const mapped = FAST_CHECK_NAMES[script];
+  if (!mapped || !CHECKS.includes(mapped)) {
+    throw new Error(`check-all.mjs CHECKS is missing FAST_CHECKS script ${JSON.stringify(script)}`);
+  }
+}
 export const HEAVY = new Set(["test", "e2e"]);
 export const NEEDS = { e2e: "build" };
 export const COUNTED = new Set(["test", "build", "e2e"]);
@@ -787,6 +802,7 @@ export async function runBattery(
     typecheck: ["pnpm", "run", "typecheck"],
     lint: ["pnpm", "run", "lint"],
     format: ["pnpm", "run", "format:check"],
+    docs: ["pnpm", "run", "check:docs"],
     test: ["pnpm", "test"],
     build: ["pnpm", "run", skipBuildTypecheck ? "build:client" : "build"],
   };

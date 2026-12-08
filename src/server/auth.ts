@@ -14,6 +14,14 @@ import { SESSION_MAX_AGE_MS } from "../shared/session.js";
 // credential on this code alone, never on a bare 401.
 const signInRequired = { error: "Sign in required", code: "session_expired" };
 export const hash = (value: string) => createHash("sha256").update(value).digest("hex");
+export const secureCookie = (config: Pick<Config, "production" | "origin">) =>
+  config.production || new URL(config.origin).protocol === "https:";
+export const localDevUser = (member: "one" | "two"): User => ({
+  id: `local-${member}`,
+  email: `${member}@localhost.invalid`,
+  name: member === "one" ? "Local member one" : "Local member two",
+});
+export const authCredentialBody = z.string().min(1).max(20000);
 declare module "fastify" {
   interface FastifyRequest {
     user: User | null;
@@ -130,7 +138,7 @@ export async function installAuth(
     if (confirmedAt) store.accounts.confirmSession(hash(value), confirmedAt);
     reply.setCookie("session", value, {
       httpOnly: true,
-      secure: config.production || new URL(config.origin).protocol === "https:",
+      secure: secureCookie(config),
       sameSite: "strict",
       path: "/",
       maxAge: SESSION_MAX_AGE_MS / 1000,
@@ -146,9 +154,10 @@ export async function installAuth(
   app.post("/api/auth/google", async (req, reply) => {
     if (!config.googleClientId)
       return reply.code(503).send({ error: "Google sign-in is not configured" });
-    const credential = (req.body as { credential?: unknown })?.credential;
-    if (typeof credential !== "string")
-      return reply.code(400).send({ error: "Missing Google credential" });
+    const parsed = z.object({ credential: authCredentialBody }).safeParse(req.body);
+    if (!parsed.success)
+      return reply.code(400).send({ error: "Missing or invalid Google credential" });
+    const { credential } = parsed.data;
     try {
       const payload = await googleIdentity(credential);
       if (
@@ -175,16 +184,14 @@ export async function installAuth(
   app.post("/api/auth/local", async (req, reply) => {
     if (!config.localDevAuth || !loopback(req.ip))
       return reply.code(403).send({ error: "Local development sign-in is disabled" });
-    const member = (req.body as { member?: unknown })?.member === "two" ? "two" : "one";
-    return signIn(
-      {
-        id: `local-${member}`,
-        email: `${member}@localhost.invalid`,
-        name: member === "one" ? "Local member one" : "Local member two",
-      },
-      reply,
-      Date.now(),
-    );
+    const parsed = z
+      .object({ member: z.enum(["one", "two"]).optional() })
+      .strict()
+      .optional()
+      .safeParse(req.body);
+    if (!parsed.success) return reply.code(400).send({ error: "Invalid local development member" });
+    const member = parsed.data?.member ?? "one";
+    return signIn(localDevUser(member), reply, Date.now());
   });
   app.post("/api/auth/confirm", async (req, reply) => {
     const user = signedIn(req),
@@ -193,7 +200,7 @@ export async function installAuth(
       return reply.code(403).send({ error: "Confirm your identity in the web app" });
     const body = z
       .union([
-        z.object({ credential: z.string().min(1).max(20000) }).strict(),
+        z.object({ credential: authCredentialBody }).strict(),
         z.object({ member: z.enum(["one", "two"]) }).strict(),
       ])
       .parse(req.body);

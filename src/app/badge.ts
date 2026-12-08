@@ -1,10 +1,22 @@
 import { useEffect } from "react";
-import type { Bot } from "../shared/types";
-import { isUnread, type ReadThrough } from "./unread";
+import type { Bot, Conversation } from "../shared/types";
+import {
+  badgeCount as sharedBadgeCount,
+  decisionStates,
+  isUnread,
+  type ReadThrough,
+} from "../shared/unread";
 
 const APP_NAME = "WildBots";
-/** Activity that means an assistant waits on a person: an approval, a question, or a secure request. */
-const deciding = new Set(["waiting", "blocked"]);
+
+export { decisionStates };
+
+/** Whether the open conversation holds pending decisions (approvals, questions, or confirmations). */
+export function hasPendingDecisions(
+  conversation: Pick<Conversation, "attention" | "confirmations"> | null | undefined,
+): boolean {
+  return (conversation?.attention?.length ?? 0) + (conversation?.confirmations?.length ?? 0) > 0;
+}
 
 /**
  * The app badge: chats home marks unread, plus assistants waiting on a decision that are not
@@ -14,9 +26,19 @@ export function badgeCount(
   bots: readonly Bot[],
   shownBotId: string | undefined,
   readThrough: ReadThrough,
+  openConversation?: Pick<Conversation, "botId" | "attention" | "confirmations"> | null,
 ) {
-  return bots.filter((bot) => isUnread(bot, shownBotId, readThrough) || deciding.has(bot.activity))
-    .length;
+  const byId = new Map(bots.map((bot) => [bot.id, bot]));
+  const openPendingBotId =
+    openConversation && hasPendingDecisions(openConversation) ? openConversation.botId : undefined;
+  return sharedBadgeCount(
+    [...bots],
+    (botId) => {
+      const bot = byId.get(botId);
+      return !!bot && isUnread(bot, shownBotId, readThrough);
+    },
+    (botId) => botId === openPendingBotId,
+  );
 }
 
 export function badgeTitle(count: number) {

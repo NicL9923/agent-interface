@@ -19,8 +19,8 @@ positions are scoped per server and account.
 
 ## iOS experience & platform features
 
-Shared household features (Today, Live Talk, memory, interactive replies, routines, automation,
-and inline views) are documented in [docs/HouseholdExperience.md](../docs/HouseholdExperience.md);
+Shared household features (Today, Live Talk, memory, interactive replies, routines, and inline
+views) are documented in [docs/HouseholdExperience.md](../docs/HouseholdExperience.md);
 shared desktop and terminal rules live in [docs/SharedComputer.md](../docs/SharedComputer.md).
 iOS-specific behavior:
 
@@ -47,20 +47,18 @@ iOS-specific behavior:
   `/native/terminal` in nonpersistent web views driven by the app's own keyboard (no autocorrect
   or smart quotes; one-shot Control, Escape, Tab, arrows, bracketed paste, clipboard menu,
   trackpad mode, zoom/recenter). Opening the terminal requires a terminal administrator confirmed
-  within the last 2 hours (`/api/auth/native/confirm`; sign-in counts). Assistant **System
-  terminal** cards offer **Copy**, **Open terminal** with a **Paste at prompt** bar (never
-  pressing Return or offering newlines/hidden characters), **Done**, and **Not now**. UI test
-  fixtures: `AGENT_INTERFACE_UI_TERMINAL=1` (plus `AGENT_INTERFACE_UI_TERMINAL_CONFIRMED=1`).
-- **Haptics:** Single thump on accepted send, soft success on finished reply in open chat, medium
-  tap on approval decision, error on refusal/failure. A send returning `turn: "none"` keeps the
-  draft, plays no haptic, and shows why; a steered send reads as added guidance.
+  within the last 2 hours (`/api/auth/native/confirm`; sign-in counts). UI test fixtures:
+  `AGENT_INTERFACE_UI_TERMINAL=1` (plus `AGENT_INTERFACE_UI_TERMINAL_CONFIRMED=1`).
+- **Haptics:** Single thump on accepted send, soft success on finished reply in open chat, error on
+  refusal/failure. A send returning `turn: "none"` keeps the draft, plays no haptic, and shows why;
+  a steered send reads as added guidance.
 - **Widgets, Live Activity & Focus:** The **Assistants** widget (Home/Lock Screen; configurable
-  assistant filter; interactive **Stop**, **Decline**, **Refresh** on Medium/Large) reads a
-  non-secret App Group snapshot (marked stale after 30 minutes, refreshed by 15-minute-throttled
-  background pushes and background refresh). One aggregate Live Activity shows working/waiting
-  assistants (push-to-start on iOS 18+, unlocked **Decline**/**Stop** on row 1). Notifications use
-  a Notification Service Extension for sender avatars (initials for portraits), Time Sensitive
-  approvals, per-assistant Focus filters, and `agentinterface://open?bot=ID` deep links.
+  assistant filter; interactive **Stop** and **Refresh** on Medium/Large) reads a non-secret App
+  Group snapshot (marked stale after 30 minutes, refreshed by 15-minute-throttled background pushes
+  and background refresh). One aggregate Live Activity shows working/waiting assistants
+  (push-to-start on iOS 18+, unlocked **Stop** on row 1). Notifications use a Notification Service
+  Extension for sender avatars (initials for portraits), per-assistant Focus filters, and
+  `agentinterface://open?bot=ID` deep links.
 - **Siri, Shortcuts, Spotlight & Handoff:** Shortcuts exposes **Open assistant**, **Ask
   assistant** (draft-only; queues up to 5 minutes during unsettled sends), **Open Today**,
   **Check on assistants** (refreshes snapshot >1 min old with 4 s timeout), **Run routine once**
@@ -74,8 +72,8 @@ iOS-specific behavior:
 - **iOS 26/27, iPadOS & watchOS:** Liquid Glass chrome (`GlassEffectContainer` / `.glassEffect`)
   on iOS 26+ with opaque transcripts; `.zoom` transitions on iOS 18+ for profile cards and
   attachments; iPadOS multi-window (`Cmd+Shift+D` Computer, `Cmd+Shift+N` second chat) and
-  `.draggable` replies/code/attachments; biometric gating (`LocalAuthentication`) for vault and
-  high-risk approvals (`Settings > Security & automation`, locking on background/account switch);
+  `.draggable` replies/code/attachments; biometric gating (`LocalAuthentication`) for vault
+  access (locking on background/account switch);
   `AgentInterfaceWatch` + `AgentInterfaceWatchWidgets` reusing `WidgetSnapshot` over
   `WatchConnectivity` with no tokens on Watch; on-device `FoundationModels` dictation cleanup,
   title suggestions, and Share snippet summaries; opt-in `AlarmKit` escalation on iOS 26+.
@@ -83,9 +81,8 @@ iOS-specific behavior:
   `roster`/`groups` streams with ETag 304 caching and fallback polling (see
   [docs/native-api.md](../docs/native-api.md)). Offline cache stores up to 5 chats (100 visible
   messages each, 2 MB total, 7 days max) in protected, backup-excluded files bound to server and
-  session, excluding secure prompts, approvals, tool output, reasoning, streaming text, and
-  credentials; sending stays disabled until revalidated, and sign-out/visibility loss clears
-  cached copies.
+  session, excluding secure prompts, tool output, reasoning, streaming text, and credentials;
+  sending stays disabled until revalidated, and sign-out/visibility loss clears cached copies.
 
 ## Build and test
 
@@ -140,8 +137,6 @@ xcodebuild -project ios/AgentInterface.xcodeproj \
   `AppStore` uses `@Observable` (`@ObservationIgnored` for bookkeeping; `ObservedChanges.swift`
   enforces observed property coverage). After adding Swift files, run
   `node ios/tools/generate-project.mjs`. Icon artwork comes from `ios/tools/render-icon.swift`.
-  Render surface evidence PNGs with `TEST_RUNNER_AGENT_INTERFACE_EVIDENCE_DIR=/path/to/output`
-  via `SystemSurfaceEvidenceTests`.
 
 ### Writing tests that do not race the app
 
@@ -157,9 +152,8 @@ prove absence, outlast a timer, or simulate latency, and must carry an `Absence`
 Select your development team and bundle ID in Xcode with Push Notifications enabled. Debug
 signing uses the `sandbox` APNs entitlement; Release uses `production` (must match the server's
 `APNS_ENVIRONMENT` and `APNS_TOPIC`). After sign-in, the app asks once in-app before requesting
-iOS notification permission, reconciles registration on foreground, and supports unlocked
-**Review**/**Decline** on approvals and **Reply** (draft-only) on finished replies. No signing
-credentials or provisioning profiles are checked in.
+iOS notification permission, reconciles registration on foreground, and supports **Reply**
+(draft-only) on finished replies. No signing credentials or provisioning profiles are checked in.
 
 ## Publish to household TestFlight
 
@@ -169,13 +163,14 @@ Run `node .agents/tools/publish-ios.mjs` on the Mac mini using private credentia
 
 One-time Apple setup:
 
-- Run `setup` to register `dev.agentinterface.ios` and its share, widget, and notification
-  service identifiers and enable **Associated Domains**.
-- In the Apple Developer portal, register `group.dev.agentinterface.shared` for all four
+- Run `setup` to register all 6 bundle identifiers (`dev.agentinterface.ios`, share, widget,
+  notification service, `dev.agentinterface.ios.watchkitapp`, and
+  `dev.agentinterface.ios.watchkitapp.widgets`) and enable **Associated Domains**.
+- In the Apple Developer portal, register `group.dev.agentinterface.shared` for all 6 target
   identifiers and enable **Time Sensitive Notifications** and **Communication Notifications** on
   `dev.agentinterface.ios` (not available via App Store Connect API).
 - Create the App Store Connect record (**WildBots Household**, SKU `wildbots-ios`, App Store
-  Connect ID `6823644380`), then run `prepare` to create/verify all four App Store profiles.
+  Connect ID `6823644380`), then run `prepare` to create/verify all 6 App Store profiles.
 
 To ship a build, bump `CURRENT_PROJECT_VERSION` (and `MARKETING_VERSION` if needed) in
 `ios/tools/generate-project.mjs`, run `node ios/tools/generate-project.mjs`, commit, run the

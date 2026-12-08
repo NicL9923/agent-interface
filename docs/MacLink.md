@@ -79,11 +79,11 @@ Limits worth knowing:
 
 - Assistants run in the server's native harness runtime, under one Unix account unless
   per-owner isolation is on (see [Hosting](Hosting.md#per-owner--shared-unix-user-isolation-opt-in)).
-  A process on the server host that reads the link key can call the loopback endpoint
-  below as any assistant. Assistants' own tool calls take their identity from the MCP
-  session, not from arguments. The Mac still only serves your personal assistants' grants,
+  Assistants' `mac_*` tool calls go in-process through `MacBroker` over each session's localhost
+  `wildbots` MCP server, taking their assistant identity from the MCP session rather than from tool
+  arguments. The Mac still only serves your personal assistants' grants,
   and its activity log and unattended notifications show every action, but the assistant
-  name is not proof of which agent asked. See [Shared computer](SharedComputer.md) for the
+  name is not proof of which agent asked on a shared OS account. See [Shared computer](SharedComputer.md) for the
   same boundary.
 - Anything an assistant can read it can send elsewhere, through its own replies or
   the network. Grant narrow folders.
@@ -101,9 +101,8 @@ The app server needs one dedicated link key. It grants only Mac actions.
 3. Restart the service. Without the key the server reports Mac links as unavailable and
    the `mac_*` tools do not appear.
 
-The assistants' tools call the link broker inside the server and do not use the key. The
-key also guards the loopback endpoint described under
-[Server loopback endpoint](#server-loopback-endpoint).
+The assistants' `mac_*` tools call the in-process `MacBroker` directly through each session's
+localhost `wildbots` MCP server (`src/server/mcp/wildbots-mcp.ts`) and do not use the key.
 
 ## Protocol, version 1
 
@@ -193,23 +192,18 @@ Mac refuses argument names an action does not take, and a result too large for a
 `in_progress`, `uncertain`, `permission_needed`, `screen_locked`,
 `invalid_arguments`, `sandbox_unavailable`, `failed`.
 
-### Server loopback endpoint
+### In-process broker and server error codes
 
-`POST /api/agent-link/mac` accepts a request from another process on the same host, on the app's loopback address, with
-`Authorization: Bearer <MAC_LINK_KEY>`. The server accepts only a loopback peer
-with no `Origin`, `Cookie`, `Forwarded` or `X-Forwarded-*` header, and compares the
-key in constant time. The body is
-`{"invocationId":"…","assistantId":"patch","scheduled":false,"device":"…"?,"action":"…","args":{…}}`.
-`assistantId` is the assistant making the request.
-`action` is `list` or one of the actions above.
+Assistants invoke Mac actions through the localhost `wildbots` MCP server
+(`src/server/mcp/wildbots-mcp.ts`), which binds each session's `botId` and calls the in-process
+`MacBroker` (`src/server/mac-link.ts`) directly. No external HTTP loopback endpoint is exposed.
 
-The response is `200 {"ok":true,"value":…}` or `200 {"ok":false,"error":{"code","message",…}}`.
-Server error codes: `link_unavailable`, `assistant_not_personal`, `no_mac`,
-`choose_mac` (with `macs`), `mac_offline` (with `lastSeenAt`), `not_allowed`,
-`unattended_not_allowed`, `mac_busy`, and `uncertain` when the Mac disconnected or
-timed out and did not report back before the deadline, so the action may have run.
-A dropped connection keeps the call waiting for the Mac to reconnect and resend its
-result until the deadline. The server never sends an invocation twice.
+Server error codes returned by `MacBroker`: `link_unavailable`, `assistant_not_personal`,
+`no_mac`, `choose_mac` (with `macs`), `mac_offline` (with `lastSeenAt`), `not_allowed`,
+`unattended_not_allowed`, `mac_busy`, and `uncertain` when the Mac disconnected or timed out and
+did not report back before the deadline, so the action may have run. A dropped connection keeps
+the call waiting for the Mac to reconnect and resend its result until the deadline. The server
+never sends an invocation twice.
 
-`list` returns the person's Macs with `name`, `online`, `lastSeenAt`, `paused`,
+`mac_list` returns the person's Macs with `name`, `online`, `lastSeenAt`, `paused`,
 `screenLocked`, the folders, and what this assistant may do on each.

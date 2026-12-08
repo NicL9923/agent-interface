@@ -14,7 +14,10 @@ export type ErrorCode =
   | "draft_conflict"
   | "file_too_large"
   // Linking a Mac: see docs/MacLink.md.
+  | "confirmation_expired"
   | "confirmation_required"
+  | "direct_route_refused"
+  | "link_auth_required"
   | "link_unavailable"
   | "mac_limit"
   | "mac_not_found"

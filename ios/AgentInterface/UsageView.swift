@@ -63,7 +63,7 @@ struct UsageView: View {
   }
 
   private func windowRow(_ window: UsageWindow) -> some View {
-    let phrase = window.resetsAt.map { AccountUsage.resetPhrase($0, now: clock.now) }.flatMap { $0.isEmpty ? nil : $0 } ?? window.detail
+    let phrase = AccountUsage.windowSubtitle(resetsAt: window.resetsAt, detail: window.detail, now: clock.now)
     return VStack(alignment: .leading, spacing: 6) {
       HStack(alignment: .firstTextBaseline) {
         Text(window.label).font(.subheadline.weight(.medium))

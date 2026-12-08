@@ -404,20 +404,16 @@ assistant's routine may post only in rooms nobody else can open, in practice roo
 owner's personal assistants (400 with `code: "private_recipients"`). An error that names a room you cannot
 open is replaced whole with "Couldn't post in a group chat you can't open.", and one that names an assistant you cannot see is hidden as private.
 A save merges your rooms with the routine's stored rooms when the save runs. Anything that
-lets a routine deliver checks every room its delivery names
-(`src/server/delivery-targets.ts`): `deliver` and `failure_deliver`, `room:<id>`,
-`room:<id>@<profile>` as the same room, and `origin` delivery into the room a job
-came from. That includes rooms you cannot see. The places it applies: a save that leaves it enabled,
-`PATCH /api/routines/:id/state` with `enabled: true`, `POST /api/routines/:id/run`, and creating,
-changing or turning on an event trigger for it. If a room would expose the routine, these answer 409
-with `code: "routine_rooms"`. If the rooms, the routine or a trigger's routine cannot be read, they answer
+lets a routine deliver checks every room in its `roomIds` (including rooms you cannot see) on a
+save that leaves it enabled, `PATCH /api/routines/:id/state` with `enabled: true`, and
+`POST /api/routines/:id/run`. If a room would expose the routine, these answer 409
+with `code: "routine_rooms"`. If the rooms or routine cannot be read, they answer
 `code: "routine_rooms_unknown"`. When two assistants hold jobs with one ID, a save checks the
-named assistant's routine and a trigger its own assistant's, and `PATCH /api/routines/:id/state`,
+named assistant's routine, and `PATCH /api/routines/:id/state`,
 `POST /api/routines/:id/run` and `DELETE /api/routines/:id` act on the one you can see;
 a running trial blocks changes only to its own assistant's routine, a deletion answers 404 and deletes
 nothing if that assistant's copy is gone by the time it runs, and routine recipients are kept per assistant, answering 409 with `code: "routine_ambiguous"`
-when you can see two. Pausing,
-saving a paused routine and turning a trigger off always go ahead. `PATCH /api/bots/:id` refuses a sharing change that
+when you can see two. Pausing and saving a paused routine always go ahead. `PATCH /api/bots/:id` refuses a sharing change that
 would let a routine post where people who cannot see its assistant read it, such as making an
 assistant personal while its routine posts in a room others can open, or sharing the last personal
 member of a room a personal routine posts in. `POST /api/bots` refuses the same way when a room
@@ -602,36 +598,6 @@ person decides whether to send again, and anything else means not sent yet.
 
 ## Approval scopes, recommended answers and steering
 
-**Approval choices.** A pending `Approval` may carry `choices`, the choices
-offered for that request in order (`once`, `session`, `always`, `deny`), plus
-`patterns`, the pattern keys a session or always grant covers (such as
-`recursive delete`), and `command`, the redacted command text.
-Without `choices` the request offers approve once or decline. The server
-leaves `always` out when `approval_settings` is unsupported, so no client can
-save a grant nobody could remove in the app, and the server refuses `always` there too.
-
-`POST /api/bots/:id/approvals/:approvalId` takes an optional `scope`: `once` (the
-default when absent), `session` (this conversation) or `always` (this assistant, from
-now on, in every conversation). `scope` is valid only with `decision: "approved"`.
-The server refuses an unoffered choice with 409 and
-`code: "approval_choice_unavailable"`, naming the choice. `always` saves each
-pattern to the assistant's `command_allowlist` and also grants the current session.
-Ask before sending `always` and name the patterns, since a pattern covers commands
-other than this one. A notification's Decline is unchanged and never carries a scope.
-An approval already decided or expired answers 409 with `code: "request_not_pending"`.
-When two members decide one approval at the same moment, only one decision runs
-at a time: the second waits for the first, then answers 409
-`request_not_pending` if the first was recorded, or is sent if the first failed. A
-409 therefore always means the approval is closed.
-
-**Always-allowed commands.**
-
-| Route                                              | Request and response                                                                                                                                                                                                      |
-| -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET /api/bots/:id/approval-settings`              | `{ "supported", "reason"?, "allowlist": [pattern], "mode": "manual" \| "smart" \| "off", "canManageAutoReview" }`                                                                                                         |
-| `DELETE /api/bots/:id/approval-settings/allowlist` | `{ "pattern" }`; any member who sees the assistant. Removes the pattern from the assistant's allowlist so it asks again at the next matching command. Answers the settings                                                |
-| `PUT /api/bots/:id/approval-settings`              | `{ "autoReview": true \| false }` sets `approvals.mode` to `smart` or `manual`. Integration administrators only (403, `approval_policy_forbidden`); 409 `approvals_off` when approvals are disabled. Answers the settings |
-
 **Recommended answers.** A clarify question may carry `multiple: true` and
 `recommended`, the index of the one option marked with a trailing
 ` (Recommended)`. Several marked options, or a suffix with nothing before it,
@@ -809,30 +775,29 @@ dropping it, when the person switches assistants or leaves: the web with a
 Web and native clients share these authenticated operations. See
 [Household experience](HouseholdExperience.md) for behavior and the card schema.
 
-| Method and route                                                     | Body or response                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| -------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET /api/today`                                                     | Canonical activity, pending decisions, paged recorded events, recent files, `generatedAt`, `frontier` and `hasMore`. The ETag leaves out `generatedAt`, so an unchanged recap answers 304 and the client keeps the body it has; show your own check time. With `pending=1`, an assistant whose read takes longer than 2 seconds is answered without: its item has `pending: true`, the roster's activity, no requests, and the files and reply of its last recap when nothing changed since; it is listed in `unavailableBots` too. Its read goes on, and a Today asked again within 5 seconds of it finishing takes that answer, so ask again soon. Without `pending=1`, as the installed iOS app asks, Today waits for every assistant                                                                                                                                                                                                                                                                                               |
-| `PUT /api/today/seen`                                                | `{ "seenAt": "LOADED_GENERATED_AT", "frontier": "LOADED_FRONTIER" }`; advances only the returned page                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| `GET /api/bots/:id/inference`, `PATCH /api/bots/:id/inference`       | Per-conversation `{ "reasoning": "none" \| "minimal" \| "low" \| "medium" \| "high" \| "xhigh" \| "max" \| "ultra", "speed": "normal" \| "auto" \| "fast" \| "ultrafast" }`. `PATCH` takes either field or both and answers 400 to any other word. `fast` and `ultrafast` answer 409 when unavailable for the active model. Returns the updated inference settings.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| `GET /api/bots/:id/memory`                                           | Assistant memory scope, document revisions, entries and character limits                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| `PATCH /api/bots/:id/memory/:target`                                 | `{ "revision": "SHA256", "entries": [{ "id": "EXISTING_ID", "text": "FACT" }] }`; target is `memory` or `user`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| `DELETE /api/bots/:id/memory/:target`                                | `{ "revision": "SHA256", "entryId": "EXISTING_ID" }`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| `POST /api/bots/:id/voice/transcribe`                                | Multipart `audio` field, maximum 8 MiB; returns a reviewable transcript                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| `POST /api/bots/:id/voice/speak`                                     | `{ "messageId": "COMPLETED_ASSISTANT_MESSAGE_ID" }`; returns a private, single-use audio URL                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| `PUT /api/bots/:id/voice`                                            | `{ "voice": "marin" }`, any OpenAI or xAI Grok voice in [src/shared/voice.ts](../src/shared/voice.ts); returns `{ "voice" }`. Absent `voice` defaults to `marin`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| `POST /api/bots/:id/talk/session`                                    | No body. Needs the `liveVoice` capability. Returns `{ "clientSecret", "expiresAt", "model", "voice", "provider"?, "wsUrl"?, "sessionUpdate"?, "sessionUpdateJson"? }` with `Cache-Control: no-store`; 429 for a second start within five seconds or past 20 an hour; 409 with the reason when live voice is unavailable; 503 when the voice provider is unavailable                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| `POST /api/bots/:id/talk/ask`                                        | `{ "requestId": "UUID", "request": "SPOKEN_TEXT", "heard"?: ["PROGRESS_LINE_ID"] }`; sends it as the caller's message and waits up to 20 seconds. Returns `{ "state": "done" \| "working" \| "needsApproval" \| "needsAnswer" \| "interrupted" \| "refused", "text"?, "progress"?: { "ids": [...], "text": "..." } }`. Repeat the same request ID while the state is `working`, `needsApproval`, or `needsAnswer`; it never sends twice. A `working` answer returns early when a new progress line exists for this request's turn not in `heard`; `progress.ids` lists all new IDs to append to `heard` (max 500 IDs, max 512 chars each; server stores none) and `progress.text` is the newest line (max 280 chars). When the answer exists, only the answer returns. Lines are scoped between the request's message and the next user message in the run                                                                                                                                                                             |
-| `GET` or `PUT /api/bots/:id/messages/:messageId/cards/:cardId/state` | `{ "checkedIds": ["ITEM_ID"], "notes": { "ITEM_ID": "PERSONAL_NOTE" } }`, private to the caller                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| `GET /api/routines/templates`                                        | Routine recipes                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| `POST /api/routines/preview`                                         | `{ "botId": "ID", "schedule": "CRON_OR_NATIVE_SCHEDULE" }`; actual timezone and upcoming runs                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| `POST /api/routines/:id/run`                                         | `{ "requestId": "UUID" }`; durable native trial receipt                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| `GET /api/routines/:id/runs/:requestId`                              | Exact trial result; rechecking does not execute another trial                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| `GET /api/groups/:id/log?since=CURSOR&state=1`                       | The group's events after `since`. `state=1` adds the room and its driver status as `state`, so an open group polls with one request. A `message.user` event sent through this app carries `sender: { "id": "USER_ID", "name": "NAME" }`; label others "Household member"                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| `GET /api/groups/:id`                                                | A routine's post is a `message.user` event whose `actor.id` starts with `cron:` (`cron-notice:` for a failed run's notice) and whose `actor.display_name` is the routine's name, which may start with an `[bot:ID] ` tag to drop; show it as the routine's post. Returns the room, its driver status, and `context: { "purpose", "notes", "routing": "everyone" or "lead", "lead_member_id" }`. `driver_status.member_activity` lists each assistant's live turn (`member_id`, `status` of queued, running or stopping, 0-based `round_index`, `started_at`, current `tool`), and `max_rounds` bounds a discussion                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| `POST /api/groups/:id/context`                                       | `{ "requestId": "UUID", "purpose": "TEXT", "notes": "TEXT", "leadMemberId": "MEMBER_ID" or null }`. Anyone who can open the room may save; null means every assistant answers a message that names no one. Purpose is at most 500 characters and trimmed notes at most 4,096 UTF-8 bytes. `GET /api/groups` reports `settings: true` where room settings are supported                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| `GET /api/usage/accounts?refresh=1`                                  | `{ "accounts": [...], "unavailableBots": [...] }`: plan limits and credits for the provider accounts the caller's visible assistants use, main provider and fallbacks, each account once. An account has `key` (a 32-character digest, never the credential), `provider`, `plan`, `windows` (`label`, `usedPercent` 0 to 100 or null, `resetsAt`, `detail`, `scope` of `account` or `model`), `details`, `unavailableReason`, `bankedResets`, `botIds` and `fallbackOnly`. The server keeps one answer for a minute, and a failed read for 15 seconds; `refresh=1` reads again once the answer is 15 seconds old. A read still running is shared                                                                                                                                                                                                                                                                                                                                                                                       |
-| `POST /api/usage/accounts/:key/reset`                                | `{ "confirmed": true, "requestId": "UUID", "force": false }`; spends one banked reset. Send it only after the person confirms. Keep the request ID until a 200 answer and reuse it to retry so a retry returns the recorded outcome, or `uncertain` if the process stopped before recording it, and never spends twice. `force: true` spends one before any account-wide limit is used up, which wastes most of it; ask again with that warning first. Returns `{ "status", "message", "availableCount", "windowsReset", "account"? }`, status one of `reset`, `nothing_to_reset`, `no_credit`, `already_redeemed`, `not_exhausted`, `no_credits_banked`, `unavailable`, `uncertain`. `message` is a fixed sentence per status. `availableCount` is null when the provider could not be asked after the reset; say nothing about the count then. Keep the request ID on `uncertain`. 404 for an account none of the caller's assistants uses, 409 for a provider without resets or while another reset for that account is in progress |
-| `GET /api/search?q=TEXT&botId=ID`                                    | `{ "hits": [...], "unavailableBots": [...] }`. `botId` is optional and searches only that assistant, answering 404 with `code: "assistant_not_found"` for one the person cannot see. A hit whose `sessionId` is the assistant's current session and that has a `messageId` can open the live chat with `GET /api/bots/:id/conversation?start=MESSAGE_ID`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| Method and route                                                     | Body or response                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| -------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /api/today`                                                     | Canonical activity, pending decisions, paged recorded events, recent files, `generatedAt`, `frontier` and `hasMore`. The ETag leaves out `generatedAt`, so an unchanged recap answers 304 and the client keeps the body it has; show your own check time. With `pending=1`, an assistant whose read takes longer than 2 seconds is answered without: its item has `pending: true`, the roster's activity, no requests, and the files and reply of its last recap when nothing changed since; it is listed in `unavailableBots` too. Its read goes on, and a Today asked again within 5 seconds of it finishing takes that answer, so ask again soon. Without `pending=1`, as the installed iOS app asks, Today waits for every assistant                                                                                                                   |
+| `PUT /api/today/seen`                                                | `{ "seenAt": "LOADED_GENERATED_AT", "frontier": "LOADED_FRONTIER" }`; advances only the returned page                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `GET /api/bots/:id/inference`, `PATCH /api/bots/:id/inference`       | Per-conversation `{ "reasoning": "none" \| "minimal" \| "low" \| "medium" \| "high" \| "xhigh" \| "max" \| "ultra", "speed": "normal" \| "auto" \| "fast" \| "ultrafast" }`. `PATCH` takes either field or both and answers 400 to any other word. `fast` and `ultrafast` answer 409 when unavailable for the active model. Returns the updated inference settings.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `GET /api/bots/:id/memory`                                           | Assistant memory scope, document revisions, entries and character limits                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `PATCH /api/bots/:id/memory/:target`                                 | `{ "revision": "SHA256", "entries": [{ "id": "EXISTING_ID", "text": "FACT" }] }`; target is `memory` or `user`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `DELETE /api/bots/:id/memory/:target`                                | `{ "revision": "SHA256", "entryId": "EXISTING_ID" }`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| `POST /api/bots/:id/voice/transcribe`                                | Multipart `audio` field, maximum 8 MiB; returns a reviewable transcript                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `POST /api/bots/:id/voice/speak`                                     | `{ "messageId": "COMPLETED_ASSISTANT_MESSAGE_ID" }`; returns a private, single-use audio URL                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `PUT /api/bots/:id/voice`                                            | `{ "voice": "marin" }`, any OpenAI or xAI Grok voice in [src/shared/voice.ts](../src/shared/voice.ts); returns `{ "voice" }`. Absent `voice` defaults to `marin`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `POST /api/bots/:id/talk/session`                                    | No body. Needs the `liveVoice` capability. Returns `{ "clientSecret", "expiresAt", "model", "voice", "provider"?, "wsUrl"?, "sessionUpdate"?, "sessionUpdateJson"? }` with `Cache-Control: no-store`; 429 for a second start within five seconds or past 20 an hour; 409 with the reason when live voice is unavailable; 503 when the voice provider is unavailable                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `POST /api/bots/:id/talk/ask`                                        | `{ "requestId": "UUID", "request": "SPOKEN_TEXT", "heard"?: ["PROGRESS_LINE_ID"] }`; sends it as the caller's message and waits up to 20 seconds. Returns `{ "state": "done" \| "working" \| "needsApproval" \| "needsAnswer" \| "interrupted" \| "refused", "text"?, "progress"?: { "ids": [...], "text": "..." } }`. Repeat the same request ID while the state is `working`, `needsApproval`, or `needsAnswer`; it never sends twice. A `working` answer returns early when a new progress line exists for this request's turn not in `heard`; `progress.ids` lists all new IDs to append to `heard` (max 500 IDs, max 512 chars each; server stores none) and `progress.text` is the newest line (max 280 chars). When the answer exists, only the answer returns. Lines are scoped between the request's message and the next user message in the run |
+| `GET` or `PUT /api/bots/:id/messages/:messageId/cards/:cardId/state` | `{ "checkedIds": ["ITEM_ID"], "notes": { "ITEM_ID": "PERSONAL_NOTE" } }`, private to the caller                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `GET /api/routines/templates`                                        | Routine recipes                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `POST /api/routines/preview`                                         | `{ "botId": "ID", "schedule": "CRON_OR_NATIVE_SCHEDULE" }`; actual timezone and upcoming runs                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `POST /api/routines/:id/run`                                         | `{ "requestId": "UUID" }`; durable native trial receipt                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `GET /api/routines/:id/runs/:requestId`                              | Exact trial result; rechecking does not execute another trial                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `GET /api/groups/:id/log?since=CURSOR&state=1`                       | The group's events after `since`. `state=1` adds the room and its driver status as `state`, so an open group polls with one request. A `message.user` event sent through this app carries `sender: { "id": "USER_ID", "name": "NAME" }`; label others "Household member"                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `GET /api/groups/:id`                                                | A routine's post is a `message.user` event whose `actor.id` starts with `cron:` (`cron-notice:` for a failed run's notice) and whose `actor.display_name` is the routine's name, which may start with an `[bot:ID] ` tag to drop; show it as the routine's post. Returns the room, its driver status, and `context: { "purpose", "notes", "routing": "everyone" or "lead", "lead_member_id" }`. `driver_status.member_activity` lists each assistant's live turn (`member_id`, `status` of queued, running or stopping, 0-based `round_index`, `started_at`, current `tool`), and `max_rounds` bounds a discussion                                                                                                                                                                                                                                         |
+| `POST /api/groups/:id/context`                                       | `{ "requestId": "UUID", "purpose": "TEXT", "notes": "TEXT", "leadMemberId": "MEMBER_ID" or null }`. Anyone who can open the room may save; null means every assistant answers a message that names no one. Purpose is at most 500 characters and trimmed notes at most 4,096 UTF-8 bytes. `GET /api/groups` reports `settings: true` where room settings are supported                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `GET /api/usage/accounts?refresh=1`                                  | `{ "accounts": [...], "unavailableBots": [...] }`: plan limits and credits for the provider accounts the caller's visible assistants use, main provider and fallbacks, each account once. An account has `key` (a 32-character digest, never the credential), `provider`, `plan`, `windows` (`label`, `usedPercent` 0 to 100 or null, `resetsAt`, `detail`, `scope` of `account` or `model`), `details`, `unavailableReason`, `bankedResets`, `botIds` and `fallbackOnly`. The server keeps one answer for a minute, and a failed read for 15 seconds; `refresh=1` reads again once the answer is 15 seconds old. A read still running is shared                                                                                                                                                                                                           |
+| `GET /api/search?q=TEXT&botId=ID`                                    | `{ "hits": [...], "unavailableBots": [...] }`. `botId` is optional and searches only that assistant, answering 404 with `code: "assistant_not_found"` for one the person cannot see. A hit whose `sessionId` is the assistant's current session and that has a `messageId` can open the live chat with `GET /api/bots/:id/conversation?start=MESSAGE_ID`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 
 Preserve memory drafts after a 409 revision conflict. Persist a trial's request ID
 before dispatch and reuse it after an uncertain admission. Do not replay a trial
@@ -866,9 +831,10 @@ Partial save rules (`application/merge-patch+json`, supported on this route only
   omitted keys stay). The merged result must remain valid (`timezone`, `batchMinutes` 0–60, both
   distinct quiet times or neither), else 400 with `["notifications"]` or
   `["notifications", "<key>"]` in `details[].path`.
-- `mainBotId`, `checkIns`, and `modelFavorites` are ignored (use `PUT /api/preferences/main`,
-  `PUT /api/preferences/check-ins`, and `PUT /api/preferences/models`). Unknown top-level keys are
-  dropped; unknown keys inside `hiddenRoutineRuns` return 400.
+- `mainBotId`, `checkIns`, `morningBrief`, and `modelFavorites` are ignored (use
+  `PUT /api/preferences/main`, `PUT /api/preferences/check-ins`,
+  `PUT /api/preferences/morning-brief`, and `PUT /api/preferences/models`). Unknown top-level keys
+  are dropped; unknown keys inside `hiddenRoutineRuns` return 400.
 - Body must be a JSON object; empty body returns 400 `FST_ERR_CTP_EMPTY_JSON_BODY`, malformed JSON
   or `__proto__`/`constructor.prototype` returns 400 `FST_ERR_CTP_INVALID_JSON_BODY`. Any 400
   saves nothing. Success returns the full visible `Preferences`.
@@ -929,22 +895,24 @@ by 0.005 until white text reaches 4.5:1; shared test cases live in
 (for example `#1084FE` -> `#0066CA`). Group chat layouts live in `src/components/GroupChats.tsx`
 and `GroupConversationView` in `ios/AgentInterface/CollaborationViews.swift`.
 
-### Main assistant and check-ins
+### Main assistant, check-ins, and morning brief
 
-`mainBotId`, `checkIns: { "enabled", "everyHours", "timezone" }` and
+`mainBotId`, `checkIns: { "enabled", "everyHours", "timezone" }`,
+`morningBrief: { "enabled", "timeOfDay", "timezone" }`, and
 `mainSuggestionDismissed` are optional `Preferences` fields; servers before them
-omit all three. The server owns `mainBotId` and `checkIns`: `PATCH /api/preferences`
+omit them. The server owns `mainBotId`, `checkIns`, and `morningBrief`: `PATCH /api/preferences`
 ignores whatever a client sends for them, so an older client's save can neither
 change nor clear them. Send `mainSuggestionDismissed: true` there; an omitted value
 keeps the saved one.
 
-| Method and route                 | Body or response                                                                                                                                                                                                                                                                                                                                                                                       |
-| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `PUT /api/preferences/main`      | `{ "botId": "ID" }` or `{ "botId": null }` to clear; the key is required, so encode null explicitly. Returns `Preferences`. 409 `main_not_personal` for an assistant that isn't the caller's own personal one, with the reason; 404 for one they can't see. A new main assistant starts with check-ins off                                                                                             |
-| `PUT /api/preferences/check-ins` | `{ "enabled": true, "everyHours": 1-4, "timezone": "IANA_NAME" }`. Returns `Preferences`. 400 `check_in_hours`; 409 `main_required`; 502 `check_in_unavailable` when the check-in routine couldn't be created or updated (the switch is saved off), 502 `check_in_removal_pending` when removal is still pending                                                                                       |
-| `PATCH /api/bots/:id`            | Sharing the caller's main assistant, or a personal assistant a check-in is still on, answers 409 `main_share_confirmation_required` until the body has `"confirmMainCleared": true`; then check-ins end first, or 502 `check_in_removal_pending` leaves it personal. Any change to who sees an assistant answers 502 `roster_update_failed`, changing nothing, if updating the delegation roster fails |
+| Method and route                     | Body or response                                                                                                                                                                                                                                                                                                                                                                                                               |
+| ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `PUT /api/preferences/main`          | `{ "botId": "ID" }` or `{ "botId": null }` to clear; the key is required, so encode null explicitly. Returns `Preferences`. 409 `main_not_personal` for an assistant that isn't the caller's own personal one, with the reason; 404 for one they can't see. A new main assistant starts with check-ins and morning brief off                                                                                                   |
+| `PUT /api/preferences/check-ins`     | `{ "enabled": true, "everyHours": 1-4, "timezone": "IANA_NAME" }`. Returns `Preferences`. 400 `check_in_hours`; 409 `main_required`; 502 `check_in_unavailable` when the check-in routine couldn't be created or updated (the switch is saved off), 502 `check_in_removal_pending` when removal is still pending                                                                                                               |
+| `PUT /api/preferences/morning-brief` | `{ "enabled": true, "timeOfDay": "HH:MM", "timezone": "IANA_NAME" }` (24-hour local clock time). Returns `Preferences`. 400 `morning_brief_time` for an invalid clock time; 409 `main_required` when no main assistant is set                                                                                                                                                                                                  |
+| `PATCH /api/bots/:id`                | Sharing the caller's main assistant, or a personal assistant a check-in or morning brief is still on, answers 409 `main_share_confirmation_required` until the body has `"confirmMainCleared": true`; then managed routines end first, or 502 `check_in_removal_pending` leaves it personal. Any change to who sees an assistant answers 502 `roster_update_failed`, changing nothing, if updating the delegation roster fails |
 
-For a main assistant's routine, saving (paused or not), resuming, a trial run or an event trigger answers
+For a main assistant's routine, saving (paused or not), resuming, or a trial run answers
 409 `routine_chats` unless its only destination is its own chat. `PUT /api/preferences/main` answers
 409 `main_routine_delivery`, naming them, while any of that assistant's routines posts anywhere else,
 and 409 `main_routine_busy`, naming them, while one is running. Show the message and let the member try
@@ -955,54 +923,18 @@ removed.
 A refusal that comes after the server saved the member's preferences carries them as `preferences` in its
 error body: `main_clear_pending`, `check_in_removal_pending` (from `PUT /api/preferences/check-ins` and from
 sharing in `PATCH /api/bots/:id`) and `check_in_unavailable`. Apply them, or reload, so the screen shows
-what was saved, and keep showing the message. A routine with `managed: "check-in"` is a member's check-ins: show it without Edit,
-Pause or Delete, which answer 409 `check_in_managed`. A transcript `message_agent`
+what was saved, and keep showing the message. A routine with `managed: "check-in"` or
+`managed: "morning-brief"` is a managed main-assistant routine: show it without Edit, Pause, or Delete,
+which answer 409 `check_in_managed` or `morning_brief_managed`. A transcript `message_agent`
 handoff or incoming agent envelope may offer the other assistant's chat when its
 `target` or sender names, by ID or name, an assistant in the caller's bootstrap
 `bots`; a comma-separated fan-out names none.
 
-## Work and learning
-
-`GET /api/bots/:id/automation` returns the shared `AutomationOverview` contract
-in `src/shared/automation.ts`. Goals, tasks, triggers and skills each report
-`supported` and an optional explanation. Clients must honor those capabilities
-and the server's `canManageTriggers` and `canManageLearningPolicy` flags.
-
-All routes below are relative to `/api/bots/:id/automation`.
-
-| Method and route                                | Contract                                                                                                                                                                                          |
-| ----------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `PUT /goal`                                     | `{title,maxTurns}` replaces the entire goal with a new paused goal, resetting progress, subgoals, completion contracts and verification gates; require explicit confirmation for an existing goal |
-| `POST /goal/resume`                             | `{requestId,reviewedInterruption?}` resumes through durable chat admission and returns the overview                                                                                               |
-| `POST /goal/pause` or `/goal/clear`             | `{}`; both work during an active turn and return the overview                                                                                                                                     |
-| `POST /tasks`                                   | `TaskInput`, including a UUID `requestId`; returns a blocked `AutomationTask`                                                                                                                     |
-| `GET` or `PATCH /tasks/:taskId`                 | Reads a task, or edits `{title?,body?,priority?,assignee?}`; explicit `assignee: null` clears assignment, omission preserves it                                                                   |
-| `POST /tasks/:taskId/actions`                   | `{action,reason?,reviewer?}`; action is `start`, `block`, `unblock` or `request_review`                                                                                                           |
-| `PUT /tasks/:taskId/dependencies/:dependencyId` | `{remove}`; dependencies must share the selected owner profile                                                                                                                                    |
-| `POST /triggers`                                | `TriggerInput`; returns a disabled subscription and its signing secret once                                                                                                                       |
-| `PUT`, `PATCH` or `DELETE /triggers/:triggerId` | All require the loaded `revision`; PUT edits routing, PATCH edits `enabled`                                                                                                                       |
-| `GET /skills/content?name=...`                  | Installed `SkillContent`                                                                                                                                                                          |
-| `GET /skills/pending/:pendingId`                | `SkillDiff` with the revision of the reviewed diff                                                                                                                                                |
-| `POST /skills/pending/:pendingId`               | `{revision,decision}`; decision is `approve` or `reject`                                                                                                                                          |
-| `PUT /skills/policy`                            | `{approvalRequired}`; requires an integration administrator                                                                                                                                       |
-
-Persist a resume UUID before sending. An `uncertain` resume requires a status
-refresh, never automatic resubmission. A rejected request remains rejected on
-retry. A new, explicitly reviewed attempt uses a fresh UUID. Send
-`reviewedInterruption: true` only after the person reviews interrupted work.
-Persist one task UUID per creation intent as well.
-Show the task overview's truncation notice when `tasks.truncated` is true. The
-overview contains at most `tasks.limit` newest visible tasks owned by the selected
-assistant.
-
-Skill approval must use `SkillDiff.revision` from the loaded detail, rather than
-the pending-list revision. Refuse approval of a truncated diff. Keep trigger
-secrets only in the creation view until the person dismisses them.
+## Memory refresh
 
 Memory responses expose `refresh.state` as `next_turn`, `pending` or `applied`.
 Saved app edits reach the canonical Bot Chat at its next safe execution boundary
-without replacing its
-history or starting a message. A running turn keeps its existing prompt.
+without replacing its history or starting a message. A running turn keeps its existing prompt.
 
 ## Native notifications
 
@@ -1052,15 +984,10 @@ host alerts, have none. The request sets `apns-collapse-id` to the `tag` when it
 Tags name one notification, so the collapse ID only replaces a repeated delivery
 of the same one. Clearing still matches the payload's `tag`.
 
-Approval requests set `aps.interruption-level` to `time-sensitive` (requires the Time Sensitive
-Notifications entitlement) so they break through Focus.
-
 Every alert sets `aps.filter-criteria` for the app's Focus filter: the assistant ID,
-`approval:` and the assistant ID for an approval request, or `household` for digests
-and host alerts. A Focus filter that chose some assistants lets their notifications,
-household news and, unless the person turned it off, every assistant's approval
-requests through; iOS delivers the rest quietly. The criteria are dropped before the
-alert itself would exceed APNs' limit.
+or `household` for digests and host alerts. A Focus filter that chose some assistants lets their
+notifications and household news through; iOS delivers the rest quietly. The criteria are dropped
+before the alert itself would exceed APNs' limit.
 
 Every alert about an assistant names its account with `account`, the first 16 hex
 characters of SHA-256 of `wildbots-account:` and the user ID, and the assistant
@@ -1075,24 +1002,13 @@ signing out deletes that account's pictures and donated messages. Digests and
 host alerts have no assistant and stay as sent. `botId`, `account` and
 `mutable-content` are dropped before the alert itself would exceed APNs' limit.
 
-| Notification                                         | `aps.category` | Extra fields                     |
-| ---------------------------------------------------- | -------------- | -------------------------------- |
-| Approval request with an ID                          | `APPROVAL`     | `botId`, `approvalId`, `account` |
-| Finished reply in a one-to-one chat                  | `REPLY`        | `botId`, `account`               |
-| Routine results, failures and other assistant alerts | none           | `botId`, `account`               |
-| Digests and host alerts                              | none           | none                             |
+| Notification                                         | `aps.category` | Extra fields       |
+| ---------------------------------------------------- | -------------- | ------------------ |
+| Finished reply in a one-to-one chat                  | `REPLY`        | `botId`, `account` |
+| Routine results, failures and other assistant alerts | none           | `botId`, `account` |
+| Digests and host alerts                              | none           | none               |
 
-`APPROVAL` offers Review and Decline, and both need the phone unlocked. The
-payload leaves out what the approval would run, because it can contain
-credentials, so approving from the notification would be blind: Review opens the
-chat, where the approval card shows it. Decline runs without opening the app. It
-calls `POST /api/bots/:id/approvals/:approvalId` with
-`{ "decision": "denied", "account": ACCOUNT }`, the request the approval card
-makes plus the account. The server answers 409 when the account is
-not the signed-in person's, or when the approval is no longer pending. The app
-sends a decision once and never retries it. When it does not go through, the app
-posts a local notification saying so, and tapping it opens the chat. `REPLY`
-offers a Reply text field. It opens the app and adds the text to that assistant's
+`REPLY` offers a Reply text field. It opens the app and adds the text to that assistant's
 draft for review. While a send to that assistant is unsettled, the text waits, as
 Share inbox items do. It is never sent for the person.
 
@@ -1120,25 +1036,11 @@ priority 5, which iOS applies even while the app is closed.
 
 ### Web Push
 
-Web Push payloads carry `title`, `body`, `url`, `tag`, `kind`, `botId`, an
-approval's `approvalId`, `badge` as above, and `account`, the same marker of the
-recipient's account that APNs payloads carry. The service worker sets the app badge
-from `badge`, or clears it at 0. Its pages tell it which account is signed in, and it
-shows a push only for that account: a push that names another account, or any push
-while signed out or while a sign-in or sign-out is under way, shows nothing and leaves
-the badge alone. Apart from the seconds a sign-in or sign-out is under way, that is
-a push to a subscription the browser already ended, so a browser that revokes a
-subscription after silent pushes revokes only that one. A lone approval also carries `declineToken`, a
-single-use token valid for an hour that denies that approval for that person.
-Where the browser supports notification actions, the service worker offers Review,
-which opens the chat as a tap does, and Decline, which calls
-`POST /api/push/actions` with `{ "token": "TOKEN" }` and no session or CSRF token.
-The request still needs the app's Origin. The server answers 401 for a used,
-expired or unknown token, or an assistant the person can no longer see, and 409
-when the approval is no longer pending. A failed Decline shows a notification that
-opens the chat. APNs payloads never carry the token. On a notification for an
-account no longer signed in, Decline sends nothing and a tap opens the app without
-that account's chat.
+Web Push payloads carry `title`, `body`, `url`, `tag`, `kind`, `botId`, and `badge` as above.
+The service worker (`scripts/service-worker.js`) displays the notification with `data.url`
+restricted to same-origin app routes (`/?bot=...`, optional `&routine=...`, or `/?view=today`),
+sets the app badge from `badge` (or clears it at 0), and on notification click focuses an open
+app window via `OPEN_CHAT` or opens a new window at `data.url`.
 
 ### Chat presence
 
@@ -1358,45 +1260,8 @@ control hands back, so the client sends nothing extra. For **Not now**, call
 `{ "status": "ok" }`, or `{ "status": "expired" }` when the request already
 closed, and 409 when the binding no longer matches the assistant's conversation.
 
-### Terminal requests
-
-An assistant's request for a person at the system terminal arrives in `attention`
-with `kind: "terminal"` and
-`terminal: { "epoch", "sessionId", "reason", "whatToDo", "command"? }`. The three
-texts are the assistant's own words, at most 200, 300 and 500 characters.
-`command` is one line with no control or hidden characters; the server drops the
-whole card to an official-client request when it is not. Open the terminal with
-the terminal routes and offer `command` for the person to paste at the prompt
-with `terminalPaste`; never paste it on its own or run it. To answer, call `POST /api/bots/:id/terminal-requests/:requestId`
-with `{ "decision": "done" | "decline", "epoch": "...", "sessionId": "..." }`. It
-answers `{ "status": "ok" }`, or `{ "status": "expired" }` when the request already
-closed. `done` answers 403 unless the person is a terminal administrator, 409
-when the binding no longer matches the conversation, and `decline` is open to
-anyone who can see the chat. The server tells the assistant that `done` is the
-person's word, because it cannot see the terminal.
-
-### Connection requests
-
-An assistant's request to set up one of its connections arrives in `attention`
-with `kind: "connection"` and
-`connection: { "epoch", "sessionId", "connectionId", "reason" }`. `connectionId`
-is an ID from `GET /api/integrations?profile=:id`, such as `google_workspace`,
-`github` or `key:brave`. `reason` is the assistant's own words, at most 200
-characters. Show that one connection's integration controls in the card. To
-answer, call `POST /api/bots/:id/connection-requests/:requestId` with
-`{ "decision": "connected" | "decline", "epoch": "...", "sessionId": "...", "connection": "<connectionId>" }`.
-`connected` answers 409 with a message to show until the catalog lists the
-connection as `connected` or `configured`. An OAuth MCP server whose sign-in
-never finished reads as `not_connected`.
-Send it once the connection becomes ready while the card is open, or after an
-in-card setup finishes. A flow names its connection in `connectionId`; a sign-in
-restored for another connection must not settle the card. If the
-connection already read as set up when the card opened, wait for the person to
-press **Continue**. It answers `{ "status": "ok" }`, or `{ "status": "expired" }`
-when the request already closed.
-
 A message sent with `POST /api/bots/:id/messages` while the assistant waits on a
-question, a secure request, a handoff or a connection request closes those requests after the message
+question, a secure request or a handoff closes those requests after the message
 is admitted, so the assistant reads it next. A login the assistant asked for by
 address stays open unless the sender is the member whose task asked for it. An
 answer that arrives after its request closed answers `{ "status": "expired" }`.
@@ -1449,11 +1314,10 @@ the same rule as notifications. A private assistant appears only for its owner.
       "botId": "kitchen",
       "name": "Kitchen",
       "phase": "waiting",
-      "status": "Needs approval",
+      "status": "Needs you",
       "detail": "Order groceries",
       "since": 1759999900,
-      "color": "#1084FE",
-      "approvalId": "request-7"
+      "color": "#1084FE"
     }
   ]
 }
@@ -1464,8 +1328,6 @@ the same rule as notifications. A private assistant appears only for its owner.
 - `status` is a short label of at most 24 characters. `detail` is optional, at most 80
   characters, and comes from the current activity detail. `color` is the avatar color when
   the assistant has a geometric or character avatar.
-- `approvalId` is set on a `waiting` row to its first pending approval, when the ID is at
-  most 200 bytes. It never carries what the approval would run.
 - `updatedAt` and `since` are Unix epoch seconds. They are numbers, not ISO strings, because
   ActivityKit decodes `Date` from the 2001 reference epoch.
 - At most four rows, ordered: attention (`waiting`, `blocked`), then `failed` and
@@ -1479,17 +1341,13 @@ completion. After eight hours continuously unknown, the server drops that hold; 
 work remains it removes the registration without sending a finished event. ActivityKit limits
 a Live Activity to eight hours, and the app uses a 15-minute stale date for missed updates.
 
-The first row gets one button while the activity is current: **Decline** for a `waiting`
-row with an `approvalId`, or **Stop** for a `thinking` or `working` row. Both need the
-phone unlocked and run in the app, never in the widget extension. The app acts only
-when the activity's scope is the signed-in account. Decline sends the notification
-action's request, `POST /api/bots/:id/approvals/:approvalId` with
-`{ "decision": "denied", "account": ACCOUNT }`; Stop sends `POST /api/bots/:id/stop` with
+The first row gets a **Stop** button while the activity is current for a `thinking` or `working`
+row. It needs the phone unlocked and runs in the app, never in the widget extension. The app acts
+only when the activity's scope is the signed-in account, sending `POST /api/bots/:id/stop` with
 `{ "account": ACCOUNT }`. The server answers 409 when the account is not the signed-in
 person's, so a sign-in that changed since the app's check cannot act with another
 person's token. The chat's Stop sends an empty body, and a web client sends `{ "runId": RUN }` for the run it showed. Without a `runId` the server stops whatever is running, and answers 409 with code `nothing_to_stop` when nothing is; with one, it also answers 409 with code `run_changed` when another run is the one running, and sends no interrupt for either.
-When either does not go through, a local notification says so and opens the chat.
-Approving stays in the chat, where the approval card shows what it would run.
+When it does not go through, a local notification says so and opens the chat.
 
 Registration requires native bearer authentication and binds the activity token to the
 person, installation UUID and native session, like device registration. The app keeps a

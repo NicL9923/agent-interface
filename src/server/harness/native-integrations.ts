@@ -11,6 +11,7 @@ import type {
   IntegrationStatus,
 } from "../../shared/integrations.js";
 import { httpError } from "../http-error.js";
+import { vendorKeyProbeForEnvVar } from "../provider-methods.js";
 import {
   createSafeOutboundFetch,
   isSafeCredentialUrl,
@@ -283,43 +284,23 @@ export function createNativeIntegrationsHandler({
   ): Promise<{ status: IntegrationStatus; detail: string }> => {
     const trimmed = apiKey.trim();
     if (!trimmed) return { status: "not_connected", detail: "No API key configured." };
-    const req: { url: string; headers: Record<string, string> } | null =
-      spec.envVar === "OPENAI_API_KEY"
+    const vendorProbe = vendorKeyProbeForEnvVar(spec.envVar);
+    const req: { url: string; headers: Record<string, string> } | null = vendorProbe
+      ? { url: vendorProbe.url, headers: vendorProbe.headers(trimmed) }
+      : spec.envVar === "GITHUB_TOKEN"
         ? {
-            url: "https://api.openai.com/v1/models",
-            headers: { Authorization: `Bearer ${trimmed}` },
+            url: "https://api.github.com/user",
+            headers: {
+              Authorization: `Bearer ${trimmed}`,
+              "User-Agent": "WildBots",
+            },
           }
-        : spec.envVar === "ANTHROPIC_API_KEY"
+        : spec.envVar === "BRAVE_API_KEY"
           ? {
-              url: "https://api.anthropic.com/v1/models",
-              headers: { "x-api-key": trimmed, "anthropic-version": "2023-06-01" },
+              url: "https://api.search.brave.com/res/v1/web/search?q=test&count=1",
+              headers: { "X-Subscription-Token": trimmed },
             }
-          : spec.envVar === "XAI_API_KEY"
-            ? { url: "https://api.x.ai/v1/models", headers: { Authorization: `Bearer ${trimmed}` } }
-            : spec.envVar === "OPENROUTER_API_KEY"
-              ? {
-                  url: "https://openrouter.ai/api/v1/auth/key",
-                  headers: { Authorization: `Bearer ${trimmed}` },
-                }
-              : spec.envVar === "GEMINI_API_KEY"
-                ? {
-                    url: "https://generativelanguage.googleapis.com/v1beta/models",
-                    headers: { "x-goog-api-key": trimmed },
-                  }
-                : spec.envVar === "GITHUB_TOKEN"
-                  ? {
-                      url: "https://api.github.com/user",
-                      headers: {
-                        Authorization: `Bearer ${trimmed}`,
-                        "User-Agent": "WildBots",
-                      },
-                    }
-                  : spec.envVar === "BRAVE_API_KEY"
-                    ? {
-                        url: "https://api.search.brave.com/res/v1/web/search?q=test&count=1",
-                        headers: { "X-Subscription-Token": trimmed },
-                      }
-                    : null;
+          : null;
     if (!req) return { status: "connected", detail: `${spec.name} API key is saved.` };
     try {
       const response = await outboundFetch(

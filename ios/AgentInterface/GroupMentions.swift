@@ -7,23 +7,26 @@ enum GroupMentions {
   private static func handleCharacter(_ character: Character) -> Bool {
     character.isLetter || character.isNumber || character == "_" || character == "-" || character == "."
   }
-  /// The partial handle after an `@` that ends the text and starts a word, or nil.
+  /// The partial handle after an `@` that ends the text and starts a word (or follows `(`, `[`, `{`), up to 63 chars, or nil.
   static func query(in text: String) -> String? {
     guard let at = text.lastIndex(of: "@") else { return nil }
     let partial = text[text.index(after: at)...]
-    guard partial.allSatisfy(handleCharacter) else { return nil }
+    guard partial.count <= 63, partial.allSatisfy(handleCharacter) else { return nil }
     // An email address or a handle glued to a word is not a mention.
-    if at > text.startIndex, !text[text.index(before: at)].isWhitespace { return nil }
+    if at > text.startIndex {
+      let before = text[text.index(before: at)]
+      guard before.isWhitespace || before == "(" || before == "[" || before == "{" else { return nil }
+    }
     return String(partial)
   }
-  /// Members whose handle or name starts with the partial handle, handle matches first. Members
-  /// already mentioned with the same complete handle are not offered again.
+  /// Members whose handle or name starts with the partial handle, handle matches first.
   static func suggestions(for query: String, members: [GroupMember]) -> [GroupMember] {
     let needle = query.lowercased()
-    let byHandle = members.filter { $0.handle.lowercased().hasPrefix(needle) && $0.handle.lowercased() != needle }
+    let byHandle = members.filter { $0.handle.lowercased().hasPrefix(needle) }
     let byName = members.filter { member in
-      !byHandle.contains(member) && member.handle.lowercased() != needle
-        && (member.display_name ?? member.profile).lowercased().split(separator: " ").contains { $0.hasPrefix(needle) }
+      guard !byHandle.contains(member) else { return false }
+      let name = (member.display_name?.isEmpty == false ? member.display_name! : member.profile).lowercased()
+      return name.split(whereSeparator: \.isWhitespace).contains { $0.hasPrefix(needle) }
     }
     return byHandle + byName
   }

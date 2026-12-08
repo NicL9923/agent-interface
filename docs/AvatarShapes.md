@@ -50,10 +50,11 @@ shapes omit `radius` and use the blob's 42-unit sphere. Override `radius` or `ha
 
 ## Morphing between shapes
 
-Changing shape morphs the body over 280 ms. `src/components/avatar-outline.ts` (and
-`AvatarGeometry.points` on iOS) resamples the outer contour into 72 evenly spaced points ordered
-clockwise from the top so outlines do not invert mid-morph. Holes (such as a mug's handle) are
-not sampled and appear once the morph finishes.
+On iOS, changing shape morphs the body over 280 ms: `AvatarGeometry.points` in
+`ios/AgentInterface/AvatarView.swift` resamples the outer contour into 72 evenly spaced points
+ordered clockwise from the top so outlines do not invert mid-morph. Holes (such as a mug's
+handle) are not sampled and appear once the morph finishes. On web, `src/components/Avatar.tsx`
+draws the shape's outline path directly.
 
 ## Adding a shape
 
@@ -66,8 +67,7 @@ not sampled and appear once the morph finishes.
 5. Preview every state, hat, and glasses in the avatar editor (`pnpm run dev:client`); override
    `radius` or `hat` in `manifest.json` if needed.
 6. Run `UPDATE_AVATAR_ART=1 pnpm exec vitest run tests/avatar-art-parity.test.ts` and commit the
-   generated iOS files. `tests/avatar-component.test.ts` checks eye placement and
-   `tests/avatar-outline.test.ts` checks morph stability against every other shape.
+   generated iOS files. `tests/avatar-component.test.ts` checks eye placement and closed contours.
 
 ## Retired mascots
 

@@ -25,13 +25,18 @@ import { MessageMarkdown } from "./MessageMarkdown";
 import { isActivityMessage, isBotHandoffTool, messageOrigin } from "../shared/message-origin";
 import { withoutBotTag } from "../shared/event-copy";
 import { Icon } from "./Icon";
-import { routineResultLabel, snippetParts } from "../shared/discovery";
+import {
+  HISTORY_PAGE_SIZE,
+  routineResultLabel,
+  SEARCH_DEBOUNCE_MS,
+  SEARCH_MIN_CHARS,
+  SEARCH_QUERY_LIMIT,
+  snippetParts,
+} from "../shared/discovery";
 import { When } from "./When";
 import { cn } from "../lib/utils";
-/** Incremental search waits this long after typing stops, and starts at this many characters. */
 type HistorySave = Extract<SaveItem, { kind: "session" }>;
-export const SEARCH_DEBOUNCE_MS = 300,
-  SEARCH_MIN_CHARS = 2;
+export { SEARCH_DEBOUNCE_MS, SEARCH_MIN_CHARS } from "../shared/discovery";
 export function DiscoveryPanel({
   bootstrap,
   search,
@@ -425,14 +430,20 @@ export function DiscoveryPanel({
               <button
                 disabled={busy || page.offset === 0}
                 onClick={() =>
-                  void history(page.botId, page.sessionId, Math.max(0, page.offset - 100))
+                  void history(
+                    page.botId,
+                    page.sessionId,
+                    Math.max(0, page.offset - HISTORY_PAGE_SIZE),
+                  )
                 }
               >
                 Previous page
               </button>
               <button
                 disabled={busy || !page.hasMore}
-                onClick={() => void history(page.botId, page.sessionId, page.offset + 100)}
+                onClick={() =>
+                  void history(page.botId, page.sessionId, page.offset + HISTORY_PAGE_SIZE)
+                }
               >
                 Next page
               </button>
@@ -458,7 +469,7 @@ export function DiscoveryPanel({
                     className="w-full min-w-0 flex-1 pr-12 [&::-webkit-search-cancel-button]:appearance-none"
                     aria-label="Search conversations"
                     placeholder="Answers, files, or a topic"
-                    maxLength={200}
+                    maxLength={SEARCH_QUERY_LIMIT}
                     value={query}
                     onChange={(event) => setQuery(event.target.value)}
                   />

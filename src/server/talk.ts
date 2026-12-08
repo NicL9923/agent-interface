@@ -24,7 +24,7 @@ import {
 } from "../shared/voice.js";
 import { apiRoute } from "./api-route.js";
 import { signedIn } from "./auth.js";
-import { redactAgents, type Roster } from "./bot-access.js";
+import { assistantNotFoundError, redactAgents, type Roster } from "./bot-access.js";
 import type { BotDirectory } from "./bot-routes.js";
 import { httpError } from "./http-error.js";
 import type { Store } from "./store.js";
@@ -316,7 +316,7 @@ export function installTalkRoutes(
         runtime.capabilities(req.params.id),
       ]);
       const row = bots.find((bot) => bot.id === req.params.id);
-      if (!row) throw httpError(404, "Bot not found");
+      if (!row) throw assistantNotFoundError();
       const bot = directory.decorate(row, capabilities.avatarMetadata.supported, signedIn(req).id);
       const session = await runtime.realtimeSession({
         voice: bot.voice ?? DEFAULT_TALK_VOICE,

@@ -14,7 +14,7 @@ import { allowedIdentity, type Config } from "./config.js";
 import type { Store } from "./store.js";
 import { SystemTerminal } from "./terminal.js";
 import { safeError } from "./logging.js";
-import { visibleTo } from "./bot-access.js";
+import { assistantNotFoundError, visibleTo } from "./bot-access.js";
 import { httpError } from "./http-error.js";
 import { rawDataText } from "./raw-data-text.js";
 
@@ -298,8 +298,7 @@ export async function installComputerRoutes(
     { body: handoffBody },
     async (req, body): Promise<ComputerHandoffResult> => {
       const params = handoffParams.parse(req.params);
-      if (!visibleTo(store, params.id, signedIn(req).id))
-        throw httpError(404, "Assistant not found");
+      if (!visibleTo(store, params.id, signedIn(req).id)) throw assistantNotFoundError();
       requireDesktop();
       const result = (await runtime.computerRequest!({
         action: "handoff",

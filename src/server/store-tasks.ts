@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { Conflict, InvalidInput, NotFound } from "../shared/errors.js";
 import {
   BOT_TASK_STATUSES,
+  TASK_LIMITS,
   TASK_STATUSES,
   type BotTaskStatus,
   type NativeTask,
@@ -99,10 +100,12 @@ export class TaskRepository {
     now?: number;
   }): NativeTask {
     const title = input.title.trim();
-    if (!title || title.length > 200)
-      throw new InvalidInput("Task title must be between 1 and 200 characters.");
+    if (!title || title.length > TASK_LIMITS.titleMax)
+      throw new InvalidInput(
+        `Task title must be between 1 and ${TASK_LIMITS.titleMax} characters.`,
+      );
     const notes = (input.notes ?? "").trim();
-    if (notes.length > 10_000) throw new InvalidInput("Task notes are too long.");
+    if (notes.length > TASK_LIMITS.notesMax) throw new InvalidInput("Task notes are too long.");
     const status = input.status ?? "working";
     if (!BOT_TASK_STATUSES.includes(status))
       throw new InvalidInput("New tasks must start as working, needs_input, or ready_for_review.");
@@ -149,14 +152,16 @@ export class TaskRepository {
     if (!existing || (actor.expectedBotId && existing.bot_id !== actor.expectedBotId))
       throw new NotFound("Task not found.");
     const title = patch.title !== undefined ? patch.title.trim() : existing.title;
-    if (!title || title.length > 200)
-      throw new InvalidInput("Task title must be between 1 and 200 characters.");
+    if (!title || title.length > TASK_LIMITS.titleMax)
+      throw new InvalidInput(
+        `Task title must be between 1 and ${TASK_LIMITS.titleMax} characters.`,
+      );
     let notes = patch.notes !== undefined ? patch.notes.trim() : existing.notes;
     if (patch.feedback?.trim()) {
-      const note = `Changes requested: ${patch.feedback.trim()}`;
+      const note = `Changes requested: ${patch.feedback.trim().slice(0, TASK_LIMITS.feedbackMax)}`;
       notes = notes ? `${notes}\n\n${note}` : note;
     }
-    if (notes.length > 10_000) throw new InvalidInput("Task notes are too long.");
+    if (notes.length > TASK_LIMITS.notesMax) throw new InvalidInput("Task notes are too long.");
     const status = patch.status ?? existing.status;
     if (!TASK_STATUSES.includes(status)) throw new InvalidInput("Unsupported task status.");
     if (status === "done" && !actor.allowComplete)
@@ -169,7 +174,7 @@ export class TaskRepository {
         ? existing.summary
         : patch.summary === null
           ? null
-          : patch.summary.trim().slice(0, 4_000) || null;
+          : patch.summary.trim().slice(0, TASK_LIMITS.summaryMax) || null;
     const now = actor.now ?? Date.now();
     const completedAt = status === "done" ? (existing.completed_at ?? now) : null;
     const completedBy = status === "done" ? (existing.completed_by ?? actor.id) : null;

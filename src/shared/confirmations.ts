@@ -9,6 +9,15 @@ export type ConfirmationKind = (typeof CONFIRMATION_KINDS)[number];
 
 export const CONFIRMATION_STATUSES = ["pending", "approved", "declined", "expired"] as const;
 export type ConfirmationStatus = (typeof CONFIRMATION_STATUSES)[number];
+export const CONFIRMATION_LIMITS = {
+  titleMax: 200,
+  summaryMax: 4_000,
+  targetMax: 500,
+  fieldsMax: 20,
+  fieldLabelMax: 120,
+  fieldValueMax: 4_000,
+  decisionNoteMax: 2_000,
+} as const;
 
 export interface ConfirmationField {
   label: string;

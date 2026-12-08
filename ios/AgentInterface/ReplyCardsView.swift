@@ -132,7 +132,7 @@ enum ReplyCards {
         let doc = try? JSONDecoder().decode(ReplyCardDocument.self, from: data), valid(doc) else { continue }
       if readOnlyOnly && !doc.cards.allSatisfy({ readOnlyCardTypes.contains($0.type) }) { continue }
       if cursor < whole.lowerBound { parts.append(.init(id: parts.count, markdown: String(text[cursor..<whole.lowerBound]))) }
-      parts.append(.init(id: parts.count, cards: doc.cards.map(ReplyActionRules.normalized))); cursor = whole.upperBound
+      parts.append(.init(id: parts.count, cards: doc.cards.map(normalizedCard))); cursor = whole.upperBound
     }
     if cursor < text.endIndex || parts.isEmpty { parts.append(.init(id: parts.count, markdown: String(text[cursor...]))) }
     let cards = parts.flatMap { $0.cards ?? [] }
@@ -214,7 +214,7 @@ enum ReplyCards {
       }
     }
   }
-  static func validId(_ id: String) -> Bool { !id.isEmpty && id.count <= 80 && id.range(of: "^[a-zA-Z0-9_-]+$", options: .regularExpression) != nil }
+  static func validId(_ id: String) -> Bool { !id.isEmpty && JS.length(id) <= 80 && id.range(of: "^[a-zA-Z0-9_-]+$", options: .regularExpression) != nil }
   static func valid(_ doc: ReplyCardDocument) -> Bool {
     guard doc.version == 1, !doc.cards.isEmpty, doc.cards.count <= 8, Set(doc.cards.map(\.id)).count == doc.cards.count else { return false }
     return doc.cards.allSatisfy { card in
@@ -224,12 +224,16 @@ enum ReplyCards {
         guard let items = card.items, !items.isEmpty, items.count <= 60, Set(items.map(\.id)).count == items.count else { return false }
         return items.allSatisfy { item in
           guard validId(item.id) else { return false }
-          if let url = item.url, url.count > 2000 || !safeLink(url) { return false }
-          if card.type == "checklist" { return !(item.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && (item.text?.count ?? 0) <= 500 }
-          return !(item.title ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && (item.title?.count ?? 0) <= 200 && (item.time?.count ?? 0) <= 100 && (item.detail?.count ?? 0) <= 2000
+          if let url = item.url, !safeLink(url) { return false }
+          if card.type == "checklist" {
+            guard let text = item.text else { return false }
+            return ReplyActionRules.title(text, 500)
+          }
+          guard let title = item.title, ReplyActionRules.title(title, 200) else { return false }
+          return JS.length(item.time ?? "") <= 100 && JS.length(item.detail ?? "") <= 2000
         }
       case "event":
-        guard (card.location?.count ?? 0) <= 500, (card.description?.count ?? 0) <= 4000 else { return false }
+        guard JS.length(card.location ?? "") <= 500, JS.length(card.description ?? "") <= 4000 else { return false }
         guard let raw = card.start, absoluteDate(raw), let start = ServerDate.parse(raw) else { return false }
         if let end = card.end { guard absoluteDate(end), let date = ServerDate.parse(end), date > start else { return false } }
         return true
@@ -242,7 +246,30 @@ enum ReplyCards {
   static func absoluteDate(_ value: String) -> Bool {
     value.range(of: "(?:Z|[+-][0-9]{2}:[0-9]{2})$", options: .regularExpression) != nil && ServerDate.parse(value) != nil
   }
-  static func safeLink(_ value: String) -> Bool { guard let url = URL(string: value), let host = url.host, !host.isEmpty else { return false }; return ["http", "https"].contains(url.scheme?.lowercased() ?? "") }
+  /// Matches `link` in `src/shared/reply-cards.ts`: trims, strips tabs/CR/LF, checks HTTP(S) URL and <= 2000 UTF-16 code units.
+  static func cleanedLink(_ value: String) -> String? {
+    let stripped = JS.trim(value).replacingOccurrences(of: #"[\t\n\r]"#, with: "", options: .regularExpression)
+    guard JS.length(stripped) <= 2000,
+      let url = URL(string: stripped),
+      let host = url.host, !host.isEmpty,
+      ["http", "https"].contains(url.scheme?.lowercased() ?? "")
+    else { return nil }
+    return stripped
+  }
+  static func safeLink(_ value: String) -> Bool { cleanedLink(value) != nil }
+  private static func normalizedCard(_ card: ReplyCard) -> ReplyCard {
+    var normalized = ReplyActionRules.normalized(card)
+    if let items = normalized.items {
+      normalized.items = items.map { item in
+        var copy = item
+        if let text = copy.text { copy.text = JS.trim(text) }
+        if let title = copy.title { copy.title = JS.trim(title) }
+        if let url = copy.url { copy.url = cleanedLink(url) ?? url }
+        return copy
+      }
+    }
+    return normalized
+  }
   /// Whether the person has checked at least one item or added a non-empty note on this card.
   static func hasProgress(card: ReplyCard, state: ReplyCardState) -> Bool {
     let items = card.items ?? []

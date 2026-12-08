@@ -1,6 +1,11 @@
 import { dirname, join } from "node:path";
 import type { DirectRouteKind } from "../shared/api.js";
-import { NATIVE_HARNESS_KINDS, type NativeHarnessKind } from "../shared/harness.js";
+import {
+  NATIVE_HARNESS_KINDS,
+  normalizeHarnessId,
+  type NativeHarnessKind,
+} from "../shared/harness.js";
+import { assertValidOsUsername } from "./harness/process-spawn.js";
 import {
   headnetProjectForScope,
   validateHeadnetVaultUrl,
@@ -267,14 +272,15 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       Boolean(env.WILDBOTS_FALLBACK_MODEL?.trim() || env.OPENROUTER_API_KEY?.trim());
     let fallback: HarnessFallbackConfig | undefined;
     if (fallbackRequested) {
-      const rawHarness = (env.WILDBOTS_FALLBACK_HARNESS?.trim().toLowerCase() || "pi") as string;
-      if (!NATIVE_HARNESS_KINDS.includes(rawHarness as NativeHarnessKind)) {
+      const rawHarness = env.WILDBOTS_FALLBACK_HARNESS?.trim() || "pi";
+      const normalizedHarness = normalizeHarnessId(rawHarness);
+      if (!normalizedHarness) {
         throw new Error(
           `WILDBOTS_FALLBACK_HARNESS must be one of ${NATIVE_HARNESS_KINDS.join(", ")}`,
         );
       }
       fallback = {
-        harness: rawHarness as NativeHarnessKind,
+        harness: normalizedHarness,
         model: env.WILDBOTS_FALLBACK_MODEL?.trim() || "deepseek/deepseek-v4.1-flash",
         provider: env.WILDBOTS_FALLBACK_PROVIDER?.trim() || "openrouter",
         ...(env.WILDBOTS_FALLBACK_CREDENTIAL?.trim()
@@ -286,8 +292,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       throw new Error("WILDBOTS_USER_ISOLATION must be true or false");
     }
     const sharedOsUser = env.WILDBOTS_SHARED_OS_USER?.trim() || undefined;
-    if (sharedOsUser && !/^[a-z_][a-z0-9_-]{0,31}$/.test(sharedOsUser)) {
-      throw new Error(
+    if (sharedOsUser) {
+      assertValidOsUsername(
+        sharedOsUser,
         "WILDBOTS_SHARED_OS_USER must be a valid lowercase Unix username (e.g. wildbots-shared)",
       );
     }

@@ -1,0 +1,429 @@
+{
+  "comment": "Shared single-source-of-truth parity vectors exercised by SingleSourceParityTests.swift (and available to Vitest) covering byte formatting, usage subtitles, vault conflict/key rules, group mentions, inline UI, reply cards, discovery helpers, home section names, and crash URL redaction.",
+  "formatBytes": [
+    { "name": "zero bytes", "bytes": 0, "expected": "0 B" },
+    { "name": "sub-kilobyte", "bytes": 512, "expected": "512 B" },
+    { "name": "last byte before KB", "bytes": 1023, "expected": "1023 B" },
+    { "name": "exact kilobyte", "bytes": 1024, "expected": "1 KB" },
+    { "name": "fractional KB rounds to nearest integer", "bytes": 1536, "expected": "2 KB" },
+    { "name": "last byte before MB", "bytes": 1048575, "expected": "1024 KB" },
+    { "name": "exact megabyte shows one decimal", "bytes": 1048576, "expected": "1.0 MB" },
+    { "name": "1.25 MB rounds half up to 1.3 MB", "bytes": 1310720, "expected": "1.3 MB" },
+    { "name": "under 10 MB keeps one decimal", "bytes": 3145728, "expected": "3.0 MB" },
+    { "name": "9.9 MB keeps one decimal", "bytes": 10380902, "expected": "9.9 MB" },
+    { "name": "10 MB drops decimal", "bytes": 10485760, "expected": "10 MB" },
+    { "name": "20 MB drops decimal", "bytes": 20971520, "expected": "20 MB" }
+  ],
+  "accountNames": [
+    { "provider": "antigravity", "expected": "Antigravity" },
+    { "provider": "openai-codex", "expected": "ChatGPT" },
+    { "provider": "anthropic", "expected": "Claude" },
+    { "provider": "xai", "expected": "Grok" }
+  ],
+  "windowSubtitle": {
+    "now": "2026-10-01T12:00:00Z",
+    "cases": [
+      {
+        "name": "joins reset countdown and detail with middle dot",
+        "resetsAt": "2026-10-01T15:20:00Z",
+        "detail": "Opus only",
+        "expected": "Resets in 3 hr 20 min · Opus only"
+      },
+      {
+        "name": "shows only reset countdown when detail is absent",
+        "resetsAt": "2026-10-01T12:30:00Z",
+        "detail": null,
+        "expected": "Resets in 30 min"
+      },
+      {
+        "name": "shows only detail when resetsAt is absent",
+        "resetsAt": null,
+        "detail": "Extra credits available",
+        "expected": "Extra credits available"
+      },
+      {
+        "name": "falls back to detail when resetsAt is unreadable",
+        "resetsAt": "not-a-date",
+        "detail": "Fallback detail",
+        "expected": "Fallback detail"
+      },
+      {
+        "name": "trims surrounding whitespace on detail",
+        "resetsAt": "2026-10-01T15:20:00Z",
+        "detail": "  Opus only  ",
+        "expected": "Resets in 3 hr 20 min · Opus only"
+      },
+      {
+        "name": "returns null when both are empty",
+        "resetsAt": null,
+        "detail": "",
+        "expected": null
+      }
+    ]
+  },
+  "vaultSafety": {
+    "uncertainStatus": [
+      { "status": 0, "expected": true },
+      { "status": 400, "expected": false },
+      { "status": 404, "expected": false },
+      { "status": 409, "expected": true },
+      { "status": 422, "expected": false },
+      { "status": 500, "expected": true },
+      { "status": 502, "expected": true }
+    ],
+    "secretKeys": [
+      { "backend": null, "scope": null, "name": "API_KEY", "expected": "local:bot:API_KEY" },
+      {
+        "backend": "local",
+        "scope": "owner",
+        "name": "API_KEY",
+        "expected": "local:owner:API_KEY"
+      },
+      {
+        "backend": "local",
+        "scope": "household",
+        "name": "API_KEY",
+        "expected": "local:household:API_KEY"
+      },
+      { "backend": "headnet", "scope": "bot", "name": "API_KEY", "expected": "headnet:bot:API_KEY" }
+    ]
+  },
+  "mentions": {
+    "members": [
+      { "member_id": "m1", "profile": "ranch", "handle": "ranch", "display_name": "Ranch   hand" },
+      {
+        "member_id": "m2",
+        "profile": "kitchen",
+        "handle": "kitchen",
+        "display_name": "Kitchen\tcompanion"
+      },
+      {
+        "member_id": "m3",
+        "profile": "planner",
+        "handle": "planner",
+        "display_name": "Meal planner"
+      }
+    ],
+    "queries": [
+      { "name": "after open parenthesis", "text": "(@bot", "expected": "bot" },
+      { "name": "after open bracket", "text": "[@bot", "expected": "bot" },
+      { "name": "after open brace", "text": "{@bot", "expected": "bot" },
+      { "name": "after space", "text": "Ask @kit", "expected": "kit" },
+      { "name": "bare at sign at start", "text": "@", "expected": "" },
+      { "name": "email address is not a mention", "text": "mail me@example", "expected": null },
+      {
+        "name": "63-character partial handle is allowed",
+        "text": "@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "expected": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      {
+        "name": "64-character partial handle exceeds cap",
+        "text": "@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "expected": null
+      }
+    ],
+    "suggestions": [
+      { "name": "keeps exact handle match", "query": "ranch", "expected": ["ranch"] },
+      {
+        "name": "splits display name across multiple spaces",
+        "query": "hand",
+        "expected": ["ranch"]
+      },
+      { "name": "splits display name across tabs", "query": "companion", "expected": ["kitchen"] },
+      {
+        "name": "empty query returns all in order",
+        "query": "",
+        "expected": ["ranch", "kitchen", "planner"]
+      }
+    ]
+  },
+  "inlineUi": {
+    "parse": [
+      {
+        "name": "trims surrounding whitespace on title",
+        "source": "{\"version\":1,\"title\":\"  Budget planner  \",\"html\":\"<div>ok</div>\"}",
+        "expectedTitle": "Budget planner"
+      },
+      {
+        "name": "rejects whitespace-only title",
+        "source": "{\"version\":1,\"title\":\"   \",\"html\":\"<div>ok</div>\"}",
+        "expectedTitle": null
+      },
+      {
+        "name": "rejects whitespace-only html",
+        "source": "{\"version\":1,\"title\":\"Valid\",\"html\":\"  \\n  \"}",
+        "expectedTitle": null
+      }
+    ],
+    "sanitizeDraft": [
+      {
+        "name": "preserves CRLF and strips control chars before trimming",
+        "raw": "  Line 1\r\nLine 2\u0000\u0007\t  ",
+        "expected": "Line 1\r\nLine 2"
+      },
+      {
+        "name": "returns null when only whitespace and control chars",
+        "raw": "  \u0000\u0007\u001f  ",
+        "expected": null
+      },
+      {
+        "name": "strips leading spaces and control chars before enforcing 4000-unit cap",
+        "prefix": "   \u0000\u0007\u0008   ",
+        "repeat": "a",
+        "repeatCount": 4000,
+        "expectedUtf16Length": 4000
+      },
+      {
+        "name": "caps emoji by UTF-16 code units (4000 units = 2000 emoji)",
+        "prefix": "",
+        "repeat": "🐴",
+        "repeatCount": 2001,
+        "expectedUtf16Length": 4000
+      }
+    ]
+  },
+  "replyCards": {
+    "checklistLength": [
+      {
+        "name": "pre-trim > 500 but post-trim == 500 is accepted and trimmed",
+        "prefix": "   ",
+        "repeat": "a",
+        "repeatCount": 500,
+        "suffix": "   ",
+        "valid": true
+      },
+      {
+        "name": "post-trim 501 ASCII chars is rejected",
+        "prefix": "",
+        "repeat": "a",
+        "repeatCount": 501,
+        "suffix": "",
+        "valid": false
+      },
+      {
+        "name": "250 emoji = 500 UTF-16 units is accepted",
+        "prefix": "",
+        "repeat": "🐴",
+        "repeatCount": 250,
+        "suffix": "",
+        "valid": true
+      },
+      {
+        "name": "251 emoji = 502 UTF-16 units is rejected",
+        "prefix": "",
+        "repeat": "🐴",
+        "repeatCount": 251,
+        "suffix": "",
+        "valid": false
+      }
+    ],
+    "links": [
+      {
+        "name": "trims and strips embedded tabs and newlines from valid URL",
+        "raw": "  https://example.com/a\tb\nc\r  ",
+        "valid": true,
+        "cleaned": "https://example.com/abc"
+      },
+      {
+        "name": "rejects javascript URL",
+        "raw": "javascript:alert(1)",
+        "valid": false,
+        "cleaned": null
+      }
+    ],
+    "eventLocationUtf16": [
+      {
+        "name": "250 emoji = 500 UTF-16 units accepted",
+        "repeat": "🐴",
+        "repeatCount": 250,
+        "valid": true
+      },
+      {
+        "name": "251 emoji = 502 UTF-16 units rejected",
+        "repeat": "🐴",
+        "repeatCount": 251,
+        "valid": false
+      }
+    ]
+  },
+  "discovery": {
+    "replyTitle": [
+      {
+        "name": "skips fenced code block and strips markdown link",
+        "markdown": "```js\nconst x = 1;\n```\nCheck [the guide](https://example.com) now",
+        "expected": "Check the guide now"
+      },
+      {
+        "name": "strips blockquote, image syntax, emphasis, and inline code",
+        "markdown": "> ![Photo](https://example.com/a.png) **North gate** is `open`",
+        "expected": "Photo North gate is open"
+      },
+      {
+        "name": "formats table header cells with middle dot",
+        "markdown": "| Item | Aisle |\n|---|---|\n| Milk | Dairy |",
+        "expected": "Item · Aisle"
+      },
+      {
+        "name": "skips agent-ui block before prose",
+        "markdown": "```agent-ui\n{\"version\":1}\n```\nGrocery run is ready.",
+        "expected": "Grocery run is ready."
+      },
+      {
+        "name": "code-only reply falls back to Saved reply",
+        "markdown": "```\nonly code\n```",
+        "expected": "Saved reply"
+      }
+    ],
+    "receipt": [
+      {
+        "name": "empty string error does not mark failed",
+        "status": "completed",
+        "result": "{\"ok\":true,\"error\":\"\"}",
+        "error": null,
+        "expectedLabel": "Tool reported success",
+        "expectedText": "{\"ok\":true,\"error\":\"\"}"
+      },
+      {
+        "name": "false boolean error does not mark failed",
+        "status": "completed",
+        "result": "{\"error\":false}",
+        "error": null,
+        "expectedLabel": "Tool finished",
+        "expectedText": "{\"error\":false}"
+      },
+      {
+        "name": "null error does not mark failed",
+        "status": "completed",
+        "result": "{\"error\":null}",
+        "error": null,
+        "expectedLabel": "Tool finished",
+        "expectedText": "{\"error\":null}"
+      },
+      {
+        "name": "non-empty string error marks failed",
+        "status": "completed",
+        "result": "{\"error\":\"disk full\"}",
+        "error": null,
+        "expectedLabel": "Tool failed",
+        "expectedText": "{\"error\":\"disk full\"}"
+      },
+      {
+        "name": "empty array error is truthy in JS and marks failed",
+        "status": "completed",
+        "result": "{\"error\":[]}",
+        "error": null,
+        "expectedLabel": "Tool failed",
+        "expectedText": "{\"error\":[]}"
+      },
+      {
+        "name": "empty object error is truthy in JS and marks failed",
+        "status": "completed",
+        "result": "{\"error\":{}}",
+        "error": null,
+        "expectedLabel": "Tool failed",
+        "expectedText": "{\"error\":{}}"
+      },
+      {
+        "name": "missing result uses web fallback text",
+        "status": "completed",
+        "result": null,
+        "error": null,
+        "expectedLabel": "Tool finished",
+        "expectedText": "The tool did not report an outcome."
+      }
+    ],
+    "withoutBotTag": [
+      {
+        "raw": "[bot:ranch] Morning check",
+        "expected": "Morning check",
+        "activityTitle": "Morning check"
+      },
+      { "raw": "[bot:ranch] ", "expected": "", "activityTitle": "Activity details" },
+      { "raw": "Plain title", "expected": "Plain title", "activityTitle": "Plain title" }
+    ]
+  },
+  "sectionName": {
+    "existing": [
+      { "id": "s1", "name": "Cafe" },
+      { "id": "s2", "name": "Around the house" }
+    ],
+    "cases": [
+      {
+        "name": "diacritic differs from ASCII",
+        "input": "Café",
+        "exceptId": null,
+        "valid": true,
+        "normalized": "Café"
+      },
+      {
+        "name": "ASCII case-insensitive duplicate rejected",
+        "input": "cafe",
+        "exceptId": null,
+        "valid": false,
+        "normalized": null
+      },
+      {
+        "name": "collapsed internal spaces detect duplicate",
+        "input": "  Around   the\thouse  ",
+        "exceptId": null,
+        "valid": false,
+        "normalized": null
+      },
+      {
+        "name": "internal whitespace collapses to single space",
+        "input": "  Barn   Crew  ",
+        "exceptId": null,
+        "valid": true,
+        "normalized": "Barn Crew"
+      },
+      {
+        "name": "blank name rejected",
+        "input": "   \n  ",
+        "exceptId": null,
+        "valid": false,
+        "normalized": null
+      },
+      {
+        "name": "over 100 chars rejected",
+        "repeat": "x",
+        "repeatCount": 101,
+        "exceptId": null,
+        "valid": false,
+        "normalized": null
+      },
+      {
+        "name": "rename same section changing case allowed",
+        "input": "  Around   the   HOUSE ",
+        "exceptId": "s2",
+        "valid": true,
+        "normalized": "Around the HOUSE"
+      }
+    ]
+  },
+  "crashRedaction": [
+    {
+      "name": "preserves tabs and newlines while stripping mailto and bare script queries",
+      "input": "tab\tmailto:a@b?secret=1\nline2\tapp.js?token=1",
+      "stack": false,
+      "expected": "tab\tmailto:a@b\nline2\tapp.js"
+    },
+    {
+      "name": "strips URL and path queries while keeping plain punctuation",
+      "input": "failed https://x.invalid/a?token=SECRET#frag and /p?q=1 ok? yes",
+      "stack": false,
+      "expected": "failed https://x.invalid/a and /p ok? yes"
+    },
+    {
+      "name": "preserves script line:col in stack frames",
+      "input": "  at f (/assets/app.js?v=1:10:5)",
+      "stack": true,
+      "expected": "  at f (/assets/app.js:10:5)"
+    },
+    {
+      "name": "leaves leading question mark untouched",
+      "input": "?leading=1 stays",
+      "stack": false,
+      "expected": "?leading=1 stays"
+    }
+  ]
+}

@@ -1,5 +1,6 @@
-import type { Message, MessageOrigin } from "./types";
-import { agentEnvelope } from "./collaboration";
+import type { Message, MessageOrigin } from "./types.js";
+import { agentEnvelope } from "./collaboration.js";
+import { CRON_DELIVERY_PREFIX, CRON_PROMPT_PREFIX } from "./routine-runs.js";
 
 const BOT_HANDOFF_TOOL = /^(?:mcp__[^/\s]+__|mcp_[^/\s]+_|[^/\s]+\/)?message_(?:bot|agent)$/;
 
@@ -44,12 +45,9 @@ export function messageOrigin(message: Message): MessageOrigin | undefined {
   if (envelope)
     return { kind: "agent", visibility: "activity", name: envelope.name, handle: envelope.handle };
   if (message.role === "user") {
-    const cron =
-      /^\[Cronjob "([^\n]+)" output [—-] scheduled job,? not the user\. Review it, act on anything that needs action, and summarize for the chat\.\]/u.exec(
-        message.text,
-      );
+    const cron = CRON_PROMPT_PREFIX.exec(message.text);
     if (cron) return { kind: "scheduled", visibility: "activity", title: cron[1] };
-    if (/^\[Cron delivery: [^\n\]]+\]/u.test(message.text))
+    if (CRON_DELIVERY_PREFIX.test(message.text))
       return { kind: "scheduled", visibility: "conversation", title: "Scheduled result" };
     if (
       /^(?:Subagent Tasks? (?:Completed|Failed|Interrupted|Incomplete):|\[IMPORTANT: (?:Background )?[Ss]ubagent|\[ASYNC (?:DELEGATION )?(?:BATCH )?COMPLETE\b|A background (?:subagent|fan-out of \d+ subagent\(s\)) you dispatched earlier has finished\.)/u.test(

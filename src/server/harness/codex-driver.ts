@@ -257,10 +257,10 @@ export function codexServiceTier(
   speed: string | undefined,
   model: CodexModel | undefined,
 ): string | undefined {
-  if (speed === undefined || speed === "auto" || speed === "ultrafast") return undefined;
+  if (speed === undefined || speed === "auto") return undefined;
   if (speed === "normal") return "default";
-  if (!model) return speed;
-  if (speed === "fast")
+  if (!model) return speed === "ultrafast" ? "fast" : speed;
+  if (speed === "fast" || speed === "ultrafast")
     return model.serviceTiers.find((tier) => codexSpeed(tier.id) === "fast")?.id;
   return model.serviceTiers.some((tier) => tier.id === speed) ? speed : undefined;
 }
@@ -516,12 +516,7 @@ export function createCodexDriver(options: CodexDriverOptions = {}): HarnessDriv
         await withRpc(ctx, (rpc) => rpc.request("account/logout"));
         cachedModels.delete(keyOf(ctx));
       },
-      validateKey: (key, signal) =>
-        checkVendorKey(
-          "https://api.openai.com/v1/models",
-          { Authorization: `Bearer ${key}` },
-          signal,
-        ),
+      validateKey: (key, signal) => checkVendorKey("openai", key, signal),
     },
     async openSession(spec) {
       const otherUser = otherHarnessUser(spec.osUser);

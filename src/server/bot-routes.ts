@@ -19,7 +19,7 @@ import { unreadSince } from "../shared/unread.js";
 import { asksForNativeHarness } from "../shared/harness.js";
 import { apiRoute } from "./api-route.js";
 import { signedIn } from "./auth.js";
-import { notFound, visible, type Roster } from "./bot-access.js";
+import { assistantNotFoundError, visible, type Roster } from "./bot-access.js";
 import { assertRoutinesStayPrivate, serialDelivery } from "./collaboration.js";
 import { httpError } from "./http-error.js";
 import { avatar, botSaveRequest, id } from "./schemas.js";
@@ -160,7 +160,7 @@ export function installBotRoutes(
     const bots = await runtime.listBots();
     const bot = bots.find((row) => row.id === botId);
     if (bot) return bot;
-    throw httpError(404, "Bot not found");
+    throw assistantNotFoundError();
   };
   apiRoute(app, "GET /bots/:id/inference", {}, async (req) => {
     if (!runtime.inferenceSettings) throw httpError(409, "Inference controls are unavailable.");
@@ -268,7 +268,7 @@ export function installBotRoutes(
     const value = runtime.botDetail
       ? await runtime.botDetail(botId)
       : (await runtime.listBots()).find((bot) => bot.id === botId);
-    if (!value) throw httpError(404, "Bot not found");
+    if (!value) throw assistantNotFoundError();
     return directory.decorate(
       directory.remember(value),
       await nativeAvatar(botId),
@@ -283,7 +283,7 @@ export function installBotRoutes(
       userId = signedIn(req).id;
     const previous = store.presentations.presentation(id);
     // Another member may have made it theirs since this request was let in.
-    if (!visible(previous, userId)) throw httpError(404, notFound.error, { code: notFound.code });
+    if (!visible(previous, userId)) throw assistantNotFoundError();
     if (!input.shared && !(previous.shared === false && previous.ownerId) && !confirmPrivate)
       throw httpError(
         409,

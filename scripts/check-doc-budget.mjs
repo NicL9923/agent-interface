@@ -228,6 +228,74 @@ export function extractMarkdownLinks(markdown) {
   return links;
 }
 
+const REPO_PATH_RE = /^(?:src|scripts|ios|tests|docs)\/[A-Za-z0-9_./-]+\.[A-Za-z0-9]+$/;
+
+/**
+ * Extracts backticked repository file paths outside fenced code blocks, skipping placeholders
+ * containing `*`, `<`, `>`, `:`, or `..`.
+ */
+export function extractBacktickedRepoPaths(markdown) {
+  const lines = markdown.split(/\r?\n/);
+  const refs = [];
+  let fenceChar = null;
+  let fenceLen = 0;
+
+  for (let idx = 0; idx < lines.length; idx += 1) {
+    const line = lines[idx];
+    const fenceMatch = line.match(/^\s{0,3}(`{3,}|~{3,})/);
+    if (fenceMatch) {
+      const marker = fenceMatch[1];
+      const ch = marker[0];
+      if (!fenceChar) {
+        fenceChar = ch;
+        fenceLen = marker.length;
+        continue;
+      }
+      if (ch === fenceChar && marker.length >= fenceLen && /^\s{0,3}(`{3,}|~{3,})\s*$/.test(line)) {
+        fenceChar = null;
+        fenceLen = 0;
+        continue;
+      }
+    }
+    if (fenceChar) continue;
+
+    let i = 0;
+    while (i < line.length) {
+      if (line[i] !== "`") {
+        i += 1;
+        continue;
+      }
+      let ticks = 0;
+      while (i + ticks < line.length && line[i + ticks] === "`") ticks += 1;
+      const close = line.indexOf("`".repeat(ticks), i + ticks);
+      if (close === -1) {
+        i += ticks;
+        continue;
+      }
+      const code = line.slice(i + ticks, close);
+      for (const rawToken of code.split(/[\s"'(),;=]+/)) {
+        const token = rawToken.replace(/\.+$/, "");
+        if (!token) continue;
+        if (
+          token.includes("*") ||
+          token.includes("<") ||
+          token.includes(">") ||
+          token.includes(":") ||
+          token.includes("..")
+        ) {
+          continue;
+        }
+        if (REPO_PATH_RE.test(token)) {
+          refs.push({ line: idx + 1, path: token });
+        }
+      }
+      i = close + ticks;
+    }
+  }
+
+  return refs;
+}
+
 function isExternalTarget(target) {
   return /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(target) || target.startsWith("//");
 }
@@ -506,6 +574,25 @@ export function checkDocBudget({ rootDir, config }) {
             `${file}:${line}: broken heading anchor "#${rawFragment}" in "${relFromRoot}".`,
           );
         }
+      }
+    }
+  }
+
+  // Verify backticked repo file paths in budgeted active docs exist on disk.
+  for (const file of budgetKeys) {
+    if (!discoveredSet.has(file)) continue;
+    for (const { line, path: refPath } of extractBacktickedRepoPaths(readDoc(file))) {
+      const targetFull = resolve(resolvedRoot, refPath);
+      const relFromRoot = toPosix(relative(resolvedRoot, targetFull));
+      if (!relFromRoot || relFromRoot === ".." || relFromRoot.startsWith("../")) continue;
+      if (hasSymlinkSegment(resolvedRoot, relFromRoot)) {
+        failures.push(`${file}:${line}: backticked path "${refPath}" traverses a symlink.`);
+        continue;
+      }
+      try {
+        lstatSync(targetFull);
+      } catch {
+        failures.push(`${file}:${line}: dead backticked path "${refPath}" does not exist.`);
       }
     }
   }

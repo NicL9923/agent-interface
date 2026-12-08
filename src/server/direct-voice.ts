@@ -1,4 +1,5 @@
 import { MAX_MESSAGE_TEXT } from "../shared/api.js";
+import { formatBytes } from "../shared/uploads.js";
 import type { RealtimeSessionInput } from "../shared/types.js";
 import {
   DEFAULT_TALK_VOICE,
@@ -252,7 +253,10 @@ export function createDirectVoiceService(options: DirectVoiceOptions = {}): Dire
         throw httpError(415, "Choose a WebM, Ogg, WAV, MP4, AAC, MP3 or FLAC audio recording.");
       if (!input.data.length) throw httpError(400, "This audio recording is empty.");
       if (input.data.length > MAX_VOICE_BYTES)
-        throw httpError(413, "Audio recordings must be 8 MB or smaller.");
+        throw httpError(
+          413,
+          `Audio recordings must be ${formatBytes(MAX_VOICE_BYTES)} or smaller.`,
+        );
       const form = new FormData();
       form.append("model", sttModel);
       form.append("response_format", "json");
@@ -293,9 +297,13 @@ export function createDirectVoiceService(options: DirectVoiceOptions = {}): Dire
         },
       );
       if (!data?.length || data.length > MAX_VOICE_BYTES)
-        throw httpError(502, "OpenAI did not return a supported audio reply under 8 MB.", {
-          expose: true,
-        });
+        throw httpError(
+          502,
+          `OpenAI did not return a supported audio reply under ${formatBytes(MAX_VOICE_BYTES)}.`,
+          {
+            expose: true,
+          },
+        );
       return { data, mime: "audio/mpeg", provider: "openai" };
     },
   };

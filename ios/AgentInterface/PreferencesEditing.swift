@@ -25,14 +25,36 @@ extension Preferences {
     return next
   }
 
-  /// Moves an assistant into a section by name. An existing section with that name is reused
-  /// rather than duplicated. Nil when the name is blank or no more sections fit.
-  func moving(bot botId: String, toNewSection name: String, id: String = UUID().uuidString) -> Preferences? {
-    let trimmed = String(name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(Self.sectionNameLimit))
-    if let existing = sections.first(where: { !trimmed.isEmpty && $0.name.compare(trimmed, options: [.caseInsensitive, .diacriticInsensitive]) == .orderedSame }) {
-      return moving(bot: botId, toSection: existing.id)
+  enum SectionNameCheck: Equatable {
+    case valid(String)
+    case invalid(String)
+  }
+
+  /// Trims and collapses internal whitespace runs (`\s+ -> " "`), matching `checkSectionName` in `src/app/preferences-editing.ts`.
+  static func normalizedSectionName(_ name: String) -> String {
+    name.trimmingCharacters(in: .whitespacesAndNewlines)
+      .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+  }
+
+  /// Validates a section name: non-empty, <= 100 UTF-16 code units, and unique case-insensitively
+  /// without folding diacritics (so `"Café"` != `"Cafe"`), matching `src/app/preferences-editing.ts`.
+  func checkSectionName(_ name: String, exceptId: String? = nil) -> SectionNameCheck {
+    let trimmed = Self.normalizedSectionName(name)
+    if trimmed.isEmpty { return .invalid("Enter a section name.") }
+    if trimmed.utf16.count > Self.sectionNameLimit {
+      return .invalid("Use \(Self.sectionNameLimit) characters or fewer.")
     }
-    return addingSection(named: trimmed, id: id)?.moving(bot: botId, toSection: id)
+    let lowered = trimmed.localizedLowercase
+    let taken = sections.contains {
+      $0.id != exceptId && $0.name.localizedLowercase == lowered
+    }
+    return taken ? .invalid("You already have a section called \(trimmed).") : .valid(trimmed)
+  }
+
+  /// Creates a new section and moves an assistant into it. Returns nil when the name is empty,
+  /// over 100 characters, duplicates an existing section, or no more sections fit.
+  func moving(bot botId: String, toNewSection name: String, id: String = UUID().uuidString) -> Preferences? {
+    addingSection(named: name, id: id)?.moving(bot: botId, toSection: id)
   }
 
   func isFollowing(_ botId: String) -> Bool { followBots.contains(botId) }
@@ -46,21 +68,21 @@ extension Preferences {
 
   var canAddSection: Bool { sections.count < Self.sectionLimit }
 
-  /// Appends an empty section, or returns nil for a blank name or when the limit is reached.
+  /// Appends an empty section, or returns nil when the name is empty, >100 chars, duplicate, or the limit is reached.
   func addingSection(named name: String, id: String = UUID().uuidString) -> Preferences? {
-    let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !trimmed.isEmpty, canAddSection else { return nil }
+    guard canAddSection, case .valid(let trimmed) = checkSectionName(name) else { return nil }
     var next = self
-    next.sections.append(BotSection(id: id, name: String(trimmed.prefix(Self.sectionNameLimit)), botIds: []))
+    next.sections.append(BotSection(id: id, name: trimmed, botIds: []))
     return next
   }
 
-  /// Keeps the name as typed, up to the server's limit, so editing can pass through a blank name.
+  /// Renames a section when the new name is valid (non-empty, <=100 chars, not a duplicate of another section).
   func renamingSection(_ id: String, to name: String) -> Preferences {
+    guard case .valid(let trimmed) = checkSectionName(name, exceptId: id),
+      let index = sections.firstIndex(where: { $0.id == id })
+    else { return self }
     var next = self
-    if let index = next.sections.firstIndex(where: { $0.id == id }) {
-      next.sections[index].name = String(name.prefix(Self.sectionNameLimit))
-    }
+    next.sections[index].name = trimmed
     return next
   }
 

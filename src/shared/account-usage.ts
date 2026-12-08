@@ -88,6 +88,16 @@ export function accountName(provider: string) {
   );
 }
 
+/** Maps a native harness and optional credential vendor to its display provider slug. */
+export function harnessProvider(harness: string, vendor?: string): string {
+  if (harness === "codex") return "openai-codex";
+  if (harness === "claude-code" || harness === "claude") return "anthropic";
+  if (harness === "grok") return "xai";
+  if (harness === "antigravity" || harness === "agy") return "antigravity";
+  if (harness === "pi") return vendor && vendor !== "custom" ? vendor : "pi";
+  return vendor && vendor !== "custom" ? vendor : harness;
+}
+
 /** "Resets in 3 hr 20 min" within a day, else the weekday and time it resets. */
 export function resetPhrase(resetsAt: string, now = Date.now(), locale?: string) {
   const at = Date.parse(resetsAt);
@@ -98,6 +108,20 @@ export function resetPhrase(resetsAt: string, now = Date.now(), locale?: string)
   if (minutes < 24 * 60)
     return `Resets in ${Math.floor(minutes / 60)} hr${minutes % 60 ? ` ${minutes % 60} min` : ""}`;
   return `Resets ${new Intl.DateTimeFormat(locale, { weekday: "short", hour: "numeric", minute: "2-digit" }).format(at)}`;
+}
+
+/** Secondary line under a usage window bar: reset timing, provider detail, or both joined by ` · `. */
+export function windowSubtitle(
+  resetsAt: string | null | undefined,
+  detail: string | null | undefined,
+  now?: Date | number,
+  locale?: string,
+): string | undefined {
+  const nowMs = now instanceof Date ? now.getTime() : (now ?? Date.now());
+  const when = resetsAt ? resetPhrase(resetsAt, nowMs, locale) : "";
+  const trimmedDetail = detail?.trim() ?? "";
+  const text = [when, trimmedDetail].filter(Boolean).join(" · ");
+  return text || undefined;
 }
 
 /** One line for the profile menu: the account closest to a limit, or nothing to report. */

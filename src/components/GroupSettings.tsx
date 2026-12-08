@@ -6,8 +6,10 @@ import { FormMessage } from "./ui/form-message";
 import { Button } from "./ui/button";
 import { Icon } from "./Icon";
 import {
+  GROUP_LIMITS,
   GROUP_NOTES_MAX_BYTES,
   GROUP_PURPOSE_MAX,
+  isReservedGroupHandle,
   type GroupContext,
   type GroupMember,
 } from "../shared/collaboration";
@@ -26,7 +28,7 @@ export function GroupSettings({
   name,
   members,
   availableBots,
-  maxRounds: initialMaxRounds = 4,
+  maxRounds: initialMaxRounds = GROUP_LIMITS.defaultMaxRounds,
   context,
   writable,
   onClose,
@@ -61,9 +63,7 @@ export function GroupSettings({
       ? context.lead_member_id
       : "",
   );
-  const choosableBots = (availableBots ?? []).filter(
-    (bot) => !["all", "everyone"].includes(bot.id.toLowerCase()),
-  );
+  const choosableBots = (availableBots ?? []).filter((bot) => !isReservedGroupHandle(bot.id));
   const effectiveMembers = availableBots
     ? memberIds.map((id) => {
         const existing = members.find((member) => member.profile === id);
@@ -122,7 +122,7 @@ export function GroupSettings({
   const toggleMember = (id: string) => {
     setMemberIds((current) => {
       if (current.includes(id)) return current.filter((item) => item !== id);
-      if (current.length >= 6) return current;
+      if (current.length >= GROUP_LIMITS.maxMembers) return current;
       return [...current, id];
     });
   };
@@ -201,7 +201,7 @@ export function GroupSettings({
           Group name
           <input
             value={roomName}
-            maxLength={100}
+            maxLength={GROUP_LIMITS.maxName}
             placeholder="Group name"
             disabled={busy || !writable}
             onChange={(event) => setRoomName(event.target.value)}
@@ -214,25 +214,31 @@ export function GroupSettings({
             disabled={busy || !writable}
             onChange={(event) => setMaxRounds(Number(event.target.value))}
           >
-            {[1, 2, 3, 4, 6, 8, 10, 12].map((count) => (
-              <option key={count} value={count}>
-                {count} {count === 1 ? "turn" : "turns"}
-              </option>
-            ))}
+            {[1, 2, 3, 4, 6, 8, 10, 12]
+              .filter((count) => count <= GROUP_LIMITS.maxRounds)
+              .map((count) => (
+                <option key={count} value={count}>
+                  {count} {count === 1 ? "turn" : "turns"}
+                </option>
+              ))}
           </select>
         </label>
-        {choosableBots.length >= 2 && (
+        {choosableBots.length >= GROUP_LIMITS.minMembers && (
           <fieldset
             className="group-members-field m-0 grid gap-2 rounded-[14px] border border-line p-3"
             disabled={busy || !writable}
           >
-            <legend>Assistants ({memberIds.length} of 2–6)</legend>
+            <legend>
+              Assistants ({memberIds.length} of {GROUP_LIMITS.minMembers}–{GROUP_LIMITS.maxMembers})
+            </legend>
             {choosableBots.map((bot) => (
               <label key={bot.id} className="group-member-option flex items-center gap-2">
                 <input
                   type="checkbox"
                   checked={memberIds.includes(bot.id)}
-                  disabled={!memberIds.includes(bot.id) && memberIds.length >= 6}
+                  disabled={
+                    !memberIds.includes(bot.id) && memberIds.length >= GROUP_LIMITS.maxMembers
+                  }
                   onChange={() => toggleMember(bot.id)}
                 />
                 <span>{bot.name}</span>
@@ -285,7 +291,8 @@ export function GroupSettings({
               !writable ||
               over > 0 ||
               !roomName.trim() ||
-              (choosableBots.length >= 2 && memberIds.length < 2)
+              (choosableBots.length >= GROUP_LIMITS.minMembers &&
+                memberIds.length < GROUP_LIMITS.minMembers)
             }
           >
             {busy ? "Saving…" : "Save settings"}

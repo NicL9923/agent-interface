@@ -1,3 +1,4 @@
+import { NATIVE_HARNESS_KINDS } from "../shared/harness";
 import type {
   Bootstrap,
   Bot,
@@ -18,7 +19,6 @@ const labels: Record<HarnessId, string> = {
   grok: "Grok",
   pi: "Pi",
 };
-const native: HarnessId[] = ["antigravity", "codex", "claude-code", "grok", "pi"];
 
 /** A readable name. An id this client does not know shows as sent. */
 export const harnessLabel = (id: string) => labels[id as HarnessId] ?? id;
@@ -36,7 +36,7 @@ export function harnessChoices(
   saved: string | undefined,
 ): HarnessChoice[] {
   const offered = new Map((advertised ?? []).map((option) => [option.id, option]));
-  const ids = [...native, ...offered.keys(), ...(saved ? [saved] : [])].filter(
+  const ids = [...NATIVE_HARNESS_KINDS, ...offered.keys(), ...(saved ? [saved] : [])].filter(
     (id, index, all) => id && all.indexOf(id) === index,
   );
   return ids.map((id) => {
@@ -53,7 +53,8 @@ export function harnessChoices(
 /** The harness a new bot starts on: the first available native harness, else Antigravity. */
 export function defaultHarness(boot: Pick<Bootstrap, "harnesses">) {
   return (
-    harnessChoices(boot.harnesses, undefined).find((choice) => choice.available)?.id ?? native[0]
+    harnessChoices(boot.harnesses, undefined).find((choice) => choice.available)?.id ??
+    NATIVE_HARNESS_KINDS[0]
   );
 }
 

@@ -22,7 +22,7 @@ import type { ModelInfo, ModelProvider, ReasoningLevel } from "../../shared/type
 import {
   checkVendorKey,
   launchEnvironment,
-  isModelImageMime,
+  normalizeModelImageMime,
   type HarnessAttachment,
   type HarnessAuthContext,
   type HarnessAuthStatus,
@@ -37,6 +37,7 @@ import {
   type HarnessTurnInput,
 } from "./driver.js";
 import {
+  assertValidOsUsername,
   createCrossUserStagingDir,
   filterHarnessEnv,
   grantStagingFileReadAcl,
@@ -358,12 +359,7 @@ export function createClaudeDriver(options: ClaudeDriverOptions = {}): HarnessDr
         cachedModels.delete(ctx.cacheKey ?? "");
         if (result.error) throw new Error(result.error);
       },
-      validateKey: (key, signal) =>
-        checkVendorKey(
-          "https://api.anthropic.com/v1/models",
-          { "x-api-key": key, "anthropic-version": "2023-06-01" },
-          signal,
-        ),
+      validateKey: (key, signal) => checkVendorKey("anthropic", key, signal),
     },
     openSession: (spec) =>
       openClaudeSession(spec, {
@@ -1145,8 +1141,6 @@ function compareVersions(left: string, right: string): number {
   return 0;
 }
 
-const OS_USER_PATTERN = /^[A-Za-z_][A-Za-z0-9._-]{0,31}\$?$/;
-
 /** Resolves the account to drop to. Only root can switch users; anyone else runs as themselves. */
 async function resolveLaunchUser(
   osUser: string | undefined,
@@ -1160,7 +1154,7 @@ async function resolveLaunchUser(
     current = undefined;
   }
   if (osUser === current) return undefined;
-  if (!OS_USER_PATTERN.test(osUser)) throw new Error(`Invalid osUser "${osUser}".`);
+  assertValidOsUsername(osUser, `Invalid osUser "${osUser}".`);
   if (uid !== 0) {
     throw new Error(
       `Claude Code cannot run as osUser "${osUser}": switching users needs the server to run as root, and it runs as "${current ?? uid}".`,
@@ -1227,8 +1221,9 @@ async function userContent(input: HarnessTurnInput): Promise<Record<string, unkn
   const content: Record<string, unknown>[] = [];
   const references: string[] = [];
   for (const attachment of input.attachments ?? []) {
-    if (isModelImageMime(attachment.mime)) {
-      content.push(await imageBlock(attachment));
+    const imageMime = normalizeModelImageMime(attachment.mime);
+    if (imageMime) {
+      content.push(await imageBlock(attachment, imageMime));
     } else {
       references.push(`- ${attachment.name} (${attachment.mime}): ${attachment.path}`);
     }
@@ -1241,13 +1236,16 @@ async function userContent(input: HarnessTurnInput): Promise<Record<string, unkn
   return content;
 }
 
-async function imageBlock(attachment: HarnessAttachment): Promise<Record<string, unknown>> {
+async function imageBlock(
+  attachment: HarnessAttachment,
+  mediaType: string,
+): Promise<Record<string, unknown>> {
   const data = await readFile(attachment.path);
   return {
     type: "image",
     source: {
       type: "base64",
-      media_type: attachment.mime.toLowerCase(),
+      media_type: mediaType,
       data: data.toString("base64"),
     },
   };

@@ -1,8 +1,10 @@
 import { deviceBeatTtl, deviceIdleMs } from "../shared/device-activity.js";
 import { httpError } from "./http-error.js";
-import type { LiveState } from "./live-activity.js";
+import { ARMED_MS, type LiveState } from "./live-activity.js";
 import type { AccountRepository } from "./store-accounts.js";
 import type { StoreDatabase } from "./store-database.js";
+
+const normalizeDeviceId = (deviceId: string) => deviceId.toLowerCase();
 
 export interface LiveActivityRegistration {
   deviceId: string;
@@ -75,10 +77,11 @@ export class DeviceRepository {
   registerNativeDevice(
     userId: string,
     sessionHash: string,
-    deviceId: string,
+    rawDeviceId: string,
     token: string,
     environment: "sandbox" | "production",
   ) {
+    const deviceId = normalizeDeviceId(rawDeviceId);
     this.accounts.pruneNativeAuth();
     const conflicts = this.db
       .prepare(
@@ -104,7 +107,8 @@ export class DeviceRepository {
         .run(deviceId, userId, sessionHash, token, environment);
     });
   }
-  removeNativeDevice(userId: string, deviceId: string) {
+  removeNativeDevice(userId: string, rawDeviceId: string) {
+    const deviceId = normalizeDeviceId(rawDeviceId);
     this.db
       .prepare("DELETE FROM native_devices WHERE user_id=? AND device_id=?")
       .run(userId, deviceId);
@@ -133,12 +137,13 @@ export class DeviceRepository {
   deviceActivity(
     userId: string,
     sessionHash: string,
-    deviceId: string,
+    rawDeviceId: string,
     platform: "web" | "ios",
     state: "active" | "inactive",
     idleMs = 0,
     now = Date.now(),
   ) {
+    const deviceId = normalizeDeviceId(rawDeviceId);
     if (state === "inactive") {
       // The row stays, holding the device for this session, but no longer counts as in use.
       this.db
@@ -164,7 +169,7 @@ export class DeviceRepository {
       .prepare(`SELECT user_id FROM device_activity a WHERE device_id=? AND user_id<>?
       AND (EXISTS(SELECT 1 FROM sessions s WHERE s.hash=a.session_hash AND s.user_id=a.user_id AND s.expires>?)
         OR EXISTS(SELECT 1 FROM native_sessions n WHERE n.hash=a.session_hash AND n.user_id=a.user_id AND n.expires>?))`)
-      .get(deviceId, userId, now, now) as { user_id: string } | undefined;
+      .get(normalizeDeviceId(deviceId), userId, now, now) as { user_id: string } | undefined;
     return row?.user_id;
   }
   /** The installations this person is using now, whose sign-in is still current. */
@@ -199,12 +204,13 @@ export class DeviceRepository {
   registerLiveActivity(
     userId: string,
     sessionHash: string,
-    deviceId: string,
+    rawDeviceId: string,
     token: string,
     environment: "sandbox" | "production",
     armed: string[],
     armedAt: number,
   ) {
+    const deviceId = normalizeDeviceId(rawDeviceId);
     this.accounts.pruneNativeAuth();
     const conflicts = this.db
       .prepare(
@@ -219,7 +225,7 @@ export class DeviceRepository {
     // A new token replaces the device's previous activity and replays the current state.
     this.database.transaction(() => {
       const previous = this.liveActivityContext(userId, sessionHash, deviceId);
-      const pending = previous && armedAt - previous.armedAt < 120_000 ? previous.armed : [];
+      const pending = previous && armedAt - previous.armedAt < ARMED_MS ? previous.armed : [];
       const merged = [...new Set([...pending, ...armed])];
       const since = armed.length || !previous ? armedAt : previous.armedAt;
       this.db
@@ -237,7 +243,8 @@ export class DeviceRepository {
     });
   }
   /** Only the native session that owns this activity can reuse its device's grace and history. */
-  liveActivityContext(userId: string, sessionHash: string, deviceId: string) {
+  liveActivityContext(userId: string, sessionHash: string, rawDeviceId: string) {
+    const deviceId = normalizeDeviceId(rawDeviceId);
     const row = this.db
       .prepare(
         "SELECT armed,armed_at,last_state FROM live_activities WHERE user_id=? AND session_hash=? AND device_id=?",
@@ -254,7 +261,8 @@ export class DeviceRepository {
       : undefined;
   }
   /** Returns whether that activity was still registered. */
-  removeLiveActivity(userId: string, deviceId: string, token: string) {
+  removeLiveActivity(userId: string, rawDeviceId: string, token: string) {
+    const deviceId = normalizeDeviceId(rawDeviceId);
     return (
       this.db
         .prepare("DELETE FROM live_activities WHERE user_id=? AND device_id=? AND token=?")
@@ -267,7 +275,8 @@ export class DeviceRepository {
    * worker then records what is running as covered. Late cleanup of an activity the server already
    * ended marks nothing, so newer work can still start.
    */
-  dismissLiveActivity(userId: string, deviceId: string, token: string) {
+  dismissLiveActivity(userId: string, rawDeviceId: string, token: string) {
+    const deviceId = normalizeDeviceId(rawDeviceId);
     this.database.transaction(() => {
       if (this.removeLiveActivity(userId, deviceId, token))
         this.db
@@ -309,7 +318,8 @@ export class DeviceRepository {
     }));
   }
   /** Records what the worker last saw. Bots seen past starting leave the armed list. A token replaced meanwhile is untouched. */
-  liveActivityObserved(deviceId: string, token: string, state: LiveState, progressed: string[]) {
+  liveActivityObserved(rawDeviceId: string, token: string, state: LiveState, progressed: string[]) {
+    const deviceId = normalizeDeviceId(rawDeviceId);
     const row = this.db
       .prepare("SELECT armed FROM live_activities WHERE device_id=? AND token=?")
       .get(deviceId, token) as { armed: string } | undefined;
@@ -319,7 +329,8 @@ export class DeviceRepository {
       .prepare("UPDATE live_activities SET last_state=?,armed=? WHERE device_id=? AND token=?")
       .run(JSON.stringify(state), JSON.stringify(armed), deviceId, token);
   }
-  liveActivitySent(deviceId: string, token: string, state: LiveState, sentAt: number) {
+  liveActivitySent(rawDeviceId: string, token: string, state: LiveState, sentAt: number) {
+    const deviceId = normalizeDeviceId(rawDeviceId);
     this.db
       .prepare(
         "UPDATE live_activities SET sent_state=?,sent_at=?,failures=0,retry_at=0 WHERE device_id=? AND token=?",
@@ -341,11 +352,12 @@ export class DeviceRepository {
   registerLiveActivityStart(
     userId: string,
     sessionHash: string,
-    deviceId: string,
+    rawDeviceId: string,
     token: string,
     environment: "sandbox" | "production",
     scope: string,
   ) {
+    const deviceId = normalizeDeviceId(rawDeviceId);
     this.accounts.pruneNativeAuth();
     const conflict = this.db
       .prepare("SELECT user_id FROM live_activity_starts WHERE device_id=?")
@@ -368,7 +380,8 @@ export class DeviceRepository {
         .run(deviceId, userId, sessionHash, token, environment, scope);
     });
   }
-  removeLiveActivityStart(userId: string, deviceId: string) {
+  removeLiveActivityStart(userId: string, rawDeviceId: string) {
+    const deviceId = normalizeDeviceId(rawDeviceId);
     this.db
       .prepare("DELETE FROM live_activity_starts WHERE user_id=? AND device_id=?")
       .run(userId, deviceId);
@@ -385,14 +398,21 @@ export class DeviceRepository {
     ).map(startRegistration);
   }
   /** The current registration, read again just before a start is sent. */
-  liveActivityStart(deviceId: string): LiveActivityStartRegistration | undefined {
+  liveActivityStart(rawDeviceId: string): LiveActivityStartRegistration | undefined {
+    const deviceId = normalizeDeviceId(rawDeviceId);
     const row = this.db
       .prepare("SELECT * FROM live_activity_starts WHERE device_id=?")
       .get(deviceId) as StartRow | undefined;
     return row && startRegistration(row);
   }
   /** The app is starting its own activity after a send, so the worker leaves this device alone for a while. */
-  liveActivityStartedLocally(userId: string, sessionHash: string, deviceId: string, now: number) {
+  liveActivityStartedLocally(
+    userId: string,
+    sessionHash: string,
+    rawDeviceId: string,
+    now: number,
+  ) {
+    const deviceId = normalizeDeviceId(rawDeviceId);
     this.db
       .prepare(
         "UPDATE live_activity_starts SET local_at=? WHERE user_id=? AND session_hash=? AND device_id=?",
@@ -400,27 +420,31 @@ export class DeviceRepository {
       .run(now, userId, sessionHash, deviceId);
   }
   /** Records the assistants the device's activity shows now, or `[]` once nothing is running. */
-  liveActivityStartCovered(deviceId: string, token: string, started: CoveredRun[]) {
+  liveActivityStartCovered(rawDeviceId: string, token: string, started: CoveredRun[]) {
+    const deviceId = normalizeDeviceId(rawDeviceId);
     this.db
       .prepare(
         "UPDATE live_activity_starts SET started=?,dismissed=0,failures=0,retry_at=0 WHERE device_id=? AND token=?",
       )
       .run(JSON.stringify(started), deviceId, token);
   }
-  liveActivityStartFailed(deviceId: string, token: string, now: number) {
+  liveActivityStartFailed(rawDeviceId: string, token: string, now: number) {
+    const deviceId = normalizeDeviceId(rawDeviceId);
     this.db
       .prepare(
         "UPDATE live_activity_starts SET failures=failures+1,retry_at=?+min(300000,15000*(1<<min(failures,5))) WHERE device_id=? AND token=?",
       )
       .run(now, deviceId, token);
   }
-  removeLiveActivityStartToken(deviceId: string, token: string) {
+  removeLiveActivityStartToken(rawDeviceId: string, token: string) {
+    const deviceId = normalizeDeviceId(rawDeviceId);
     this.db
       .prepare("DELETE FROM live_activity_starts WHERE device_id=? AND token=?")
       .run(deviceId, token);
   }
   /** Backs off a failing token: 15 seconds, doubling to five minutes. */
-  liveActivityFailed(deviceId: string, token: string, now: number) {
+  liveActivityFailed(rawDeviceId: string, token: string, now: number) {
+    const deviceId = normalizeDeviceId(rawDeviceId);
     this.db
       .prepare(
         "UPDATE live_activities SET failures=failures+1,retry_at=?+min(300000,15000*(1<<min(failures,5))) WHERE device_id=? AND token=?",

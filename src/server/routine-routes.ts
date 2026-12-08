@@ -17,6 +17,7 @@ import { allowedIdentity, type Config } from "./config.js";
 import { assertRoutineEditable } from "./experience.js";
 import { httpError } from "./http-error.js";
 import { ianaTimezone, id, quietHoursSchema } from "./schemas.js";
+import { assertValidRoutineBody } from "./store-native-routines.js";
 import type { Store } from "./store.js";
 import { assertNotManaged, managedRoutineKind } from "./main-assistant.js";
 
@@ -114,16 +115,12 @@ export function installRoutineRoutes(
         delete input[key];
     }
     const effective = { ...previous, ...input };
-    if (effective.noAgent && !effective.script?.trim())
-      throw httpError(
-        400,
-        "Script-only routines require a script from this assistant's scripts directory.",
-      );
-    if (!effective.prompt.trim() && !effective.script?.trim() && !effective.skills?.length)
-      throw httpError(
-        400,
-        "Add instructions, a skill, or a profile script for this routine to run.",
-      );
+    assertValidRoutineBody({
+      prompt: effective.prompt,
+      scriptCommand: effective.script,
+      skills: effective.skills,
+      noAgent: effective.noAgent,
+    });
     if (
       input.contextFrom?.some(
         (ref) => ref !== "self" && !all.some((row) => row.id === ref && row.botId === input.botId),

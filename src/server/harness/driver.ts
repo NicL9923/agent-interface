@@ -1,21 +1,16 @@
+import {
+  NATIVE_HARNESS_KINDS,
+  normalizeHarnessId,
+  type CredentialVendor,
+} from "../../shared/harness.js";
 import type { ModelProvider, ReasoningLevel, ServiceTier } from "../../shared/types.js";
+import { VENDOR_KEY_PROBES } from "../provider-methods.js";
 
-/**
- * Canonical native harness identifiers matching the Web/iOS picker (`src/shared/types.ts`).
- * `src/shared/harness.ts` currently uses `"claude"` in its registry enum; `normalizeHarnessId`
- * bridges both until unified.
- */
-export const HARNESS_DRIVER_IDS = ["antigravity", "codex", "claude-code", "grok", "pi"] as const;
+/** Canonical native harness identifiers shared with Web/iOS (`src/shared/harness.ts`). */
+export const HARNESS_DRIVER_IDS = NATIVE_HARNESS_KINDS;
 export type HarnessDriverId = (typeof HARNESS_DRIVER_IDS)[number];
 
-export function normalizeHarnessId(id: string | undefined): HarnessDriverId | undefined {
-  if (!id) return undefined;
-  const trimmed = id.trim().toLowerCase();
-  if (trimmed === "agy" || trimmed === "antigravity") return "antigravity";
-  if (trimmed === "claude" || trimmed === "claude-code") return "claude-code";
-  if (trimmed === "codex" || trimmed === "grok" || trimmed === "pi") return trimmed;
-  return undefined;
-}
+export { normalizeHarnessId };
 
 export interface HarnessMcpServerSpec {
   name: string;
@@ -167,8 +162,60 @@ export const MODEL_IMAGE_MIME_TYPES: ReadonlySet<string> = new Set([
   "image/webp",
 ]);
 
+export function normalizeModelImageMime(mime: string): string | undefined {
+  const base = mime.split(";", 1)[0]!.trim().toLowerCase();
+  return MODEL_IMAGE_MIME_TYPES.has(base) ? base : undefined;
+}
+
 export function isModelImageMime(mime: string): boolean {
-  return MODEL_IMAGE_MIME_TYPES.has(mime.split(";", 1)[0]!.trim().toLowerCase());
+  return normalizeModelImageMime(mime) !== undefined;
+}
+
+const QUOTA_OR_RATE_LIMIT_PATTERN =
+  /\b(?:RESOURCE_EXHAUSTED|QUOTA_EXHAUSTED|RATE_LIMIT(?:_EXCEEDED)?|(?:HTTP|code|status)["':=\s]*429|429\s+(?:status|too many)|resource has been exhausted|check quota|exceeded your (?:current )?quota|quota\s+(?:for\s+this\s+period|exceeded|exhausted|limit|reached|will reset)|reached your .*quota|usage[_\s-]?limit|rate[_\s-]?limit(?:ed|s)?|too many requests)\b/i;
+
+/** True when a harness or provider error message indicates quota exhaustion or rate limiting. */
+export function isQuotaOrRateLimitMessage(text: string | undefined): boolean {
+  return Boolean(text && QUOTA_OR_RATE_LIMIT_PATTERN.test(text));
+}
+
+export interface UsageCountsInput {
+  inputTokens?: number | null;
+  outputTokens?: number | null;
+  contextTokens?: number | null;
+  contextWindow?: number | null;
+}
+
+export interface SanitizedUsage {
+  inputTokens?: number;
+  outputTokens?: number;
+  contextTokens?: number;
+  contextWindow?: number;
+}
+
+function sanitizeNonNegativeInt(value: number | null | undefined): number | undefined {
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0) return undefined;
+  return Math.round(value);
+}
+
+function sanitizePositiveInt(value: number | null | undefined): number | undefined {
+  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) return undefined;
+  const rounded = Math.round(value);
+  return rounded > 0 ? rounded : undefined;
+}
+
+/** Normalizes raw token/context counts: finite non-negative rounded ints, and contextWindow > 0. */
+export function sanitizeUsage(input: UsageCountsInput): SanitizedUsage {
+  const inputTokens = sanitizeNonNegativeInt(input.inputTokens);
+  const outputTokens = sanitizeNonNegativeInt(input.outputTokens);
+  const contextTokens = sanitizeNonNegativeInt(input.contextTokens);
+  const contextWindow = sanitizePositiveInt(input.contextWindow);
+  return {
+    ...(inputTokens !== undefined ? { inputTokens } : {}),
+    ...(outputTokens !== undefined ? { outputTokens } : {}),
+    ...(contextTokens !== undefined ? { contextTokens } : {}),
+    ...(contextWindow !== undefined ? { contextWindow } : {}),
+  };
 }
 
 export interface HarnessTurnInput {
@@ -217,6 +264,8 @@ export type HarnessEvent =
   | {
       type: "usage.reported";
       turnId: string;
+      /** Cumulative turn totals by default; `"delta"` adds input/output tokens to the turn total. */
+      mode?: "cumulative" | "delta";
       inputTokens?: number;
       outputTokens?: number;
       contextTokens?: number;
@@ -297,7 +346,11 @@ export interface HarnessDriverAuth {
   startLogin?(ctx: HarnessAuthContext): Promise<HarnessLoginFlow>;
   logout?(ctx: HarnessAuthContext): Promise<void>;
   /** Checks an API key against the vendor without storing it. */
-  validateKey?(key: string, signal?: AbortSignal): Promise<HarnessAuthStatus>;
+  validateKey?(
+    key: string,
+    signal?: AbortSignal,
+    vendor?: CredentialVendor,
+  ): Promise<HarnessAuthStatus>;
 }
 
 /** Applies a session's env and `unsetEnv` on top of an inherited base environment. */
@@ -335,12 +388,35 @@ export function speedInfo(
 }
 
 /** Bounded vendor key check: true for 2xx, a reason for 401/403, unavailable otherwise. */
-export async function checkVendorKey(
+export function checkVendorKey(
+  vendor: CredentialVendor,
+  apiKey: string,
+  signal?: AbortSignal,
+  fetcher?: typeof fetch,
+): Promise<HarnessAuthStatus>;
+export function checkVendorKey(
   url: string,
   headers: Record<string, string>,
   signal?: AbortSignal,
+  fetcher?: typeof fetch,
+): Promise<HarnessAuthStatus>;
+export async function checkVendorKey(
+  urlOrVendor: string,
+  headersOrKey: Record<string, string> | string,
+  signal?: AbortSignal,
   fetcher: typeof fetch = fetch,
 ): Promise<HarnessAuthStatus> {
+  let url: string;
+  let headers: Record<string, string>;
+  if (typeof headersOrKey === "string") {
+    const probe = VENDOR_KEY_PROBES[urlOrVendor as CredentialVendor];
+    if (!probe) return { state: "connected" };
+    url = probe.url;
+    headers = probe.headers(headersOrKey);
+  } else {
+    url = urlOrVendor;
+    headers = headersOrKey;
+  }
   try {
     const response = await fetcher(url, {
       headers,

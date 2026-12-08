@@ -2,6 +2,7 @@ import { randomBytes, createHash } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { allowedIdentity, loopback, type Config } from "./config.js";
+import { authCredentialBody, localDevUser, secureCookie } from "./auth.js";
 import type { Store } from "./store.js";
 import type { User } from "../shared/types.js";
 
@@ -58,7 +59,7 @@ export async function installNativeAuth(
     );
     reply.setCookie("native_flow", flow, {
       httpOnly: true,
-      secure: new URL(config.origin).protocol === "https:",
+      secure: secureCookie(config),
       sameSite: "strict",
       path: "/",
       maxAge: 300,
@@ -147,7 +148,7 @@ if (!settings.clientId && !document.getElementById('one')) {
         .send({ error: "Sign-in expired. Start again in the app.", code: "session_expired" });
     const body = z
       .union([
-        z.object({ credential: z.string().min(1).max(20000) }).strict(),
+        z.object({ credential: authCredentialBody }).strict(),
         z.object({ member: z.enum(["one", "two"]) }).strict(),
       ])
       .parse(req.body);
@@ -157,11 +158,7 @@ if (!settings.clientId && !document.getElementById('one')) {
     if ("member" in body) {
       if (!config.localDevAuth || !loopback(req.ip))
         return reply.code(403).send({ error: "Local development sign-in is disabled" });
-      user = {
-        id: `local-${body.member}`,
-        email: `${body.member}@localhost.invalid`,
-        name: body.member === "one" ? "Local member one" : "Local member two",
-      };
+      user = localDevUser(body.member);
     } else {
       if (!config.googleClientId)
         return reply.code(503).send({ error: "Google sign-in is not configured" });

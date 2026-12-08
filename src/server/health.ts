@@ -341,9 +341,10 @@ export class HealthMonitor {
 
 // Proxied callers (Caddy adds X-Forwarded-For) see only the verdict; operators on the host see why.
 const directLoopback = (req: FastifyRequest) =>
-  !["x-forwarded-for", "forwarded", "x-real-ip"].some(
-    (header) => req.headers[header] !== undefined,
-  ) && ["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(req.socket.remoteAddress ?? "");
+  ["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(req.socket.remoteAddress ?? "") &&
+  !Object.keys(req.headers).some(
+    (name) => name === "forwarded" || name.startsWith("x-forwarded-") || name === "x-real-ip",
+  );
 
 export function installHealthRoutes(
   app: FastifyInstance,

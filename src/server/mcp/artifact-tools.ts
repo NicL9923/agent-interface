@@ -2,9 +2,16 @@ import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { lstat, mkdir, open, realpath, rm } from "node:fs/promises";
 import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { ARTIFACT_MIME_BY_EXTENSION } from "../../shared/artifacts.js";
 import { InvalidInput, NotFound } from "../../shared/errors.js";
 import { validBotId, type FileRef } from "../../shared/types.js";
-import { formatBytes, MAX_DOWNLOAD_BYTES } from "../../shared/uploads.js";
+import {
+  formatBytes,
+  MAX_DOWNLOAD_BYTES,
+  MAX_MIME_LENGTH,
+  normalizeMime,
+  validateDisplayFilename,
+} from "../../shared/uploads.js";
 import type { FileSigner } from "../file-signer.js";
 import type {
   McpBotContext,
@@ -17,107 +24,8 @@ const MAX_INLINE_CONTENT_CHARS = 48_000;
 const MAX_REDACT_TEXT_BYTES = 4 * 1024 * 1024;
 const COPY_CHUNK_BYTES = 64 * 1024;
 const SENSITIVE_SEGMENT = /(?:^|[^a-z])(?:credentials?|secrets?|tokens?|passwords?)(?:[^a-z]|$)/i;
-const BIDI_CONTROL_CHARS = /[\u202A-\u202E\u2066-\u2069\u200E\u200F\u061C]/;
 const SAFE_DISK_EXTENSION = /^[a-z0-9]{1,10}$/;
 const MIME_TYPE_PATTERN = /^[a-z0-9][a-z0-9.+-]*\/[a-z0-9][a-z0-9.+-]*$/i;
-
-/**
- * Extension-to-MIME map aligned with `src/shared/artifacts.ts` and `ios/AgentInterface/Artifacts.swift`.
- * Code and plain config formats map to `text/plain` so both clients open their syntax-highlighted
- * text preview (which selects the language from the filename extension). Active formats such as
- * HTML and SVG keep their true MIME type so clients refuse inline preview and the file route
- * serves them as safe downloads (`application/octet-stream` + `attachment`).
- */
-const MIME_BY_EXTENSION: Readonly<Record<string, string>> = {
-  // Raster images
-  png: "image/png",
-  jpg: "image/jpeg",
-  jpeg: "image/jpeg",
-  webp: "image/webp",
-  gif: "image/gif",
-  avif: "image/avif",
-  bmp: "image/bmp",
-  ico: "image/x-icon",
-  // Active image/document formats (never previewed or served inline)
-  svg: "image/svg+xml",
-  html: "text/html",
-  htm: "text/html",
-  xml: "application/xml",
-  plist: "application/xml",
-  // Text, structured data, and source code
-  md: "text/markdown",
-  markdown: "text/markdown",
-  csv: "text/csv",
-  json: "application/json",
-  jsonc: "application/json",
-  json5: "application/json",
-  geojson: "application/json",
-  txt: "text/plain",
-  log: "text/plain",
-  tsv: "text/plain",
-  yml: "text/plain",
-  yaml: "text/plain",
-  toml: "text/plain",
-  ini: "text/plain",
-  cfg: "text/plain",
-  conf: "text/plain",
-  sh: "text/plain",
-  bash: "text/plain",
-  zsh: "text/plain",
-  py: "text/plain",
-  js: "text/plain",
-  mjs: "text/plain",
-  cjs: "text/plain",
-  jsx: "text/plain",
-  ts: "text/plain",
-  mts: "text/plain",
-  cts: "text/plain",
-  tsx: "text/plain",
-  swift: "text/plain",
-  rs: "text/plain",
-  go: "text/plain",
-  java: "text/plain",
-  kt: "text/plain",
-  kts: "text/plain",
-  rb: "text/plain",
-  php: "text/plain",
-  c: "text/plain",
-  h: "text/plain",
-  cpp: "text/plain",
-  cc: "text/plain",
-  cxx: "text/plain",
-  hpp: "text/plain",
-  css: "text/plain",
-  scss: "text/plain",
-  less: "text/plain",
-  sql: "text/plain",
-  diff: "text/plain",
-  patch: "text/plain",
-  ics: "text/plain",
-  vcf: "text/plain",
-  // Documents
-  pdf: "application/pdf",
-  rtf: "application/rtf",
-  docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-  xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-  pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-  // Audio
-  mp3: "audio/mpeg",
-  m4a: "audio/mp4",
-  ogg: "audio/ogg",
-  wav: "audio/wav",
-  webm: "audio/webm",
-  flac: "audio/flac",
-  // Video
-  mp4: "video/mp4",
-  ogv: "video/ogg",
-  mov: "video/quicktime",
-  // Archives
-  zip: "application/zip",
-  gz: "application/gzip",
-  tgz: "application/gzip",
-  tar: "application/x-tar",
-};
 
 export interface ArtifactMcpToolsOptions {
   /** Host-owned artifact directory. Keep it outside any bot's writable workspace. */
@@ -164,7 +72,7 @@ const definitions: readonly McpToolDefinition[] = [
         mime: {
           type: "string",
           minLength: 3,
-          maxLength: 128,
+          maxLength: MAX_MIME_LENGTH,
           description:
             "Optional MIME type override (for example 'text/markdown' or 'application/pdf'). Usually inferred from the filename extension.",
         },
@@ -183,7 +91,7 @@ function extractExtension(filename: string): string {
 
 export function inferArtifactMime(filename: string): string {
   const ext = extractExtension(filename);
-  return (ext && MIME_BY_EXTENSION[ext]) || "application/octet-stream";
+  return (ext && ARTIFACT_MIME_BY_EXTENSION[ext]) || "application/octet-stream";
 }
 
 function diskExtension(filename: string): string {
@@ -193,29 +101,16 @@ function diskExtension(filename: string): string {
 
 function validateDisplayName(raw: unknown): string {
   if (typeof raw !== "string") throw new InvalidInput("Provide a valid filename.");
-  const name = raw.trim();
-  if (
-    !name ||
-    name.length > 255 ||
-    name === "." ||
-    name === ".." ||
-    name.includes("/") ||
-    name.includes("\\") ||
-    BIDI_CONTROL_CHARS.test(name) ||
-    Array.from(name).some((char) => char.charCodeAt(0) < 32 || char === "\u007f")
-  ) {
-    throw new InvalidInput(
-      "Provide a valid filename without path separators or control characters.",
-    );
-  }
-  return name;
+  const checked = validateDisplayFilename(raw);
+  if (!checked.ok) throw new InvalidInput(checked.error);
+  return checked.name;
 }
 
 function validateMime(raw: unknown, fallbackName: string): string {
   if (raw === undefined) return inferArtifactMime(fallbackName);
   if (typeof raw !== "string") throw new InvalidInput("Provide a valid MIME type.");
-  const normalized = raw.split(";", 1)[0]!.trim().toLowerCase();
-  if (!normalized || normalized.length > 128 || !MIME_TYPE_PATTERN.test(normalized)) {
+  const normalized = normalizeMime(raw);
+  if (!normalized || normalized.length > MAX_MIME_LENGTH || !MIME_TYPE_PATTERN.test(normalized)) {
     throw new InvalidInput("Provide a valid MIME type.");
   }
   return normalized;

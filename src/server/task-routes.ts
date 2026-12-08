@@ -1,11 +1,11 @@
 import { randomUUID } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
-import { BOT_TASK_STATUSES, TASK_STATUSES } from "../shared/tasks.js";
+import { BOT_TASK_STATUSES, TASK_LIMITS, TASK_STATUSES } from "../shared/tasks.js";
 import type { Runtime } from "../shared/types.js";
 import { apiRoute } from "./api-route.js";
 import { signedIn } from "./auth.js";
-import { notFound, visibleBots, visibleTo } from "./bot-access.js";
+import { assistantNotFoundError, visibleBots, visibleTo } from "./bot-access.js";
 import { httpError } from "./http-error.js";
 import { id } from "./schemas.js";
 import type { Store } from "./store.js";
@@ -44,8 +44,7 @@ export function installTaskRoutes(
         ? [query.botId]
         : []
       : bots.map((bot) => bot.id);
-    if (query.botId && !allowedIds.length)
-      throw httpError(404, notFound.error, { code: notFound.code });
+    if (query.botId && !allowedIds.length) throw assistantNotFoundError();
     const tasks = store.tasks
       .listForBots(allowedIds, { status: query.status })
       .map((task) => ({ ...task, botName: names.get(task.botId) ?? task.botId }));
@@ -59,8 +58,8 @@ export function installTaskRoutes(
       body: z
         .object({
           botId: id,
-          title: z.string().min(1).max(200),
-          notes: z.string().max(10_000).optional(),
+          title: z.string().trim().min(1).max(TASK_LIMITS.titleMax),
+          notes: z.string().trim().max(TASK_LIMITS.notesMax).optional(),
           status: z.enum(BOT_TASK_STATUSES).optional(),
           notify: z.boolean().optional(),
         })
@@ -70,7 +69,7 @@ export function installTaskRoutes(
       const userId = signedIn(req).id;
       const bots = await visibleBots(runtime, store, userId);
       const bot = bots.find((item) => item.id === body.botId);
-      if (!bot) throw httpError(404, notFound.error, { code: notFound.code });
+      if (!bot) throw assistantNotFoundError();
       const task = store.tasks.create({
         botId: bot.id,
         title: body.title,
@@ -96,11 +95,11 @@ export function installTaskRoutes(
     {
       body: z
         .object({
-          title: z.string().min(1).max(200).optional(),
-          notes: z.string().max(10_000).optional(),
+          title: z.string().trim().min(1).max(TASK_LIMITS.titleMax).optional(),
+          notes: z.string().trim().max(TASK_LIMITS.notesMax).optional(),
           status: z.enum(TASK_STATUSES).optional(),
-          summary: z.string().max(4_000).nullable().optional(),
-          feedback: z.string().max(4_000).optional(),
+          summary: z.string().trim().max(TASK_LIMITS.summaryMax).nullable().optional(),
+          feedback: z.string().trim().max(TASK_LIMITS.feedbackMax).optional(),
           notify: z.boolean().optional(),
         })
         .strict(),

@@ -160,7 +160,7 @@ Extension, and APNs/Live Activities. See [ios/README.md](ios/README.md),
 ## Validate
 
 ```sh
-pnpm run verify:ci          # lint, format:check, typecheck, build, and Vitest in parallel
+pnpm run verify:ci          # lint, format:check, typecheck, build, Vitest, and check:docs in parallel
 pnpm run build:server:bun   # Bun server bundle
 pnpm run smoke:bun          # Bun runtime smoke test
 pnpm run test:e2e           # Playwright Chromium + WebKit smoke suite

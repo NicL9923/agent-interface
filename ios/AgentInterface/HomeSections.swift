@@ -65,14 +65,29 @@ private struct NewSectionAlert: ViewModifier {
   @Binding var bot: Bot?
   @Environment(AppStore.self) private var store
   @State private var name = ""
+  @State private var nameError: String?
   func body(content: Content) -> some View {
     content.alert("New section", isPresented: Binding(get: { bot != nil }, set: { if !$0 { bot = nil } })) {
       TextField("Section name", text: $name).accessibilityIdentifier("newSectionName")
       Button("Cancel", role: .cancel) { name = "" }
       Button("Add") {
-        if let bot { store.homeMove(bot.id, toNewSection: name) }
+        let candidate = name
         name = ""
+        guard let bot else { return }
+        if let prefs = store.homePreferences, case .invalid(let reason) = prefs.checkSectionName(candidate) {
+          nameError = reason
+          AccessibilityNotification.Announcement(reason).post()
+          return
+        }
+        if !store.homeMove(bot.id, toNewSection: candidate) {
+          let reason = "Could not add that section."
+          nameError = reason
+          AccessibilityNotification.Announcement(reason).post()
+        }
       }
     } message: { Text("\(bot?.name ?? "This assistant") moves into it on home, for example Around the house.") }
+    .alert("Couldn't add section", isPresented: Binding(get: { nameError != nil }, set: { if !$0 { nameError = nil } })) {
+      Button("OK", role: .cancel) { nameError = nil }
+    } message: { Text(nameError ?? "") }
   }
 }

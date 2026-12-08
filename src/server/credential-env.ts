@@ -8,7 +8,7 @@ import {
 } from "../shared/harness.js";
 import { reservedHarnessEnvironment } from "./harness/process-spawn.js";
 import { providerKeyScope, providerKeySecretName } from "./provider-keys.js";
-import { VENDOR_KEY_ENVIRONMENT } from "./provider-methods.js";
+import { inferVendorFromEnvVar, VENDOR_KEY_ENVIRONMENT } from "./provider-methods.js";
 import type { SecretRepository } from "./store-secrets.js";
 
 /** The env one credential gives a harness process, and the ambient names it must not inherit. */
@@ -36,6 +36,14 @@ export const BILLING_FLIP_ENVIRONMENT: Partial<Record<NativeHarnessKind, readonl
 export const ISOLATED_HOME_VARIABLE: Partial<Record<NativeHarnessKind, string>> = {
   codex: "CODEX_HOME",
   "claude-code": "CLAUDE_CONFIG_DIR",
+  antigravity: "GEMINI_HOME",
+};
+
+/** The per-harness subdirectory under `<authRoot>/<credentialId>/` for isolated CLI logins. */
+export const ISOLATED_HOME_SUBDIR: Partial<Record<NativeHarnessKind, string>> = {
+  codex: "codex",
+  "claude-code": "claude",
+  antigravity: "antigravity",
 };
 
 const accountId = /^[A-Za-z0-9_-]{1,128}$/;
@@ -57,18 +65,20 @@ export function accountAuthRoot(authRoot: string, credentialId: string): string 
 }
 
 /**
- * `<authRoot>/<credentialId>/{codex,claude}`, created mode 0700 under the server auth root
- * (separate from bot workspaces, within the server process's OS-user trust boundary).
+ * `<authRoot>/<credentialId>/{codex,claude,antigravity}`, created mode 0700 under the server auth
+ * root (separate from bot workspaces, within the server process's OS-user trust boundary).
  */
 export function isolatedAuthHome(
   authRoot: string,
   credentialId: string,
   harness: NativeHarnessKind,
 ): string {
+  const subdir = ISOLATED_HOME_SUBDIR[harness];
+  if (!subdir) throw new InvalidInput(`Isolated auth home is not supported for ${harness}.`);
   const root = accountAuthRoot(authRoot, credentialId);
   privateDirectory(authRoot);
   privateDirectory(root);
-  const home = join(root, harness === "claude-code" ? "claude" : "codex");
+  const home = join(root, subdir);
   privateDirectory(home);
   return home;
 }
@@ -128,5 +138,12 @@ export function resolveCredentialEnv(
     throw new Conflict("The configured harness API key is unavailable.", "not_configured");
   if (reservedHarnessEnvironment(name))
     throw new InvalidInput("Choose a vendor API-key environment variable.");
+  // Pi routes across many providers: map prefixed known vendor vars (e.g. WILDBOTS_OPENROUTER_API_KEY)
+  // to the vendor's canonical env name, while preserving custom provider vars (e.g. DEEPSEEK_API_KEY).
+  if (harness === "pi") {
+    const inferred = inferVendorFromEnvVar(name);
+    const canonical = inferred !== "custom" ? VENDOR_KEY_ENVIRONMENT[inferred] : undefined;
+    return { env: { [canonical ?? name]: key }, unset: [] };
+  }
   return { env: { [variable ?? name]: key }, unset: [] };
 }

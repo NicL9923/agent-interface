@@ -34,22 +34,28 @@ final class PreferencesEditingTests: XCTestCase {
     XCTAssertEqual(once.settingFollow("ranch", false).followBots, [])
   }
 
-  func testAddingASectionTrimsAndRefusesBlankNamesAndTheLimit() throws {
+  func testAddingASectionNormalizesWhitespaceAndRejectsBlankOverLimitDuplicatesAndLimit() throws {
     XCTAssertNil(Preferences().addingSection(named: "   "))
-    let added = try XCTUnwrap(Preferences().addingSection(named: "  Kids  ", id: "k"))
-    XCTAssertEqual(added.sections, [BotSection(id: "k", name: "Kids", botIds: [])])
-    let long = try XCTUnwrap(Preferences().addingSection(named: String(repeating: "a", count: 150)))
-    XCTAssertEqual(long.sections[0].name.count, Preferences.sectionNameLimit)
+    let added = try XCTUnwrap(Preferences().addingSection(named: "  Kids   Corner  ", id: "k"))
+    XCTAssertEqual(added.sections, [BotSection(id: "k", name: "Kids Corner", botIds: [])])
+    XCTAssertNil(added.addingSection(named: "kids corner"), "Duplicates are rejected case-insensitively")
+    XCTAssertNil(Preferences().addingSection(named: String(repeating: "a", count: 101)), "Names over 100 chars are rejected")
+    let exact = try XCTUnwrap(Preferences().addingSection(named: String(repeating: "a", count: 100)))
+    XCTAssertEqual(exact.sections[0].name.count, Preferences.sectionNameLimit)
+    let cafe = try XCTUnwrap(Preferences().addingSection(named: "Cafe", id: "c1"))
+    XCTAssertNotNil(cafe.addingSection(named: "Café", id: "c2"), "Diacritics are distinct")
     let full = preferences((0..<Preferences.sectionLimit).map { BotSection(id: "\($0)", name: "S\($0)", botIds: []) })
     XCTAssertFalse(full.canAddSection)
     XCTAssertNil(full.addingSection(named: "One more"))
   }
 
-  func testRenamingKeepsTypingButCapsLengthAndBlankNamesStillRead() {
-    let renamed = preferences([house]).renamingSection("house", to: "")
-    XCTAssertEqual(renamed.sections[0].name, "")
-    XCTAssertEqual(renamed.sections[0].displayName, "Untitled section")
-    XCTAssertEqual(renamed.renamingSection("house", to: String(repeating: "b", count: 120)).sections[0].name.count, 100)
+  func testRenamingRejectsBlankOverLimitAndDuplicatesAndNormalizesWhitespace() {
+    let start = preferences([house, kids])
+    XCTAssertEqual(start.renamingSection("house", to: ""), start, "Blank rename leaves existing name unchanged")
+    XCTAssertEqual(start.renamingSection("house", to: String(repeating: "b", count: 101)), start, "Over-limit rename rejected")
+    XCTAssertEqual(start.renamingSection("house", to: "kids"), start, "Duplicate of another section rejected")
+    XCTAssertEqual(start.renamingSection("house", to: "  Around   the\thouse  ").sections[0].name, "Around the house")
+    XCTAssertEqual(BotSection(id: "empty", name: "", botIds: []).displayName, "Untitled section")
   }
 
   func testReorderingMatchesListMoveSemantics() {

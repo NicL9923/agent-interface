@@ -155,7 +155,12 @@ import XCTest
     XCTAssertEqual(ArtifactKind.of(file("a", "application/json")), .text)
     XCTAssertEqual(ArtifactKind.of(file("a", "application/pdf")), .document)
     XCTAssertEqual(ArtifactKind.of(file("a", "audio/x-wav")), .audio)
-    XCTAssertEqual(ArtifactKind.of(file("a", "video/quicktime")), .other)
+    XCTAssertEqual(ArtifactKind.of(file("a", "audio/wave")), .audio)
+    XCTAssertEqual(ArtifactKind.of(file("a", "audio/m4a")), .audio)
+    XCTAssertEqual(ArtifactKind.of(file("a", "audio/x-m4a")), .audio)
+    XCTAssertEqual(ArtifactKind.of(file("a", "audio/aac")), .audio)
+    XCTAssertEqual(ArtifactKind.of(file("a", "audio/mp3")), .audio)
+    XCTAssertEqual(ArtifactKind.of(file("a", "video/quicktime")), .video)
     XCTAssertEqual(ArtifactKind.allCases.map(\.label), ["All types", "Images", "Text", "Documents", "Audio", "Video", "Other files"])
   }
 
@@ -166,8 +171,9 @@ import XCTest
     XCTAssertTrue(Artifacts.filter(artifacts, query: "fence", kind: .all).isEmpty)
     XCTAssertEqual(Artifacts.size(nil), "")
     XCTAssertEqual(Artifacts.size(512), "512 B")
-    XCTAssertEqual(Artifacts.size(1536), "1.5 KB")
+    XCTAssertEqual(Artifacts.size(1536), "2 KB")
     XCTAssertEqual(Artifacts.size(3 * 1024 * 1024), "3.0 MB")
+    XCTAssertEqual(Artifacts.size(10 * 1024 * 1024), "10 MB")
   }
 
   func testOnlyTheAppsOwnFileRouteIsManagedAndOtherWebAddressesOpenExternally() {
@@ -187,6 +193,12 @@ import XCTest
   func testArtifactLanguageMarkdownDetectionAndJumpMessageResolution() {
     XCTAssertEqual(Artifacts.language(for: file("main.swift", "text/plain")), "swift")
     XCTAssertEqual(Artifacts.language(for: file("app.ts", "text/plain")), "ts")
+    XCTAssertEqual(Artifacts.language(for: file("index.php", "text/plain")), "php")
+    XCTAssertEqual(Artifacts.language(for: file("Cargo.toml", "text/plain")), "ini")
+    XCTAssertEqual(Artifacts.language(for: file("config.ini", "text/plain")), "ini")
+    XCTAssertEqual(Artifacts.language(for: file("notes.md", "text/plain")), "markdown")
+    XCTAssertEqual(Artifacts.language(for: file("README.markdown", "text/plain")), "markdown")
+    XCTAssertEqual(Artifacts.language(for: file("readme", "text/markdown")), "markdown")
     XCTAssertEqual(Artifacts.language(for: file("data", "application/json")), "json")
     XCTAssertNil(Artifacts.language(for: file("notes.txt", "text/plain")))
 

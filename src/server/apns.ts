@@ -40,6 +40,12 @@ export class ApnsError extends Error {
     this.name = "ApnsError";
   }
 }
+/** Apple's answers for a token that will never work again. */
+export const isDeadApnsToken = (error: unknown): boolean =>
+  error instanceof ApnsError &&
+  (error.apnsStatus === 410 ||
+    (error.apnsStatus === 400 &&
+      ["BadDeviceToken", "DeviceTokenNotForTopic", "Unregistered"].includes(error.reason ?? "")));
 const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
 const fit = (value: string, limit: number) => {
   let result = "",

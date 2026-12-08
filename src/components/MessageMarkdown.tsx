@@ -104,23 +104,27 @@ function MessagePre({
   const language = child.props.className?.match(/(?:^|\s)language-(\S+)/)?.[1];
   // A streaming fence can contain valid JSON before its closing fence arrives.
   const raw = context?.text.slice(node?.position?.start.offset, node?.position?.end.offset) || "";
+  const opener = /^ {0,3}(`{3,}|~{3,})([^\n]*)/.exec(raw);
+  const exactLanguage = opener ? opener[2].trim() : language;
   const fences = /^ {0,3}(`{3,}|~{3,})[^\n]*\n(?:[\s\S]*\n)? {0,3}(`{3,}|~{3,})[ \t]*$/.exec(raw);
   const closed = fences && fences[1][0] === fences[2][0] && fences[2].length >= fences[1].length;
   // While streaming, keep unclosed agent-ui / wildbots-html fences behind a calm placeholder card
   // so raw JSON/HTML never flashes before the closing fence lands.
   if (context?.live && !closed) {
-    if (language === "wildbots-html" && context.inlineUi) {
+    if (exactLanguage === "wildbots-html" && context.inlineUi) {
       return <PendingCardPlaceholder kind="wildbots-html" />;
     }
-    if (language === "agent-ui" && !raw.startsWith(" ")) {
+    if (exactLanguage === "agent-ui" && !raw.startsWith(" ")) {
       return <PendingCardPlaceholder kind="agent-ui" />;
     }
   }
   const inline =
-    language === "wildbots-html" && context?.inlineUi && closed ? parseInlineDocument(code) : null;
+    exactLanguage === "wildbots-html" && context?.inlineUi && closed
+      ? parseInlineDocument(code)
+      : null;
   if (inline) return <InlineUi key={code} document={inline} />;
   const document =
-    language === "agent-ui" &&
+    exactLanguage === "agent-ui" &&
     ((context?.botId && context.messageId) || (context?.readOnlyCards && closed))
       ? parseReplyDocument(code)
       : null;

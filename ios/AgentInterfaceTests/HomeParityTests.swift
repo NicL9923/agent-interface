@@ -25,7 +25,8 @@ import XCTest
     XCTAssertEqual(DiscoveryView.replyTitle("## **Gate**"), "Gate")
     XCTAssertEqual(DiscoveryView.replyTitle("a_b"), "a_b")
     XCTAssertEqual(DiscoveryView.replyTitle("`binary_sensor.north_gate`"), "binary_sensor.north_gate")
-    XCTAssertEqual(DiscoveryView.replyTitle(" ** "), "Saved reply")
+    XCTAssertEqual(DiscoveryView.replyTitle("   "), "Saved reply")
+    XCTAssertEqual(DiscoveryView.replyTitle("```\nls\n```"), "Saved reply")
     XCTAssertEqual(DiscoveryView.replyTitle("\n - **Check** `binary_sensor.north_gate`.\n- Another item"), "Check binary_sensor.north_gate.")
     XCTAssertEqual(DiscoveryView.replyTitle("1. `freezer_door` is ready\nNext steps"), "freezer_door is ready")
     XCTAssertLessThanOrEqual(DiscoveryView.replyTitle(String(repeating: "A useful gate maintenance plan ", count: 8)).count, 80)
@@ -97,19 +98,19 @@ import XCTest
     XCTAssertEqual(out.sections.map(\.botIds), [["kitchen"], []], "Leaving a section keeps the section and the others in it")
     XCTAssertEqual(start.moving(bot: "ranch", toSection: "missing").sections.flatMap(\.botIds), ["kitchen"], "A section deleted elsewhere just takes it out")
   }
-  func testANewSectionIsNamedOnceAndReusesAMatchingName() throws {
+  func testANewSectionValidatesLengthDuplicatesAndDiacriticsLikeTheWeb() throws {
     let start = sections(("house", ["kitchen"]))
-    let created = try XCTUnwrap(start.moving(bot: "ranch", toNewSection: "  Around the yard  ", id: "yard"))
+    let created = try XCTUnwrap(start.moving(bot: "ranch", toNewSection: "  Around   the\tyard  ", id: "yard"))
     XCTAssertEqual(created.sections.last, BotSection(id: "yard", name: "Around the yard", botIds: ["ranch"]))
-    let reused = try XCTUnwrap(start.moving(bot: "ranch", toNewSection: "HOUSE", id: "duplicate"))
-    XCTAssertEqual(reused.sections.map(\.id), ["house"])
-    XCTAssertEqual(reused.section(of: "ranch")?.id, "house")
+    XCTAssertNil(start.moving(bot: "ranch", toNewSection: "HOUSE", id: "duplicate"), "Case-insensitive duplicates are rejected")
     XCTAssertNil(start.moving(bot: "ranch", toNewSection: " \n "))
-    XCTAssertEqual(start.moving(bot: "ranch", toNewSection: String(repeating: "x", count: 140), id: "long")?.sections.last?.name.count, 100)
+    XCTAssertNil(start.moving(bot: "ranch", toNewSection: String(repeating: "x", count: 101), id: "long"), "Over-limit names are rejected")
+    let cafe = try XCTUnwrap(start.moving(bot: "ranch", toNewSection: "Cafe", id: "cafe"))
+    XCTAssertNotNil(cafe.moving(bot: "kitchen", toNewSection: "Café", id: "cafe-accent"), "Diacritics stay distinct")
     var full = Preferences()
     full.sections = (0..<Preferences.sectionLimit).map { BotSection(id: "\($0)", name: "Section \($0)", botIds: []) }
     XCTAssertNil(full.moving(bot: "ranch", toNewSection: "One more"), "The server accepts at most 30 sections")
-    XCTAssertEqual(full.moving(bot: "ranch", toNewSection: "section 3")?.section(of: "ranch")?.id, "3", "An existing name still works when full")
+    XCTAssertNil(full.moving(bot: "ranch", toNewSection: "section 3"), "Duplicates are rejected when full too")
   }
   func testFollowingAddsAnAssistantOnce() {
     var preferences = Preferences()

@@ -285,6 +285,48 @@ describe("documentation budget and Markdown link guard", () => {
     ).toThrow(/escapes repository root/);
   });
 
+  it("rejects dead backticked repo file paths in budgeted docs while skipping placeholders, fences, and excluded docs", () => {
+    const validRepo = makeTempRepo({
+      "README.md": [
+        "# Main",
+        "",
+        "Real files `src/app.ts` and `tests/app.test.ts` and `pnpm exec vitest run tests/app.test.ts` exist.",
+        "Placeholders `ios/AgentInterfaceTests/Contract/*.json`, `docs/<name>.md`, `src/app.ts:42`, and `src/.../gone.ts` are skipped.",
+        "",
+        "```sh",
+        "`src/fenced-missing.ts`",
+        "```",
+        "",
+        "~~~md",
+        "`docs/tilde-fenced-missing.md`",
+        "~~~",
+      ].join("\n"),
+      "docs/Legacy.md": "# Legacy\n\nMentions deleted `src/removed-in-excluded.ts`.\n",
+      "src/app.ts": "export const ok = true;\n",
+      "tests/app.test.ts": "export {};\n",
+    });
+
+    expect(() =>
+      checkDocBudget({
+        rootDir: validRepo,
+        config: { budgets: { "README.md": 200 }, excluded: ["docs/Legacy.md"] },
+      }),
+    ).not.toThrow();
+
+    const deadPathRepo = makeTempRepo({
+      "README.md": ["# Main", "", "See `src/missing-file.ts` and `tests/gone.test.ts`."].join("\n"),
+    });
+
+    expect(() =>
+      checkDocBudget({
+        rootDir: deadPathRepo,
+        config: { budgets: { "README.md": 50 }, excluded: [] },
+      }),
+    ).toThrow(
+      /README\.md:3: dead backticked path "src\/missing-file\.ts"[\s\S]*README\.md:3: dead backticked path "tests\/gone\.test\.ts"/,
+    );
+  });
+
   it("refuses CLI flags such as --write so budget changes stay deliberate hand edits", () => {
     const scriptPath = fileURLToPath(new URL("../scripts/check-doc-budget.mjs", import.meta.url));
     let failed = false;

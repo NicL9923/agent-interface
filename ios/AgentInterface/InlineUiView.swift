@@ -3,29 +3,37 @@ import UIKit
 import WebKit
 
 struct InlineDocument: Decodable, Hashable {
+  static let maxBytes = 100_000
   static let maxDraftLength = 4_000
   var version: Int
   var title: String
   var html: String
   static func parse(_ source: String) -> InlineDocument? {
-    guard source.utf16.count <= 100_000, let data = source.data(using: .utf8),
+    guard source.utf16.count <= maxBytes, let data = source.data(using: .utf8),
       let raw = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
       Set(raw.keys) == ["version", "title", "html"],
-      let doc = try? JSONDecoder().decode(Self.self, from: data), doc.version == 1,
-      !doc.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-      doc.title.utf16.count <= 200, !doc.html.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+      var doc = try? JSONDecoder().decode(Self.self, from: data), doc.version == 1
     else { return nil }
+    let trimmedTitle = JS.trim(doc.title)
+    guard !trimmedTitle.isEmpty, doc.title.utf16.count <= 200, !JS.trim(doc.html).isEmpty else { return nil }
+    doc.title = trimmedTitle
     return doc
   }
-  /// Strips non-printable control characters (keeping tabs and newlines), trims, and caps an opt-in
-  /// `wildbots-draft` message from a sandboxed inline UI. Never auto-sent; only prefills the composer.
+  /// Strips non-printable control characters (keeping tabs, newlines, and carriage returns), trims,
+  /// and caps by UTF-16 code units AFTER cleaning. Never auto-sent; only prefills the composer.
   static func sanitizeDraft(_ raw: String) -> String? {
-    let cleaned = String(raw.unicodeScalars.filter { scalar in
+    let filtered = String(raw.unicodeScalars.filter { scalar in
       let v = scalar.value
-      return v == 9 || v == 10 || (v >= 0x20 && v != 0x7F)
-    }).trimmingCharacters(in: .whitespacesAndNewlines)
+      return v == 9 || v == 10 || v == 13 || (v >= 0x20 && v != 0x7F)
+    })
+    let cleaned = JS.trim(filtered)
     guard !cleaned.isEmpty else { return nil }
-    return String(cleaned.prefix(maxDraftLength))
+    if cleaned.utf16.count <= maxDraftLength { return cleaned }
+    let utf16 = cleaned.utf16
+    let cut = utf16.index(utf16.startIndex, offsetBy: maxDraftLength)
+    if let exact = String(utf16[..<cut]) { return exact }
+    // Avoid splitting a surrogate pair when the UTF-16 limit falls between code units.
+    return String(utf16[..<utf16.index(before: cut)]) ?? String(cleaned.prefix(maxDraftLength))
   }
 }
 
@@ -124,7 +132,7 @@ private struct InlineWebView: UIViewRepresentable {
     """
     let escaped = inner.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "\"", with: "&quot;").replacingOccurrences(of: "<", with: "&lt;")
     return """
-    <!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="\(policy.replacingOccurrences(of: "frame-src 'none'", with: "frame-src about:"))"><style>html,body{margin:0;background:transparent;color-scheme:\(dark ? "dark" : "light")}iframe{width:100%;height:100vh;border:0;display:block}</style></head><body><iframe sandbox="allow-scripts" title="Interactive content" srcdoc="\(escaped)"></iframe><script>addEventListener('message',e=>{if(e.source!==document.querySelector('iframe').contentWindow)return;if(Number.isFinite(e.data?.height))webkit.messageHandlers.size.postMessage(e.data.height);if(e.data?.type==='wildbots-draft'&&typeof e.data.text==='string')webkit.messageHandlers.draft.postMessage(e.data.text.slice(0,4000))})</script></body></html>
+    <!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="\(policy.replacingOccurrences(of: "frame-src 'none'", with: "frame-src about:"))"><style>html,body{margin:0;background:transparent;color-scheme:\(dark ? "dark" : "light")}iframe{width:100%;height:100vh;border:0;display:block}</style></head><body><iframe sandbox="allow-scripts" title="Interactive content" srcdoc="\(escaped)"></iframe><script>addEventListener('message',e=>{if(e.source!==document.querySelector('iframe').contentWindow)return;if(Number.isFinite(e.data?.height))webkit.messageHandlers.size.postMessage(e.data.height);if(e.data?.type==='wildbots-draft'&&typeof e.data.text==='string')webkit.messageHandlers.draft.postMessage(e.data.text.slice(0,\(InlineDocument.maxBytes)))})</script></body></html>
     """
   }
   final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {

@@ -14,7 +14,7 @@ import {
 import type { Store } from "./store.js";
 import type { Runtime } from "../shared/types.js";
 import type { AccountSnapshot, UsageAccount } from "../shared/account-usage.js";
-import { tightestWindow } from "../shared/account-usage.js";
+import { harnessProvider, tightestWindow } from "../shared/account-usage.js";
 
 /** Limits move in minutes, and every read asks the provider, so one answer serves everyone for a minute. */
 export const USAGE_KEPT_MS = 60_000;
@@ -110,30 +110,6 @@ export async function installAccountUsageRoutes(
     const nowIso = new Date(now()).toISOString();
     const cutoff7d = now() - 7 * 86_400_000;
     const cutoff30d = now() - 30 * 86_400_000;
-    const countTurns = (botIds: string[], since: number) => {
-      if (!botIds.length) return 0;
-      const placeholders = botIds.map(() => "?").join(",");
-      const row = store.db
-        .prepare(
-          `SELECT count(DISTINCT COALESCE(run_id, message_id)) AS turns
-           FROM transcript_messages
-           WHERE bot_id IN (${placeholders}) AND role='assistant' AND updated_at>=?`,
-        )
-        .get(...botIds, since) as { turns: number };
-      return row.turns;
-    };
-    const harnessProvider = (harness: string, vendor: string) =>
-      harness === "codex"
-        ? "openai-codex"
-        : harness === "claude-code"
-          ? "anthropic"
-          : harness === "grok"
-            ? "xai"
-            : harness === "antigravity"
-              ? "antigravity"
-              : vendor === "openrouter"
-                ? "openrouter"
-                : harness;
     const managedBots = store.managedBots.listManagedBots();
     const used = (row: UsageAccount) => tightestWindow(row)?.usedPercent ?? -1;
     const accounts: UsageAccount[] = await mapLimit(overview.accounts, 4, async (acc) => {
@@ -146,8 +122,8 @@ export async function installAccountUsageRoutes(
               (!bot.credentialId && acc.harnesses.includes(bot.harness))),
         )
         .map((bot) => bot.id);
-      const turns7d = countTurns(assignedBotIds, cutoff7d);
-      const turns30d = countTurns(assignedBotIds, cutoff30d);
+      const turns7d = store.transcripts.countAssistantTurns(assignedBotIds, cutoff7d);
+      const turns30d = store.transcripts.countAssistantTurns(assignedBotIds, cutoff30d);
       const sourceLabel =
         acc.source === "cli_login"
           ? "CLI sign-in"

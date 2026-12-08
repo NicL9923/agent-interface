@@ -200,7 +200,7 @@ final class ChatBubblesTests: XCTestCase {
       XCTAssertLessThanOrEqual(max(abs(r - er), abs(g - eg), abs(b - eb)), 1, "\(color) became \(fill), expected \(expected)")
     }
   }
-  /// The web's solidFill reads the same cases (tests/solid-bubble.test.ts), so both clients fill a person's bubble
+  /// The web's solidFill reads the same cases (tests/css-guards.test.ts), so both clients fill a person's bubble
   /// with one color. This algorithm is the reference: a case that fails here is reported, not edited to pass.
   func testSolidFillMatchesTheSharedVectors() throws {
     struct Case: Decodable { var name: String; var color: String; var fill: String? }

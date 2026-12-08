@@ -1,11 +1,12 @@
 import Fastify from "fastify";
 import { expect, it } from "vitest";
 import {
+  MAX_INLINE_UI,
   MAX_INLINE_UI_DRAFT,
   parseInlineDocument,
   inlineUiInstructions,
   sanitizeInlineDraft,
-} from "../src/shared/inline-ui";
+} from "../src/shared/inline-ui.js";
 import { installInlineUi, inlineUiShellPolicy } from "../src/server/inline-ui";
 import { installSecurityHeaders } from "../src/server/security-headers";
 import { Script } from "node:vm";
@@ -21,7 +22,7 @@ it("accepts only the bounded, explicit UI contract", () => {
     { ...doc, title: " " },
     { ...doc, html: "" },
     { ...doc, url: "https://example.test" },
-    { ...doc, html: "a".repeat(100000) },
+    { ...doc, html: "a".repeat(MAX_INLINE_UI) },
   ])
     expect(parseInlineDocument(JSON.stringify(value))).toBeNull();
   expect(parseInlineDocument('{"version":1')).toBeNull();

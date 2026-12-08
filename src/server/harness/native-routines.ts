@@ -1,14 +1,18 @@
 import type { GroupRoom, RoutineOutput, RoutineResult } from "../../shared/collaboration.js";
-import { InvalidInput, NotFound } from "../../shared/errors.js";
+import { NotFound } from "../../shared/errors.js";
 import { excerpt } from "../../shared/event-copy.js";
 import type { ManagedBotRecord } from "../../shared/harness.js";
 import { isSilentAnswer } from "../../shared/main-assistant.js";
-import type { RoutineRunStatus } from "../../shared/routine-runs.js";
+import { formatCronDeliveryPrefix, type RoutineRunStatus } from "../../shared/routine-runs.js";
 import type { FileRef, Routine } from "../../shared/types.js";
 import { roomLeaks } from "../collaboration.js";
 import { formatRoutineSchedule, parseNativeSchedule } from "../native-routine-schedule.js";
 import { NativeScheduler } from "../scheduler.js";
-import type { NativeRoutine, NativeRoutineRun } from "../store-native-routines.js";
+import {
+  assertValidRoutineBody,
+  type NativeRoutine,
+  type NativeRoutineRun,
+} from "../store-native-routines.js";
 import type { Store } from "../store.js";
 import { filterHarnessEnv } from "./process-spawn.js";
 import { runRoutineScript } from "./routine-script.js";
@@ -194,9 +198,8 @@ export function createNativeRoutinesService({
       const visibleText = !trimmed || isSilentAnswer(trimmed) ? "" : trimmed;
       if (!visibleText && !files?.length) return false;
       const at = new Date().toISOString();
-      const text = visibleText
-        ? `[Cron delivery: ${routine.name}]\n\n${visibleText}`
-        : `[Cron delivery: ${routine.name}]`;
+      const prefix = formatCronDeliveryPrefix(routine.name);
+      const text = visibleText ? `${prefix}\n\n${visibleText}` : prefix;
       store.transcripts.appendMessages(
         routine.botId,
         [
@@ -272,8 +275,12 @@ export function createNativeRoutinesService({
       const schedule = parseNativeSchedule(input.schedule);
       const prompt = input.noAgent ? "" : (input.prompt ?? "");
       const scriptCommand = input.script?.trim() || null;
-      if (!prompt.trim() && !scriptCommand && !input.skills?.length)
-        throw new InvalidInput("Enter a routine prompt or script command.");
+      assertValidRoutineBody({
+        prompt,
+        scriptCommand,
+        skills: input.skills,
+        noAgent: input.noAgent,
+      });
       const defaultTimezone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
       const timestamp = Date.now();
       if (id === undefined) {

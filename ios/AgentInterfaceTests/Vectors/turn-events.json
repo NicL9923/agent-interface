@@ -241,7 +241,6 @@
         "botId": "bot",
         "messages": [{ "id": "u2", "role": "user", "text": "u2" }],
         "activity": { "state": "thinking", "runId": "run" },
-        "approvals": [],
         "files": [],
         "toolCalls": [],
         "version": "b:1:5"
@@ -265,7 +264,6 @@
         "botId": "bot",
         "messages": [{ "id": "u2", "role": "user", "text": "u2" }],
         "activity": { "state": "thinking", "runId": "run" },
-        "approvals": [],
         "files": [],
         "toolCalls": [],
         "version": "b:1:5"
@@ -281,7 +279,6 @@
           { "id": "sid-inflight", "role": "assistant", "text": "Stale live" }
         ],
         "activity": { "state": "thinking", "runId": "run" },
-        "approvals": [],
         "files": [{ "id": "old", "name": "old.png", "mime": "image/png" }],
         "toolCalls": [],
         "version": "b:1:5"
@@ -343,7 +340,6 @@
           }
         ],
         "activity": { "state": "working", "runId": "run" },
-        "approvals": [],
         "files": [
           { "id": "old", "name": "old.png", "mime": "image/png" },
           { "id": "new", "name": "new.png", "mime": "image/png" },
@@ -359,7 +355,6 @@
         "botId": "bot",
         "messages": [{ "id": "u2", "role": "user", "text": "u2" }],
         "activity": { "state": "thinking", "runId": "run" },
-        "approvals": [],
         "files": [],
         "toolCalls": [],
         "version": "b:1:5"
@@ -386,7 +381,6 @@
           { "id": "a2", "role": "assistant", "text": "a2" }
         ],
         "activity": { "state": "working", "runId": "run" },
-        "approvals": [],
         "files": [],
         "toolCalls": [],
         "version": "b:1:5"
@@ -398,7 +392,6 @@
         "botId": "bot",
         "messages": [{ "id": "u1", "role": "user", "text": "u1" }],
         "activity": { "state": "thinking", "runId": "run" },
-        "approvals": [],
         "files": [],
         "toolCalls": [],
         "version": "boot-a:1:9"
@@ -426,7 +419,6 @@
           { "id": "a1", "role": "assistant", "text": "a1" }
         ],
         "activity": { "state": "working", "runId": "run" },
-        "approvals": [],
         "files": [],
         "toolCalls": [],
         "version": "boot-b:1:1"
@@ -438,7 +430,6 @@
         "botId": "bot",
         "messages": [{ "id": "u2", "role": "user", "text": "u2" }],
         "activity": { "state": "thinking", "runId": "run" },
-        "approvals": [],
         "files": [],
         "toolCalls": [],
         "version": "b:1:5"
