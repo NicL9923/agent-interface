@@ -30,6 +30,17 @@ const audioTypes = new Set([
   "audio/flac",
 ]);
 const videoTypes = new Set(["video/mp4", "video/webm", "video/ogg"]);
+/**
+ * Exact MIME types safe to serve inline with `X-Content-Type-Options: nosniff`.
+ * Explicitly excludes active document formats such as HTML, SVG, XML, and JavaScript.
+ */
+export const SAFE_INLINE_MIME_TYPES: ReadonlySet<string> = new Set([
+  ...rasterTypes,
+  ...textTypes,
+  "application/pdf",
+  ...audioTypes,
+  ...videoTypes,
+]);
 /** Exact types only: HTML is not text and SVG is not an image, so neither previews as one. */
 export function fileKind(file: Pick<FileRef, "mime">): FileKind {
   const mime = file.mime.split(";", 1)[0]!.trim().toLowerCase();

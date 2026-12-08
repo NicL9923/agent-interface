@@ -35,6 +35,8 @@ const extensions: Record<(typeof UPLOAD_MIME_TYPES)[number], string> = {
 
 const attachmentName =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.(png|jpg|webp|gif|pdf|txt)$/;
+const artifactName =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.[a-z0-9]{1,10}$/;
 
 export function ensureWorkspaceDirectory(path: string, mode = 0o700) {
   try {
@@ -123,9 +125,12 @@ export function createWorkspaceFileStore({
   const artifactDirectory = (bot: Pick<ManagedBotRecord, "id">) => join(artifacts, bot.id);
 
   function ownsFile(file: RegisteredFile, bot: ManagedBotRecord): boolean {
-    if (file.botId !== bot.id || !attachmentName.test(basename(file.path))) return false;
-    if (file.kind === "upload") return dirname(file.path) === attachmentDirectory(bot);
+    if (file.botId !== bot.id) return false;
+    const base = basename(file.path);
+    if (file.kind === "upload")
+      return attachmentName.test(base) && dirname(file.path) === attachmentDirectory(bot);
     if (file.kind === "artifact") {
+      if (!artifactName.test(base)) return false;
       const dir = dirname(file.path);
       return dir === artifacts || dir === artifactDirectory(bot);
     }

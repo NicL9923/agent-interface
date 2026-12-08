@@ -29,6 +29,7 @@ import {
 } from "../../shared/types.js";
 import {
   checkVendorKey,
+  isModelImageMime,
   launchEnvironment,
   reasoningInfo,
   speedInfo,
@@ -160,7 +161,7 @@ function turnInput(input: HarnessTurnInput) {
   const text = [input.text];
   const images = [];
   for (const attachment of input.attachments ?? []) {
-    if (attachment.mime.startsWith("image/")) {
+    if (isModelImageMime(attachment.mime)) {
       images.push({ type: "localImage", path: attachment.path });
     } else {
       // The app-server has no generic file input. Give Codex the local path as user text.

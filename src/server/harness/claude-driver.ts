@@ -22,6 +22,7 @@ import type { ModelInfo, ModelProvider, ReasoningLevel } from "../../shared/type
 import {
   checkVendorKey,
   launchEnvironment,
+  isModelImageMime,
   type HarnessAttachment,
   type HarnessAuthContext,
   type HarnessAuthStatus,
@@ -121,7 +122,6 @@ const STREAM_ARGS = [
   "--include-partial-messages",
 ] as const;
 
-const IMAGE_MIME_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
 /** Linux caps one argv string at 128 KiB; longer prompts go through a file. */
 const INLINE_SYSTEM_PROMPT_LIMIT = 64 * 1024;
 const STDERR_TAIL_LIMIT = 4096;
@@ -1227,7 +1227,7 @@ async function userContent(input: HarnessTurnInput): Promise<Record<string, unkn
   const content: Record<string, unknown>[] = [];
   const references: string[] = [];
   for (const attachment of input.attachments ?? []) {
-    if (IMAGE_MIME_TYPES.has(attachment.mime.toLowerCase())) {
+    if (isModelImageMime(attachment.mime)) {
       content.push(await imageBlock(attachment));
     } else {
       references.push(`- ${attachment.name} (${attachment.mime}): ${attachment.path}`);

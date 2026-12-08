@@ -155,6 +155,22 @@ export interface HarnessAttachment {
   path: string;
 }
 
+/**
+ * Exact raster image MIME types accepted as multimodal image inputs across all harness providers.
+ * Other `image/*` formats (such as SVG, AVIF, BMP, or ICO) pass as regular file attachments so
+ * providers never reject them as unsupported images.
+ */
+export const MODEL_IMAGE_MIME_TYPES: ReadonlySet<string> = new Set([
+  "image/png",
+  "image/jpeg",
+  "image/gif",
+  "image/webp",
+]);
+
+export function isModelImageMime(mime: string): boolean {
+  return MODEL_IMAGE_MIME_TYPES.has(mime.split(";", 1)[0]!.trim().toLowerCase());
+}
+
 export interface HarnessTurnInput {
   turnId: string;
   text: string;

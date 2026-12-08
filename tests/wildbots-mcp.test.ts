@@ -759,7 +759,10 @@ describe("WildBots MCP callbacks", () => {
       await mkdir(storage);
       await symlink(storage, alias);
       const outputDir = join(alias, "generated");
+      const createdArtifacts: { botId: string; file: FileRef }[] = [];
       const mcp = await listen({
+        onArtifactCreated: ({ context, file }) =>
+          createdArtifacts.push({ botId: context.botId, file }),
         imageGeneration: {
           files,
           outputDir,
@@ -791,6 +794,10 @@ describe("WildBots MCP callbacks", () => {
         expect((await stat(registered.path)).mode & 0o777).toBe(0o600);
       }
       expect(downloads).toEqual([undefined]);
+      expect(createdArtifacts.map((entry) => [entry.botId, entry.file.mime])).toEqual([
+        [personal.botId, "image/png"],
+        [personal.botId, "image/webp"],
+      ]);
       expect(imageRequests[0]).toMatchObject({
         authorization: "Bearer synthetic-image-key",
         body: { prompt: "one red pixel", size: "1024x1024", quality: "high", n: 1 },

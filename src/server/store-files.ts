@@ -140,6 +140,29 @@ export class FileKeyRepository {
         const next = upgrade({ id, url: value.src }) as FileRef;
         value.src = next.url;
       });
+      const transcriptRows = this.db
+        .prepare(
+          "SELECT rowid AS id, files_json AS value FROM transcript_messages WHERE files_json IS NOT NULL",
+        )
+        .all() as { id: number; value: string }[];
+      for (const row of transcriptRows) {
+        let value: unknown;
+        try {
+          value = JSON.parse(row.value);
+        } catch {
+          count.unreadable++;
+          continue;
+        }
+        if (!Array.isArray(value)) {
+          count.unreadable++;
+          continue;
+        }
+        const next = JSON.stringify(value.map(upgrade));
+        if (next !== row.value)
+          this.db
+            .prepare("UPDATE transcript_messages SET files_json=? WHERE rowid=?")
+            .run(next, row.id);
+      }
     });
     return count;
   }

@@ -2,6 +2,7 @@ import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypt
 import { addAbortListener, once } from "node:events";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { Conflict, InvalidInput, NotFound, RuntimeRefusal } from "../../shared/errors.js";
+import type { FileRef } from "../../shared/types.js";
 import { visible } from "../bot-access.js";
 import { assertBotHandoffAllowed } from "../credential-policy.js";
 import type { HarnessMcpServerSpec } from "../harness/driver.js";
@@ -68,6 +69,7 @@ export interface WildbotsMcpOptions {
     signal: AbortSignal,
   ) => Promise<void>;
   imageGeneration?: ImageGenerationOptions;
+  onArtifactCreated?: (event: { context: McpBotContext; file: FileRef }) => void;
   extraToolProviders?: readonly McpToolProvider[];
   sessionTtlMs?: number;
 }
@@ -129,7 +131,8 @@ export function assertBotSession(
 }
 
 function builtInTools(options: WildbotsMcpOptions, assertSession: (ctx: McpBotContext) => void) {
-  const { store, secrets, imageGeneration, onSecretRequest, onMessageBot } = options;
+  const { store, secrets, imageGeneration, onSecretRequest, onMessageBot, onArtifactCreated } =
+    options;
   const tools = new Map<string, { definition: McpToolDefinition; call: ToolCall }>();
   function add(
     name: string,
@@ -227,11 +230,11 @@ function builtInTools(options: WildbotsMcpOptions, assertSession: (ctx: McpBotCo
   if (imageGeneration)
     add(
       "image_generate",
-      "Generate an image and return a WildBots file reference.",
+      "Generate an image and return a WildBots file reference with a '/api/files/...' url. Automatically adds the image to Artifacts.",
       { prompt: stringInput(20_000), size: stringInput(32), quality: stringInput(32) },
       ["prompt"],
-      async (ctx, args, signal) => ({
-        file: await generateImageTool({
+      async (ctx, args, signal) => {
+        const file = await generateImageTool({
           ...imageGeneration,
           botId: ctx.botId,
           prompt: secrets.redactForBot(ctx.botId, textArg(args, "prompt", 20_000)),
@@ -244,8 +247,10 @@ function builtInTools(options: WildbotsMcpOptions, assertSession: (ctx: McpBotCo
               ? undefined
               : secrets.redactForBot(ctx.botId, textArg(args, "quality", 32)),
           signal,
-        }),
-      }),
+        });
+        onArtifactCreated?.({ context: ctx, file });
+        return { file };
+      },
     );
   return tools;
 }

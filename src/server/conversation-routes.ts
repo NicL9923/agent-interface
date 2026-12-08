@@ -1,6 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import { Readable } from "node:stream";
 import { z } from "zod";
+import { SAFE_INLINE_MIME_TYPES } from "../shared/artifacts.js";
 import { interruptionPendingMessage, submissionConflictMessage } from "../shared/errors.js";
 import {
   filesBefore,
@@ -924,21 +925,24 @@ export function installConversationRoutes(
       req.assistantId,
     );
     if (file.size !== undefined) reply.header("Content-Length", file.size);
+    const baseMime = file.mime.split(";", 1)[0]!.trim().toLowerCase();
+    const safeInline = SAFE_INLINE_MIME_TYPES.has(baseMime);
+    // Serve plain text, Markdown, and CSV as UTF-8 plain text inline so opening a link in a
+    // browser tab renders directly instead of garbling non-ASCII or forcing a download; clients
+    // still read the real MIME type from FileRef.
+    const servedMime =
+      baseMime === "text/plain" || baseMime === "text/markdown" || baseMime === "text/csv"
+        ? "text/plain; charset=utf-8"
+        : safeInline
+          ? baseMime
+          : "application/octet-stream";
     reply
       .header("X-Content-Type-Options", "nosniff")
-      .header("Content-Disposition", `inline; filename*=UTF-8''${encodeURIComponent(file.name)}`)
-      .type(
-        [
-          "image/png",
-          "image/jpeg",
-          "image/webp",
-          "image/gif",
-          "application/pdf",
-          "text/plain",
-        ].includes(file.mime)
-          ? file.mime
-          : "application/octet-stream",
-      );
+      .header(
+        "Content-Disposition",
+        `${safeInline ? "inline" : "attachment"}; filename*=UTF-8''${encodeURIComponent(file.name)}`,
+      )
+      .type(servedMime);
     // Fastify drains a HEAD response's stream, so a stalled Hermes read would outlive it.
     if (req.method === "HEAD") {
       await file.body.cancel();

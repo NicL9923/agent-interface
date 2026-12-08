@@ -260,4 +260,29 @@ describe("upgrading stored file identifiers", () => {
     store.files.upgradeFileReferences(files);
     expect(store.submissions.intent(sent)).toMatchObject({ created: false });
   });
+
+  it("re-signs file references stored in transcript_messages.files_json", () => {
+    const store = open();
+    const { older, files } = rotateKey(store);
+    const current = files.signFile(registered("current.png"));
+    store.transcripts.appendMessages(
+      "ranch",
+      [
+        {
+          id: "m1",
+          role: "tool",
+          text: "shared",
+          files: [older("report.png"), current],
+        },
+      ],
+      "native",
+    );
+    expect(store.files.upgradeFileReferences(files)).toEqual({ upgraded: 1, unreadable: 0 });
+    const currentOnly = fileSigner(fileKeys(store.files.fileKeys().current));
+    const saved = store.transcripts.listPage("ranch", { limit: 10 }).messages[0]!;
+    expect(saved.files).toHaveLength(2);
+    expect(currentOnly.fileValue(saved.files![0]!.id)).toEqual(registered("report.png"));
+    expect(saved.files![1]).toEqual(current);
+    expect(store.files.upgradeFileReferences(files)).toEqual({ upgraded: 0, unreadable: 0 });
+  });
 });

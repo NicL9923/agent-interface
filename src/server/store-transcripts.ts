@@ -1,7 +1,7 @@
 import { excerpt } from "../shared/event-copy.js";
 import { isActivityMessage } from "../shared/message-origin.js";
 import { markdownPlain } from "../shared/plain-text.js";
-import type { Message } from "../shared/types.js";
+import type { FileRef, Message } from "../shared/types.js";
 import type { StoreDatabase } from "./store-database.js";
 
 export type TranscriptMessageInput = Message & { sourceRowId?: string };
@@ -89,6 +89,19 @@ export class TranscriptRepository {
   constructor(private readonly database: StoreDatabase) {}
   private get db() {
     return this.database.db;
+  }
+
+  getMessageFiles(botId: string, messageId: string): FileRef[] | undefined {
+    const row = this.db
+      .prepare("SELECT files_json FROM transcript_messages WHERE bot_id=? AND message_id=?")
+      .get(botId, messageId) as { files_json: string | null } | undefined;
+    if (!row?.files_json) return undefined;
+    try {
+      const parsed = JSON.parse(row.files_json) as unknown;
+      return Array.isArray(parsed) && parsed.length ? (parsed as FileRef[]) : undefined;
+    } catch {
+      return undefined;
+    }
   }
 
   appendMessages(
