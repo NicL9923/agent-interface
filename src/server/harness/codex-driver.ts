@@ -114,6 +114,9 @@ interface ActiveTurn {
   streamedText: string;
   finalText?: string;
   failure?: string;
+  inputTokens?: number;
+  outputTokens?: number;
+  lastUsageTotalKey?: string;
 }
 
 interface PendingQuestion {
@@ -797,11 +800,26 @@ class CodexSession implements HarnessSession {
       case "thread/tokenUsage/updated": {
         const usage = object(params.tokenUsage);
         const last = object(usage.last);
+        const total = object(usage.total);
+        const totalIn = count(total.inputTokens);
+        const totalOut = count(total.outputTokens);
+        const totalTokens = count(total.totalTokens);
+        const totalKey =
+          totalIn !== undefined || totalOut !== undefined || totalTokens !== undefined
+            ? `${totalIn ?? ""}:${totalOut ?? ""}:${totalTokens ?? ""}`
+            : undefined;
+        // Skip duplicate notifications carrying the exact same cumulative thread total.
+        if (totalKey && totalKey === turn.lastUsageTotalKey) break;
+        if (totalKey) turn.lastUsageTotalKey = totalKey;
+        const stepIn = count(last.inputTokens);
+        const stepOut = count(last.outputTokens);
+        if (stepIn !== undefined) turn.inputTokens = (turn.inputTokens ?? 0) + stepIn;
+        if (stepOut !== undefined) turn.outputTokens = (turn.outputTokens ?? 0) + stepOut;
         this.#emit({
           type: "usage.reported",
           turnId,
-          inputTokens: count(last.inputTokens),
-          outputTokens: count(last.outputTokens),
+          inputTokens: turn.inputTokens,
+          outputTokens: turn.outputTokens,
           contextTokens: count(last.totalTokens),
           contextWindow: count(usage.modelContextWindow),
         });

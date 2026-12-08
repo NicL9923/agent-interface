@@ -11,6 +11,7 @@ import {
   submissionConflictMessage,
 } from "../../shared/errors.js";
 import { excerpt } from "../../shared/event-copy.js";
+import { inlineUiInstructions, progressLineInstructions } from "../../shared/inline-ui.js";
 import {
   credentialSourceOf,
   type CredentialRecord,
@@ -120,7 +121,8 @@ const requestNotPending = () =>
   new Conflict("This question is no longer pending.", "request_not_pending");
 const submissionConflict = () => new Conflict(submissionConflictMessage, "submission_conflict");
 const now = () => new Date().toISOString();
-const supported = (value: boolean) => ({ supported: value });
+const supported = (value: boolean, reason?: string): Capability =>
+  reason !== undefined ? { supported: value, reason } : { supported: value };
 const userMessageId = (item: { id: string }) => `harness-user-${item.id}`;
 const vendorEnvironment = VENDOR_KEY_ENVIRONMENT;
 const MAX_BOT_HANDOFF_HOPS = 3;
@@ -131,6 +133,85 @@ function parseHandoffDepth(requestId: string): number {
   if (!match) return 1;
   const parsed = Number.parseInt(match[1], 10);
   return Number.isFinite(parsed) && parsed >= 1 ? parsed : 1;
+}
+
+export interface HarnessTurnUsage {
+  botId: string;
+  runId?: string | null;
+  model?: string | null;
+  inputTokens: number;
+  outputTokens: number;
+  contextTokens?: number | null;
+  contextWindow?: number | null;
+}
+
+type TurnUsageAccumulator = {
+  reported: boolean;
+  inputTokens: number;
+  outputTokens: number;
+  contextTokens?: number;
+  contextWindow?: number;
+};
+
+function createTurnUsage(): TurnUsageAccumulator {
+  return { reported: false, inputTokens: 0, outputTokens: 0 };
+}
+
+function applyUsageEvent(
+  usage: TurnUsageAccumulator,
+  event: Extract<HarnessEvent, { type: "usage.reported" }>,
+) {
+  if (
+    event.inputTokens !== undefined &&
+    Number.isFinite(event.inputTokens) &&
+    event.inputTokens >= 0
+  ) {
+    usage.inputTokens = Math.round(event.inputTokens);
+    usage.reported = true;
+  }
+  if (
+    event.outputTokens !== undefined &&
+    Number.isFinite(event.outputTokens) &&
+    event.outputTokens >= 0
+  ) {
+    usage.outputTokens = Math.round(event.outputTokens);
+    usage.reported = true;
+  }
+  if (
+    event.contextTokens !== undefined &&
+    Number.isFinite(event.contextTokens) &&
+    event.contextTokens >= 0
+  ) {
+    usage.contextTokens = Math.round(event.contextTokens);
+    usage.reported = true;
+  }
+  if (
+    event.contextWindow !== undefined &&
+    Number.isFinite(event.contextWindow) &&
+    event.contextWindow > 0
+  ) {
+    usage.contextWindow = Math.round(event.contextWindow);
+    usage.reported = true;
+  }
+}
+
+function stripLeadingBlankLines(text: string): string {
+  const stripped = text.replace(/^(?:[ \t]*\r?\n)+/, "");
+  return stripped.trim() ? stripped : "";
+}
+
+function stripEmittedProgressPrefix(text: string, prefix: string): string {
+  if (!prefix) return text;
+  let result = text;
+  if (result.startsWith(prefix)) {
+    result = result.slice(prefix.length);
+  } else {
+    const trimmedPrefix = prefix.trimStart();
+    if (trimmedPrefix && result.startsWith(trimmedPrefix)) {
+      result = result.slice(trimmedPrefix.length);
+    }
+  }
+  return stripLeadingBlankLines(result);
 }
 
 type Watch = NonNullable<Runtime["watch"]>;
@@ -151,6 +232,11 @@ type ActiveTurn = {
   handoffDepth: number;
   rawText: string;
   rawReasoning: string;
+  progressSeq: number;
+  emittedProgressPrefix: string;
+  lastProgress?: { id: string; rawText: string };
+  usage: TurnUsageAccumulator;
+  usageFlushed: boolean;
   tools: Map<string, ToolCall>;
   artifacts: Map<string, FileRef>;
   unattachedArtifacts: Set<string>;
@@ -160,6 +246,7 @@ type ActiveTurn = {
   stopping?: boolean;
   steering?: { requestId: string; promise: Promise<SubmissionReceipt> };
   driver: HarnessDriver;
+  model: string;
   sessionId?: string;
   fallbackAttempted?: boolean;
   resumedSession?: boolean;
@@ -244,6 +331,10 @@ export interface HarnessRuntimeOptions {
     | ((onHandoffChanged: (botId: string) => void) => NativeComputerService);
   /** Optional dedicated Unix user (e.g. `wildbots-shared`) defaulted for shared bots when opted in. */
   sharedOsUser?: string;
+  /** Whether image generation (`image_generate`) is configured on this server. Default false. */
+  imageGenerationAvailable?: boolean;
+  /** Optional metering hook invoked once per completed/aborted turn that reported token usage. */
+  onTurnUsage?: (entry: HarnessTurnUsage) => void;
 }
 
 const DEFAULT_GROUP_SESSION_IDLE_TTL_MS = 2 * 60_000;
@@ -287,6 +378,8 @@ export function createHarnessRuntime({
   voice,
   computer,
   sharedOsUser,
+  imageGenerationAvailable = false,
+  onTurnUsage,
 }: HarnessRuntimeOptions) {
   let defaultMcpServerProvider = defaultMcpServers;
   let started = false;
@@ -791,6 +884,37 @@ export function createHarnessRuntime({
     if (seq !== undefined && seq > turn.lastWrittenSeq) turn.lastWrittenSeq = seq;
   }
 
+  function emitTurnUsage(
+    botId: string,
+    runId: string | null,
+    model: string | null,
+    usage: TurnUsageAccumulator,
+  ) {
+    if (!usage.reported) return;
+    const entry: HarnessTurnUsage = {
+      botId,
+      runId,
+      model,
+      inputTokens: usage.inputTokens,
+      outputTokens: usage.outputTokens,
+      contextTokens: usage.contextTokens ?? null,
+      contextWindow: usage.contextWindow ?? null,
+    };
+    if (!deleting.has(botId) && getBot(botId)) {
+      try {
+        store.usage.recordTurnUsage(entry);
+      } catch {
+        // Metering persistence must never disrupt turn settlement.
+      }
+    }
+    if (!onTurnUsage) return;
+    try {
+      onTurnUsage(entry);
+    } catch {
+      // Metering hooks must never disrupt turn settlement.
+    }
+  }
+
   function finish(turn: ActiveTurn, kind: Outcome, reason?: string, crashed = false) {
     const botId = turn.bot.id;
     if (active(botId) !== turn) return;
@@ -895,6 +1019,10 @@ export function createHarnessRuntime({
     else store.queue.fail(botId, turn.item.id, reason ?? "The harness turn ended.");
     nativeVault.cancelPending(botId);
     coordinator.release(botId, turn);
+    if (!turn.usageFlushed) {
+      turn.usageFlushed = true;
+      emitTurnUsage(botId, turn.runId, turn.model, turn.usage);
+    }
     changed(botId);
     rosterChanged();
     if (kind === "completed") {
@@ -951,14 +1079,18 @@ export function createHarnessRuntime({
       !turn.resumedSession ||
       turn.resumeFallbackAttempted ||
       turn.reply.text ||
-      turn.tools.size
+      turn.tools.size ||
+      turn.progressSeq > 0
     ) {
       return false;
     }
     turn.resumeFallbackAttempted = true;
     turn.resumedSession = false;
+    emitTurnUsage(turn.bot.id, turn.runId, turn.model, turn.usage);
     turn.rawText = "";
     turn.rawReasoning = "";
+    turn.lastProgress = undefined;
+    turn.usage = createTurnUsage();
     turn.reply.reasoning = undefined;
     turn.activity.state = "thinking";
     void trackPreparation(
@@ -987,12 +1119,15 @@ export function createHarnessRuntime({
       if (tryResumeFallback(turn)) return;
       const failureMessage = event.type === "turn.failed" ? event.message : undefined;
       if (!turn.fallbackAttempted) notePrimaryFailure(turn.bot, failureMessage);
-      if (!turn.fallbackAttempted && !turn.reply.text && !turn.tools.size) {
+      if (!turn.fallbackAttempted && !turn.reply.text && !turn.tools.size && !turn.progressSeq) {
         const target = resolveFallback(turn.bot);
         if (target) {
           turn.fallbackAttempted = true;
+          emitTurnUsage(turn.bot.id, turn.runId, turn.model, turn.usage);
           turn.rawText = "";
           turn.rawReasoning = "";
+          turn.lastProgress = undefined;
+          turn.usage = createTurnUsage();
           turn.reply.reasoning = undefined;
           turn.activity.state = "thinking";
           void trackPreparation(
@@ -1013,7 +1148,22 @@ export function createHarnessRuntime({
       finish(turn, "interrupted", "The harness interrupted the reply.");
     } else {
       if (!turn.fallbackAttempted) clearPrimaryCooldown(turn.bot);
-      if (event.text !== undefined) turn.rawText = event.text;
+      if (event.text !== undefined) {
+        turn.rawText = stripEmittedProgressPrefix(event.text, turn.emittedProgressPrefix);
+      } else if (turn.emittedProgressPrefix) {
+        turn.rawText = stripLeadingBlankLines(turn.rawText);
+      }
+      // If the assistant wrote its full answer before a final tool call (e.g. file_share or
+      // memory_propose) and emitted no text afterward, promote that last interim line into the
+      // canonical reply so Talk, session replay, deliverables, and transcripts do not lose it.
+      if (!turn.rawText.trim() && turn.lastProgress) {
+        const promoted = turn.lastProgress;
+        turn.lastProgress = undefined;
+        turn.rawText = promoted.rawText.trim();
+        store.transcripts.deleteMessage(turn.bot.id, promoted.id);
+        const idx = turn.messages.findIndex((message) => message.id === promoted.id);
+        if (idx >= 0) turn.messages.splice(idx, 1);
+      }
       turn.reply.text = redactText(turn.bot.id, turn.rawText);
       finish(turn, "completed");
     }
@@ -1050,7 +1200,25 @@ export function createHarnessRuntime({
         changed(botId, "inflight");
         return;
       }
-      case "tool.started":
+      case "tool.started": {
+        if (turn.rawText.trim()) {
+          const progressMessage: Message = {
+            id: `harness-progress-${turn.runId}-${turn.progressSeq}`,
+            runId: turn.runId,
+            role: "assistant",
+            interim: true,
+            text: redactText(botId, turn.rawText).trim(),
+            ...(turn.handoffOrigin && { origin: turn.handoffOrigin }),
+            createdAt: now(),
+          };
+          turn.messages.push(progressMessage);
+          appendForTurn(turn, [progressMessage]);
+          turn.lastProgress = { id: progressMessage.id, rawText: turn.rawText };
+          turn.emittedProgressPrefix += turn.rawText;
+          turn.progressSeq += 1;
+          turn.rawText = "";
+          turn.reply.text = "";
+        }
         turn.tools.set(event.callId, {
           id: event.callId,
           name: event.name,
@@ -1061,6 +1229,7 @@ export function createHarnessRuntime({
         if (!turn.questions.size && !nativeVault.hasPending(botId)) turn.activity.state = "working";
         structural(botId, turn);
         return;
+      }
       case "tool.completed": {
         const tool: ToolCall = {
           ...turn.tools.get(event.callId),
@@ -1129,19 +1298,27 @@ export function createHarnessRuntime({
         terminal(turn, event);
         return;
       case "usage.reported":
+        applyUsageEvent(turn.usage, event);
+        return;
       case "session.ready":
         return;
     }
   }
 
-  function promptPartsFor(bot: ManagedBotRecord): {
+  function promptPartsFor(
+    bot: ManagedBotRecord,
+    { includeProgress = true }: { includeProgress?: boolean } = {},
+  ): {
     basePrompt: string;
     dynamic: DynamicContextSnapshot;
     fullPrompt: string;
   } {
     const baseSections: string[] = [];
     if (bot.instructions.trim()) baseSections.push(bot.instructions.trim());
-    const hasWildbotsMcp = bot.enabledMcpServers.includes("wildbots");
+    if (includeProgress) baseSections.push(`# Progress updates\n${progressLineInstructions}`);
+    baseSections.push(`# Inline UI\n${inlineUiInstructions}`);
+    const driverSupportsMcp = drivers[bot.harness]?.capabilities.supportsMcp ?? false;
+    const hasWildbotsMcp = bot.enabledMcpServers.includes("wildbots") && driverSupportsMcp;
     if (hasWildbotsMcp) {
       const memoryGuidance = [
         "# Memory & skills",
@@ -1181,6 +1358,25 @@ export function createHarnessRuntime({
           "- Link shared files in your reply with Markdown `[filename](url)` (or embed generated or shared images inline with `![alt](url)`). Never link raw local filesystem paths because household members cannot open them from the app.",
         ].join("\n"),
       );
+      const computerLines = ["# Shared computer & Mac tools"];
+      if (resolvedComputer?.enabled) {
+        computerLines.push(
+          "- Use `computer_*` tools to view and interact with the shared desktop and browser.",
+          "- Call `computer_request_handoff` when a household member needs to complete a login, 2FA prompt, CAPTCHA, or other interactive step on the shared computer.",
+        );
+      }
+      computerLines.push(
+        "- When the user's Mac Link is connected, use `mac_*` tools (starting with `mac_list`) to inspect or work on their Mac.",
+      );
+      baseSections.push(computerLines.join("\n"));
+      if (imageGenerationAvailable) {
+        baseSections.push(
+          [
+            "# Image generation",
+            "- Use `image_generate` to create and share images directly; it saves a signed artifact and attaches it to the reply so you can also embed it with `![alt](url)`.",
+          ].join("\n"),
+        );
+      }
     }
     const policy = delegationScopeFor(bot);
     const hasReachableBots =
@@ -1263,7 +1459,7 @@ export function createHarnessRuntime({
   }
 
   function systemPromptFor(bot: ManagedBotRecord): string {
-    return promptPartsFor(bot).fullPrompt;
+    return promptPartsFor(bot, { includeProgress: false }).fullPrompt;
   }
 
   function scheduleBackgroundMaintenance(
@@ -1384,6 +1580,13 @@ export function createHarnessRuntime({
       let text = "";
       let finished = false;
       let failure: string | undefined;
+      const usage = createTurnUsage();
+      let usageFlushed = false;
+      const flushUsage = () => {
+        if (usageFlushed) return;
+        usageFlushed = true;
+        emitTurnUsage(bot.id, turnId, target.model, usage);
+      };
       let resolveDone!: () => void;
       const done = new Promise<void>((resolve) => {
         resolveDone = resolve;
@@ -1396,7 +1599,9 @@ export function createHarnessRuntime({
       signal.addEventListener("abort", onAbort, { once: true });
       const unsub = session.events((event) => {
         if (event.type === "text.delta") text += event.delta;
-        else if (event.type === "turn.completed") {
+        else if (event.type === "usage.reported" && event.turnId === turnId) {
+          applyUsageEvent(usage, event);
+        } else if (event.type === "turn.completed") {
           if (event.text !== undefined) text = event.text;
           finished = true;
           resolveDone();
@@ -1416,6 +1621,7 @@ export function createHarnessRuntime({
       } finally {
         unsub();
         signal.removeEventListener("abort", onAbort);
+        flushUsage();
       }
       signal.throwIfAborted();
       if (failure) throw new Error(failure);
@@ -1478,7 +1684,7 @@ export function createHarnessRuntime({
     promptText: string,
     signal: AbortSignal,
     target: LaunchTarget,
-  ): Promise<string> {
+  ): Promise<{ text: string; files?: FileRef[] }> {
     signal.throwIfAborted();
     const turnId = `group-${bot.id}-${randomUUID()}`;
     const turn: GroupTurn = { runId: turnId, promptSeq: 0 };
@@ -1519,6 +1725,14 @@ export function createHarnessRuntime({
       let text = "";
       let finished = false;
       let failure: string | undefined;
+      const collectedArtifacts: FileRef[] = [];
+      const usage = createTurnUsage();
+      let usageFlushed = false;
+      const flushUsage = () => {
+        if (usageFlushed) return;
+        usageFlushed = true;
+        emitTurnUsage(bot.id, turnId, target.model, usage);
+      };
       let resolveDone!: () => void;
       const done = new Promise<void>((resolve) => {
         resolveDone = resolve;
@@ -1532,7 +1746,9 @@ export function createHarnessRuntime({
       signal.addEventListener("abort", onAbort, { once: true });
       turn.onEvent = (event) => {
         if (event.type === "text.delta") text += event.delta;
-        else if (event.type === "turn.completed") {
+        else if (event.type === "usage.reported") {
+          applyUsageEvent(usage, event);
+        } else if (event.type === "turn.completed") {
           if (event.stopReason === "error") {
             failure = "The harness reported a turn failure.";
             retireOnExit = true;
@@ -1552,16 +1768,22 @@ export function createHarnessRuntime({
           resolveDone();
         }
       };
+      oneShotArtifacts.set(session.id, collectedArtifacts);
       try {
         await session.startTurn({ turnId, text: promptText });
         await done;
       } finally {
+        oneShotArtifacts.delete(session.id);
         turn.onEvent = undefined;
         signal.removeEventListener("abort", onAbort);
+        flushUsage();
       }
       signal.throwIfAborted();
       if (failure) throw new Error(failure);
-      return redactText(bot.id, text.trim());
+      return {
+        text: redactText(bot.id, text.trim()),
+        ...(collectedArtifacts.length ? { files: collectedArtifacts } : {}),
+      };
     } catch (error) {
       retireOnExit = true;
       throw error;
@@ -1576,16 +1798,37 @@ export function createHarnessRuntime({
     bot: ManagedBotRecord,
     promptText: string,
     signal: AbortSignal,
-  ): Promise<string> {
+  ): Promise<{ text: string; files?: FileRef[] }> {
+    const runGroupOneShot = async (target?: LaunchTarget) => {
+      let collected: FileRef[] = [];
+      const onArtifacts = (files: FileRef[]) => {
+        collected = files;
+      };
+      const text = target
+        ? await executeOneShotOn(bot, `group-${bot.id}`, promptText, signal, target, onArtifacts)
+        : await runOneShotPrompt(
+            bot,
+            `group-${bot.id}`,
+            promptText,
+            signal,
+            undefined,
+            undefined,
+            onArtifacts,
+          );
+      return {
+        text,
+        ...(collected.length ? { files: collected } : {}),
+      };
+    };
     const slotKey = `group:${roomId}:${bot.id}`;
     if (groupCoordinator.active(slotKey)) {
-      return runOneShotPrompt(bot, `group-${bot.id}`, promptText, signal);
+      return runGroupOneShot();
     }
     signal.throwIfAborted();
     const cwd = await cwdFor(bot);
     signal.throwIfAborted();
     if (groupCoordinator.active(slotKey)) {
-      return runOneShotPrompt(bot, `group-${bot.id}`, promptText, signal);
+      return runGroupOneShot();
     }
     if (isPrimaryInCooldown(bot)) {
       const target = resolveFallback(bot);
@@ -1611,7 +1854,7 @@ export function createHarnessRuntime({
       notePrimaryFailure(bot, errorText(error));
       const target = resolveFallback(bot);
       if (!target) throw error;
-      return executeOneShotOn(bot, `group-${bot.id}`, promptText, signal, target);
+      return runGroupOneShot(target);
     }
   }
 
@@ -1842,6 +2085,7 @@ export function createHarnessRuntime({
         }
       }
       turn.driver = target.driver;
+      turn.model = target.model;
       const cwd = await cwdFor(bot);
       const isBotHandoff = turn.item.senderId.startsWith("bot:");
       const input = await driverInput(bot, turn.item, runId);
@@ -1976,6 +2220,7 @@ export function createHarnessRuntime({
     const turn: ActiveTurn = {
       bot,
       driver,
+      model: bot.model,
       item,
       runId,
       after,
@@ -1994,6 +2239,10 @@ export function createHarnessRuntime({
       handoffDepth: isBotHandoff ? parseHandoffDepth(item.requestId) : 0,
       rawText: "",
       rawReasoning: "",
+      progressSeq: 0,
+      emittedProgressPrefix: "",
+      usage: createTurnUsage(),
+      usageFlushed: false,
       activity: { state: "thinking", runId, updatedAt: startedAt },
       tools: new Map(),
       artifacts: new Map(),
@@ -2155,7 +2404,12 @@ export function createHarnessRuntime({
         routines: supported(!closed),
         durableEvents: supported(true),
         idempotency: supported(true),
-        imageGeneration: supported(false),
+        imageGeneration: supported(
+          !closed && imageGenerationAvailable,
+          !closed && !imageGenerationAvailable
+            ? "Configure OPENAI_API_KEY to enable image generation."
+            : undefined,
+        ),
         stop: supported(configured),
         avatarMetadata: supported(false),
         liveVoice: !closed && voice ? await voice.liveVoice() : supported(false),

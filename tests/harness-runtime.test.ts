@@ -223,20 +223,27 @@ describe("native harness runtime", () => {
     const session = await nextSession(codex, sent.runId);
     const turnId = sent.runId!;
     session.emit({ type: "reasoning.delta", turnId, delta: "Considering scope" });
-    session.emit({ type: "text.delta", turnId, delta: "Here is " });
+    session.emit({ type: "text.delta", turnId, delta: "Checking scope." });
     session.emit({ type: "tool.started", turnId, callId: "call", name: "read", arguments: "{}" });
     expect(runtime.inflight(planner.id)).toMatchObject({
-      message: { runId: turnId, reasoning: "Considering scope", text: "Here is " },
+      message: { runId: turnId, reasoning: "Considering scope", text: "" },
       activity: { state: "working", runId: turnId },
       toolCalls: [{ id: "call", arguments: "{}", status: "running" }],
     });
     session.emit({ type: "tool.completed", turnId, callId: "call", name: "read", output: "scope" });
-    session.emit({ type: "text.delta", turnId, delta: "the plan." });
+    session.emit({ type: "text.delta", turnId, delta: "Here is the plan." });
     expect(runtime.turn(planner.id)).toMatchObject({
       turn: {
         after: null,
         messages: [
           { id: sent.messageId, role: "user", sender: { id: "sam", name: "Sam" } },
+          {
+            id: `harness-progress-${turnId}-0`,
+            role: "assistant",
+            runId: turnId,
+            interim: true,
+            text: "Checking scope.",
+          },
           {
             role: "tool",
             runId: turnId,
@@ -252,6 +259,7 @@ describe("native harness runtime", () => {
       activity: { state: "idle" },
       messages: [
         { text: "Build a plan" },
+        { id: `harness-progress-${turnId}-0`, interim: true, text: "Checking scope." },
         { text: "scope" },
         { text: "Here is the plan.", reasoning: "Considering scope" },
       ],

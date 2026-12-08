@@ -571,7 +571,12 @@ const groupPage = {
       kind: "message",
       created_at: 1790852400.5,
       actor: { kind: "human", id: "local-one" },
-      payload: { text: "Plan dinners together", thread_id: "thread-1", member_id: "household" },
+      payload: {
+        text: "Plan dinners together",
+        thread_id: "thread-1",
+        member_id: "household",
+        files: [generated],
+      },
     },
   ],
 } satisfies GroupPage;

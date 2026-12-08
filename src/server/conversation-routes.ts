@@ -802,7 +802,7 @@ export function installConversationRoutes(
         requestId,
         status: "uncertain",
         message:
-          "Admission cannot be verified while Hermes is unavailable. This message will not be automatically resent.",
+          "Admission cannot be verified while the assistant runtime is unavailable. This message will not be automatically resent.",
       }
     );
   });
@@ -819,10 +819,7 @@ export function installConversationRoutes(
       const conversation = await runtime.conversation(p.id, { history: false });
       const attention = conversation.attention?.find((x) => x.id === p.approvalId);
       if (!attention || attention.kind !== "clarify")
-        throw httpError(
-          409,
-          "This request must be handled in the official Hermes interface or is no longer pending",
-        );
+        throw httpError(409, "This request cannot be answered here or is no longer pending.");
       await runtime.answerRequest(
         p.id,
         p.approvalId,

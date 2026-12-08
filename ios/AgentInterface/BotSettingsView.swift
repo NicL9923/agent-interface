@@ -1428,13 +1428,28 @@ enum RoutineRooms {
   }
 }
 
+/// Legacy Hermes routine toolset override rules. Native routines leave `enabledToolsets` nil,
+/// so the editor hides the section unless a legacy saved override exists to inspect or clear.
+enum RoutineToolsets {
+  static func shouldShowLegacyToolsets(_ enabledToolsets: [String]?) -> Bool {
+    enabledToolsets != nil
+  }
+  static func shouldShowLegacyToolsets(for routine: Routine) -> Bool {
+    shouldShowLegacyToolsets(routine.enabledToolsets)
+  }
+  /// Distinct saved toolset IDs in their original order, so legacy rows never duplicate IDs in `ForEach`.
+  static func savedIDs(_ enabledToolsets: [String]?) -> [String] {
+    var seen: Set<String> = []
+    return (enabledToolsets ?? []).filter { seen.insert($0).inserted }
+  }
+}
+
 /// Per-routine overrides. Collapsed by default; catalogs never seed a model pin.
 private struct RoutineAdvancedFields: View {
   @Binding var routine: Routine
   @Environment(AppStore.self) private var store
   @State private var expanded = false
   @State private var skills: [CapabilityItem] = []
-  @State private var tools: [CapabilityItem] = []
   @State private var sources: [Routine] = []
   @State private var providers: [ModelProviderInfo] = []
   @State private var loading = false
@@ -1501,21 +1516,20 @@ private struct RoutineAdvancedFields: View {
         get: { routine.skills?.contains(id) == true },
         set: { routine.skills = toggled(routine.skills ?? [], id: id, selected: $0) }))
     }
-    Text("Toolsets").font(.headline)
-    Toggle("Use profile tools", isOn: Binding(
-      get: { routine.enabledToolsets == nil },
-      set: { routine.enabledToolsets = $0 ? nil : tools.filter(\.enabled).map(\.id) }))
-    if let selected = routine.enabledToolsets {
-      if loaded && tools.isEmpty { Text("No toolsets reported for this assistant.").font(.caption) }
-      ForEach(choiceIDs(tools, selected: selected), id: \.self) { id in
-        Toggle(choiceName(tools, id: id), isOn: Binding(
-          get: { routine.enabledToolsets?.contains(id) == true },
-          set: { routine.enabledToolsets = toggled(routine.enabledToolsets ?? [], id: id, selected: $0) }))
+    if RoutineToolsets.shouldShowLegacyToolsets(for: routine), let selected = routine.enabledToolsets {
+      Text("Legacy toolset override").font(.headline)
+      let saved = RoutineToolsets.savedIDs(selected)
+      if saved.isEmpty {
+        Text("This routine has a saved empty legacy toolset override.")
+          .font(.caption).foregroundStyle(.secondary)
+      } else {
+        ForEach(saved, id: \.self) { id in
+          Text("\(id) (saved legacy override)")
+            .font(.subheadline).foregroundStyle(.secondary)
+        }
       }
-      if selected.isEmpty {
-        Text("No tools allowed. Existing zero-tool settings are preserved, but a new empty selection cannot be saved here. Select a toolset or use profile tools.")
-          .font(.caption)
-      }
+      Button("Clear toolset override") { routine.enabledToolsets = nil }
+        .accessibilityIdentifier("routine.useProfileTools")
     }
     Text("Context from previous runs").font(.headline)
     Toggle("Include this routine's previous result", isOn: contextBinding("self"))

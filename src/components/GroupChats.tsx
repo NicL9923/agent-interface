@@ -9,7 +9,7 @@ import { matchCombo, shortcuts } from "../app/shortcuts";
 import { matchRanges } from "../app/find-ranges";
 import { quoteBlock } from "../app/transcript-logic";
 import { FormMessage } from "./ui/form-message";
-import type { Bootstrap } from "../shared/types";
+import type { Bootstrap, FileRef } from "../shared/types";
 import type { GroupEvent, GroupPage, GroupState } from "../shared/collaboration";
 import {
   assignmentText,
@@ -17,6 +17,7 @@ import {
   memberActivity,
   scheduledPost,
 } from "../shared/group-activity";
+import { FileLink } from "../app/conversation/TurnDetails";
 import { GroupSettings } from "./GroupSettings";
 import { Shimmer } from "./Shimmer";
 import { MessageMarkdown } from "./MessageMarkdown";
@@ -43,6 +44,35 @@ function saved<T>(key: string): T | null {
   } catch {
     return null;
   }
+}
+
+/** Extracts valid `FileRef` entries from a group event payload, ignoring malformed shapes. */
+export function groupEventFiles(payload: Record<string, unknown>): FileRef[] {
+  const raw = payload.files;
+  if (!Array.isArray(raw)) return [];
+  const files: FileRef[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const candidate = item as Record<string, unknown>;
+    if (
+      typeof candidate.id !== "string" ||
+      !candidate.id ||
+      typeof candidate.name !== "string" ||
+      !candidate.name ||
+      typeof candidate.mime !== "string"
+    )
+      continue;
+    files.push({
+      id: candidate.id,
+      name: candidate.name,
+      mime: candidate.mime,
+      ...(typeof candidate.size === "number" && Number.isFinite(candidate.size)
+        ? { size: candidate.size }
+        : {}),
+      ...(typeof candidate.url === "string" ? { url: candidate.url } : {}),
+    });
+  }
+  return files;
 }
 
 /**
@@ -370,10 +400,17 @@ export function GroupRoomView({
     const member = memberFor(event.actor.id) || memberFor(event.payload.member_id);
     return member?.display_name || member?.profile || event.actor.id || "Assistant";
   };
-  const snippet = (event: GroupEvent) =>
-    typeof event.payload.text === "string"
-      ? event.payload.text.replace(/\s+/g, " ").trim().slice(0, 100)
-      : "Message";
+  const snippet = (event: GroupEvent) => {
+    const text =
+      typeof event.payload.text === "string"
+        ? event.payload.text.replace(/\s+/g, " ").trim().slice(0, 100)
+        : "";
+    if (text) return text;
+    const files = groupEventFiles(event.payload);
+    if (files.length === 1) return files[0].name;
+    if (files.length > 1) return `${files[0].name} (+${files.length - 1} more)`;
+    return "Message";
+  };
   const describe = (event: GroupEvent) => `${author(event)}: ${snippet(event)}`;
   // The first loaded message is context for the thread, not a claimed parent ID.
   const threadRoots = useMemo(() => {
@@ -571,7 +608,10 @@ export function GroupRoomView({
     if (!findNeedle) return [];
     return messages.filter((event) => {
       const text = typeof event.payload.text === "string" ? event.payload.text : "";
-      return text.toLocaleLowerCase().includes(findNeedle);
+      if (text.toLocaleLowerCase().includes(findNeedle)) return true;
+      return groupEventFiles(event.payload).some((file) =>
+        file.name.toLocaleLowerCase().includes(findNeedle),
+      );
     });
   }, [messages, findNeedle]);
   const findChosenIndex = findSelectedId
@@ -851,6 +891,7 @@ export function GroupRoomView({
                         event.kind === "message.user" &&
                         (event.sender?.id || event.actor.id) === bootstrap.user.id;
                       const text = typeof event.payload.text === "string" ? event.payload.text : "";
+                      const files = groupEventFiles(event.payload);
                       const selected = replyToId === event.event_id;
                       const isFiltered = !!eventThreadId && filterThreadId === eventThreadId;
                       const hasThreadReplies =
@@ -926,13 +967,27 @@ export function GroupRoomView({
                           )}
                           {/* In Bubbles each run of prose sits in a bubble and every other block keeps the column's
                               width, as in a chat with one assistant. The person's own bubbles sit at the trailing edge. */}
-                          <MessageMarkdown
-                            text={text}
-                            bubbles={bubbles}
-                            messageId={event.event_id}
-                            inlineUi={isAssistant}
-                            readOnlyCards={isAssistant}
-                          />
+                          {text.trim() ? (
+                            <MessageMarkdown
+                              text={text}
+                              bubbles={bubbles}
+                              messageId={event.event_id}
+                              inlineUi={isAssistant}
+                              readOnlyCards={isAssistant}
+                            />
+                          ) : null}
+                          {files.length > 0 && (
+                            <div
+                              className={cn(
+                                "group-message-files flex flex-col",
+                                bubbles && own && "items-end",
+                              )}
+                            >
+                              {files.map((file) => (
+                                <FileLink key={file.id} file={file} />
+                              ))}
+                            </div>
+                          )}
                           <div
                             className={cn(
                               "group-message-actions mt-1 flex flex-wrap items-center gap-2 text-[0.8125rem]",

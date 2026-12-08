@@ -103,6 +103,7 @@ private typealias Check = @MainActor (Data) throws -> Void
     "group-create": check(GroupCreated.self) { XCTAssertEqual($0.room.members.map(\.display_name), ["Household", "Garden"]) },
     "group-log": check(GroupPage.self) {
       XCTAssertEqual($0.events.first?.payload.thread_id, "thread-1"); XCTAssertEqual($0.events.first?.created_at, 1790852400.5)
+      XCTAssertEqual($0.events.first?.payload.files?.map(\.name), ["dinner-plan.pdf"])
       XCTAssertFalse($0.has_more)
     },
     "group-log-state": check(GroupPage.self) {

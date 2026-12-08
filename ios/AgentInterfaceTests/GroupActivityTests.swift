@@ -113,4 +113,32 @@ import XCTest
     XCTAssertEqual(RoutineRooms.names(["mine", "hidden"], catalog: catalog), "Mine")
     XCTAssertNil(RoutineRooms.names([], catalog: catalog))
   }
+
+  func testGroupEventPayloadDecodesFilesAndPreservesBackwardCompatibility() throws {
+    let withFiles = try event(#"{"event_id":"f1","seq":10,"kind":"message.member","created_at":10,"actor":{"kind":"member","id":"ranch","display_name":"Ranch hand"},"payload":{"text":"Here are the files.","thread_id":"t1","member_id":"ranch","files":[{"id":"sig-1","name":"chart.png","mime":"image/png","size":4096,"url":"/api/files/sig-1"},{"id":"sig-2","name":"summary.pdf","mime":"application/pdf"}]}}"#)
+    XCTAssertEqual(withFiles.payload.text, "Here are the files.")
+    XCTAssertEqual(withFiles.payload.files, [
+      FileRef(id: "sig-1", name: "chart.png", mime: "image/png", size: 4096, url: "/api/files/sig-1"),
+      FileRef(id: "sig-2", name: "summary.pdf", mime: "application/pdf", size: nil, url: nil),
+    ])
+
+    let filesOnly = try event(#"{"event_id":"f2","seq":11,"kind":"message.user","created_at":11,"actor":{"kind":"user","id":"cron:job-1","display_name":"Morning report"},"payload":{"text":"","thread_id":"f2","files":[{"id":"sig-3","name":"brief.md","mime":"text/markdown","url":"/api/files/sig-3"}]}}"#)
+    XCTAssertEqual(filesOnly.payload.text, "")
+    XCTAssertEqual(filesOnly.payload.files?.map(\.name), ["brief.md"])
+
+    let withoutFiles = try event(#"{"event_id":"f3","seq":12,"kind":"message.member","created_at":12,"actor":{"kind":"member","id":"planner"},"payload":{"text":"Plain reply","thread_id":"t1","member_id":"planner"}}"#)
+    XCTAssertEqual(withoutFiles.payload.text, "Plain reply")
+    XCTAssertNil(withoutFiles.payload.files)
+
+    // An unexpected files shape never fails decoding the event or room log.
+    let malformedFiles = try event(#"{"event_id":"f4","seq":13,"kind":"message.member","created_at":13,"actor":{"kind":"member","id":"planner"},"payload":{"text":"Still opens","thread_id":"t1","member_id":"planner","files":"not-an-array"}}"#)
+    XCTAssertEqual(malformedFiles.payload.text, "Still opens")
+    XCTAssertNil(malformedFiles.payload.files)
+
+    // One malformed or empty-name entry does not drop valid sibling files.
+    let mixedFiles = try event(#"{"event_id":"f5","seq":14,"kind":"message.member","created_at":14,"actor":{"kind":"member","id":"planner"},"payload":{"text":"Partial valid","thread_id":"t1","member_id":"planner","files":[{"bad":true},{"id":"sig-empty","name":"","mime":"text/plain"},{"id":"sig-ok","name":"notes.txt","mime":"text/plain","url":"/api/files/sig-ok"}]}}"#)
+    XCTAssertEqual(mixedFiles.payload.files, [
+      FileRef(id: "sig-ok", name: "notes.txt", mime: "text/plain", size: nil, url: "/api/files/sig-ok"),
+    ])
+  }
 }
