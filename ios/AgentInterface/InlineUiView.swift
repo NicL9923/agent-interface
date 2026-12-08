@@ -3,12 +3,13 @@ import UIKit
 import WebKit
 
 struct InlineDocument: Decodable, Hashable {
+  static let maxBytes = 100_000
   static let maxDraftLength = 4_000
   var version: Int
   var title: String
   var html: String
   static func parse(_ source: String) -> InlineDocument? {
-    guard source.utf16.count <= 100_000, let data = source.data(using: .utf8),
+    guard source.utf16.count <= maxBytes, let data = source.data(using: .utf8),
       let raw = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
       Set(raw.keys) == ["version", "title", "html"],
       var doc = try? JSONDecoder().decode(Self.self, from: data), doc.version == 1
@@ -131,7 +132,7 @@ private struct InlineWebView: UIViewRepresentable {
     """
     let escaped = inner.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "\"", with: "&quot;").replacingOccurrences(of: "<", with: "&lt;")
     return """
-    <!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="\(policy.replacingOccurrences(of: "frame-src 'none'", with: "frame-src about:"))"><style>html,body{margin:0;background:transparent;color-scheme:\(dark ? "dark" : "light")}iframe{width:100%;height:100vh;border:0;display:block}</style></head><body><iframe sandbox="allow-scripts" title="Interactive content" srcdoc="\(escaped)"></iframe><script>addEventListener('message',e=>{if(e.source!==document.querySelector('iframe').contentWindow)return;if(Number.isFinite(e.data?.height))webkit.messageHandlers.size.postMessage(e.data.height);if(e.data?.type==='wildbots-draft'&&typeof e.data.text==='string')webkit.messageHandlers.draft.postMessage(e.data.text.slice(0,100000))})</script></body></html>
+    <!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="\(policy.replacingOccurrences(of: "frame-src 'none'", with: "frame-src about:"))"><style>html,body{margin:0;background:transparent;color-scheme:\(dark ? "dark" : "light")}iframe{width:100%;height:100vh;border:0;display:block}</style></head><body><iframe sandbox="allow-scripts" title="Interactive content" srcdoc="\(escaped)"></iframe><script>addEventListener('message',e=>{if(e.source!==document.querySelector('iframe').contentWindow)return;if(Number.isFinite(e.data?.height))webkit.messageHandlers.size.postMessage(e.data.height);if(e.data?.type==='wildbots-draft'&&typeof e.data.text==='string')webkit.messageHandlers.draft.postMessage(e.data.text.slice(0,\(InlineDocument.maxBytes)))})</script></body></html>
     """
   }
   final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {

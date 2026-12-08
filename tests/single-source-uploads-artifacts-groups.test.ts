@@ -561,7 +561,7 @@ describe("3. Group chat limits, reserved handles, and mentions single source", (
     expect(isReservedGroupHandle("allen")).toBe(false);
   });
 
-  it("enforces GROUP_LIMITS and reserved handles in NativeGroupRepository and GroupCoordinator", () => {
+  it("enforces GROUP_LIMITS and reserved handles in NativeGroupRepository and GroupCoordinator", async () => {
     const store = new Store(":memory:");
     cleanups.push(() => store.close());
     store.accounts.user({ id: "ada", name: "Ada", email: "ada@example.invalid" });
@@ -626,10 +626,12 @@ describe("3. Group chat limits, reserved handles, and mentions single source", (
     });
     expect(room.memberBotIds).toHaveLength(GROUP_LIMITS.maxMembers);
 
-    // GroupCoordinator enforces GROUP_LIMITS.maxMessage (16_000).
+    // GroupCoordinator enforces GROUP_LIMITS.maxMessage (16_000) for human sends,
+    // while keeping bot replies and routine deliveries up to GROUP_LIMITS.maxStoredMessage (20_000).
+    let botReplyText = "b".repeat(GROUP_LIMITS.maxMessage + 1_500);
     const coordinator = new GroupCoordinator({
       repository: repo,
-      executeTurn: async () => ({ text: "ok" }),
+      executeTurn: async () => ({ text: botReplyText }),
     });
     expect(() =>
       coordinator.sendHumanMessage(room.id, {
@@ -638,6 +640,38 @@ describe("3. Group chat limits, reserved handles, and mentions single source", (
         text: "x".repeat(GROUP_LIMITS.maxMessage + 1),
       }),
     ).toThrow(new RegExp(`1 to ${GROUP_LIMITS.maxMessage}`));
+
+    const firstTurn = coordinator.sendHumanMessage(room.id, {
+      userId: "ada",
+      userName: "Ada",
+      text: "Long report please",
+    });
+    await firstTurn.round;
+    const afterFirst = repo.listMessages(room.id);
+    expect(afterFirst.at(-1)?.text).toHaveLength(GROUP_LIMITS.maxMessage + 1_500);
+
+    botReplyText = "c".repeat(GROUP_LIMITS.maxStoredMessage + 500);
+    const secondTurn = coordinator.sendHumanMessage(room.id, {
+      userId: "ada",
+      userName: "Ada",
+      text: "Even longer report",
+    });
+    await secondTurn.round;
+    expect(repo.listMessages(room.id).at(-1)?.text).toHaveLength(GROUP_LIMITS.maxStoredMessage);
+
+    const routineKept = coordinator.deliverRoutineMessage(room.id, {
+      routineId: "r-1",
+      routineName: "Digest",
+      text: "r".repeat(GROUP_LIMITS.maxMessage + 1_500),
+    });
+    expect(routineKept.message.text).toHaveLength(GROUP_LIMITS.maxMessage + 1_500);
+
+    const routineCapped = coordinator.deliverRoutineMessage(room.id, {
+      routineId: "r-2",
+      routineName: "Digest",
+      text: "r".repeat(GROUP_LIMITS.maxStoredMessage + 500),
+    });
+    expect(routineCapped.message.text).toHaveLength(GROUP_LIMITS.maxStoredMessage);
   });
 
   it("rejects reserved handles on PATCH /api/groups/:roomId and uses assistantNotFoundError for missing bots", async () => {

@@ -834,7 +834,7 @@ class AntigravitySession implements HarnessSession {
     });
   }
 
-  private emitUsage(turnId: string, value: unknown, mode: "cumulative" | "delta" = "cumulative") {
+  private emitUsage(turnId: string, value: unknown) {
     const usage = acpRecord(value);
     if (!usage) return;
     const counts = sanitizeUsage({
@@ -844,11 +844,9 @@ class AntigravitySession implements HarnessSession {
       contextWindow: tokenCount(usage.size ?? usage.contextWindow),
     });
     if (Object.keys(counts).length > 0) {
-      const hasTokenCounts = counts.inputTokens !== undefined || counts.outputTokens !== undefined;
       this.emit({
         type: "usage.reported",
         turnId,
-        ...(mode === "delta" && hasTokenCounts ? { mode: "delta" } : {}),
         ...counts,
       });
     }
@@ -857,7 +855,7 @@ class AntigravitySession implements HarnessSession {
   private async completeTurn(turn: ActiveTurn, result?: AcpObject) {
     if (this.turn !== turn) return;
     const reason = asString(result?.stopReason);
-    this.emitUsage(turn.id, result?.usage ?? acpRecord(result?._meta)?.usage, "cumulative");
+    this.emitUsage(turn.id, result?.usage ?? acpRecord(result?._meta)?.usage);
     switch (reason) {
       case "cancelled":
         if (

@@ -1178,6 +1178,11 @@ describe("4. Driver normalization & config alignment", () => {
       "RATE_LIMIT_EXCEEDED: slow down",
       "You have reached your Antigravity quota for this period.",
       "Usage limit reached",
+      "You exceeded your current quota, please check your plan and billing details.",
+      "429 status code (no body)",
+      "status: 429",
+      '{"code":429}',
+      "Your quota will reset after 2h.",
     ]) {
       expect(isQuotaOrRateLimitMessage(sample), sample).toBe(true);
     }

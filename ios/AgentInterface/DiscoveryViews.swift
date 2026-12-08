@@ -528,8 +528,7 @@ struct ActionReceiptView: View {
       let d = number.doubleValue
       return d != 0 && !d.isNaN
     }
-    if value is [Any] { return true }
-    if value is [String: Any] { return true }
+    // All remaining JSON values (including empty arrays and dictionaries) are truthy in JavaScript.
     return true
   }
   private nonisolated static func hasNonZeroExitCode(_ value: Any?) -> Bool {

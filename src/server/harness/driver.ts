@@ -172,7 +172,7 @@ export function isModelImageMime(mime: string): boolean {
 }
 
 const QUOTA_OR_RATE_LIMIT_PATTERN =
-  /\b(?:RESOURCE_EXHAUSTED|QUOTA_EXHAUSTED|RATE_LIMIT(?:_EXCEEDED)?|(?:HTTP|code|status)\s*429|resource has been exhausted|check quota|quota\s+(?:for\s+this\s+period|exceeded|exhausted|limit|reached)|reached your .*quota|usage[_\s-]?limit|rate[_\s-]?limit(?:ed|s)?|too many requests)\b/i;
+  /\b(?:RESOURCE_EXHAUSTED|QUOTA_EXHAUSTED|RATE_LIMIT(?:_EXCEEDED)?|(?:HTTP|code|status)["':=\s]*429|429\s+(?:status|too many)|resource has been exhausted|check quota|exceeded your (?:current )?quota|quota\s+(?:for\s+this\s+period|exceeded|exhausted|limit|reached|will reset)|reached your .*quota|usage[_\s-]?limit|rate[_\s-]?limit(?:ed|s)?|too many requests)\b/i;
 
 /** True when a harness or provider error message indicates quota exhaustion or rate limiting. */
 export function isQuotaOrRateLimitMessage(text: string | undefined): boolean {

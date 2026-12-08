@@ -305,5 +305,11 @@ import XCTest
   func testSharedConstantsStaySingleSource() {
     XCTAssertEqual(UploadRules.maxBytes, ShareImage.maxUploadBytes)
     XCTAssertEqual(VoiceController.maxVoiceBytes, SpeechController.maxVoiceBytes)
+    XCTAssertEqual(InlineDocument.maxBytes, 100_000)
+    XCTAssertFalse(Harness.supportsIsolatedCliLogin("antigravity"))
+    XCTAssertFalse(Harness.supportsIsolatedCliLogin("pi"))
+    XCTAssertTrue(Harness.supportsIsolatedCliLogin("codex"))
+    XCTAssertTrue(Harness.supportsIsolatedCliLogin("claude-code"))
+    XCTAssertTrue(Harness.supportsIsolatedCliLogin("grok"))
   }
 }
