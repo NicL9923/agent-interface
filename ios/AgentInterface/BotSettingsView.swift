@@ -1590,14 +1590,17 @@ private enum SettingsConfirmation: Identifiable {
     case .model(let warning): warning
     case .personal: "It will disappear for the rest of the household, along with its conversation, routines and group chats."
     case .shareMain(let name, let checkIns, let morningBrief):
-      let turnedOff = [checkIns ? "check-ins" : nil, morningBrief ? "morning brief" : nil].compactMap { $0 }
-      let suffix = turnedOff.isEmpty ? "" : " and turns off its \(turnedOff.joined(separator: " and "))"
-      return "\(name) is your main assistant. Sharing it ends that\(suffix), and everyone in the household will see its chat."
+      Self.shareMainMessage(name: name, checkIns: checkIns, morningBrief: morningBrief)
     case .shareLeftover(let name): "\(name) still has check-ins from when it was your main assistant. Sharing it turns them off, and everyone in the household will see its chat."
     case .delete: "This deletes the assistant and its settings from WildBots."
     case .discard: "Your unsaved changes will be lost."
     case .leaveMemory: "Your unsaved memory edits will be lost. Save them before leaving if you want to keep them."
     }
+  }
+  private static func shareMainMessage(name: String, checkIns: Bool, morningBrief: Bool) -> String {
+    let turnedOff = [checkIns ? "check-ins" : nil, morningBrief ? "morning brief" : nil].compactMap { $0 }
+    let suffix = turnedOff.isEmpty ? "" : " and turns off its \(turnedOff.joined(separator: " and "))"
+    return "\(name) is your main assistant. Sharing it ends that\(suffix), and everyone in the household will see its chat."
   }
   var acceptLabel: String {
     switch self {
