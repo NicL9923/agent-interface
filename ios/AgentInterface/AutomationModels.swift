@@ -1,57 +1,105 @@
 import Foundation
 
-// The profile learning controls use a different contract from the household /automations overview.
-struct HermesAutomationOverview: Decodable {
-  var botId: String
-  var owner: String
-  var canManageLearningPolicy: Bool?
-  var skills: Skills
-  struct Skills: Decodable {
-    var supported: Bool
-    var reason: String?
-    var installed: [HermesInstalledSkill]
-    var pending: [HermesPendingSkill]
-    var approvalRequired: Bool
-  }
+// Native server-owned memory & skill learning contracts (`/api/bots/:id/learning*`),
+// matching `src/shared/memory.ts` and `src/server/memory-routes.ts`.
+
+struct LearningSettings: Decodable, Equatable {
+  var autoApply: Bool
+  var sharePersonalMemory: Bool?
+  var memoryCharBudget: Int
+  var skillCountBudget: Int
+  var lastPrunedAt: String?
 }
 
-struct HermesInstalledSkill: Decodable, Identifiable {
-  var name: String
-  var description: String
-  var id: String { name }
-}
-
-struct HermesPendingSkill: Decodable, Identifiable {
+struct LearningMemoryEntry: Decodable, Identifiable, Equatable {
   var id: String
-  var summary: String
-  var origin: String
-  var revision: String
-}
-
-struct HermesSkillContent: Decodable {
-  var name: String
+  var kind: String
+  var key: String
   var content: String
-  var truncated: Bool
+  var sourceTaskId: String?
+  var status: String
+  var version: Int
+  var createdAt: String
+  var updatedAt: String
 }
 
-struct HermesSkillDiff: Decodable {
+struct LearningSkill: Decodable, Identifiable, Equatable {
   var id: String
-  var diff: String
-  var revision: String
-  var truncated: Bool
-  /// A decision always names the revision of the actual displayed diff, never the list row.
-  func decision(_ value: HermesSkillDecision.Choice) -> HermesSkillDecision? {
-    guard value != .approve || !truncated else { return nil }
-    return HermesSkillDecision(revision: revision, decision: value)
+  var slug: String
+  var title: String
+  var description: String
+  var bodyMarkdown: String
+  var status: String
+  var version: Int
+  var createdAt: String
+  var updatedAt: String
+
+  var displayTitle: String {
+    let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+    return trimmed.isEmpty ? slug : trimmed
   }
 }
 
-struct HermesSkillDecision: Encodable {
-  enum Choice: String, Encodable { case approve, reject }
-  var revision: String
-  var decision: Choice
+struct LearningRevisionState: Decodable, Equatable {
+  var status: String
+  var text: String
+  var title: String?
+  var description: String?
 }
 
-struct HermesPolicyInput: Encodable {
-  var approvalRequired: Bool
+struct LearningRevision: Decodable, Identifiable, Equatable {
+  var id: String
+  var target: String
+  var itemId: String
+  var name: String
+  var version: Int
+  var action: String
+  var status: String
+  var previous: LearningRevisionState?
+  var next: LearningRevisionState
+  var reason: String
+  var sourceTaskId: String?
+  var actor: String
+  var createdAt: String
+  var decidedAt: String?
+  var decidedBy: String?
+  var undoes: String?
+  var undoneBy: String?
+
+  var targetLabel: String { target == "skill" ? "Skill" : "Memory" }
+
+  var previewDiff: String {
+    var lines: [String] = []
+    if let prev = previous?.text, !prev.isEmpty {
+      lines.append("- \(prev)")
+    }
+    if !next.text.isEmpty {
+      lines.append("+ \(next.text)")
+    } else {
+      lines.append("(retire)")
+    }
+    return lines.joined(separator: "\n")
+  }
 }
+
+struct LearningOverview: Decodable, Equatable {
+  var settings: LearningSettings
+  var entries: [LearningMemoryEntry]
+  var skills: [LearningSkill]
+  var pending: [LearningRevision]
+}
+
+struct LearningRevisionList: Decodable, Equatable {
+  var revisions: [LearningRevision]
+}
+
+struct LearningDecisionResponse: Decodable, Equatable {
+  var revision: LearningRevision
+}
+
+struct LearningSettingsUpdate: Encodable, Equatable {
+  var autoApply: Bool
+  var sharePersonalMemory: Bool?
+}
+
+struct LearningEmptyBody: Encodable {}

@@ -1,0 +1,60 @@
+{
+  "request": "GET /api/bots/household/learning/revisions",
+  "response": {
+    "revisions": [
+      {
+        "id": "srev_00000000-0000-4000-8000-000000000001",
+        "target": "skill",
+        "itemId": "skl_00000000-0000-4000-8000-000000000002",
+        "name": "meal-planning",
+        "version": 2,
+        "action": "update",
+        "status": "applied",
+        "previous": {
+          "status": "active",
+          "text": "# Meal planning\nPlan five vegetarian dinners.",
+          "title": "Meal planning",
+          "description": "Weekly dinner rotation."
+        },
+        "next": {
+          "status": "active",
+          "text": "# Meal planning\nPlan five vegetarian dinners and check pantry staples.",
+          "title": "Meal planning",
+          "description": "Weekly dinner rotation."
+        },
+        "reason": "Include pantry check before building the list",
+        "sourceTaskId": null,
+        "actor": "learning",
+        "createdAt": "2026-10-01T12:00:00.002Z",
+        "decidedAt": "2026-10-01T12:00:00.003Z",
+        "decidedBy": "user:local-one",
+        "undoes": null,
+        "undoneBy": null
+      },
+      {
+        "id": "srev_00000000-0000-4000-8000-000000000003",
+        "target": "skill",
+        "itemId": "skl_00000000-0000-4000-8000-000000000002",
+        "name": "meal-planning",
+        "version": 1,
+        "action": "create",
+        "status": "applied",
+        "previous": null,
+        "next": {
+          "status": "active",
+          "text": "# Meal planning\nPlan five vegetarian dinners.",
+          "title": "Meal planning",
+          "description": "Weekly dinner rotation."
+        },
+        "reason": "Seed meal planning skill",
+        "sourceTaskId": null,
+        "actor": "bot",
+        "createdAt": "2026-10-01T12:00:00.000Z",
+        "decidedAt": "2026-10-01T12:00:00.001Z",
+        "decidedBy": "user:local-one",
+        "undoes": null,
+        "undoneBy": null
+      }
+    ]
+  }
+}

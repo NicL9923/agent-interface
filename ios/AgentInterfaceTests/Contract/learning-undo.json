@@ -1,0 +1,34 @@
+{
+  "request": "POST /api/bots/household/learning/revisions/normalized-revision/undo",
+  "response": {
+    "revision": {
+      "id": "srev_00000000-0000-4000-8000-000000000001",
+      "target": "skill",
+      "itemId": "skl_00000000-0000-4000-8000-000000000002",
+      "name": "meal-planning",
+      "version": 3,
+      "action": "undo",
+      "status": "applied",
+      "previous": {
+        "status": "active",
+        "text": "# Meal planning\nPlan five vegetarian dinners and check pantry staples.",
+        "title": "Meal planning",
+        "description": "Weekly dinner rotation."
+      },
+      "next": {
+        "status": "active",
+        "text": "# Meal planning\nPlan five vegetarian dinners.",
+        "title": "Meal planning",
+        "description": "Weekly dinner rotation."
+      },
+      "reason": "Undid: Include pantry check before building the list",
+      "sourceTaskId": null,
+      "actor": "user:local-one",
+      "createdAt": "2026-10-01T12:00:00.004Z",
+      "decidedAt": "2026-10-01T12:00:00.004Z",
+      "decidedBy": "user:local-one",
+      "undoes": "srev_00000000-0000-4000-8000-000000000003",
+      "undoneBy": null
+    }
+  }
+}

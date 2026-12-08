@@ -81,20 +81,89 @@ private final class AutomationFixtureServer: @unchecked Sendable {
 }
 
 @MainActor final class AutomationTests: XCTestCase {
-  private let path = "/api/bots/ranch/automation"
+  private let path = "/api/bots/ranch/learning"
 
-  private func overview(approvalRequired: Bool = true, canManageLearningPolicy: Bool? = true) throws -> Data {
-    var value: [String: Any] = [
-      "botId": "ranch",
-      "owner": "WildBots",
-      "skills": [
-        "supported": true,
-        "installed": [["name": "ranch/fences", "description": "Fence inspection"]],
-        "pending": [["id": "deadbeef", "summary": "Add gate check", "origin": "agent", "revision": String(repeating: "a", count: 64)]],
-        "approvalRequired": approvalRequired,
-      ],
+  private func settingsPayload(autoApply: Bool = false, sharePersonalMemory: Bool? = nil) -> [String: Any] {
+    var payload: [String: Any] = [
+      "autoApply": autoApply,
+      "memoryCharBudget": 12000,
+      "skillCountBudget": 20,
+      "lastPrunedAt": NSNull(),
     ]
-    if let canManageLearningPolicy { value["canManageLearningPolicy"] = canManageLearningPolicy }
+    if let sharePersonalMemory { payload["sharePersonalMemory"] = sharePersonalMemory }
+    return payload
+  }
+
+  private func revisionPayload(
+    id: String = "rev-1",
+    target: String = "skill",
+    name: String = "ranch/fences",
+    action: String = "update",
+    status: String = "pending",
+    previousText: String? = "# Fence inspection",
+    nextText: String = "# Fence inspection\nCheck the north gate.",
+    undoneBy: String? = nil
+  ) -> [String: Any] {
+    let previous: Any = previousText.map { ["status": "active", "text": $0] as [String: Any] } ?? NSNull()
+    let next: [String: Any] = ["status": nextText.isEmpty ? "retired" : "active", "text": nextText]
+    let decidedAt: Any = status == "pending" ? NSNull() : "2026-10-01T12:05:00.000Z"
+    let decidedBy: Any = status == "pending" ? NSNull() : "user:local-one"
+    let undone: Any = undoneBy ?? NSNull()
+    return [
+      "id": id,
+      "target": target,
+      "itemId": "skill-1",
+      "name": name,
+      "version": 2,
+      "action": action,
+      "status": status,
+      "previous": previous,
+      "next": next,
+      "reason": "Add gate check",
+      "sourceTaskId": NSNull(),
+      "actor": "learning",
+      "createdAt": "2026-10-01T12:00:00.000Z",
+      "decidedAt": decidedAt,
+      "decidedBy": decidedBy,
+      "undoes": NSNull(),
+      "undoneBy": undone,
+    ]
+  }
+
+  private func overview(
+    autoApply: Bool = false,
+    sharePersonalMemory: Bool? = nil,
+    includePending: Bool = true
+  ) throws -> Data {
+    let value: [String: Any] = [
+      "settings": settingsPayload(autoApply: autoApply, sharePersonalMemory: sharePersonalMemory),
+      "entries": [],
+      "skills": [
+        [
+          "id": "skill-1",
+          "slug": "ranch/fences",
+          "title": "Fence inspection",
+          "description": "Pasture checks",
+          "bodyMarkdown": "# Fence inspection\nCheck all posts.",
+          "status": "active",
+          "version": 1,
+          "createdAt": "2026-10-01T10:00:00.000Z",
+          "updatedAt": "2026-10-01T10:00:00.000Z",
+        ],
+        [
+          "id": "skill-retired",
+          "slug": "ranch/old",
+          "title": "Old",
+          "description": "",
+          "bodyMarkdown": "# Old",
+          "status": "retired",
+          "version": 1,
+          "createdAt": "2026-10-01T10:00:00.000Z",
+          "updatedAt": "2026-10-01T10:00:00.000Z",
+        ],
+      ],
+      "pending": includePending ? [revisionPayload()] : [],
+    ]
     return try JSONSerialization.data(withJSONObject: value)
   }
 
@@ -120,7 +189,7 @@ private final class AutomationFixtureServer: @unchecked Sendable {
   private enum Invalidation: CaseIterable { case account, client, dismissal, cancellation }
   private func invalidate(
     _ reason: Invalidation, store: AppStore, server: AutomationFixtureServer,
-    control: HermesAutomationControls, lifetime: HermesAutomationLifetime? = nil
+    control: LearningControls, lifetime: LearningLifetime? = nil
   ) {
     switch reason {
     case .account:
@@ -136,51 +205,62 @@ private final class AutomationFixtureServer: @unchecked Sendable {
     try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(value)) as? [String: Any])
   }
 
-  func testOverviewDecodesSkillsContractsAndOptionalFields() throws {
-    let value: HermesAutomationOverview = try APIClient.decode(overview(), from: path)
-    XCTAssertEqual(value.botId, "ranch")
-    XCTAssertTrue(value.skills.approvalRequired)
-    XCTAssertEqual(value.skills.installed.first?.name, "ranch/fences")
-    XCTAssertEqual(value.canManageLearningPolicy, true)
-    let denied: HermesAutomationOverview = try APIClient.decode(overview(canManageLearningPolicy: false), from: path)
-    XCTAssertEqual(denied.canManageLearningPolicy, false)
-    let unsupported = Data(#"{"botId":"ranch","owner":"WildBots","skills":{"supported":false,"reason":"Learning unavailable","installed":[],"pending":[],"approvalRequired":true}}"#.utf8)
-    let absent: HermesAutomationOverview = try APIClient.decode(unsupported, from: path)
-    XCTAssertFalse(absent.skills.supported)
-    XCTAssertEqual(absent.skills.reason, "Learning unavailable")
+  func testOverviewDecodesNativeLearningContractAndMatchesActiveSkills() throws {
+    let value: LearningOverview = try APIClient.decode(overview(autoApply: false, sharePersonalMemory: true), from: path)
+    XCTAssertFalse(value.settings.autoApply)
+    XCTAssertEqual(value.settings.sharePersonalMemory, true)
+    XCTAssertEqual(value.skills.first?.slug, "ranch/fences")
+    XCTAssertEqual(value.skills.first?.displayTitle, "Fence inspection")
+    XCTAssertEqual(value.pending.first?.previewDiff, "- # Fence inspection\n+ # Fence inspection\nCheck the north gate.")
+
+    let control = LearningControls(botId: "ranch")
+    control.value = value
+    XCTAssertEqual(control.activeSkill(slug: "ranch/fences")?.id, "skill-1")
+    XCTAssertNil(control.activeSkill(slug: "ranch/old"), "Retired skills must not surface as active readable skills")
+
+    let retireData = try JSONSerialization.data(withJSONObject: revisionPayload(action: "retire", nextText: ""))
+    let retireRev: LearningRevision = try APIClient.decode(retireData, from: path)
+    XCTAssertEqual(retireRev.previewDiff, "- # Fence inspection\n(retire)")
+
+    let encodedWithoutShare = try object(LearningSettingsUpdate(autoApply: true, sharePersonalMemory: nil))
+    XCTAssertEqual(encodedWithoutShare["autoApply"] as? Bool, true)
+    XCTAssertNil(encodedWithoutShare["sharePersonalMemory"])
   }
 
-  func testDetailRevisionDrivesDecisionsAndTruncatedDiffCannotBeApproved() throws {
-    let list: HermesAutomationOverview = try APIClient.decode(overview(), from: path)
-    let detailRevision = String(repeating: "c", count: 64)
-    let data = try JSONSerialization.data(withJSONObject: [
-      "id": "deadbeef", "diff": "+ Check the north gate", "revision": detailRevision, "truncated": false])
-    var detail: HermesSkillDiff = try APIClient.decode(data, from: path + "/skills/pending/deadbeef")
-    XCTAssertNotEqual(detail.revision, list.skills.pending.first?.revision)
-    let decision = try XCTUnwrap(detail.decision(.approve))
-    XCTAssertEqual(try object(decision)["revision"] as? String, detailRevision)
-    XCTAssertEqual(try object(decision)["decision"] as? String, "approve")
-    detail.truncated = true
-    XCTAssertNil(detail.decision(.approve))
-    XCTAssertEqual(detail.decision(.reject)?.revision, detailRevision)
-    let content: HermesSkillContent = try APIClient.decode(Data(##"{"name":"ranch/fences","content":"# Fence inspection","truncated":true}"##.utf8), from: path)
-    XCTAssertTrue(content.truncated); XCTAssertEqual(content.content, "# Fence inspection")
+  func testApproveRejectAndUndoHitNativeLearningEndpoints() async throws {
+    let server = AutomationFixtureServer(), store = try makeStore(client(server))
+    defer { AutomationFixtureProtocol.remove(server) }
+    server.enqueue("GET", path, try overview(includePending: true))
+    server.enqueue("POST", path + "/proposals/rev-1/approve", try JSONSerialization.data(withJSONObject: ["revision": revisionPayload(status: "applied")]))
+    server.enqueue("GET", path, try overview(includePending: false))
+    server.enqueue("GET", path + "/revisions", try JSONSerialization.data(withJSONObject: ["revisions": [revisionPayload(status: "applied")]]))
+    server.enqueue("POST", path + "/revisions/rev-1/undo", try JSONSerialization.data(withJSONObject: ["revision": revisionPayload(id: "rev-2", action: "undo", status: "applied")]))
+    server.enqueue("GET", path, try overview(includePending: false))
+    server.enqueue("GET", path + "/revisions", try JSONSerialization.data(withJSONObject: ["revisions": [revisionPayload(status: "applied", undoneBy: "rev-2")]]))
+
+    let control = LearningControls(botId: "ranch")
+    let loaded = await control.refresh(store); XCTAssertTrue(loaded)
+    let approved = await control.decideProposal(store, revisionId: "rev-1", approve: true); XCTAssertTrue(approved)
+    XCTAssertEqual(control.value?.pending.count, 0)
+    let revisionsLoaded = await control.loadRevisions(store); XCTAssertTrue(revisionsLoaded)
+    XCTAssertEqual(control.revisions?.count, 1)
+    let undone = await control.undoRevision(store, revisionId: "rev-1"); XCTAssertTrue(undone)
+    XCTAssertEqual(control.revisions?.first?.undoneBy, "rev-2")
   }
 
   func testUnconfirmedMutationRequiresSuccessfulRefreshAndNeverReplays() async throws {
     let server = AutomationFixtureServer(), store = try makeStore(client(server))
     defer { AutomationFixtureProtocol.remove(server) }
     server.enqueue("GET", path, try overview())
-    server.enqueue("PUT", path + "/skills/policy", Data(#"{"error":"Native response lost"}"#.utf8), status: 502)
+    server.enqueue("PUT", path + "/settings", Data(#"{"error":"Response lost"}"#.utf8), status: 502)
     server.enqueue("GET", path, Data(#"{"error":"Still unavailable"}"#.utf8), status: 503)
     server.enqueue("GET", path, try overview())
-    let control = HermesAutomationControls(botId: "ranch")
+    let control = LearningControls(botId: "ranch")
     let initial = await control.refresh(store); XCTAssertTrue(initial)
-    let input = HermesPolicyInput(approvalRequired: false)
-    let result = await control.changeOK(store, "/skills/policy", input, method: "PUT")
+    let result = await control.updateSettings(store, autoApply: true)
     XCTAssertFalse(result); XCTAssertTrue(control.needsRefresh); XCTAssertTrue(control.disabled)
     XCTAssertTrue(control.error?.contains("Nothing will be sent again automatically") == true)
-    let blocked = await control.changeOK(store, "/skills/policy", input, method: "PUT")
+    let blocked = await control.updateSettings(store, autoApply: true)
     XCTAssertFalse(blocked)
     let failedRefresh = await control.refresh(store); XCTAssertFalse(failedRefresh)
     XCTAssertTrue(control.needsRefresh)
@@ -194,10 +274,10 @@ private final class AutomationFixtureServer: @unchecked Sendable {
       for failing in [false, true] {
         let server = AutomationFixtureServer(), store = try makeStore(client(server))
         defer { AutomationFixtureProtocol.remove(server) }
-        let control = HermesAutomationControls(botId: "ranch"), gate = AutomationResponseGate()
-        server.enqueue("GET", path, try overview(approvalRequired: true))
+        let control = LearningControls(botId: "ranch"), gate = AutomationResponseGate()
+        server.enqueue("GET", path, try overview(autoApply: false))
         _ = await control.refresh(store)
-        let data = failing ? Data(#"{"error":"Earlier session failed"}"#.utf8) : try overview(approvalRequired: false)
+        let data = failing ? Data(#"{"error":"Earlier session failed"}"#.utf8) : try overview(autoApply: true)
         server.enqueue("GET", path, data, status: failing ? 503 : 200, gate: gate)
         let previousCount = server.requests.count
         control.error = "Keep current overview error"
@@ -207,7 +287,7 @@ private final class AutomationFixtureServer: @unchecked Sendable {
         if reason == .cancellation { task.cancel() }
         gate.release()
         await task.value
-        XCTAssertEqual(control.value?.skills.approvalRequired, true, "\(reason), failure=\(failing)")
+        XCTAssertEqual(control.value?.settings.autoApply, false, "\(reason), failure=\(failing)")
         XCTAssertEqual(control.error, "Keep current overview error")
         XCTAssertFalse(control.loading)
       }
@@ -217,22 +297,22 @@ private final class AutomationFixtureServer: @unchecked Sendable {
   func testClosingAndReopeningChildSheetDuringFollowUpDoesNotReviveMutation() async throws {
     let server = AutomationFixtureServer(), store = try makeStore(client(server))
     defer { AutomationFixtureProtocol.remove(server) }
-    let control = HermesAutomationControls(botId: "ranch"), gate = AutomationResponseGate()
-    let lifetime = HermesAutomationLifetime()
-    server.enqueue("GET", path, try overview(approvalRequired: true))
+    let control = LearningControls(botId: "ranch"), gate = AutomationResponseGate()
+    let lifetime = LearningLifetime()
+    server.enqueue("GET", path, try overview(autoApply: false))
     _ = await control.refresh(store)
-    server.enqueue("PUT", path + "/skills/policy", Data(#"{"ok":true}"#.utf8))
-    server.enqueue("GET", path, try overview(approvalRequired: false), gate: gate)
+    server.enqueue("PUT", path + "/settings", try JSONSerialization.data(withJSONObject: settingsPayload(autoApply: true)))
+    server.enqueue("GET", path, try overview(autoApply: true), gate: gate)
     let current = lifetime.current
     let task = Task {
-      await control.changeOK(store, "/skills/policy", HermesPolicyInput(approvalRequired: false), method: "PUT", current: current)
+      await control.updateSettings(store, autoApply: true, current: current)
     }
     try await until { server.requests.count == 3 }
     lifetime.disappear(); lifetime.appear()
     gate.release()
     let changed = await task.value
     XCTAssertFalse(changed); XCTAssertNil(control.notice); XCTAssertNil(control.error)
-    XCTAssertEqual(control.value?.skills.approvalRequired, true)
+    XCTAssertEqual(control.value?.settings.autoApply, false)
     XCTAssertTrue(control.needsRefresh)
     server.enqueue("GET", path, try overview())
     let refreshed = await control.refresh(store)
@@ -244,70 +324,19 @@ private final class AutomationFixtureServer: @unchecked Sendable {
     for reason in [Invalidation.account, .client] {
       let server = AutomationFixtureServer(), store = try makeStore(client(server))
       defer { AutomationFixtureProtocol.remove(server) }
-      let control = HermesAutomationControls(botId: "ranch")
+      let control = LearningControls(botId: "ranch")
       server.enqueue("GET", path, try overview())
       _ = await control.refresh(store)
       let originalScope = store.scope
       invalidate(reason, store: store, server: server, control: control)
       if reason == .client { XCTAssertEqual(originalScope, store.scope) }
-      let changed = await control.changeOK(store, "/skills/policy", HermesPolicyInput(approvalRequired: false), method: "PUT")
+      let changed = await control.updateSettings(store, autoApply: true)
       XCTAssertFalse(changed)
       XCTAssertEqual(server.requests.count, 1)
-      let replacement = HermesAutomationControls(botId: "ranch")
+      let replacement = LearningControls(botId: "ranch")
       server.enqueue("GET", path, try overview())
       let refreshed = await replacement.refresh(store)
       XCTAssertTrue(refreshed)
     }
-  }
-
-  func testLearningContentAndDiffIgnoreDelayedResponsesAfterInvalidation() async throws {
-    for reason in Invalidation.allCases {
-      for failing in [false, true] {
-        let server = AutomationFixtureServer(), store = try makeStore(client(server))
-        defer { AutomationFixtureProtocol.remove(server) }
-        let control = HermesAutomationControls(botId: "ranch")
-        server.enqueue("GET", path, try overview())
-        _ = await control.refresh(store)
-        let content = HermesLearningLoader<HermesSkillContent>(), diff = HermesLearningLoader<HermesSkillDiff>()
-        let contentGate = AutomationResponseGate(), diffGate = AutomationResponseGate()
-        let failure = Data(#"{"error":"Old learning session failed"}"#.utf8)
-        server.enqueue("GET", path + "/skills/content", failing ? failure : Data(#"{"name":"ranch/fences","content":"Old skill","truncated":false}"#.utf8),
-          status: failing ? 503 : 200, gate: contentGate)
-        server.enqueue("GET", path + "/skills/pending/deadbeef", failing ? failure : Data(#"{"id":"deadbeef","diff":"Old diff","revision":"old-revision","truncated":false}"#.utf8),
-          status: failing ? 503 : 200, gate: diffGate)
-        let contentTask = Task { await content.load(store, control: control, suffix: "/skills/content") { _ in } }
-        let diffTask = Task { await diff.load(store, control: control, suffix: "/skills/pending/deadbeef") { _ in } }
-        try await until { server.requests.count == 3 }
-        if reason == .dismissal {
-          content.lifetime.disappear(); diff.lifetime.disappear()
-          content.lifetime.appear(); diff.lifetime.appear()
-        } else { invalidate(reason, store: store, server: server, control: control) }
-        if reason == .cancellation { contentTask.cancel(); diffTask.cancel() }
-        contentGate.release(); diffGate.release()
-        await contentTask.value; await diffTask.value
-        XCTAssertNil(content.value); XCTAssertNil(diff.value)
-        XCTAssertNil(content.error); XCTAssertNil(diff.error)
-        XCTAssertFalse(content.loading); XCTAssertFalse(diff.loading)
-        XCTAssertTrue(content.needsReload); XCTAssertTrue(diff.needsReload)
-      }
-    }
-  }
-
-  func testLearningLoadValidatesCurrentDetailAndCanReloadAfterDismissal() async throws {
-    let server = AutomationFixtureServer(), store = try makeStore(client(server))
-    defer { AutomationFixtureProtocol.remove(server) }
-    let control = HermesAutomationControls(botId: "ranch"), loader = HermesLearningLoader<HermesSkillDiff>()
-    server.enqueue("GET", path, try overview())
-    _ = await control.refresh(store)
-    server.enqueue("GET", path + "/skills/pending/deadbeef", Data(#"{"id":"wrong","diff":"Different diff","revision":"revision","truncated":false}"#.utf8))
-    await loader.load(store, control: control, suffix: "/skills/pending/deadbeef") { next in
-      guard next.id == "deadbeef" else { throw APIError(message: "Mismatched diff", status: 502) }
-    }
-    XCTAssertNil(loader.value); XCTAssertEqual(loader.error, "Mismatched diff"); XCTAssertTrue(loader.needsReload)
-    loader.lifetime.disappear(); loader.lifetime.appear()
-    server.enqueue("GET", path + "/skills/pending/deadbeef", Data(#"{"id":"deadbeef","diff":"Reviewed diff","revision":"reviewed-revision","truncated":false}"#.utf8))
-    await loader.load(store, control: control, suffix: "/skills/pending/deadbeef") { _ in }
-    XCTAssertEqual(loader.value?.decision(.approve)?.revision, "reviewed-revision")
-    XCTAssertNil(loader.error); XCTAssertFalse(loader.needsReload)
   }
 }

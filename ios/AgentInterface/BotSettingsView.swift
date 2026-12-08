@@ -141,8 +141,8 @@ struct BotSettingsView: View {
   @State private var catalogReady: Set<CatalogKind> = []
   @State private var catalogLoading: Set<CatalogKind> = []
   /// Installed skills metadata, for the Read skill action on Behavior's skill rows.
-  @State private var skillControl: HermesAutomationControls?
-  @State private var readingSkill: HermesInstalledSkill?
+  @State private var skillControl: LearningControls?
+  @State private var readingSkill: LearningSkill?
   @State private var connectHarness: String?
   @State private var progress = SaveProgress()
   private var advanced: Bool { store.bootstrap?.preferences.presentation == "advanced" }
@@ -349,7 +349,7 @@ struct BotSettingsView: View {
           MemoryDrawer(botId: bot.id, onDirtyChange: { memoryDirty = $0 }, onSavingChange: { memorySaving = $0 })
             .onDisappear { memoryDirty = false; memorySaving = false }
         case .learning:
-          HermesLearningView(botId: bot.id).id("learning|\(store.scope ?? "")|\(bot.id)").id(store.api.map(ObjectIdentifier.init))
+          LearningView(botId: bot.id).id("learning|\(store.scope ?? "")|\(bot.id)").id(store.api.map(ObjectIdentifier.init))
         }
       }
     }
@@ -408,7 +408,7 @@ struct BotSettingsView: View {
       .task(id: store.api.map(ObjectIdentifier.init)) { await loadBehavior() }
       .onDisappear { skillControl?.disappear() }
       .sheet(item: $readingSkill) { skill in
-        if let skillControl { HermesSkillReader(control: skillControl, skill: skill).appStore(store) }
+        SkillReaderView(skill: skill)
       }
   }
   private var accessPage: some View {
@@ -431,7 +431,7 @@ struct BotSettingsView: View {
     Form {
       Section {
         pageLink(.memory, detail: "What this assistant remembers", systemImage: "brain")
-        pageLink(.learning, detail: "Skill changes waiting for review", systemImage: "graduationcap")
+        pageLink(.learning, detail: "Memory and skill changes waiting for review", systemImage: "graduationcap")
       }
     }.householdListBackground().accessibilityIdentifier("settings.memoryAndLearning")
   }
@@ -829,10 +829,9 @@ struct BotSettingsView: View {
     guard let saved = savedCapabilities[kind] else { return false }
     return Set(selectedIds(kind)) != saved
   }
-  /// The installed skill a catalog skill row stands for, matched by name, when reported.
-  private func installedSkill(_ item: CapabilityItem) -> HermesInstalledSkill? {
-    guard let state = skillControl?.value?.skills, state.supported else { return nil }
-    return state.installed.first { $0.name == item.id }
+  /// The active skill a catalog skill row stands for, matched by slug, when reported with Markdown content.
+  private func installedSkill(_ item: CapabilityItem) -> LearningSkill? {
+    skillControl?.activeSkill(slug: item.id)
   }
   @ViewBuilder private func capabilities(_ kind: CatalogKind) -> some View {
     let rows = items(kind)
@@ -880,19 +879,22 @@ struct BotSettingsView: View {
         if rows.isEmpty && catalogReady.contains(kind) {
           Text("No \(kind.rawValue) were reported by the server.").foregroundStyle(Palette.muted)
         }
+        if let skillError = skillControl?.error {
+          Text(skillError).font(.footnote).foregroundStyle(Palette.danger)
+        }
       }
     } header: { settingsHeader(kind.rawValue.capitalized) } footer: {
       Text("Required skills stay enabled. Save changes to apply your choices.").foregroundStyle(Palette.muted)
     }
   }
   /// Read action on Behavior's installed-skill rows.
-  @ViewBuilder private func installedSkillActions(_ installed: HermesInstalledSkill) -> some View {
+  @ViewBuilder private func installedSkillActions(_ installed: LearningSkill) -> some View {
     HStack(spacing: 20) {
       Button { readingSkill = installed } label: {
         Text("Read skill").frame(minHeight: 44).contentShape(Rectangle())
       }
-        .accessibilityLabel("Read \(installed.name)")
-        .accessibilityIdentifier("skill.read.\(installed.name)")
+        .accessibilityLabel("Read \(installed.displayTitle)")
+        .accessibilityIdentifier("skill.read.\(installed.slug)")
     }.buttonStyle(.borderless).font(.subheadline)
   }
 
@@ -1246,7 +1248,7 @@ struct BotSettingsView: View {
   private func loadBehavior() async {
     guard let bot else { return }
     // A fresh controls instance per visit belongs to the current session and client.
-    let control = HermesAutomationControls(botId: bot.id)
+    let control = LearningControls(botId: bot.id)
     skillControl = control
     control.appear()
     async let installed = control.refresh(store)
