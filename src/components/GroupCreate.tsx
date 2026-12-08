@@ -7,7 +7,7 @@ import { stayAlso, useCloseRequest, type SheetClose } from "../app/close-request
 import { Dialog } from "./ui/dialog";
 import { FormMessage } from "./ui/form-message";
 import type { Bootstrap } from "../shared/types";
-import type { GroupRoom } from "../shared/collaboration";
+import { GROUP_LIMITS, isReservedGroupHandle, type GroupRoom } from "../shared/collaboration";
 import { Avatar } from "./Avatar";
 import { Button } from "./ui/button";
 import { Icon } from "./Icon";
@@ -82,9 +82,7 @@ export function GroupCreate({
       },
     );
   };
-  const choices = bootstrap.bots.filter(
-    (bot) => !["all", "everyone"].includes(bot.id.toLowerCase()),
-  );
+  const choices = bootstrap.bots.filter((bot) => !isReservedGroupHandle(bot.id));
   return (
     <Dialog
       ref={dialog}
@@ -148,21 +146,25 @@ export function GroupCreate({
               Name
               <input
                 value={name}
-                maxLength={100}
+                maxLength={GROUP_LIMITS.maxName}
                 required
                 onChange={(event) => setName(event.target.value)}
               />
             </label>
             <fieldset>
               <legend>
-                Choose 2–6 assistants <span role="status">· {members.length} chosen</span>
+                Choose {GROUP_LIMITS.minMembers}–{GROUP_LIMITS.maxMembers} assistants{" "}
+                <span role="status">· {members.length} chosen</span>
               </legend>
               {choices.map((bot) => (
                 <label key={bot.id}>
                   <input
                     type="checkbox"
                     checked={members.includes(bot.id)}
-                    disabled={busy || (members.length === 6 && !members.includes(bot.id))}
+                    disabled={
+                      busy ||
+                      (members.length === GROUP_LIMITS.maxMembers && !members.includes(bot.id))
+                    }
                     onChange={(event) =>
                       setMembers((current) =>
                         event.target.checked
@@ -184,7 +186,7 @@ export function GroupCreate({
                 </label>
               ))}
             </fieldset>
-            {members.length === 6 && (
+            {members.length === GROUP_LIMITS.maxMembers && (
               <p className="muted" role="status">
                 Six assistants selected. Deselect one to choose another.
               </p>
@@ -220,7 +222,11 @@ export function GroupCreate({
           <button
             type="submit"
             className="primary"
-            disabled={busy || !writable || (!saved && (members.length < 2 || !name.trim()))}
+            disabled={
+              busy ||
+              !writable ||
+              (!saved && (members.length < GROUP_LIMITS.minMembers || !name.trim()))
+            }
           >
             {saved ? "Retry saved group request" : "Create group"}
           </button>

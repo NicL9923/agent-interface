@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { GROUP_LIMITS, isReservedGroupHandle } from "../shared/collaboration.js";
 import { Conflict, InvalidInput, NotFound } from "../shared/errors.js";
 import type { CredentialRecord, ManagedBotRecord } from "../shared/harness.js";
 import type { FileRef } from "../shared/types.js";
@@ -60,12 +61,12 @@ export interface GroupBotDirectory {
   getCredential(id: string): CredentialRecord | undefined;
 }
 
-export const DEFAULT_MAX_ROUNDS = 4;
-export const MAX_GROUP_ROUNDS = 12;
-export const MAX_GROUP_MEMBERS = 12;
-const MAX_NAME = 100;
-const MAX_DESCRIPTION = 500;
-const MAX_MESSAGE = 20_000;
+export const DEFAULT_MAX_ROUNDS = GROUP_LIMITS.defaultMaxRounds;
+export const MAX_GROUP_ROUNDS = GROUP_LIMITS.maxRounds;
+export const MAX_GROUP_MEMBERS = GROUP_LIMITS.maxMembers;
+const MAX_NAME = GROUP_LIMITS.maxName;
+const MAX_DESCRIPTION = GROUP_LIMITS.maxPurpose;
+const MAX_MESSAGE = GROUP_LIMITS.maxMessage;
 const DEFAULT_CONTEXT_MESSAGES = 30;
 
 type RoomRow = {
@@ -235,13 +236,13 @@ export class NativeGroupRepository {
     const members = room.memberBotIds;
     if (
       !Array.isArray(members) ||
-      members.length < 2 ||
+      members.length < GROUP_LIMITS.minMembers ||
       members.length > MAX_GROUP_MEMBERS ||
-      members.some((id) => typeof id !== "string" || !id) ||
+      members.some((id) => typeof id !== "string" || !id || isReservedGroupHandle(id)) ||
       new Set(members).size !== members.length
     )
       throw new InvalidInput(
-        `Choose 2 to ${MAX_GROUP_MEMBERS} different assistants for this group chat.`,
+        `Choose ${GROUP_LIMITS.minMembers} to ${MAX_GROUP_MEMBERS} different assistants for this group chat.`,
       );
     if (!members.includes(room.leadBotId))
       throw new InvalidInput("Choose a lead from this group chat's assistants.");

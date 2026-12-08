@@ -5,7 +5,7 @@ import UniformTypeIdentifiers
 /// What a message attachment may be, the same rules as the web's `src/shared/uploads.ts`.
 enum UploadRules {
   static let mimeTypes = ["image/png", "image/jpeg", "image/webp", "image/gif", "application/pdf", "text/plain"]
-  static let maxBytes = 20 * 1024 * 1024
+  static let maxBytes = ShareImage.maxUploadBytes
   static let maxAttachments = 10
   static let kinds = "PNG, JPEG, WebP or GIF images, PDFs, or plain text"
   /// Common text formats the picker offers, sent as plain text.

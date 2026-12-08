@@ -642,6 +642,47 @@
       ],
       "artifacts": [["chart", "Generated"]],
       "replies": {}
+    },
+    {
+      "name": "an assistant reply to a legacy agent envelope inherits activity visibility and does not anchor turn chips",
+      "messages": [
+        {
+          "id": "u1",
+          "role": "user",
+          "text": "Check the gate"
+        },
+        {
+          "id": "a1",
+          "role": "assistant",
+          "text": "Gate checked"
+        },
+        {
+          "id": "e1",
+          "role": "user",
+          "text": "Message from Kitchen companion: Send me the log"
+        },
+        {
+          "id": "t1",
+          "role": "tool",
+          "text": "",
+          "files": [
+            {
+              "id": "handoff",
+              "name": "handoff.txt",
+              "mime": "text/plain"
+            }
+          ]
+        },
+        {
+          "id": "a2",
+          "role": "assistant",
+          "text": "Sent the log to Kitchen companion."
+        }
+      ],
+      "artifacts": [["handoff", "Generated"]],
+      "replies": {
+        "a1": ["handoff"]
+      }
     }
   ]
 }

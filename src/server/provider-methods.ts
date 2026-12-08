@@ -1,9 +1,15 @@
 import {
   PROVIDER_METHOD_DEFAULTS,
   type CredentialRecord,
+  type CredentialVendor,
   type NativeHarnessKind,
   type ProviderMethodDefaults,
 } from "../shared/harness.js";
+
+/** Shared bounds and pattern for provider API keys and host env variable names. */
+export const API_KEY_MIN_LENGTH = 8;
+export const API_KEY_MAX_LENGTH = 4096;
+export const ENV_VAR_NAME_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 /** How each native harness can be connected, and the vendor its keys bill. */
 export interface ProviderMethod extends ProviderMethodDefaults {
@@ -44,3 +50,47 @@ export const VENDOR_KEY_ENVIRONMENT: Partial<Record<CredentialRecord["vendor"], 
   openrouter: "OPENROUTER_API_KEY",
   google: "GEMINI_API_KEY",
 };
+
+/** Infers the canonical credential vendor from an API-key environment variable name. */
+export function inferVendorFromEnvVar(envVar: string): CredentialVendor {
+  const upper = envVar.trim().toUpperCase();
+  if (/(?:^|_)(?:OPENAI|CODEX)_API_KEY$/.test(upper)) return "openai";
+  if (/(?:^|_)(?:ANTHROPIC|CLAUDE)_API_KEY$/.test(upper)) return "anthropic";
+  if (/(?:^|_)(?:GEMINI|GOOGLE)_API_KEY$/.test(upper)) return "google";
+  if (/(?:^|_)XAI_API_KEY$/.test(upper)) return "xai";
+  if (/(?:^|_)OPENROUTER_API_KEY$/.test(upper)) return "openrouter";
+  return "custom";
+}
+
+export interface VendorKeyProbe {
+  url: string;
+  headers: (apiKey: string) => Record<string, string>;
+}
+
+/** Canonical HTTP validation endpoints for each model vendor's API keys. */
+export const VENDOR_KEY_PROBES: Partial<Record<CredentialVendor, VendorKeyProbe>> = {
+  openai: {
+    url: "https://api.openai.com/v1/models",
+    headers: (apiKey) => ({ Authorization: `Bearer ${apiKey}` }),
+  },
+  anthropic: {
+    url: "https://api.anthropic.com/v1/models",
+    headers: (apiKey) => ({ "x-api-key": apiKey, "anthropic-version": "2023-06-01" }),
+  },
+  xai: {
+    url: "https://api.x.ai/v1/models",
+    headers: (apiKey) => ({ Authorization: `Bearer ${apiKey}` }),
+  },
+  openrouter: {
+    url: "https://openrouter.ai/api/v1/auth/key",
+    headers: (apiKey) => ({ Authorization: `Bearer ${apiKey}` }),
+  },
+  google: {
+    url: "https://generativelanguage.googleapis.com/v1beta/models",
+    headers: (apiKey) => ({ "x-goog-api-key": apiKey }),
+  },
+};
+
+export function vendorKeyProbeForEnvVar(envVar: string): VendorKeyProbe | undefined {
+  return VENDOR_KEY_PROBES[inferVendorFromEnvVar(envVar)];
+}

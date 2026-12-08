@@ -1,3 +1,5 @@
+import { fencedCodeBlocks } from "./inline-ui.js";
+
 // Hand-written guards rather than a schema library: this module reaches the browser, and a
 // schema library would ship to every phone for these few shapes. They accept exactly what the
 // schemas they replace did, including trimmed text and strict objects with no extra keys.
@@ -367,8 +369,8 @@ export function parseReplyDocument(code: string): ReplyDocument | null {
 export function replyCardsFromText(text: string): ReplyCard[] {
   const cards: ReplyCard[] = [];
   const ids = new Set<string>();
-  for (const match of text.matchAll(/^```agent-ui\s*\n([\s\S]*?)^```\s*$/gm)) {
-    for (const card of parseReplyDocument(match[1])?.cards || []) {
+  for (const block of fencedCodeBlocks(text, "agent-ui")) {
+    for (const card of parseReplyDocument(block)?.cards || []) {
       if (ids.has(card.id)) return []; // Ambiguous IDs cannot target saved state safely.
       ids.add(card.id);
       cards.push(card);

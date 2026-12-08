@@ -10,7 +10,7 @@ import { useAction } from "../app/use-action";
 import { useResource } from "../app/use-resource";
 import type { Bot } from "../shared/types";
 import type { UsageAccount, UsageWindow } from "../shared/account-usage";
-import { accountName, resetPhrase, usageLevel } from "../shared/account-usage";
+import { accountName, usageLevel, windowSubtitle } from "../shared/account-usage";
 import { cn } from "../lib/utils";
 
 const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? "" : "s"}`;
@@ -168,7 +168,7 @@ function Allowance({ window }: { window: UsageWindow }) {
   const minute = useMinute();
   const used = window.usedPercent;
   const level = used === null ? undefined : usageLevel(used);
-  const when = window.resetsAt ? resetPhrase(window.resetsAt, minute * 60_000) : "";
+  const subtitle = windowSubtitle(window.resetsAt, window.detail, new Date(minute * 60_000));
   return (
     <li className="usage-window" data-level={level}>
       <div className="usage-window-row flex justify-between gap-3 text-sm">
@@ -197,10 +197,8 @@ function Allowance({ window }: { window: UsageWindow }) {
           />
         </div>
       )}
-      {(when || window.detail) && (
-        <small className="mt-1 block text-[0.8125rem] text-muted-text">
-          {[when, window.detail].filter(Boolean).join(" · ")}
-        </small>
+      {subtitle && (
+        <small className="mt-1 block text-[0.8125rem] text-muted-text">{subtitle}</small>
       )}
     </li>
   );

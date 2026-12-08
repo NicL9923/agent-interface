@@ -16,7 +16,7 @@ import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
 
 import type { ModelProvider, ReasoningLevel } from "../../shared/types.js";
-import { isModelImageMime, launchEnvironment } from "./driver.js";
+import { checkVendorKey, launchEnvironment, normalizeModelImageMime } from "./driver.js";
 import type {
   HarnessAuthContext,
   HarnessDriver,
@@ -1148,9 +1148,10 @@ async function buildPromptPayload(input: HarnessTurnInput): Promise<{
   const files: string[] = [];
   for (const attachment of input.attachments ?? []) {
     files.push(`- ${attachment.name} (${attachment.mime}): ${attachment.path}`);
-    if (isModelImageMime(attachment.mime)) {
+    const imageMime = normalizeModelImageMime(attachment.mime);
+    if (imageMime) {
       const bytes = await readFile(attachment.path);
-      images.push({ type: "image", data: bytes.toString("base64"), mimeType: attachment.mime });
+      images.push({ type: "image", data: bytes.toString("base64"), mimeType: imageMime });
     }
   }
   const message =
@@ -1354,6 +1355,9 @@ export function createPiDriver(options: PiDriverOptions = {}): HarnessDriver {
     capabilities: CAPABILITIES,
     probe,
     listModels,
+    auth: {
+      validateKey: (key, signal, vendor = "openrouter") => checkVendorKey(vendor, key, signal),
+    },
     openSession,
     async close() {
       await Promise.all([...sessions].map((session) => session.close()));

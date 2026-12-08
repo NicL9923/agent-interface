@@ -28,8 +28,9 @@ are locked in `pnpm-lock.yaml`. Node and Bun pins live in [`.node-version`](../.
 ## Command-line type checking
 
 `pnpm run typecheck` and `pnpm run build` run the pinned Oxc `tsrs --noEmit` against
-`tsconfig.json`. Keep `typescript` (7.0.2) installed for comparison and rollback via
-`pnpm exec tsc --noEmit`. The repository uses the compiler CLI only, not a compiler API. See the
+`tsconfig.json`. Keep `typescript` (pinned in [package.json](../package.json)) installed for
+comparison and rollback via `pnpm exec tsc --noEmit`. The repository uses the compiler CLI only,
+not a compiler API. See the
 [tsrs compatibility record](https://github.com/oxc-project/tsrs/blob/main/docs/COMPATIBILITY.md).
 
 `pnpm-lock.yaml` must keep every optional `tsrs` native binary package (macOS arm64 and Linux

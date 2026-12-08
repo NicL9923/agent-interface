@@ -7,6 +7,7 @@ import type { QueueRepository } from "./store-queue.js";
 import type { TranscriptRepository } from "./store-transcripts.js";
 import type { MemorySkillsRepository } from "./store-memory.js";
 import type { NativeRoutineRepository } from "./store-native-routines.js";
+import type { ConfirmationRepository } from "./store-confirmations.js";
 
 /** Removals that span every area: a deleted assistant's records, and rows past their retention. */
 export class RetentionRepository {
@@ -19,6 +20,7 @@ export class RetentionRepository {
     private readonly checkIns?: CheckInRepository,
     private readonly memory?: Pick<MemorySkillsRepository, "forgetBot">,
     private readonly nativeRoutines?: Pick<NativeRoutineRepository, "forgetBot">,
+    private readonly confirmations?: Pick<ConfirmationRepository, "forgetBot">,
   ) {}
   private get db() {
     return this.database.db;
@@ -31,6 +33,7 @@ export class RetentionRepository {
       this.transcripts.forgetBot(botId);
       this.memory?.forgetBot(botId);
       this.nativeRoutines?.forgetBot(botId);
+      this.confirmations?.forgetBot(botId);
       // Secrets saved for this assistant alone; owner and household secrets serve others too.
       this.db.prepare("DELETE FROM bot_secrets WHERE scope_kind='bot' AND scope_id=?").run(botId);
       const ids = (sql: string) =>
@@ -77,9 +80,7 @@ export class RetentionRepository {
         "routine_trials",
         "push_action_tokens",
         "native_tasks",
-        "action_confirmations",
         "turn_usage",
-        "bot_shared_memory_prefs",
         "bot_harness_sessions",
         "bot_session_summaries",
       ])
@@ -106,6 +107,7 @@ export class RetentionRepository {
             ...section,
             botIds: section.botIds.filter(kept),
           })),
+          hiddenRoutineRuns: value.hiddenRoutineRuns?.filter((entry) => entry.botId !== botId),
           defaultBotId: value.defaultBotId === botId ? undefined : value.defaultBotId,
           // Its check-ins went with its profile, so it stops being anyone's main assistant.
           ...(value.mainBotId === botId

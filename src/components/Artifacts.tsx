@@ -7,85 +7,22 @@ import { useResource } from "../app/use-resource";
 import { useEarlierFiles } from "../app/use-earlier-files";
 import type { EarlierFiles } from "../shared/history";
 import {
+  artifactLanguage,
   conversationArtifacts,
   fileKind,
   fileTypeNames as typeNames,
+  isMarkdownArtifact,
   replyArtifacts,
   type Artifact,
   type FileKind,
 } from "../shared/artifacts";
 import type { Bot, Conversation, FileRef } from "../shared/types";
+import { formatBytes } from "../shared/uploads";
 import { Icon } from "./Icon";
 import { MessageMarkdown, loadCodeHighlighter } from "./MessageMarkdown";
 import { cn } from "../lib/utils";
 
-const extensionLanguage: Record<string, string> = {
-  ts: "typescript",
-  mts: "typescript",
-  cts: "typescript",
-  tsx: "typescript",
-  js: "javascript",
-  mjs: "javascript",
-  cjs: "javascript",
-  jsx: "javascript",
-  json: "json",
-  jsonc: "json",
-  json5: "json",
-  py: "python",
-  swift: "swift",
-  rs: "rust",
-  go: "go",
-  java: "java",
-  kt: "kotlin",
-  kts: "kotlin",
-  rb: "ruby",
-  php: "php",
-  c: "c",
-  h: "c",
-  cpp: "cpp",
-  cc: "cpp",
-  cxx: "cpp",
-  hpp: "cpp",
-  css: "css",
-  scss: "css",
-  less: "css",
-  html: "xml",
-  htm: "xml",
-  xml: "xml",
-  svg: "xml",
-  plist: "xml",
-  yml: "yaml",
-  yaml: "yaml",
-  toml: "ini",
-  ini: "ini",
-  sh: "bash",
-  bash: "bash",
-  zsh: "bash",
-  sql: "sql",
-  diff: "diff",
-  patch: "diff",
-  md: "markdown",
-  markdown: "markdown",
-};
-
-/** Determines a highlight.js language from a file's extension or MIME type. */
-export function artifactLanguage(file: Pick<FileRef, "name" | "mime">): string | undefined {
-  const dot = file.name.lastIndexOf(".");
-  if (dot > 0 && dot < file.name.length - 1) {
-    const ext = file.name.slice(dot + 1).toLowerCase();
-    if (Object.hasOwn(extensionLanguage, ext)) return extensionLanguage[ext];
-  }
-  const mime = file.mime.split(";", 1)[0]?.trim().toLowerCase();
-  if (mime === "application/json") return "json";
-  if (mime === "text/markdown") return "markdown";
-  return undefined;
-}
-
-/** Whether a text artifact should offer a Markdown Preview / Source toggle. */
-export function isMarkdownArtifact(file: Pick<FileRef, "name" | "mime">): boolean {
-  const mime = file.mime.split(";", 1)[0]?.trim().toLowerCase();
-  return mime === "text/markdown" || /\.(?:md|markdown)$/i.test(file.name);
-}
+export { artifactLanguage, isMarkdownArtifact } from "../shared/artifacts";
 
 const kinds: { value: FileKind | "all"; label: string }[] = [
   { value: "all", label: "All types" },
@@ -133,12 +70,6 @@ function sourceUrl(file: FileRef): string | undefined {
   } catch {
     return undefined;
   }
-}
-function fileSize(size?: number) {
-  if (size === undefined || !Number.isFinite(size) || size < 0) return "";
-  if (size < 1024) return `${size} B`;
-  if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)} KB`;
-  return `${(size / (1024 * 1024)).toFixed(1)} MB`;
 }
 
 export function ArtifactsButton({
@@ -443,7 +374,10 @@ function ArtifactsView({
                       )}
                     >
                       {artifact.source}
-                      {fileSize(artifact.file.size) && ` · ${fileSize(artifact.file.size)}`}
+                      {artifact.file.size !== undefined &&
+                        Number.isFinite(artifact.file.size) &&
+                        artifact.file.size >= 0 &&
+                        ` · ${formatBytes(artifact.file.size)}`}
                     </small>
                   </span>
                 </Button>
@@ -490,7 +424,10 @@ function ArtifactDetail({
         <h3 className="m-0 text-base [overflow-wrap:anywhere]">{file.name}</h3>
         <p className="mt-2 mb-0 text-sm leading-normal text-muted-text [overflow-wrap:anywhere]">
           {source} · {typeNames[fileKind(file)]}
-          {fileSize(file.size) && ` · ${fileSize(file.size)}`}
+          {file.size !== undefined &&
+            Number.isFinite(file.size) &&
+            file.size >= 0 &&
+            ` · ${formatBytes(file.size)}`}
         </p>
       </header>
       <div className="artifact-preview flex min-h-[100px] flex-[1_0_auto] flex-col items-center justify-center gap-3 px-6 py-3 has-[.artifact-pdf-preview]:justify-start has-[.artifact-text-preview]:justify-start phone:pr-[max(18px,env(safe-area-inset-right))] phone:pl-[max(18px,env(safe-area-inset-left))] [&>audio]:w-full [&>audio]:max-w-[440px] [&>img]:block [&>img]:max-h-[360px] [&>img]:max-w-full [&>img]:rounded-lg [&>img]:object-contain phone:[&>img]:max-h-[240px] [&>video]:block [&>video]:max-h-[360px] [&>video]:max-w-full [&>video]:rounded-lg [&>video]:object-contain phone:[&>video]:max-h-[240px] [&_p]:text-sm [&_p]:leading-[1.6] [&_p]:text-muted-text [&_p]:[overflow-wrap:anywhere]">

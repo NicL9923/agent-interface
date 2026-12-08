@@ -1,6 +1,6 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
-import type { TopicChannel } from "../shared/channels.js";
+import { CHANNEL_TOPIC_MAX, type TopicChannel } from "../shared/channels.js";
 import { assistantNameMessage, InvalidInput } from "../shared/errors.js";
 import { mainEligible } from "../shared/main-assistant.js";
 import { botIdFor, type BotInput, type Runtime } from "../shared/types.js";
@@ -47,9 +47,9 @@ export function installChannelRoutes(
     {
       body: z
         .object({
-          topic: z.string().min(1).max(60),
-          description: z.string().max(400).optional(),
-          instructions: z.string().max(10_000).optional(),
+          topic: z.string().trim().min(1).max(CHANNEL_TOPIC_MAX),
+          description: z.string().trim().max(400).optional(),
+          instructions: z.string().trim().max(10_000).optional(),
         })
         .strict(),
     },

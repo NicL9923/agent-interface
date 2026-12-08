@@ -1,0 +1,16 @@
+{
+  "request": "GET /api/channels",
+  "response": {
+    "channels": [
+      {
+        "botId": "household",
+        "parentBotId": "garden",
+        "ownerId": "local-one",
+        "topic": "meals",
+        "name": "Household",
+        "description": "Plans meals and errands",
+        "createdAt": "2026-10-01T12:00:00.000Z"
+      }
+    ]
+  }
+}

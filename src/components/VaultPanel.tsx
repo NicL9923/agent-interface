@@ -3,36 +3,21 @@ import { ApiError, request } from "../client-api";
 import { routeUrl } from "../shared/api";
 import { useAction } from "../app/use-action";
 import { useResource } from "../app/use-resource";
-import type {
-  AddVaultLogin,
-  ProfileVault,
-  UpdateVaultLogin,
-  VaultLogin,
-  VaultItemScope,
+import {
+  isUncertainVaultStatus,
+  secretKey,
+  validOrigin,
+  validSecretName,
+  VAULT_LIMITS,
+  type AddVaultLogin,
+  type ProfileVault,
+  type UpdateVaultLogin,
+  type VaultLogin,
+  type VaultItemScope,
 } from "../shared/vault";
 import { FormMessage } from "./ui/form-message";
 
-const SECRET_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
-
-function validOrigin(value: string) {
-  try {
-    const url = new URL(value.trim());
-    return (
-      ["https:", "http:"].includes(url.protocol) &&
-      !url.username &&
-      !url.password &&
-      !url.search &&
-      !url.hash &&
-      url.pathname === "/"
-    );
-  } catch {
-    return false;
-  }
-}
-
-function validSecretName(value: string) {
-  return SECRET_NAME.test(value.trim());
-}
+export { secretKey } from "../shared/vault";
 
 function scopeTag(scope?: VaultItemScope): string | null {
   if (scope === "household") return "Household";
@@ -40,11 +25,7 @@ function scopeTag(scope?: VaultItemScope): string | null {
   return null;
 }
 
-/** Secrets share names across assistants' scopes and backends, so identity is all three. */
-export const secretKey = (secret: { backend?: string; scope?: string; name: string }) =>
-  `${secret.backend ?? "local"}:${secret.scope ?? "bot"}:${secret.name}`;
-
-const AUTO_LOCK_MS = 5 * 60_000;
+const AUTO_LOCK_MS = VAULT_LIMITS.autoLockMs;
 
 export function VaultPanel({ botId, isPersonal = false }: { botId: string; isPersonal?: boolean }) {
   const addButton = useRef<HTMLButtonElement>(null);
@@ -164,9 +145,8 @@ export function VaultPanel({ botId, isPersonal = false }: { botId: string; isPer
         // before mutating the vault, so report the reason without locking the panel.
         if (
           cause instanceof ApiError &&
-          cause.status >= 400 &&
-          cause.status < 500 &&
-          cause.status !== 409
+          !isUncertainVaultStatus(cause.status) &&
+          cause.status >= 400
         ) {
           return `${cause.message} Secret fields have been cleared.`;
         }
@@ -369,7 +349,7 @@ export function VaultPanel({ botId, isPersonal = false }: { botId: string; isPer
                 <input
                   autoFocus
                   required
-                  maxLength={200}
+                  maxLength={VAULT_LIMITS.label}
                   value={form.label}
                   disabled={disabled}
                   onChange={(event) => setForm({ ...form, label: event.target.value })}
@@ -381,7 +361,7 @@ export function VaultPanel({ botId, isPersonal = false }: { botId: string; isPer
                 <input
                   required
                   type="url"
-                  maxLength={2048}
+                  maxLength={VAULT_LIMITS.origin}
                   autoComplete="off"
                   autoCorrect="off"
                   autoCapitalize="off"
@@ -427,7 +407,7 @@ export function VaultPanel({ botId, isPersonal = false }: { botId: string; isPer
                     : "Username"}
                 <input
                   required
-                  maxLength={1000}
+                  maxLength={VAULT_LIMITS.identifier}
                   autoComplete="off"
                   autoCorrect="off"
                   autoCapitalize="off"
@@ -442,7 +422,7 @@ export function VaultPanel({ botId, isPersonal = false }: { botId: string; isPer
                 <input
                   required
                   type="password"
-                  maxLength={4096}
+                  maxLength={VAULT_LIMITS.password}
                   autoComplete="off"
                   autoCorrect="off"
                   autoCapitalize="off"
@@ -456,7 +436,7 @@ export function VaultPanel({ botId, isPersonal = false }: { botId: string; isPer
                 Authenticator secret (optional)
                 <input
                   type="password"
-                  maxLength={4000}
+                  maxLength={VAULT_LIMITS.otpSecret}
                   autoComplete="off"
                   autoCorrect="off"
                   autoCapitalize="off"
@@ -540,7 +520,7 @@ export function VaultPanel({ botId, isPersonal = false }: { botId: string; isPer
                 <input
                   autoFocus
                   required
-                  maxLength={128}
+                  maxLength={VAULT_LIMITS.secretName}
                   autoComplete="off"
                   autoCorrect="off"
                   autoCapitalize="off"
@@ -563,7 +543,7 @@ export function VaultPanel({ botId, isPersonal = false }: { botId: string; isPer
                 <input
                   required
                   type="password"
-                  maxLength={20000}
+                  maxLength={VAULT_LIMITS.secretValue}
                   autoComplete="off"
                   autoCorrect="off"
                   autoCapitalize="off"
@@ -653,7 +633,7 @@ export function VaultPanel({ botId, isPersonal = false }: { botId: string; isPer
                 <input
                   autoFocus
                   required
-                  maxLength={200}
+                  maxLength={VAULT_LIMITS.label}
                   value={form.label}
                   disabled={disabled}
                   onChange={(event) => setForm({ ...form, label: event.target.value })}
@@ -664,7 +644,7 @@ export function VaultPanel({ botId, isPersonal = false }: { botId: string; isPer
                 <input
                   required
                   type="url"
-                  maxLength={2048}
+                  maxLength={VAULT_LIMITS.origin}
                   autoComplete="off"
                   autoCorrect="off"
                   autoCapitalize="off"
@@ -705,7 +685,7 @@ export function VaultPanel({ botId, isPersonal = false }: { botId: string; isPer
                     : "Username"}
                 <input
                   required
-                  maxLength={1000}
+                  maxLength={VAULT_LIMITS.identifier}
                   autoComplete="off"
                   autoCorrect="off"
                   autoCapitalize="off"
@@ -719,7 +699,7 @@ export function VaultPanel({ botId, isPersonal = false }: { botId: string; isPer
                 New password (leave blank to keep current)
                 <input
                   type="password"
-                  maxLength={4096}
+                  maxLength={VAULT_LIMITS.password}
                   autoComplete="off"
                   autoCorrect="off"
                   autoCapitalize="off"
@@ -733,7 +713,7 @@ export function VaultPanel({ botId, isPersonal = false }: { botId: string; isPer
                 New authenticator secret (optional)
                 <input
                   type="password"
-                  maxLength={4000}
+                  maxLength={VAULT_LIMITS.otpSecret}
                   autoComplete="off"
                   autoCorrect="off"
                   autoCapitalize="off"

@@ -1,5 +1,8 @@
 import type { Bot, Message, Preferences, Routine } from "./types.js";
 import { handoffTarget, isBotHandoffTool } from "./message-origin.js";
+import { scheduleMinutes } from "./routine-schedule.js";
+
+export { scheduleMinutes };
 
 /**
  * A member's main assistant and its check-ins: who may be one, how often it checks in, and how a
@@ -67,13 +70,6 @@ export function mainIneligibleReason(
 
 /** The Hermes schedule for checking in every `hours` hours: an interval, so no timezone is involved. */
 export const checkInSchedule = (hours: number) => `every ${hours}h`;
-
-/** Hermes shows "every 2h" back as "every 120m". Minutes between runs, or NaN when the schedule is something else. */
-export function scheduleMinutes(schedule: string) {
-  const match = /^(?:every\s+)?(\d+)\s*(m|min|minutes?|h|hr|hours?)$/i.exec(schedule.trim());
-  if (!match) return NaN;
-  return Number(match[1]) * (match[2].toLowerCase().startsWith("h") ? 60 : 1);
-}
 
 /** Whether this many hours is a frequency the server accepts. */
 export const validCheckInHours = (hours: unknown): hours is number =>

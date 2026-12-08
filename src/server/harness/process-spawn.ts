@@ -14,16 +14,22 @@ import { sleepUnref, withTimeout } from "../effect-support.js";
 const runFile = promisify(execFile);
 const TRUSTED_INTERNAL_ENV_KEYS = new Set(["WILDBOTS_PI_MCP_CONFIG", "WILDBOTS_PI_APPROVAL"]);
 
-const username = /^[a-z_][a-z0-9_-]{0,31}$/;
+export const OS_USERNAME_PATTERN = /^[a-z_][a-z0-9_-]{0,31}$/;
 const envName = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
 const locale = ["LANG", "LANGUAGE", "LC_ALL", "LC_CTYPE", "LC_MESSAGES", "TZ", "TERM"];
 const systemPath = "/usr/local/bin:/usr/bin:/bin";
 const graceMs = 1_000;
 export const HARNESS_PROCESS_GRACE_MS = graceMs;
 
+export function assertValidOsUsername(
+  osUser: string,
+  message = "Invalid Unix user for a harness process.",
+): void {
+  if (!OS_USERNAME_PATTERN.test(osUser) || /\s/.test(osUser)) throw new Error(message);
+}
+
 export function validateHarnessOsUser(osUser: string): void {
-  if (!username.test(osUser) || /\s/.test(osUser))
-    throw new Error("Invalid Unix user for a harness process.");
+  assertValidOsUsername(osUser);
 }
 
 /** The effective account when the server must switch users, also used to provision workspace access. */

@@ -13,7 +13,13 @@ import {
 } from "../../shared/errors.js";
 import type { ManagedBotRecord } from "../../shared/harness.js";
 import type { FileRef } from "../../shared/types.js";
-import { MAX_ATTACHMENTS, MAX_UPLOAD_BYTES, UPLOAD_MIME_TYPES } from "../../shared/uploads.js";
+import {
+  MAX_ATTACHMENTS,
+  MAX_UPLOAD_BYTES,
+  normalizeMime,
+  UPLOAD_MIME_TYPES,
+  validateDisplayFilename,
+} from "../../shared/uploads.js";
 import type { FileSigner, RegisteredFile } from "../file-signer.js";
 import { httpError } from "../http-error.js";
 import type { HarnessTurnInput } from "./driver.js";
@@ -147,7 +153,22 @@ export function createWorkspaceFileStore({
   function normalizedFiles(bot: ManagedBotRecord, supplied: FileRef[]) {
     if (supplied.length > MAX_ATTACHMENTS) throw new InvalidInput("Too many message attachments.");
     return supplied.map(({ id }) => {
-      const { name, mime } = verifiedFile(id, bot);
+      const { path, name, mime } = verifiedFile(id, bot);
+      let stat;
+      try {
+        stat = lstatSync(path);
+      } catch (error) {
+        if (
+          ["ENOENT", "ENOTDIR", "ELOOP", "EACCES"].includes(
+            (error as NodeJS.ErrnoException).code ?? "",
+          )
+        )
+          throw missingFile();
+        throw error;
+      }
+      if (!stat.isFile() || stat.nlink !== 1) throw missingFile();
+      if (stat.size > MAX_UPLOAD_BYTES)
+        throw new InvalidInput("Attachment is too large.", "file_too_large");
       return { id, name, mime, url: `/api/files/${encodeURIComponent(id)}` };
     });
   }
@@ -233,13 +254,11 @@ export function createWorkspaceFileStore({
   ) {
     assertOpen();
     const bot = requireBot(botId);
-    if (
-      !name.trim() ||
-      name.length > 255 ||
-      Array.from(name).some((char) => char.charCodeAt(0) < 32 || char === "\u007f")
-    )
-      throw new InvalidInput("Invalid attachment name.");
-    if (!Object.hasOwn(extensions, mime)) throw new InvalidInput("Unsupported attachment type.");
+    const checkedName = validateDisplayFilename(name);
+    if (!checkedName.ok) throw new InvalidInput("Invalid attachment name.");
+    const normalizedMime = normalizeMime(mime);
+    if (!Object.hasOwn(extensions, normalizedMime))
+      throw new InvalidInput("Unsupported attachment type.");
     if (data.length > MAX_UPLOAD_BYTES)
       throw new InvalidInput("Attachment is too large.", "file_too_large");
     return trackPreparation(
@@ -247,7 +266,10 @@ export function createWorkspaceFileStore({
       (async () => {
         const parent = attachmentDirectory(bot);
         ensureWorkspaceDirectory(parent);
-        const path = join(parent, `${randomUUID()}.${extensions[mime as keyof typeof extensions]}`);
+        const path = join(
+          parent,
+          `${randomUUID()}.${extensions[normalizedMime as keyof typeof extensions]}`,
+        );
         const file = await open(path, "wx", 0o600);
         try {
           await file.writeFile(data);
@@ -259,7 +281,14 @@ export function createWorkspaceFileStore({
         }
         if (!getBot(botId)) throw missingBot();
         return {
-          ...files.signFile({ path, name, mime, botId, kind: "upload", version: 1 }),
+          ...files.signFile({
+            path,
+            name: checkedName.name,
+            mime: normalizedMime,
+            botId,
+            kind: "upload",
+            version: 1,
+          }),
           size: data.length,
         };
       })(),

@@ -9,6 +9,7 @@ import {
   accountMarker,
   ApnsError,
   createApnsSender,
+  isDeadApnsToken,
   type ApnsBadgeSender,
   type ApnsClearSender,
   type ApnsRefreshSender,
@@ -20,6 +21,7 @@ import { FailureTracker, quietLog, safeError, type Log } from "./logging.js";
 import { LiveActivities, type LiveActivitySender } from "./live-activity.js";
 import { badgeFor, rosterOnce } from "./badge.js";
 import { digestCopy } from "../shared/event-copy.js";
+import { isTimeInQuietHours } from "../shared/quiet-hours.js";
 import { defaultEventSource } from "./store-events.js";
 export type PushSender = (
   subscription: webpush.PushSubscription,
@@ -30,16 +32,7 @@ export function inQuietHours(
   now = new Date(),
 ) {
   if (!settings?.quietStart || !settings.quietEnd) return false;
-  const parts = new Intl.DateTimeFormat("en-GB", {
-    timeZone: settings.timezone,
-    hour: "2-digit",
-    minute: "2-digit",
-    hourCycle: "h23",
-  }).formatToParts(now);
-  const time = `${parts.find((part) => part.type === "hour")!.value}:${parts.find((part) => part.type === "minute")!.value}`;
-  return settings.quietStart < settings.quietEnd
-    ? time >= settings.quietStart && time < settings.quietEnd
-    : time >= settings.quietStart || time < settings.quietEnd;
+  return isTimeInQuietHours(settings.quietStart, settings.quietEnd, settings.timezone, now);
 }
 /** One place a notification can go: a browser's subscription or an iPhone or iPad. */
 interface DeliveryTarget {
@@ -72,12 +65,6 @@ const webPushDead = (error: unknown) => {
     (statusCode === 400 && typeof body === "string" && body.includes("BadDeviceToken"))
   );
 };
-/** Apple's answers for a token that will never work again. */
-const apnsTokenDead = (error: unknown) =>
-  error instanceof ApnsError &&
-  (error.apnsStatus === 410 ||
-    (error.apnsStatus === 400 &&
-      ["BadDeviceToken", "DeviceTokenNotForTopic"].includes(error.reason ?? "")));
 /** Coalescing floor for event-driven worker wakes so roster bursts do not thrash reconciliation. */
 export const WORKER_WAKE_MS = 50;
 type Job = "runtime" | "outbox" | "live" | "widgets";
@@ -360,8 +347,9 @@ export class BackgroundWorker {
           original.url === "/?view=today" ? { ...original, ...digestCopy(itemPayloads) } : original;
         // The person's app badge as of this delivery, including what it is about to tell them.
         const badge = badgeFor(await roster(), this.store, item.user_id, itemPayloads);
-        // Every payload names the account it is for, so a phone or browser signed in as someone else since
-        // shows none of it and refuses its actions (scripts/service-worker.js). Older web workers ignore it.
+        // Every payload carries the hashed account marker so the iOS app and notification service extension
+        // match it to the signed-in account and refuse actions for another account; the web service worker
+        // ignores `account` (browser subscriptions rebind on sign-in, guarded by `target.held()`).
         const accountBody = {
           ...display,
           ...(badge === undefined ? {} : { badge }),
@@ -409,7 +397,7 @@ export class BackgroundWorker {
             deliver: async () => {
               await this.sendApns!(device, accountPayload);
             },
-            dead: apnsTokenDead,
+            dead: isDeadApnsToken,
             drop: () => this.store.devices.removeNativeDevice(item.user_id, device.deviceId),
             describe: (error) => {
               const apns = error instanceof ApnsError ? error : undefined;

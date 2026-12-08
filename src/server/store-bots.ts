@@ -1,11 +1,6 @@
 import { assistantNotFoundMessage, Conflict, InvalidInput, NotFound } from "../shared/errors.js";
-import { CREDENTIAL_SOURCES, HARNESS_KINDS } from "../shared/harness.js";
-import type {
-  CredentialHealthState,
-  CredentialRecord,
-  HarnessKind,
-  ManagedBotRecord,
-} from "../shared/harness.js";
+import { CREDENTIAL_HEALTH_STATES, CREDENTIAL_SOURCES, HARNESS_KINDS } from "../shared/harness.js";
+import type { CredentialRecord, HarnessKind, ManagedBotRecord } from "../shared/harness.js";
 import { assertCredentialConfiguration, assertCredentialPolicy } from "./credential-policy.js";
 import type { StoreDatabase } from "./store-database.js";
 
@@ -23,12 +18,6 @@ const credentialColumns = `id,label,vendor,kind,owner_id AS ownerId,allowed_harn
   env_var AS envVar,os_user AS osUser,source,use_host_home AS useHostHome,key_hint AS keyHint,
   account_label AS accountLabel,last_state AS lastState,last_detail AS lastDetail,checked_at AS checkedAt,
   created_at AS createdAt,updated_at AS updatedAt`;
-const healthStates: readonly CredentialHealthState[] = [
-  "connected",
-  "signed_out",
-  "invalid",
-  "unavailable",
-];
 /** Optional columns a previous release never writes; each reads back only when set. */
 const optionalCredentialFields = [
   "ownerId",
@@ -98,7 +87,7 @@ function readCredential(row: CredentialRow): CredentialRecord {
   const known = CREDENTIAL_SOURCES.find((entry) => entry === source);
   if (known) record.source = known;
   if (useHostHome !== null) record.useHostHome = useHostHome === 1;
-  const state = healthStates.find((entry) => entry === lastState);
+  const state = CREDENTIAL_HEALTH_STATES.find((entry) => entry === lastState);
   if (state) record.lastState = state;
   return record;
 }

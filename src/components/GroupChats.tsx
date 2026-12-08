@@ -10,7 +10,12 @@ import { matchRanges } from "../app/find-ranges";
 import { quoteBlock } from "../app/transcript-logic";
 import { FormMessage } from "./ui/form-message";
 import type { Bootstrap, FileRef } from "../shared/types";
-import type { GroupEvent, GroupPage, GroupState } from "../shared/collaboration";
+import {
+  GROUP_LIMITS,
+  type GroupEvent,
+  type GroupPage,
+  type GroupState,
+} from "../shared/collaboration";
 import {
   assignmentText,
   groupStatus,
@@ -1171,7 +1176,7 @@ export function GroupRoomView({
                   aria-describedby="group-status"
                   value={pending?.text || draft}
                   disabled={busy || !!pending || !writable}
-                  maxLength={16000}
+                  maxLength={GROUP_LIMITS.maxMessage}
                   aria-autocomplete="list"
                   aria-controls={suggesting ? mentionList : undefined}
                   aria-activedescendant={
@@ -1273,7 +1278,7 @@ export function GroupRoomView({
           name={state.room.name}
           members={members}
           availableBots={bootstrap.bots}
-          maxRounds={state.driver_status?.max_rounds ?? 4}
+          maxRounds={state.driver_status?.max_rounds ?? GROUP_LIMITS.defaultMaxRounds}
           context={context}
           writable={bootstrap.connection.connected}
           onClose={() => setSettingsOpen(false)}

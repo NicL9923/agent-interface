@@ -81,13 +81,61 @@ extension CrashReport {
     return lines.isEmpty ? nil : lines.joined(separator: "\n")
   }
 
-  /// Drops the query and hash from anything that reads as a URL or path, then bounds the length.
-  static func clean(_ value: String, limit: Int) -> String {
-    let words = value.split(separator: " ", omittingEmptySubsequences: false).map { word -> String in
-      guard word.contains("/"), let cut = word.firstIndex(where: { $0 == "?" || $0 == "#" }) else { return String(word) }
-      return String(word[..<cut])
+  private static let tokenPattern = try! NSRegularExpression(pattern: #"\S+"#)
+  private static let placePattern = try! NSRegularExpression(
+    pattern: #"^[("'`]*(?:[a-zA-Z][a-zA-Z0-9+.-]*:|[^?#]*/|[^?#]*\.[a-zA-Z0-9]+$)"#
+  )
+  private static let frameLinePattern = try! NSRegularExpression(
+    pattern: #"^\s*(?:at\s|(?:(?:global|module|eval) code|[^\s@]*)@\S)"#
+  )
+  private static let scriptPattern = try! NSRegularExpression(pattern: #"\.[cm]?[jt]sx?$"#)
+  private static let positionPattern = try! NSRegularExpression(pattern: #":[0-9]+:[0-9]+(?=\)?$)"#)
+
+  /// Mirrors `withoutUrlQueries` in `src/shared/api.ts`: preserves whitespace separators and drops
+  /// the query string and hash from any token with a URI scheme, slash, or file extension, then
+  /// bounds the length.
+  static func clean(_ value: String, limit: Int, stack: Bool = false) -> String {
+    let lines = value.split(separator: "\n", omittingEmptySubsequences: false).map { rawLine -> String in
+      let line = String(rawLine)
+      let fullRange = NSRange(line.startIndex..., in: line)
+      let framed = stack && frameLinePattern.firstMatch(in: line, range: fullRange) != nil
+      let matches = tokenPattern.matches(in: line, range: fullRange)
+      guard !matches.isEmpty else { return line }
+      var result = ""
+      result.reserveCapacity(line.count)
+      var cursor = line.startIndex
+      for match in matches {
+        guard let range = Range(match.range, in: line) else { continue }
+        result.append(contentsOf: line[cursor..<range.lowerBound])
+        let word = String(line[range])
+        if let cut = word.firstIndex(where: { $0 == "?" || $0 == "#" }), cut > word.startIndex {
+          let base = String(word[..<cut])
+          if placePattern.firstMatch(in: base, range: NSRange(base.startIndex..., in: base)) != nil {
+            let tail = String(word[cut...])
+            let position: String
+            if framed,
+              scriptPattern.firstMatch(in: base, range: NSRange(base.startIndex..., in: base)) != nil,
+              let posMatch = positionPattern.firstMatch(in: tail, range: NSRange(tail.startIndex..., in: tail)),
+              let posRange = Range(posMatch.range, in: tail)
+            {
+              position = String(tail[posRange])
+            } else {
+              position = ""
+            }
+            let closed = word.hasPrefix("(") && word.hasSuffix(")") ? ")" : ""
+            result.append(base + position + closed)
+          } else {
+            result.append(word)
+          }
+        } else {
+          result.append(word)
+        }
+        cursor = range.upperBound
+      }
+      result.append(contentsOf: line[cursor...])
+      return result
     }
-    return String(words.joined(separator: " ").prefix(limit))
+    return String(lines.joined(separator: "\n").prefix(limit))
   }
 
   private static func text(_ value: Any?) -> String? {

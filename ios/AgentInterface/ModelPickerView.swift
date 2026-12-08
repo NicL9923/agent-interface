@@ -174,7 +174,7 @@ struct ModelCatalogSections: View {
   }
   private var selectedDisplayName: String {
     if let name = selectedProvider?.models.first(where: { $0.id == selection.model })?.name { return name }
-    return selection.model.isEmpty ? "None" : selection.model
+    return selection.model.isEmpty ? "None" : ModelNames.format(selection.model)
   }
   private var selectedProviderName: String {
     selectedProvider.map(providerTitle) ?? selection.provider
@@ -306,7 +306,7 @@ struct ModelSelectionRow: View {
       HStack(spacing: 10) {
         ProviderIcon(provider: selection.provider, harness: selection.harness, size: 18).foregroundStyle(Palette.muted)
         VStack(alignment: .leading, spacing: 2) {
-          Text(modelDisplayName ?? (selection.model.isEmpty ? "Choose a model" : selection.model)).font(.headline)
+          Text(modelDisplayName ?? (selection.model.isEmpty ? "Choose a model" : ModelNames.format(selection.model))).font(.headline)
           Text(providerName ?? (selection.provider.isEmpty ? "Connected providers" : selection.provider))
             .font(.caption).foregroundStyle(Palette.muted)
         }
@@ -457,7 +457,7 @@ struct ChatModelSheet: View {
               selection: Binding(get: { settings.speed }, set: { changeSettings(["speed": $0]) }))
           }
           Text(settings.options != nil
-            ? "Effort for \(bot.modelName ?? bot.model). Higher levels think longer and use more of your plan."
+            ? "Effort for \(bot.modelName.flatMap { $0.isEmpty ? nil : $0 } ?? ModelNames.format(bot.model)). Higher levels think longer and use more of your plan."
             : "Auto uses Fast at the start of each reply, then Normal. Available levels and speeds depend on the model.")
             .font(.footnote).foregroundStyle(Palette.muted)
         } else if settingsError == nil { ProgressView("Loading reasoning and speed…") }

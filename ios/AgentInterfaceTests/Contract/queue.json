@@ -1,0 +1,40 @@
+{
+  "request": "GET /api/bots/household/queue",
+  "response": {
+    "conversationVersion": 1,
+    "items": [
+      {
+        "id": "00000000-0000-4000-8000-000000000001",
+        "botId": "household",
+        "requestId": "4d3c2b1a-7f6e-4d5c-8b9a-0f1e2d3c4b5a",
+        "senderId": "local-one",
+        "senderName": "Local member one",
+        "text": "Also pick up olive oil",
+        "position": 1,
+        "status": "queued",
+        "conversationVersion": 1,
+        "createdAt": "2026-10-01T12:00:00.000Z",
+        "updatedAt": 1790856000000,
+        "files": [
+          {
+            "id": "pantry.signature",
+            "name": "pantry.txt",
+            "mime": "text/plain",
+            "size": 120,
+            "url": "/api/files/pantry.signature"
+          }
+        ],
+        "priority": "normal",
+        "attachments": [
+          {
+            "id": "pantry.signature",
+            "name": "pantry.txt",
+            "mime": "text/plain",
+            "size": 120,
+            "url": "/api/files/pantry.signature"
+          }
+        ]
+      }
+    ]
+  }
+}

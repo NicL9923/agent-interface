@@ -191,10 +191,6 @@ function conversationUrl(value) {
   }
 }
 
-function canAct() {
-  return (self.Notification?.maxActions ?? 0) >= 2;
-}
-
 function updateBadge(count) {
   if (!Number.isInteger(count) || count < 0) return;
   if (count > 0) void self.navigator?.setAppBadge?.(count).catch(() => {});
@@ -209,10 +205,6 @@ self.addEventListener("push", (event) => {
     /* A malformed payload still opens the app. */
   }
   const url = conversationUrl(data.url);
-  const declineToken =
-    data.kind === "approval" && typeof data.declineToken === "string" && canAct()
-      ? data.declineToken
-      : undefined;
   event.waitUntil(
     (async () => {
       try {
@@ -221,18 +213,7 @@ self.addEventListener("push", (event) => {
           icon: "/icon-192.png",
           badge: "/icon-192.png",
           tag: typeof data.tag === "string" ? data.tag : undefined,
-          data: {
-            url,
-            ...(declineToken ? { declineToken } : {}),
-          },
-          ...(declineToken
-            ? {
-                actions: [
-                  { action: "review", title: "Review" },
-                  { action: "decline", title: "Decline" },
-                ],
-              }
-            : {}),
+          data: { url },
         });
       } catch {
         /* Still update the badge below. */
@@ -282,35 +263,7 @@ async function openChat(notification) {
   }
 }
 
-async function decline(notification) {
-  const url = conversationUrl(notification.data?.url);
-  try {
-    const response = await fetch("/api/push/actions", {
-      method: "POST",
-      credentials: "omit",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ token: notification.data.declineToken }),
-    });
-    if (response.ok) return;
-  } catch {
-    /* Offline: fall through to fallback notification. */
-  }
-  await self.registration
-    .showNotification("Couldn't decline", {
-      body: "Open the chat to review the request.",
-      icon: "/icon-192.png",
-      badge: "/icon-192.png",
-      tag: (notification.tag || "approval") + ":decline",
-      data: { url },
-    })
-    .catch(() => {});
-}
-
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
-  event.waitUntil(
-    event.action === "decline" && event.notification.data?.declineToken
-      ? decline(event.notification)
-      : openChat(event.notification),
-  );
+  event.waitUntil(openChat(event.notification));
 });

@@ -5,8 +5,10 @@ import { z } from "zod";
 import { signedIn } from "./auth.js";
 import type { Routine, Runtime } from "../shared/types.js";
 import {
+  GROUP_LIMITS,
   GROUP_NOTES_MAX_BYTES,
   GROUP_PURPOSE_MAX,
+  isReservedGroupHandle,
   type GroupCatalog,
   type GroupEvent,
   type GroupMember,
@@ -16,7 +18,15 @@ import {
   type GroupState,
 } from "../shared/collaboration.js";
 import type { Store } from "./store.js";
-import { notFound, redactAgents, Roster, seenOn, visible, visibleBots } from "./bot-access.js";
+import {
+  assistantNotFoundError,
+  notFound,
+  redactAgents,
+  Roster,
+  seenOn,
+  visible,
+  visibleBots,
+} from "./bot-access.js";
 import { httpError } from "./http-error.js";
 import { id } from "./schemas.js";
 import {
@@ -226,7 +236,7 @@ export const mentionsRoom = (text: unknown) => typeof text === "string" && /room
 /** Whether a room has only local assistants this person may see, as every group route requires. */
 export function roomAccessible(room: GroupRoom, visible: (profile: string) => boolean) {
   return (
-    room.members?.length >= 2 &&
+    room.members?.length >= GROUP_LIMITS.minMembers &&
     room.members.every(
       // A remote member is never a local assistant, so its profile is not looked up.
       (member) => (!member.target || member.target.kind === "local") && visible(member.profile),
@@ -676,6 +686,20 @@ export async function installCollaborationRoutes(
         };
       }
     : undefined;
+  async function resolveGroupMembers(
+    userId: string,
+    botIds: string[],
+    missingBotError: () => Error,
+  ): Promise<GroupMember[]> {
+    const allowed = await bots(userId);
+    return botIds.map((botId) => {
+      if (isReservedGroupHandle(botId))
+        throw httpError(400, "Choose local assistants with unique, non-reserved handles.");
+      const bot = allowed.find((entry) => entry.id === botId);
+      if (!bot) throw missingBotError();
+      return { member_id: bot.id, profile: bot.id, handle: bot.id, display_name: bot.name };
+    });
+  }
   apiRoute(
     app,
     "POST /groups",
@@ -683,23 +707,19 @@ export async function installCollaborationRoutes(
       body: z
         .object({
           requestId: uuid,
-          name: z.string().trim().min(1).max(100),
+          name: z.string().trim().min(1).max(GROUP_LIMITS.maxName),
           botIds: z
             .array(id)
-            .min(2)
-            .max(6)
+            .min(GROUP_LIMITS.minMembers)
+            .max(GROUP_LIMITS.maxMembers)
             .refine((ids) => new Set(ids).size === ids.length),
         })
         .strict(),
     },
     async (req, body) => {
-      const allowed = await bots(signedIn(req).id);
-      const members = body.botIds.map((botId) => {
-        const bot = allowed.find((bot) => bot.id === botId);
-        if (!bot || ["all", "everyone"].includes(bot.id.toLowerCase()))
-          throw httpError(400, "Choose local assistants with unique, non-reserved handles.");
-        return { member_id: bot.id, profile: bot.id, handle: bot.id, display_name: bot.name };
-      });
+      const members = await resolveGroupMembers(signedIn(req).id, body.botIds, () =>
+        httpError(400, "Choose local assistants with unique, non-reserved handles."),
+      );
       return request({
         operation: "create",
         roomId: body.requestId,
@@ -736,7 +756,7 @@ export async function installCollaborationRoutes(
       body: z
         .object({
           requestId: uuid,
-          text: z.string().trim().min(1).max(16000),
+          text: z.string().trim().min(1).max(GROUP_LIMITS.maxMessage),
           threadId: z
             .string()
             .min(1)
@@ -833,14 +853,14 @@ export async function installCollaborationRoutes(
       body: z
         .object({
           requestId: uuid,
-          name: z.string().trim().min(1).max(100).optional(),
+          name: z.string().trim().min(1).max(GROUP_LIMITS.maxName).optional(),
           botIds: z
             .array(id)
-            .min(2)
-            .max(6)
+            .min(GROUP_LIMITS.minMembers)
+            .max(GROUP_LIMITS.maxMembers)
             .refine((ids) => new Set(ids).size === ids.length)
             .optional(),
-          maxRounds: z.number().int().min(1).max(12).optional(),
+          maxRounds: z.number().int().min(1).max(GROUP_LIMITS.maxRounds).optional(),
         })
         .strict(),
     },
@@ -851,18 +871,7 @@ export async function installCollaborationRoutes(
         const currentState = await room(userId, roomId);
         let members: GroupMember[] | undefined;
         if (body.botIds) {
-          const allowed = await bots(userId);
-          const chosen = body.botIds.map((botId) => {
-            const bot = allowed.find((entry) => entry.id === botId);
-            if (!bot) throw httpError(404, "Assistant not found");
-            return bot;
-          });
-          members = chosen.map((bot) => ({
-            member_id: bot.id,
-            profile: bot.id,
-            handle: bot.id,
-            display_name: bot.name,
-          }));
+          members = await resolveGroupMembers(userId, body.botIds, assistantNotFoundError);
           await assertRoomUpdateKeepsRoutinesPrivate(
             runtime,
             store,

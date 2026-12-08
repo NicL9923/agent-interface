@@ -1,10 +1,10 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
+import { CONFIRMATION_LIMITS } from "../shared/confirmations.js";
 import type { Runtime } from "../shared/types.js";
 import { apiRoute } from "./api-route.js";
 import { signedIn } from "./auth.js";
-import { notFound, visibleBots, visibleTo } from "./bot-access.js";
-import { httpError } from "./http-error.js";
+import { assistantNotFoundError, visibleBots, visibleTo } from "./bot-access.js";
 import { id } from "./schemas.js";
 import type { Store } from "./store.js";
 
@@ -29,15 +29,14 @@ export function installConfirmationRoutes(
       body: z
         .object({
           decision: z.enum(["approved", "declined"]),
-          note: z.string().max(2_000).optional(),
+          note: z.string().trim().max(CONFIRMATION_LIMITS.decisionNoteMax).optional(),
         })
         .strict(),
     },
     async (req, body) => {
       const userId = signedIn(req).id;
       const { id: botId, confirmationId } = z.object({ id, confirmationId: id }).parse(req.params);
-      if (!visibleTo(store, botId, userId))
-        throw httpError(404, notFound.error, { code: notFound.code });
+      if (!visibleTo(store, botId, userId)) throw assistantNotFoundError();
       const confirmation = store.confirmations.decide(
         botId,
         confirmationId,

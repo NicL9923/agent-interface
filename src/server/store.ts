@@ -104,6 +104,7 @@ export class Store {
     this.transcripts = new TranscriptRepository(this.database);
     this.memory = new MemorySkillsRepository(this.database);
     this.nativeRoutines = new NativeRoutineRepository(this.database);
+    this.confirmations = new ConfirmationRepository(this.database);
     this.retention = new RetentionRepository(
       this.database,
       this.accounts,
@@ -113,12 +114,12 @@ export class Store {
       this.checkIns,
       this.memory,
       this.nativeRoutines,
+      this.confirmations,
     );
     this.macs = new MacRepository(this.database);
     this.managedBots = new ManagedBotRepository(this.database);
     this.nativeGroups = new NativeGroupRepository(this.database, this.managedBots);
     this.tasks = new TaskRepository(this.database);
-    this.confirmations = new ConfirmationRepository(this.database);
     this.channels = new ChannelRepository(this.database);
     this.sessions = new SessionStateRepository(this.database);
     this.usage = new UsageRepository(this.database);

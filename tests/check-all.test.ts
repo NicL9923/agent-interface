@@ -16,6 +16,8 @@ import { delimiter, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 // @ts-expect-error plain ESM tool script without .d.ts
 import * as checkAll from "../.agents/tools/check-all.mjs";
+// @ts-expect-error plain ESM script without .d.ts
+import { FAST_CHECKS } from "../scripts/check-parallel.mjs";
 
 function lockYaml(packages: Record<string, { optional?: boolean }>): string {
   const lines = ["lockfileVersion: '9.0'", "", "packages:"];
@@ -262,13 +264,31 @@ if [[ "$1" == "run" ]]; then echo "  2 passed (2s)"; fi
     expect(logged).toContain("podman rm --force --ignore --time 5 check-all-webkit-");
   });
 
-  it("includes format in CHECKS and uses build:client only when typecheck is also selected", async () => {
-    expect(checkAll.CHECKS).toEqual(["typecheck", "lint", "format", "test", "build", "e2e"]);
-    expect(checkAll.selectChecks({ only: "format,build" })).toEqual(["format", "build"]);
+  it("includes format and docs in CHECKS, covers FAST_CHECKS, and uses build:client only when typecheck is also selected", async () => {
+    expect(checkAll.CHECKS).toEqual([
+      "typecheck",
+      "lint",
+      "format",
+      "docs",
+      "test",
+      "build",
+      "e2e",
+    ]);
+    for (const script of FAST_CHECKS) {
+      const checkName = checkAll.FAST_CHECK_NAMES[script];
+      expect(checkName, `FAST_CHECKS script ${script} must map to a check-all check`).toBeTruthy();
+      expect(checkAll.CHECKS).toContain(checkName);
+    }
+    expect(checkAll.selectChecks({ only: "format,docs,build" })).toEqual([
+      "format",
+      "docs",
+      "build",
+    ]);
     expect(checkAll.selectChecks({ skip: "e2e,test" })).toEqual([
       "typecheck",
       "lint",
       "format",
+      "docs",
       "build",
     ]);
 
@@ -305,7 +325,7 @@ if [[ "$*" == *"build"* ]]; then echo "✓ 921 modules transformed."; fi
     const combined = await checkAll.runBattery(
       root,
       {
-        only: "typecheck,format,build",
+        only: "typecheck,format,docs,build",
         keepGoing: false,
         verbose: false,
         lockTimeout: 10,
@@ -326,6 +346,7 @@ if [[ "$*" == *"build"* ]]; then echo "✓ 921 modules transformed."; fi
     ).toEqual([
       ["typecheck", "pass", {}],
       ["format", "pass", {}],
+      ["docs", "pass", {}],
       ["build", "pass", { modules: 921 }],
     ]);
 
@@ -350,6 +371,7 @@ if [[ "$*" == *"build"* ]]; then echo "✓ 921 modules transformed."; fi
     expect(logged).toEqual([
       "pnpm run typecheck",
       "pnpm run format:check",
+      "pnpm run check:docs",
       "pnpm run build:client",
       "pnpm run build",
     ]);

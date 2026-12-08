@@ -2,8 +2,15 @@ import { apiRoute } from "./api-route.js";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { signedIn } from "./auth.js";
-import { MAX_MESSAGE_TEXT } from "../shared/api.js";
-import type { Activity, AttentionRequest, FileRef, Message, Runtime } from "../shared/types.js";
+import {
+  ACTIVE_ACTIVITY_STATES,
+  type Activity,
+  type ActivityState,
+  type AttentionRequest,
+  type FileRef,
+  type Message,
+  type Runtime,
+} from "../shared/types.js";
 import type {
   ExperienceRequest,
   ExperienceResult,
@@ -22,16 +29,24 @@ import {
 import { MORNING_BRIEF_ROUTINE_NAME } from "../shared/main-assistant.js";
 import { wireRevision } from "./memory-routes.js";
 import { routinePresets } from "../shared/routine-presets.js";
+import { parseCronDeliveryPrefix, stripCronDeliveryPrefix } from "../shared/routine-runs.js";
 import type { Store } from "./store.js";
+import { MEMORY_LIMITS } from "./store-memory.js";
 import { isConversationReply } from "../shared/message-origin.js";
 import { HISTORY_PAGE_TURNS } from "../shared/history.js";
 import { markdownPlain } from "../shared/plain-text.js";
-import { notFound, redactAgents, Roster, routineById, visibleBots } from "./bot-access.js";
+import {
+  assistantNotFoundError,
+  redactAgents,
+  Roster,
+  routineById,
+  visibleBots,
+} from "./bot-access.js";
 import { nameRequesters } from "./vault.js";
 import { contentEtag } from "./etag.js";
 import { readMessage } from "./conversation-view.js";
 import { httpError } from "./http-error.js";
-import { id } from "./schemas.js";
+import { id, messageIdSchema } from "./schemas.js";
 import { assertDeliveryPrivate, serialDelivery } from "./collaboration.js";
 import { limiter } from "./concurrency.js";
 const target = z.enum(["memory", "user"]);
@@ -97,8 +112,8 @@ const RECAP_MS = 5 * 60_000;
 export const TODAY_WAIT_MS = 2_000;
 /** How long a read that finished after Today answered still answers the next Today, as new as a fresh read would be. */
 export const TODAY_LATE_MS = 5_000;
-const settled = (activity: { state: string; runId?: string }) =>
-  !activity.runId && !["thinking", "working", "waiting", "blocked"].includes(activity.state);
+const settled = (activity: { state: ActivityState; runId?: string }) =>
+  !activity.runId && !ACTIVE_ACTIVITY_STATES.has(activity.state);
 type Recap = {
   latest?: Pick<Message, "id" | "text" | "createdAt" | "files">;
   files: FileRef[];
@@ -160,8 +175,7 @@ export async function installExperienceRoutes(
   // At most four assistants are read at once across every Today; the next starts as soon as one finishes.
   const reading = limiter(4);
   const bot = async (botId: string) => {
-    if (!(await runtime.listBots()).some((row) => row.id === botId))
-      throw httpError(404, notFound.error, { code: notFound.code });
+    if (!(await runtime.listBots()).some((row) => row.id === botId)) throw assistantNotFoundError();
   };
   const request = async <R extends ExperienceRequest>(
     input: R,
@@ -417,13 +431,11 @@ export async function installExperienceRoutes(
           const label = (origin.title ?? origin.name ?? "").toLowerCase();
           if (label.includes(briefNeedle)) return true;
         }
-        const firstLine = msg.text.split("\n", 1)[0]?.trim().toLowerCase() ?? "";
-        return firstLine.startsWith("[cron delivery:") && firstLine.includes(briefNeedle);
+        const deliveredName = parseCronDeliveryPrefix(msg.text.trimStart());
+        return !!deliveredName && deliveredName.toLowerCase().includes(briefNeedle);
       });
       if (briefMessage) {
-        const cleanText = redact.text(
-          briefMessage.text.replace(/^\[Cron delivery:[^\]]*\]\s*\n*/i, ""),
-        );
+        const cleanText = redact.text(stripCronDeliveryPrefix(briefMessage.text));
         morningBrief = {
           botId: mainBotId,
           botName: namesById.get(mainBotId) ?? mainBotId,
@@ -494,7 +506,7 @@ export async function installExperienceRoutes(
                 .string()
                 .regex(/^[a-f0-9]{64}$/)
                 .optional(),
-              text: z.string().trim().min(1).max(MAX_MESSAGE_TEXT),
+              text: z.string().trim().min(1).max(MEMORY_LIMITS.entryChars),
             })
             .strict(),
         )
@@ -607,7 +619,7 @@ export async function installExperienceRoutes(
     req: import("fastify").FastifyRequest,
     state?: import("../shared/reply-cards.js").ReplyCardState,
   ) => {
-    const params = z.object({ id, messageId: id, cardId: id }).parse(req.params);
+    const params = z.object({ id, messageId: messageIdSchema, cardId: id }).parse(req.params);
     await bot(params.id);
     const redact = await redactAgents(store, roster, signedIn(req).id);
     const found = await readMessage(runtime, params.id, params.messageId);

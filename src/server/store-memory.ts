@@ -1300,6 +1300,7 @@ export class MemorySkillsRepository {
         "bot_skill_revisions",
         "bot_skills",
         "bot_learning_settings",
+        "bot_shared_memory_prefs",
       ])
         this.db.prepare(`DELETE FROM ${table} WHERE bot_id=?`).run(botId);
     };

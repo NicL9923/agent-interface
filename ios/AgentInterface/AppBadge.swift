@@ -31,7 +31,7 @@ extension AppStore {
     return AppBadge.count(bots: bootstrap.bots, unread: unread) { bot in
       if AppBadge.deciding(bot.activity) { return true }
       guard bot.id == followedBotId, let conversation else { return false }
-      return !(conversation.attention ?? []).isEmpty
+      return !(conversation.attention ?? []).isEmpty || !(conversation.confirmations ?? []).isEmpty
     }
   }
 }

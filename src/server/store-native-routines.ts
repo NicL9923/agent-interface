@@ -126,6 +126,24 @@ function readRun(row: RunRow): NativeRoutineRun {
   return { ...row, delivered: row.delivered === 1 };
 }
 
+/** Validates that a routine has runnable work and that script-only (`noAgent`) routines name a script. */
+export function assertValidRoutineBody(input: {
+  prompt?: string | null;
+  scriptCommand?: string | null;
+  skills?: readonly string[] | null;
+  noAgent?: boolean;
+}): void {
+  const hasScript = Boolean(input.scriptCommand?.trim());
+  if (input.noAgent && !hasScript) {
+    throw new InvalidInput(
+      "Script-only routines require a script from this assistant's scripts directory.",
+    );
+  }
+  if (!input.prompt?.trim() && !hasScript && !input.skills?.length) {
+    throw new InvalidInput("Enter a routine prompt or script command.");
+  }
+}
+
 export class NativeRoutineRepository {
   private readonly bots: ManagedBotRepository;
 
@@ -158,8 +176,7 @@ export class NativeRoutineRepository {
       quietHours = null,
       deliverToGroupId = null,
     } = input;
-    if (!prompt.trim() && !scriptCommand?.trim() && !extras?.meta?.skills?.length)
-      throw new InvalidInput("Enter a routine prompt or script command.");
+    assertValidRoutineBody({ prompt, scriptCommand, skills: extras?.meta?.skills });
     if (quietHours) validateQuietHours(quietHours);
     const firstRun = firstRoutineTime(kind, scheduleExpr.trim(), timezone, now);
     return this.write(() => {
@@ -201,8 +218,11 @@ export class NativeRoutineRepository {
     extras?: SaveRoutineExtras,
   ): NativeRoutine {
     const scheduleExpr = input.scheduleExpr.trim();
-    if (!input.prompt.trim() && !input.scriptCommand?.trim() && !extras?.meta?.skills?.length)
-      throw new InvalidInput("Enter a routine prompt or script command.");
+    assertValidRoutineBody({
+      prompt: input.prompt,
+      scriptCommand: input.scriptCommand,
+      skills: extras?.meta?.skills,
+    });
     if (input.quietHours) validateQuietHours(input.quietHours);
     const firstRun = firstRoutineTime(input.kind, scheduleExpr, input.timezone, now);
     return this.write(() => {

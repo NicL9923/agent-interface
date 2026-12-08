@@ -244,7 +244,7 @@ import XCTest
     XCTAssertEqual(GroupMentions.suggestions(for: "K", members: members).map(\.handle), ["kitchen"])
     XCTAssertEqual(GroupMentions.suggestions(for: "meal", members: members).map(\.handle), ["planner"], "Display names match by word")
     XCTAssertEqual(GroupMentions.suggestions(for: "companion", members: members).map(\.handle), ["kitchen"])
-    XCTAssertEqual(GroupMentions.suggestions(for: "ranch", members: members), [], "A complete handle needs no suggestion")
+    XCTAssertEqual(GroupMentions.suggestions(for: "ranch", members: members).map(\.handle), ["ranch"], "Exact handle match stays in suggestions, matching the web")
   }
   func testChoosingASuggestionCompletesTheMention() {
     XCTAssertEqual(GroupMentions.insert(members[1], into: "Ask @kit"), "Ask @kitchen ")

@@ -1,8 +1,11 @@
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import { describe, expect, it, vi } from "vitest";
-import type { AnyMock } from "./helpers/mock-of";
+import { createApp } from "../src/server/app";
+import { loadConfig } from "../src/server/config";
 import { isHashedAsset } from "../src/server/static-cache";
+import type { AnyMock } from "./helpers/mock-of";
+import { fakeRuntime } from "./helpers/server";
 import { byText } from "./helpers/sort";
 
 const INSTALL = ["/index.html", "/assets/app-a1234567.js", "/icon-192.png", "/assets/vendor.js"];
@@ -77,12 +80,6 @@ const openWindowOf = ({
   };
   return client;
 };
-type Shown = {
-  title: string;
-  tag?: string;
-  data?: Record<string, unknown>;
-  close: ReturnType<typeof vi.fn>;
-};
 type Stores = Map<string, Map<string, unknown>>;
 /**
  * Runs the worker script in a fresh context. Passing `stores` starts it over cache storage an earlier
@@ -90,62 +87,15 @@ type Stores = Map<string, Map<string, unknown>>;
  */
 function worker(
   options: {
-    maxActions?: number;
     older?: Record<string, Record<string, Response>>;
     windows?: Window[];
     stores?: Stores;
-    holdShows?: boolean;
-    holdAccount?: { reads?: number; puts?: number };
-    holdHashes?: number[];
-    badging?: boolean;
   } = {},
 ) {
-  const options_ = options;
   const handlers: Record<string, (event: any) => void> = {};
-  // The badge as the person sees it: the last call wins.
-  const badge = { count: undefined as number | undefined };
-  const setAppBadge = vi.fn(async (count: number) => {
-      badge.count = count;
-    }),
-    clearAppBadge = vi.fn(async () => {
-      badge.count = 0;
-    });
-  // Notifications on screen, as getNotifications lists them. Showing one with a tag replaces the last.
-  // A browser lists a notification only once it is on screen, when showNotification resolves; with
-  // `holdShows`, each stays on its way until the test calls releaseShows, or releaseShow for one of
-  // them, which can also refuse it as Chromium does when it cannot store the notification.
-  const shown: Shown[] = [];
-  const onTheirWay: { title: string; resolve: () => void; reject: (error: Error) => void }[] = [];
-  const releaseShows = () => {
-    for (const { resolve } of onTheirWay.splice(0)) resolve();
-  };
-  const releaseShow = (title: string, { refuse = false } = {}) => {
-    const index = onTheirWay.findIndex((each) => each.title === title);
-    expect(index, `a notification "${title}" on its way`).toBeGreaterThanOrEqual(0);
-    const [held] = onTheirWay.splice(index, 1);
-    if (refuse) held!.reject(new TypeError("Failed to store the notification"));
-    else held!.resolve();
-  };
-  const showNotification = vi.fn(async (title: string, options: any = {}) => {
-    await new Promise<void>((resolve, reject) => {
-      if (options_.holdShows) onTheirWay.push({ title, resolve, reject });
-      else resolve();
-    });
-    const notification: Shown = {
-      title,
-      tag: options.tag,
-      data: options.data,
-      close: vi.fn(() => {
-        shown.splice(shown.indexOf(notification), 1);
-      }),
-    };
-    if (options.tag)
-      shown.splice(0, shown.length, ...shown.filter((other) => other.tag !== options.tag));
-    shown.push(notification);
-  });
-  const getNotifications = vi.fn(async ({ tag }: { tag?: string } = {}) =>
-    shown.filter((each) => tag === undefined || each.tag === tag),
-  );
+  const setAppBadge = vi.fn(async (_count: number) => {}),
+    clearAppBadge = vi.fn(async () => {});
+  const showNotification = vi.fn(async (_title: string, _options: any = {}) => {});
   const openWindow = vi.fn().mockResolvedValue(undefined);
   const claim = vi.fn().mockResolvedValue(undefined);
   const clients = {
@@ -176,33 +126,6 @@ function worker(
     stores.set(name, new Map(Object.entries(entries)));
   const match = vi.fn();
   const put = vi.fn();
-  // With `holdAccount`, the first reads and writes of the saved account wait for releaseAccount.
-  const accountHolds = {
-    reads: options.holdAccount?.reads ?? 0,
-    puts: options.holdAccount?.puts ?? 0,
-  };
-  const accountHeld: { kind: "read" | "put"; release(): void }[] = [];
-  const holdingAccount = (name: string, kind: "read" | "put") => {
-    if (name !== "wildbots-account" || accountHolds[`${kind}s`] <= 0) return undefined;
-    accountHolds[`${kind}s`]--;
-    return new Promise<void>((release) => accountHeld.push({ kind, release }));
-  };
-  const releaseAccount = (kind: "read" | "put") => {
-    const index = accountHeld.findIndex((each) => each.kind === kind);
-    expect(index, `a held account ${kind}`).toBeGreaterThanOrEqual(0);
-    accountHeld.splice(index, 1)[0]!.release();
-  };
-  // With `holdHashes`, the account's hash for each numbered ACCOUNT message waits for releaseHash(n).
-  const hashesHeld = new Map<number, () => void>();
-  let hashes = 0;
-  const releaseHash = (n: number) => {
-    const release = hashesHeld.get(n);
-    expect(release, `a held hash #${n}`).toBeDefined();
-    hashesHeld.delete(n);
-    release!();
-  };
-  // Keys of the account cache whose writes the browser refuses, as with a full disk.
-  const refusedPuts = new Set<string>();
   const open = async (name: string) => {
     if (!stores.has(name)) stores.set(name, new Map());
     const store = stores.get(name)!;
@@ -211,14 +134,10 @@ function worker(
       match: async (key: string) => {
         if (name === "agent-interface-test") match(key);
         const value = store.get(key);
-        await holdingAccount(name, "read");
         return value instanceof Response ? value.clone() : value;
       },
       put: async (key: string, value: unknown) => {
         put(key, value);
-        await holdingAccount(name, "put");
-        if (name === "wildbots-account" && refusedPuts.has(key))
-          throw new Error("QuotaExceededError");
         store.set(key, value);
       },
     };
@@ -229,10 +148,9 @@ function worker(
       addEventListener: (type: string, handler: (event: any) => void) => {
         handlers[type] = handler;
       },
-      registration: { showNotification, getNotifications, update, unregister },
+      registration: { showNotification, update, unregister },
       clients,
-      navigator: options.badging === false ? {} : { setAppBadge, clearAppBadge },
-      Notification: { maxActions: options.maxActions ?? 0 },
+      navigator: { setAppBadge, clearAppBadge },
     },
     caches: {
       open,
@@ -244,17 +162,6 @@ function worker(
     Response,
     fetch,
     MessageChannel: FakeMessageChannel,
-    TextEncoder,
-    crypto: {
-      subtle: {
-        digest: async (algorithm: string, bytes: BufferSource) => {
-          const n = ++hashes;
-          if (options.holdHashes?.includes(n))
-            await new Promise<void>((release) => hashesHeld.set(n, release));
-          return globalThis.crypto.subtle.digest(algorithm, bytes);
-        },
-      },
-    },
     // Read at call time, so a test's fake timers apply inside the worker too.
     setTimeout: (callback: () => void, delay?: number) => setTimeout(callback, delay),
     clearTimeout: (id: ReturnType<typeof setTimeout>) => clearTimeout(id),
@@ -299,31 +206,7 @@ function worker(
     await Promise.all(background);
     return answer as Response;
   };
-  // A page's word on which account is signed in, or null after a sign-out. Resolves once the worker kept it.
-  const signedIn = (user: string | null) => {
-    let waited: Promise<unknown> = Promise.resolve();
-    handlers.message({
-      data: { type: "ACCOUNT", user },
-      waitUntil: (value: Promise<unknown>) => {
-        waited = value;
-      },
-    });
-    return waited;
-  };
-  // A page's app badge, with the port it listens on for the worker's answer. Resolves once the worker ended the step.
-  const pageBadge = (user: unknown, count: unknown, answer?: Port) => {
-    let waited: Promise<unknown> = Promise.resolve();
-    handlers.message({
-      data: { type: "BADGE", user, count },
-      ports: answer ? [answer] : [],
-      waitUntil: (value: Promise<unknown>) => {
-        waited = value;
-      },
-    });
-    return waited;
-  };
   return {
-    pageBadge,
     handlers,
     fetch,
     match,
@@ -337,20 +220,11 @@ function worker(
     warm,
     navigate,
     showNotification,
-    releaseShows,
-    releaseShow,
-    releaseAccount,
-    accountHeld,
-    releaseHash,
-    refusedPuts,
-    shown,
     openWindow,
     setAppBadge,
     clearAppBadge,
-    badge,
     update,
     unregister,
-    signedIn,
   };
 }
 
@@ -582,16 +456,7 @@ it("opens Today for a digest without carrying unrelated URL parameters", async (
   expect(openWindow).toHaveBeenCalledWith("https://app.example/?view=today");
 });
 
-describe("service worker badge and approval actions", () => {
-  const approval = {
-    title: "Ranch",
-    body: "Allow command?",
-    url: "/?bot=ranch",
-    tag: "approval-1",
-    kind: "approval",
-    declineToken: "t".repeat(43),
-    badge: 2,
-  };
+describe("service worker badge and server API contract", () => {
   async function push(sw: ReturnType<typeof worker>, data: object) {
     let done: Promise<unknown> | undefined;
     sw.handlers.push({
@@ -602,17 +467,6 @@ describe("service worker badge and approval actions", () => {
     });
     await done;
     return sw.showNotification.mock.calls.at(-1)![1];
-  }
-  async function click(sw: ReturnType<typeof worker>, notification: object, action = "") {
-    let done: Promise<unknown> | undefined;
-    sw.handlers.notificationclick({
-      action,
-      notification: { ...notification, tag: "approval-1", close: vi.fn() },
-      waitUntil: (value: Promise<unknown>) => {
-        done = value;
-      },
-    });
-    await done;
   }
 
   it("sets the app badge from each push and clears it at zero, leaving it alone without a count", async () => {
@@ -626,55 +480,35 @@ describe("service worker badge and approval actions", () => {
     expect(sw.setAppBadge).toHaveBeenCalledOnce();
   });
 
-  it("offers Review and Decline only for an approval with a token where actions are supported", async () => {
-    expect((await push(worker({ maxActions: 2 }), approval)).actions).toEqual([
-      { action: "review", title: "Review" },
-      { action: "decline", title: "Decline" },
-    ]);
-    expect((await push(worker({ maxActions: 0 }), approval)).actions).toBeUndefined();
-    expect(
-      (await push(worker({ maxActions: 2 }), { ...approval, declineToken: undefined })).actions,
-    ).toBeUndefined();
-    expect(
-      (await push(worker({ maxActions: 2 }), { ...approval, kind: "completed" })).actions,
-    ).toBeUndefined();
-  });
-
-  it("declines without opening the app, and offers the chat when that fails", async () => {
-    const sw = worker({ maxActions: 2 });
-    const notification = await push(sw, approval);
-    sw.fetch.mockResolvedValueOnce(new Response('{"ok":true}', { status: 200 }));
-    await click(sw, notification, "decline");
-    expect(sw.fetch).toHaveBeenCalledWith(
-      "/api/push/actions",
-      expect.objectContaining({
-        method: "POST",
-        credentials: "omit",
-        body: JSON.stringify({ token: approval.declineToken }),
-      }),
+  it("only references /api/... fetch paths registered on the server", async () => {
+    const source = readFileSync("scripts/service-worker.js", "utf8");
+    const fetchPaths = [...source.matchAll(/\bfetch\(\s*["'`](\/api\/[^"'`?\s]+)/g)].map((match) =>
+      match[1].replace(/\$\{[^}]+\}/g, "param"),
     );
-    expect(sw.openWindow).not.toHaveBeenCalled();
-    expect(sw.showNotification).toHaveBeenCalledTimes(1);
-    sw.fetch.mockResolvedValueOnce(new Response("{}", { status: 409 }));
-    await click(sw, notification, "decline");
-    const followUp = sw.showNotification.mock.calls.at(-1)!;
-    expect(followUp[0]).toBe("Couldn't decline");
-    expect(followUp[1]).toMatchObject({
-      tag: "approval-1:decline",
-      data: { url: "https://app.example/?bot=ranch" },
-    });
-    // Offline counts as failed too.
-    await click(sw, notification, "decline");
-    expect(sw.showNotification).toHaveBeenCalledTimes(3);
-    await click(sw, followUp[1]);
-    expect(sw.openWindow).toHaveBeenCalledWith("https://app.example/?bot=ranch");
-  });
-
-  it("opens the chat for Review, as a tap does", async () => {
-    const sw = worker({ maxActions: 2 });
-    await click(sw, await push(sw, approval), "review");
-    expect(sw.openWindow).toHaveBeenCalledWith("https://app.example/?bot=ranch");
-    expect(sw.fetch).not.toHaveBeenCalled();
+    const literalApiPaths = [...source.matchAll(/["'`](\/api\/[A-Za-z0-9_/:.-]+)["'`]/g)].map(
+      (match) => match[1].replace(/\$\{[^}]+\}/g, "param"),
+    );
+    const paths = [...new Set([...fetchPaths, ...literalApiPaths])];
+    const { app, routes } = await createApp(
+      loadConfig({ LOCAL_DEV_AUTH: "true", APP_DATABASE: ":memory:" }),
+      fakeRuntime({ close: async () => {} }),
+      { background: false },
+    );
+    try {
+      const matchers = routes
+        .filter((route) => route.url.startsWith("/api/") && route.method !== "HEAD")
+        .map(
+          (route) => new RegExp(`^${route.url.replace(/:[^/]+/g, "[^/]+").replace(/\*/g, ".*")}$`),
+        );
+      for (const path of paths) {
+        expect(
+          matchers.some((pattern) => pattern.test(path)),
+          `scripts/service-worker.js references unregistered API path ${path}`,
+        ).toBe(true);
+      }
+    } finally {
+      await app.close();
+    }
   });
 });
 

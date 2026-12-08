@@ -2,6 +2,7 @@ import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { apiRoute } from "./api-route.js";
 import { signedIn } from "./auth.js";
+import { assistantNotFoundError } from "./bot-access.js";
 import type { Runtime } from "../shared/types.js";
 import type {
   ProfileVault,
@@ -101,7 +102,7 @@ export async function installVaultRoutes(
   const busy = new Set<string>();
   async function request(userId: string, input: VaultRequest) {
     if (!(await runtime.listBots()).some((bot) => bot.id === input.profile))
-      throw httpError(404, "Assistant not found");
+      throw assistantNotFoundError();
     if (!runtime.vaultRequest)
       throw httpError(409, "This runtime does not support secure credentials.");
     const key = userId + ":" + input.profile;

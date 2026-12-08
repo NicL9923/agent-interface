@@ -8,6 +8,12 @@
     "schedule": "0 7 * * *",
     "enabled": true,
     "recipientIds": ["local-one", "local-two"],
+    "timezone": "America/Chicago",
+    "quietHours": {
+      "start": "22:00",
+      "end": "07:00"
+    },
+    "missedPolicy": "skip",
     "nextRunAt": "2026-10-02T07:00:00.000Z",
     "lastRunAt": "2026-10-01T07:00:00.000Z",
     "lastStatus": "ok",

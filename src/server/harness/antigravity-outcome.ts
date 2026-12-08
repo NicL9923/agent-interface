@@ -5,6 +5,7 @@
 import { lstat, realpath } from "node:fs/promises";
 import { join, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { isQuotaOrRateLimitMessage } from "./driver.js";
 
 /** CORTEX_STEP_TYPE_ERROR_MESSAGE in the native trajectory. */
 const ERROR_STEP_TYPE = 17;
@@ -236,16 +237,21 @@ export function evaluateAntigravityTurnOutcome(
   }
 
   if (apiError === null) {
+    const rateLimited = isQuotaOrRateLimitMessage(text);
     return {
-      kind: "provider_error",
-      message: "Antigravity stopped this turn because of an error.",
+      kind: rateLimited ? "usage_limit" : "provider_error",
+      message: rateLimited
+        ? `You have reached your Antigravity quota for this period.${formatResetSuffix(resetAt, nowMs)}`
+        : "Antigravity stopped this turn because of an error.",
+      ...(resetAt ? { resetAt } : {}),
       brokenSession: false,
       recoverable: true,
     };
   }
 
   const [, httpStatus, message, status] = apiError;
-  const rateLimited = httpStatus === "429" || status === "RESOURCE_EXHAUSTED";
+  const rateLimited =
+    httpStatus === "429" || isQuotaOrRateLimitMessage(status) || isQuotaOrRateLimitMessage(message);
   return {
     kind: rateLimited ? "usage_limit" : "provider_error",
     message: `${message!.trim()}${rateLimited ? formatResetSuffix(resetAt, nowMs) : ""}`,

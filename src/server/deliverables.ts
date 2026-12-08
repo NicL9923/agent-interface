@@ -1,7 +1,8 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
+import { conversationArtifacts } from "../shared/artifacts.js";
 import { DELIVERABLE_KINDS, type DeliverableItem } from "../shared/deliverables.js";
-import { parseInlineDocument } from "../shared/inline-ui.js";
+import { inlineViewsFromText } from "../shared/inline-ui.js";
 import { replyCardsFromText } from "../shared/reply-cards.js";
 import type { Message, Runtime } from "../shared/types.js";
 import { apiRoute } from "./api-route.js";
@@ -11,18 +12,7 @@ import { httpError } from "./http-error.js";
 import { id } from "./schemas.js";
 import type { Store } from "./store.js";
 
-const INLINE_FENCE = /^(`{3,})wildbots-html[ \t]*\r?\n([\s\S]*?)^\1[ \t]*$/gm;
-
-/** Extracts valid `wildbots-html` inline view documents from an assistant message's Markdown. */
-export function inlineViewsFromText(text: string) {
-  const views: ReturnType<typeof parseInlineDocument>[] = [];
-  if (!text.includes("wildbots-html")) return [];
-  for (const match of text.matchAll(INLINE_FENCE)) {
-    const parsed = parseInlineDocument(match[2].trim());
-    if (parsed) views.push(parsed);
-  }
-  return views.filter((item): item is NonNullable<typeof item> => item !== null);
-}
+export { inlineViewsFromText } from "../shared/inline-ui.js";
 
 /** Collects interactive views, reply cards, and generated files from a list of messages. */
 export function extractDeliverables(
@@ -32,6 +22,11 @@ export function extractDeliverables(
 ): DeliverableItem[] {
   const items: DeliverableItem[] = [];
   const seenFiles = new Set<string>();
+  const generatedFiles = new Map(
+    conversationArtifacts([...messages])
+      .filter((artifact) => artifact.source === "Generated")
+      .map((artifact) => [artifact.file.id, artifact]),
+  );
   const replyByRun = new Map<string, string>();
   for (const message of messages) {
     if (message.role === "assistant" && message.runId && !message.interim) {
@@ -41,7 +36,7 @@ export function extractDeliverables(
   for (let index = messages.length - 1; index >= 0; index--) {
     const message = messages[index];
     if (message.role !== "assistant" && message.role !== "tool") continue;
-    if (message.role === "assistant") {
+    if (message.role === "assistant" && !message.interim) {
       const views = inlineViewsFromText(message.text);
       views.forEach((doc, viewIndex) => {
         items.push({
@@ -84,7 +79,8 @@ export function extractDeliverables(
         ? (replyByRun.get(message.runId) ?? message.id)
         : message.id;
     for (const file of message.files ?? []) {
-      if (seenFiles.has(file.id)) continue;
+      const artifact = generatedFiles.get(file.id);
+      if (!artifact || seenFiles.has(file.id)) continue;
       seenFiles.add(file.id);
       items.push({
         id: `file:${botId}:${file.id}`,
@@ -93,9 +89,9 @@ export function extractDeliverables(
         botName,
         messageId: targetMessageId,
         createdAt: message.createdAt ?? null,
-        title: file.name,
-        subtitle: file.mime,
-        file,
+        title: artifact.file.name,
+        subtitle: artifact.file.mime,
+        file: artifact.file,
       });
     }
   }

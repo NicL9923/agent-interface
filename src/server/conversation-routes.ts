@@ -12,13 +12,14 @@ import {
 } from "../shared/history.js";
 import { messageOrigin } from "../shared/message-origin.js";
 import { isRetryRequestId, retryRequestId } from "../shared/retry-id.js";
-import type {
-  InflightDelta,
-  RequireCapability,
-  Runtime,
-  Submission,
-  SubmissionReceipt,
-  TurnEvent,
+import {
+  ACTIVE_ACTIVITY_STATES,
+  type InflightDelta,
+  type RequireCapability,
+  type Runtime,
+  type Submission,
+  type SubmissionReceipt,
+  type TurnEvent,
 } from "../shared/types.js";
 import { MAX_MESSAGE_TEXT } from "../shared/api.js";
 import {
@@ -26,6 +27,7 @@ import {
   MAX_ATTACHMENTS,
   MAX_DOWNLOAD_BYTES,
   MAX_UPLOAD_BYTES,
+  normalizeMime,
   UPLOAD_KINDS,
   UPLOAD_MIME_TYPES,
 } from "../shared/uploads.js";
@@ -673,7 +675,7 @@ export function installConversationRoutes(
       if (!target || target.role !== "user" || (origin && origin.kind !== "human"))
         throw httpError(400, "That message is no longer in this conversation");
       // Steering the retried text into a running turn would answer a different question.
-      if (["thinking", "working", "waiting", "blocked"].includes(conversation!.activity.state))
+      if (ACTIVE_ACTIVITY_STATES.has(conversation!.activity.state))
         throw httpError(409, "Wait for the current reply to finish before retrying");
       // A retry carries exactly its failed turn's ID, so one turn has one request everywhere.
       if (
@@ -686,10 +688,7 @@ export function installConversationRoutes(
         );
     }
     let steering =
-      explicitSteering ||
-      ["thinking", "working", "waiting", "blocked"].includes(
-        conversation?.activity.state ?? "idle",
-      );
+      explicitSteering || ACTIVE_ACTIVITY_STATES.has(conversation?.activity.state ?? "idle");
     // A busy send to a runtime that cannot steer but keeps a queue waits there for the next turn. Asking to steer
     // still needs steering, and so does a runtime that admits sends itself (`canonicalSubmit`).
     if (steering && !explicitSteering && !fast) {
@@ -874,7 +873,7 @@ export function installConversationRoutes(
     store.personalState.personal("read_positions", signedIn(req).id, req.params.id),
   );
   const readPosition = z.object({
-    messageId: z.string().max(200).optional(),
+    messageId: z.string().min(1).max(200).optional(),
     scrollTop: z.number().min(0).optional(),
   });
   apiRoute(app, "PUT /bots/:id/read-position", { body: readPosition }, async (req, value) => {
@@ -894,7 +893,8 @@ export function installConversationRoutes(
     await requireCapability("uploads", req.params.id);
     const file = await req.file();
     if (!file) throw httpError(400, "No file provided");
-    if (!(UPLOAD_MIME_TYPES as readonly string[]).includes(file.mimetype))
+    const mime = normalizeMime(file.mimetype);
+    if (!(UPLOAD_MIME_TYPES as readonly string[]).includes(mime))
       throw httpError(415, `Use ${UPLOAD_KINDS}.`);
     const data = await file.toBuffer();
     if (file.file.truncated)
@@ -904,7 +904,7 @@ export function installConversationRoutes(
       );
     return runtime.upload(req.params.id, {
       name: file.filename,
-      mime: file.mimetype,
+      mime,
       data,
     });
   });
@@ -922,7 +922,7 @@ export function installConversationRoutes(
       req.assistantId,
     );
     if (file.size !== undefined) reply.header("Content-Length", file.size);
-    const baseMime = file.mime.split(";", 1)[0]!.trim().toLowerCase();
+    const baseMime = normalizeMime(file.mime);
     const safeInline = SAFE_INLINE_MIME_TYPES.has(baseMime);
     // Serve plain text, Markdown, and CSV as UTF-8 plain text inline so opening a link in a
     // browser tab renders directly instead of garbling non-ASCII or forcing a download; clients

@@ -1,13 +1,13 @@
 # Household experience
 
 The web and native iOS clients share a Today overview, voice messages and Live Talk, editable
-SQLite memory, interactive replies, inline HTML views, routine recipes, and automation controls
+SQLite memory, interactive replies, inline HTML views, routine recipes, and tracked tasks
 backed by household sign-in and persistent SQLite conversations.
 
 ## Personal assistants
 
 A personal assistant is private to its owner in WildBots: nobody else sees it in the assistant
-list, Today, search, saved items, automations, routines, notifications, or group chats, or can
+list, Today, search, saved items, routines, notifications, or group chats, or can
 open it. A group containing a personal assistant exists only for its owner. Shared assistants and
 legacy unowned personal assistants remain visible to everyone.
 
@@ -47,9 +47,9 @@ chat; non-silent ones post a message). Check-ins do not appear in Today's schedu
 
 The routine appears as managed in routine lists and cannot be edited, paused, or deleted there.
 Turning the switch off, switching main assistants, sharing/deleting the assistant, or leaving the
-household removes it. The server signs check-in instructions with the installation secret and
-restricts delivery to the assistant's own chat (no failure delivery, rooms, scripts, or
-overrides); modified check-ins are deleted and replaced once idle.
+household removes it. The server tracks managed check-in and morning-brief routines in SQLite and
+enforces them with `assertNotManaged` (refusing edits, pauses, or deletes from routine routes) and
+`assertMainOwnChat` (restricting delivery of a main assistant's routines to its own chat).
 
 ### Hand-offs
 
@@ -68,10 +68,10 @@ Transcripts render hand-offs as agent-exchange cards with **Open \<Name\>'s chat
 
 ## Today
 
-Today shows pending approvals and questions, current work, recorded results since you last caught
-up, and recent attachments. **Mark caught up** advances the account's read marker across web and
-iOS using the page's durable event frontier so late-arriving completions stay unread; marking a
-page loads the next when more wait.
+Today shows pending confirmations and questions, current work, tracked tasks, recorded results
+since you last caught up, and recent attachments. **Mark caught up** advances the account's read
+marker across web and iOS using the page's durable event frontier so late-arriving completions
+stay unread; marking a page loads the next when more wait.
 
 Unreachable assistants show unknown activity while keeping loaded results visible with a stale
 notice. Today refreshes every 30 seconds while open and active (and once on return; pull to
@@ -95,7 +95,7 @@ listens/speaks while the assistant executes real requests as ordinary messages u
 admission and steering (never sending twice). While the assistant works, Talk plays a short
 filler, speaks each new [progress line](#progress-lines) once briefly when idle, reads the final
 answer (truncated at a sentence for long replies, pointing to chat), and asks the person to check
-the screen when an approval or question waits.
+the screen when a confirmation or question waits.
 
 The Talk panel shows connection/speaking state, latest words from each side, **Mute**, and
 **End**. Starting Talk stops reply playback and disables recording/read-aloud until it ends. Talk
@@ -120,14 +120,10 @@ Assistant settings > **Memory & learning** edits the assistant's SQLite notes an
 optimistic revision guards so concurrent changes are never silently overwritten. Personal
 assistant memory is visible only to its owner. Saved edits take effect at the next turn boundary.
 
-## Approvals, questions and steering
+## Confirmations, questions and steering
 
-Approval cards show the requested action and choices: **Allow once**, **Allow for this
-conversation**, and **Always allow** (under **More choices**, confirming the command pattern
-before adding it to **Access > Always-allowed commands**). Anyone who sees the assistant can
-remove an always-allowed pattern; only integration administrators can toggle **Auto-review
-routine commands**. Notifications expose **Review** and **Decline** only. **Decline** stops the
-step and prompts the composer for next instructions.
+External action confirmation cards show the assistant's summary, target, and structured fields
+so a household member can approve or decline the action directly in chat or Today.
 
 Clarification questions tag a recommended option **Recommended** and pre-select it only for
 single-choice questions (never multi-select). Messages sent mid-turn steer the active task (shown
@@ -222,22 +218,14 @@ showing timezone and next three runs (or one for one-shots). **Try once** runs t
 `NativeScheduler` with a durable request ID, keeping paused routines paused and blocking edits
 until uncertain outcomes resolve.
 
-## Work and learning
+## Tracked tasks and routine options
 
-Assistant settings > **Automation** manages goals, tasks, and event triggers (never auto-replaying
-uncertain mutations):
-
-- **Standing goals:** saved paused with a continuation-turn budget; **Resume** uses durable
-  admission (interrupted runs require review), **Pause**/**Clear** work mid-turn, and replacing a
-  goal confirms before resetting progress.
-- **Task board:** new tasks start blocked; supports instructions, priority, assignee, and
-  same-owner dependencies before **Start**. Lists the newest 100 visible owner tasks (hiding
-  private tasks/edges) and reconciles lost creates via **Refresh status**.
-- **Event triggers:** target a routine on the same assistant, start disabled, and show their
-  signing secret once (never persisted in clients). Managed by integration administrators.
-- **Skills:** Behavior shows installed skills and locks; **Memory & learning** reviews pending
-  diffs pinned to diff revision (oversized diffs cannot be approved). Integration administrators
-  toggle whether skill writes require approval; ordinary editors can review pending diffs.
+- **Tracked tasks:** Assistants and household members track ongoing work in SQLite via
+  `/api/tasks` (surfaced in Today with `working`, `needs_input`, `ready_for_review`, and `done`
+  states; only household members can mark a task `done`).
+- **Memory & skills:** Assistant settings > **Memory & learning** manages editable SQLite memory
+  and skills injected into the assistant's system prompt.
 - **Routine Advanced options:** select skills, provider/model pin, toolsets, scripts, script-only
-  mode (skips the script's model call, though chat delivery still runs a model turn), and context
-  from the same assistant's other routines (cycles and cross-assistant sources are refused).
+  mode (skips the script's model call, though chat delivery still runs a model turn), timezone,
+  quiet hours, missed-run policy, and context from the same assistant's other routines (cycles and
+  cross-assistant sources are refused).

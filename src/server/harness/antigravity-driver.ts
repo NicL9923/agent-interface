@@ -36,7 +36,13 @@ import {
   watchAntigravityPromptOutcome,
   type AntigravityTurnFailure,
 } from "./antigravity-outcome.js";
-import { checkVendorKey, isModelImageMime, reasoningInfo } from "./driver.js";
+import {
+  checkVendorKey,
+  isQuotaOrRateLimitMessage,
+  normalizeModelImageMime,
+  reasoningInfo,
+  sanitizeUsage,
+} from "./driver.js";
 import type {
   HarnessAttachment,
   HarnessAuthContext,
@@ -60,7 +66,7 @@ const DEFAULT_LOG_POLL_INTERVAL_MS = 500;
 const MAX_LOG_CHUNK_BYTES = 64 * 1024;
 const INLINE_ERROR_BANNER = /^⚠\uFE0F?\s+(.+)$/s;
 const INLINE_ERROR_DETAIL =
-  /^(?:RESOURCE_EXHAUSTED|QUOTA_EXHAUSTED|UNAVAILABLE|INTERNAL|DEADLINE_EXCEEDED|PERMISSION_DENIED|UNAUTHENTICATED|FAILED_PRECONDITION|ABORTED|INVALID_ARGUMENT|DATA_LOSS|OVERLOADED|RATE_LIMIT(?:_EXCEEDED)?)\b|\(code\s+(?:4\d\d|5\d\d)\)|\bHTTP\s+(?:4\d\d|5\d\d)\b|\b(?:resource has been exhausted|check quota|quota exceeded|quota exhausted|reached your .*quota|usage limit|rate limit(?:ed)?|too many requests)\b/i;
+  /^(?:UNAVAILABLE|INTERNAL|DEADLINE_EXCEEDED|PERMISSION_DENIED|UNAUTHENTICATED|FAILED_PRECONDITION|ABORTED|INVALID_ARGUMENT|DATA_LOSS|OVERLOADED)\b|\(code\s+(?:4\d\d|5\d\d)\)|\bHTTP\s+(?:4\d\d|5\d\d)\b/i;
 const RETRY_QUOTA_LINE =
   /Run:\s+attempt\s+(\d+)\s+failed\s+\(.*(?:ResourceExhausted|RESOURCE_EXHAUSTED|HTTP\s+429|code\s+429).*?\),\s*retrying\s+in\b/i;
 const MINIMUM_VERSION = [1, 5, 0] as const;
@@ -103,6 +109,15 @@ export interface AntigravityDriverOptions {
   logPollIntervalMs?: number;
 }
 
+/** Default Antigravity profile directory (`WILDBOTS_ANTIGRAVITY_GEMINI_DIR`, `GEMINI_HOME`, or `~/.gemini`). */
+export function defaultAntigravityProfileDir(env: NodeJS.ProcessEnv = process.env): string {
+  return (
+    env.WILDBOTS_ANTIGRAVITY_GEMINI_DIR?.trim() ||
+    env.GEMINI_HOME?.trim() ||
+    join(homedir(), ".gemini")
+  );
+}
+
 /**
  * Antigravity ACP surfaces exhausted upstream errors (such as HTTP 429 RESOURCE_EXHAUSTED)
  * as a single `⚠ ...` assistant message chunk followed by `stopReason: "end_turn"` instead of
@@ -114,7 +129,8 @@ export function extractAntigravityInlineError(text: string): string | undefined 
   const match = INLINE_ERROR_BANNER.exec(trimmed);
   if (!match) return undefined;
   const detail = match[1]!.trim();
-  if (!detail || !INLINE_ERROR_DETAIL.test(detail)) return undefined;
+  if (!detail || (!INLINE_ERROR_DETAIL.test(detail) && !isQuotaOrRateLimitMessage(detail)))
+    return undefined;
   return detail;
 }
 
@@ -342,9 +358,10 @@ async function configureSession(
 }
 
 async function attachmentBlock(attachment: HarnessAttachment): Promise<AcpObject> {
-  if (isModelImageMime(attachment.mime)) {
+  const imageMime = normalizeModelImageMime(attachment.mime);
+  if (imageMime) {
     const data = await readFile(attachment.path, "base64");
-    return { type: "image", mimeType: attachment.mime, data };
+    return { type: "image", mimeType: imageMime, data };
   }
   return {
     type: "resource_link",
@@ -661,7 +678,7 @@ class AntigravitySession implements HarnessSession {
         this.toolUpdate(turn, update);
         break;
       case "usage_update":
-        this.emitUsage(turn.id, update);
+        this.emitUsage(turn.id, update, "delta");
         break;
     }
   }
@@ -817,24 +834,30 @@ class AntigravitySession implements HarnessSession {
     });
   }
 
-  private emitUsage(turnId: string, value: unknown) {
+  private emitUsage(turnId: string, value: unknown, mode: "cumulative" | "delta" = "cumulative") {
     const usage = acpRecord(value);
     if (!usage) return;
-    const counts = {
+    const counts = sanitizeUsage({
       inputTokens: tokenCount(usage.inputTokens),
       outputTokens: tokenCount(usage.outputTokens),
       contextTokens: tokenCount(usage.used ?? usage.contextTokens),
       contextWindow: tokenCount(usage.size ?? usage.contextWindow),
-    };
-    if (Object.values(counts).some((count) => count !== undefined)) {
-      this.emit({ type: "usage.reported", turnId, ...counts });
+    });
+    if (Object.keys(counts).length > 0) {
+      const hasTokenCounts = counts.inputTokens !== undefined || counts.outputTokens !== undefined;
+      this.emit({
+        type: "usage.reported",
+        turnId,
+        ...(mode === "delta" && hasTokenCounts ? { mode: "delta" } : {}),
+        ...counts,
+      });
     }
   }
 
   private async completeTurn(turn: ActiveTurn, result?: AcpObject) {
     if (this.turn !== turn) return;
     const reason = asString(result?.stopReason);
-    this.emitUsage(turn.id, result?.usage ?? acpRecord(result?._meta)?.usage);
+    this.emitUsage(turn.id, result?.usage ?? acpRecord(result?._meta)?.usage, "cumulative");
     switch (reason) {
       case "cancelled":
         if (
@@ -884,12 +907,7 @@ class AntigravitySession implements HarnessSession {
           const inlineError = extractAntigravityInlineError(turn.pendingText);
           if (inlineError) {
             const resetAt = parseAntigravityResetAt(inlineError);
-            if (
-              this.profileDir &&
-              /\b(?:RESOURCE_EXHAUSTED|QUOTA_EXHAUSTED|429|quota|usage limit|rate limit)/i.test(
-                inlineError,
-              )
-            ) {
+            if (this.profileDir && isQuotaOrRateLimitMessage(inlineError)) {
               recordAntigravityQuotaHit(this.profileDir, { resetAt, message: inlineError });
             }
             this.failTurn(turn, inlineError, true);
@@ -949,7 +967,7 @@ export function createAntigravityDriver(options: AntigravityDriverOptions = {}):
   const command = options.command ?? "agy";
   const prefixArgs = [...(options.args ?? [])];
   const geminiDir =
-    options.geminiDir ?? process.env.WILDBOTS_ANTIGRAVITY_GEMINI_DIR ?? join(homedir(), ".gemini");
+    options.geminiDir ?? defaultAntigravityProfileDir({ ...process.env, ...options.env });
   const modelCacheTtlMs = options.modelCacheTtlMs ?? DEFAULT_MODEL_CACHE_TTL_MS;
   const cachedModels = new Map<string, { at: number; providers: ModelProvider[] }>();
   const pendingModels = new Map<string, Promise<ModelProvider[]>>();
@@ -1119,12 +1137,7 @@ export function createAntigravityDriver(options: AntigravityDriverOptions = {}):
       else cachedModels.delete(cacheKey);
     },
     auth: {
-      validateKey: (key, signal) =>
-        checkVendorKey(
-          "https://generativelanguage.googleapis.com/v1beta/models",
-          { "x-goog-api-key": key },
-          signal,
-        ),
+      validateKey: (key, signal) => checkVendorKey("google", key, signal),
     },
     async openSession(spec) {
       const otherUser = otherHarnessUser(spec.osUser);

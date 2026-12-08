@@ -1,0 +1,19 @@
+{
+  "request": "GET /api/mac/devices",
+  "response": {
+    "available": true,
+    "devices": [
+      {
+        "id": "mac_contractFixtureDevice",
+        "name": "Household MacBook",
+        "model": "Mac16,7",
+        "osVersion": "27.0.1",
+        "appVersion": "1.0",
+        "createdAt": "2026-10-01T12:00:00.000Z",
+        "lastSeenAt": "2026-10-01T12:00:00.000Z",
+        "online": false,
+        "state": null
+      }
+    ]
+  }
+}

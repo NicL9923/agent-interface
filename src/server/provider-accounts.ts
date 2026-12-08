@@ -38,7 +38,13 @@ import {
 import { reservedHarnessEnvironment } from "./harness/process-spawn.js";
 import { httpError } from "./http-error.js";
 import { keyHintOf, providerKeyScope, providerKeySecretName } from "./provider-keys.js";
-import { PROVIDER_METHODS } from "./provider-methods.js";
+import {
+  API_KEY_MAX_LENGTH,
+  API_KEY_MIN_LENGTH,
+  ENV_VAR_NAME_PATTERN,
+  inferVendorFromEnvVar,
+  PROVIDER_METHODS,
+} from "./provider-methods.js";
 import type { Store } from "./store.js";
 
 /** The person acting, and whether they may manage household accounts. */
@@ -82,7 +88,6 @@ const DEFAULT_PROBE_TIMEOUT_MS = 4_000;
 const HOST_COMMAND_POLL_MS = 3_000;
 /** A settled flow stays readable this long, so the person who started it sees how it ended. */
 const SETTLED_FLOW_KEEP_MS = 5 * 60_000;
-const envName = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const keyEnvName = /_API_KEY$|_TOKEN$/;
 const SOURCE_LABELS: Record<CredentialSource, string> = {
   cli_login: "sign-in",
@@ -228,7 +233,7 @@ export function createProviderAccounts({
     try {
       const key = ctx.env && Object.values(ctx.env)[0];
       if (credentialSourceOf(credential) !== "cli_login" && key && driver.auth?.validateKey)
-        return await driver.auth.validateKey(key);
+        return await driver.auth.validateKey(key, undefined, credential.vendor);
       if (driver.auth?.status) return await driver.auth.status(ctx);
       const [catalog] = await driver.listModels(ctx);
       return catalog?.authenticated
@@ -327,7 +332,7 @@ export function createProviderAccounts({
     const method = PROVIDER_METHODS[harness];
     if (
       !name ||
-      !envName.test(name) ||
+      !ENV_VAR_NAME_PATTERN.test(name) ||
       reservedHarnessEnvironment(name) ||
       !keyEnvName.test(name) ||
       !method.hostEnvPattern.test(name)
@@ -340,15 +345,24 @@ export function createProviderAccounts({
 
   function validApiKey(value: string | undefined): string {
     const key = value?.trim();
-    if (!key || key.length < 8 || key.length > 4096 || /\s/.test(key))
+    if (
+      !key ||
+      key.length < API_KEY_MIN_LENGTH ||
+      key.length > API_KEY_MAX_LENGTH ||
+      /\s/.test(key)
+    )
       throw new InvalidInput("Paste the whole API key.");
     return key;
   }
 
   /** Refuses a key the vendor rejects. A vendor that cannot be reached leaves the key unchecked. */
-  async function vetKey(driver: HarnessDriver, key: string): Promise<HarnessAuthStatus> {
+  async function vetKey(
+    driver: HarnessDriver,
+    key: string,
+    vendor: CredentialRecord["vendor"],
+  ): Promise<HarnessAuthStatus> {
     if (!driver.auth?.validateKey) return { state: "connected" };
-    const status = await driver.auth.validateKey(key);
+    const status = await driver.auth.validateKey(key, undefined, vendor);
     if (status.state === "invalid")
       throw new InvalidInput(status.detail ?? "The provider rejected this API key.");
     return status;
@@ -603,9 +617,15 @@ export function createProviderAccounts({
         );
       if (input.source === "cli_login" && input.useHostHome === true && !actor.canManageHousehold)
         throw forbidden("Only a household admin can use the server's own CLI sign-in.");
-      const vendor = input.vendor ?? method.vendor;
-      if (vendor !== method.vendor && harness !== "pi")
+      if (input.vendor !== undefined && input.vendor !== method.vendor && harness !== "pi")
         throw new InvalidInput(`${driver.displayName} uses ${method.vendor} accounts.`);
+      const envVar =
+        input.source === "host_env"
+          ? validEnvVar(harness, input.envVar ?? method.envVar)
+          : undefined;
+      const vendor =
+        input.vendor ??
+        (harness === "pi" && envVar ? inferVendorFromEnvVar(envVar) : method.vendor);
       const id = `acct_${randomBytes(12).toString("base64url")}`;
       const label =
         input.label?.trim().slice(0, MAX_ACCOUNT_LABEL) ||
@@ -652,18 +672,17 @@ export function createProviderAccounts({
       }
 
       if (input.source === "host_env") {
-        const envVar = validEnvVar(harness, input.envVar ?? method.envVar);
         let credential = store.managedBots.upsertCredential({
           ...base,
           kind: "api_key",
-          envVar,
+          envVar: envVar!,
         });
         credential = record(credential, await check(credential));
         return { account: toAccount(credential, actor) };
       }
 
       const key = validApiKey(input.apiKey);
-      const status = await vetKey(driver, key);
+      const status = await vetKey(driver, key, vendor);
       const scope = providerKeyScope(base);
       const credential = store.transaction(() => {
         const saved = store.managedBots.upsertCredential({
@@ -689,7 +708,7 @@ export function createProviderAccounts({
         throw new InvalidInput("Only a stored API key can be replaced.");
       const key = input.apiKey === undefined ? undefined : validApiKey(input.apiKey);
       const driver = driverOf(credential);
-      const status = key && driver ? await vetKey(driver, key) : undefined;
+      const status = key && driver ? await vetKey(driver, key, credential.vendor) : undefined;
       credential = store.transaction(() => {
         const current = managedAccount(id, actor);
         const saved = store.managedBots.upsertCredential({

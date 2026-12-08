@@ -49,7 +49,7 @@ extension AppStore {
       let cached: Draft? = read(localKey)
       target = Draft.merge(cached ?? Draft(), with: remote).draft
     }
-    guard target.attachments.count < 10 else { throw APIError(message: "This draft already has 10 attachments. Send or remove one first.", status: 400) }
+    guard target.attachments.count < UploadRules.maxAttachments else { throw APIError(message: "This draft already has \(UploadRules.maxAttachments) attachments. Send or remove one first.", status: 400) }
     uploads.uploading = true
     defer { if currentGeneration == generation { uploads.uploading = false; Task { await self.uploads.drain() } } }
     let file = try await api.upload(botId: botId, name: "apple-selected-snapshot.txt", mime: "text/plain", data: data)
@@ -57,7 +57,7 @@ extension AppStore {
     // Draft editing remains possible during uploads. Read it again before appending.
     if selectedBotId == botId { target = draft }
     else if let cached: Draft = read(localKey), cached.dirty == true { target = cached }
-    guard target.attachments.count < 10 else { throw APIError(message: "This draft filled up while uploading. Remove an attachment before sharing again.", status: 409) }
+    guard target.attachments.count < UploadRules.maxAttachments else { throw APIError(message: "This draft filled up while uploading. Remove an attachment before sharing again.", status: 409) }
     target.attachments.append(file)
     if target.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { target.text = "Use this selected Calendar and Reminders snapshot. It was shared from my iPhone and is current only as of its capture time." }
     target.dirty = true

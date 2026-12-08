@@ -284,7 +284,7 @@ struct BotSettingsView: View {
   private var modelName: String {
     let current = store.bootstrap?.bots.first { $0.id == bot?.id } ?? bot
     if let current, current.model == form.model, let name = current.modelName, !name.isEmpty { return name }
-    return form.model
+    return form.model.isEmpty ? "No model chosen" : ModelNames.format(form.model)
   }
   /// Shows the harness beside the model name when set.
   private var behaviorSummary: String {
@@ -909,7 +909,7 @@ struct BotSettingsView: View {
         Section("Routine recipes") {
           ForEach(templates) { template in
             Button {
-              editingRoutine = Routine(id: "", botId: bot.id, name: template.name, prompt: template.prompt, schedule: template.schedule, enabled: false, recipientIds: [store.bootstrap?.user.id].compactMap { $0 }, roomIds: [])
+              editingRoutine = Routine(id: "", botId: bot.id, name: template.name, prompt: template.prompt, schedule: template.schedule, enabled: false, recipientIds: [store.bootstrap?.user.id].compactMap { $0 }, roomIds: [], contextFrom: ["self"])
             } label: {
               VStack(alignment: .leading, spacing: 2) {
                 Text(template.name).font(.headline)
@@ -938,7 +938,10 @@ struct BotSettingsView: View {
           }.accessibilityIdentifier(routine.isMorningBrief ? "morningBriefRoutine" : "checkInRoutine")
         } else {
         Section(routine.name) {
-          LabeledContent("Schedule") { Text(routine.schedule).font(.subheadline).monospaced().foregroundStyle(Palette.muted) }
+          LabeledContent("Schedule") {
+            let label = routine.timezone.flatMap { $0.isEmpty ? nil : "\(routine.schedule) (\($0))" } ?? routine.schedule
+            Text(label).font(.subheadline).monospaced().foregroundStyle(Palette.muted)
+          }
           LabeledContent("Status") {
             if routine.enabled { Text("Active").foregroundStyle(Palette.muted) }
             else {
@@ -1286,8 +1289,15 @@ struct RoutineEditor: View {
   @State private var busy = false
   @State private var error: String?
   @State private var deleteConfirm = false
-  @State private var previewedSchedule = ""
-  private var schedulePreviewValid: Bool { previewedSchedule == routine.schedule }
+  @State private var previewedSchedule: String
+  init(routine: Routine, onSaved: @escaping () -> Void) {
+    _routine = State(initialValue: routine)
+    self.onSaved = onSaved
+    _previewedSchedule = State(initialValue: routine.schedule)
+  }
+  private var schedulePreviewValid: Bool {
+    !routine.schedule.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && previewedSchedule == routine.schedule
+  }
   var body: some View {
     NavigationStack {
       Form {
@@ -1298,7 +1308,9 @@ struct RoutineEditor: View {
           TextField("Cron, interval (every 30m), or ISO time", text: $routine.schedule)
             .textInputAutocapitalization(.never).autocorrectionDisabled()
           Toggle("Enabled", isOn: $routine.enabled)
-          if routine.enabled && !schedulePreviewValid { Text("Preview this schedule before saving an enabled routine.").font(.caption).foregroundStyle(.secondary) }
+          if !routine.schedule.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !schedulePreviewValid {
+            Text("Preview the schedule before saving this routine.").font(.caption).foregroundStyle(.secondary)
+          }
         }
         Section {
           RoutineSchedulePreview(botId: routine.botId, schedule: routine.schedule, onReady: { previewedSchedule = $0 })
@@ -1357,7 +1369,7 @@ struct RoutineEditor: View {
                 || !hasPayload
                 || routine.noAgent == true && (routine.script ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 || routine.schedule.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                || routine.prompt.count > 50000 || routine.enabled && !schedulePreviewValid)
+                || routine.prompt.count > 50000 || !schedulePreviewValid)
           }
         }
         .confirmationDialog(
@@ -1390,6 +1402,10 @@ struct RoutineEditor: View {
       || !(routine.skills ?? []).isEmpty
   }
   private func save() {
+    guard schedulePreviewValid else {
+      error = "Preview the schedule before saving this routine."
+      return
+    }
     busy = true
     error = nil
     var value = routine
@@ -1477,8 +1493,66 @@ private struct RoutineAdvancedFields: View {
         Text("Script-only routines require a profile script.").foregroundStyle(Palette.danger)
       }
       agentFields.disabled(routine.noAgent == true)
+      scheduleAndQuietHoursFields
     }
     .task(id: expanded) { if expanded && !loaded { await load() } }
+  }
+  private var quietTimeZone: TimeZone {
+    routine.timezone.flatMap(TimeZone.init(identifier:)) ?? .current
+  }
+  private func quietTime(start: Bool) -> Binding<Date> {
+    Binding(
+      get: {
+        let value = (start ? routine.quietHours?.start : routine.quietHours?.end) ?? (start ? "22:00" : "07:00")
+        let parts = value.split(separator: ":").compactMap { Int($0) }
+        var calendar = Calendar.current
+        calendar.timeZone = quietTimeZone
+        return calendar.date(from: DateComponents(year: 2026, month: 1, day: 1, hour: parts.first ?? 0, minute: parts.count > 1 ? parts[1] : 0)) ?? Date()
+      },
+      set: { date in
+        var calendar = Calendar.current
+        calendar.timeZone = quietTimeZone
+        let value = String(format: "%02d:%02d", calendar.component(.hour, from: date), calendar.component(.minute, from: date))
+        var hours = routine.quietHours ?? RoutineQuietHours(start: "22:00", end: "07:00")
+        if start { hours.start = value } else { hours.end = value }
+        routine.quietHours = hours
+      }
+    )
+  }
+  @ViewBuilder private var scheduleAndQuietHoursFields: some View {
+    Text("Schedule & quiet hours").font(.headline)
+    TextField("Timezone (optional), e.g. America/Chicago", text: Binding(
+      get: { routine.timezone ?? "" },
+      set: {
+        let trimmed = $0.trimmingCharacters(in: .whitespacesAndNewlines)
+        routine.timezone = trimmed.isEmpty ? nil : trimmed
+      }
+    ))
+    .textInputAutocapitalization(.never)
+    .autocorrectionDisabled()
+    .accessibilityIdentifier("routine.timezone")
+    Toggle("Quiet hours", isOn: Binding(
+      get: { routine.quietHours != nil },
+      set: { enabled in
+        routine.quietHours = enabled ? RoutineQuietHours(start: "22:00", end: "07:00") : nil
+      }
+    ))
+    .accessibilityIdentifier("routine.quietHours")
+    if routine.quietHours != nil {
+      DatePicker("Quiet hours start", selection: quietTime(start: true), displayedComponents: .hourAndMinute)
+        .environment(\.timeZone, quietTimeZone)
+      DatePicker("Quiet hours end", selection: quietTime(start: false), displayedComponents: .hourAndMinute)
+        .environment(\.timeZone, quietTimeZone)
+    }
+    Picker("If a scheduled run is missed", selection: Binding(
+      get: { routine.missedPolicy ?? "" },
+      set: { routine.missedPolicy = $0.isEmpty ? nil : $0 }
+    )) {
+      Text("Server default (skip)").tag("")
+      Text("Skip missed run").tag("skip")
+      Text("Run once when back online").tag("run_once")
+    }
+    .accessibilityIdentifier("routine.missedPolicy")
   }
   @ViewBuilder private var agentFields: some View {
     if routine.noAgent == true {
@@ -1500,7 +1574,7 @@ private struct RoutineAdvancedFields: View {
       get: { routine.model ?? "" }, set: { routine.model = $0.isEmpty ? nil : $0 })) {
       Text("Use assistant model").tag("")
       if let model = routine.model, selectedProvider?.models.contains(where: { $0.id == model }) != true {
-        Text("\(model) (saved)").tag(model)
+        Text("\(ModelNames.format(model)) (saved)").tag(model)
       }
       ForEach(selectedProvider?.models ?? []) { model in
         Text(model.name + (model.available ? "" : " (unavailable)"))
