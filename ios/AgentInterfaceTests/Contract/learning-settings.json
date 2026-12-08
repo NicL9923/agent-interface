@@ -1,0 +1,9 @@
+{
+  "request": "PUT /api/bots/household/learning/settings",
+  "response": {
+    "autoApply": false,
+    "memoryCharBudget": 12000,
+    "skillCountBudget": 40,
+    "lastPrunedAt": null
+  }
+}

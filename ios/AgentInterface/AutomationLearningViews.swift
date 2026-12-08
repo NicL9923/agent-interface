@@ -2,7 +2,7 @@ import SwiftUI
 
 /// Button tasks outlive SwiftUI's `.task`. Capture this predicate before starting either kind
 /// of request, so closing and reopening a sheet cannot revive an earlier response.
-@MainActor @Observable final class HermesAutomationLifetime {
+@MainActor @Observable final class LearningLifetime {
   private var visible = true
   private var generation = UUID()
   func appear() { visible = true }
@@ -13,199 +13,230 @@ import SwiftUI
   }
 }
 
-@MainActor @Observable final class HermesLearningLoader<Value> {
-  var value: Value?
-  var loading = false
-  var error: String?
-  var needsReload = true
-  let lifetime = HermesAutomationLifetime()
-
-  func load(
-    _ store: AppStore, control: HermesAutomationControls, suffix: String,
-    validate: @MainActor (Value) throws -> Void
-  ) async where Value: Decodable & SendableMetatype {
-    let current = lifetime.current
-    guard !loading, current(), control.isCurrent(store) else { return }
-    loading = true; error = nil; value = nil; needsReload = true
-    defer { loading = false }
-    let outcome = await control.attempt(store, current: current) { context -> Value in
-      let next: Value = try await context.api.get(control.path + suffix)
-      try validate(next)
-      return next
-    }
-    switch outcome {
-    case .success(let next)?: value = next; needsReload = false
-    case .failure(let error)?: self.error = error.localizedDescription
-    case nil: break
-    }
-  }
-}
-
-private func hermesSkillSource(_ origin: String) -> String {
-  "Source: " + (origin.isEmpty ? "Not reported" : origin.prefix(1).uppercased() + String(origin.dropFirst()))
-}
-
-struct HermesLearningView: View {
+struct LearningView: View {
   let botId: String
   @Environment(AppStore.self) private var store
-  @State private var control: HermesAutomationControls
-  @State private var pending: HermesPendingSkill?
-  @State private var allowingWrites = false
+  @State private var control: LearningControls
+  @State private var reviewing: LearningRevision?
+  @State private var historyOpen = false
+
   init(botId: String) {
     self.botId = botId
-    _control = State(initialValue: HermesAutomationControls(botId: botId))
+    _control = State(initialValue: LearningControls(botId: botId))
   }
+
   var body: some View {
     Form {
-      HermesAutomationStatus(control: control, introduction: "Review skill changes the assistant wants to save. Installed skills are under Behavior.")
-      if let state = control.value?.skills {
-        if !state.supported {
-          Section { Text(state.reason ?? "Learning review is unavailable for this assistant.").foregroundStyle(Palette.muted) }
-        } else {
-          // Simple presentation leaves the write policy as saved.
-          if store.bootstrap?.preferences.presentation == "advanced" { policy(state) }
-          pendingChanges(state)
+      LearningStatusSection(
+        control: control,
+        introduction: "Review changes the assistant wants to make to its memory and skills. Skills themselves are under Behavior."
+      )
+      if let overview = control.value {
+        settingsSection(overview.settings)
+        if !overview.pending.isEmpty {
+          pendingSection(overview.pending)
         }
+        historySection
       }
     }.householdListBackground().accessibilityIdentifier("automation.learning")
       .task { control.appear(); await control.refresh(store) }
       .onDisappear { control.disappear() }
-      .sheet(item: $pending) { item in HermesSkillReview(control: control, pending: item) }
-      .confirmationDialog("Allow skill changes without review?", isPresented: $allowingWrites, titleVisibility: .visible) {
-        Button("Allow changes without review", role: .destructive) { setPolicy(false) }
-      } message: { Text("WildBots can save new skills, edits and deletions without asking for approval.") }
-  }
-  private func policy(_ state: HermesAutomationOverview.Skills) -> some View {
-    Section {
-      Toggle("Require approval before skill changes are saved", isOn: Binding(
-        get: { state.approvalRequired }, set: { enabled in
-          if enabled { setPolicy(true) } else { allowingWrites = true }
-        }))
-        .disabled(control.disabled || !store.connected || control.value?.canManageLearningPolicy == false)
-        .accessibilityIdentifier("automation.learningPolicy")
-      if control.value?.canManageLearningPolicy == false {
-        Text("Only an integration administrator can change the skill write policy.").font(.footnote).foregroundStyle(Palette.muted)
+      .sheet(item: $reviewing) { proposal in
+        LearningProposalReview(control: control, proposal: proposal)
       }
-    } header: { Text("Skill write policy") }
-      footer: { Text("When enabled, WildBots stages new skills, edits and deletions for review.").font(.footnote).foregroundStyle(Palette.muted) }
   }
-  private func pendingChanges(_ state: HermesAutomationOverview.Skills) -> some View {
-    Section("Pending changes (\(state.pending.count))") {
-      if state.pending.isEmpty { Text("No skill changes waiting for review.").foregroundStyle(Palette.muted) }
-      ForEach(state.pending) { item in
-        Button { pending = item } label: {
+
+  private func settingsSection(_ settings: LearningSettings) -> some View {
+    Section {
+      Toggle(
+        "Auto-apply learned memory and skill updates",
+        isOn: Binding(
+          get: { settings.autoApply },
+          set: { enabled in
+            Task { _ = await control.updateSettings(store, autoApply: enabled) }
+          }
+        )
+      )
+      .disabled(control.disabled || !store.connected)
+      .accessibilityIdentifier("automation.learningPolicy")
+      Text("When off, new facts and skills this assistant proposes wait for your review here and in Today.")
+        .font(.footnote).foregroundStyle(Palette.muted)
+      if let sharePersonal = settings.sharePersonalMemory {
+        Toggle(
+          "Share personal facts across my personal assistants",
+          isOn: Binding(
+            get: { sharePersonal },
+            set: { enabled in
+              Task {
+                _ = await control.updateSettings(
+                  store, autoApply: settings.autoApply, sharePersonalMemory: enabled
+                )
+              }
+            }
+          )
+        )
+        .disabled(control.disabled || !store.connected)
+        .accessibilityIdentifier("automation.sharePersonalMemory")
+        Text("Allows your other personal assistants to read active facts this assistant learns about you.")
+          .font(.footnote).foregroundStyle(Palette.muted)
+      }
+    } header: {
+      Text("Memory & skill learning")
+    }
+  }
+
+  private func pendingSection(_ pending: [LearningRevision]) -> some View {
+    Section("Pending memory & skill proposals (\(pending.count))") {
+      ForEach(pending) { proposal in
+        Button { reviewing = proposal } label: {
           VStack(alignment: .leading, spacing: 4) {
-            Text(item.summary.isEmpty ? item.id : item.summary).foregroundStyle(Color.primary)
-            Text(hermesSkillSource(item.origin)).font(.caption).foregroundStyle(Palette.muted)
-            Text("Review change").font(.subheadline)
+            Text("\(proposal.targetLabel): \(proposal.name) (\(proposal.action))")
+              .font(.headline).foregroundStyle(Color.primary)
+            if !proposal.reason.isEmpty {
+              Text(proposal.reason).font(.caption).foregroundStyle(Palette.muted)
+            }
+            Text("Preview change").font(.subheadline)
           }.padding(.vertical, 4)
-        }.disabled(control.busy).accessibilityIdentifier("automation.pendingSkill.\(item.id)")
+        }
+        .disabled(control.busy)
+        .accessibilityIdentifier("automation.pendingSkill.\(proposal.id)")
       }
     }
   }
-  private func setPolicy(_ required: Bool) {
-    Task { _ = await control.changeOK(store, "/skills/policy", HermesPolicyInput(approvalRequired: required), method: "PUT") }
+
+  private var historySection: some View {
+    Section {
+      DisclosureGroup("Revision history & undo", isExpanded: $historyOpen) {
+        if let error = control.revisionsError {
+          ErrorBanner(message: error)
+        }
+        if control.revisionsLoading && control.revisions == nil {
+          ProgressView("Loading revision history")
+        } else if let revisions = control.revisions {
+          if revisions.isEmpty {
+            Text("No memory or skill revisions recorded yet.").foregroundStyle(Palette.muted)
+          } else {
+            ForEach(revisions.prefix(20)) { rev in
+              VStack(alignment: .leading, spacing: 6) {
+                Text("\(rev.targetLabel) · \(rev.name) (\(rev.action))").font(.subheadline.weight(.semibold))
+                HStack(spacing: 4) {
+                  Text("\(rev.status) ·")
+                  WhenText(value: rev.createdAt, inline: true)
+                }.font(.caption).foregroundStyle(Palette.muted)
+                if !rev.reason.isEmpty {
+                  Text(rev.reason).font(.caption).foregroundStyle(Palette.muted)
+                }
+                if rev.status == "applied" && rev.undoneBy == nil {
+                  Button("Undo") {
+                    Task { _ = await control.undoRevision(store, revisionId: rev.id) }
+                  }
+                  .disabled(control.disabled || !store.connected)
+                  .accessibilityIdentifier("automation.undo.\(rev.id)")
+                } else if rev.undoneBy != nil {
+                  Text("Undone").font(.caption).foregroundStyle(Palette.muted)
+                }
+              }.padding(.vertical, 4)
+            }
+          }
+        }
+      }
+      .onChange(of: historyOpen) { _, open in
+        if open && control.revisions == nil {
+          Task { _ = await control.loadRevisions(store) }
+        }
+      }
+    }
   }
 }
 
-/// One installed skill's content, opened from Behavior's skill rows.
-struct HermesSkillReader: View {
-  var control: HermesAutomationControls
-  var skill: HermesInstalledSkill
-  @Environment(AppStore.self) private var store
+/// One active skill's Markdown body, opened from Behavior's skill rows.
+struct SkillReaderView: View {
+  var skill: LearningSkill
   @Environment(\.dismiss) private var dismiss
-  @State private var loader = HermesLearningLoader<HermesSkillContent>()
-  init(control: HermesAutomationControls, skill: HermesInstalledSkill) {
-    self.control = control
-    self.skill = skill
-  }
+
   var body: some View {
     NavigationStack {
       Form {
         Section {
-          Text(skill.name).font(.headline)
-          if !skill.description.isEmpty { Text(skill.description).font(.footnote) }
-          if loader.loading { ProgressView("Loading skill content") }
-          if let error = loader.error { ErrorBanner(message: error) }
-          Button("Reload skill") { Task { await load() } }.disabled(loader.loading)
-        }
-        if let value = loader.value {
-          Section("Skill content") {
-            HermesAutomationDocument(text: value.content.isEmpty ? "This skill has no content." : value.content)
-            if value.truncated { Text("Preview truncated.").foregroundStyle(Palette.danger) }
+          Text(skill.displayTitle).font(.headline)
+          if !skill.description.isEmpty {
+            Text(skill.description).font(.footnote).foregroundStyle(Palette.muted)
           }
+        }
+        Section("Skill content") {
+          LearningDocumentView(
+            text: skill.bodyMarkdown.isEmpty ? "This skill has no content." : skill.bodyMarkdown
+          )
         }
       }.householdListBackground().accessibilityIdentifier("automation.skillReader")
         .navigationTitle("Installed skill").navigationBarTitleDisplayMode(.inline)
         .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } } }
-        .task { loader.lifetime.appear(); await load() }
-        .onDisappear { loader.lifetime.disappear() }
-    }
-  }
-  @MainActor private func load() async {
-    await loader.load(store, control: control, suffix: "/skills/content?name=\(APIClient.component(skill.name))") { next in
-      guard next.name == skill.name else { throw APIError(message: "The returned skill did not match this request.", status: 502) }
     }
   }
 }
 
-private struct HermesSkillReview: View {
-  var control: HermesAutomationControls
-  var pending: HermesPendingSkill
+private struct LearningProposalReview: View {
+  var control: LearningControls
+  var proposal: LearningRevision
   @Environment(AppStore.self) private var store
   @Environment(\.dismiss) private var dismiss
-  @State private var loader = HermesLearningLoader<HermesSkillDiff>()
-  private var available: Bool { control.value?.skills.pending.contains { $0.id == pending.id } == true }
-  private var disabled: Bool { control.disabled || !store.connected || loader.loading || loader.needsReload || !available }
+  @State private var lifetime = LearningLifetime()
+
+  private var available: Bool {
+    control.value?.pending.contains { $0.id == proposal.id } == true
+  }
+  private var disabled: Bool {
+    control.disabled || !store.connected || !available
+  }
+
   var body: some View {
     NavigationStack {
       Form {
-        HermesAutomationStatus(control: control)
+        LearningStatusSection(control: control)
         Section {
-          Text(pending.summary.isEmpty ? pending.id : pending.summary).font(.headline)
-          Text(hermesSkillSource(pending.origin)).font(.caption).foregroundStyle(Palette.muted)
-          if loader.loading { ProgressView("Loading pending diff") }
-          if let error = loader.error { ErrorBanner(message: error) }
-          if !available { Text("This change is no longer pending. Refresh status to check the current list.").foregroundStyle(.secondary) }
-          if loader.needsReload { Text("Reload and review the current diff before making another decision.").font(.footnote) }
-          Button("Reload diff") { Task { await load() } }.disabled(loader.loading || control.busy || !available)
+          Text("\(proposal.targetLabel): \(proposal.name) (\(proposal.action))").font(.headline)
+          if !proposal.reason.isEmpty {
+            Text(proposal.reason).font(.caption).foregroundStyle(Palette.muted)
+          }
+          if !available {
+            Text("This change is no longer pending. Refresh status to check the current list.")
+              .foregroundStyle(.secondary)
+          }
         }
-        if let value = loader.value { diffSection(value) }
-      }.householdListBackground().navigationTitle("Review skill change").navigationBarTitleDisplayMode(.inline)
-        .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() }.disabled(control.busy) } }
-        .interactiveDismissDisabled(control.busy).task { loader.lifetime.appear(); await load() }
-        .onDisappear { loader.lifetime.disappear() }
+        Section("Proposed change") {
+          LearningDocumentView(text: proposal.previewDiff)
+          Button("Approve") { decide(approve: true) }
+            .disabled(disabled)
+            .accessibilityIdentifier("automation.approveSkill")
+          Button("Reject", role: .destructive) { decide(approve: false) }
+            .disabled(disabled)
+            .accessibilityIdentifier("automation.rejectSkill")
+        }
+      }.householdListBackground()
+        .navigationTitle("Review change").navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+          ToolbarItem(placement: .cancellationAction) {
+            Button("Done") { dismiss() }.disabled(control.busy)
+          }
+        }
+        .interactiveDismissDisabled(control.busy)
+        .task { lifetime.appear() }
+        .onDisappear { lifetime.disappear() }
     }
   }
-  private func diffSection(_ value: HermesSkillDiff) -> some View {
-    Section("Pending diff") {
-      HermesAutomationDocument(text: value.diff.isEmpty ? "No textual diff." : value.diff)
-      if value.truncated {
-        Text("The diff is truncated. Review the full change before approving.").foregroundStyle(Palette.danger)
-      }
-      Button("Approve change") { decide(.approve) }
-        .disabled(disabled || value.truncated)
-        .accessibilityIdentifier("automation.approveSkill")
-      Button("Reject change", role: .destructive) { decide(.reject) }.disabled(disabled)
-    }
-  }
-  @MainActor private func load() async {
-    await loader.load(store, control: control, suffix: "/skills/pending/\(APIClient.component(pending.id))") { next in
-      guard next.id == pending.id else { throw APIError(message: "The returned diff did not match this request.", status: 502) }
-    }
-  }
-  private func decide(_ choice: HermesSkillDecision.Choice) {
-    guard !disabled, let value = loader.value, let input = value.decision(choice) else { return }
-    let current = loader.lifetime.current
+
+  private func decide(approve: Bool) {
+    guard !disabled else { return }
+    let current = lifetime.current
     Task {
-      let changed = await control.changeOK(store, "/skills/pending/\(APIClient.component(value.id))", input, current: current)
+      let changed = await control.decideProposal(store, revisionId: proposal.id, approve: approve, current: current)
       guard current(), control.isCurrent(store) else { return }
-      if changed { dismiss() } else { loader.needsReload = true }
+      if changed { dismiss() }
     }
   }
 }
 
-private struct HermesAutomationDocument: View {
+private struct LearningDocumentView: View {
   var text: String
   var body: some View {
     ScrollView(.horizontal) {

@@ -856,7 +856,8 @@ const runtime = {
   close: async () => {},
 } satisfies Runtime;
 
-const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const uuid =
+  /^((?:skl|srev|mem|mrev)_)?([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
 /** Replaces values that differ per run. The frozen clock already fixes server timestamps. */
 function normalize(value: unknown, seen = new Map<string, string>()): unknown {
   if (Array.isArray(value)) return value.map((item) => normalize(item, seen));
@@ -869,10 +870,17 @@ function normalize(value: unknown, seen = new Map<string, string>()): unknown {
           : normalize(item, seen),
       ]),
     );
-  if (typeof value === "string" && uuid.test(value) && !ourIds.has(value)) {
-    if (!seen.has(value))
-      seen.set(value, `00000000-0000-4000-8000-${String(seen.size + 1).padStart(12, "0")}`);
-    return seen.get(value);
+  if (typeof value === "string" && !ourIds.has(value)) {
+    const match = uuid.exec(value);
+    if (match) {
+      const prefix = match[1] ?? "";
+      if (!seen.has(value))
+        seen.set(
+          value,
+          `${prefix}00000000-0000-4000-8000-${String(seen.size + 1).padStart(12, "0")}`,
+        );
+      return seen.get(value);
+    }
   }
   return value;
 }
@@ -1162,6 +1170,52 @@ it("keeps the server responses the iOS app decodes in sync with the committed co
       revision: "a".repeat(64),
       entries: [{ id: "b".repeat(64), text: "The household prefers vegetarian dinners." }],
     });
+
+    const initialSkill = store.memory.proposeSkillEdit(
+      "household",
+      {
+        op: "create",
+        slug: "meal-planning",
+        title: "Meal planning",
+        description: "Weekly dinner rotation.",
+        body: "# Meal planning\nPlan five vegetarian dinners.",
+      },
+      { reason: "Seed meal planning skill", origin: "bot" },
+    );
+    if (initialSkill.status !== "pending") throw new Error("Expected pending initial skill");
+    store.memory.approve("household", initialSkill.revision.id, "user:local-one");
+    const pendingSkill = store.memory.proposeSkillEdit(
+      "household",
+      {
+        op: "update",
+        slug: "meal-planning",
+        body: "# Meal planning\nPlan five vegetarian dinners and check pantry staples.",
+      },
+      { reason: "Include pantry check before building the list", origin: "learning" },
+    );
+    if (pendingSkill.status !== "pending") throw new Error("Expected pending skill update");
+    const proposalId = pendingSkill.revision.id;
+    await record("learning", "GET", "/api/bots/household/learning");
+    await record("learning-settings", "PUT", "/api/bots/household/learning/settings", {
+      autoApply: false,
+    });
+    await record(
+      "learning-approve",
+      "POST",
+      `/api/bots/household/learning/proposals/${proposalId}/approve`,
+      {},
+    );
+    fixtures.get("learning-approve")!.request =
+      "POST /api/bots/household/learning/proposals/normalized-revision/approve";
+    await record("learning-revisions", "GET", "/api/bots/household/learning/revisions");
+    await record(
+      "learning-undo",
+      "POST",
+      `/api/bots/household/learning/revisions/${proposalId}/undo`,
+      {},
+    );
+    fixtures.get("learning-undo")!.request =
+      "POST /api/bots/household/learning/revisions/normalized-revision/undo";
 
     await record("search", "GET", "/api/search?q=dinner");
     await record("history", "GET", "/api/bots/household/history/session-household?offset=0");

@@ -4,9 +4,16 @@ import XCTest
 private struct Envelope<T: Decodable>: Decodable { var request: String; var response: T }
 private typealias Check = @MainActor (Data) throws -> Void
 /// Decodes a fixture's response through the app's own decoding path, then runs `verify`.
-@MainActor private func check<T: Decodable>(_ type: T.Type, _ verify: @escaping @MainActor (T) throws -> Void) -> Check {
+@MainActor private func check<T: Decodable>(
+  _ type: T.Type,
+  request expectedRequest: String? = nil,
+  _ verify: @escaping @MainActor (T) throws -> Void
+) -> Check {
   { data in
     let envelope: Envelope<T> = try APIClient.decode(data, from: "fixture")
+    if let expectedRequest {
+      XCTAssertEqual(envelope.request, expectedRequest)
+    }
     try verify(envelope.response)
   }
 }
@@ -95,6 +102,30 @@ private typealias Check = @MainActor (Data) throws -> Void
       XCTAssertEqual(state.updatedDate, Date(timeIntervalSince1970: 1790856000)); XCTAssertEqual(state.rows[0].color, "#FF9800")
       XCTAssertEqual(state.header(stale: false).text, "2 active"); XCTAssertEqual(state.header(stale: false).attention, " · 1 needs you")
       XCTAssertEqual(state.compactLabel(stale: false), "Approval")
+    },
+    "learning": check(LearningOverview.self, request: "GET /api" + LearningControls(botId: "household").path) {
+      XCTAssertFalse($0.settings.autoApply)
+      XCTAssertEqual($0.skills.map(\.slug), ["meal-planning"])
+      XCTAssertEqual($0.skills.first?.status, "active")
+      XCTAssertEqual($0.pending.map(\.name), ["meal-planning"])
+      XCTAssertEqual($0.pending.first?.action, "update")
+      XCTAssertEqual($0.pending.first?.targetLabel, "Skill")
+    },
+    "learning-settings": check(LearningSettings.self, request: "PUT /api" + LearningControls(botId: "household").path + "/settings") {
+      XCTAssertFalse($0.autoApply)
+      XCTAssertGreaterThan($0.skillCountBudget, 0)
+    },
+    "learning-approve": check(LearningDecisionResponse.self, request: "POST /api" + LearningControls(botId: "household").path + "/proposals/normalized-revision/approve") {
+      XCTAssertEqual($0.revision.status, "applied")
+      XCTAssertEqual($0.revision.name, "meal-planning")
+    },
+    "learning-revisions": check(LearningRevisionList.self, request: "GET /api" + LearningControls(botId: "household").path + "/revisions") {
+      XCTAssertGreaterThanOrEqual($0.revisions.count, 2)
+      XCTAssertEqual($0.revisions.first?.name, "meal-planning")
+    },
+    "learning-undo": check(LearningDecisionResponse.self, request: "POST /api" + LearningControls(botId: "household").path + "/revisions/normalized-revision/undo") {
+      XCTAssertEqual($0.revision.action, "undo")
+      XCTAssertEqual($0.revision.status, "applied")
     },
     "live-activity-register": check(EmptyResponse.self) { XCTAssertEqual($0.ok, true) },
     "group-context": check(GroupContextSaved.self) {

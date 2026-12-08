@@ -601,7 +601,7 @@
         body = [:]
       }
       if requestData.isEmpty { requestData = URLProtocol.property(forKey: "fixtureUploadBody", in: request) as? Data ?? Data() }
-      if Self.designFixture?["screen"] as? String == "work", path.hasPrefix("/api/bots/"), path.contains("/automation"), !requestData.isEmpty {
+      if Self.designFixture?["screen"] as? String == "work", path.hasPrefix("/api/bots/"), path.contains("/learning"), !requestData.isEmpty {
         precondition((try? JSONSerialization.jsonObject(with: requestData)) is [String: Any], "Work request body must be a JSON object")
       }
       if path == "/api/events", let room = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "group" })?.value {

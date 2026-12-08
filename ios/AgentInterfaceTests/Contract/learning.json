@@ -1,0 +1,56 @@
+{
+  "request": "GET /api/bots/household/learning",
+  "response": {
+    "settings": {
+      "autoApply": false,
+      "memoryCharBudget": 12000,
+      "skillCountBudget": 40,
+      "lastPrunedAt": null
+    },
+    "entries": [],
+    "skills": [
+      {
+        "id": "skl_00000000-0000-4000-8000-000000000001",
+        "slug": "meal-planning",
+        "title": "Meal planning",
+        "description": "Weekly dinner rotation.",
+        "bodyMarkdown": "# Meal planning\nPlan five vegetarian dinners.",
+        "status": "active",
+        "version": 1,
+        "createdAt": "2026-10-01T12:00:00.000Z",
+        "updatedAt": "2026-10-01T12:00:00.001Z"
+      }
+    ],
+    "pending": [
+      {
+        "id": "srev_00000000-0000-4000-8000-000000000002",
+        "target": "skill",
+        "itemId": "skl_00000000-0000-4000-8000-000000000001",
+        "name": "meal-planning",
+        "version": 2,
+        "action": "update",
+        "status": "pending",
+        "previous": {
+          "status": "active",
+          "text": "# Meal planning\nPlan five vegetarian dinners.",
+          "title": "Meal planning",
+          "description": "Weekly dinner rotation."
+        },
+        "next": {
+          "status": "active",
+          "text": "# Meal planning\nPlan five vegetarian dinners and check pantry staples.",
+          "title": "Meal planning",
+          "description": "Weekly dinner rotation."
+        },
+        "reason": "Include pantry check before building the list",
+        "sourceTaskId": null,
+        "actor": "learning",
+        "createdAt": "2026-10-01T12:00:00.002Z",
+        "decidedAt": null,
+        "decidedBy": null,
+        "undoes": null,
+        "undoneBy": null
+      }
+    ]
+  }
+}
