@@ -97,18 +97,16 @@ page: only the `N` turns before that message, with their own `files`, and `earli
 `earlierFiles` counted from the page's start. The answer then names it in `before`, and
 a client puts the page in front of what it holds. A message the history no longer has
 answers the latest page without `before`, as an unknown `start` does. `before` with
-`start` is a 400. The web client and the iOS build that ships `before` read earlier pages this way; older iOS builds keep asking `start=&turns=`, which is still served. A client that sends `before` needs a server that has it: an older server ignores the unknown query and answers the latest page without `before`, which a client reads as a lost message. Every read also returns `version`, the
+`start` is a 400. Every read also returns `version`, the
 structural version of the conversation when the read began, which orders it
 against `?inflight=3` turn events (below). `GET /api/bots/:id/events` is a server-sent
 event stream for the same readers: each `change` message means the
 conversation may have changed, so refetch it, and refetch after any reconnect.
 It sends a `ping` event every 25 seconds and ends when the session does.
 Every event stream, this one and `GET /api/events` with or without `?group=`, takes
-`?ping=10`: it then sends `event: ping` with `data: 10` as it opens and every 10
-seconds after, naming the interval in seconds. The web client opts in and treats 25
-seconds without any event as a dead connection. Without the parameter, or with any
-other value, pings are `data: ping` every 25 seconds, as before, so the iOS app and
-older clients see the same stream.
+`?ping=10`: it then sends `event: ping` with `data: 10` on open and every 10
+seconds after (the web client treats 25 seconds without any event as dead). Without `?ping=10`,
+pings are `data: ping` every 25 seconds.
 Conversation reads carry a diagnostic `Server-Timing` header. It is never part
 of the body or its ETag.
 
@@ -163,21 +161,9 @@ other value leaves out what could not be tied to the send's run:
 
 A send answered after its deadline or a disconnect is logged at the answer
 with that `ended` value and no moments. A rejected send logs nothing.
-Sends whose turn finishes before any read lands in it, which is a reply shorter
-than an open chat's read, have no `firstFrameMs`; with no chat open, no live event
-is written and `firstLiveMs` is missing too. Count each kind of unmeasured send by
-grouping on `ended`, and count missing moments separately:
-
-```sh
-journalctl -u <app service> -o cat | jq -r 'select(.sendTiming) | .sendTiming.ended' | sort | uniq -c
-journalctl -u <app service> -o cat | jq -c 'select(.sendTiming) | .sendTiming
-  | {ended, frame: (.firstFrameMs != null), live: (.firstLiveMs != null)}' | sort | uniq -c
-```
-
-The message names the `ended` value: `Send timing` when measured, otherwise
-`Send timing:` and the reason. The line never carries message text. The app logs
-at `info` by default ([Hosting](Hosting.md#logs-and-health)).
-Read the lines on the host with
+Sends whose turn finishes before an open chat reads it have no `firstFrameMs` (and no `firstLiveMs` if no chat is open).
+The message is `Send timing` when measured, otherwise `Send timing:` plus the reason, and never carries message text.
+Logged at `info` ([Hosting](Hosting.md#logs-and-health)); inspect with
 `journalctl -u <app service> -o cat | jq -c 'select(.sendTiming) | .sendTiming'`.
 
 Clients may opt in with `/api/bots/:id/events?inflight=1`. Token, reasoning,
@@ -204,65 +190,33 @@ Structural events still send `data: change`, meaning refetch. Clients fetch on
 stream open and reconnect; the server sends no initial notice. Streams without the parameter retain their
 one-change-per-second streaming cadence.
 
-`?inflight=2` opts in to the same stream with growth sent as deltas, so a long
-reply is not resent whole every 250 ms. It keeps the same 250 ms between updates. Older iOS builds from before turn events use it, and so do web bundles
-cached from before the web client moved to `?inflight=3`. `?inflight=1` is unchanged
-and stays served, because iOS builds released before the iOS app moved to
-`?inflight=2` and older cached web bundles still use it. A `?inflight=2` stream
-sends the first `event: inflight` whole and then, while the same reply only grows, `event:
-inflight-delta` with JSON `{botId, messageId, baseTextLength, baseReasoningLength,
-appendText?, appendReasoning?, activity, toolCalls?}`. The lengths count UTF-16
-code units of the `message.text` and `message.reasoning` the stream last sent, an
-absent `reasoning` counting as zero. Append the suffixes to the live reply you
-hold, replace `activity`, and replace `toolCalls` only when the event carries it.
-An event that sends nothing new is omitted. The server sends the update as a whole
-`inflight` event instead of a delta when the message `id` changed, when text or
-reasoning changed any way except by growing at the end, when any other message
-field changed, after any `data: change` notice, and on a new stream. Later growth
-of that reply may be sent as deltas on the whole event's text and reasoning. Deltas are
-computed on the redacted reply, so redaction applies exactly as for `?inflight=1`.
-If a delta's `messageId` or base lengths do not match the reply you hold, or you
-hold none, discard it, refetch the conversation and reconnect the stream, which
-restarts from a whole event. Swift's `String.count` counts characters, so the iOS
-app compares `utf16.count`. The iOS app also drops the reply it holds when it cannot
-decode a whole event, so the next delta reconnects. Its first reconnect after a
-refused delta is immediate; while no delta applies between refusals, each further
-one waits 3 seconds longer, up to 30. A server that predates `?inflight=2` treats it
-as no opt-in and sends only change notices, which clients already handle.
+`?inflight=2` opts in to delta growth on the same 250 ms cadence so long replies are not resent
+whole. The stream sends the first `event: inflight` whole and then, while the same reply only
+grows, `event: inflight-delta` with JSON `{botId, messageId, baseTextLength, baseReasoningLength,
+appendText?, appendReasoning?, activity, toolCalls?}` (UTF-16 code units on the redacted reply;
+absent `reasoning` counts as 0). Append suffixes to the held live reply, replace `activity`, and
+replace `toolCalls` only when present; empty updates are omitted. The server sends a whole
+`inflight` event instead when `message.id` changes, text/reasoning changes other than appending,
+another message field changes, after `data: change`, or on a new stream. If a delta's `messageId`
+or UTF-16 base lengths do not match the held reply (Swift compares `utf16.count`), discard it,
+refetch, and reconnect (iOS reconnects immediately once, then backs off by +3 s up to 30 s while
+no delta applies).
 
-On every `?inflight=` stream, a client that has not yet read what the server wrote,
-past the socket's buffer, gets no live update until it has. The next one then
-carries everything since the last it got: the whole reply on `?inflight=1`, and on
-`?inflight=2` and `?inflight=3` a delta based on what it last received, so a slow
-connection never makes the server hold an unbounded queue of updates.
+On every `?inflight=` stream, backpressure drops intermediate live updates until the socket
+drains; the next update sends everything since the last received state (whole on `?inflight=1`,
+delta on `?inflight=2`/`3`) so queues stay bounded.
 
-`?inflight=3` opts in to turn events, so a reply keeps streaming across tool calls
-without waiting for a refetch. Both the web client and the iOS app use it. `?inflight=1` and
-`?inflight=2` are unchanged, so older iOS builds and cached web bundles are not
-affected. A server that predates `?inflight=3` treats it as no opt-in and sends
-only change notices.
+`?inflight=3` opts in to turn events (used by web and iOS) so replies keep streaming across tool
+calls without waiting for a client refetch. After structural turn changes (tool finish, progress
+line, turn start), the server performs one shared turn-window read for all `?inflight=3` streams
+on that assistant (at most one in flight, one queued, none if no `?inflight=3` stream is open)
+without delaying client reads.
 
-On `?inflight=1` and `?inflight=2` streams, live replies stop after each change to
-the turn's structure, such as a tool finishing, a progress line or a turn starting,
-until a client's refetch lets the server rebuild the reply. On a `?inflight=3`
-stream the server reads the running turn itself after each such change: once for
-all of an assistant's `?inflight=3` streams, with at most one read on its way and
-one queued, and never while no such stream is open. Its read is the turn's own
-window, from the turn's first message. Only `?inflight=3` streams see that read:
-`?inflight=1` and `?inflight=2` streams open beside them still get a live reply
-only once a client's own read has rebuilt it, and the server's read never delays
-or repeats a client's read.
-
-A `?inflight=3` stream does not send the change notice for a change its turn event carries whole: a tool
-finishing or a progress line saved. It holds the notice until the turn event that reaches that change goes, and
-drops it then, so the client does not read the conversation again for what the event already holds. If the read
-does not land, or lands with no live reply to send, the notice is released at once or after 1.5 seconds, as it did before.
-A released notice still goes through the stream's one-notice-a-second limit, so one that follows another by less than a
-second waits out the rest of it: the worst case, no read landing, is about 2.5 seconds after the change.
-Every other change still sends its notice at once, whatever else it carries: a turn starting or ending, an
-approval or any other request, an error. A turn event's `messages` carry the files of the saved rows, and both the
-web client and the iOS app add them to their file list, which a read otherwise builds. `?inflight=1` and `?inflight=2` streams
-get every notice as before.
+A `?inflight=3` stream suppresses `data: change` notices covered by its turn event (tool finish
+or saved progress line), releasing the notice after 1.5 s (subject to the 1/s limit) if the read
+fails or yields no live reply. All other structural changes (turn start/end, approvals/requests,
+errors) emit `data: change` immediately. Turn `messages` carry file references so clients merge
+them into their file list.
 
 Each whole live reply then arrives as `event: turn` with JSON `{botId, version,
 messages, after?, message, activity, toolCalls}`:
@@ -351,9 +305,7 @@ every MCP server configured for the profile, enabled or not, so settings can off
 them as switches. Fetch detail before initializing a settings form or
 resending configuration during a model change. Model fallback from profile
 configuration is also available in detail. Without `roster=lean`, both list
-routes retain full configuration for native build 5 and cached web bundles.
-Build 5 can decode missing fields, but its settings form treats them as empty
-and can erase saved configuration. It must receive the full default roster.
+routes return full configuration.
 
 While the runtime cannot be reached, bootstrap lists the server's last roster with
 every row marked `activity: "disconnected"` in the lean roster; the full roster's
@@ -394,9 +346,7 @@ checks within about a second instead. Every connection also gets one `groups` no
 once its catalog is known: at once when the server already has a starting point, or
 when its first check lands. Fetch on that notice rather than on connect, which would
 read twice. Notices sent while disconnected are lost, and the connect notice covers
-them. Fetch on foreground as well. A fallback
-poll of about 5 minutes covers a missed notice; older servers send no `groups`
-events, so keep a 30-second poll for them.
+them. Fetch on foreground as well, with a ~5-minute fallback poll for missed notices.
 
 `GET /api/events?group=ROOM_ID` also watches one group chat. The server checks the
 room like `GET /api/groups/:id`, answering 404 for a room the person cannot see,
@@ -414,8 +364,7 @@ may hold 8 room-watching streams at once across tabs and devices, and the server
 watches at most 24 rooms for the household. A watch beyond either limit answers
 429 with an `error` message before the stream opens; close the stream when the
 room leaves the screen, and rely on the fallback poll until a retry succeeds.
-Keep a slow fallback poll, such as every 30 seconds, for older servers and
-missed notices; they ignore `group` and send no `group` events.
+Keep a 30-second fallback poll for missed notices.
 
 A personal assistant with a recorded owner is private to that owner. For anyone
 else it does not exist: lists such as `/api/bots`, bootstrap, Today, search, saved
@@ -653,10 +602,6 @@ person decides whether to send again, and anything else means not sent yet.
 
 ## Approval scopes, recommended answers and steering
 
-<!-- Workstream B: approval scopes, the decline handoff, recommended answers and the steering label. -->
-
-Every field below is additive. A client that ignores them keeps today's behavior.
-
 **Approval choices.** A pending `Approval` may carry `choices`, the choices
 offered for that request in order (`once`, `session`, `always`, `deny`), plus
 `patterns`, the pattern keys a session or always grant covers (such as
@@ -874,9 +819,9 @@ Web and native clients share these authenticated operations. See
 | `DELETE /api/bots/:id/memory/:target`                                | `{ "revision": "SHA256", "entryId": "EXISTING_ID" }`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | `POST /api/bots/:id/voice/transcribe`                                | Multipart `audio` field, maximum 8 MiB; returns a reviewable transcript                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `POST /api/bots/:id/voice/speak`                                     | `{ "messageId": "COMPLETED_ASSISTANT_MESSAGE_ID" }`; returns a private, single-use audio URL                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| `PUT /api/bots/:id/voice`                                            | `{ "voice": "marin" }`, one of `alloy`, `ash`, `ballad`, `coral`, `echo`, `sage`, `shimmer`, `verse`, `marin`, `cedar`; returns `{ "voice" }`. A bot's `voice` is absent until chosen, which means `marin`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| `POST /api/bots/:id/talk/session`                                    | No body. Needs the `liveVoice` capability. Returns `{ "clientSecret", "expiresAt", "model", "voice" }` with `Cache-Control: no-store`; 429 for a second start within five seconds or past 20 an hour; 409 with the reason when live voice is unavailable; 503 when the voice provider is unavailable                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| `POST /api/bots/:id/talk/ask`                                        | `{ "requestId": "UUID", "request": "SPOKEN_TEXT", "heard"?: ["PROGRESS_LINE_ID"] }`; sends it as the caller's message and waits up to 20 seconds. Returns `{ "state": "done"                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           | "working" | "needsApproval" | "needsAnswer" | "interrupted" | "refused", "text"?, "progress"?: { "ids": [...], "text": "..." } }`. Repeat the same request ID while the state is `working`, `needsApproval`or`needsAnswer`; it never sends twice. A `working`answer returns early, before the 20 seconds, when the assistant has written a progress line (see **Progress lines** above) for this request's turn that`heard`does not name.`progress.ids`names every such new line, so add them all to`heard`on the next ask, and`progress.text`is the newest as plain words of at most 280 characters, ready to say aloud. When the answer is already there, only the answer returns.`heard` takes at most 500 IDs of at most 512 characters (keep the newest 500), and the server keeps no record of it. A request's lines are those between its message and the next person's message in its run, so a steer does not repeat an earlier request's line |
+| `PUT /api/bots/:id/voice`                                            | `{ "voice": "marin" }`, any OpenAI or xAI Grok voice in [src/shared/voice.ts](../src/shared/voice.ts); returns `{ "voice" }`. Absent `voice` defaults to `marin`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| `POST /api/bots/:id/talk/session`                                    | No body. Needs the `liveVoice` capability. Returns `{ "clientSecret", "expiresAt", "model", "voice", "provider"?, "wsUrl"?, "sessionUpdate"?, "sessionUpdateJson"? }` with `Cache-Control: no-store`; 429 for a second start within five seconds or past 20 an hour; 409 with the reason when live voice is unavailable; 503 when the voice provider is unavailable                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `POST /api/bots/:id/talk/ask`                                        | `{ "requestId": "UUID", "request": "SPOKEN_TEXT", "heard"?: ["PROGRESS_LINE_ID"] }`; sends it as the caller's message and waits up to 20 seconds. Returns `{ "state": "done" \| "working" \| "needsApproval" \| "needsAnswer" \| "interrupted" \| "refused", "text"?, "progress"?: { "ids": [...], "text": "..." } }`. Repeat the same request ID while the state is `working`, `needsApproval`, or `needsAnswer`; it never sends twice. A `working` answer returns early when a new progress line exists for this request's turn not in `heard`; `progress.ids` lists all new IDs to append to `heard` (max 500 IDs, max 512 chars each; server stores none) and `progress.text` is the newest line (max 280 chars). When the answer exists, only the answer returns. Lines are scoped between the request's message and the next user message in the run                                                                                                                                                                             |
 | `GET` or `PUT /api/bots/:id/messages/:messageId/cards/:cardId/state` | `{ "checkedIds": ["ITEM_ID"], "notes": { "ITEM_ID": "PERSONAL_NOTE" } }`, private to the caller                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `GET /api/routines/templates`                                        | Routine recipes                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `POST /api/routines/preview`                                         | `{ "botId": "ID", "schedule": "CRON_OR_NATIVE_SCHEDULE" }`; actual timezone and upcoming runs                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
@@ -903,104 +848,45 @@ the person speaks over the voice.
 
 ### Saving preferences
 
-`PATCH /api/preferences` takes two kinds of body, and its `Content-Type` header says
-which. The server never infers the kind from the fields a body holds.
+`PATCH /api/preferences` selects merge-patch vs whole-object semantics strictly from `Content-Type`:
 
-| `Content-Type`                 | Kind                                        | A field the body leaves out                                                                                                                                                                                                                                                                                                                                                                           |
-| ------------------------------ | ------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `application/merge-patch+json` | Partial save, a JSON Merge Patch (RFC 7396) | Keeps its saved value.                                                                                                                                                                                                                                                                                                                                                                                |
-| `application/json`             | Whole object, as released clients send      | Is cleared, except `modelFavorites`, `startPage`, `chatStyle`, `ownBubble`, `notifications`, `hiddenRoutineRuns` and `mainSuggestionDismissed`, which keep their saved values. `presentation`, `theme`, `favorites`, `sections` and `followBots` are required. `mainBotId` and `checkIns` keep their saved values whatever the body holds. A `modelFavorites` the body sends replaces the saved list. |
+| `Content-Type`                 | Kind                                      | A field the body leaves out                                                                                                                                                                                                                                                          |
+| ------------------------------ | ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `application/merge-patch+json` | Partial save, JSON Merge Patch (RFC 7396) | Keeps its saved value.                                                                                                                                                                                                                                                               |
+| `application/json`             | Whole object                              | Cleared, except `modelFavorites`, `startPage`, `chatStyle`, `ownBubble`, `notifications`, `hiddenRoutineRuns`, and `mainSuggestionDismissed` (kept). `presentation`, `theme`, `favorites`, `sections`, and `followBots` are required. `mainBotId` and `checkIns` are always ignored. |
 
-A partial save follows these rules:
+Partial save rules (`application/merge-patch+json`, supported on this route only):
 
-- Each field it sends replaces the saved one. A list (`favorites`, `sections`,
-  `followBots`, `hiddenRoutineRuns`) replaces the saved list whole, so send the full
-  list. Two devices that change different fields from stale copies both keep their
-  change. Two devices that change the same list each send their whole copy, and the
-  later save wins. That narrower overwrite is accepted, and it can bring back an item
-  another device deleted: a device whose copy predates the deletion still offers the
-  item, and a change made there saves the list with the item in it again, such as a
-  deleted section returning with an assistant moved into it. Nothing on the server
-  refuses a list built on an older copy yet.
+- Each supplied field replaces the saved value; list fields (`favorites`, `sections`,
+  `followBots`, `hiddenRoutineRuns`) replace the whole list (last write wins per field).
 - `null` clears `defaultBotId`, `startPage`, `chatStyle`, `ownBubble`, `notifications`,
-  `hiddenRoutineRuns` or `mainSuggestionDismissed`. `null` for `presentation`, `theme`,
-  `favorites`, `sections` or `followBots` answers 400 with the field in
-  `details[].path`.
-- `notifications` merges key by key. A key it sends replaces the saved one,
-  `"quietStart": null` and `"quietEnd": null` clear the quiet hours, and a key it leaves
-  out keeps the saved one. The merged settings must still be whole and valid: a
-  `timezone`, a `batchMinutes` from 0 to 60, and both quiet times or neither, which
-  differ. Otherwise the answer is 400 with `["notifications"]` or
+  `hiddenRoutineRuns`, or `mainSuggestionDismissed`. `null` on `presentation`, `theme`,
+  `favorites`, `sections`, or `followBots` returns 400 with `details[].path`.
+- `notifications` merges key by key (`"quietStart": null` / `"quietEnd": null` clear quiet hours;
+  omitted keys stay). The merged result must remain valid (`timezone`, `batchMinutes` 0–60, both
+  distinct quiet times or neither), else 400 with `["notifications"]` or
   `["notifications", "<key>"]` in `details[].path`.
-- A partial save ignores `mainBotId`, `checkIns` and `modelFavorites`. Change them with
-  `PUT /api/preferences/main`, `PUT /api/preferences/check-ins` and
-  `PUT /api/preferences/models`. Both kinds of save drop a top-level key the server
-  does not know. An unknown key inside a `hiddenRoutineRuns` entry answers 400.
-- The body must be a JSON object. The server validates every value it holds as a whole
-  save would, and any 400 saves nothing.
-- The answer is the whole `Preferences` as saved and as the caller may see them. Put it
-  on screen.
-- This is the only route that accepts `application/merge-patch+json`. Send it nowhere
-  else.
-- The merge patch parser refuses an empty body with 400 `FST_ERR_CTP_EMPTY_JSON_BODY`,
-  and malformed JSON or a `__proto__` or `constructor.prototype` key with 400
-  `FST_ERR_CTP_INVALID_JSON_BODY`.
+- `mainBotId`, `checkIns`, and `modelFavorites` are ignored (use `PUT /api/preferences/main`,
+  `PUT /api/preferences/check-ins`, and `PUT /api/preferences/models`). Unknown top-level keys are
+  dropped; unknown keys inside `hiddenRoutineRuns` return 400.
+- Body must be a JSON object; empty body returns 400 `FST_ERR_CTP_EMPTY_JSON_BODY`, malformed JSON
+  or `__proto__`/`constructor.prototype` returns 400 `FST_ERR_CTP_INVALID_JSON_BODY`. Any 400
+  saves nothing. Success returns the full visible `Preferences`.
 
-The client sends only the fields the person changed, one save at a time:
+Client queue invariants:
 
-- **Every screen shows one copy:** the preferences the server last answered, with the
-  patches still waiting or in flight laid over them in order. Home, Settings, an
-  assistant's details and every other screen read that copy, so a tap always lands on
-  what the queue builds on. Do not keep a screen's own draft beside it.
-- **Build each patch once, when the person taps,** on that copy, and put the result on
-  screen at once. Do not run the edit again later. "Move this assistant to that
-  section", "append this pin" and "swap these two rows" give a different result on a
-  different list. An edit that finds nothing to change, such as a move into a section
-  that is no longer there, sends nothing and tells the person.
-- **Send the patch as it was built.** Never recompute it when its turn comes.
-- **Put each answer on screen** with the patches still waiting laid over it. It is the
-  new copy the next edit builds on.
-- **When a save is refused,** take its patch out of that overlay and tell the person
-  wherever they are, in place of any "done" notice it contradicts. Still send the
-  patches behind it as built. A later patch that names the same field carries the value
-  worked out for that later edit on a screen that showed the refused change. That value
-  may repeat the refused change, as a list edit built on it does, which is then refused
-  again if the value was invalid. It may instead replace it: picking Dark, then Light
-  while Dark waits, saves Light whatever happens to Dark. A later patch that names other
-  fields leaves the refused field as the server has it, so a refused Dark followed by a
-  chat style save ends at the server's Light theme with the new chat style.
-- **A lost answer** looks like a refusal to the client, but the server may have stored
-  the change. A later patch that names the same field saves the value worked out for
-  that later edit, which may repeat the lost change or replace it. One that names other
-  fields leaves the stored value alone, and its answer brings it back on screen.
-- **Drop the preferences of any bootstrap read that overlapped a save,** even one that
-  arrives after the queue has emptied. It may have been read before a save that has
-  since answered. Take the next read that started and finished with no save running.
-- **When the account changes or the person signs out,** drop the patches still waiting
-  without sending them, and ignore the answer to one in flight. That one may still be
-  stored for the account that sent it.
-- **The patch names a field** when the control the person used set it, and when its
-  value differs from the value the edit ran on. A pick can equal what the screen shows
-  while the control still showed the person's earlier copy, so the control's name is
-  what sends it.
-- **Retry is a new tap.** Run the same edit again on the copy the screen shows now and
-  queue its patch; do not resend the refused patch, which was built on an older copy.
-  The web client has no Retry button for these saves: the change leaves the screen, a
-  notice says why, and the person makes it again. A text field that saves when the
-  person leaves it, such as a section name, sends only what the person typed since it
-  last matched the screen. Until they type, it shows the screen's copy, so another
-  device's rename shows there and Back sends nothing. Once a rename is sent, the field
-  lets go of the text: if the rename is refused, the field shows the screen's name again
-  and nothing is sent until the person types again.
+- Show one shared copy everywhere (last server response overlaid with queued/in-flight patches in
+  order). Build each patch once on tap from that copy, send patches sequentially as built, and
+  never recompute them.
+- Send only changed fields, encoding cleared optionals (`defaultBotId`, `quietStart`, `quietEnd`,
+  etc.) as explicit JSON `null` (Swift `Codable` omits `nil` unless encoded explicitly). Never
+  send a partial body as `application/json`.
+- On refusal or failure, drop the failed patch from the overlay, notify the user, and keep sending
+  queued patches behind it (a retry is a fresh tap on current state).
+- Ignore preferences from any bootstrap read that overlapped an in-flight save. On account switch
+  or sign-out, drop queued patches and ignore responses from in-flight saves.
 
-A field the save names says everything about that field, whatever an older copy held.
-A named field the new value lacks goes as `null`. A named `notifications` goes with
-every key the new settings hold, and `null` for `quietStart` and `quietEnd` when they
-are off. Swift's synthesized `Codable` leaves a `nil` optional out, so encode each of
-these as an explicit JSON `null`. Never send a partial body as `application/json`:
-every server reads that as a whole object.
-
-Change the theme and clear the default assistant:
+Examples:
 
 ```http
 PATCH /api/preferences
@@ -1009,8 +895,6 @@ Content-Type: application/merge-patch+json
 {"theme":"dark","defaultBotId":null}
 ```
 
-Pin an assistant and turn the quiet hours off:
-
 ```http
 PATCH /api/preferences
 Content-Type: application/merge-patch+json
@@ -1018,103 +902,32 @@ Content-Type: application/merge-patch+json
 {"favorites":["ranch","creek"],"notifications":{"timezone":"America/Chicago","batchMinutes":0,"quietStart":null,"quietEnd":null}}
 ```
 
-A server from before partial saves has no parser for `application/merge-patch+json`. It
-answers 415 with `{"error":"Unsupported Media Type","code":"FST_ERR_CTP_INVALID_MEDIA_TYPE"}`
-and saves nothing. On a 415 from this route, read `GET /api/bootstrap`, apply the patch
-to its `preferences` by RFC 7396, drop `modelFavorites`, and send the result whole as
-`application/json`. This has the old stale-write window: a value another device saves
-between that read and the write is overwritten with the copy just read. That server
-still keeps the optional fields a whole save leaves out, so a
-cleared `startPage`, `chatStyle`, `ownBubble`, `notifications`,
-`hiddenRoutineRuns` or `mainSuggestionDismissed` stays saved there; a cleared
-`defaultBotId` is cleared. Any other failure is a failed save, as before. The web
-client does this in `savePreferencePatch` in `src/app/use-session.ts`. A client may
-remember the refusal for the server it talks to and skip the first request until that
-server's version changes.
+415 fallback: if a server without merge-patch support returns 415
+`{"error":"Unsupported Media Type","code":"FST_ERR_CTP_INVALID_MEDIA_TYPE"}`, read
+`GET /api/bootstrap`, apply the RFC 7396 patch to its `preferences`, omit `modelFavorites`, and
+send the whole object as `application/json` (see `savePreferencePatch` in `src/app/use-session.ts`).
 
 ### Chat style
 
-`chatStyle` (`"bubbles"` or `"classic"`) and `ownBubble` (`"tint"` or `"solid"`) are
-optional `Preferences` fields; servers before them omit both. Read an absent
-`chatStyle` as `"bubbles"` and an absent `ownBubble` as `"tint"`. They are per person
-and sync to every device like `theme`. `PATCH /api/preferences` answers 400 for any
-other value, with the field's name in `details[].path`. A whole save that leaves them
-out keeps the saved values, so a client that predates them cannot clear them. A partial
-save may clear them with `null`, which reads as the default. A client sends `chatStyle`
-or `ownBubble` only when the person changed it, as [Saving preferences](#saving-preferences)
-says for every field, and only a value it knows. The web client's preference queue
-follows the same rule (`src/app/preference-queue.ts`). A save answered without a value the app sent means the server predates the field; the iOS app says so to the person and shows what the server holds. The web client shows no notice: a tab left open across a server rollback gets the same answer, and its picker goes back to what the server holds.
+`chatStyle` (`"bubbles"` or `"classic"`, default `"bubbles"`) and `ownBubble` (`"tint"` or
+`"solid"`, default `"tint"`) are optional per-person `Preferences` fields. Invalid values return
+400 with the field name in `details[].path`. Whole saves that omit them preserve stored values;
+merge-patch `null` resets to defaults. Clients send them only when changed
+(`src/app/preference-queue.ts`).
 
-In `"bubbles"`, each run of a reply's consecutive prose blocks (paragraphs, lists,
-block quotes and headings) shares one bubble, and every other block (a table, code
-block, image, card or thematic break) stands alone at the column's width. Read the
-reply's top-level blocks only. A paragraph holding only images is an image. A list or
-block quote is prose only while nothing inside it, at any depth, is a fenced or
-indented code block, a card, a table, an image, other media or a thematic break; one
-that holds any of them is a single full-width block, drawn as `"classic"` draws it
-with its list or quote intact, and the prose before and after it still forms bubbles.
-Inline code, links and nested lists keep a list prose. `"classic"` shows replies flat. In both, the person's own bubble fits its text at the trailing
-edge. `"solid"` fills it with the assistant's avatar color under white text; a chat without an
-avatar color uses the tint. Both clients compute the fill the same way, the web in
-`solidFill` (`src/app/bot-tint.ts`) and iOS in `SolidBubble.fill`: cap the color's OKLCH
-lightness at 0.52, keep its hue, reduce its chroma by bisection only as far as sRGB needs,
-round to bytes, and step the lightness down by 0.005 while white text stays under 4.5:1.
-The web sets the result as `--solid-fill` beside `--bot-tint`, so it needs no CSS relative
-color and every browser shows the same fill. `#1084FE` gives `#0066CA`. Both clients'
-tests read the same cases from `ios/AgentInterfaceTests/Vectors/solid-bubble.json`. A solid bubble stays opaque while its message sends, because fading the fill
-under white text takes it below 4.5:1; the tinted bubble fades as before.
+In `"bubbles"`, consecutive top-level prose blocks (paragraphs, lists, block quotes, headings)
+share one bubble, while tables, code blocks, media/images (web; iOS renders images as inline links
+inside prose), cards, and thematic breaks render full-width; `"classic"` renders replies flat.
+Scheduled deliveries always render flat under their "Scheduled" label.
 
-Group chats follow `chatStyle` too; `src/components/GroupChats.tsx` and
-`src/components/collaboration.css` hold the web layout. `"classic"` keeps the log: each
-message is a full-width row with a divider under it, and the person's own rows take the
-`--user` wash. The iOS app's Classic rows are list rows with separators, the person's own
-in the rail color; `GroupConversationView` in `ios/AgentInterface/CollaborationViews.swift`
-holds both of its layouts. In `"bubbles"`:
-
-- Every message keeps its speaker line above its content, as in `"classic"`, a second
-  message in a row from the same speaker included: a 24 pt avatar for an assistant, the
-  name and a "Routine" or "Routine failed" tag on a routine's post, 8 pt apart, then the
-  time 12 pt after them, all 6 pt above the content. The person's own line ("You" and
-  the time) sits at the trailing edge; everyone else's sits at the leading edge. The iOS
-  app makes the line one VoiceOver element, so the name, tag and time are read together
-  right before the message, and at an accessibility text size it puts the time under the
-  name.
-- Every message, a person's included, is laid out by the reply rules above: each run of
-  prose in a bubble, every other block at the column's width. The web caps the bubble at
-  600 pt. The iOS app does so only in regular width, as on a full-screen iPad; in compact
-  width the column is the limit. The person's own bubble has its own limits, below.
-- Everyone else's bubbles, assistants, other household members and routine posts alike,
-  sit at the leading edge with the reply bubble's fill, padding and corners.
-- The person's own bubbles sit at the trailing edge, in the `--user` fill with the reply
-  bubble's padding. They may take 86% of the column, or 16 times the body text's size
-  when that is wider, but never more than the column or 560 pt. A quote holding nested
-  lists indents with the text size, so on a small phone at an accessibility size 86% left
-  its innermost line no room; there the bubble takes the whole row. Their corners mirror a
-  reply's: 18 pt, 8 pt on the trailing side where the bubble meets another piece of the
-  message, and 4 pt at the trailing bottom corner of the message's last bubble. A table
-  or code block of theirs keeps the column's width like anyone else's. Their "In thread
-  with" line and Reply in thread button sit at the trailing edge too.
-  The bar beside a quote in the tinted bubble takes the bubble's secondary text color on
-  iOS, 4.89:1 in light and 5.57:1 in dark. The web draws it in `--line`.
-- Rows lose the divider and the own-row wash, and take 10 pt of padding above and below
-  and 12 pt at the sides. The selected reply keeps its accent wash, outline and leading
-  bar; the iOS app draws the wash and bar without an outline, as its Classic row does.
-  Hand-off lines, the activity list and approvals do not change.
-- A group has no one assistant's color, and any member's color would read as that member
-  speaking, so `"solid"` fills the person's bubbles with the app's green, `#246F59`,
-  which `SolidBubble.fill` returns unchanged (white text at 6.0:1). Its links, underlined
-  on both clients, a quote's text and, on iOS, task boxes are white, so each keeps 6.0:1. The web puts inline
-  code on black at 22% over the fill; iOS draws inline code with no chip, in white. A
-  quote's bar is white at 75%, 4.17:1 against the fill where a mark needs 3:1; white at
-  50% reached 2.74:1. Classic groups have no person's bubble, so `ownBubble` does not
-  change them.
-- Under increased contrast and forced colors every bubble draws a 1 pt edge, as a reply
-  bubble does.
-
-The iOS app draws an image as an inline "Open image" link, not as media, so an image
-there stays prose and can sit inside a bubble. A scheduled delivery that arrives as a person's row is never in a person's bubble on either client: it is flat, full-width Markdown under its "Scheduled" label.
-
-<!-- Main assistant: begin -->
+`"solid"` fills the sender's bubble with the assistant's avatar color (or `#246F59` in group chats,
+or tinted when no avatar color exists) under white text, staying opaque while sending to preserve
+4.5:1 contrast. Both web (`solidFill` in `src/app/bot-tint.ts`, CSS `--solid-fill`) and iOS
+(`SolidBubble.fill`) cap OKLCH lightness at 0.52, bisect chroma into sRGB, and step lightness down
+by 0.005 until white text reaches 4.5:1; shared test cases live in
+[ios/AgentInterfaceTests/Vectors/solid-bubble.json](../ios/AgentInterfaceTests/Vectors/solid-bubble.json)
+(for example `#1084FE` -> `#0066CA`). Group chat layouts live in `src/components/GroupChats.tsx`
+and `GroupConversationView` in `ios/AgentInterface/CollaborationViews.swift`.
 
 ### Main assistant and check-ins
 
@@ -1147,7 +960,6 @@ Pause or Delete, which answer 409 `check_in_managed`. A transcript `message_agen
 handoff or incoming agent envelope may offer the other assistant's chat when its
 `target` or sender names, by ID or name, an assistant in the caller's bootstrap
 `bots`; a comma-separated fan-out names none.
-<!-- Main assistant: end -->
 
 ## Work and learning
 
@@ -1240,9 +1052,8 @@ host alerts, have none. The request sets `apns-collapse-id` to the `tag` when it
 Tags name one notification, so the collapse ID only replaces a repeated delivery
 of the same one. Clearing still matches the payload's `tag`.
 
-Approval requests set `aps.interruption-level` to `time-sensitive`, so they break
-through Focus. The app is signed with the Time Sensitive Notifications entitlement
-from build 15; iOS ignores the level for earlier builds.
+Approval requests set `aps.interruption-level` to `time-sensitive` (requires the Time Sensitive
+Notifications entitlement) so they break through Focus.
 
 Every alert sets `aps.filter-criteria` for the app's Focus filter: the assistant ID,
 `approval:` and the assistant ID for an approval request, or `household` for digests
@@ -1287,7 +1098,6 @@ Share inbox items do. It is never sent for the person.
 
 Grouping and actions are optional: when they would push the payload past 4000
 bytes, the actions go first, then the grouping. IDs over 200 bytes get neither.
-Older app builds ignore the new fields.
 
 ### Badge
 
@@ -1318,9 +1128,7 @@ shows a push only for that account: a push that names another account, or any pu
 while signed out or while a sign-in or sign-out is under way, shows nothing and leaves
 the badge alone. Apart from the seconds a sign-in or sign-out is under way, that is
 a push to a subscription the browser already ended, so a browser that revokes a
-subscription after silent pushes revokes only that one. A
-push without `account`, from an older server, shows as before while someone is signed
-in, and a worker from before this field ignores it. A lone approval also carries `declineToken`, a
+subscription after silent pushes revokes only that one. A lone approval also carries `declineToken`, a
 single-use token valid for an hour that denies that approval for that person.
 Where the browser supports notification actions, the service worker offers Review,
 which opens the chat as a tap does, and Decline, which calls
@@ -1357,8 +1165,6 @@ throttles background pushes and drops them for an app the person force-quit, so
 the app also clears a chat's notifications when it opens. Browsers get no clearing
 push: Safari revokes a Web Push subscription after three pushes that show no
 notification. A browser closes its own notifications for a chat when it opens.
-
-<!-- BEGIN device activity -->
 
 ### Device activity
 
@@ -1404,14 +1210,8 @@ out there first." }` until that session signs out or expires, as switching accou
 on the device does. An `inactive` report keeps the account's hold, and one account's
 `inactive` never ends another's.
 
-The device ID is the only proof of the installation: a random UUID kept on the device,
-never returned to anyone but its own account. A member who copied another member's ID
-off their device could hold it before any session has claimed it, or once that ID's own
-session has signed out or expired. The real device's reports would get the 409 until the
-holder's session ends, so its alerts might arrive as a badge on that device and as alerts
-on the owner's other devices. The alerts still go only to their owner. Reading the ID
-needs the unlocked device, which already gives far more than this, so no separate
-installation credential is issued.
+The device ID is a random installation UUID kept on-device and never returned to other accounts;
+no separate installation credential is issued, and alerts always remain scoped to their owner.
 
 When the person has a device in use that can receive the notification (an iOS device
 registered for push, or a browser subscription that named its device), only those get
@@ -1424,10 +1224,8 @@ service reports gone, or a failed send), every device gets the alert as before. 
 alerts always reach every device. A chat open on any device still silences that chat's
 notifications everywhere.
 
-A client that sends no device ID is never in use, so it keeps the earlier behavior: it
-gets alerts unless its person is using another device. A server without this route
-answers 404; clients ignore the failure.
-<!-- END device activity -->
+Clients that send no device ID are never marked in use and still receive alerts unless another
+device is active.
 
 Configure `APNS_TEAM_ID`, `APNS_KEY_ID`, `APNS_TOPIC`, `APNS_PRIVATE_KEY_FILE`, and
 `APNS_ENVIRONMENT` together. `APNS_TOPIC` is the app's actual bundle ID.
@@ -1436,11 +1234,8 @@ P-256 signing key. No keys or credentials ship in the iOS app. The server uses
 cached ES256 provider tokens, HTTP/2 over TLS, alert push type, bounded 4KB JSON
 payloads, and a 15-second request timeout.
 
-Unit/integration tests use generated temporary signing keys and a transport
-double. Physical device delivery additionally requires an Apple developer team,
-the matching signed app entitlement, a real APNs signing key, notification
-permission, and a current device registration. The repository does not provision
-those external credentials or publish a signed app.
+Physical device delivery requires an Apple developer team, matching signed push entitlement,
+real APNs signing key, notification permission, and a current device registration.
 
 ## Shared computer
 

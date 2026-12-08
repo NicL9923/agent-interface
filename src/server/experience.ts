@@ -2,6 +2,7 @@ import { apiRoute } from "./api-route.js";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { signedIn } from "./auth.js";
+import { MAX_MESSAGE_TEXT } from "../shared/api.js";
 import type { Activity, AttentionRequest, FileRef, Message, Runtime } from "../shared/types.js";
 import type {
   ExperienceRequest,
@@ -493,7 +494,7 @@ export async function installExperienceRoutes(
                 .string()
                 .regex(/^[a-f0-9]{64}$/)
                 .optional(),
-              text: z.string().trim().min(1).max(50000),
+              text: z.string().trim().min(1).max(MAX_MESSAGE_TEXT),
             })
             .strict(),
         )

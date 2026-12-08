@@ -10,7 +10,12 @@ struct HarnessOption: Codable, Equatable {
 /// The agent harnesses a bot can run on, mirroring `harnessIds` and `src/app/harness.ts` on the web.
 enum Harness {
   static let native = ["antigravity", "codex", "claude-code", "grok", "pi"]
+  /// Maximum provider account label length, mirroring `MAX_ACCOUNT_LABEL` in src/shared/harness.ts.
+  static let maxAccountLabel = 120
   private static let labels = ["antigravity": "Antigravity", "codex": "Codex", "claude-code": "Claude Code", "grok": "Grok", "pi": "Pi"]
+  /// Whether this harness supports CLI sign-in by default when method metadata is not yet loaded,
+  /// mirroring `PROVIDER_METHOD_DEFAULTS` in src/shared/harness.ts.
+  static func supportsCliLogin(_ id: String) -> Bool { id != "pi" }
   struct Choice: Equatable, Identifiable {
     var id: String
     var label: String

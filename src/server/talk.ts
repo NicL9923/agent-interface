@@ -317,7 +317,7 @@ export function installTalkRoutes(
       ]);
       const row = bots.find((bot) => bot.id === req.params.id);
       if (!row) throw httpError(404, "Bot not found");
-      const bot = directory.decorate(row, capabilities.avatarMetadata.supported);
+      const bot = directory.decorate(row, capabilities.avatarMetadata.supported, signedIn(req).id);
       const session = await runtime.realtimeSession({
         voice: bot.voice ?? DEFAULT_TALK_VOICE,
         instructions: talkPersona(bot),

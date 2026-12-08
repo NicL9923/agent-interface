@@ -22,6 +22,21 @@ final class ChatChromeTests: XCTestCase {
     XCTAssertEqual(ProviderIconKey.key(for: "google", harness: "antigravity"), .antigravity)
     XCTAssertEqual(ProviderIconKey.key(for: "gemini", harness: "antigravity"), .antigravity)
     XCTAssertEqual(ProviderIconKey.key(for: "google", harness: "pi"), .google)
+    XCTAssertEqual(ProviderIconKey.key(for: nil, harness: "google"), .google)
+    XCTAssertEqual(ProviderIconKey.key(for: nil, harness: "pi"), .generic)
+    struct ParityFile: Decodable {
+      struct Row: Decodable { var provider: String?; var harness: String?; var key: String }
+      var providerIcons: [Row]
+    }
+    let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Vectors/ui-parity.json")
+    if let data = try? Data(contentsOf: url), let vectors = try? JSONDecoder().decode(ParityFile.self, from: data) {
+      XCTAssertFalse(vectors.providerIcons.isEmpty)
+      for row in vectors.providerIcons {
+        XCTAssertEqual(ProviderIconKey.key(for: row.provider, harness: row.harness).rawValue, row.key, "\(row.provider ?? "nil")/\(row.harness ?? "nil")")
+      }
+    } else {
+      XCTFail("Failed to load Vectors/ui-parity.json")
+    }
   }
   func testEveryMarkIsInTheAssetCatalog() {
     for key in ProviderIconKey.allCases {

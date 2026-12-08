@@ -13,7 +13,11 @@ import { RoutineEnhancements, RoutineSchedulePreview } from "../../components/Ro
 import { AdvancedRoutineFields } from "../../components/AdvancedRoutineFields";
 import { routinePresets } from "../../shared/routine-presets";
 import { runsHidden, withRunsShown } from "../../shared/routine-runs";
-import { checkInFrequencyLabel, scheduleMinutes } from "../../shared/main-assistant";
+import {
+  checkInFrequencyLabel,
+  isManagedRoutine,
+  scheduleMinutes,
+} from "../../shared/main-assistant";
 import type { EditPreferences } from "../use-preference-edits";
 
 const QUICK_SCHEDULES = [
@@ -144,7 +148,7 @@ export function RoutineManager({
       </div>
       {routines.length > 0 && <h3>Saved routines</h3>}
       {routines.map((routine) =>
-        routine.managed === "check-in" || routine.managed === "morning-brief" ? (
+        isManagedRoutine(routine) ? (
           // Managed check-ins / morning brief: edited from the assistant's details panel.
           <article
             className="routine-card routine-managed my-4 rounded-xl border border-line p-[18px] [&_h4]:mt-0 [&_h4]:mb-3 [&_h4]:text-[1.0625rem] [&_h4]:leading-[1.4] [&_p]:text-[0.8125rem] [&_p]:whitespace-pre-wrap [&_p]:[overflow-wrap:anywhere]"

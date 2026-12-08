@@ -1,5 +1,18 @@
 import type { ActivityState } from "./types.js";
 
+/** The short state badge label for each state. ios/AgentInterface/Models.swift ActivityState.label mirrors this. */
+export const stateLabels: Record<ActivityState, string> = {
+  idle: "Ready",
+  thinking: "Thinking",
+  working: "Working",
+  waiting: "Waiting",
+  blocked: "Needs your help",
+  done: "Done",
+  disconnected: "Reconnecting",
+  failed: "Failed",
+  interrupted: "Interrupted",
+};
+
 /** The verb each state reads as in "Ada is working...". ios/AgentInterface/ConversationView.swift ActivitySentence mirrors this. */
 export const activityActions: Record<ActivityState, string> = {
   idle: "ready",

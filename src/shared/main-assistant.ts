@@ -1,4 +1,4 @@
-import type { Bot, Message, Preferences } from "./types.js";
+import type { Bot, Message, Preferences, Routine } from "./types.js";
 import { handoffTarget, isBotHandoffTool } from "./message-origin.js";
 
 /**
@@ -16,15 +16,30 @@ export const MORNING_BRIEF_ROUTINE_NAME = "Morning brief";
 /** Default 24h local time for a member's daily morning brief. */
 export const MORNING_BRIEF_DEFAULT_TIME = "07:30";
 
-const clockPattern = /^([01]\d|2[0-3]):([0-5]\d)$/;
+export const CLOCK_24H_REGEX = /^([01]\d|2[0-3]):([0-5]\d)$/;
+
+/** Whether `value` is a valid named IANA timezone identifier (numeric UTC offsets are rejected). */
+export function isValidIanaTimezone(value: unknown): value is string {
+  if (typeof value !== "string" || !/^[A-Za-z]/.test(value)) return false;
+  try {
+    new Intl.DateTimeFormat("en", { timeZone: value });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Whether a routine is server-managed (Check-ins or Morning brief) and cannot be edited directly. */
+export const isManagedRoutine = (routine: Pick<Routine, "managed"> | undefined): boolean =>
+  routine?.managed !== undefined;
 
 /** Whether `timeOfDay` is a valid 24-hour HH:MM clock time. */
 export const validMorningBriefTime = (value: unknown): value is string =>
-  typeof value === "string" && clockPattern.test(value);
+  typeof value === "string" && CLOCK_24H_REGEX.test(value);
 
 /** Daily cron expression for a valid HH:MM clock time (e.g. "07:30" -> "30 7 * * *"). */
 export function morningBriefCron(timeOfDay: string): string {
-  const match = clockPattern.exec(timeOfDay);
+  const match = CLOCK_24H_REGEX.exec(timeOfDay);
   if (!match) return "30 7 * * *";
   return `${Number(match[2])} ${Number(match[1])} * * *`;
 }
@@ -72,9 +87,9 @@ export const checkInFrequencyLabel = (hours: number) =>
   hours === 1 ? "Every hour" : `Every ${hours} hours`;
 
 /**
- * Hermes's own silence matcher for routine answers, mirrored for an add-on too old to drop silent
- * answers itself (gateway/response_filters.py is_autonomous_silence_response): `[SILENT]`, SILENT,
- * NO_REPLY or NO REPLY as the whole answer or its own first or last line, or `[SILENT]` opening it.
+ * Silence matcher for routine answers: `[SILENT]`, SILENT, NO_REPLY or NO REPLY as the whole
+ * answer (including wrapped punctuation/backticks) or its own first or last line, or `[SILENT]`
+ * opening it.
  */
 const silentWords = new Set([
   "[SILENT]",
@@ -87,11 +102,12 @@ const silentWords = new Set([
 const bare = (line: string) =>
   line
     .trim()
-    .replace(/[.!。]+$/u, "")
+    .replace(/^[`*_\s]+|[`*_\s.!。]+$/gu, "")
     .toUpperCase();
 export function isSilentAnswer(text: string | undefined | null) {
   const stripped = (text ?? "").trim();
   if (!stripped) return false;
+  if (/^[\p{P}\s`]*\[SILENT\][\p{P}\s`]*$/iu.test(stripped)) return true;
   const lines = stripped.split(/\r?\n/).filter((line) => line.trim());
   return (
     stripped.toUpperCase().startsWith("[SILENT]") ||

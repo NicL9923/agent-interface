@@ -17,7 +17,12 @@ import {
   validateHttpEndpointUrl,
   type OutboundFetch,
 } from "../net/safe-http.js";
-import { visibleScopes, type SecretBotContext, type SecretScope } from "../store-secrets.js";
+import {
+  resolveSecretWriteScope,
+  visibleScopes,
+  type SecretBotContext,
+  type SecretScope,
+} from "../store-secrets.js";
 import type { Store } from "../store.js";
 import type { HarnessMcpServerSpec } from "./driver.js";
 import {
@@ -364,17 +369,7 @@ export function createNativeIntegrationsHandler({
     requested?: IntegrationScope,
     canManageHousehold = true,
   ): SecretScope {
-    if (!requested || requested === "bot") return { kind: "bot", id: bot.id };
-    if (requested === "household") {
-      if (!canManageHousehold) {
-        throw httpError(403, HOUSEHOLD_FORBIDDEN_MESSAGE);
-      }
-      return { kind: "household", id: "" };
-    }
-    if (bot.shared || !bot.ownerId) {
-      throw new InvalidInput("Personal (owner) scope is only available for personal assistants.");
-    }
-    return { kind: "owner", id: bot.ownerId };
+    return resolveSecretWriteScope(bot, requested, canManageHousehold, HOUSEHOLD_FORBIDDEN_MESSAGE);
   }
 
   function botCanSeeScope(bot: ManagedBotRecord, scope: SecretScope): boolean {

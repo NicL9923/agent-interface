@@ -1020,7 +1020,7 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
               onOpenMessage={openMessage}
               onOpenBotDetails={(id) => openPanel({ kind: "details", botId: id })}
               onEditBotRoutines={(bot) =>
-                openPanel({ kind: "settings", bot, initialTab: "routines" })
+                openPanel({ kind: "settings", bot, initialTab: "automation" })
               }
               onRoutine={(id, routineId, resultId) =>
                 setPanel({ kind: "routine", botId: id, routineId, resultId })

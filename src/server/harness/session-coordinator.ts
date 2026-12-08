@@ -32,6 +32,8 @@ export interface OpenSessionMetadata {
   };
   /** Marks non-interactive turns (routines, group turns, bot-to-bot handoffs). Defaults to `false`. */
   scheduled?: boolean;
+  /** Opaque revision tag for the credential backing the session so revocation/re-auth forces rotation. */
+  credentialRevision?: string;
 }
 
 export interface LiveSessionInfo {
@@ -109,6 +111,7 @@ const sessionFingerprint = (
   spec: Omit<HarnessSessionSpec, "sessionKey">,
   fingerprintPrompt?: string,
   scheduled = false,
+  credentialRevision?: string,
 ) =>
   createHash("sha256")
     .update(
@@ -119,6 +122,7 @@ const sessionFingerprint = (
           ...(fingerprintPrompt !== undefined ? { systemPrompt: fingerprintPrompt } : {}),
           ...(spec.mcpServers ? { mcpServers: spec.mcpServers.map(mcpServerFingerprint) } : {}),
           ...(scheduled ? { scheduled: true } : {}),
+          ...(credentialRevision !== undefined ? { credentialRevision } : {}),
         },
       ]),
     )
@@ -292,7 +296,13 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
     if (this.slots.get(botId) !== slot || slot.active !== turn || this.closed) return;
 
     const scheduled = metadata?.scheduled ?? false;
-    const fingerprint = sessionFingerprint(driver, spec, metadata?.fingerprintPrompt, scheduled);
+    const fingerprint = sessionFingerprint(
+      driver,
+      spec,
+      metadata?.fingerprintPrompt,
+      scheduled,
+      metadata?.credentialRevision,
+    );
     const live = this.liveOf(slot);
     if (live?.fingerprint === fingerprint && !this.isOverBudget(live)) {
       live.onEvent = onEvent;
@@ -397,7 +407,13 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
     }
 
     const scheduled = metadata?.scheduled ?? false;
-    const fingerprint = sessionFingerprint(driver, spec, metadata?.fingerprintPrompt, scheduled);
+    const fingerprint = sessionFingerprint(
+      driver,
+      spec,
+      metadata?.fingerprintPrompt,
+      scheduled,
+      metadata?.credentialRevision,
+    );
     const existingLive = this.liveOf(existing);
     if (
       existingLive &&
@@ -540,6 +556,15 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
     if (!slot) return;
     slot.active = undefined;
     await this.retireSession(botId);
+  }
+
+  /** Retires idle matching slots without interrupting active turns. */
+  async retireIdleMatching(predicate: (slotKey: string) => boolean) {
+    const matching = [...this.slots.entries()]
+      .filter(([key, slot]) => !slot.active && predicate(key))
+      .map(([key]) => key);
+    if (!matching.length) return;
+    await Promise.allSettled(matching.map((key) => this.retireSession(key)));
   }
 
   async closeMatching(predicate: (slotKey: string) => boolean) {

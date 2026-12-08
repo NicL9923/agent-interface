@@ -244,11 +244,20 @@ final class ReplyActionCardsTests: XCTestCase {
     XCTAssertEqual(FormAnswers.text(card, ["a": .text("\u{FEFF}Marfa\u{2028}")]), "My answers to \"Trip\":\n- A: Marfa")
   }
 
-  func testModelNamesMatchTheWebsFormatter() {
-    for (slug, name) in [("claude-opus-5-5", "Claude Opus 5.5"), ("gpt-6.1-terra", "GPT-6.1-Terra"), ("anthropic/claude-sonnet-5-5", "anthropic/Claude Sonnet 5.5"),
-      ("grok-4-7", "Grok 4 7"), ("my-custom-model", "my-custom-model")] {
-      XCTAssertEqual(ModelNames.format(slug), name, slug)
+  func testModelNamesMatchTheWebsFormatter() throws {
+    struct ParityFile: Decodable {
+      struct Row: Decodable { var slug: String; var formatted: String }
+      var modelNames: [Row]
     }
+    let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Vectors/ui-parity.json")
+    let vectors = try JSONDecoder().decode(ParityFile.self, from: Data(contentsOf: url))
+    XCTAssertFalse(vectors.modelNames.isEmpty)
+    for row in vectors.modelNames {
+      XCTAssertEqual(ModelNames.format(row.slug), row.formatted, row.slug)
+    }
+    XCTAssertEqual(ModelNames.display(name: "Custom Label", slug: "claude-opus-5-5"), "Custom Label")
+    XCTAssertEqual(ModelNames.display(name: "  ", slug: "Claude-Opus-5-5"), "Claude Opus 5.5")
+    XCTAssertEqual(ModelNames.display(name: nil, slug: "claude-opus-5-5"), "Claude Opus 5.5")
   }
 
   func testChecklistAndItineraryProgressFormattingMatchesTheWeb() throws {

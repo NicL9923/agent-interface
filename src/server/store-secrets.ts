@@ -1,5 +1,6 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from "node:crypto";
 import { InvalidInput } from "../shared/errors.js";
+import { httpError } from "./http-error.js";
 import type { StoreDatabase } from "./store-database.js";
 
 export type SecretScope = { kind: "bot" | "owner" | "household"; id: string };
@@ -74,6 +75,27 @@ export function visibleScopes(bot: SecretBotContext): SecretScope[] {
     ...(bot.shared === false && bot.ownerId ? [{ kind: "owner" as const, id: bot.ownerId }] : []),
     householdScope,
   ];
+}
+
+/**
+ * Resolves a requested write scope (`bot`, `owner`, `household`) against a bot's ownership and
+ * the caller's household-admin privilege. Single source shared by native integrations and vault.
+ */
+export function resolveSecretWriteScope(
+  bot: { id: string; shared: boolean; ownerId?: string },
+  requested: SecretScope["kind"] | undefined,
+  canManageHousehold: boolean,
+  householdForbiddenMessage: string,
+): SecretScope {
+  if (!requested || requested === "bot") return { kind: "bot", id: bot.id };
+  if (requested === "household") {
+    if (!canManageHousehold) throw httpError(403, householdForbiddenMessage);
+    return householdScope;
+  }
+  if (bot.shared || !bot.ownerId) {
+    throw new InvalidInput("Personal (owner) scope is only available for personal assistants.");
+  }
+  return { kind: "owner", id: bot.ownerId };
 }
 
 export function redactSecrets(text: string, knownSecretValues: Iterable<string>): string {

@@ -135,13 +135,14 @@ export class ManagedBotRepository {
     return this.write(() => {
       if (!HARNESS_KINDS.includes(bot.harness))
         throw new InvalidInput("Choose a supported harness.");
-      if (bot.credentialId === null) {
-        if (bot.archivedAt == null)
+      const normalized = bot.shared && bot.ownerId ? { ...bot, ownerId: "" } : bot;
+      if (normalized.credentialId === null) {
+        if (normalized.archivedAt == null)
           throw new InvalidInput("Choose a credential for this native harness.");
       } else {
-        const credential = this.getCredential(bot.credentialId);
+        const credential = this.getCredential(normalized.credentialId);
         if (!credential) throw new InvalidInput("Choose a credential that still exists.");
-        assertCredentialPolicy(bot, credential, { kind: "configure" });
+        assertCredentialPolicy(normalized, credential, { kind: "configure" });
       }
 
       const now = Date.now();
@@ -162,25 +163,25 @@ export class ManagedBotRepository {
           RETURNING ${botColumns}`,
         )
         .get(
-          bot.id,
-          bot.name,
-          bot.description,
-          bot.instructions,
-          bot.harness,
-          bot.model,
-          bot.provider,
-          bot.reasoning,
-          bot.speed,
-          bot.ownerId,
-          bot.ownerOsUser,
-          Number(bot.shared),
-          bot.credentialId,
-          JSON.stringify(bot.enabledTools),
-          JSON.stringify(bot.enabledSkills),
-          JSON.stringify(bot.enabledMcpServers),
-          bot.createdAt ?? now,
-          bot.updatedAt ?? now,
-          bot.archivedAt ?? null,
+          normalized.id,
+          normalized.name,
+          normalized.description,
+          normalized.instructions,
+          normalized.harness,
+          normalized.model,
+          normalized.provider,
+          normalized.reasoning,
+          normalized.speed,
+          normalized.ownerId,
+          normalized.ownerOsUser,
+          Number(normalized.shared),
+          normalized.credentialId,
+          JSON.stringify(normalized.enabledTools),
+          JSON.stringify(normalized.enabledSkills),
+          JSON.stringify(normalized.enabledMcpServers),
+          normalized.createdAt ?? now,
+          normalized.updatedAt ?? now,
+          normalized.archivedAt ?? null,
         ) as BotRow;
       return readBot(row);
     });

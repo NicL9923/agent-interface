@@ -1,7 +1,6 @@
 /**
  * A bot's server-owned memory and skills, as the review screens see them. Every change is a revision: an applied
  * one is history that can be undone, a pending one is a proposal waiting for someone to approve or reject it.
- * See docs/RuntimePlan.md, "Memory and skills".
  */
 export type MemoryKind = "memory" | "user";
 /** `pending_review` is an item that has never been approved: its only content is a pending proposal. */

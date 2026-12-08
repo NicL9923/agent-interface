@@ -33,8 +33,29 @@ import XCTest
     let preferences = try JSONDecoder().decode(Preferences.self, from: Data(#"{"presentation":"simple","theme":"system","favorites":[],"sections":[],"followBots":[]}"#.utf8))
     XCTAssertNil(preferences.mainBotId)
     XCTAssertNil(preferences.checkIns)
-    let current = try JSONDecoder().decode(Preferences.self, from: Data(#"{"presentation":"simple","theme":"system","favorites":[],"sections":[],"followBots":[],"checkIns":{"enabled":true,"everyHours":3,"timezone":"America/Chicago"}}"#.utf8))
+    XCTAssertNil(preferences.morningBrief)
+    let current = try JSONDecoder().decode(Preferences.self, from: Data(#"{"presentation":"simple","theme":"system","favorites":[],"sections":[],"followBots":[],"checkIns":{"enabled":true,"everyHours":3,"timezone":"America/Chicago"},"morningBrief":{"enabled":true,"timeOfDay":"07:30","timezone":"America/Chicago"}}"#.utf8))
     XCTAssertEqual(current.checkIns, CheckInSettings(enabled: true, everyHours: 3, timezone: "America/Chicago"))
+    XCTAssertEqual(current.morningBrief, MorningBriefSettings(enabled: true, timeOfDay: "07:30", timezone: "America/Chicago"))
+  }
+
+  func testManagedRoutinesRecognizeBothCheckInAndMorningBrief() throws {
+    let morning = try JSONDecoder().decode(Routine.self, from: Data(#"{"id":"r1","botId":"sage","name":"Morning brief","prompt":"Brief","schedule":"30 7 * * *","enabled":true,"managed":"morning-brief"}"#.utf8))
+    let checkIn = try JSONDecoder().decode(Routine.self, from: Data(#"{"id":"r2","botId":"sage","name":"Check-ins","prompt":"Check","schedule":"every 2h","enabled":true,"managed":"check-in"}"#.utf8))
+    let regular = try JSONDecoder().decode(Routine.self, from: Data(#"{"id":"r3","botId":"sage","name":"Watering","prompt":"Water","schedule":"0 8 * * *","enabled":true}"#.utf8))
+    XCTAssertTrue(morning.isManaged)
+    XCTAssertTrue(morning.isMorningBrief)
+    XCTAssertFalse(morning.isCheckIn)
+    XCTAssertTrue(checkIn.isManaged)
+    XCTAssertTrue(checkIn.isCheckIn)
+    XCTAssertFalse(regular.isManaged)
+    XCTAssertEqual(MainAssistant.clockTime(from: MainAssistant.dateForClockTime("08:15")), "08:15")
+    XCTAssertTrue(Harness.supportsCliLogin("antigravity"))
+    XCTAssertTrue(Harness.supportsCliLogin("grok"))
+    XCTAssertTrue(Harness.supportsCliLogin("codex"))
+    XCTAssertTrue(Harness.supportsCliLogin("claude-code"))
+    XCTAssertFalse(Harness.supportsCliLogin("pi"))
+    XCTAssertEqual(Harness.maxAccountLabel, 120)
   }
 
   func testClearingTheMainAssistantSendsAnExplicitNull() throws {

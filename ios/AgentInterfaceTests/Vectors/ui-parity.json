@@ -1,0 +1,38 @@
+{
+  "activityStates": [
+    { "state": "idle", "label": "Ready", "action": "ready" },
+    { "state": "thinking", "label": "Thinking", "action": "thinking" },
+    { "state": "working", "label": "Working", "action": "working" },
+    { "state": "waiting", "label": "Waiting", "action": "waiting for approval" },
+    { "state": "blocked", "label": "Needs your help", "action": "waiting for your input" },
+    { "state": "done", "label": "Done", "action": "done" },
+    { "state": "disconnected", "label": "Reconnecting", "action": "reconnecting" },
+    { "state": "failed", "label": "Failed", "action": "having trouble" },
+    { "state": "interrupted", "label": "Interrupted", "action": "stopped" }
+  ],
+  "modelNames": [
+    { "slug": "claude-opus-5-5", "formatted": "Claude Opus 5.5" },
+    { "slug": "Claude-Opus-5-5", "formatted": "Claude Opus 5.5" },
+    { "slug": "CLAUDE-SONNET-4-6-latest", "formatted": "CLAUDE SONNET 4.6 Latest" },
+    { "slug": "anthropic/claude-sonnet-5-5", "formatted": "anthropic/Claude Sonnet 5.5" },
+    { "slug": "gpt-6.1-terra", "formatted": "GPT-6.1-Terra" },
+    { "slug": "GPT-6.1-terra", "formatted": "GPT-6.1-Terra" },
+    { "slug": "gemini-4-neon", "formatted": "Gemini 4 Neon" },
+    { "slug": "grok-4-7", "formatted": "Grok 4 7" },
+    { "slug": "my-custom-model", "formatted": "my-custom-model" }
+  ],
+  "providerIcons": [
+    { "provider": "anthropic", "harness": null, "key": "anthropic" },
+    { "provider": "openai", "harness": null, "key": "openai" },
+    { "provider": "google", "harness": "antigravity", "key": "antigravity" },
+    { "provider": "gemini", "harness": "antigravity", "key": "antigravity" },
+    { "provider": "google", "harness": "pi", "key": "google" },
+    { "provider": null, "harness": "codex", "key": "openai" },
+    { "provider": null, "harness": "claude-code", "key": "anthropic" },
+    { "provider": null, "harness": "grok", "key": "xai" },
+    { "provider": null, "harness": "google", "key": "google" },
+    { "provider": null, "harness": "mistral", "key": "mistral" },
+    { "provider": null, "harness": "pi", "key": "generic" },
+    { "provider": "custom:house", "harness": null, "key": "generic" }
+  ]
+}

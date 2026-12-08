@@ -1,26 +1,30 @@
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
-import { CREDENTIAL_SOURCES, NATIVE_HARNESS_KINDS } from "../shared/harness.js";
+import {
+  CREDENTIAL_SOURCES,
+  CREDENTIAL_VENDORS,
+  MAX_ACCOUNT_LABEL,
+  NATIVE_HARNESS_KINDS,
+} from "../shared/harness.js";
 import { apiRoute } from "./api-route.js";
 import { signedIn } from "./auth.js";
 import { httpError } from "./http-error.js";
 import type { ProviderAccountActor, ProviderAccountsService } from "./provider-accounts.js";
 
-const VENDORS = ["anthropic", "openai", "xai", "openrouter", "google", "custom"] as const;
 const accountId = z.object({ id: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/) });
 const flowId = z.object({
   flowId: z.string().regex(/^[A-Za-z0-9_-]{20,128}$/),
 });
 // Keys are write-only: they arrive here, go to the vault, and never return or reach a log line.
 const apiKey = z.string().min(1).max(4096);
-const label = z.string().trim().min(1).max(120);
+const label = z.string().trim().min(1).max(MAX_ACCOUNT_LABEL);
 const createBody = z
   .object({
     harness: z.enum(NATIVE_HARNESS_KINDS),
     source: z.enum(CREDENTIAL_SOURCES),
     scope: z.enum(["personal", "household"]),
     label: label.optional(),
-    vendor: z.enum(VENDORS).optional(),
+    vendor: z.enum(CREDENTIAL_VENDORS).optional(),
     apiKey: apiKey.optional(),
     envVar: z.string().min(1).max(128).optional(),
     useHostHome: z.boolean().optional(),

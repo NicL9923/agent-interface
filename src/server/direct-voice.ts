@@ -1,3 +1,4 @@
+import { MAX_MESSAGE_TEXT } from "../shared/api.js";
 import type { RealtimeSessionInput } from "../shared/types.js";
 import {
   DEFAULT_TALK_VOICE,
@@ -17,9 +18,9 @@ import {
 import { httpError } from "./http-error.js";
 
 /**
- * Live Talk, transcription and spoken replies straight from OpenAI with the household's API key, so they work
- * without Hermes or its voice plugin. The key never leaves this server: the browser gets only a short-lived
- * Realtime client secret, and every OpenAI failure becomes a fixed sentence with at most the HTTP status.
+ * Live Talk, transcription and spoken replies straight from OpenAI with the household's API key.
+ * The key never leaves this server: the browser gets only a short-lived Realtime client secret,
+ * and every OpenAI failure becomes a fixed sentence with at most the HTTP status.
  */
 export interface DirectVoiceOptions {
   /** Defaults to OPENAI_API_KEY in `env`. Blank means unconfigured. */
@@ -52,12 +53,11 @@ const DEFAULT_STT_MODEL = "gpt-4o-mini-transcribe";
 const DEFAULT_TTS_MODEL = "gpt-4o-mini-tts";
 const DEFAULT_TIMEOUT_MS = 20_000;
 const DEFAULT_SECRET_TTL = 600;
-// The same limits the Hermes voice plugin applies (src/hermes/voice.py), so both paths accept one request shape.
 const MAX_INSTRUCTIONS = 6000;
 const MAX_TOOLS = 4;
 const MAX_TOOLS_JSON = 8 * 1024;
 const TOOL_NAME = /^[A-Za-z0-9_-]{1,64}$/;
-const MAX_TRANSCRIPT = 50_000;
+const MAX_TRANSCRIPT = MAX_MESSAGE_TEXT;
 
 const EXTENSIONS: Record<string, string> = {
   "audio/webm": "webm",

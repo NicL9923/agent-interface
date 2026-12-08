@@ -1,326 +1,197 @@
 # Household experience
 
-The web and native iOS clients provide a Today overview, voice messages, editable
-SQLite-backed memory, interactive replies and routine recipes. They use the existing
-household sign-in and persistent SQLite conversations.
+The web and native iOS clients share a Today overview, voice messages and Live Talk, editable
+SQLite memory, interactive replies, inline HTML views, routine recipes, and automation controls
+backed by household sign-in and persistent SQLite conversations.
 
 ## Personal assistants
 
-A personal assistant is private to its owner in WildBots. Nobody else sees it in
-the assistant list, Today, search, saved items, automations, routines,
-notifications or group chats, or can open it. A group that includes it exists
-only for its owner. Shared assistants, and personal ones created before owners
-were recorded, stay visible to everyone.
+A personal assistant is private to its owner in WildBots: nobody else sees it in the assistant
+list, Today, search, saved items, automations, routines, notifications, or group chats, or can
+open it. A group containing a personal assistant exists only for its owner. Shared assistants and
+legacy unowned personal assistants remain visible to everyone.
 
-Anyone may make a shared assistant personal. Both clients first confirm that it
-will disappear for the rest of the household. Only its owner can share it again.
-Someone with that assistant open returns home with a short message.
+Anyone can make a shared assistant personal after confirming it will disappear for the household;
+only its owner can share it again. Anyone viewing it returns home with a short notice.
 
 ### Privacy limits
 
-Privacy here keeps a personal assistant out of other members' everyday use of
-WildBots. It does not stop someone deliberately probing the host.
+Privacy keeps a personal assistant out of other members' everyday UI; it is not host isolation:
 
-- A save, upload or download already under way when an assistant becomes
-  personal can still finish for the person who started it.
-- The shared computer is one household desktop. Anyone watching it can see a
-  personal assistant using it; WildBots only leaves out the assistant's name.
-- Someone guessing assistant IDs can still tell some hidden assistants apart
-  from IDs that never existed.
-- After an assistant is deleted, a former sender can still look up the receipt
-  of their own message.
-- Assistants running on the same host share the service account's OS trust
-  boundary. Terminal, code or file tools can read files readable by that account.
-
-<!-- Main assistant: begin -->
+- An in-flight save, upload, or download started before an assistant becomes personal can finish.
+- The shared computer is one household desktop; viewers can see a personal assistant using it,
+  with its name omitted.
+- Guessing assistant IDs can still distinguish some hidden assistants from nonexistent IDs.
+- After deletion, a former sender can still look up receipts for their own messages.
+- Assistants on the same host without per-user isolation share the service account's OS access.
 
 ## Main assistant
 
-Each member can make one of their own personal assistants their main assistant, on
-web and iOS. Shared assistants and personal ones without a recorded owner can't be
-one: routines, delivery and followers belong to the assistant's profile, so only an
-owned personal assistant keeps check-ins private to that member. The picker says
-why each other assistant can't be chosen and offers **Make it personal**, which
-opens its settings.
+Each member can set one of their own personal assistants as their main assistant on web and iOS.
+Shared and unowned assistants cannot be chosen (the picker explains why and offers **Make it
+personal**).
 
-The main assistant leads home, above the pinned ones, with a **Main** mark, and
-appears nowhere else on home. It is first in the command palette and the iPad
-"Go to…" switcher, whose **Ask** entry puts the typed words in the main
-assistant's draft for review. A member without one sees a suggestion card,
-"Choose a main assistant: it checks in on what's coming up and hands work to your
-other assistants," until they choose or dismiss it. **Make main** in an
-assistant's details sets or clears it in one tap. Deleting the assistant, sharing
-it, or losing it any other way clears it. Sharing your main assistant asks first
-and turns off its check-ins before anyone else can read its chat.
+The main assistant leads home above pinned assistants with a **Main** mark, sits first in the
+command palette and iPad "Go to…" switcher (whose **Ask** entry puts typed text into its draft),
+and is prompted by a dismissible suggestion card until chosen. **Make main** in assistant details
+toggles it; deleting, sharing, or losing the assistant clears it. Sharing your main assistant
+confirms first and turns off its check-ins before others can read its chat.
 
 ### Check-ins
 
-**Check in with me** in the main assistant's details is off by default. On, the
-server keeps one routine named Check-ins on that assistant, running every 1 to 4
-hours (2 by default) on an interval schedule. Its instructions carry the
-member's timezone and tell the assistant to stay silent overnight there, to look
-over connected sources and the recent conversation, and to speak only for
-something that clearly needs the member soon. When nothing does, it answers with
-the `[SILENT]` marker. A silent, failed or stopped check-in sends no notification
-and adds no Today entry, and no unread dot appears because nothing is delivered
-to the chat. Only a failed check-in shows as a run card in the chat; one that
-found something is its own message there. Check-ins are not listed in Today's
-scheduled work.
+**Check in with me** (off by default) runs one managed interval routine named Check-ins every 1
+to 4 hours (default 2). Its instructions include the member's timezone, tell it to stay silent
+overnight and reply `[SILENT]` when nothing needs attention soon. Silent, failed, or stopped
+check-ins send no notification, unread dot, or Today entry (failed check-ins show a run card in
+chat; non-silent ones post a message). Check-ins do not appear in Today's scheduled work.
 
-The routine shows in routine lists as Check-ins, managed from the assistant's
-details: it can't be edited, paused or deleted as a routine. Turning the switch
-off, choosing another main assistant, sharing or deleting the assistant, and the
-member leaving the household all remove it. The server records each check-in job
-it creates and signs its instructions with the installation's secret. A check-in
-delivers only to its own assistant's chat, with no failure delivery, rooms,
-scripts or other overrides; any modified check-in is deleted and replaced once
-no run is in progress.
+The routine appears as managed in routine lists and cannot be edited, paused, or deleted there.
+Turning the switch off, switching main assistants, sharing/deleting the assistant, or leaving the
+household removes it. The server signs check-in instructions with the installation secret and
+restricts delivery to the assistant's own chat (no failure delivery, rooms, scripts, or
+overrides); modified check-ins are deleted and replaced once idle.
 
 ### Hand-offs
 
-Every assistant receives and is enforced against its own delegation roster via
-`delegationPolicy`. A personal assistant's roster is its owner's other personal
-assistants and the assistants the whole household sees; a shared assistant's,
-or an older one's without an owner, is only the latter. Another member's personal
-assistant is never listed or reached.
+Every assistant is enforced against its own `delegationPolicy` roster: a personal assistant sees
+its owner's personal assistants plus shared assistants; a shared or unowned assistant sees only
+shared assistants. Another member's personal assistant is never listed or reachable.
 
-A main assistant's routines post only in its own chat. WildBots refuses a main
-assistant's routine that targets another assistant's chat, a group chat, or any
-external destination. An assistant cannot be made main while any of its routines
-posts elsewhere or while a routine is running.
+A main assistant's routines post only in its own chat; routines targeting another chat, a group
+chat, or an external destination are refused, and an assistant cannot be made main while any
+routine posts elsewhere or is running.
 
-On each turn the main assistant reads its roster as guidance and can hand
-specialist work to another assistant with `message_bot`. A message to a shared
-assistant first asks the member, through the usual question card, "Send this to
-Ranch Hand? Everyone in the household can read its chat," with the message shown;
-nothing is sent unless they choose **Send it**. Hand-offs to the member's own
-personal assistants need no approval. A hand-off in a transcript renders as an
-agent-exchange card and offers **Open Ranch Hand's chat** when the reader can
-open that chat.
-<!-- Main assistant: end -->
+The main assistant delegates specialist work with `message_bot`. Hand-offs to a shared assistant
+prompt the member first ("Send this to Ranch Hand? Everyone in the household can read its chat")
+and send only on **Send it**; hand-offs to the member's own personal assistants need no approval.
+Transcripts render hand-offs as agent-exchange cards with **Open \<Name\>'s chat** when visible.
 
 ## Today
 
-Open Today in the assistant navigation. It shows pending approvals and questions,
-current work, recorded results since you last caught up, and recent attachments.
-Open a row to return to its assistant. Mark caught up advances the read marker for
-your account across web and iOS, using the exact page's durable event frontier.
-Late-arriving completions remain unread even if their original event time is
-older. When more results are waiting, marking one page loads the next page.
+Today shows pending approvals and questions, current work, recorded results since you last caught
+up, and recent attachments. **Mark caught up** advances the account's read marker across web and
+iOS using the page's durable event frontier so late-arriving completions stay unread; marking a
+page loads the next when more wait.
 
-An assistant that cannot be checked has unknown activity. Loaded results remain
-visible after a failed refresh with an explanation that they may be out of date.
-The overview checks again every 30 seconds while it is open and the page or app is in use, and once on return. Pull to refresh on iOS. "Checked" shows when this device last checked; an unchanged overview is not downloaded again.
+Unreachable assistants show unknown activity while keeping loaded results visible with a stale
+notice. Today refreshes every 30 seconds while open and active (and once on return; pull to
+refresh on iOS), skipping unchanged bodies via ETag.
 
 ## Voice
 
-Web recording needs HTTPS or localhost, microphone permission, and a browser with
-MediaRecorder support. Record up to two minutes or 8 MiB, then stop. The server
-transcribes the audio into your draft. Review it before sending. Transcription
-never submits a message. A failed web transcription keeps the recording for an
-explicit retry or discard.
+Web recording requires HTTPS or localhost, microphone permission, and `MediaRecorder`. Record up
+to 2 minutes or 8 MiB; the server transcribes into your draft without auto-sending, keeping failed
+recordings for retry or discard.
 
-The speaker button in each assistant reply's action row uses the server's configured speech provider and
-that stored, completed reply, one reply playing at a time. The server returns private audio through a
-short-lived, single-use URL bound to the signed-in account. Stop speaking ends
-playback. Provider credentials stay on the server. If no speech provider is available,
-the app explains the missing configuration.
-
-iOS records an M4A voice message and shows the transcription for review before
-adding it to the draft. Listen to reply plays the same server audio as the web and
-has a stop control. iOS cannot play Ogg or WebM speech and says so. Microphone and audio behavior on a physical phone require separate
-device acceptance.
+The speaker button on a completed reply plays server-generated speech through a short-lived,
+single-use URL bound to the signed-in account, one reply at a time, with **Stop speaking**.
+Provider credentials stay on the server. iOS records M4A voice messages into the draft, plays the
+same server audio (refusing Ogg/WebM), and exposes Lock Screen / Control Center playback controls.
 
 ### Live Talk
 
-Talk, beside Record voice in the composer on the web and in the iOS app, holds a live spoken conversation
-with the open assistant. A voice model listens and speaks; the assistant does the
-work. Each real request goes to the assistant as an ordinary message from the
-person speaking, in their words, so it appears in the chat, uses the same
-admission and steering as typing, and never sends twice for one spoken request.
-While the assistant works, the voice says a short filler. When the assistant says
-what it is checking (a [progress line](#progress-lines)), the voice passes that on
-in one short sentence as soon as it exists, and again for each later line, once each
-and only when it is not already speaking. If the answer arrives first, the voice
-reads only the answer. It then reads the answer back briefly. Long answers end at a sentence and point to the chat. When
-an approval or a question is waiting, the voice asks the person to check the
-screen, and reads the answer once they decide.
+**Talk** (beside Record voice on web and iOS) runs a live spoken conversation where a voice model
+listens/speaks while the assistant executes real requests as ordinary messages using standard
+admission and steering (never sending twice). While the assistant works, Talk plays a short
+filler, speaks each new [progress line](#progress-lines) once briefly when idle, reads the final
+answer (truncated at a sentence for long replies, pointing to chat), and asks the person to check
+the screen when an approval or question waits.
 
-The panel above the composer shows whether Talk is connecting, listening,
-thinking, working or speaking, the latest words from each side, Mute and End.
-Starting Talk stops a reply being read aloud and turns off recording and read
-aloud until it ends. Talk ends when you press End, switch assistants, leave the
-chat or the page, after five quiet minutes, after 30 minutes, and in a phone's
-browser when the page goes to the background. The voice knows only this
-assistant's name and description.
+The Talk panel shows connection/speaking state, latest words from each side, **Mute**, and
+**End**. Starting Talk stops reply playback and disables recording/read-aloud until it ends. Talk
+ends on **End**, switching assistants, leaving the chat/page, 5 quiet minutes, 30 total minutes,
+or mobile web backgrounding. The voice model receives only the assistant's name and description.
 
-Talk needs `OPENAI_API_KEY` (or `XAI_API_KEY` for Grok voices) on the server; see [Hosting](Hosting.md#live-talk-and-voice). When it is
-unavailable, Talk shows why. A denied microphone, a rejected API key
-and a lost connection each have their own message. Each person can start Talk
-once every five seconds and 20 times an hour.
+Talk requires `OPENAI_API_KEY` (or `XAI_API_KEY` for Grok voices); see
+[Hosting](Hosting.md#live-talk-and-voice). Rate limits: once every 5 seconds and 20 starts per
+hour per person.
 
-Each assistant has a Talk voice in its settings, under **Voice**: Alloy, Ash,
-Ballad, Coral, Echo, Sage, Shimmer, Verse, Marin (the default) and Cedar. Each
-has a short sample to play; one plays at a time, and closing settings stops it.
-Choosing a voice saves it for the household with the assistant's profile.
+Assistant settings > **Voice** picks a Live Talk voice from the OpenAI Realtime and xAI Grok
+Voice catalogs in [src/shared/voice.ts](../src/shared/voice.ts) (defaults: `marin` for OpenAI,
+`eve` for Grok), with one-at-a-time sample playback saved to the assistant's profile.
 
-In the iOS app, Talk sits beside Record voice whenever the keyboard is down, and
-the Talk to assistant control in Control Center, on the Lock Screen and on the
-Action button starts it, or a voice message when live Talk is unavailable.
-Talk keeps going with the screen locked, and Apple's voice processing cancels
-the voice's own echo, so you can interrupt it without headphones. A phone call
-or another app taking the audio ends it.
+On iOS, the **Talk to assistant** control in Control Center, Lock Screen, and Action button
+starts Talk (or a voice message if unavailable). Talk continues with the screen locked using Apple
+echo cancellation and ends if a phone call or another app takes audio.
 
 ## Memory
 
-Assistant settings > **Memory & learning** reads the assistant's SQLite-backed
-notes and user facts. Correct entries or forget them, then save. Each document
-has a revision guard so if another person or tool changes it first, your edits
-stay available for review instead of overwriting newer memory.
-
-WildBots shows a personal assistant's memory only to its owner. Edits refresh
-the assistant's memory at its next turn boundary; a running turn keeps its
-current snapshot.
+Assistant settings > **Memory & learning** edits the assistant's SQLite notes and user facts with
+optimistic revision guards so concurrent changes are never silently overwritten. Personal
+assistant memory is visible only to its owner. Saved edits take effect at the next turn boundary.
 
 ## Approvals, questions and steering
 
-An approval card shows what the assistant asks to run and the available choices.
-**Allow once** runs this command. **Allow for this conversation** lets the
-assistant run that kind of command in this chat without asking again. **Always
-allow**, under **More choices**, asks first: it names the kind of command, such
-as "recursive delete", and says the assistant will run any command of that kind
-without asking, in every conversation, until someone removes it in the
-assistant's Access settings under **Always-allowed commands**. Anyone who can
-see the assistant can remove one. Only an integration administrator can turn on
-**Auto-review routine commands**. Notifications keep Review and Decline only.
+Approval cards show the requested action and choices: **Allow once**, **Allow for this
+conversation**, and **Always allow** (under **More choices**, confirming the command pattern
+before adding it to **Access > Always-allowed commands**). Anyone who sees the assistant can
+remove an always-allowed pattern; only integration administrators can toggle **Auto-review
+routine commands**. Notifications expose **Review** and **Decline** only. **Decline** stops the
+step and prompts the composer for next instructions.
 
-**Decline** stops that step. The card folds to "Declined. The assistant stopped
-that step." and the message box asks what to do instead, until the next message
-is sent.
-
-When an assistant recommends one answer to a question, the card tags it
-**Recommended** and, for a single choice, chooses it already, so one tap sends
-it. Several choices are never chosen for the person.
-
-A message sent while the assistant is working joins the task it is on (or queues
-above the composer on harnesses without native mid-turn steering). Once admitted
-into the running turn, it shows "Added to the current task" on every device.
+Clarification questions tag a recommended option **Recommended** and pre-select it only for
+single-choice questions (never multi-select). Messages sent mid-turn steer the active task (shown
+as "Added to the current task" on every device) or queue above the composer on harnesses without
+native steering.
 
 ## Progress lines
 
-Before slow work, an assistant can say what it understood and what it will check
-first, in one short plain sentence such as "I'll look up today's forecast for
-Austin." The server keeps interim commentary apart from the final reply and the
-app shows it in the chat as that assistant talking, in a quieter voice than the
-answer, with no time or reply actions. A progress line is never the reply. It is
-not read aloud, copied or counted as new, and a turn that ended after only a
-progress line has no answer.
+Before slow work, an assistant can emit one short plain sentence describing what it will check
+first (e.g., "I'll look up today's forecast for Austin."). Progress lines appear in chat in a
+quieter style without timestamps or reply actions, are never read aloud, copied, saved, or
+counted as unread, and do not count as a reply if a turn ends without an answer.
 
 ## Interactive replies
 
-In assistant Details, choose Enable interactive replies and save. This adds
-readable schema instructions to the assistant's editable instructions. It does
-not replace existing instructions or silently change other assistants.
+Opt in via assistant Details (**Enable interactive replies**) to append schema instructions to
+the assistant's prompt. Fenced `agent-ui` JSON blocks (`version: 1`, `cards` array; max 8 cards,
+60 items per card; IDs using `[A-Za-z0-9_-]`) support:
 
-Replies can include a fenced `agent-ui` JSON document with `version: 1` and a
-`cards` array. Supported card types are:
+- `checklist`: title and items (`id`, `text`).
+- `itinerary`: title and items (`id`, `title`, optional `time`, `detail`, HTTP/HTTPS link) with
+  per-account notes.
+- `event`: title, ISO timestamp with explicit timezone offset, optional end timestamp, location,
+  and description.
 
-- `checklist`, with a title and items containing an ID and text.
-- `itinerary`, with a title and items containing an ID, title, optional time,
-  detail and HTTP or HTTPS link. Add personal timing or travel notes to an item.
-- `event`, with a title, an ISO timestamp with an explicit timezone offset,
-  optional later end timestamp, location and description.
-
-IDs contain letters, numbers, underscores or hyphens. Documents are limited to
-eight cards and 60 items per card. Invalid JSON, unsupported fields, ambiguous
-IDs or invalid dates remain readable code. The server takes a card only from
-a fence at the margin, and the app shows an indented one, such as one inside
-a list item, as code in its place. The web does too, unless a valid fence at
-the margin elsewhere in the same reply carries a card with the same ID. Cards never run arbitrary HTML or script.
-
-Checklist selections and itinerary notes are saved for your account. The original
-assistant proposal stays in the canonical conversation. The server verifies card
-and item IDs against that message before saving state. Calendar proposals require
-review. Web opens an editable Google Calendar draft or downloads an ICS file;
-iOS opens the system event editor, where you choose whether to save.
+Invalid blocks stay readable code, and only margin-aligned fences render as cards (indented fences
+stay code unless duplicated at the margin on web). Cards never run arbitrary HTML/script.
+Checklist/itinerary state saves per account after server ID validation. Calendar events always
+open for review (Google Calendar draft or ICS on web; system event editor on iOS).
 
 ### Email drafts and forms
 
-Two more card types need no setting. Assistants receive their format with the inline
-view instructions in every WildBots conversation.
+Always enabled via system prompt instructions:
 
-- `email`, with a title, a body, and optional `to` and `cc` address lists and
-  subject. **Open in Mail** opens a `mailto:` draft in the device's mail app,
-  **Open in Gmail** opens Gmail's compose window, and **Copy** copies the whole
-  draft as text. Nothing is sent from WildBots.
-  <!-- BEGIN draft revisions -->
-  A revised draft names the draft it revises in its `id`: `NEW__revises__EARLIER`,
-  where EARLIER is the earlier card's id up to any `__revises__`. The card shape
-  is unchanged, because the first clients with email cards refuse any other field.
-  An id holds at most 80 characters, lineage included, or the whole block shows as
-  code; the guidance asks for short draft ids and, when a revision id would be too
-  long, a new short id without lineage, which keeps the email without highlights.
-  A card that revises an earlier email card in the same conversation shows the
-  recipients, subject and body words it added and removed, with **Hide changes**
-  and **Show changes**. Only that explicit lineage links drafts; subjects and
-  recipients are never matched. When several earlier cards share the name, the
-  latest wins; a card cannot revise itself or a later card. Changes compare word
-  by word: runs of spaces, tabs and line breaks, and runs of everything else. Past
-  a million compared word pairs the changed middle shows as replaced whole. The
-  rules are in `src/shared/draft-diff.ts`, mirrored by iOS's `DraftDiff.swift`
-  with shared vectors in `ios/AgentInterfaceTests/Vectors/draft-diff.json`;
-  `tests/fixtures/reply-cards-c2fae16.ts` keeps the released parser to prove
-  older clients still show these cards.
-  <!-- END draft revisions -->
-- `form`, with a title, optional description and submit label, and 1 to 20
-  fields. Field kinds are `text`, `textarea`, `number`, `date`, `select`,
-  `choice`, `multi` and `toggle`. `select`, `choice` and `multi` carry 1 to 20
-  options. A field can be `required` and can suggest a starting `value`.
+- `email`: title, body, optional `to`/`cc` lists, and `subject`, with **Open in Mail** (`mailto:`),
+  **Open in Gmail**, and **Copy** (nothing sends from WildBots). Revised drafts encode lineage in
+  `id` as `NEW__revises__EARLIER` (max 80 chars total; longer IDs render as code) and highlight
+  word-level recipient, subject, and body diffs with **Hide changes** / **Show changes** (latest
+  matching earlier card wins; >1,000,000 word pairs collapse the middle). Shared rules live in
+  `src/shared/draft-diff.ts`, `DraftDiff.swift`, and
+  `ios/AgentInterfaceTests/Vectors/draft-diff.json`.
+- `form`: title, optional description/submit label, and 1–20 fields (`text`, `textarea`,
+  `number`, `date`, `select`, `choice`, `multi`, `toggle`; 1–20 options for selection kinds;
+  optional `required` and starting `value`).
 
-**Send answers** posts the answers as your own message, written as the form's
-title and one "Label: answer" line per answered field. It goes through the same
-durable admission as the message box and never reads or changes your draft. If
-you ticked "I've reviewed the task's last actions" after an interruption, the
-answers go under that review too.
-
-The request ID is derived from a key only your devices receive, the message, the
-card and an attempt number, so every tab and device sends the same request, the
-server admits it once, and nobody else can work out the ID to claim it first. An
-answer whose outcome is unknown is checked by that ID, across reloads, until
-the server settles it. Answers you have typed are kept on the device until you send
-them. A refusal before admission keeps the same attempt; a refusal after moves to
-the next one. A server restart marks the request interrupted, which does not say
-whether the answers arrived, so the card asks you to check the conversation and
-offers to send them again as a new attempt. A sent form folds into a read-only
-list of your answers. Another tab or device that opens the form skips refused
-attempts and finds the one that was sent or interrupted.
-
-Web and iOS show both types. iOS opens a draft in Mail or Gmail and sends a form's
-answers under the same request IDs as the web, so a form sent from one is shown as
-sent on the other.
+**Send answers** posts a user message ("Label: answer" lines) through durable admission without
+touching the composer draft (carrying any interruption review tick). Request IDs derive
+deterministically per person (`formKey`), message, card, and attempt number so every device
+admits once, reconciles uncertain outcomes across reloads, skips rejected attempts, and folds
+sent forms into a read-only summary.
 
 ### T3 Code threads
 
-An assistant connected to T3 Code's MCP server can start a T3 Code thread with
-`t3_thread_launch`. The conversation then shows a card between the turn's folded
-work and its reply: the thread's title, the start of its first prompt, the model,
-the workspace and **Open in T3 Code**. While the launch runs, the card says the
-thread is starting; a failed launch shows T3 Code's reason. WildBots does not read
-T3 Code, so the card describes the launch, not the thread's later progress.
-
-T3 Code gives outside MCP clients a hosted `https://app.t3.codes/threads/...`
-link, which offers the desktop app, the mobile app or the browser. A
-`t3-thread://v2/` link is rewritten to that hosted link. Any other link, or one
-that is not HTTPS, opens nothing. The card recognizes the tool under any MCP
-server name the harness gives it, such as `mcp_t3code_t3_thread_launch`. See
-[connecting T3 Code](Integrations.md#t3-code).
+When connected to T3 Code's MCP server, `t3_thread_launch` renders a card between folded work and
+the reply with title, prompt preview, model, workspace, and **Open in T3 Code** (recognizing any
+MCP server prefix such as `mcp_t3code_t3_thread_launch`). `t3-thread://v2/` links rewrite to
+`https://app.t3.codes/threads/...`; non-HTTPS or unrecognized links do not open. WildBots shows
+launch status/errors only, not live thread progress. See [connecting T3 Code](Integrations.md#t3-code).
 
 ## Inline views
 
-Web and iOS conversations render an assistant's `wildbots-html` fence as an
-interactive view. Ordinary `html` fences, user messages, tool output, invalid
-documents and unfinished fences stay readable code. The JSON has exactly three
-fields and a 100,000 UTF-16 code unit limit, including JSON syntax:
+Assistant `wildbots-html` fences render as interactive views (ordinary `html` fences, user
+messages, tool output, invalid JSON, and unfinished fences stay code). Payload: exactly three
+fields (`version: 1`, `title`, `html`), max 100,000 UTF-16 code units:
 
 ````text
 ```wildbots-html
@@ -328,91 +199,45 @@ fields and a 100,000 UTF-16 code unit limit, including JSON syntax:
 ```
 ````
 
-Use self-contained HTML, inline CSS, vanilla JavaScript, SVG and data images.
-External libraries, fonts and images cannot load. A view has no app API access,
-cookies, local storage or action bridge to the server. Controls can calculate,
-filter, expand or draw within the view. They cannot send messages, approve work,
-or save changes. Use the existing checklist, itinerary and calendar cards when
-those saved actions are needed, and a form card to collect answers. Keep a short text explanation outside the view
-for notifications and other clients.
+Views must be self-contained (inline HTML/CSS/JS/SVG/data URLs; no external resources, app API,
+cookies, storage, or server action bridge). Host CSS variables: `--background`, `--foreground`,
+`--muted-foreground`, `--card`, `--border`, `--primary`, `--primary-foreground`, `--radius`.
+Height grows from 80 to 1,600 px (avoid `100vh`), with **Reset view** and **View source**. Keep a
+plain-text summary outside the fence for notifications.
 
-The host supplies `--background`, `--foreground`, `--muted-foreground`, `--card`,
-`--border`, `--primary`, `--primary-foreground` and `--radius`. Use fluid widths,
-accessible labels and content-driven height. The frame grows from 80 to 1,600
-pixels and scrolls for longer content. Avoid `100vh` in generated content.
-Reset view reruns the document. View source exposes the original HTML.
-
-The web uses an opaque sandbox inside a static relay at `/inline-ui`. The relay
-allows only `about:` child frames, which also blocks the generated frame from
-navigating to an external page. The app keeps its existing script policy. iOS
-uses a nonpersistent WebKit view with the same nested sandbox and a navigation
-delegate that cancels external loads. The only host messages report view size,
-loading and theme. Generated views never receive application credentials.
-
-This isolates the application account; it is not a complete browser network
-sandbox. Browser channels such as WebRTC are outside `connect-src`, and support
-for CSP's separate WebRTC restriction varies. DNS hints can also sit outside
-ordinary resource loading. The shell turns off DNS prefetch and the agent
-instructions prohibit those APIs, but those measures are not a network security
-guarantee. See the [CSP WebRTC directive](https://www.w3.org/TR/CSP/#directive-webrtc)
-and its [browser implementation issue](https://bugzilla.mozilla.org/show_bug.cgi?id=1783489).
-Do not put credentials in a generated view.
-
-The server supplies the format instructions in the assistant's system prompt on
-app-submitted turns. Standalone scheduled jobs need the format in their routine
-prompt if they should produce a view.
+Web renders in an opaque sandbox inside `/inline-ui` allowing only `about:` child frames; iOS
+uses a nonpersistent `WKWebView` with the same nested sandbox and cancels external navigations.
+Only size, loading, and theme messages cross the boundary; no credentials are passed. This
+isolates the app account, not all browser network channels (e.g., WebRTC/DNS hints; see the
+[CSP WebRTC directive](https://www.w3.org/TR/CSP/#directive-webrtc) and
+[Firefox bug 1783489](https://bugzilla.mozilla.org/show_bug.cgi?id=1783489)); never put
+credentials in generated views. Format instructions are injected automatically on app turns
+(add them to standalone routine prompts if needed).
 
 ## Routine recipes and trials
 
-Morning brief, weekly meal plan and VPS health digest presets fill the existing
-routine editor. New recipes start paused. Choose notification recipients; a
-personal assistant's results reach only its owner. Then preview the schedule
-before enabling it. The preview reports the routine's timezone and its next
-three runs, or the one scheduled run for a one-shot. Presets use connected
-sources and do not authorize purchases or server changes.
-
-**Try once** executes the saved instructions through `NativeScheduler`. It
-records a durable request ID before admission. Paused recurring routines remain
-paused. Rechecking or retrying that same ID cannot create another trial. An
-uncertain outcome requires review. The app does not silently start another run,
-and it blocks routine edits while a trial's outcome remains unconfirmed.
+Morning brief, weekly meal plan, and VPS health digest presets create paused routines with
+recipient selection (personal assistants deliver only to their owner) and a schedule preview
+showing timezone and next three runs (or one for one-shots). **Try once** runs through
+`NativeScheduler` with a durable request ID, keeping paused routines paused and blocking edits
+until uncertain outcomes resolve.
 
 ## Work and learning
 
-Assistant settings > **Automation** provides goals, tasks and event triggers on
-web and iOS. Refresh status after an uncertain response; the clients never
-replay a mutation on their own.
+Assistant settings > **Automation** manages goals, tasks, and event triggers (never auto-replaying
+uncertain mutations):
 
-A standing goal saves paused with a continuation-turn budget. **Resume** starts
-a task through the app's durable admission journal. **Pause** and **Clear**
-remain available during execution. An interrupted task requires explicit review
-before another admission. Replacing a goal requires confirmation because it
-resets progress.
-
-The task board lists this assistant's work. New tasks start blocked. Choose a
-visible assistant, edit instructions and priority, add same-owner dependencies,
-then **Start**. Tasks assigned to a hidden personal assistant and private
-dependency edges remain hidden. The overview shows the newest 100 visible owner
-tasks and reports when older tasks were omitted. If a create response is lost,
-**Refresh status** checks for a new task with the same title. A possible match
-locks the draft for review; nothing is resent automatically.
-
-Event triggers target an existing routine on the same assistant. New triggers
-start disabled and return a signing secret once. Copy it to the event sender
-before leaving; the clients never persist it. An integration administrator can
-create, edit, enable or delete triggers. A lost creation response cannot reveal
-the secret again; inspect the disabled trigger and replace it if needed.
-
-Behavior's skill rows show installed skill documents and their locks. **Memory &
-learning** shows pending changes. Read the actual diff before approving or
-rejecting it. The decision names that diff's revision, so a changed skill
-requires another review. Oversized diffs cannot be approved here. Integration
-administrators control whether skill writes require approval; ordinary assistant
-editors can review pending changes.
-
-Routine **Advanced** options select skills, a provider/model pin, toolsets, an
-existing script, script-only execution, and previous results from this
-assistant's other routines. Script-only execution skips its model call, but
-delivery to chat starts a separate model turn. Context sources supply their
-latest saved outputs and do not impose execution order. Cycles and cross-assistant
-dependencies are refused.
+- **Standing goals:** saved paused with a continuation-turn budget; **Resume** uses durable
+  admission (interrupted runs require review), **Pause**/**Clear** work mid-turn, and replacing a
+  goal confirms before resetting progress.
+- **Task board:** new tasks start blocked; supports instructions, priority, assignee, and
+  same-owner dependencies before **Start**. Lists the newest 100 visible owner tasks (hiding
+  private tasks/edges) and reconciles lost creates via **Refresh status**.
+- **Event triggers:** target a routine on the same assistant, start disabled, and show their
+  signing secret once (never persisted in clients). Managed by integration administrators.
+- **Skills:** Behavior shows installed skills and locks; **Memory & learning** reviews pending
+  diffs pinned to diff revision (oversized diffs cannot be approved). Integration administrators
+  toggle whether skill writes require approval; ordinary editors can review pending diffs.
+- **Routine Advanced options:** select skills, provider/model pin, toolsets, scripts, script-only
+  mode (skips the script's model call, though chat delivery still runs a model turn), and context
+  from the same assistant's other routines (cycles and cross-assistant sources are refused).

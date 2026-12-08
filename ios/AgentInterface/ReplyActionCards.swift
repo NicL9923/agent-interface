@@ -426,11 +426,16 @@ enum ModelNames {
     }
     guard name.range(of: #"^(claude-(opus|sonnet|haiku|fable)|gemini|grok|composer)-\d"#, options: [.regularExpression, .caseInsensitive]) != nil else { return slug }
     var dotted = name
-    if let range = dotted.range(of: #"^(claude-[a-zA-Z]+-\d+)-(\d{1,2})(?=-|\[|$)"#, options: .regularExpression) {
+    if let range = dotted.range(of: #"^(claude-[a-zA-Z]+-\d+)-(\d{1,2})(?=-|\[|$)"#, options: [.regularExpression, .caseInsensitive]) {
       let matched = String(dotted[range]), cut = matched.lastIndex(of: "-")!
       dotted.replaceSubrange(range, with: String(matched[..<cut]) + "." + String(matched[matched.index(after: cut)...]))
     }
     return prefix + dotted.split(separator: "-", omittingEmptySubsequences: false).map { $0.prefix(1).uppercased() + $0.dropFirst() }.joined(separator: " ")
+  }
+  /// Prefer a non-empty server display name, otherwise format the model slug consistently.
+  static func display(name: String?, slug: String) -> String {
+    let trimmed = (name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    return trimmed.isEmpty ? format(slug) : trimmed
   }
 }
 

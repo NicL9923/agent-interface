@@ -355,12 +355,14 @@ export interface Bot {
    */
   unread?: boolean;
 }
-/** The Hermes profile ID a new assistant gets from its name. */
+/** The profile ID a new assistant gets from its name. */
 export const botIdFor = (name: string) =>
   name
     .toLowerCase()
     .replace(/[^a-z0-9_-]+/g, "-")
     .replace(/^-|-$/g, "");
+/** Whether a string is a safe canonical assistant ID (path-safe single segment). */
+export const validBotId = (id: string) => /^[a-z0-9_-]+$/.test(id) && !/\s/.test(id);
 export interface BotInput {
   confirmModel?: boolean;
   name: string;

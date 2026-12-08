@@ -920,14 +920,22 @@ struct BotSettingsView: View {
         }
       }
       ForEach(routines) { routine in
-        if routine.isCheckIn {
-          // A member's check-ins: only the switch in the assistant's details changes them.
+        if routine.isManaged {
+          // Server-managed main-assistant routine (check-ins or morning brief): changed only in the assistant's details.
           Section(routine.name) {
             LabeledContent("Schedule") {
-              Text(MainAssistant.scheduleMinutes(routine.schedule).map { MainAssistant.frequencyLabel(max(1, $0 / 60)) } ?? routine.schedule).foregroundStyle(Palette.muted)
+              if routine.isCheckIn {
+                Text(MainAssistant.scheduleMinutes(routine.schedule).map { MainAssistant.frequencyLabel(max(1, $0 / 60)) } ?? routine.schedule).foregroundStyle(Palette.muted)
+              } else {
+                Text(routine.schedule).font(.subheadline).monospaced().foregroundStyle(Palette.muted)
+              }
             }
-            Text("Check-ins for your main assistant. Change how often, or turn them off, in \(bot.name)'s details.").font(.footnote).foregroundStyle(Palette.muted)
-          }.accessibilityIdentifier("checkInRoutine")
+            Text(
+              routine.isMorningBrief
+                ? "Morning brief for your main assistant. Change its schedule or turn it off in \(bot.name)'s details."
+                : "Check-ins for your main assistant. Change how often, or turn them off, in \(bot.name)'s details."
+            ).font(.footnote).foregroundStyle(Palette.muted)
+          }.accessibilityIdentifier(routine.isMorningBrief ? "morningBriefRoutine" : "checkInRoutine")
         } else {
         Section(routine.name) {
           LabeledContent("Schedule") { Text(routine.schedule).font(.subheadline).monospaced().foregroundStyle(Palette.muted) }
@@ -1010,7 +1018,10 @@ struct BotSettingsView: View {
             self.error = nil
             // The server also asks when the assistant is no longer main but a check-in is still on it.
             confirmation = store.bootstrap?.preferences.mainBotId == bot?.id
-              ? .shareMain(name: savedName, checkIns: store.bootstrap?.preferences.checkIns?.enabled == true)
+              ? .shareMain(
+                  name: savedName,
+                  checkIns: store.bootstrap?.preferences.checkIns?.enabled == true,
+                  morningBrief: store.bootstrap?.preferences.morningBrief?.enabled == true)
               : .shareLeftover(name: savedName)
           } else if e.code == "credential_required" {
             self.error = nil
@@ -1075,9 +1086,12 @@ struct BotSettingsView: View {
       confirmation = .personal(name: savedName)
       return
     }
-    // Sharing your main assistant ends it being main and turns off its check-ins, so that needs a yes too.
+    // Sharing your main assistant ends it being main and turns off its check-ins and morning brief, so that needs a yes too.
     if form != savedForm && form.shared && bot?.shared == false && bot.map({ store.bootstrap?.preferences.mainBotId == $0.id }) == true && !mainCleared {
-      confirmation = .shareMain(name: savedName, checkIns: store.bootstrap?.preferences.checkIns?.enabled == true)
+      confirmation = .shareMain(
+        name: savedName,
+        checkIns: store.bootstrap?.preferences.checkIns?.enabled == true,
+        morningBrief: store.bootstrap?.preferences.morningBrief?.enabled == true)
       return
     }
     personalConfirmed = personal
@@ -1549,7 +1563,7 @@ private struct RoutineAdvancedFields: View {
 /// The editor's preview: the avatar large, with chips to try each live state.
 private enum SettingsConfirmation: Identifiable {
   case model(warning: String), personal(name: String), delete(name: String), discard, leaveMemory
-  case shareMain(name: String, checkIns: Bool), shareLeftover(name: String)
+  case shareMain(name: String, checkIns: Bool, morningBrief: Bool), shareLeftover(name: String)
   var id: String {
     switch self {
     case .model: "model"
@@ -1565,7 +1579,7 @@ private enum SettingsConfirmation: Identifiable {
     switch self {
     case .model: "Use this model?"
     case .personal(let name): "Make \(name) your personal assistant?"
-    case .shareMain(let name, _), .shareLeftover(let name): "Share \(name) with the household?"
+    case .shareMain(let name, _, _), .shareLeftover(let name): "Share \(name) with the household?"
     case .delete(let name): "Delete \(name)?"
     case .discard: "Discard your unsaved changes?"
     case .leaveMemory: "Leave memory without saving?"
@@ -1575,7 +1589,10 @@ private enum SettingsConfirmation: Identifiable {
     switch self {
     case .model(let warning): warning
     case .personal: "It will disappear for the rest of the household, along with its conversation, routines and group chats."
-    case .shareMain(let name, let checkIns): "\(name) is your main assistant. Sharing it ends that\(checkIns ? " and turns off its check-ins" : ""), and everyone in the household will see its chat."
+    case .shareMain(let name, let checkIns, let morningBrief):
+      let turnedOff = [checkIns ? "check-ins" : nil, morningBrief ? "morning brief" : nil].compactMap { $0 }
+      let suffix = turnedOff.isEmpty ? "" : " and turns off its \(turnedOff.joined(separator: " and "))"
+      return "\(name) is your main assistant. Sharing it ends that\(suffix), and everyone in the household will see its chat."
     case .shareLeftover(let name): "\(name) still has check-ins from when it was your main assistant. Sharing it turns them off, and everyone in the household will see its chat."
     case .delete: "This deletes the assistant and its settings from WildBots."
     case .discard: "Your unsaved changes will be lost."

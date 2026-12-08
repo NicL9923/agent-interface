@@ -44,17 +44,14 @@ import { nameRequesters } from "./vault.js";
 import { shownMessages } from "./conversation-view.js";
 
 /**
- * The least time between two live updates on a `?inflight=1` or `?inflight=2` stream. `?inflight=1` sends the
- * whole reply each time: at 100 ms a 20,000-character reply cost 207 KB a second per stream instead of 83 KB,
- * 1.24 MB a second for a household's six streams. `?inflight=2` is the iOS app's, which shows each update as it
- * lands and re-renders the conversation for it; that cost was not measured on a phone, so it stays as it was.
- * Measured November 10, 2026: docs/ledger/20261110T210126Z-live-tick.md.
+ * The least time between two live updates on a legacy `?inflight=1` or `?inflight=2` stream.
+ * `?inflight=1` sends the whole reply each time, so 250 ms keeps per-stream bandwidth bounded.
  */
 export const LIVE_TICK_MS = 250;
 /**
- * The least time between two live updates on a `?inflight=3` turn stream, the web client's. Tightened to 50 ms
- * to cut streaming latency while keeping coalesced frames bounded; its paced reveal spreads each update over
- * CATCH_UP_MS (src/components/streaming-reveal.ts).
+ * The least time between two live updates on a `?inflight=3` turn stream (used by web and iOS).
+ * Tightened to 50 ms to cut streaming latency while keeping coalesced frames bounded; web paces
+ * reveal over CATCH_UP_MS (src/components/streaming-reveal.ts).
  */
 export const TURN_TICK_MS = 50;
 /**

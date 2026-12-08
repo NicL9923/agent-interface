@@ -1,8 +1,8 @@
 import { spawn } from "node:child_process";
 
-// All five checks own their prerequisites. None consumes another check's output;
+// All six checks own their prerequisites. None consumes another check's output;
 // running typecheck alongside build:client avoids running tsrs --noEmit twice.
-const checks = ["lint", "format:check", "typecheck", "build:client", "test"];
+const checks = ["lint", "format:check", "typecheck", "build:client", "test", "check:docs"];
 const results = await Promise.allSettled(
   checks.map(
     (name) =>

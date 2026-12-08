@@ -1,11 +1,13 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import type { TopicChannel } from "../shared/channels.js";
+import { assistantNameMessage, InvalidInput } from "../shared/errors.js";
 import { mainEligible } from "../shared/main-assistant.js";
-import type { BotInput, Runtime } from "../shared/types.js";
+import { botIdFor, type BotInput, type Runtime } from "../shared/types.js";
 import { apiRoute } from "./api-route.js";
 import { signedIn } from "./auth.js";
 import { visibleBots, type Roster } from "./bot-access.js";
+import { assertRoutinesStayPrivate, serialDelivery } from "./collaboration.js";
 import { httpError } from "./http-error.js";
 import type { Store } from "./store.js";
 
@@ -92,11 +94,29 @@ export function installChannelRoutes(
         shared: false,
         ownerId: userId,
       };
-      const created = await runtime.saveBot(input);
-      store.presentations.savePresentation(created.id, {
-        shared: false,
+      const id = botIdFor(channelName);
+      if (!id) throw new InvalidInput(assistantNameMessage, "assistant_name_invalid");
+      const nextPresentation = {
+        shared: false as const,
         ownerId: userId,
         ...(mainPresentation.avatar ? { avatar: mainPresentation.avatar } : {}),
+      };
+      const created = await serialDelivery(store, async () => {
+        await assertRoutinesStayPrivate(runtime, store, userId, id, nextPresentation);
+        const prior = store.presentations.presentation(id);
+        const version = store.presentations.swapPresentation(id, prior, nextPresentation);
+        let bot;
+        try {
+          bot = await runtime.saveBot(input);
+        } catch (error) {
+          if (version !== false) store.presentations.restorePresentation(id, version, prior);
+          throw error;
+        }
+        if (bot.id !== id) {
+          if (version !== false) store.presentations.restorePresentation(id, version, prior);
+          store.presentations.savePresentation(bot.id, nextPresentation);
+        }
+        return bot;
       });
       store.memory.setSharedPersonalMemoryEnabled(created.id, true);
       const record = store.channels.register({

@@ -56,7 +56,7 @@ export function installEventRoutes(
       directory
         .lean(
           bots
-            .map((bot) => directory.decorate(bot, nativeAvatar))
+            .map((bot) => directory.decorate(bot, nativeAvatar, userId))
             .filter((bot) => visible(bot, userId)),
         )
         .sort((a, b) => a.id.localeCompare(b.id)),

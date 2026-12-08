@@ -1,4 +1,5 @@
 import { InvalidInput } from "../shared/errors.js";
+import { CLOCK_24H_REGEX, isValidIanaTimezone } from "../shared/main-assistant.js";
 
 const minuteMs = 60_000;
 const hourMs = 60 * minuteMs;
@@ -31,9 +32,8 @@ function cronField(field: string, label: string, min: number, max: number, names
 }
 
 function timezoneFormatter(timezone: string) {
+  if (!isValidIanaTimezone(timezone)) throw new InvalidInput("Choose a valid IANA time zone.");
   try {
-    // Intl also accepts numeric UTC offsets. Routines use named IANA zones.
-    if (typeof timezone !== "string" || !/^[A-Za-z]/.test(timezone)) throw new RangeError();
     return new Intl.DateTimeFormat("en-US", {
       timeZone: timezone,
       timeZoneName: "longOffset",
@@ -132,15 +132,15 @@ export function nextCronTime(expr: string, timezone: string, afterMs: number): n
 }
 
 function quietTime(time: string): number {
-  if (!/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(time))
-    throw new InvalidInput("Enter quiet hours as HH:MM.");
+  if (!CLOCK_24H_REGEX.test(time)) throw new InvalidInput("Enter quiet hours as HH:MM.");
   const [hour, minute] = time.split(":").map(Number);
   return hour * hourMs + minute * minuteMs;
 }
 
 export function validateQuietHours(hours: QuietHours): void {
-  quietTime(hours.start);
-  quietTime(hours.end);
+  const start = quietTime(hours.start);
+  const end = quietTime(hours.end);
+  if (start === end) throw new InvalidInput("Choose different quiet start and end times.");
 }
 
 export function isInQuietHours(hours: QuietHours, timezone: string, now: number): boolean {

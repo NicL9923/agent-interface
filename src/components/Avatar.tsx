@@ -1,4 +1,5 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { stateLabels } from "../shared/activity-sentence";
 import type { ActivityState, Avatar as AvatarConfig, AvatarShape, Eyes } from "../shared/types";
 import {
   FACE_RADIUS,
@@ -43,17 +44,7 @@ export const avatarStates: ActivityState[] = [
   "failed",
   "interrupted",
 ];
-export const stateLabels: Record<ActivityState, string> = {
-  idle: "Ready",
-  thinking: "Thinking",
-  working: "Working",
-  waiting: "Waiting",
-  blocked: "Needs your help",
-  done: "Done",
-  disconnected: "Reconnecting",
-  failed: "Failed",
-  interrupted: "Interrupted",
-};
+export { stateLabels };
 export const avatarColors = [
   "#1084FE",
   "#FF6700",
