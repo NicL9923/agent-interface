@@ -280,7 +280,7 @@ describe("direct OpenAI voice", () => {
     expect(openai.requests).toEqual([]);
     openai.routes.set("POST /v1/audio/speech", (_, res) => res.writeHead(200).end());
     await expect(voice.synthesizeVoice("scout", "Hi")).rejects.toEqual(
-      refusal(502, "OpenAI did not return a supported audio reply under 8 MB."),
+      refusal(502, "OpenAI did not return a supported audio reply under 8.0 MB."),
     );
     expect(JSON.parse(openai.requests[0]!.body.toString()).voice).toBe("marin");
   });
@@ -472,8 +472,8 @@ describe("native group chats", () => {
     };
     for (const [input, message] of [
       [{ leadBotId: "ranger" }, /Choose a lead/],
-      [{ memberBotIds: ["scout"] }, /Choose 2 to 12 different/],
-      [{ memberBotIds: ["scout", "scout"] }, /Choose 2 to 12 different/],
+      [{ memberBotIds: ["scout"] }, /Choose 2 to 6 different/],
+      [{ memberBotIds: ["scout", "scout"] }, /Choose 2 to 6 different/],
       [{ maxRounds: 0 }, /Allow 1 to 12/],
       [{ maxRounds: 13 }, /Allow 1 to 12/],
       [{ name: "  " }, /Name the group chat/],

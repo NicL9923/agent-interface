@@ -272,12 +272,13 @@ final class SettingsParityTests: XCTestCase {
     XCTAssertEqual(login("local").backendLabel, "WildBots vault")
     XCTAssertEqual(login("headnet").backendLabel, "Headnet vault")
   }
-  func testOnlyServerFailuresAndDroppedConnectionsLockTheVault() {
+  func testOnlyServerFailuresConflictsAndDroppedConnectionsLockTheVault() {
     XCTAssertTrue(VaultSafety.uncertain(APIError(message: "x", status: 503)))
+    XCTAssertTrue(VaultSafety.uncertain(APIError(message: "x", status: 409)))
     XCTAssertTrue(VaultSafety.uncertain(APIError(message: "x", status: 0)))
     XCTAssertTrue(VaultSafety.uncertain(URLError(.networkConnectionLost)))
     XCTAssertFalse(VaultSafety.uncertain(APIError(message: "x", status: 400)))
-    XCTAssertFalse(VaultSafety.uncertain(APIError(message: "x", status: 409)))
+    XCTAssertFalse(VaultSafety.uncertain(APIError(message: "x", status: 404)))
   }
   func testAddLoginDefaultsToEmailAndNamesTheBadOriginProblem() {
     XCTAssertEqual(AddVaultLogin.defaultIdentifierType, "email")

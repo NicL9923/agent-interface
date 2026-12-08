@@ -1,3 +1,4 @@
+import { CHANNEL_TOPIC_MAX } from "../shared/channels.js";
 import { InvalidInput } from "../shared/errors.js";
 import type { StoreDatabase } from "./store-database.js";
 
@@ -41,8 +42,10 @@ export class ChannelRepository {
     now?: number;
   }): BotChannelRecord {
     const topic = input.topic.trim();
-    if (!topic || topic.length > 60)
-      throw new InvalidInput("Channel topic must be between 1 and 60 characters.");
+    if (!topic || topic.length > CHANNEL_TOPIC_MAX)
+      throw new InvalidInput(
+        `Channel topic must be between 1 and ${CHANNEL_TOPIC_MAX} characters.`,
+      );
     const now = input.now ?? Date.now();
     this.db
       .prepare(

@@ -26,7 +26,7 @@ enum VoiceState: Equatable {
 
 @MainActor @Observable final class VoiceController: NSObject, AVAudioRecorderDelegate {
   static let maxRecordingSeconds = 120
-  static let maxVoiceBytes = 8 * 1024 * 1024
+  static let maxVoiceBytes = SpeechController.maxVoiceBytes
   #if DEBUG
     /// UI tests record a fixed clip instead of using the microphone.
     static var fixtureRecording = false

@@ -444,7 +444,9 @@ const memoryProposeArgs = z
     content: z
       .string()
       .optional()
-      .describe('For "add" and "update": the whole entry, one fact, at most 2000 characters.'),
+      .describe(
+        `For "add" and "update": the whole entry, one fact, at most ${MEMORY_LIMITS.entryChars} characters.`,
+      ),
     reason: z.string().describe("Why, in one sentence."),
   })
   .strict();

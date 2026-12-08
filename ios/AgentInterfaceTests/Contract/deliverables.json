@@ -1,0 +1,49 @@
+{
+  "request": "GET /api/deliverables",
+  "response": {
+    "items": [
+      {
+        "id": "card:household:message-assistant:groceries",
+        "kind": "card",
+        "botId": "household",
+        "botName": "Household",
+        "messageId": "message-assistant",
+        "createdAt": "2026-10-01T11:05:00.000Z",
+        "title": "Groceries",
+        "subtitle": "Checklist · 2 items",
+        "card": {
+          "id": "groceries",
+          "type": "checklist",
+          "title": "Groceries",
+          "items": [
+            {
+              "id": "milk",
+              "text": "Milk"
+            },
+            {
+              "id": "basil",
+              "text": "Basil"
+            }
+          ]
+        }
+      },
+      {
+        "id": "file:household:plan.signature",
+        "kind": "file",
+        "botId": "household",
+        "botName": "Household",
+        "messageId": "message-assistant",
+        "createdAt": "2026-10-01T11:05:00.000Z",
+        "title": "dinner-plan.pdf",
+        "subtitle": "application/pdf",
+        "file": {
+          "id": "plan.signature",
+          "name": "dinner-plan.pdf",
+          "mime": "application/pdf",
+          "size": 18432,
+          "url": "/api/files/plan.signature"
+        }
+      }
+    ]
+  }
+}

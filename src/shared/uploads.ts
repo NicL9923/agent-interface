@@ -9,6 +9,35 @@ export const UPLOAD_MIME_TYPES = [
 ] as const;
 export const MAX_UPLOAD_BYTES = 20 * 1024 * 1024;
 export const MAX_ATTACHMENTS = 10;
+export const MAX_MIME_LENGTH = 128;
+const BIDI_CONTROL_CHARS = /[\u202A-\u202E\u2066-\u2069\u200E\u200F\u061C]/;
+
+export function normalizeMime(mime: string): string {
+  return mime.split(";", 1)[0]!.trim().toLowerCase();
+}
+
+export function validateDisplayFilename(
+  raw: string,
+): { ok: true; name: string } | { ok: false; error: string } {
+  if (typeof raw !== "string") return { ok: false, error: "Provide a valid filename." };
+  const name = raw.trim();
+  if (
+    !name ||
+    name.length > 255 ||
+    name === "." ||
+    name === ".." ||
+    name.includes("/") ||
+    name.includes("\\") ||
+    BIDI_CONTROL_CHARS.test(name) ||
+    Array.from(name).some((char) => char.charCodeAt(0) < 32 || char === "\u007f")
+  ) {
+    return {
+      ok: false,
+      error: "Provide a valid filename without path separators or control characters.",
+    };
+  }
+  return { ok: true, name };
+}
 // Files stream to the person, so this bounds one transfer rather than server memory:
 // five attachments' worth, room for generated archives and recordings.
 export const MAX_DOWNLOAD_BYTES = 5 * MAX_UPLOAD_BYTES;
@@ -31,7 +60,7 @@ export function formatBytes(bytes: number) {
 // Returns the file to upload, normalized to an accepted type, or why it cannot be attached.
 export function prepareUpload(file: File): { file: File } | { error: string } {
   const name = file.name || "Untitled file";
-  const mime = file.type.split(";", 1)[0]!.trim().toLowerCase();
+  const mime = normalizeMime(file.type);
   const extension = name.includes(".") ? name.split(".").pop()!.toLowerCase() : "";
   let prepared = file;
   if (!(UPLOAD_MIME_TYPES as readonly string[]).includes(mime)) {

@@ -100,15 +100,15 @@ installed while any rollback target release still pins it. See
 
 Core `shared/app.env` settings:
 
-| Setting                         | Purpose                                                                             |
-| ------------------------------- | ----------------------------------------------------------------------------------- |
-| `APP_ORIGIN`, `APP_DATABASE`    | Public HTTPS origin and SQLite database path.                                       |
-| `GOOGLE_CLIENT_ID`              | Google web client ID, paired with `HOUSEHOLD_EMAILS` allowlist.                     |
-| `WILDBOTS_WORKSPACE_ROOT`       | Optional absolute workspace root (defaults to `workspaces/` beside `APP_DATABASE`). |
-| `WILDBOTS_VAULT_KEY`            | Stable random key for the SQLite mini-vault. Retain it for database restores.       |
-| `OPENAI_API_KEY`, `XAI_API_KEY` | Direct voice and Live Talk (OpenAI or Grok), and image generation where wired.      |
-| `APP_BACKUP_DIR`                | Directory written by the backup timer so readiness checks the newest backup.        |
-| `MAC_LINK_KEY`                  | Enables Mac links; see [WildBots for Mac](MacLink.md#server-setup).                 |
+| Setting                         | Purpose                                                                          |
+| ------------------------------- | -------------------------------------------------------------------------------- |
+| `APP_ORIGIN`, `APP_DATABASE`    | Public HTTPS origin and SQLite database path.                                    |
+| `GOOGLE_CLIENT_ID`              | Google web client ID, paired with `HOUSEHOLD_EMAILS` allowlist.                  |
+| `WILDBOTS_WORKSPACE_ROOT`       | Optional absolute workspace root (defaults to `harness/` beside `APP_DATABASE`). |
+| `WILDBOTS_VAULT_KEY`            | Stable random key for the SQLite mini-vault. Retain it for database restores.    |
+| `OPENAI_API_KEY`, `XAI_API_KEY` | Direct voice and Live Talk (OpenAI or Grok), and image generation where wired.   |
+| `APP_BACKUP_DIR`                | Directory written by the backup timer so readiness checks the newest backup.     |
+| `MAC_LINK_KEY`                  | Enables Mac links; see [WildBots for Mac](MacLink.md#server-setup).              |
 
 Install harness CLIs on the service `PATH`.
 
@@ -290,8 +290,8 @@ curl -s http://127.0.0.1:<port>/api/health/ready
 ```
 
 Readiness runs every minute. After 10 minutes in `warn` or `fail`, the server sends a push alert
-to signed-in `INTEGRATION_ADMINS` and another when cleared (a push outage is visible only in logs
-and loopback readiness).
+to signed-in `INTEGRATION_ADMINS` and `COMPUTER_TERMINAL_ADMINS` and another when cleared (a push
+outage is visible only in logs and loopback readiness).
 
 ## Native runtime isolation & optional integrations
 

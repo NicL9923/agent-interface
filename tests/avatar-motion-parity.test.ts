@@ -1,4 +1,5 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
@@ -14,7 +15,7 @@ import {
   tickMarks,
 } from "../src/components/avatar-motion";
 import type { AvatarProp, GestureKind, MotionPlan } from "../src/components/avatar-motion";
-import type { ActivityState } from "../src/shared/types";
+import { activityStates, type ActivityState } from "../src/shared/types.js";
 
 // AvatarView.swift repeats the motion model and the conductor. These samples are its answer key,
 // checked by ios/AgentInterfaceTests/AvatarMotionParityTests.swift.
@@ -31,17 +32,18 @@ const rounded = <T extends object>(value: T): T =>
       typeof v === "number" ? round(v) : v && typeof v === "object" ? rounded(v) : v,
     ]),
   ) as T;
-const states: ActivityState[] = [
-  "idle",
-  "thinking",
-  "working",
-  "waiting",
-  "blocked",
-  "done",
-  "disconnected",
-  "failed",
-  "interrupted",
-];
+const states: readonly ActivityState[] = activityStates;
+const allActivityStates = {
+  idle: 0,
+  thinking: 0,
+  working: 0,
+  waiting: 0,
+  blocked: 0,
+  done: 0,
+  disconnected: 0,
+  failed: 0,
+  interrupted: 0,
+} satisfies Record<ActivityState, 0>;
 const times = [
   0, 0.1, 0.37, 1, 1.7, 2.5, 3.22, 3.3, 3.45, 4.2, 5.1, 5.35, 5.6, 5.9, 6.2, 7.3, 11.5, 11.9, 12.3,
   14, 20.5,
@@ -129,11 +131,33 @@ function samples() {
   };
 }
 
+function formatMotionJson(record: Record<string, unknown>) {
+  return (
+    "{\n" +
+    Object.entries(record)
+      .map(([key, value]) =>
+        Array.isArray(value)
+          ? `${JSON.stringify(key)}: [\n${value.map((item) => " " + JSON.stringify(item)).join(",\n")}\n]`
+          : `${JSON.stringify(key)}: ${JSON.stringify(value)}`,
+      )
+      .join(",\n") +
+    "\n}\n"
+  );
+}
+
 describe("native avatar motion samples", () => {
   it("match the web motion model", () => {
+    expect([...states].sort()).toEqual(Object.keys(allActivityStates).sort());
+    const current = samples();
+    if (process.env.UPDATE_MOTION) {
+      const existing = existsSync(file)
+        ? (JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>)
+        : {};
+      mkdirSync(dirname(file), { recursive: true });
+      writeFileSync(file, formatMotionJson({ ...existing, ...current }));
+    }
     expect(existsSync(file), instruction).toBe(true);
     const saved = JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>;
-    const current = samples();
     for (const [key, value] of Object.entries(current)) {
       expect(saved[key], `${key}: ${instruction}`).toEqual(JSON.parse(JSON.stringify(value)));
     }

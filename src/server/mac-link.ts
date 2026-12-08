@@ -135,18 +135,15 @@ const enrollment = z
     appVersion: z.string().max(64).optional(),
   })
   .strict();
-const invocation = z
-  .object({
-    invocationId: z.string().regex(/^[A-Za-z0-9_-]{8,100}$/),
-    assistantId: text(200),
-    assistantName: z.string().max(200).optional(),
-    scheduled: z.boolean(),
-    device: z.string().min(1).max(200).optional(),
-    action: z.enum(["list", ...(Object.keys(actionAbility) as [Action, ...Action[]])]),
-    args: z.record(z.string(), z.unknown()).default({}),
-  })
-  .strict();
-type Invocation = z.infer<typeof invocation>;
+interface Invocation {
+  invocationId: string;
+  assistantId: string;
+  assistantName?: string;
+  scheduled: boolean;
+  device?: string;
+  action: "list" | Action;
+  args: Record<string, unknown>;
+}
 
 /** How long the Mac may take, from the action's own arguments; the Mac validates them again. */
 export function actionTimeout(action: Action, args: Record<string, unknown>) {
@@ -156,13 +153,6 @@ export function actionTimeout(action: Action, args: Record<string, unknown>) {
     ? seconds * 1000
     : undefined;
 }
-
-/** Whether this request came straight from a process on this host, not through Caddy or another proxy. */
-export const directLoopback = (req: FastifyRequest) =>
-  ["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(req.socket.remoteAddress ?? "") &&
-  !Object.keys(req.headers).some(
-    (name) => name === "forwarded" || name.startsWith("x-forwarded-") || name === "x-real-ip",
-  );
 
 /** The live links and the invocations waiting on them. One instance per app. */
 export class MacBroker {

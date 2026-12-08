@@ -6,10 +6,13 @@ import type { LearningSettingsUpdate } from "../shared/memory.js";
 import type { QueueEditRequest, QueueListRequest, QueueReorderRequest } from "../shared/queue.js";
 import { avatarAccessories, avatarEyes, avatarShapes } from "../shared/types.js";
 import type { Avatar, BotInput, FileRef, Preferences, PreferencesPatch } from "../shared/types.js";
+import { MAX_MIME_LENGTH } from "../shared/uploads.js";
 
 // Request schemas whose output is a shared type. Only the server validates, so zod stays out of
 // the client bundle; the checks at the end keep each schema and its type in step.
 export const id = z.string().min(1).max(200);
+export const messageIdSchema = z.string().min(1).max(512);
+export const modelIdSchema = z.string().min(1).max(500);
 export const fileRef = z.object({
   id: z
     .string()
@@ -20,7 +23,7 @@ export const fileRef = z.object({
       /^(?:v2\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+|[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)$/,
     ),
   name: z.string().max(255),
-  mime: z.string().max(100),
+  mime: z.string().min(1).max(MAX_MIME_LENGTH),
   size: z.number().optional(),
   url: z.string().optional(),
 });

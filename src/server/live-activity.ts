@@ -8,7 +8,7 @@ import type {
 } from "./store.js";
 import { visible } from "./bot-access.js";
 import { FailureTracker, quietLog, type Log } from "./logging.js";
-import { ApnsError } from "./apns.js";
+import { ApnsError, isDeadApnsToken } from "./apns.js";
 
 import type { LivePhase, LiveRow, LiveState } from "../shared/live-activity.js";
 export type { LivePhase, LiveRow, LiveState } from "../shared/live-activity.js";
@@ -229,8 +229,7 @@ export class LiveActivities {
       await this.send!({ token: start.token, environment: start.environment }, { aps }, 10);
       this.push.success();
     } catch (error) {
-      const apns = error instanceof ApnsError ? error : undefined;
-      if (apns && rejected(apns)) {
+      if (rejected(error)) {
         this.store.devices.removeLiveActivityStartToken(start.deviceId, start.token);
         return;
       }
@@ -328,8 +327,7 @@ export class LiveActivities {
       );
       this.push.success();
     } catch (error) {
-      const apns = error instanceof ApnsError ? error : undefined;
-      if (apns && rejected(apns)) {
+      if (rejected(error)) {
         this.store.devices.removeLiveActivity(
           registration.userId,
           registration.deviceId,
@@ -542,11 +540,8 @@ const remember = (previous: CoveredRun[], active: CoveredRun[], unread: Set<stri
 const sameRun = (a: CoveredRun, b: CoveredRun) =>
   a.botId === b.botId && (a.runId === b.runId || !a.runId || !b.runId);
 /** Apple refused the token itself, or the payload can never fit: retrying cannot help. */
-const rejected = (apns: ApnsError) =>
-  apns.apnsStatus === 410 ||
-  apns.apnsStatus === 413 ||
-  (apns.apnsStatus === 400 &&
-    ["BadDeviceToken", "DeviceTokenNotForTopic", "Unregistered"].includes(apns.reason ?? ""));
+const rejected = (error: unknown) =>
+  isDeadApnsToken(error) || (error instanceof ApnsError && error.apnsStatus === 413);
 
 /** A run that started and finished between two looks still counts as done. */
 const finishedSince = (bot: Bot, armedAt: number) =>

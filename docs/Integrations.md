@@ -26,23 +26,7 @@ grant at the vendor.
 | T3 Code                      | Add T3 Code's `/mcp` endpoint as a Custom MCP server. T3 Code asks its owner to approve the client with read-only access or a runtime-mode ceiling. See [T3 Code](#t3-code).                                     |
 | Apple Calendar and Reminders | In iOS, grant device permission, select calendars or reminder lists and a date range, preview the selection, then add it to a bot's draft. Send the draft to share it. Refresh explicitly to share newer data.   |
 
-## Connection requests in chat
-
-An assistant can ask for a connection from the conversation with its
-`request_connection` tool. The card shows the assistant's reason and that one
-connection's controls: Connect or Reconnect, setup fields, and Check connection.
-Once the connection reads as set up, the card tells the assistant to continue on
-its own. If it was already set up when the card opened, the person presses
-**Continue**, because a saved credential can still be expired. **Not now**
-declines it, and sending a message instead closes it. A request nobody finishes
-closes after 15 minutes.
-
-Any member can decline or continue. Connecting still needs an integration
-administrator, and the card says so to everyone else. The server checks the
-catalog before it tells the assistant a connection is set up. Apple data is
-chosen on the iPhone and is never requested this way. Tools from a newly added
-MCP server appear on the assistant's next turn; the tool result tells the
-assistant so.
+## Apple Calendar and Reminders
 
 Apple access is labeled **On this iPhone**. A selected snapshot is an ordinary
 attachment in the assistant's conversation once sent. The server cannot continue

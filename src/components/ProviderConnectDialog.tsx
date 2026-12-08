@@ -4,6 +4,7 @@ import { routeUrl } from "../shared/api";
 import {
   MAX_ACCOUNT_LABEL,
   PROVIDER_METHOD_DEFAULTS,
+  supportsIsolatedCliLogin,
   type CredentialSource,
   type NativeHarnessKind,
 } from "../shared/harness";
@@ -71,23 +72,25 @@ function buildMethodOptions(
           : `Already signed in on this host. Connect in one click.`,
       });
     }
-    options.push({
-      kind: "fresh_cli",
-      source: "cli_login",
-      useHostHome: false,
-      title:
-        harness === "codex"
-          ? "Sign in with ChatGPT (device code)"
-          : harness === "claude-code"
-            ? "Sign in with Claude subscription"
-            : `Sign in with ${harnessLabel(harness)} CLI`,
-      detail:
-        harness === "codex"
-          ? "Generates a one-time device code to authorize your ChatGPT plan in an isolated auth folder."
-          : harness === "claude-code"
-            ? "Runs `claude auth login` on this host in an isolated config folder for your Claude plan."
-            : "Uses a dedicated CLI sign-in folder on this host.",
-    });
+    if (supportsIsolatedCliLogin(harness)) {
+      options.push({
+        kind: "fresh_cli",
+        source: "cli_login",
+        useHostHome: false,
+        title:
+          harness === "codex"
+            ? "Sign in with ChatGPT (device code)"
+            : harness === "claude-code"
+              ? "Sign in with Claude subscription"
+              : `Sign in with ${harnessLabel(harness)} CLI`,
+        detail:
+          harness === "codex"
+            ? "Generates a one-time device code to authorize your ChatGPT plan in an isolated auth folder."
+            : harness === "claude-code"
+              ? "Runs `claude auth login` on this host in an isolated config folder for your Claude plan."
+              : "Uses a dedicated CLI sign-in folder on this host.",
+      });
+    }
   }
   if (sources.includes("stored_key")) {
     options.push({

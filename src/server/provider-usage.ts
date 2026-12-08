@@ -1,13 +1,13 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { homedir } from "node:os";
-import { join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import type { CredentialSource, NativeHarnessKind } from "../shared/harness.js";
 import type { UsageWindow } from "../shared/account-usage.js";
+import { defaultAntigravityProfileDir } from "./harness/antigravity-driver.js";
 import { createClaudeJsonlFramer } from "./harness/claude-driver.js";
 import { getAntigravityQuotaHit } from "./harness/antigravity-outcome.js";
 import { openJsonRpcStdio } from "./harness/json-rpc-stdio.js";
+import { VENDOR_KEY_PROBES } from "./provider-methods.js";
 
 export interface ProviderUsageProbeResult {
   windows: UsageWindow[];
@@ -382,8 +382,9 @@ async function probeOpenRouterUsage(
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   timer.unref?.();
   try {
-    const response = await fetchImpl("https://openrouter.ai/api/v1/auth/key", {
-      headers: { Authorization: `Bearer ${apiKey}` },
+    const probe = VENDOR_KEY_PROBES.openrouter!;
+    const response = await fetchImpl(probe.url, {
+      headers: probe.headers(apiKey),
       signal: controller.signal,
     });
     if (!response.ok) return { windows: [], transient: response.status >= 500 };
@@ -451,10 +452,7 @@ export async function probeNativeAccountUsage(
     return probeOpenRouterUsage(target.env.OPENROUTER_API_KEY, timeoutMs, options?.fetchImpl);
   }
   if (target.harness === "antigravity" && target.source === "cli_login") {
-    const profileDir =
-      target.env?.GEMINI_HOME?.trim() ||
-      process.env.WILDBOTS_ANTIGRAVITY_GEMINI_DIR ||
-      join(homedir(), ".gemini");
+    const profileDir = target.env?.GEMINI_HOME?.trim() || defaultAntigravityProfileDir(process.env);
     const hit = getAntigravityQuotaHit(profileDir, now());
     if (hit) {
       return {

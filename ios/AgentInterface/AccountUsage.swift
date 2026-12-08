@@ -66,7 +66,7 @@ enum AccountUsage {
   static func level(_ usedPercent: Double) -> Level { usedPercent >= 80 ? .alarm : usedPercent >= 50 ? .warn : .ok }
 
   private static let names: [String: String] = ["openai-codex": "ChatGPT", "openai": "OpenAI", "anthropic": "Claude", "openrouter": "OpenRouter",
-    "nous": "Nous Portal", "opencode-zen": "OpenCode Zen", "google": "Gemini", "gemini": "Gemini", "xai": "Grok"]
+    "nous": "Nous Portal", "opencode-zen": "OpenCode Zen", "google": "Gemini", "gemini": "Gemini", "antigravity": "Antigravity", "xai": "Grok"]
   /// The account's name as people know it: ChatGPT for `openai-codex` sign-in, else the slug in words.
   static func name(_ provider: String) -> String {
     names[provider] ?? provider.split(whereSeparator: { $0 == "-" || $0 == "_" })
@@ -84,6 +84,14 @@ enum AccountUsage {
     formatter.locale = locale; formatter.timeZone = timeZone
     formatter.setLocalizedDateFormatFromTemplate("EEE jmm")
     return "Resets " + formatter.string(from: at)
+  }
+
+  /// Reset countdown and/or provider detail joined with " · ", matching `UsagePanel.tsx`.
+  static func windowSubtitle(resetsAt: String?, detail: String?, now: Date = Date(), locale: Locale = .current, timeZone: TimeZone = .current) -> String? {
+    let reset = resetsAt.map { resetPhrase($0, now: now, locale: locale, timeZone: timeZone) } ?? ""
+    let trimmedDetail = detail?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    let parts = [reset, trimmedDetail].filter { !$0.isEmpty }
+    return parts.isEmpty ? nil : parts.joined(separator: " · ")
   }
 
   /// One line for the profile menu: the account closest to a limit, or nil when nothing reports one.

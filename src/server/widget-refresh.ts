@@ -2,7 +2,7 @@ import type { Bot, Runtime } from "../shared/types.js";
 import { allowedIdentity, type Config } from "./config.js";
 import type { Store } from "./store.js";
 import { visible } from "./bot-access.js";
-import { ApnsError, type ApnsRefreshSender } from "./apns.js";
+import { isDeadApnsToken, type ApnsRefreshSender } from "./apns.js";
 import { FailureTracker, quietLog, type Log } from "./logging.js";
 
 /**
@@ -70,7 +70,7 @@ export class WidgetRefresh {
         this.push.success();
       } catch (error) {
         // Apple says the token is gone: forget the device, as alert delivery does.
-        if (error instanceof ApnsError && error.apnsStatus === 410) {
+        if (isDeadApnsToken(error)) {
           this.store.devices.removeNativeDevice(device.userId, device.deviceId);
           continue;
         }

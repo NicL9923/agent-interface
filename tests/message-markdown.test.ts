@@ -72,6 +72,8 @@ describe("assistant Markdown", () => {
     expect(container.querySelector("iframe")).toBeNull();
     await render("````text\n" + fence + "\n````", true);
     expect(container.querySelector("iframe")).toBeNull();
+    await render("```wildbots-html extra\n" + payload + "\n```", true);
+    expect(container.querySelector("iframe")).toBeNull();
     await render(fence, true);
     const frame = container.querySelector("iframe")!;
     expect(frame.getAttribute("title")).toBe("Supply planner");

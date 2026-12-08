@@ -61,8 +61,11 @@ enum ArtifactKind: String, CaseIterable, Identifiable {
   }
   private static let rasterTypes: Set<String> = ["image/png", "image/jpeg", "image/webp", "image/gif", "image/avif", "image/bmp"]
   private static let textTypes: Set<String> = ["text/plain", "text/markdown", "text/csv", "application/json"]
-  private static let audioTypes: Set<String> = ["audio/mpeg", "audio/mp4", "audio/ogg", "audio/wav", "audio/x-wav", "audio/webm", "audio/flac"]
-  private static let videoTypes: Set<String> = ["video/mp4", "video/webm", "video/ogg"]
+  private static let audioTypes: Set<String> = [
+    "audio/mpeg", "audio/mp4", "audio/ogg", "audio/wav", "audio/x-wav", "audio/wave",
+    "audio/webm", "audio/flac", "audio/m4a", "audio/x-m4a", "audio/aac", "audio/mp3",
+  ]
+  private static let videoTypes: Set<String> = ["video/mp4", "video/webm", "video/ogg", "video/quicktime"]
   /// Exact types only: HTML is not text and SVG is not an image, so neither previews as one.
   static func of(_ file: FileRef) -> ArtifactKind {
     let mime = file.mime.split(separator: ";", maxSplits: 1).first.map { $0.trimmingCharacters(in: .whitespaces).lowercased() } ?? ""
@@ -125,6 +128,7 @@ enum Artifacts {
     // A file that first appeared before these messages belongs to that earlier turn.
     var seen = Set(earlier.flatMap { ($0.files ?? []).map(\.id) }), result: [String: [Artifact]] = [:], files: [Artifact] = [], reply: String?
     var shown = Set<String>()
+    var prompt: MessageOrigin?
     func close() {
       // A reply row shows its own files as attachments, so a chip would repeat them.
       let chips = files.filter { !shown.contains($0.id) }
@@ -132,11 +136,30 @@ enum Artifacts {
       files = []; shown = []; reply = nil
     }
     for message in messages {
-      if message.role == "user" && [nil, "human", "scheduled"].contains(message.presentationOrigin?.kind) { close() }
+      // Mirror `continueOrigins` in src/shared/message-origin.ts so assistant replies to legacy
+      // agent/diagnostic envelopes inherit `visibility: "activity"` instead of anchoring chips.
+      let own: MessageOrigin? =
+        (message.role == "user" && message.sender != nil)
+        ? MessageOrigin(kind: "human", visibility: "conversation")
+        : message.presentationOrigin
+      if message.role == "user" {
+        prompt = own?.kind == "human" ? nil : own
+      }
+      let effectiveOrigin: MessageOrigin?
+      if let own {
+        effectiveOrigin = own
+      } else if message.role == "assistant", var inherited = prompt {
+        inherited.visibility = ["agent", "diagnostic"].contains(inherited.kind) ? "activity" : "conversation"
+        effectiveOrigin = inherited
+      } else {
+        effectiveOrigin = nil
+      }
+      let isActivity = effectiveOrigin?.visibility == "activity"
+      if message.role == "user" && [nil, "human", "scheduled"].contains(effectiveOrigin?.kind) { close() }
       for file in message.files ?? [] where seen.insert(file.id).inserted {
         if let artifact = listed[file.id], artifact.source == .generated { files.append(artifact) }
       }
-      if message.role == "assistant" && !message.isProgressLine && !message.isInternalActivity
+      if message.role == "assistant" && message.interim != true && !isActivity
         && (!message.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !(message.files ?? []).isEmpty) {
         reply = message.id
         for file in message.files ?? [] { shown.insert(file.id) }
@@ -156,12 +179,10 @@ enum Artifacts {
   }
   /// Whether a window starts after the beginning, so attributing its files needs the history before it.
   static func needsEarlier(_ conversation: Conversation) -> Bool { (conversation.earlier ?? 0) > 0 || (conversation.earlierFiles ?? 0) > 0 }
-  /// The web's size label: bytes, then KB and MB with one decimal.
+  /// The web's size label, shared with `UploadRules.formatBytes` (`src/shared/uploads.ts`).
   static func size(_ bytes: Int?) -> String {
     guard let bytes, bytes >= 0 else { return "" }
-    if bytes < 1024 { return "\(bytes) B" }
-    if bytes < 1024 * 1024 { return String(format: "%.1f KB", Double(bytes) / 1024) }
-    return String(format: "%.1f MB", Double(bytes) / (1024 * 1024))
+    return UploadRules.formatBytes(bytes)
   }
   static func filter(_ artifacts: [Artifact], query: String, kind: ArtifactKind) -> [Artifact] {
     let query = query.trimmingCharacters(in: .whitespaces).lowercased()
@@ -176,13 +197,14 @@ enum Artifacts {
     "js": "js", "mjs": "js", "cjs": "js", "jsx": "js",
     "json": "json", "jsonc": "json", "json5": "json",
     "py": "python", "swift": "swift", "rs": "rust", "go": "go",
-    "java": "java", "kt": "kotlin", "kts": "kotlin", "rb": "ruby",
+    "java": "java", "kt": "kotlin", "kts": "kotlin", "rb": "ruby", "php": "php",
     "c": "c", "h": "c", "cpp": "cpp", "cc": "cpp", "cxx": "cpp", "hpp": "cpp",
     "css": "css", "scss": "css", "less": "css",
     "html": "html", "htm": "html", "xml": "xml", "svg": "xml", "plist": "xml",
-    "yml": "yaml", "yaml": "yaml",
+    "yml": "yaml", "yaml": "yaml", "toml": "ini", "ini": "ini",
     "sh": "bash", "bash": "bash", "zsh": "bash",
     "sql": "sql", "diff": "diff", "patch": "diff",
+    "md": "markdown", "markdown": "markdown",
   ]
   /// Determines a `SyntaxHighlighter` language for an artifact from its filename or MIME type.
   static func language(for file: FileRef) -> String? {
@@ -190,6 +212,7 @@ enum Artifacts {
     if !ext.isEmpty, let lang = extensionLanguage[ext] { return lang }
     let mime = file.mime.split(separator: ";", maxSplits: 1).first.map { $0.trimmingCharacters(in: .whitespaces).lowercased() } ?? ""
     if mime == "application/json" { return "json" }
+    if mime == "text/markdown" { return "markdown" }
     return nil
   }
   /// Whether a text artifact should offer a Markdown Preview / Source toggle.

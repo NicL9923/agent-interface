@@ -83,9 +83,25 @@ export interface GroupContext {
   routing: GroupRouting;
   lead_member_id: string;
 }
+/** Shared group chat limits and reserved handles across server, coordinator, and UI. */
+export const GROUP_LIMITS = {
+  minMembers: 2,
+  maxMembers: 6,
+  defaultMaxRounds: 4,
+  maxRounds: 12,
+  maxName: 100,
+  maxMessage: 16_000,
+  maxStoredMessage: 20_000,
+  maxPurpose: 500,
+  maxNotesBytes: 4096,
+} as const;
+export const RESERVED_GROUP_HANDLES = ["all", "everyone"] as const;
+export function isReservedGroupHandle(handle: string): boolean {
+  return (RESERVED_GROUP_HANDLES as readonly string[]).includes(handle.trim().toLowerCase());
+}
 /** Hermes's limits for room settings (gateway/hosted_room_context.py). Notes count UTF-8 bytes. */
-export const GROUP_PURPOSE_MAX = 500;
-export const GROUP_NOTES_MAX_BYTES = 4096;
+export const GROUP_PURPOSE_MAX = GROUP_LIMITS.maxPurpose;
+export const GROUP_NOTES_MAX_BYTES = GROUP_LIMITS.maxNotesBytes;
 /** A room ID a routine can name as `room:<id>` (cron/scheduler_delivery_room.py). */
 export const routineRoomId = /^[A-Za-z0-9][A-Za-z0-9._:-]*$/;
 export interface GroupDriverStatus {

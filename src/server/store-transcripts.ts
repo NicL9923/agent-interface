@@ -302,6 +302,22 @@ export class TranscriptRepository {
       ) as TranscriptSearchHit[];
   }
 
+  /** Counts distinct non-interim assistant turns for `botIds` updated at or after `sinceMs`. */
+  countAssistantTurns(botIds: readonly string[], sinceMs: number): number {
+    if (!botIds.length || Number.isNaN(sinceMs)) return 0;
+    const row = this.db
+      .prepare(
+        `SELECT COUNT(DISTINCT COALESCE(run_id, message_id)) AS turns
+         FROM transcript_messages
+         WHERE bot_id IN (SELECT value FROM json_each(?))
+           AND role='assistant'
+           AND interim IS NOT 1
+           AND updated_at>=?`,
+      )
+      .get(JSON.stringify(botIds), sinceMs) as { turns: number };
+    return row.turns;
+  }
+
   latestPreview(botId: string): { messageId: string; text: string; at?: string } | undefined {
     if (this.previewCache.has(botId)) {
       const cached = this.previewCache.get(botId);

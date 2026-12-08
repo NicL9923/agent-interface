@@ -124,8 +124,16 @@ export function runsInWindow(
 }
 
 // Hermes names its job in both delivery forms; a bot's job name may carry its "[bot:profile] " prefix.
-const cronPrompt = /^\[Cronjob "([^\n]+)" output [—-] scheduled job/u;
-const cronMirror = /^\[Cron delivery: ([^\n\]]+)\]/u;
+export const CRON_PROMPT_PREFIX = /^\[Cronjob "([^\n]+)" output [—-] scheduled job/u;
+export const CRON_DELIVERY_PREFIX = /^\[Cron delivery: ([^\n\]]+)\]/u;
+export const formatCronDeliveryPrefix = (routineName: string) => `[Cron delivery: ${routineName}]`;
+export function parseCronDeliveryPrefix(text: string): string | undefined {
+  const match = CRON_DELIVERY_PREFIX.exec(text);
+  return match ? match[1] : undefined;
+}
+export function stripCronDeliveryPrefix(text: string): string {
+  return text.replace(/^\[Cron delivery:[^\n\]]*\]\s*\n*/u, "");
+}
 const plainName = (name: string) =>
   name
     .replace(/^\[bot:[^\]]+\]\s*/u, "")
@@ -133,7 +141,7 @@ const plainName = (name: string) =>
     .toLowerCase();
 /** The routine name a scheduled delivery names, or undefined for any other message. */
 export function deliveredRoutineName(message: Pick<Message, "text">) {
-  const match = cronPrompt.exec(message.text) ?? cronMirror.exec(message.text);
+  const match = CRON_PROMPT_PREFIX.exec(message.text) ?? CRON_DELIVERY_PREFIX.exec(message.text);
   return match ? plainName(match[1]) : undefined;
 }
 /** A delivery lands after its run finishes, usually within seconds; a slow agent turn can take minutes. */

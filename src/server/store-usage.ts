@@ -1,3 +1,4 @@
+import { sanitizeUsage } from "./harness/driver.js";
 import type { StoreDatabase } from "./store-database.js";
 
 export interface TurnUsageRecord {
@@ -23,16 +24,6 @@ type UsageSummaryRow = {
   turns: number;
 };
 
-function sanitizeTokenCount(value: number): number {
-  if (!Number.isFinite(value) || value <= 0) return 0;
-  return Math.round(value);
-}
-
-function sanitizeOptionalTokenCount(value: number | null | undefined): number | null {
-  if (value == null || !Number.isFinite(value) || value < 0) return null;
-  return Math.round(value);
-}
-
 /**
  * Persistent per-turn token usage metering for native harness runs, stored in `turn_usage`
  * and aggregated across rolling time windows per assistant.
@@ -45,10 +36,11 @@ export class UsageRepository {
   }
 
   recordTurnUsage(entry: TurnUsageRecord): void {
-    const inputTokens = sanitizeTokenCount(entry.inputTokens);
-    const outputTokens = sanitizeTokenCount(entry.outputTokens);
-    const contextTokens = sanitizeOptionalTokenCount(entry.contextTokens);
-    const contextWindow = sanitizeOptionalTokenCount(entry.contextWindow);
+    const sanitized = sanitizeUsage(entry);
+    const inputTokens = sanitized.inputTokens ?? 0;
+    const outputTokens = sanitized.outputTokens ?? 0;
+    const contextTokens = sanitized.contextTokens ?? null;
+    const contextWindow = sanitized.contextWindow ?? null;
     if (inputTokens === 0 && outputTokens === 0 && !contextTokens) return;
     const recordedAt =
       entry.recordedAt !== undefined && Number.isFinite(entry.recordedAt)

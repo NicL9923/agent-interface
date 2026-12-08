@@ -2,7 +2,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ActivityState, Bot, FileRef, Preferences, SubmissionReceipt } from "./shared/types";
 import { MAX_ATTACHMENTS } from "./shared/uploads";
 import { request } from "./client-api";
-import type { GroupCatalog, GroupRoom } from "./shared/collaboration";
+import {
+  GROUP_LIMITS,
+  isReservedGroupHandle,
+  type GroupCatalog,
+  type GroupRoom,
+} from "./shared/collaboration";
 import { AvatarTrio, SignIn } from "./components/SignIn";
 import { useDeviceNotifications } from "./components/use-device-notifications";
 import { botCapability } from "./app/harness";
@@ -582,15 +587,15 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
   );
   // Home is memoized, so its group props keep one identity until something they show changes.
   const homeGroups = useMemo<HomeGroups>(() => {
-    const choosable =
-      boot?.bots.filter((bot) => !["all", "everyone"].includes(bot.id.toLowerCase())).length ?? 0;
+    const choosable = boot?.bots.filter((bot) => !isReservedGroupHandle(bot.id)).length ?? 0;
     return {
       rooms,
       roomId,
       pending: pendingCreate,
       onSelect: selectRoom,
       onCreate: newGroup,
-      canCreate: !!pendingCreate || (catalog?.supported === true && choosable >= 2),
+      canCreate:
+        !!pendingCreate || (catalog?.supported === true && choosable >= GROUP_LIMITS.minMembers),
       hint: pendingCreate
         ? undefined
         : !catalog?.canSend
@@ -889,7 +894,7 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
     },
     undo: () => toast.undo(),
   });
-  useAppBadge(boot ? badgeCount(boot.bots, shownBotId, readThrough) : 0);
+  useAppBadge(boot ? badgeCount(boot.bots, shownBotId, readThrough, ownConversation) : 0);
   // On a phone, one step in from home is one history entry: a chat, group, Today or Search, or anything laid over home.
   // The system Back and the browser's Back take the step the on-screen Back takes, closing what covers the screen first.
   const covered = !!panel || overlay !== null || creatingGroup || choosingMain;

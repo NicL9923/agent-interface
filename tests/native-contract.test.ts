@@ -76,6 +76,7 @@ const ids = {
   operation: "9a8b7c6d-5e4f-4a3b-9c2d-1e0f9a8b7c6d",
   control: "0f1e2d3c-4b5a-4968-8776-5a4b3c2d1e0f",
   device: "6c5b4a39-2817-4f6e-9d5c-4b3a29180f7e",
+  queueItem: "4d3c2b1a-7f6e-4d5c-8b9a-0f1e2d3c4b5a",
 };
 const ourIds = new Set(Object.values(ids));
 
@@ -376,6 +377,9 @@ const routines = [
     enabled: true,
     recipientIds: ["local-one"],
     roomIds: ["room-dinner"],
+    timezone: "America/Chicago",
+    quietHours: { start: "22:00", end: "07:00" },
+    missedPolicy: "skip",
     nextRunAt: "2026-10-02T07:00:00.000Z",
     lastRunAt: at("07:00"),
     lastStatus: "ok",
@@ -891,7 +895,11 @@ afterEach(() => {
 it("keeps the server responses the iOS app decodes in sync with the committed contract fixtures", async () => {
   await requireSecondLoopback();
   vi.useFakeTimers({ toFake: ["Date"], now: new Date(now) });
-  const config = loadConfig({ LOCAL_DEV_AUTH: "true", APP_DATABASE: ":memory:" });
+  const config = loadConfig({
+    LOCAL_DEV_AUTH: "true",
+    APP_DATABASE: ":memory:",
+    MAC_LINK_KEY: "m".repeat(43),
+  });
   config.apns = {
     teamId: "TEAM123456",
     keyId: "KEY1234567",
@@ -1133,6 +1141,9 @@ it("keeps the server responses the iOS app decodes in sync with the committed co
       enabled: true,
       recipientIds: ["local-one", "local-two"],
       roomIds: ["room-dinner"],
+      timezone: "America/Chicago",
+      quietHours: { start: "22:00", end: "07:00" },
+      missedPolicy: "skip",
     });
     await record("routines", "GET", "/api/routines");
     await record("routine-templates", "GET", "/api/routines/templates");
@@ -1286,6 +1297,83 @@ it("keeps the server responses the iOS app decodes in sync with the committed co
       botIds: ["household"],
     });
     await record("live-activity", "GET", "/api/native/live-activity");
+
+    // Seed additional contract endpoints after earlier snapshots so prior fixtures stay stable.
+    store.queue.enqueue({
+      botId: "household",
+      requestId: ids.queueItem,
+      senderId: "local-one",
+      senderName: "Local member one",
+      text: "Also pick up olive oil",
+      files: [attached],
+      priority: "normal",
+    });
+    await record("queue", "GET", "/api/bots/household/queue");
+
+    const enrolledMac = store.macs.enroll("local-one", {
+      name: "Household MacBook",
+      model: "Mac16,7",
+      osVersion: "27.0.1",
+      appVersion: "1.0",
+    });
+    expect(enrolledMac).toBeDefined();
+    store.macs.seen(enrolledMac!.device.id);
+    await record("mac-devices", "GET", "/api/mac/devices");
+    for (const device of (fixtures.get("mac-devices")!.response as { devices: { id: string }[] })
+      .devices) {
+      device.id = "mac_contractFixtureDevice";
+    }
+
+    const seededTask = store.tasks.create({
+      botId: "household",
+      title: "Compare grocery prices",
+      notes: "Check Market and Co-op weekly ads.",
+      status: "ready_for_review",
+      createdBy: "bot:household",
+    });
+    store.tasks.update(
+      seededTask.id,
+      { summary: "Co-op is $14 cheaper this week." },
+      { id: "bot:household", allowComplete: false },
+    );
+    await record("tasks", "GET", "/api/tasks");
+
+    store.confirmations.createPending({
+      botId: "household",
+      kind: "send_email",
+      title: "Send grocery order email",
+      summary: "Send the weekly grocery list to Co-op pickup.",
+      target: "orders@coop.example.test",
+      fields: [
+        { label: "To", value: "orders@coop.example.test" },
+        { label: "Subject", value: "Weekly pickup order" },
+      ],
+    });
+    await record("confirmations", "GET", "/api/confirmations");
+
+    await record("deliverables", "GET", "/api/deliverables");
+
+    store.presentations.savePresentation("garden", { shared: false, ownerId: "local-one" });
+    const setMain = await app.inject({
+      method: "PUT",
+      url: "/api/preferences/main",
+      payload: { botId: "garden" },
+      headers: { authorization },
+    });
+    expect(setMain.statusCode, setMain.body).toBe(200);
+    await record("preferences-morning-brief", "PUT", "/api/preferences/morning-brief", {
+      enabled: true,
+      timeOfDay: "07:30",
+      timezone: "America/Chicago",
+    });
+
+    store.channels.register({
+      botId: "household",
+      parentBotId: "garden",
+      ownerId: "local-one",
+      topic: "meals",
+    });
+    await record("channels", "GET", "/api/channels");
   } finally {
     await app.close();
     rmSync(tlsDirectory, { recursive: true, force: true });

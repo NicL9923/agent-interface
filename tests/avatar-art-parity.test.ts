@@ -7,12 +7,14 @@ import { FACE_RADIUS } from "../src/components/avatar-motion";
 import { seasonalColors, shapeGroups, shapeLabel, shapes } from "../src/components/avatar-shapes";
 import { legacyMascots } from "../src/shared/avatar-legacy";
 import {
+  avatarAccessories,
+  avatarEyes,
   avatarShapeGroups,
   avatarShapes,
   type Accessory,
   type Avatar,
   type Eyes,
-} from "../src/shared/types";
+} from "../src/shared/types.js";
 
 // The iOS app draws the same catalog. This test writes two files for it from the web's: the
 // Swift catalog the app compiles, and the answer key ios/AgentInterfaceTests/AvatarArtParityTests.swift
@@ -28,8 +30,8 @@ const instruction =
 
 // Listing every key of a Record makes the compiler reject a list that misses a new member.
 const modes = Object.keys({ geometric: 0, portrait: 0 } satisfies Record<Avatar["mode"], 0>);
-const eyes: Eyes[] = ["oval", "round", "visor", "spark"];
-const accessories: Accessory[] = ["none", "hat", "glasses"];
+const eyes: Eyes[] = ["oval", ...avatarEyes.filter((e) => e !== "oval")];
+const accessories: Accessory[] = [...avatarAccessories];
 const complete = <T extends string>(list: T[], all: Record<T, 0>) =>
   expect([...list].sort()).toEqual(Object.keys(all).sort());
 complete(eyes, { round: 0, oval: 0, visor: 0, spark: 0 });

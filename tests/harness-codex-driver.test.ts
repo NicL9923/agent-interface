@@ -458,14 +458,16 @@ describe("Codex accounts", () => {
     ]);
   });
 
-  it("drops a stored effort or speed the cached catalog says the model lacks", async () => {
+  it("maps fast and ultrafast onto the model's fast tier and drops unsupported effort or speed", async () => {
     const codex = accountDriver("clamped");
     await codex.listModels();
     // gpt-6-sol offers low and high effort and serves Fast as its priority tier.
     await open(codex, { reasoning: "xhigh", speed: "fast" });
     await open(codex, { reasoning: "high", speed: "ultrafast" });
+    await open(codex, { reasoning: "high", speed: "flex" });
     expect(records()).toEqual([
       expect.objectContaining({ effort: null, serviceTier: "priority" }),
+      expect.objectContaining({ effort: "high", serviceTier: "priority" }),
       expect.objectContaining({ effort: "high", serviceTier: null }),
     ]);
   });

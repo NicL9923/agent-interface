@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { Conflict, InvalidInput, NotFound } from "../shared/errors.js";
 import {
   CONFIRMATION_KINDS,
+  CONFIRMATION_LIMITS,
   type ActionConfirmation,
   type ConfirmationField,
   type ConfirmationKind,
@@ -118,17 +119,23 @@ export class ConfirmationRepository {
     if (!CONFIRMATION_KINDS.includes(input.kind))
       throw new InvalidInput("Choose a supported external action kind.");
     const title = input.title.trim();
-    if (!title || title.length > 200)
-      throw new InvalidInput("Confirmation title must be between 1 and 200 characters.");
+    if (!title || title.length > CONFIRMATION_LIMITS.titleMax)
+      throw new InvalidInput(
+        `Confirmation title must be between 1 and ${CONFIRMATION_LIMITS.titleMax} characters.`,
+      );
     const summary = input.summary.trim();
-    if (!summary || summary.length > 4_000)
-      throw new InvalidInput("Confirmation summary must be between 1 and 4000 characters.");
-    const target = input.target?.trim() ? input.target.trim().slice(0, 500) : null;
+    if (!summary || summary.length > CONFIRMATION_LIMITS.summaryMax)
+      throw new InvalidInput(
+        `Confirmation summary must be between 1 and ${CONFIRMATION_LIMITS.summaryMax} characters.`,
+      );
+    const target = input.target?.trim()
+      ? input.target.trim().slice(0, CONFIRMATION_LIMITS.targetMax)
+      : null;
     const fields = (input.fields ?? [])
-      .slice(0, 20)
+      .slice(0, CONFIRMATION_LIMITS.fieldsMax)
       .map((field) => ({
-        label: field.label.trim().slice(0, 120),
-        value: field.value.trim().slice(0, 4_000),
+        label: field.label.trim().slice(0, CONFIRMATION_LIMITS.fieldLabelMax),
+        value: field.value.trim().slice(0, CONFIRMATION_LIMITS.fieldValueMax),
       }))
       .filter((field) => field.label && field.value);
     const id = randomUUID();
@@ -159,7 +166,9 @@ export class ConfirmationRepository {
     if (!existing) throw new NotFound("Confirmation request not found.");
     if (existing.status !== "pending")
       throw new Conflict("This confirmation request has already been decided.", "already_decided");
-    const cleanNote = note?.trim() ? note.trim().slice(0, 2_000) : null;
+    const cleanNote = note?.trim()
+      ? note.trim().slice(0, CONFIRMATION_LIMITS.decisionNoteMax)
+      : null;
     this.db
       .prepare(
         `UPDATE action_confirmations
@@ -245,11 +254,24 @@ export class ConfirmationRepository {
     for (const waiter of [...bucket]) waiter.resolve(value);
   }
 
-  forgetBot(botId: string) {
+  forgetBot(botId: string, options?: { deferNotify?: boolean }): () => void {
+    const now = Date.now();
     const pending = this.db
-      .prepare("SELECT id FROM action_confirmations WHERE bot_id=? AND status='pending'")
-      .all(botId) as { id: string }[];
-    for (const row of pending) this.expire(row.id);
+      .prepare("SELECT * FROM action_confirmations WHERE bot_id=? AND status='pending'")
+      .all(botId) as ConfirmationRow[];
     this.db.prepare("DELETE FROM action_confirmations WHERE bot_id=?").run(botId);
+    const expired = pending.map((row) => ({
+      ...toConfirmation(row),
+      status: "expired" as const,
+      decidedAt: new Date(now).toISOString(),
+    }));
+    const notify = () => {
+      for (const item of expired) {
+        this.resolveWaiters(item.id, item);
+        this.emit(item);
+      }
+    };
+    if (!options?.deferNotify) notify();
+    return notify;
   }
 }

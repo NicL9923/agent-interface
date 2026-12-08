@@ -1,4 +1,8 @@
-import type { CredentialHealthState, CredentialSource } from "./harness.js";
+import {
+  NATIVE_HARNESS_KINDS,
+  type CredentialHealthState,
+  type CredentialSource,
+} from "./harness.js";
 import type { ActionConfirmation } from "./confirmations.js";
 import type { TopicChannel } from "./channels.js";
 import type { ExperienceRequester } from "./experience.js";
@@ -28,16 +32,24 @@ export interface RealtimeSessionInput {
     parameters: Record<string, unknown>;
   }[];
 }
-export type ActivityState =
-  | "idle"
-  | "thinking"
-  | "working"
-  | "waiting"
-  | "blocked"
-  | "done"
-  | "disconnected"
-  | "failed"
-  | "interrupted";
+export const activityStates = [
+  "idle",
+  "thinking",
+  "working",
+  "waiting",
+  "blocked",
+  "done",
+  "disconnected",
+  "failed",
+  "interrupted",
+] as const;
+export type ActivityState = (typeof activityStates)[number];
+export const ACTIVE_ACTIVITY_STATES: ReadonlySet<ActivityState> = new Set([
+  "thinking",
+  "working",
+  "waiting",
+  "blocked",
+]);
 /**
  * Avatar silhouettes by picker group, each in picker order. ios/AgentInterface/AvatarVocabulary.swift
  * mirrors these lists. The art and face anchor of each is in src/components/avatar-shapes.ts.
@@ -304,7 +316,7 @@ export type Capabilities = Record<CapabilityKey, Capability>;
 /** Refuses with a 409 unless the runtime of `botId`, or the default runtime for undefined, supports `key`. */
 export type RequireCapability = (key: CapabilityKey, botId: string | undefined) => Promise<void>;
 /** The agent harnesses a bot can run on, in picker order. */
-export const harnessIds = ["antigravity", "codex", "claude-code", "grok", "pi"] as const;
+export const harnessIds = NATIVE_HARNESS_KINDS;
 export type HarnessId = (typeof harnessIds)[number];
 /** A harness the server can run bots on. An unavailable one carries the reason. */
 export interface HarnessOption {

@@ -44,7 +44,7 @@ struct VaultSecret: Codable, Identifiable {
   var scope: String? = nil
   var backend: String? = nil
   var canRemove: Bool
-  var id: String { name }
+  var id: String { "\(backend ?? "local"):\(scope ?? "bot"):\(name)" }
   var sourceLabel: String {
     let base = backend == "headnet" ? "Headnet vault" : "WildBots vault"
     if scope == "household" { return "\(base) · Household" }
@@ -164,7 +164,7 @@ enum VaultSafety {
   }
   static func uncertain(_ error: Error) -> Bool {
     guard let status = (error as? APIError)?.status else { return true }
-    return status == 0 || status >= 500
+    return status == 0 || status == 409 || status >= 500
   }
   static let invalidOriginMessage = "Enter the website address through the hostname, such as https://example.com."
   static let invalidSecretNameMessage = "Secret names use letters, numbers, dots, dashes, and underscores, up to 128 characters."

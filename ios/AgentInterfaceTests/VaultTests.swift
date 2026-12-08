@@ -172,7 +172,7 @@ import SwiftUI
       input.bind(key); input.value = "fixture-password"; input.identifier = "fixture-parent"
       input.submit(api: api(), botId: "bot", requestId: "request", request: request(), key: key, cancel: false, current: { true }, refresh: {})
       try await until { !input.busy }
-      XCTAssertEqual(input.blocked, status == 409); XCTAssertFalse(SecureRequestOutcomes.uncertain.contains(key)); XCTAssertEqual(input.value, "")
+      XCTAssertEqual(input.blocked, status == 409); XCTAssertEqual(SecureRequestOutcomes.uncertain.contains(key), status == 409); XCTAssertEqual(input.value, "")
     }
   }
   func testCurrentRequestTransportCancellationStopsBusyAndRequiresRefresh() async throws {

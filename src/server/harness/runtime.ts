@@ -57,12 +57,14 @@ import {
 import type { Store } from "../store.js";
 import {
   HARNESS_DRIVER_IDS,
+  isQuotaOrRateLimitMessage,
   materializeMcpServers,
+  normalizeHarnessId,
+  sanitizeUsage,
   type HarnessDriver,
   type HarnessDriverId,
   type HarnessEvent,
   type HarnessMcpServerSpec,
-  normalizeHarnessId,
 } from "./driver.js";
 import { readConversationHistory } from "./conversation-history.js";
 import { createModelCatalog, DEFAULT_PROBE_TTL_MS } from "./model-catalog.js";
@@ -161,36 +163,24 @@ function applyUsageEvent(
   usage: TurnUsageAccumulator,
   event: Extract<HarnessEvent, { type: "usage.reported" }>,
 ) {
-  if (
-    event.inputTokens !== undefined &&
-    Number.isFinite(event.inputTokens) &&
-    event.inputTokens >= 0
-  ) {
-    usage.inputTokens = Math.round(event.inputTokens);
+  const sanitized = sanitizeUsage(event);
+  const isDelta = event.mode === "delta";
+  if (sanitized.inputTokens !== undefined) {
+    usage.inputTokens = isDelta ? usage.inputTokens + sanitized.inputTokens : sanitized.inputTokens;
     usage.reported = true;
   }
-  if (
-    event.outputTokens !== undefined &&
-    Number.isFinite(event.outputTokens) &&
-    event.outputTokens >= 0
-  ) {
-    usage.outputTokens = Math.round(event.outputTokens);
+  if (sanitized.outputTokens !== undefined) {
+    usage.outputTokens = isDelta
+      ? usage.outputTokens + sanitized.outputTokens
+      : sanitized.outputTokens;
     usage.reported = true;
   }
-  if (
-    event.contextTokens !== undefined &&
-    Number.isFinite(event.contextTokens) &&
-    event.contextTokens >= 0
-  ) {
-    usage.contextTokens = Math.round(event.contextTokens);
+  if (sanitized.contextTokens !== undefined) {
+    usage.contextTokens = sanitized.contextTokens;
     usage.reported = true;
   }
-  if (
-    event.contextWindow !== undefined &&
-    Number.isFinite(event.contextWindow) &&
-    event.contextWindow > 0
-  ) {
-    usage.contextWindow = Math.round(event.contextWindow);
+  if (sanitized.contextWindow !== undefined) {
+    usage.contextWindow = sanitized.contextWindow;
     usage.reported = true;
   }
 }
@@ -339,12 +329,8 @@ export interface HarnessRuntimeOptions {
 
 const DEFAULT_GROUP_SESSION_IDLE_TTL_MS = 2 * 60_000;
 const DEFAULT_FALLBACK_COOLDOWN_MS = 5 * 60_000;
-const QUOTA_OR_RATE_LIMIT_ERROR =
-  /\b(?:RESOURCE_EXHAUSTED|QUOTA_EXHAUSTED|429|quota(?:\s+for\s+this\s+period|\s+exceeded|\s+exhausted|\s+limit)?|usage\s+limit|check quota|rate[_\s-]?limit(?:ed|s)?|too many requests)\b/i;
 
-function isQuotaOrRateLimitError(message: string | undefined): boolean {
-  return Boolean(message && QUOTA_OR_RATE_LIMIT_ERROR.test(message));
-}
+const isQuotaOrRateLimitError = isQuotaOrRateLimitMessage;
 
 function errorText(error: unknown): string | undefined {
   if (error instanceof Error) return error.message;

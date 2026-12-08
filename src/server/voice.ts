@@ -6,10 +6,13 @@ import { isConversationReply } from "../shared/message-origin.js";
 import type { Message, Runtime } from "../shared/types.js";
 import type { VoiceAudio, VoiceTranscript } from "../shared/voice.js";
 import { MAX_SPOKEN_TEXT, MAX_VOICE_BYTES, VOICE_MIMES } from "../shared/voice.js";
+import { formatBytes } from "../shared/uploads.js";
 import { apiRoute } from "./api-route.js";
 import { signedIn } from "./auth.js";
+import { assistantNotFoundError } from "./bot-access.js";
 import { readMessage } from "./conversation-view.js";
 import { httpError } from "./http-error.js";
+import { messageIdSchema } from "./schemas.js";
 
 type VoiceRuntime = Runtime & {
   transcribeVoice?(botId: string, input: { mime: string; data: Buffer }): Promise<VoiceTranscript>;
@@ -54,9 +57,8 @@ export async function registerVoiceRoutes(
   const checkBot = async (req: FastifyRequest, botId: string) => {
     // Cached speech outlives the request that made it, so it is checked again when fetched.
     if (options.visible && !options.visible(botId, signedIn(req).id))
-      throw httpError(404, "This assistant is no longer available.");
-    if (!(await runtime.listBots()).some((bot) => bot.id === botId))
-      throw httpError(404, "This assistant is no longer available.");
+      throw assistantNotFoundError();
+    if (!(await runtime.listBots()).some((bot) => bot.id === botId)) throw assistantNotFoundError();
   };
   const readableReply = async (req: FastifyRequest, botId: string, messageId: string) => {
     const found = await readMessage(runtime, botId, messageId);
@@ -98,7 +100,10 @@ export async function registerVoiceRoutes(
         }
         const data = await part.toBuffer();
         if (part.file.truncated || data.length > MAX_VOICE_BYTES)
-          throw httpError(413, "Audio recordings must be 8 MB or smaller.");
+          throw httpError(
+            413,
+            `Audio recordings must be ${formatBytes(MAX_VOICE_BYTES)} or smaller.`,
+          );
         if (!data.length) throw httpError(400, "This audio recording is empty.");
         input = { data, mime };
       }
@@ -115,7 +120,7 @@ export async function registerVoiceRoutes(
   apiRoute(
     app,
     "POST /bots/:id/voice/speak",
-    { body: z.object({ messageId: z.string().min(1).max(300) }).strict() },
+    { body: z.object({ messageId: messageIdSchema }).strict() },
     async (req, { messageId }, reply) => {
       const botId = botParams.parse(req.params).id;
       await checkBot(req, botId);
@@ -137,7 +142,7 @@ export async function registerVoiceRoutes(
         )
           throw httpError(
             502,
-            "The voice service did not return a supported audio reply under 8 MB.",
+            `The voice service did not return a supported audio reply under ${formatBytes(MAX_VOICE_BYTES)}.`,
           );
         prune();
         const userId = signedIn(req).id;

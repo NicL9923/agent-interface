@@ -1,3 +1,45 @@
+export const SECRET_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+
+export const VAULT_LIMITS = {
+  label: 200,
+  origin: 2048,
+  identifier: 1000,
+  password: 4096,
+  otpSecret: 4000,
+  secretName: 128,
+  secretValue: 20_000,
+  autoLockMs: 5 * 60_000,
+} as const;
+
+export function validOrigin(value: string): boolean {
+  try {
+    const url = new URL(value.trim());
+    return (
+      ["https:", "http:"].includes(url.protocol) &&
+      !url.username &&
+      !url.password &&
+      !url.search &&
+      !url.hash &&
+      url.pathname === "/"
+    );
+  } catch {
+    return false;
+  }
+}
+
+export function validSecretName(value: string): boolean {
+  return SECRET_NAME.test(value.trim());
+}
+
+/** Secrets share names across assistants' scopes and backends, so identity is all three. */
+export const secretKey = (secret: { backend?: string; scope?: string; name: string }) =>
+  `${secret.backend ?? "local"}:${secret.scope ?? "bot"}:${secret.name}`;
+
+/** Statuses where a vault write may have taken effect and requires reloading before retrying. */
+export function isUncertainVaultStatus(status: number): boolean {
+  return status === 0 || status === 409 || status >= 500;
+}
+
 export type VaultSourceName = "local" | "headnet";
 export type VaultItemScope = "bot" | "owner" | "household";
 export interface VaultLogin {

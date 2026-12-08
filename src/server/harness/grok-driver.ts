@@ -26,7 +26,12 @@ import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import type { ModelProvider } from "../../shared/types.js";
 import { AcpRpcError, AcpStdio, acpRecord, deferred } from "./json-rpc-stdio.js";
-import { checkVendorKey, isModelImageMime, launchEnvironment } from "./driver.js";
+import {
+  checkVendorKey,
+  launchEnvironment,
+  normalizeModelImageMime,
+  sanitizeUsage,
+} from "./driver.js";
 import { otherHarnessUser } from "./process-spawn.js";
 import type {
   HarnessAttachment,
@@ -248,9 +253,10 @@ async function configureSession(
 }
 
 async function attachmentBlock(attachment: HarnessAttachment): Promise<AcpObject> {
-  if (isModelImageMime(attachment.mime)) {
+  const imageMime = normalizeModelImageMime(attachment.mime);
+  if (imageMime) {
     const data = await readFile(attachment.path, "base64");
-    return { type: "image", mimeType: attachment.mime, data };
+    return { type: "image", mimeType: imageMime, data };
   }
   return {
     type: "resource_link",
@@ -549,14 +555,18 @@ class GrokSession implements HarnessSession {
   private emitUsage(turnId: string, value: unknown) {
     const usage = acpRecord(value);
     if (!usage) return;
-    const counts = {
+    const counts = sanitizeUsage({
       inputTokens: tokenCount(usage.inputTokens),
       outputTokens: tokenCount(usage.outputTokens),
       contextTokens: tokenCount(usage.used ?? usage.contextTokens),
       contextWindow: tokenCount(usage.size ?? usage.contextWindow),
-    };
-    if (Object.values(counts).some((value) => value !== undefined)) {
-      this.emit({ type: "usage.reported", turnId, ...counts });
+    });
+    if (Object.keys(counts).length > 0) {
+      this.emit({
+        type: "usage.reported",
+        turnId,
+        ...counts,
+      });
     }
   }
 
@@ -741,8 +751,7 @@ export function createGrokDriver(options: GrokDriverOptions = {}): HarnessDriver
     },
     auth: {
       status: authStatus,
-      validateKey: (key, signal) =>
-        checkVendorKey("https://api.x.ai/v1/models", { Authorization: `Bearer ${key}` }, signal),
+      validateKey: (key, signal) => checkVendorKey("xai", key, signal),
     },
     async openSession(spec) {
       const otherUser = otherHarnessUser(spec.osUser);

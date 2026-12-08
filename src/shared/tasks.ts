@@ -2,6 +2,12 @@ export const TASK_STATUSES = ["working", "needs_input", "ready_for_review", "don
 export type TaskStatus = (typeof TASK_STATUSES)[number];
 export const BOT_TASK_STATUSES = ["working", "needs_input", "ready_for_review"] as const;
 export type BotTaskStatus = (typeof BOT_TASK_STATUSES)[number];
+export const TASK_LIMITS = {
+  titleMax: 200,
+  notesMax: 10_000,
+  summaryMax: 4_000,
+  feedbackMax: 4_000,
+} as const;
 
 export interface NativeTask {
   id: string;

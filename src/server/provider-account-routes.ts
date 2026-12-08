@@ -10,13 +10,23 @@ import { apiRoute } from "./api-route.js";
 import { signedIn } from "./auth.js";
 import { httpError } from "./http-error.js";
 import type { ProviderAccountActor, ProviderAccountsService } from "./provider-accounts.js";
+import {
+  API_KEY_MAX_LENGTH,
+  API_KEY_MIN_LENGTH,
+  ENV_VAR_NAME_PATTERN,
+} from "./provider-methods.js";
 
 const accountId = z.object({ id: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/) });
 const flowId = z.object({
   flowId: z.string().regex(/^[A-Za-z0-9_-]{20,128}$/),
 });
 // Keys are write-only: they arrive here, go to the vault, and never return or reach a log line.
-const apiKey = z.string().min(1).max(4096);
+const apiKey = z
+  .string()
+  .trim()
+  .min(API_KEY_MIN_LENGTH)
+  .max(API_KEY_MAX_LENGTH)
+  .refine((value) => !/\s/.test(value), "API key must not contain whitespace.");
 const label = z.string().trim().min(1).max(MAX_ACCOUNT_LABEL);
 const createBody = z
   .object({
@@ -26,7 +36,7 @@ const createBody = z
     label: label.optional(),
     vendor: z.enum(CREDENTIAL_VENDORS).optional(),
     apiKey: apiKey.optional(),
-    envVar: z.string().min(1).max(128).optional(),
+    envVar: z.string().trim().min(1).max(128).regex(ENV_VAR_NAME_PATTERN).optional(),
     useHostHome: z.boolean().optional(),
   })
   .strict();

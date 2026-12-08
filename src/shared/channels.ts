@@ -1,3 +1,5 @@
+export const CHANNEL_TOPIC_MAX = 60;
+
 export interface TopicChannel {
   botId: string;
   parentBotId: string;

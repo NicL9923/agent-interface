@@ -46,28 +46,6 @@ open handoff, since each asked a person to use the same computer.
 While an assistant's running tool uses the browser or desktop, its live row in
 the conversation offers **Watch**, which opens the computer without taking control.
 
-An assistant can also ask for a person at the system terminal with its
-`computer_request_terminal` tool, for a step that needs a real shell on the
-host, such as a command that needs `sudo` or an interactive sign-in like
-`gh auth login`. The tool exists only when the household computer is configured. It
-takes a reason, what to do and an optional one-line command of up to 500 visible
-characters. Its card shows all three, with a **Copy** button for the command, and
-warns that the assistant cannot see the terminal. **Open terminal** opens the
-Terminal tab with the command offered beside the shell. **Paste at prompt** pastes it
-without running it, and the person reads it and presses Enter. Nothing is pasted on
-its own, because the persistent shell may still be running a program that waits for
-a single key, which pasted text could answer. A command with a line break or a
-hidden character is refused by both the server and the app, because a pasted newline
-would run it. **Done** tells the assistant the person finished; its result says the
-assistant cannot see the terminal or its output and must check the outcome itself.
-Every other result tells the assistant that whether anything ran is unknown.
-**Not now** declines, and sending a message instead closes the card. A request
-nobody answers closes after 30 minutes. Only terminal administrators can open the
-terminal or press Done, so everyone else sees why the buttons are off and can still
-choose Not now. Opening the terminal from the card follows the usual rules,
-including the sign-in confirmed in the last 2 hours. The ask never pauses the
-assistant's desktop and browser actions, because the terminal is a separate shell.
-
 The **Terminal** tab opens a real shell on the host VPS. Its host and starting
 folder appear above it. Each terminal administrator gets a separate persistent tmux
 session. Closing the panel or reconnecting preserves the shell and running commands;

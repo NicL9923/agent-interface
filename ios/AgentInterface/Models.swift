@@ -1118,6 +1118,10 @@ extension Bot {
     !shared && ownerId != nil ? household.filter { $0.id == ownerId } : household
   }
 }
+struct RoutineQuietHours: Codable, Equatable, Hashable {
+  var start: String
+  var end: String
+}
 struct Routine: Codable, Identifiable {
   var id: String
   var botId: String
@@ -1144,12 +1148,17 @@ struct Routine: Codable, Identifiable {
   var running: Bool?
   /// "check-in" or "morning-brief": managed main-assistant routines changed only from its details. Read only; older servers omit it.
   var managed: String? = nil
+  /// Native scheduler timezone, quiet hours, and missed-run policy.
+  var timezone: String? = nil
+  var quietHours: RoutineQuietHours? = nil
+  var missedPolicy: String? = nil
   var isCheckIn: Bool { managed == "check-in" }
   var isMorningBrief: Bool { managed == "morning-brief" }
   var isManaged: Bool { managed != nil }
   enum CodingKeys: String, CodingKey {
     case id, botId, name, prompt, schedule, enabled, recipientIds, roomIds, skills, model, provider
     case enabledToolsets, script, noAgent, contextFrom, nextRunAt, lastRunAt, lastStatus, lastError, lastDeliveryError, running, managed
+    case timezone, quietHours, missedPolicy
   }
   // Explicit null releases an override; synthesized encodeIfPresent would omit it
   // and native PUT would retain the old value. Unknown native fields stay server-side.
@@ -1170,6 +1179,9 @@ struct Routine: Codable, Identifiable {
     try c.encode(script, forKey: .script)
     try c.encodeIfPresent(noAgent, forKey: .noAgent)
     try c.encode(contextFrom, forKey: .contextFrom)
+    try c.encode(timezone, forKey: .timezone)
+    try c.encode(quietHours, forKey: .quietHours)
+    try c.encode(missedPolicy, forKey: .missedPolicy)
     try c.encodeIfPresent(nextRunAt, forKey: .nextRunAt)
     try c.encodeIfPresent(lastRunAt, forKey: .lastRunAt)
     try c.encodeIfPresent(lastStatus, forKey: .lastStatus)

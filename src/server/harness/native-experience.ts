@@ -155,16 +155,16 @@ export function createNativeExperienceHandler({
 
   function buildUsage(botId: string, days: number): UsageSummary {
     const cutoff = now() - days * 86_400_000;
+    const sessions = store.transcripts.countAssistantTurns([botId], cutoff);
     const row = store.db
       .prepare(
         `SELECT
-           COUNT(DISTINCT COALESCE(t.run_id, t.message_id)) AS sessions,
            COUNT(DISTINCT CASE WHEN t.run_id IS NOT NULL AND u.run_id IS NULL THEN t.run_id END) AS unmetered
          FROM transcript_messages t
          LEFT JOIN turn_usage u ON u.bot_id = t.bot_id AND u.run_id = t.run_id
          WHERE t.bot_id=? AND t.role='assistant' AND t.interim IS NOT 1 AND t.updated_at>=?`,
       )
-      .get(botId, cutoff) as { sessions: number; unmetered: number };
+      .get(botId, cutoff) as { unmetered: number };
     const metered = store.usage.summarize(botId, cutoff);
     const partial = row.unmetered > 0;
     const notice =
@@ -176,7 +176,7 @@ export function createNativeExperienceHandler({
     return {
       botId,
       days,
-      sessions: row.sessions,
+      sessions,
       inputTokens: metered.inputTokens,
       outputTokens: metered.outputTokens,
       actualCost: null,

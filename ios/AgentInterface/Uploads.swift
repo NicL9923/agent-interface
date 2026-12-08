@@ -5,7 +5,7 @@ import UniformTypeIdentifiers
 /// What a message attachment may be, the same rules as the web's `src/shared/uploads.ts`.
 enum UploadRules {
   static let mimeTypes = ["image/png", "image/jpeg", "image/webp", "image/gif", "application/pdf", "text/plain"]
-  static let maxBytes = 20 * 1024 * 1024
+  static let maxBytes = ShareImage.maxUploadBytes
   static let maxAttachments = 10
   static let kinds = "PNG, JPEG, WebP or GIF images, PDFs, or plain text"
   /// Common text formats the picker offers, sent as plain text.
@@ -15,9 +15,15 @@ enum UploadRules {
 
   static func formatBytes(_ bytes: Int) -> String {
     if bytes < 1024 { return "\(bytes) B" }
-    if bytes < 1024 * 1024 { return "\(Int((Double(bytes) / 1024).rounded())) KB" }
+    if bytes < 1024 * 1024 {
+      return "\(Int((Double(bytes) / 1024).rounded(.toNearestOrAwayFromZero))) KB"
+    }
     let megabytes = Double(bytes) / 1024 / 1024
-    return String(format: bytes < 10 * 1024 * 1024 ? "%.1f MB" : "%.0f MB", megabytes)
+    if bytes < 10 * 1024 * 1024 {
+      let tenths = Int((megabytes * 10).rounded(.toNearestOrAwayFromZero))
+      return "\(tenths / 10).\(tenths % 10) MB"
+    }
+    return "\(Int(megabytes.rounded(.toNearestOrAwayFromZero))) MB"
   }
 
   /// The MIME type to upload a file as, or why it cannot be attached.

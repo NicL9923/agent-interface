@@ -16,6 +16,9 @@ enum Harness {
   /// Whether this harness supports CLI sign-in by default when method metadata is not yet loaded,
   /// mirroring `PROVIDER_METHOD_DEFAULTS` in src/shared/harness.ts.
   static func supportsCliLogin(_ id: String) -> Bool { id != "pi" }
+  /// Whether this harness supports interactive sign-in into a per-account isolated CLI home,
+  /// mirroring `supportsIsolatedCliLogin` in src/shared/harness.ts.
+  static func supportsIsolatedCliLogin(_ id: String) -> Bool { id != "pi" && id != "antigravity" }
   struct Choice: Equatable, Identifiable {
     var id: String
     var label: String

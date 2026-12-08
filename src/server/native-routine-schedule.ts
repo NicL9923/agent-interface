@@ -1,9 +1,17 @@
 import { InvalidInput } from "../shared/errors.js";
 import { CLOCK_24H_REGEX, isValidIanaTimezone } from "../shared/main-assistant.js";
+import { isTimeInQuietHours, parseClockMs } from "../shared/quiet-hours.js";
+import {
+  DAY_MS,
+  HOUR_MS,
+  MINUTE_MS,
+  formatIntervalSchedule,
+  parseIntervalScheduleMs,
+} from "../shared/routine-schedule.js";
 
-const minuteMs = 60_000;
-const hourMs = 60 * minuteMs;
-const dayMs = 24 * hourMs;
+const minuteMs = MINUTE_MS;
+const hourMs = HOUR_MS;
+const dayMs = DAY_MS;
 
 export type NativeRoutineKind = "cron" | "once" | "interval" | "heartbeat";
 export type QuietHours = { start: string; end: string };
@@ -133,8 +141,7 @@ export function nextCronTime(expr: string, timezone: string, afterMs: number): n
 
 function quietTime(time: string): number {
   if (!CLOCK_24H_REGEX.test(time)) throw new InvalidInput("Enter quiet hours as HH:MM.");
-  const [hour, minute] = time.split(":").map(Number);
-  return hour * hourMs + minute * minuteMs;
+  return parseClockMs(time);
 }
 
 export function validateQuietHours(hours: QuietHours): void {
@@ -144,11 +151,10 @@ export function validateQuietHours(hours: QuietHours): void {
 }
 
 export function isInQuietHours(hours: QuietHours, timezone: string, now: number): boolean {
-  const start = quietTime(hours.start);
-  const end = quietTime(hours.end);
-  const local = now + offsetAt(timezoneFormatter(timezone), now);
-  const time = local - Math.floor(local / dayMs) * dayMs;
-  return start <= end ? time >= start && time < end : time >= start || time < end;
+  quietTime(hours.start);
+  quietTime(hours.end);
+  timezoneFormatter(timezone);
+  return isTimeInQuietHours(hours.start, hours.end, timezone, now);
 }
 
 const MIN_INTERVAL_MS = 1000;
@@ -216,12 +222,11 @@ export function parseNativeSchedule(schedule: string): {
   const trimmed = schedule.trim();
   if (/^(?:once\b|\d{4}-\d{2}-\d{2}T)/i.test(trimmed))
     return { kind: "once", expression: trimmed.replace(/^once\s+/i, "") };
-  const interval = /^(?:every\s+)?(\d+)\s*([mhd])$/i.exec(trimmed);
-  if (interval) {
-    const multiplier: Record<string, number> = { m: minuteMs, h: hourMs, d: dayMs };
+  const intervalMs = parseIntervalScheduleMs(trimmed);
+  if (intervalMs !== undefined) {
     return {
       kind: "interval",
-      expression: String(Number(interval[1]) * multiplier[interval[2]!.toLowerCase()]!),
+      expression: String(intervalMs),
     };
   }
   return { kind: "cron", expression: trimmed };
@@ -233,11 +238,7 @@ export function formatRoutineSchedule(routine: {
 }): string {
   if (routine.kind === "interval") {
     const ms = Number(routine.scheduleExpr);
-    if (Number.isFinite(ms) && ms > 0) {
-      if (ms % dayMs === 0) return `every ${ms / dayMs}d`;
-      if (ms % hourMs === 0) return `every ${ms / hourMs}h`;
-      if (ms % minuteMs === 0) return `every ${ms / minuteMs}m`;
-    }
+    if (Number.isFinite(ms) && ms > 0) return formatIntervalSchedule(ms);
   }
   return routine.scheduleExpr;
 }

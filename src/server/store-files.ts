@@ -140,10 +140,13 @@ export class FileKeyRepository {
         const next = upgrade({ id, url: value.src }) as FileRef;
         value.src = next.url;
       });
-      const rewriteFileArray = (table: "transcript_messages" | "native_group_messages") => {
+      const rewriteFileArray = (
+        table: "transcript_messages" | "native_group_messages" | "bot_queue",
+        column: "files_json" | "files",
+      ) => {
         const rows = this.db
           .prepare(
-            `SELECT rowid AS id, files_json AS value FROM ${table} WHERE files_json IS NOT NULL`,
+            `SELECT rowid AS id, ${column} AS value FROM ${table} WHERE ${column} IS NOT NULL`,
           )
           .all() as { id: number; value: string }[];
         for (const row of rows) {
@@ -160,11 +163,12 @@ export class FileKeyRepository {
           }
           const next = JSON.stringify(value.map(upgrade));
           if (next !== row.value)
-            this.db.prepare(`UPDATE ${table} SET files_json=? WHERE rowid=?`).run(next, row.id);
+            this.db.prepare(`UPDATE ${table} SET ${column}=? WHERE rowid=?`).run(next, row.id);
         }
       };
-      rewriteFileArray("transcript_messages");
-      rewriteFileArray("native_group_messages");
+      rewriteFileArray("transcript_messages", "files_json");
+      rewriteFileArray("native_group_messages", "files_json");
+      rewriteFileArray("bot_queue", "files");
     });
     return count;
   }

@@ -4,7 +4,7 @@ import type { Runtime } from "../shared/types.js";
 import { apiRoute } from "./api-route.js";
 import { sessionHash, signedIn } from "./auth.js";
 import { deviceIdleMs, deviceIdPattern } from "../shared/device-activity.js";
-import { visibleTo } from "./bot-access.js";
+import { assistantNotFoundError, visibleTo } from "./bot-access.js";
 import type { Config } from "./config.js";
 import { httpError } from "./http-error.js";
 import type { LiveActivities } from "./live-activity.js";
@@ -148,7 +148,7 @@ export function installPushRoutes(
     "PUT /native/push/device",
     {
       ...requireNativePush,
-      body: z.object({ deviceId: z.string().uuid(), token: apnsToken }).strict(),
+      body: z.object({ deviceId, token: apnsToken }).strict(),
     },
     async (req, body) => {
       const { session, apns } = nativePush(req);
@@ -169,7 +169,7 @@ export function installPushRoutes(
       before: async (req) => {
         nativeSession(req, "Native device registration requires native sign-in");
       },
-      body: z.object({ deviceId: z.string().uuid() }).strict(),
+      body: z.object({ deviceId }).strict(),
     },
     async (req, body) => {
       store.devices.removeNativeDevice(signedIn(req).id, body.deviceId);
@@ -178,17 +178,17 @@ export function installPushRoutes(
   );
   apiRoute(app, "GET /native/live-activity", {}, async (req) => {
     const session = nativeSession(req, "Live Activities require native sign-in");
-    const { deviceId, local } = z
-      .object({ deviceId: z.string().uuid().optional(), local: z.literal("1").optional() })
+    const { deviceId: queryDeviceId, local } = z
+      .object({ deviceId: deviceId.optional(), local: z.literal("1").optional() })
       .strict()
       .parse(req.query);
     const userId = signedIn(req).id;
-    const context = deviceId
-      ? store.devices.liveActivityContext(userId, session, deviceId)
+    const context = queryDeviceId
+      ? store.devices.liveActivityContext(userId, session, queryDeviceId)
       : undefined;
     // The app asks just before starting its own activity after a send; a pushed start would duplicate it.
-    if (deviceId && local)
-      store.devices.liveActivityStartedLocally(userId, session, deviceId, Date.now());
+    if (queryDeviceId && local)
+      store.devices.liveActivityStartedLocally(userId, session, queryDeviceId, Date.now());
     return {
       available: !!config.apns,
       state: await live().state(userId, context, context?.lastState),
@@ -209,7 +209,7 @@ export function installPushRoutes(
   // An app woken in the background for a pushed activity has no account loaded yet; it sends the activity's scope instead.
   const liveActivity = z
     .object({
-      deviceId: z.string().uuid(),
+      deviceId,
       token: apnsToken,
       botIds: z.array(id).max(10).default([]),
       scope: accountScope.optional(),
@@ -245,7 +245,7 @@ export function installPushRoutes(
       before: async (req) => {
         nativeSession(req, "Live Activities require native sign-in");
       },
-      body: z.object({ deviceId: z.string().uuid(), token: apnsToken }).strict(),
+      body: z.object({ deviceId, token: apnsToken }).strict(),
     },
     async (req, body) => {
       store.devices.dismissLiveActivity(signedIn(req).id, body.deviceId, body.token.toLowerCase());
@@ -253,9 +253,7 @@ export function installPushRoutes(
     },
   );
   // iOS 18 push-to-start: the server starts the activity when work begins away from this device.
-  const liveActivityStart = z
-    .object({ deviceId: z.string().uuid(), token: apnsToken, scope: accountScope })
-    .strict();
+  const liveActivityStart = z.object({ deviceId, token: apnsToken, scope: accountScope }).strict();
   apiRoute(
     app,
     "PUT /native/live-activity/start",
@@ -282,7 +280,7 @@ export function installPushRoutes(
       before: async (req) => {
         nativeSession(req, "Live Activities require native sign-in");
       },
-      body: z.object({ deviceId: z.string().uuid() }).strict(),
+      body: z.object({ deviceId }).strict(),
     },
     async (req, body) => {
       store.devices.removeLiveActivityStart(signedIn(req).id, body.deviceId);
@@ -295,7 +293,7 @@ export function installPushRoutes(
     { ...requireNativePush, body: z.object({ botId: id }).strict() },
     async (req, { botId }) => {
       if (!(await runtime.listBots()).some((bot) => bot.id === botId))
-        throw httpError(404, "Bot not found");
+        throw assistantNotFoundError();
       const eventId = crypto.randomUUID();
       store.notifications.queueNotification(eventId, signedIn(req).id, {
         title: "WildBots test",

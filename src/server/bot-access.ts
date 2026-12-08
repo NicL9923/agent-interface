@@ -38,6 +38,7 @@ export async function visibleBots(
 }
 
 export const notFound = { error: assistantNotFoundMessage, code: "assistant_not_found" } as const;
+export const assistantNotFoundError = () => httpError(404, notFound.error, { code: notFound.code });
 
 /** Whether this person sees each assistant, by the current roster and this app's sharing record. */
 export function seenOn(
