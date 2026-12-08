@@ -42,11 +42,7 @@ import {
 } from "../src/shared/discovery.js";
 import { InvalidInput, NotFound } from "../src/shared/errors.js";
 import { NATIVE_HARNESS_KINDS, type ManagedBotRecord } from "../src/shared/harness.js";
-import {
-  inlineViewsFromText,
-  MAX_INLINE_UI,
-  MAX_INLINE_UI_DRAFT,
-} from "../src/shared/inline-ui.js";
+import { inlineViewsFromText, MAX_INLINE_UI } from "../src/shared/inline-ui.js";
 import { insertMention, matchMembers, mentionAt } from "../src/shared/mentions.js";
 import { messageOrigin } from "../src/shared/message-origin.js";
 import { replyCardsFromText } from "../src/shared/reply-cards.js";
@@ -446,13 +442,12 @@ describe("2. Artifacts MIME, CommonMark fences, inline UI, and Deliverables", ()
       { version: 1, title: "Calc", html: "<p>42</p>" },
     ]);
 
-    const validCardMd = ["Here is a checklist:", "  ~~~agent-ui", `  ${cardJson}`, "  ~~~~"].join(
-      "\r\n",
-    );
+    const validCardMd = ["Here is a checklist:", "~~~agent-ui", cardJson, "~~~~"].join("\r\n");
     expect(replyCardsFromText(validCardMd).map((c) => c.id)).toEqual(["list1"]);
 
     // 4-space indented fence, mismatched fence char, shorter closing fence, unclosed fence,
-    // backtick in backtick info string, and nested fences inside an outer fence are rejected.
+    // extra trailing info string, indented agent-ui inside a list, backtick in backtick info
+    // string, and nested fences inside an outer fence are rejected.
     const nestedView = ["````markdown", "```wildbots-html", viewJson, "```", "````"].join("\n");
     expect(inlineViewsFromText(nestedView)).toEqual([]);
 
@@ -461,6 +456,7 @@ describe("2. Artifacts MIME, CommonMark fences, inline UI, and Deliverables", ()
 
     for (const invalidView of [
       `    \`\`\`wildbots-html\n${viewJson}\n    \`\`\``,
+      `\`\`\`wildbots-html extra\n${viewJson}\n\`\`\``,
       `\`\`\`wildbots-html\n${viewJson}\n~~~`,
       `\`\`\`\`wildbots-html\n${viewJson}\n\`\`\``,
       `\`\`\`wildbots-html\n${viewJson}`,
@@ -470,6 +466,8 @@ describe("2. Artifacts MIME, CommonMark fences, inline UI, and Deliverables", ()
     }
 
     for (const invalidCard of [
+      `  ~~~agent-ui\n  ${cardJson}\n  ~~~~`,
+      `\`\`\`agent-ui json\n${cardJson}\n\`\`\``,
       `    \`\`\`agent-ui\n${cardJson}\n    \`\`\``,
       `\`\`\`agent-ui\n${cardJson}\n~~~`,
       `\`\`\`\`agent-ui\n${cardJson}\n\`\`\``,
@@ -481,11 +479,11 @@ describe("2. Artifacts MIME, CommonMark fences, inline UI, and Deliverables", ()
   });
 
   it("interpolates inline UI limits into inlineUiShell", () => {
-    expect(inlineUiShell).toContain(`event.data.text.slice(0,${MAX_INLINE_UI_DRAFT})`);
+    expect(inlineUiShell).toContain(`event.data.text.slice(0,${MAX_INLINE_UI})`);
     expect(inlineUiShell).toContain(`event.data.html.length > ${MAX_INLINE_UI}`);
   });
 
-  it("skips interim messages and excludes echoed user uploads in extractDeliverables", () => {
+  it("skips interim messages, excludes echoed user uploads, and keeps bot files re-attached by the user", () => {
     const userUpload: FileRef = {
       id: "u-photo",
       name: "barn.png",
@@ -542,6 +540,8 @@ describe("2. Artifacts MIME, CommonMark fences, inline UI, and Deliverables", ()
         files: [userUpload],
         createdAt: "2026-10-01T10:00:05Z",
       },
+      // User later re-attaches the assistant's generated report to request edits.
+      { id: "u2", role: "user", text: "Edit this report", files: [generatedReport] },
     ];
 
     const items = extractDeliverables("scout", "Scout", messages);

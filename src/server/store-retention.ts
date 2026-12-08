@@ -29,11 +29,12 @@ export class RetentionRepository {
   // Its news, runs and receipts go too: with no owner left on record, anything kept would
   // reach former participants and followers, or attribute a reused ID's messages.
   forgetBot(botId: string) {
+    let notifyConfirmations: (() => void) | undefined;
     this.database.transaction(() => {
       this.transcripts.forgetBot(botId);
       this.memory?.forgetBot(botId);
       this.nativeRoutines?.forgetBot(botId);
-      this.confirmations?.forgetBot(botId);
+      notifyConfirmations = this.confirmations?.forgetBot(botId, { deferNotify: true });
       // Secrets saved for this assistant alone; owner and household secrets serve others too.
       this.db.prepare("DELETE FROM bot_secrets WHERE scope_kind='bot' AND scope_id=?").run(botId);
       const ids = (sql: string) =>
@@ -122,6 +123,7 @@ export class RetentionRepository {
           this.personal.savePreferences(user.id, next);
       }
     });
+    notifyConfirmations?.();
   }
   pruneRetention(now = Date.now()) {
     // Only rows whose event has aged out of notification_events, so enqueueKnownEvents cannot re-create them.

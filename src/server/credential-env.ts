@@ -8,7 +8,7 @@ import {
 } from "../shared/harness.js";
 import { reservedHarnessEnvironment } from "./harness/process-spawn.js";
 import { providerKeyScope, providerKeySecretName } from "./provider-keys.js";
-import { VENDOR_KEY_ENVIRONMENT } from "./provider-methods.js";
+import { inferVendorFromEnvVar, VENDOR_KEY_ENVIRONMENT } from "./provider-methods.js";
 import type { SecretRepository } from "./store-secrets.js";
 
 /** The env one credential gives a harness process, and the ambient names it must not inherit. */
@@ -138,7 +138,12 @@ export function resolveCredentialEnv(
     throw new Conflict("The configured harness API key is unavailable.", "not_configured");
   if (reservedHarnessEnvironment(name))
     throw new InvalidInput("Choose a vendor API-key environment variable.");
-  // Pi routes across many providers using each provider's own env var name, so preserve `name`.
-  if (harness === "pi") return { env: { [name]: key }, unset: [] };
+  // Pi routes across many providers: map prefixed known vendor vars (e.g. WILDBOTS_OPENROUTER_API_KEY)
+  // to the vendor's canonical env name, while preserving custom provider vars (e.g. DEEPSEEK_API_KEY).
+  if (harness === "pi") {
+    const inferred = inferVendorFromEnvVar(name);
+    const canonical = inferred !== "custom" ? VENDOR_KEY_ENVIRONMENT[inferred] : undefined;
+    return { env: { [canonical ?? name]: key }, unset: [] };
+  }
   return { env: { [variable ?? name]: key }, unset: [] };
 }

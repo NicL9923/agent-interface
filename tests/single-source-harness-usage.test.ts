@@ -224,9 +224,53 @@ describe("1. Provider credential & key-validation single source", () => {
       env: { DEEPSEEK_API_KEY: "sk-deepseek-synthetic-key-1234" },
       unset: [],
     });
+
+    // Prefixed known vendor env var for Pi (e.g. HOUSEHOLD_OPENROUTER_API_KEY) maps to canonical OPENROUTER_API_KEY.
+    vi.stubEnv("HOUSEHOLD_OPENROUTER_API_KEY", "sk-or-prefixed-12345");
+    expect(
+      resolveCredentialEnv(
+        {
+          ...deepseekCred,
+          vendor: "openrouter",
+          envVar: "HOUSEHOLD_OPENROUTER_API_KEY",
+        },
+        "pi",
+        { authRoot, secrets: store.secrets },
+      ),
+    ).toEqual({
+      env: { OPENROUTER_API_KEY: "sk-or-prefixed-12345" },
+      unset: [],
+    });
+
+    // Legacy Pi host_env row stored as vendor="openrouter" with envVar="ANTHROPIC_API_KEY"
+    // validates against Anthropic on check(), and DEEPSEEK_API_KEY stays connected without probing OpenRouter.
+    vi.stubEnv("ANTHROPIC_API_KEY", "sk-ant-legacy-12345");
+    store.managedBots.upsertCredential({
+      id: "acct_pi_legacy_ant",
+      label: "Legacy Pi Anthropic",
+      vendor: "openrouter",
+      kind: "api_key",
+      source: "host_env",
+      envVar: "ANTHROPIC_API_KEY",
+      allowedHarnesses: ["pi"],
+    });
+    store.managedBots.upsertCredential({
+      id: "acct_pi_legacy_ds",
+      label: "Legacy Pi DeepSeek",
+      vendor: "openrouter",
+      kind: "api_key",
+      source: "host_env",
+      envVar: "DEEPSEEK_API_KEY",
+      allowedHarnesses: ["pi"],
+    });
+    const checkedAnt = await service.checkAccount(admin, "acct_pi_legacy_ant");
+    expect(checkedAnt.state).toBe("connected");
+    expect(checkedAnt.accountLabel).toBe("validated:anthropic");
+    const checkedDs = await service.checkAccount(admin, "acct_pi_legacy_ds");
+    expect(checkedDs.state).toBe("connected");
   });
 
-  it("isolates Antigravity CLI logins under GEMINI_HOME/<id>/antigravity and shares defaultAntigravityProfileDir", async () => {
+  it("rejects isolated Antigravity CLI creation (no startLogin), isolates legacy rows under GEMINI_HOME, and shares defaultAntigravityProfileDir", async () => {
     expect(ISOLATED_HOME_VARIABLE.antigravity).toBe("GEMINI_HOME");
     expect(ISOLATED_HOME_SUBDIR).toEqual({
       codex: "codex",
@@ -237,6 +281,20 @@ describe("1. Provider credential & key-validation single source", () => {
     const authRoot = makeTempDir("agy-auth-root-");
     const store = new Store(":memory:");
     cleanups.push(() => store.close());
+
+    const agyService = createProviderAccounts({
+      store,
+      workspaceRoot: authRoot,
+      drivers: {
+        antigravity: makeFakeDriver("antigravity", { displayName: "Antigravity" }),
+      },
+    });
+    await expect(
+      agyService.createAccount(
+        { userId: "ada", canManageHousehold: false },
+        { harness: "antigravity", source: "cli_login", scope: "personal", useHostHome: false },
+      ),
+    ).rejects.toThrow(/server's own login/i);
 
     const agyHome = isolatedAuthHome(authRoot, "acct_agy1", "antigravity");
     expect(agyHome).toBe(join(authRoot, "acct_agy1", "antigravity"));
@@ -690,13 +748,13 @@ describe("2. Usage metering & Usage UI single source", () => {
                 contextTokens: 270,
                 contextWindow: 1_000_000,
               });
-              // Authoritative cumulative final usage must not double-count earlier deltas.
+              // Authoritative cumulative final usage overrides accumulated deltas with distinct totals.
               emit?.({
                 type: "usage.reported",
                 turnId: input.turnId,
                 mode: "cumulative",
-                inputTokens: 250,
-                outputTokens: 50,
+                inputTokens: 260,
+                outputTokens: 55,
               });
             }
             emit?.({
@@ -766,14 +824,14 @@ describe("2. Usage metering & Usage UI single source", () => {
     });
     await vi.waitFor(() => expect(recorded).toHaveLength(2));
     expect(recorded[1]).toMatchObject({
-      inputTokens: 250,
-      outputTokens: 50,
+      inputTokens: 260,
+      outputTokens: 55,
       contextTokens: 270,
       contextWindow: 1_000_000,
     });
   });
 
-  it("emits mode: 'delta' on multi-step ACP usage_update and cumulative on final result.usage in antigravity and grok drivers", async () => {
+  it("emits overwrite-mode ACP usage_update and final result.usage in antigravity and grok drivers", async () => {
     const dir = makeTempDir("acp-multi-step-usage-");
     const mockScript = join(dir, "mock-acp.mjs");
     writeFileSync(
@@ -837,7 +895,6 @@ rl.on("line", (line) => {
       {
         type: "usage.reported",
         turnId: "t-agy",
-        mode: "delta",
         inputTokens: 100,
         outputTokens: 20,
         contextTokens: 120,
@@ -846,7 +903,6 @@ rl.on("line", (line) => {
       {
         type: "usage.reported",
         turnId: "t-agy",
-        mode: "delta",
         inputTokens: 150,
         outputTokens: 30,
         contextTokens: 270,
@@ -880,7 +936,6 @@ rl.on("line", (line) => {
       {
         type: "usage.reported",
         turnId: "t-grok",
-        mode: "delta",
         inputTokens: 100,
         outputTokens: 20,
         contextTokens: 120,
@@ -889,7 +944,6 @@ rl.on("line", (line) => {
       {
         type: "usage.reported",
         turnId: "t-grok",
-        mode: "delta",
         inputTokens: 150,
         outputTokens: 30,
         contextTokens: 270,
@@ -1128,15 +1182,29 @@ describe("4. Driver normalization & config alignment", () => {
       expect(isQuotaOrRateLimitMessage(sample), sample).toBe(true);
     }
     expect(isQuotaOrRateLimitMessage("Syntax error in prompt")).toBe(false);
+    expect(isQuotaOrRateLimitMessage("You are close to your Drive storage quota.")).toBe(false);
+    expect(isQuotaOrRateLimitMessage("Error 429 items found")).toBe(false);
     expect(isQuotaOrRateLimitMessage(undefined)).toBe(false);
 
     expect(extractAntigravityInlineError("⚠️ Too many requests, try again shortly.")).toContain(
       "Too many requests",
     );
+    expect(
+      extractAntigravityInlineError("⚠️ You are close to your Drive storage quota."),
+    ).toBeUndefined();
+
+    const quotaProjectError = evaluateAntigravityTurnOutcome("end_turn", {
+      type: 17,
+      payload: Buffer.from(
+        "Error 403, Message: Caller requires a quota project, Status: PERMISSION_DENIED",
+      ),
+      reachedModel: false,
+    });
+    expect(quotaProjectError?.kind).toBe("provider_error");
 
     const rateLimitOutcome = evaluateAntigravityTurnOutcome("end_turn", {
       type: 17,
-      payload: Buffer.from("Error 503, Message: Too many requests, Status: UNAVAILABLE"),
+      payload: Buffer.from("Error 429, Message: Too many requests, Status: RESOURCE_EXHAUSTED"),
       reachedModel: false,
     });
     expect(rateLimitOutcome?.kind).toBe("usage_limit");

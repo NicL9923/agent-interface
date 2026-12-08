@@ -103,10 +103,13 @@ struct HomeSectionRows: View {
     }
   }
   private func add() {
-    if preferences.sections.contains(where: { $0.name.localizedCaseInsensitiveCompare(trimmed) == .orderedSame }) {
-      addError = "A section with that name already exists."
-      AccessibilityNotification.Announcement(addError!).post()
+    switch preferences.checkSectionName(newName) {
+    case .invalid(let reason):
+      addError = reason
+      AccessibilityNotification.Announcement(reason).post()
       return
+    case .valid:
+      break
     }
     addError = nil
     guard let next = preferences.addingSection(named: newName) else { return }
@@ -143,11 +146,13 @@ struct HomeSectionView: View {
         Section("Name") {
           TextField("Section name", text: $name)
             .onChange(of: name) { _, value in
-              let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-              if trimmed.isEmpty { nameError = "Enter a section name. The previous name is still saved." }
-              else if trimmed.count > Preferences.sectionNameLimit { nameError = "Use 100 characters or fewer. The previous name is still saved." }
-              else if preferences.sections.contains(where: { $0.id != sectionId && $0.name.localizedCaseInsensitiveCompare(trimmed) == .orderedSame }) { nameError = "A section with that name already exists. The previous name is still saved." }
-              else { nameError = nil; preferences = preferences.renamingSection(sectionId, to: trimmed) }
+              switch preferences.checkSectionName(value, exceptId: sectionId) {
+              case .invalid(let reason):
+                nameError = "\(reason) The previous name is still saved."
+              case .valid(let trimmed):
+                nameError = nil
+                preferences = preferences.renamingSection(sectionId, to: trimmed)
+              }
             }
             .accessibilityIdentifier("sectionName")
           if let nameError { Text(nameError).foregroundStyle(Palette.danger).font(.footnote).accessibilityAddTraits(.updatesFrequently) }

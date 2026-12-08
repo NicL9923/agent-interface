@@ -528,8 +528,8 @@ struct ActionReceiptView: View {
       let d = number.doubleValue
       return d != 0 && !d.isNaN
     }
-    if let array = value as? [Any] { return !array.isEmpty }
-    if let dict = value as? [String: Any] { return !dict.isEmpty }
+    if value is [Any] { return true }
+    if value is [String: Any] { return true }
     return true
   }
   private nonisolated static func hasNonZeroExitCode(_ value: Any?) -> Bool {

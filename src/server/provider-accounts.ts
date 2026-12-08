@@ -232,8 +232,14 @@ export function createProviderAccounts({
     }
     try {
       const key = ctx.env && Object.values(ctx.env)[0];
-      if (credentialSourceOf(credential) !== "cli_login" && key && driver.auth?.validateKey)
-        return await driver.auth.validateKey(key, undefined, credential.vendor);
+      if (credentialSourceOf(credential) !== "cli_login" && key && driver.auth?.validateKey) {
+        const probeVendor =
+          driver.id === "pi" && credentialSourceOf(credential) === "host_env" && credential.envVar
+            ? inferVendorFromEnvVar(credential.envVar)
+            : credential.vendor;
+        if (probeVendor === "custom") return { state: "connected" };
+        return await driver.auth.validateKey(key, undefined, probeVendor);
+      }
       if (driver.auth?.status) return await driver.auth.status(ctx);
       const [catalog] = await driver.listModels(ctx);
       return catalog?.authenticated
@@ -617,6 +623,10 @@ export function createProviderAccounts({
         );
       if (input.source === "cli_login" && input.useHostHome === true && !actor.canManageHousehold)
         throw forbidden("Only a household admin can use the server's own CLI sign-in.");
+      if (input.source === "cli_login" && input.useHostHome !== true && harness === "antigravity")
+        throw new InvalidInput(
+          "Antigravity CLI sign-in uses the server's own login. Ask a household admin to connect the server sign-in, or use a Gemini API key.",
+        );
       if (input.vendor !== undefined && input.vendor !== method.vendor && harness !== "pi")
         throw new InvalidInput(`${driver.displayName} uses ${method.vendor} accounts.`);
       const envVar =

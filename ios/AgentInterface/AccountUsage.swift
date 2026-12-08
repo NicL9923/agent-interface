@@ -89,7 +89,8 @@ enum AccountUsage {
   /// Reset countdown and/or provider detail joined with " · ", matching `UsagePanel.tsx`.
   static func windowSubtitle(resetsAt: String?, detail: String?, now: Date = Date(), locale: Locale = .current, timeZone: TimeZone = .current) -> String? {
     let reset = resetsAt.map { resetPhrase($0, now: now, locale: locale, timeZone: timeZone) } ?? ""
-    let parts = [reset, detail ?? ""].filter { !$0.isEmpty }
+    let trimmedDetail = detail?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    let parts = [reset, trimmedDetail].filter { !$0.isEmpty }
     return parts.isEmpty ? nil : parts.joined(separator: " · ")
   }
 

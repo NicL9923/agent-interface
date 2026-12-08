@@ -67,6 +67,7 @@ export const MAX_GROUP_MEMBERS = GROUP_LIMITS.maxMembers;
 const MAX_NAME = GROUP_LIMITS.maxName;
 const MAX_DESCRIPTION = GROUP_LIMITS.maxPurpose;
 const MAX_MESSAGE = GROUP_LIMITS.maxMessage;
+const MAX_STORED_MESSAGE = GROUP_LIMITS.maxStoredMessage;
 const DEFAULT_CONTEXT_MESSAGES = 30;
 
 type RoomRow = {
@@ -654,7 +655,8 @@ export class GroupCoordinator {
   ): { message: NativeGroupMessage; round?: Promise<GroupRoundResult> } {
     const { repository } = this.options;
     const room = repository.openRoom(roomId);
-    const text = typeof input.text === "string" ? input.text.trim().slice(0, MAX_MESSAGE) : "";
+    const text =
+      typeof input.text === "string" ? input.text.trim().slice(0, MAX_STORED_MESSAGE) : "";
     const files = Array.isArray(input.files) && input.files.length ? input.files : undefined;
     if (!text && !files) throw new InvalidInput("Routine delivery text cannot be empty.");
     const members = repository.memberBots(room);
@@ -801,7 +803,8 @@ export class GroupCoordinator {
         return finish("failed");
       }
       if (signal.aborted) return finish("stopped");
-      const text = typeof reply?.text === "string" ? reply.text.trim().slice(0, MAX_MESSAGE) : "";
+      const text =
+        typeof reply?.text === "string" ? reply.text.trim().slice(0, MAX_STORED_MESSAGE) : "";
       const files = Array.isArray(reply?.files) && reply.files.length ? reply.files : undefined;
       if (!text && !files) continue;
       const handoffs = parseMentions(text, members).filter((id) => id !== botId);

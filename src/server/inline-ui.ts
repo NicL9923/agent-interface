@@ -1,5 +1,5 @@
 import type { FastifyInstance } from "fastify";
-import { inlineUiPolicy, MAX_INLINE_UI, MAX_INLINE_UI_DRAFT } from "../shared/inline-ui.js";
+import { inlineUiPolicy, MAX_INLINE_UI } from "../shared/inline-ui.js";
 
 // Only this static bootstrap gets an inline-script policy. Reply HTML never enters
 // a URL, server log, or the host DOM. A second sandbox retains a trusted relay.
@@ -11,7 +11,7 @@ export const inlineUiShell = `<!doctype html><html><head><meta charset="utf-8"><
     if (event.source === frame.contentWindow) {
       if (event.data?.type === 'wildbots-size' && Number.isFinite(event.data.height)) parent.postMessage({type:'wildbots-size',height:event.data.height}, '*');
       if (event.data?.type === 'wildbots-loaded') parent.postMessage({type:'wildbots-loaded'}, '*');
-      if (event.data?.type === 'wildbots-draft' && typeof event.data.text === 'string') parent.postMessage({type:'wildbots-draft',text:event.data.text.slice(0,${MAX_INLINE_UI_DRAFT})}, '*');
+      if (event.data?.type === 'wildbots-draft' && typeof event.data.text === 'string') parent.postMessage({type:'wildbots-draft',text:event.data.text.slice(0,${MAX_INLINE_UI})}, '*');
       return;
     }
     if (event.source !== parent) return;

@@ -250,8 +250,7 @@ export function evaluateAntigravityTurnOutcome(
   }
 
   const [, httpStatus, message, status] = apiError;
-  const rateLimited =
-    httpStatus === "429" || isQuotaOrRateLimitMessage(status) || isQuotaOrRateLimitMessage(message);
+  const rateLimited = httpStatus === "429" || isQuotaOrRateLimitMessage(status);
   return {
     kind: rateLimited ? "usage_limit" : "provider_error",
     message: `${message!.trim()}${rateLimited ? formatResetSuffix(resetAt, nowMs) : ""}`,

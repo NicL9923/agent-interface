@@ -254,11 +254,24 @@ export class ConfirmationRepository {
     for (const waiter of [...bucket]) waiter.resolve(value);
   }
 
-  forgetBot(botId: string) {
+  forgetBot(botId: string, options?: { deferNotify?: boolean }): () => void {
+    const now = Date.now();
     const pending = this.db
-      .prepare("SELECT id FROM action_confirmations WHERE bot_id=? AND status='pending'")
-      .all(botId) as { id: string }[];
-    for (const row of pending) this.expire(row.id);
+      .prepare("SELECT * FROM action_confirmations WHERE bot_id=? AND status='pending'")
+      .all(botId) as ConfirmationRow[];
     this.db.prepare("DELETE FROM action_confirmations WHERE bot_id=?").run(botId);
+    const expired = pending.map((row) => ({
+      ...toConfirmation(row),
+      status: "expired" as const,
+      decidedAt: new Date(now).toISOString(),
+    }));
+    const notify = () => {
+      for (const item of expired) {
+        this.resolveWaiters(item.id, item);
+        this.emit(item);
+      }
+    };
+    if (!options?.deferNotify) notify();
+    return notify;
   }
 }

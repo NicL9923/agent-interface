@@ -15,9 +15,15 @@ enum UploadRules {
 
   static func formatBytes(_ bytes: Int) -> String {
     if bytes < 1024 { return "\(bytes) B" }
-    if bytes < 1024 * 1024 { return "\(Int((Double(bytes) / 1024).rounded())) KB" }
+    if bytes < 1024 * 1024 {
+      return "\(Int((Double(bytes) / 1024).rounded(.toNearestOrAwayFromZero))) KB"
+    }
     let megabytes = Double(bytes) / 1024 / 1024
-    return String(format: bytes < 10 * 1024 * 1024 ? "%.1f MB" : "%.0f MB", megabytes)
+    if bytes < 10 * 1024 * 1024 {
+      let tenths = Int((megabytes * 10).rounded(.toNearestOrAwayFromZero))
+      return "\(tenths / 10).\(tenths % 10) MB"
+    }
+    return "\(Int(megabytes.rounded(.toNearestOrAwayFromZero))) MB"
   }
 
   /// The MIME type to upload a file as, or why it cannot be attached.

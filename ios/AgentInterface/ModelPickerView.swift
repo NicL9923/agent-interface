@@ -970,7 +970,7 @@ struct ProviderConnectSheet: View {
                 Task { await connect() }
               }.disabled(busy)
             }
-            if method?.sources.contains("cli_login") ?? Harness.supportsCliLogin(harness) {
+            if Harness.supportsIsolatedCliLogin(harness) && (method?.sources.contains("cli_login") ?? Harness.supportsCliLogin(harness)) {
               Button(harness == "codex"
                 ? "Sign in with ChatGPT (device code)"
                 : harness == "claude-code"

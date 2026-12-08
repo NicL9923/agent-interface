@@ -369,7 +369,7 @@ export function parseReplyDocument(code: string): ReplyDocument | null {
 export function replyCardsFromText(text: string): ReplyCard[] {
   const cards: ReplyCard[] = [];
   const ids = new Set<string>();
-  for (const block of fencedCodeBlocks(text, "agent-ui")) {
+  for (const block of fencedCodeBlocks(text, "agent-ui", { allowIndent: false })) {
     for (const card of parseReplyDocument(block)?.cards || []) {
       if (ids.has(card.id)) return []; // Ambiguous IDs cannot target saved state safely.
       ids.add(card.id);

@@ -73,6 +73,10 @@ export const PROVIDER_METHOD_DEFAULTS: Record<NativeHarnessKind, ProviderMethodD
   },
 };
 
+/** True when a harness supports interactive sign-in into a per-account isolated CLI home. */
+export const supportsIsolatedCliLogin = (harness: NativeHarnessKind): boolean =>
+  harness !== "pi" && harness !== "antigravity";
+
 export const CREDENTIAL_HEALTH_STATES = [
   "connected",
   "signed_out",

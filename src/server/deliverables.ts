@@ -1,6 +1,5 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
-import { conversationArtifacts } from "../shared/artifacts.js";
 import { DELIVERABLE_KINDS, type DeliverableItem } from "../shared/deliverables.js";
 import { inlineViewsFromText } from "../shared/inline-ui.js";
 import { replyCardsFromText } from "../shared/reply-cards.js";
@@ -22,11 +21,21 @@ export function extractDeliverables(
 ): DeliverableItem[] {
   const items: DeliverableItem[] = [];
   const seenFiles = new Set<string>();
-  const generatedFiles = new Map(
-    conversationArtifacts([...messages])
-      .filter((artifact) => artifact.source === "Generated")
-      .map((artifact) => [artifact.file.id, artifact]),
-  );
+  // File provenance is determined by first chronological appearance: a user upload echoed by a
+  // tool stays user-owned (excluded), while a bot-generated file re-attached by the user stays a deliverable.
+  const firstFileOrigin = new Map<string, "user" | "generated">();
+  for (const message of messages) {
+    const origin =
+      message.role === "user"
+        ? "user"
+        : message.role === "assistant" || message.role === "tool"
+          ? "generated"
+          : undefined;
+    if (!origin) continue;
+    for (const file of message.files ?? []) {
+      if (!firstFileOrigin.has(file.id)) firstFileOrigin.set(file.id, origin);
+    }
+  }
   const replyByRun = new Map<string, string>();
   for (const message of messages) {
     if (message.role === "assistant" && message.runId && !message.interim) {
@@ -79,8 +88,7 @@ export function extractDeliverables(
         ? (replyByRun.get(message.runId) ?? message.id)
         : message.id;
     for (const file of message.files ?? []) {
-      const artifact = generatedFiles.get(file.id);
-      if (!artifact || seenFiles.has(file.id)) continue;
+      if (firstFileOrigin.get(file.id) !== "generated" || seenFiles.has(file.id)) continue;
       seenFiles.add(file.id);
       items.push({
         id: `file:${botId}:${file.id}`,
@@ -89,9 +97,9 @@ export function extractDeliverables(
         botName,
         messageId: targetMessageId,
         createdAt: message.createdAt ?? null,
-        title: artifact.file.name,
-        subtitle: artifact.file.mime,
-        file: artifact.file,
+        title: file.name,
+        subtitle: file.mime,
+        file,
       });
     }
   }

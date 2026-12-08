@@ -42,12 +42,16 @@ export function parseInlineDocument(code: string): InlineDocument | null {
 }
 
 /**
- * Extracts closed CommonMark fenced code blocks for a given info-string language:
- * 0 to 3 leading spaces, backtick or tilde fence of length >= 3, closing fence of
- * the same character and length >= opening length. Nested fences inside another
- * fenced block are ignored.
+ * Extracts closed CommonMark fenced code blocks for an exact info-string language:
+ * backtick or tilde fence of length >= 3, closing fence of the same character and
+ * length >= opening length. Nested fences inside another fenced block are ignored.
+ * Set `allowIndent: false` when indented fences (e.g. inside list items) must remain code.
  */
-export function fencedCodeBlocks(text: string, language: string): string[] {
+export function fencedCodeBlocks(
+  text: string,
+  language: string,
+  { allowIndent = true }: { allowIndent?: boolean } = {},
+): string[] {
   if (!text.includes(language)) return [];
   const blocks: string[] = [];
   const lines = text.split(/\r?\n/);
@@ -66,12 +70,12 @@ export function fencedCodeBlocks(text: string, language: string): string[] {
       const info = opener[3]!;
       // CommonMark 4.5: backtick fence info strings cannot contain backticks.
       if (char === "`" && info.includes("`")) continue;
-      const lang = info.trim().split(/[ \t]+/, 1)[0];
+      const indent = opener[1]!.length;
       open = {
         char,
         length: opener[2]!.length,
-        indent: opener[1]!.length,
-        match: lang === language,
+        indent,
+        match: info.trim() === language && (allowIndent || indent === 0),
         lines: [],
       };
       continue;

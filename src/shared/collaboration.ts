@@ -91,6 +91,7 @@ export const GROUP_LIMITS = {
   maxRounds: 12,
   maxName: 100,
   maxMessage: 16_000,
+  maxStoredMessage: 20_000,
   maxPurpose: 500,
   maxNotesBytes: 4096,
 } as const;

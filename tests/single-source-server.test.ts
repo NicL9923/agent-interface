@@ -322,6 +322,9 @@ describe("Task 2: security and privacy boundaries", () => {
       close: async () => {},
       listBots: async () => [
         botFixture({ id: "shared", name: "Shared", shared: true }),
+        // Listed in roster (passing bot-access preHandler), but missing from botDetail so
+        // individual route handlers themselves must answer with assistantNotFoundError().
+        botFixture({ id: "stale-ghost", name: "Stale Ghost", shared: true }),
         botFixture({ id: "secret", name: "Secret", shared: false, ownerId: "ada" }),
       ],
       botDetail: async (id) =>
@@ -375,12 +378,15 @@ describe("Task 2: security and privacy boundaries", () => {
     expect(privatePush.json()).toEqual(missingPush.json());
 
     // Uniform assistant_not_found across bot, talk, vault, computer handoff, and voice routes.
+    // `stale-ghost` is in `listBots()` (passing bot-access preHandler) but missing from `botDetail()`
+    // so the GET /api/bots/:id handler itself answers with assistantNotFoundError().
     const routes: Array<{
       method: "GET" | "POST";
       url: string;
       payload?: Record<string, unknown>;
     }> = [
       { method: "GET", url: "/api/bots/does-not-exist" },
+      { method: "GET", url: "/api/bots/stale-ghost" },
       { method: "GET", url: "/api/bots/secret" },
       { method: "POST", url: "/api/bots/does-not-exist/talk/session" },
       { method: "POST", url: "/api/bots/secret/talk/session" },

@@ -678,7 +678,7 @@ class AntigravitySession implements HarnessSession {
         this.toolUpdate(turn, update);
         break;
       case "usage_update":
-        this.emitUsage(turn.id, update, "delta");
+        this.emitUsage(turn.id, update);
         break;
     }
   }
