@@ -435,6 +435,34 @@ for await (const line of input) {
           turnEvent("error", { willRetry: false, error: { message: "model failed" } });
           complete("failed");
         }
+        if (scenario === "multi-usage") {
+          turnEvent("thread/tokenUsage/updated", {
+            tokenUsage: {
+              last: { inputTokens: 11, outputTokens: 7, totalTokens: 18 },
+              total: { inputTokens: 11, outputTokens: 7, totalTokens: 18 },
+              modelContextWindow: 100_000,
+            },
+          });
+          // Duplicate notification with the same thread total should not be double-counted.
+          turnEvent("thread/tokenUsage/updated", {
+            tokenUsage: {
+              last: { inputTokens: 11, outputTokens: 7, totalTokens: 18 },
+              total: { inputTokens: 11, outputTokens: 7, totalTokens: 18 },
+              modelContextWindow: 100_000,
+            },
+          });
+          turnEvent("thread/tokenUsage/updated", {
+            tokenUsage: {
+              last: { inputTokens: 25, outputTokens: 13, totalTokens: 43 },
+              total: { inputTokens: 36, outputTokens: 20, totalTokens: 56 },
+              modelContextWindow: 100_000,
+            },
+          });
+          turnEvent("item/completed", {
+            item: { type: "agentMessage", id: "answer", phase: "final_answer", text: "Multi-step done" },
+          });
+          complete("completed");
+        }
       }
       break;
     case "turn/steer":

@@ -17,7 +17,16 @@
         "payload": {
           "text": "Plan dinners together",
           "thread_id": "thread-1",
-          "member_id": "household"
+          "member_id": "household",
+          "files": [
+            {
+              "id": "plan.signature",
+              "name": "dinner-plan.pdf",
+              "mime": "application/pdf",
+              "size": 18432,
+              "url": "/api/files/plan.signature"
+            }
+          ]
         }
       }
     ]

@@ -371,6 +371,34 @@ export class TranscriptRepository {
     this.backfills.delete(botId);
   }
 
+  /** Removes a single persisted message (e.g. when promoting a trailing interim progress line into the final reply). */
+  deleteMessage(botId: string, messageId: string): boolean {
+    const deleted = this.database.transaction(() => {
+      const result = this.db
+        .prepare("DELETE FROM transcript_messages WHERE bot_id=? AND message_id=?")
+        .run(botId, messageId);
+      if (!result.changes) return false;
+      const latest = this.db
+        .prepare(
+          "SELECT message_id FROM transcript_messages WHERE bot_id=? ORDER BY seq DESC LIMIT 1",
+        )
+        .get(botId) as { message_id: string } | undefined;
+      this.db
+        .prepare(
+          `UPDATE transcript_sync
+           SET message_count=MAX(0, message_count - 1), last_message_id=?
+           WHERE bot_id=?`,
+        )
+        .run(latest?.message_id ?? null, botId);
+      return true;
+    });
+    if (deleted) {
+      this.previewCache.delete(botId);
+      this.backfills.delete(botId);
+    }
+    return deleted;
+  }
+
   private lastAllocatedSeq(botId: string) {
     const row = this.db
       .prepare("SELECT last_allocated_seq FROM transcript_sync WHERE bot_id=?")

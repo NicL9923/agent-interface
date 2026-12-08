@@ -24,6 +24,7 @@ import { TaskRepository } from "./store-tasks.js";
 import { ConfirmationRepository } from "./store-confirmations.js";
 import { ChannelRepository } from "./store-channels.js";
 import { SessionStateRepository } from "./store-sessions.js";
+import { UsageRepository } from "./store-usage.js";
 
 export { schemaVersion } from "./store-database.js";
 export type {
@@ -33,6 +34,7 @@ export type {
 } from "./store-devices.js";
 export type { RejectionReason } from "./store-submissions.js";
 export type { FileReferenceUpgrade } from "./store-files.js";
+export type { TurnUsageRecord, UsageSummary as TurnUsageSummary } from "./store-usage.js";
 export { maxDeliveryAttempts, presenceTtl, type ChatPresence } from "./store-notifications.js";
 
 /**
@@ -67,6 +69,7 @@ export class Store {
   readonly confirmations: ConfirmationRepository;
   readonly channels: ChannelRepository;
   readonly sessions: SessionStateRepository;
+  readonly usage: UsageRepository;
   private secretRepository?: SecretRepository;
   private readonly headnetVault?: HeadnetVaultClient;
   constructor(path: string, options: { headnetVault?: HeadnetVaultClient } = {}) {
@@ -118,6 +121,7 @@ export class Store {
     this.confirmations = new ConfirmationRepository(this.database);
     this.channels = new ChannelRepository(this.database);
     this.sessions = new SessionStateRepository(this.database);
+    this.usage = new UsageRepository(this.database);
   }
   /**
    * The mini-vault. Opened on first use, because opening it derives the vault key from WILDBOTS_VAULT_KEY or
@@ -145,8 +149,8 @@ export class Store {
   set botNames(names: Map<string, string>) {
     this.notifications.botNames = names;
   }
-  forgetBot(...args: Parameters<RetentionRepository["forgetBot"]>) {
-    this.retention.forgetBot(...args);
+  forgetBot(botId: string) {
+    this.retention.forgetBot(botId);
     // Its sharing record is gone, so open streams must rebuild what they hide.
     this.presentations.noteRemoved();
   }

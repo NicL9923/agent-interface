@@ -14,6 +14,7 @@ import type {
   GroupState,
 } from "../../shared/collaboration.js";
 import type { ManagedBotRecord } from "../../shared/harness.js";
+import type { FileRef } from "../../shared/types.js";
 import {
   GroupCoordinator,
   type NativeGroupMessage,
@@ -30,11 +31,19 @@ interface StoredRoomExtras {
   routing: GroupRouting;
 }
 
+export type NativeGroupTurnResult = string | { text: string; files?: FileRef[] };
+
 export interface NativeGroupAdapter {
   handle(input: GroupRequest): Promise<GroupResponse>;
   deliverRoutine(
     roomId: string,
-    input: { routineId: string; routineName: string; text: string; failed?: boolean },
+    input: {
+      routineId: string;
+      routineName: string;
+      text: string;
+      files?: FileRef[];
+      failed?: boolean;
+    },
   ): GroupEvent;
   watch(roomId: string, listener: () => void): () => void;
   close(): void;
@@ -55,7 +64,7 @@ export function createNativeGroupAdapter({
     prompt: string,
     signal: AbortSignal,
     roomId: string,
-  ) => Promise<string>;
+  ) => Promise<NativeGroupTurnResult>;
   now?: () => number;
 }): NativeGroupAdapter {
   const repository = store.nativeGroups;
@@ -164,6 +173,7 @@ export function createNativeGroupAdapter({
         text: message.text,
         thread_id: message.threadId ?? message.id,
         ...(message.senderKind === "bot" ? { member_id: message.senderId } : {}),
+        ...(message.files?.length ? { files: message.files } : {}),
       },
       ...(message.senderKind === "human" && message.senderId
         ? { sender: { id: message.senderId, name: message.senderName } }
@@ -182,8 +192,11 @@ export function createNativeGroupAdapter({
       const fullPrompt = extras.notes.trim()
         ? `${prompt}\n\n# Shared room notes\n${extras.notes.trim()}`
         : prompt;
-      const text = await executeTurn(bot, fullPrompt, signal, room.id);
-      return { text };
+      const result = await executeTurn(bot, fullPrompt, signal, room.id);
+      if (typeof result === "string") return { text: result };
+      const text = typeof result?.text === "string" ? result.text : "";
+      const files = Array.isArray(result?.files) && result.files.length ? result.files : undefined;
+      return files ? { text, files } : { text };
     },
   });
 
@@ -401,7 +414,13 @@ export function createNativeGroupAdapter({
 
   function deliverRoutine(
     roomId: string,
-    input: { routineId: string; routineName: string; text: string; failed?: boolean },
+    input: {
+      routineId: string;
+      routineName: string;
+      text: string;
+      files?: FileRef[];
+      failed?: boolean;
+    },
   ): GroupEvent {
     ensureSubscribed(roomId);
     const { message } = coordinator.deliverRoutineMessage(roomId, input);

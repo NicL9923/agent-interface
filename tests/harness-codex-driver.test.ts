@@ -331,6 +331,36 @@ describe("Codex app-server HarnessDriver", () => {
       reason: "Could not confirm Codex turn start",
     });
   });
+
+  it("accumulates multi-request token usage within a single turn and ignores duplicate total snapshots", async () => {
+    const session = await open(driver("multi-usage"));
+    const { events, wait } = observe(session);
+    await session.startTurn({ turnId: "multi-turn", text: "Run two steps" });
+    expect(await wait("turn.completed")).toEqual({
+      type: "turn.completed",
+      turnId: "multi-turn",
+      text: "Multi-step done",
+      stopReason: "end_turn",
+    });
+    expect(events.filter((event) => event.type === "usage.reported")).toEqual([
+      {
+        type: "usage.reported",
+        turnId: "multi-turn",
+        inputTokens: 11,
+        outputTokens: 7,
+        contextTokens: 18,
+        contextWindow: 100_000,
+      },
+      {
+        type: "usage.reported",
+        turnId: "multi-turn",
+        inputTokens: 36,
+        outputTokens: 20,
+        contextTokens: 43,
+        contextWindow: 100_000,
+      },
+    ]);
+  });
 });
 
 describe("Codex accounts", () => {

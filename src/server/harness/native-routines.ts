@@ -38,7 +38,7 @@ export interface NativeRoutinesServiceOptions {
   ) => Promise<string>;
   deliverToGroup: (
     roomId: string,
-    input: { routineId: string; routineName: string; text: string },
+    input: { routineId: string; routineName: string; text: string; files?: FileRef[] },
   ) => void;
   onDelivered: (botId: string) => void;
 }
@@ -217,7 +217,6 @@ export function createNativeRoutinesService({
         runtimeId,
       );
       onDelivered(routine.botId);
-      if (!visibleText) return true;
       const presentationFor = (botId: string) => {
         const managed = getBot(botId);
         if (!managed) return undefined;
@@ -248,6 +247,7 @@ export function createNativeRoutinesService({
           routineId: routine.id,
           routineName: routine.name,
           text: visibleText,
+          ...(files?.length ? { files } : {}),
         });
       }
       return true;

@@ -164,6 +164,7 @@ export async function composeServerRuntime({
   const grokVoice = createGrokVoiceService();
   const openAiDirect = directVoice.status().available;
   const grokAvailable = grokVoice.status().available;
+  const openAiImageKey = process.env.OPENAI_API_KEY?.trim() || undefined;
   const mintRealtime = (input: RealtimeSessionInput) => {
     if (isGrokTalkVoice(input.voice)) return grokVoice.realtimeSession(input);
     return directVoice.realtimeSession(input);
@@ -197,6 +198,7 @@ export async function composeServerRuntime({
         onHandoffChanged,
       }),
     sharedOsUser: config.nativeHarness.sharedOsUser,
+    imageGenerationAvailable: Boolean(openAiImageKey),
   });
   const computer = harnessRuntime.computer!;
   runtimeScope.addFinalizer(() => computer.close());
@@ -256,7 +258,6 @@ export async function composeServerRuntime({
           ]
         : []),
     ];
-    const openAiImageKey = process.env.OPENAI_API_KEY?.trim() || undefined;
     const mcp = await createWildbotsMcpServer({
       store,
       secrets: store.secrets,

@@ -78,6 +78,7 @@ export class RetentionRepository {
         "push_action_tokens",
         "native_tasks",
         "action_confirmations",
+        "turn_usage",
         "bot_shared_memory_prefs",
         "bot_harness_sessions",
         "bot_session_summaries",

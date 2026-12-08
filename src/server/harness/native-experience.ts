@@ -157,22 +157,32 @@ export function createNativeExperienceHandler({
     const cutoff = now() - days * 86_400_000;
     const row = store.db
       .prepare(
-        `SELECT count(DISTINCT COALESCE(run_id, message_id)) AS sessions
-         FROM transcript_messages
-         WHERE bot_id=? AND role='assistant' AND updated_at>=?`,
+        `SELECT
+           COUNT(DISTINCT COALESCE(t.run_id, t.message_id)) AS sessions,
+           COUNT(DISTINCT CASE WHEN t.run_id IS NOT NULL AND u.run_id IS NULL THEN t.run_id END) AS unmetered
+         FROM transcript_messages t
+         LEFT JOIN turn_usage u ON u.bot_id = t.bot_id AND u.run_id = t.run_id
+         WHERE t.bot_id=? AND t.role='assistant' AND t.interim IS NOT 1 AND t.updated_at>=?`,
       )
-      .get(botId, cutoff) as { sessions: number };
+      .get(botId, cutoff) as { sessions: number; unmetered: number };
+    const metered = store.usage.summarize(botId, cutoff);
+    const partial = row.unmetered > 0;
+    const notice =
+      metered.turns === 0
+        ? "No token usage recorded in this window. Turn counts come from local history, and subscription and CLI providers do not report dollar costs."
+        : partial
+          ? "Token totals come from metered native harness turns. Earlier unmetered turns are omitted, and subscription and CLI providers do not report dollar costs."
+          : "Token totals come from metered native harness turns. Subscription and CLI providers do not report dollar costs.";
     return {
       botId,
       days,
       sessions: row.sessions,
-      inputTokens: 0,
-      outputTokens: 0,
+      inputTokens: metered.inputTokens,
+      outputTokens: metered.outputTokens,
       actualCost: null,
       estimatedCost: null,
-      partial: true,
-      notice:
-        "Token and cost totals are not yet metered for native harness turns. Turn counts come from local history.",
+      partial,
+      notice,
     };
   }
 

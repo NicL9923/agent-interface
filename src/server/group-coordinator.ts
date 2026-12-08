@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { Conflict, InvalidInput, NotFound } from "../shared/errors.js";
 import type { CredentialRecord, ManagedBotRecord } from "../shared/harness.js";
+import type { FileRef } from "../shared/types.js";
 import { assertGroupChatAllowed } from "./credential-policy.js";
 import type { StoreDatabase } from "./store-database.js";
 
@@ -34,6 +35,8 @@ export interface NativeGroupMessage {
   text: string;
   /** Member bot IDs the text names, in the order it names them. */
   mentions: string[];
+  /** Files attached to or produced by this message. */
+  files?: FileRef[];
   /** The bot turn that wrote it, from 1. People and the room itself write round 0. */
   round: number;
   createdAt: number;
@@ -87,9 +90,31 @@ type MessageRow = {
   sender_name: string;
   text: string;
   mentions_json: string;
+  files_json: string | null;
   round: number;
   created_at: number;
 };
+
+function parseFilesJson(raw: string | null | undefined): FileRef[] | undefined {
+  if (!raw) return undefined;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed) || parsed.length === 0) return undefined;
+    const valid = parsed.filter(
+      (item): item is FileRef =>
+        Boolean(item) &&
+        typeof item === "object" &&
+        typeof (item as FileRef).id === "string" &&
+        (item as FileRef).id.length > 0 &&
+        typeof (item as FileRef).name === "string" &&
+        (item as FileRef).name.length > 0 &&
+        typeof (item as FileRef).mime === "string",
+    );
+    return valid.length ? valid : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 const readRoom = (row: RoomRow): NativeGroupRoom => ({
   id: row.id,
@@ -103,19 +128,23 @@ const readRoom = (row: RoomRow): NativeGroupRoom => ({
   updatedAt: row.updated_at,
   ...(row.archived_at === null ? {} : { archivedAt: row.archived_at }),
 });
-const readMessage = (row: MessageRow): NativeGroupMessage => ({
-  seq: row.seq,
-  id: row.id,
-  roomId: row.room_id,
-  threadId: row.thread_id,
-  senderKind: row.sender_kind,
-  senderId: row.sender_id,
-  senderName: row.sender_name,
-  text: row.text,
-  mentions: JSON.parse(row.mentions_json) as string[],
-  round: row.round,
-  createdAt: row.created_at,
-});
+const readMessage = (row: MessageRow): NativeGroupMessage => {
+  const files = parseFilesJson(row.files_json);
+  return {
+    seq: row.seq,
+    id: row.id,
+    roomId: row.room_id,
+    threadId: row.thread_id,
+    senderKind: row.sender_kind,
+    senderId: row.sender_id,
+    senderName: row.sender_name,
+    text: row.text,
+    mentions: JSON.parse(row.mentions_json) as string[],
+    ...(files ? { files } : {}),
+    round: row.round,
+    createdAt: row.created_at,
+  };
+};
 
 /** Whether a person may see a bot: everyone sees a shared bot, only its owner a personal one. */
 const visibleTo = (bot: Pick<ManagedBotRecord, "shared" | "ownerId">, userId: string) =>
@@ -355,10 +384,11 @@ export class NativeGroupRepository {
     input: Omit<NativeGroupMessage, "seq" | "id" | "createdAt"> & { id?: string },
     now = Date.now(),
   ): NativeGroupMessage {
+    const filesJson = input.files?.length ? JSON.stringify(input.files) : null;
     const row = this.db
       .prepare(
-        `INSERT INTO native_group_messages(id,room_id,thread_id,sender_kind,sender_id,sender_name,text,mentions_json,round,created_at)
-         VALUES(?,?,?,?,?,?,?,?,?,?) RETURNING *`,
+        `INSERT INTO native_group_messages(id,room_id,thread_id,sender_kind,sender_id,sender_name,text,mentions_json,files_json,round,created_at)
+         VALUES(?,?,?,?,?,?,?,?,?,?,?) RETURNING *`,
       )
       .get(
         input.id ?? randomUUID(),
@@ -369,6 +399,7 @@ export class NativeGroupRepository {
         input.senderName,
         input.text,
         JSON.stringify(input.mentions),
+        filesJson,
         input.round,
         now,
       ) as MessageRow;
@@ -448,7 +479,9 @@ export interface GroupTurnInput {
   /** Aborted when the room is stopped. */
   signal: AbortSignal;
 }
-export type GroupTurnExecutor = (input: GroupTurnInput) => Promise<{ text: string }>;
+export type GroupTurnExecutor = (
+  input: GroupTurnInput,
+) => Promise<{ text: string; files?: FileRef[] }>;
 
 export type GroupRoundEnd = "settled" | "max_rounds" | "stopped" | "failed";
 export type GroupRoomEvent =
@@ -480,7 +513,11 @@ export function formatGroupPrompt(
             : message.senderName;
       // Indent continuation lines so a message cannot forge another bot's or [room]'s transcript line.
       const safeText = message.text.replace(/\r?\n/g, "\n  ");
-      return `${prefix}: ${safeText}`;
+      const fileNote = message.files?.length
+        ? `[Attached files: ${message.files.map((file) => file.name.replace(/\r?\n/g, " ")).join(", ")}]`
+        : "";
+      const body = safeText && fileNote ? `${safeText}\n  ${fileNote}` : safeText || fileNote;
+      return `${prefix}: ${body}`;
     }),
   ].join("\n");
 }
@@ -606,12 +643,19 @@ export class GroupCoordinator {
    */
   deliverRoutineMessage(
     roomId: string,
-    input: { routineId: string; routineName: string; text: string; failed?: boolean },
+    input: {
+      routineId: string;
+      routineName: string;
+      text: string;
+      files?: FileRef[];
+      failed?: boolean;
+    },
   ): { message: NativeGroupMessage; round?: Promise<GroupRoundResult> } {
     const { repository } = this.options;
     const room = repository.openRoom(roomId);
     const text = typeof input.text === "string" ? input.text.trim().slice(0, MAX_MESSAGE) : "";
-    if (!text) throw new InvalidInput("Routine delivery text cannot be empty.");
+    const files = Array.isArray(input.files) && input.files.length ? input.files : undefined;
+    if (!text && !files) throw new InvalidInput("Routine delivery text cannot be empty.");
     const members = repository.memberBots(room);
     const mentions = input.failed ? [] : parseMentions(text, members);
     const message = this.post({
@@ -622,6 +666,7 @@ export class GroupCoordinator {
       senderName: input.routineName,
       text,
       mentions,
+      ...(files ? { files } : {}),
       round: 0,
     });
     if (!mentions.length || this.running.has(roomId)) return { message };
@@ -725,7 +770,7 @@ export class GroupCoordinator {
         threadId,
         this.contextMessages,
       );
-      let reply: { text: string };
+      let reply: { text: string; files?: FileRef[] };
       try {
         reply = await abortable(
           this.options.executeTurn({
@@ -756,7 +801,8 @@ export class GroupCoordinator {
       }
       if (signal.aborted) return finish("stopped");
       const text = typeof reply?.text === "string" ? reply.text.trim().slice(0, MAX_MESSAGE) : "";
-      if (!text) continue;
+      const files = Array.isArray(reply?.files) && reply.files.length ? reply.files : undefined;
+      if (!text && !files) continue;
       const handoffs = parseMentions(text, members).filter((id) => id !== botId);
       const posted = this.post({
         roomId: room.id,
@@ -766,6 +812,7 @@ export class GroupCoordinator {
         senderName: bot.name,
         text,
         mentions: handoffs,
+        ...(files ? { files } : {}),
         round: turns,
       });
       replies.push(posted);

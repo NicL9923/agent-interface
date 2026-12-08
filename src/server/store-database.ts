@@ -512,6 +512,20 @@ const additions = `
     updated_at INTEGER NOT NULL
   );
   -- END persistent_harness_sessions
+  -- BEGIN turn_usage
+  CREATE TABLE IF NOT EXISTS turn_usage(
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    bot_id TEXT NOT NULL,
+    run_id TEXT,
+    model TEXT,
+    input_tokens INTEGER NOT NULL DEFAULT 0,
+    output_tokens INTEGER NOT NULL DEFAULT 0,
+    context_tokens INTEGER,
+    context_window INTEGER,
+    recorded_at INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS turn_usage_bot_recorded ON turn_usage(bot_id,recorded_at);
+  -- END turn_usage
 `;
 export const schemaVersion = migrations.length;
 function addColumn(db: DatabaseSync, table: string, column: string, definition: string) {
@@ -613,6 +627,7 @@ export class StoreDatabase {
     addColumn(this.db, "bot_credentials", "checked_at", "INTEGER");
     // Rollback-safe: older releases neither read nor write it.
     addColumn(this.db, "bot_harness_sessions", "seen_run_ids", "TEXT NOT NULL DEFAULT '[]'");
+    addColumn(this.db, "native_group_messages", "files_json", "TEXT");
     this.db.exec("UPDATE managed_bots SET owner_id='' WHERE shared=1 AND owner_id<>''");
     this.db.exec(
       "INSERT INTO notification_ingestion(event_id) SELECT id FROM notification_events e WHERE NOT EXISTS(SELECT 1 FROM notification_ingestion i WHERE i.event_id=e.id) ORDER BY e.rowid",

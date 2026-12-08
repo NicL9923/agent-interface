@@ -96,17 +96,38 @@ struct GroupCreated: Decodable { var room: GroupRoom }
 struct GroupCreate: Codable { var requestId: String; var name: String; var botIds: [String] }
 struct GroupSend: Codable { var requestId: String; var threadId: String; var text: String }
 struct GroupAccepted: Decodable { var accepted: Bool }
+private struct LossyFileRef: Decodable {
+  let value: FileRef?
+  init(from decoder: Decoder) {
+    if let file = try? FileRef(from: decoder), !file.id.isEmpty, !file.name.isEmpty {
+      value = file
+    } else {
+      value = nil
+    }
+  }
+}
+
 struct GroupEventPayload: Decodable {
   var text: String?; var thread_id: String?; var member_id: String?
+  /// Files attached to or produced by a group message. Read leniently per item, so an unexpected entry never drops valid files or fails the page.
+  var files: [FileRef]? = nil
   /// A lead's hand-off (`room.assignment`). Read leniently, so an unexpected shape never fails the page.
   var lead_member_id: String? = nil; var member_ids: [String]? = nil
-  private enum CodingKeys: String, CodingKey { case text, thread_id, member_id, lead_member_id, member_ids }
-  init(text: String? = nil, thread_id: String? = nil, member_id: String? = nil) { self.text = text; self.thread_id = thread_id; self.member_id = member_id }
+  private enum CodingKeys: String, CodingKey { case text, thread_id, member_id, files, lead_member_id, member_ids }
+  init(text: String? = nil, thread_id: String? = nil, member_id: String? = nil, files: [FileRef]? = nil) {
+    self.text = text; self.thread_id = thread_id; self.member_id = member_id; self.files = files
+  }
   init(from decoder: Decoder) throws {
     let container = try decoder.container(keyedBy: CodingKeys.self)
     text = try container.decodeIfPresent(String.self, forKey: .text)
     thread_id = try container.decodeIfPresent(String.self, forKey: .thread_id)
     member_id = try container.decodeIfPresent(String.self, forKey: .member_id)
+    if let decoded = try? container.decodeIfPresent([LossyFileRef].self, forKey: .files) {
+      let valid = decoded.compactMap(\.value)
+      files = valid.isEmpty ? nil : valid
+    } else {
+      files = nil
+    }
     lead_member_id = try? container.decodeIfPresent(String.self, forKey: .lead_member_id)
     member_ids = try? container.decodeIfPresent([String].self, forKey: .member_ids)
   }
@@ -362,7 +383,10 @@ struct GroupConversationView: View {
   private var findMatches: [GroupEvent] {
     let needle = findQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     guard !needle.isEmpty else { return [] }
-    return messages.filter { ($0.payload.text ?? "").lowercased().contains(needle) }
+    return messages.filter { event in
+      if (event.payload.text ?? "").lowercased().contains(needle) { return true }
+      return (event.payload.files ?? []).contains { $0.name.lowercased().contains(needle) }
+    }
   }
   private var filteredTranscript: [TranscriptEntry] {
     guard let filterThreadId else { return transcript }
@@ -675,7 +699,18 @@ struct GroupConversationView: View {
   }
   private var replyingTo: GroupEvent? { messages.first { $0.id == replyToId } ?? threadRoots[threadId] }
   private func context(_ event: GroupEvent) -> String {
-    "\(author(event)): " + String((event.payload.text ?? "Message").replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression).prefix(100))
+    let text = (event.payload.text ?? "")
+      .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+    let summary: String
+    if !text.isEmpty {
+      summary = String(text.prefix(100))
+    } else if let files = event.payload.files, !files.isEmpty {
+      summary = files.count == 1 ? files[0].name : "\(files[0].name) (+\(files.count - 1) more)"
+    } else {
+      summary = "Message"
+    }
+    return "\(author(event)): \(summary)"
   }
   @ViewBuilder private func assistantAvatar(_ id: String?) -> some View {
     if let bot = store.bootstrap?.bots.first(where: { $0.id == id }) {
@@ -725,6 +760,7 @@ struct GroupConversationView: View {
     let speakerLine = typeSize.isAccessibilitySize
       ? AnyLayout(VStackLayout(alignment: own ? .trailing : .leading, spacing: 2)) : AnyLayout(HStackLayout(alignment: .center, spacing: 12))
     let highlighted = isHighlighted(event)
+    let files = event.payload.files ?? []
     return VStack(alignment: own ? .trailing : .leading, spacing: 0) {
       speakerLine {
         HStack(alignment: .center, spacing: 8) {
@@ -738,7 +774,15 @@ struct GroupConversationView: View {
       .accessibilityElement(children: .combine).accessibilityIdentifier("groupSpeaker-\(event.id)")
       .padding(.bottom, 6)
       if let root, root.id != event.id { threadContext(root, thread: event.payload.thread_id, proxy: proxy).padding(.bottom, 6) }
-      BubbledReplyView(segments: segments, messageId: event.id, endsReply: true, own: own)
+      if !segments.isEmpty {
+        BubbledReplyView(segments: segments, messageId: event.id, endsReply: true, own: own)
+      }
+      if !files.isEmpty {
+        VStack(alignment: own ? .trailing : .leading, spacing: 8) {
+          ForEach(files) { FileAttachmentView(file: $0) }
+        }
+        .padding(.top, segments.isEmpty ? 0 : 8)
+      }
       if let thread = event.payload.thread_id {
         HStack(spacing: 12) {
           replyInThread(event, thread: thread)
@@ -788,7 +832,10 @@ struct GroupConversationView: View {
   private func classicRow(_ event: GroupEvent, root: GroupEvent?, own: Bool, proxy: ScrollViewProxy) -> some View {
     let highlighted = isHighlighted(event)
     let isMember = event.kind == "message.member"
-    let parts = GroupBubbles.parts(event.payload.text ?? "", isMember: isMember)
+    let text = event.payload.text ?? ""
+    let hasText = !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    let parts = hasText ? GroupBubbles.parts(text, isMember: isMember) : []
+    let files = event.payload.files ?? []
     return VStack(alignment: .leading, spacing: 8) {
       HStack(alignment: .center, spacing: 8) {
         if isMember { assistantAvatar(event.payload.member_id ?? event.actor?.id) }
@@ -803,6 +850,7 @@ struct GroupConversationView: View {
         if let inline = part.inline { InlineUiView(document: inline) }
         if let cards = part.cards { ForEach(cards) { card in InteractiveReplyCard(card: card, messageId: event.id) } }
       }
+      ForEach(files) { FileAttachmentView(file: $0) }
       if let thread = event.payload.thread_id {
         HStack(spacing: 12) {
           replyInThread(event, thread: thread)
