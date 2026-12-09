@@ -119,12 +119,14 @@ with failure if cleanup hangs.
 
 ## Live Talk and voice
 
-Live Talk and spoken replies call OpenAI (or xAI for Grok voices) directly from the server with
-`OPENAI_API_KEY` (or `XAI_API_KEY`). Without a key, the app displays
-`Configure OPENAI_API_KEY to enable Live Talk and voice.` The server mints a short-lived realtime
-client secret and the browser sends its WebRTC offer directly to `https://api.openai.com`
-(allowed in `connect-src` CSP; Caddy needs no change). A rejected key returns 502 naming the
-variable without logging or returning secrets or upstream bodies.
+Live Talk calls OpenAI Realtime (`OPENAI_API_KEY`) or xAI Grok Voice (`XAI_API_KEY`) directly from
+the server; voice transcription and spoken replies use `OPENAI_API_KEY`. Without a live-voice key,
+capabilities report `Configure OPENAI_API_KEY or XAI_API_KEY for live voice.` (and direct OpenAI
+voice endpoints report `Configure OPENAI_API_KEY to enable Live Talk and voice.`). The server
+mints a short-lived realtime client secret, and the browser sends its WebRTC offer to
+`https://api.openai.com` or opens a WebSocket to `wss://api.x.ai` (both allowed in `connect-src`
+CSP; Caddy needs no change). A rejected key returns 502 naming the variable without logging or
+returning secrets or upstream bodies.
 
 ## Pages open across a deploy
 

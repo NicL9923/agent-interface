@@ -16,19 +16,21 @@ masked input fields. **Save login and continue** sends the answer directly to th
 pending request. The server stores and fills the login on the shared browser via
 model-blind MCP tools (`vault_list_logins`, `vault_login_fill`, and
 `vault_totp_fill`), verifying an exact origin match inside the browser page
-before filling. One-time codes and named secret requests use the same inline
+before filling. One-time verification codes (`vault_request_code`, which asks a
+household member for a code and fills it directly into the matching browser page
+without exposing it to the model) and named secret requests use the same inline
 path.
 
-An assistant can also ask for a login by address, without a browser page, with
-its `vault_save_login` tool. Use this for a private network device, a service
-the browser cannot reach directly, or a login with no browser form. The tool
-takes an exact origin such as `https://comet-pro-kvm.mesh.wildflowersranch.com`,
-a short name and a one-sentence reason. Origins are `http` or `https` with an
-ASCII host or IPv4 address and an optional port, with no path, query or
-credentials. The card shows the address, name, reason, the requesting assistant
-and household member, and encrypted storage details. Only the member whose task
-asked can save or cancel it; others see who it is waiting for. The answer
-repeats the address the card showed. The server saves the login in the
+An assistant can ask for a login by address, without a browser page, using
+`vault_request_login`. Use this for a private network device, a service the
+browser cannot reach directly, or a login with no browser form. The tool takes an
+exact origin such as `https://comet-pro-kvm.mesh.wildflowersranch.com`, a short
+name (`label`), and a one-sentence reason (`purpose`). Origins are `http` or
+`https` with an ASCII host or IPv4 address and an optional port, with no path,
+query or credentials. The card shows the address, name, reason, the requesting
+assistant and household member, and encrypted storage details. Only the member
+whose task asked can save or cancel it; others see who it is waiting for. The
+answer repeats the address the card showed. The server saves the login in the
 assistant's encrypted vault and gives the assistant a handle and the username,
 never the password. Saving does not open, check or sign in to the address, and
 filling still requires an exact origin match. Scheduled runs have no interactive

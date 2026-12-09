@@ -1,1459 +1,466 @@
-# Native iOS connection and authentication
+# Native API and client contract
 
-The iOS app connects to the self-hosted Agent Interface application origin. Runtime
-connection details, provider authentication, and APNs signing keys remain on that
-server. The server requires HTTPS outside loopback development. The native app
-keeps its application session in the Keychain.
+The iOS app connects to the self-hosted WildBots application origin (the URL scheme keeps the
+original `agentinterface://` identifier). Runtime credentials, provider auth, and APNs signing
+keys stay on the server; outside loopback development, HTTPS is required. The native app stores
+its opaque bearer token in the Keychain.
 
-The public `GET /api/auth/config` response includes `nativeAuthVersion: 1`,
-`googleClientId`, and `localDevAuth`. A client must require version 1 before opening
-native sign-in. Older application servers may serve their web SPA for an unknown
-native route and require an update.
+Exact JSON route signatures and TypeScript shapes live in `src/shared/api.ts` and
+`src/shared/types.ts`, with verified native decoding fixtures in
+`ios/AgentInterfaceTests/Contract/*.json` (`tests/native-contract.test.ts`). Product behavior and
+UI rules live in [Household experience](HouseholdExperience.md),
+[Shared computer](SharedComputer.md), [Passwords and logins](PasswordsAndLogins.md),
+[Integrations](Integrations.md), and [WildBots for Mac](MacLink.md).
 
 ## Sign-in contract, version 1
 
-1. Generate a cryptographically random base64url state of 32 to 128 characters
-   and a PKCE verifier of 43 to 128 characters. Keep both only for the active login.
-2. Compute `base64url(SHA256(verifier))`. Open an `ASWebAuthenticationSession` at
+`GET /api/auth/config` returns `nativeAuthVersion: 1`, `googleClientId`, and `localDevAuth`.
+Native clients require `nativeAuthVersion === 1` before opening sign-in.
+
+1. Generate a cryptographically random base64url `state` (32–128 chars) and PKCE `verifier`
+   (43–128 chars), kept only for the active login.
+2. Open an ephemeral `ASWebAuthenticationSession` at
    `/native/sign-in?state=STATE&code_challenge=CHALLENGE&code_challenge_method=S256`
-   on the configured app origin, with callback scheme `agentinterface`.
-3. The hosted page asks the person to choose a Google account. Google ID tokens
-   are verified against the configured client ID, verified email, household
-   allowlist, and the flow's Google nonce. An existing web session does not silently
-   connect the native app. Opt-in loopback local development shows explicit local
-   member buttons and follows the same handoff.
-4. After sign-in the browser navigates to exactly
-   `agentinterface://auth/callback?code=CODE&state=STATE`. Reject an unexpected
-   callback host/path or mismatched state. Redirect URLs are fixed by the server;
-   callers cannot select a callback or destination.
-5. `POST /api/auth/native/exchange` with JSON
-   `{ "code": "CODE", "state": "STATE", "codeVerifier": "VERIFIER" }`.
-   Send neither cookies nor an Origin header. The response is
-   `{ "token": "OPAQUE_SESSION", "expiresAt": "ISO8601", "user": { ... } }`.
-   Store the session in the Keychain. Clear pending login state after success,
-   cancellation, or failure.
+   (`CHALLENGE = base64url(SHA256(verifier))`, callback scheme `agentinterface`). The hosted page
+   verifies Google ID tokens against `GOOGLE_CLIENT_ID`, verified email, `HOUSEHOLD_EMAILS`, and
+   the flow nonce (never silently reusing a web session); loopback local dev offers local member
+   buttons through the same handoff.
+3. On completion, the browser redirects to `agentinterface://auth/callback?code=CODE&state=STATE`.
+   Reject any unexpected host/path or mismatched `state`.
+4. Call `POST /api/auth/native/exchange` with `{ "code", "state", "codeVerifier" }` (no cookies,
+   no `Origin` header) to receive `{ "token", "expiresAt", "user" }`. Store `token` in the
+   Keychain and clear pending login state.
 
-The browser flow expires after five minutes; its one-time handoff code expires
-after one minute. The handoff is bound to state, the PKCE challenge, and an
-HttpOnly flow cookie. The database stores hashes of flow, code, and session
-credentials. A session lasts seven days. While it is in use, the app renews it with
-`POST /api/auth/native/renew`, an empty JSON body and its bearer token; the response
-is `{ "expiresAt": "ISO8601" }`. Renewal extends the same token to seven days from
-now, so push and Live Activity registrations stay attached and a lost response
-cannot sign the app out. It never extends a session past 90 days after its Google
-sign-in; at that limit it returns the unchanged expiry. A gone session returns 401
-with `session_expired`. Exchange credentials are never
-accepted in query parameters; session credentials never appear in callback URLs.
-Signing in counts as confirming it's you for the system terminal: the new session
-starts confirmed at the Google credential's issue time, or now for a local member.
-A Google credential without an issue time leaves the session unconfirmed.
-The hosted page and API auth responses use `Cache-Control: no-store`. The server
-disables request logging. Reverse proxies should avoid retaining the sign-in
-query or request bodies.
+Flows expire after 5 minutes and one-time codes after 1 minute, bound to `state`, PKCE challenge,
+and an HttpOnly flow cookie. Flow, code, and session secrets are stored hashed in SQLite. Auth
+pages and responses set `Cache-Control: no-store` with request logging disabled.
 
-## Authenticated operations
+Sessions last 7 days. Renew in-use sessions via `POST /api/auth/native/renew` (`{}` + bearer
+token) to receive `{ "expiresAt" }`, extending the same token to 7 days from now up to 90 days
+after the Google sign-in (returning the unchanged expiry at the cap) so push and Live Activity
+registrations remain attached. Signing in starts the session's terminal-confirmation timestamp at
+the Google credential's issue time (or now for local dev).
 
-Use the existing application API for all chat, bot, avatar, upload, file download,
-draft, preference, routine, approval, clarification, and connection operations.
-Send `Authorization: Bearer OPAQUE_SESSION` without cookies or an Origin header.
-Native bearer sessions do not need CSRF tokens. Every request rechecks the current
-household allowlist. A missing, invalid, expired or revoked session returns 401
-with `code: "session_expired"`. Clear the Keychain session and require sign-in
-only for that code. An expired or replayed native sign-in flow or handoff code
-returns the same code. Other 401s keep the session, such as terminal step-up
-with `code: "reauthentication_required"`.
+`POST /api/auth/logout` revokes the bearer session immediately and removes its device
+registrations. Await revocation before discarding credentials; offer retry or explicit local-only
+clear if offline. When switching accounts while a prior token exists, send logout with the prior
+token first (waiting up to 5 seconds) and isolate each sign-in's HTTP client so late responses
+never mutate the new session.
 
-A 4xx is a refusal: `error` is a sentence to show, and some carry a `code` to
-act on. A 5xx is a runtime or server failure, and unless
-the route says otherwise its `error` in production is a generic failure message.
-These refusals come from the runtime or guard it:
+## Authenticated operations and error codes
 
-- 400 `assistant_name_invalid` from `POST /api/bots` when the name has no letter
-  or number, such as a name of only emoji, so it makes no assistant ID.
-- 404 `assistant_not_found` when an assistant was deleted while the request ran.
-- 404 `file_not_found` for a file ID this server did not issue or no longer
-  accepts. Reload the chat for current file links.
-- 409 `request_not_pending` from an approval or question answer that someone
-  already answered, here or elsewhere, or that expired. Drop the card and refresh.
-- 409 without a code when a routine, an avatar or a delivery setting changed
-  concurrently, or the runtime refused a routine. The message says what to do.
+Native clients send `Authorization: Bearer TOKEN` with no cookies and no `Origin` header (bearer
+requests carrying `Origin` are rejected; invalid bearer tokens never fall back to cookies).
+Browser writes require their HttpOnly session cookie, exact `APP_ORIGIN`, and CSRF token. Every
+request rechecks `HOUSEHOLD_EMAILS`.
 
-File identifiers are opaque: never parse or build one. Every read names a file with the same
-identifier. An identifier this server did not sign, or one for an unsafe path, returns 404 with
-`"code": "file_not_found"` and `"error": "That file is no longer available."`.
+- `401` with `code: "session_expired"`: missing, expired, replayed, or revoked session/handoff.
+  Clear the Keychain token and prompt sign-in only for this code; keep the session on other 401s
+  such as terminal step-up `code: "reauthentication_required"`.
+- `4xx` responses carry a user-facing `error` string and optional machine `code`; `5xx` responses
+  use a generic error message in production unless explicitly exposed.
+- Runtime and guard codes: `400 assistant_name_invalid` (`POST /api/bots` name produces no ID),
+  `404 assistant_not_found`, `404 file_not_found`, `409 request_not_pending`, concurrent `409`
+  without a code on routine/avatar/delivery conflicts, and `502 file_too_large` (>100 MB on
+  `GET /api/files/:id`).
 
-`GET /api/files/:id` streams the file. It sends `Content-Length` when known
-for an uncompressed body, and the cap counts decoded bytes. A file over 100 MB returns 502 with `code: "file_too_large"` and a message
-to show. If the underlying source understated the length, the transfer stops at the cap instead,
-so treat a truncated body as a failed download. An ID the server no longer accepts
-returns 404 with `code: "file_not_found"`.
+File IDs are opaque and server-signed; never parse or construct them. `GET /api/files/:id` streams
+decoded bytes up to 100 MB and stops at the cap if an upstream length was understated (treat
+truncated downloads as failed).
 
-`GET /api/bots/:id/conversation` without a query returns the whole history and
-every file. With `turns` or `start`, it returns that window, `earlier` messages
-before it, and only the window's `files`; `earlierFiles` counts files that only
-earlier messages carry, and `GET /api/bots/:id/files?before=MESSAGE_ID` lists
-those messages with their files. `?before=MESSAGE_ID&turns=N` reads an earlier
-page: only the `N` turns before that message, with their own `files`, and `earlier` and
-`earlierFiles` counted from the page's start. The answer then names it in `before`, and
-a client puts the page in front of what it holds. A message the history no longer has
-answers the latest page without `before`, as an unknown `start` does. `before` with
-`start` is a 400. Every read also returns `version`, the
-structural version of the conversation when the read began, which orders it
-against `?inflight=3` turn events (below). `GET /api/bots/:id/events` is a server-sent
-event stream for the same readers: each `change` message means the
-conversation may have changed, so refetch it, and refetch after any reconnect.
-It sends a `ping` event every 25 seconds and ends when the session does.
-Every event stream, this one and `GET /api/events` with or without `?group=`, takes
-`?ping=10`: it then sends `event: ping` with `data: 10` on open and every 10
-seconds after (the web client treats 25 seconds without any event as dead). Without `?ping=10`,
-pings are `data: ping` every 25 seconds.
-Conversation reads carry a diagnostic `Server-Timing` header. It is never part
-of the body or its ETag.
+## Conversations, pagination, and SSE streams
 
-`POST /api/bots/:id/messages` and `/steer` answer with `Server-Timing` too. Each
-metric is a duration in milliseconds:
+### Conversation reads
 
-- `prepare`: from the request's arrival, before sign-in and body parsing, to
-  runtime admission. Capability checks and the conversation read that decides
-  between a new turn and steering land here.
-- `runtime`: the runtime's admission answer.
-- `total`: the whole request. The rest after `prepare` and admission is recording
-  the receipt and writing the response.
+- `GET /api/bots/:id/conversation` returns the full conversation without query params, or a window
+  with `turns` / `start` / `before` (`before` + `start` returns `400`). See `ConversationPage` in
+  `src/shared/api.ts` for `earlier`, `earlierFiles`, `before`, `version`, `draft`, `readPosition`,
+  `confirmations`, and `retry`.
+- `GET /api/bots/:id/files` (`?before=MESSAGE_ID`) lists messages with files before the window.
+- `GET /api/bots/:id/read-position` and `PUT /api/bots/:id/read-position` read and save scroll
+  state.
 
-A send answered from its recorded receipt carries only `total`. One that the
-runtime did not answer carries `prepare` and `total`.
+### Conversation SSE (`/api/bots/:id/events`)
 
-Streamed text arrives after the response, so the server logs it instead. For each
-accepted send, including a spoken Talk request, it writes exactly one `info`
-line. Its `sendTiming` field holds `route` (`messages`, `steer` or `talk`), `botId`,
-`requestId`, `steered`, `turn` (the receipt's, when it has one), `ended`, and moments
-counted from the request's arrival:
-`prepareMs` (the admission call began), `admissionMs` (the runtime answered),
-`firstFrameMs` (the first `message.delta` or `reasoning.delta` of the send's run
-after it arrived, which can come before `admissionMs`) and `firstLiveMs` (the first
-`inflight`, `inflight-delta` or `turn` event of that run written to any open event stream).
-Subtract neighbours for the time each stage took; `firstLiveMs` is what a person
-watching an open chat waited.
+Every SSE stream (`GET /api/bots/:id/events` and `GET /api/events`) emits `data: ping` every 25 s
+by default, or `event: ping` / `data: 10` on open and every 10 s with `?ping=10`. Streams end on
+sign-out or visibility loss.
 
-A moment is recorded only when it is tied to the send's run by identity, never by
-the order events arrived in. The admission answer names the run: the send's
-own request ID for a new task, or the running task's root for a steer. A live event
-carries the run of the conversation read it was built from. A steer is measured by
-its run's next growth after it arrived.
+- Base stream: emits `data: change` (throttled to 1/s; urgent interactive writes such as
+  approvals, confirmations, secure requests, and handoffs bypass the throttle). Refetch on open,
+  reconnect, and `change`.
+- `?inflight=1`: emits whole `event: inflight` (`{botId, message, activity, toolCalls}`) every
+  250 ms (`LIVE_TICK_MS` in `src/server/conversation-routes.ts`), applying persisted-segment and
+  private-agent redaction rules. Apply only while `activity.runId` matches the fetched active run.
+- `?inflight=2`: sends the first `event: inflight` whole, then `event: inflight-delta`
+  (`InflightDelta` in `src/shared/types.ts`, UTF-16 base lengths on the redacted text/reasoning)
+  at 250 ms while the reply only grows. On length/`messageId` mismatch, discard, refetch, and
+  reconnect.
+- `?inflight=3` (used by web and iOS): sends `event: turn` (`TurnEvent` in `src/shared/types.ts`,
+  including the running turn's saved `messages`, `after`, live `message`, `activity`, `toolCalls`,
+  and structural `version`) plus `event: inflight-delta` every 50 ms (`TURN_TICK_MS`). Server-side
+  turn reads go immediately on landing and suppress redundant `data: change` notices for covered
+  updates (`TURN_HOLD_MS` = 1500 ms fallback). Keep refetching on emitted `data: change` notices
+  for approvals, requests, files, drafts, and read positions.
+- `?drafts=1`: emits `event: draft` with the caller's new draft revision number (never text) on
+  committed draft edits or send clears.
+- `?queue=1`: emits `event: queue` (`data: queue`) on committed `bot_queue` mutations.
+- `?state=1`: when paired with `?inflight=1|2|3`, immediately emits the current active live
+  turn/reply on connect so warm-resumed chats render without waiting for the next token.
+- Backpressure on any `?inflight=` stream drops intermediate frames until the socket drains and
+  then emits all accumulated state since the last delivered frame.
 
-`ended` says why the line was written. Only `measured` carries both moments; any
-other value leaves out what could not be tied to the send's run:
+**Version ordering (`BOOT:EPOCH:GENERATION`):** Compare versions within the same `BOOT` by numeric
+`EPOCH`, then `GENERATION` (`compareVersions` in `src/shared/inflight.ts`). A different `BOOT`
+indicates a server restart and is incomparable: only the most recently requested conversation read
+sets the view's `BOOT`. Hold a `turn` event from another `BOOT`, trigger one read (coalescing
+concurrent asks), apply any matching `inflight-delta` to the held or placed turn, and place the
+held turn only if the read matches its `BOOT` and is older; otherwise drop it. Within one `BOOT`,
+overlay newer `turn` events on an older read, and drop turns whose `messages[0]` and `after` are
+absent from held history (then refetch once).
 
-- `measured`: both `firstFrameMs` and `firstLiveMs` were recorded. A tool or
-  status event written first does not end it; the line waits for text.
-- `not-started`: the admission answer says the message's turn did not start, with `turn`
-  `queued`, `none` or `unknown`. It carries `prepareMs` and `admissionMs` only.
-- `uncorrelated`: the admission answer named no run; or an earlier turn of the run's
-  session streamed text after the send arrived and ended before any read
-  identified it, so the run's later text may not be its first; or more turns or
-  runs streamed at once, before they were identified, than a send holds (8); or
-  turns on more sessions than that ended unidentified while the send was open.
-- `next-run`: a read found another run running for the assistant, so the send's
-  run ended without the missing moment, as a run that only ran a tool or failed.
-- `deadline`: two minutes passed after the send arrived, with `gaveUpAfterMs`.
-- `disconnected`: the runtime stream dropped while the send was being measured,
-  so frames may have been missed.
+### Bootstrap, roster, and household SSE (`/api/events`)
 
-A send answered after its deadline or a disconnect is logged at the answer
-with that `ended` value and no moments. A rejected send logs nothing.
-Sends whose turn finishes before an open chat reads it have no `firstFrameMs` (and no `firstLiveMs` if no chat is open).
-The message is `Send timing` when measured, otherwise `Send timing:` plus the reason, and never carries message text.
-Logged at `info` ([Hosting](Hosting.md#logs-and-health)); inspect with
-`journalctl -u <app service> -o cat | jq -c 'select(.sendTiming) | .sendTiming'`.
+- `GET /api/bootstrap` and `GET /api/bots` accept `?roster=lean` for home-list fields only
+  (`id`, `name`, `description`, `model`, `modelName`, `provider`, `harness`, `capabilities`,
+  `shared`, `ownerId`, `avatar`, `voice`, `sessionId`, `activity`, `lastMessage`, `unread`). Fetch
+  full writable configuration (`instructions`, `enabledTools`, `enabledSkills`,
+  `enabledMcpServers`, `availableMcpServers`, `credential`) via `GET /api/bots/:id` before editing
+  settings. When the runtime is unreachable, lean rows report `activity: "disconnected"`.
+- `POST /api/connection/retry` invalidates the cached snapshot and reconnects/probes the runtime.
+- `GET /api/events` (authenticated household SSE):
+  - `event: roster` (`data: roster`): emitted at most 1/s only when the viewer's visible lean
+    roster changes. Server shares one runtime snapshot across bootstraps for 1.5 s.
+  - `event: groups` (`data: groups`): emitted once the viewer's visible group catalog is known on
+    connect, and on subsequent changes (30 s poll while open, ~1 s after group/assistant writes).
+  - `?group=ROOM_ID`: watches one visible group chat (~2 s poll, slowing to 30 s on errors) and
+    emits `event: group` (`{"roomId","latestSeq"}`); fetch
+    `GET /api/groups/:roomId/log?since=CURSOR&state=1`. Limits: 8 room streams per person, 24 rooms
+    per household (`429` beyond limit); stream closes if the room gains another member's personal
+    assistant.
+  - `?state=1`: immediately emits `event: state` with `{"rosterDigest":"<16-hex-char SHA-256>"}`
+    computed over the viewer's initial visible lean roster so clients can skip redundant refreshes.
+  - Fallback polling: iOS polls bootstrap every 45 s; web polls every 5 min while the stream is
+    live (45 s when down); keep a ~5 min group-catalog fallback and 30 s open-group fallback.
 
-Clients may opt in with `/api/bots/:id/events?inflight=1`. Token, reasoning,
-status and tool-start frames then send `event: inflight` at most four times a
-second (every 250 ms, `LIVE_TICK_MS` in `src/server/conversation-routes.ts`), with JSON `{botId, message, activity, toolCalls}`. `message` is the
-synthetic assistant row whose ID ends in `-inflight`, including optional
-`reasoning` and `origin`. Replace that row, or remove it if both text and
-reasoning are empty, and replace `activity` and `toolCalls` without a GET.
-The same persisted-segment and origin rules as conversation reads apply,
-and private agent handoffs are redacted. A persisted segment is any assistant row
-saved since the start of the running turn (`inflight.started_at`, epoch seconds),
-so all saved rows at or after that start belong to the turn and are omitted from
-the synthetic live reply tail. A turn that has saved nothing yet has no persisted
-segment, so all of its live text shows.
+## Privacy, sharing, and routine-room guards
 
-Guidance steered into the running turn keeps the segments saved before it, so the
-live reply never repeats them. Queued guidance starts a turn of its own, with its
-own start, so only that turn's segments count.
+Personal assistants with a recorded `ownerId` are invisible to other members across all list and
+read routes and return `404 assistant_not_found` on any direct route or `botId`/`profile` parameter
+(mid-read visibility changes return `404` on the bot's own route or `503 assistants_changed`
+elsewhere). Private agent exchanges inside shared transcripts are redacted.
 
-Apply a patch only while the fetched conversation is active and its
-`activity.runId` matches the patch. A settled conversation or a newer run
-supersedes a retained live tail.
-Structural events still send `data: change`, meaning refetch. Clients fetch on
-stream open and reconnect; the server sends no initial notice. Streams without the parameter retain their
-one-change-per-second streaming cadence.
-
-`?inflight=2` opts in to delta growth on the same 250 ms cadence so long replies are not resent
-whole. The stream sends the first `event: inflight` whole and then, while the same reply only
-grows, `event: inflight-delta` with JSON `{botId, messageId, baseTextLength, baseReasoningLength,
-appendText?, appendReasoning?, activity, toolCalls?}` (UTF-16 code units on the redacted reply;
-absent `reasoning` counts as 0). Append suffixes to the held live reply, replace `activity`, and
-replace `toolCalls` only when present; empty updates are omitted. The server sends a whole
-`inflight` event instead when `message.id` changes, text/reasoning changes other than appending,
-another message field changes, after `data: change`, or on a new stream. If a delta's `messageId`
-or UTF-16 base lengths do not match the held reply (Swift compares `utf16.count`), discard it,
-refetch, and reconnect (iOS reconnects immediately once, then backs off by +3 s up to 30 s while
-no delta applies).
-
-On every `?inflight=` stream, backpressure drops intermediate live updates until the socket
-drains; the next update sends everything since the last received state (whole on `?inflight=1`,
-delta on `?inflight=2`/`3`) so queues stay bounded.
-
-`?inflight=3` opts in to turn events (used by web and iOS) so replies keep streaming across tool
-calls without waiting for a client refetch. After structural turn changes (tool finish, progress
-line, turn start), the server performs one shared turn-window read for all `?inflight=3` streams
-on that assistant (at most one in flight, one queued, none if no `?inflight=3` stream is open)
-without delaying client reads.
-
-A `?inflight=3` stream suppresses `data: change` notices covered by its turn event (tool finish
-or saved progress line), releasing the notice after 1.5 s (subject to the 1/s limit) if the read
-fails or yields no live reply. All other structural changes (turn start/end, approvals/requests,
-errors) emit `data: change` immediately. Turn `messages` carry file references so clients merge
-them into their file list.
-
-Each whole live reply then arrives as `event: turn` with JSON `{botId, version,
-messages, after?, message, activity, toolCalls}`:
-
-- `messages`: the running turn's saved messages, from its prompt, exactly as
-  `GET /api/bots/:id/conversation` shows them to the same person: sender names,
-  private-assistant redaction, file references and progress lines. Guidance steered
-  into the turn belongs to it. Queued guidance starts
-  a turn of its own under the same run, so that turn's events start at the
-  guidance, and the earlier turn's messages stay above it as the client holds them.
-  A finished turn is sent once more with its final messages and settled `activity`.
-- `after`: the ID of the message just before `messages[0]`, `null` when the turn
-  starts the conversation, and absent when the server's read did not include it.
-- `message`, `activity` and `toolCalls`: the live reply, as in `inflight`, built
-  on the same read as `messages`, so it leaves out exactly the text in `messages`.
-- `version`: that read's structural version.
-
-Growth of that reply arrives as `inflight-delta`, as on `?inflight=2`, based on the
-last `turn` event's `message`, at most twenty times a second (every 50 ms,
-`TURN_TICK_MS`). A `turn` event from the server's own read goes as soon as that
-read lands, without waiting for the next 50 ms, so the finished turn's saved reply
-is not held back. The server sends a whole `turn` event instead
-whenever the read the reply is built on changed, in every case where `?inflight=2`
-sends a whole `inflight` except after a `data: change` notice, and on a new stream.
-`data: change` notices still follow every structural change at most once a second.
-Keep refetching on them: approvals, requests, files, the draft and the read
-position come only from the read.
-
-Place a turn in the conversation you hold: keep everything before `messages[0]`,
-or through the message `after` names, or nothing when `after` is `null`, and replace
-the rest with `messages` followed by `message` as the live row. Drop any
-`-inflight` row you held. If you hold neither message, or a kept message is also
-in `messages`, discard the event and refetch.
-
-Order turns and reads by `version`, which has the form `BOOT:EPOCH:GENERATION`.
-Two versions with the same `BOOT` compare by `EPOCH`, then `GENERATION`, as
-integers. A different `BOOT` means the server restarted, and the two versions do
-not compare. Arrival order cannot settle it either: a turn event the old process
-buffered can arrive after a read the new one answered. So only a read you asked
-for decides which `BOOT` your view shows, and the newest read asked wins:
-
-- Take the answer to the most recent read you asked for, whatever its `BOOT`. Its
-  `BOOT` becomes the view's.
-- Drop the answer to an older read when its `BOOT` differs from the view's. The
-  newer read is already asked, so do not read again for it. An older read's answer
-  with the view's `BOOT` orders by version as below.
-- Never let a turn event from another `BOOT` change the view's `BOOT`, and never
-  place it on a conversation from another `BOOT`. Hold it and read once; turn
-  events from another `BOOT` that arrive meanwhile replace the held one and share
-  that read. Place the held event on the first read you take that you asked after
-  it, if that read has the event's `BOOT` and is older; otherwise drop the event.
-  Never let settling it replace or drop a turn event you already placed from the
-  read's `BOOT`: keep whichever of the two is newer, and keep growing that one's
-  live reply. Apply each `inflight-delta` to the turn event whose live reply it
-  continues, wherever you keep that event, held or placed, so whichever turn you
-  keep brings back its live reply with the growth it already received. If the read is older than the held event and holds neither its first
-  message nor `after`, read once more. A read that fails leaves the event held for
-  the next read you take. Until then, keep showing what you hold, without the new
-  live reply.
-
-No response, whatever its `BOOT`, should make you read again by itself, apart from
-that one read for a held event it cannot place, so two processes that disagree,
-such as two behind one address, cost one read per change notice and at most two
-per turn event they hold, never a loop. Merge asks made while a read is
-on its way into one read.
-
-Within one `BOOT`, a read can arrive after a turn event that is newer than it,
-because the read set out first. Place that turn on top of the read. A turn
-event older than the conversation you hold changes nothing. Show a live reply
-only beside messages of its own version: after a read newer than your last turn
-event, show the read's own `-inflight` row until a turn event of that version
-arrives, and keep applying growth to the older reply meanwhile so its base lengths
-still match.
-
-`GET /api/bootstrap?roster=lean` and `GET /api/bots?roster=lean` opt in to
-roster fields only: `id`,
-`name`, `description`, `model`, `provider`, `shared`, `ownerId`, `avatar`,
-`sessionId`, `activity`, `lastMessage` and `unread`. `unread` is true when the
-latest message is newer than this person's last read of a chat they have opened
-before; chat presence reports record reads. Show the open chat as read, and treat a
-chat as read through its latest message after leaving it until the next roster.
-Optional configuration fields
-`instructions`, `enabledTools`, `enabledSkills`, `enabledMcpServers` and
-`availableMcpServers` load from `GET /api/bots/:id`. `availableMcpServers` lists
-every MCP server configured for the profile, enabled or not, so settings can offer
-them as switches. Fetch detail before initializing a settings form or
-resending configuration during a model change. Model fallback from profile
-configuration is also available in detail. Without `roster=lean`, both list
-routes return full configuration.
-
-While the runtime cannot be reached, bootstrap lists the server's last roster with
-every row marked `activity: "disconnected"` in the lean roster; the full roster's
-detail rows are not marked. Who is on that roster is the server's word: it is the
-newest roster filtered by this member's visibility, which is always current.
-
-`rosterUnknown` is true when the server has no current roster. `bots` then says
-nothing about who is on the roster, whether it is empty or holds earlier rows.
-Treat such a bootstrap as no roster: keep the rows already shown, the open chat
-and everything stored per assistant, and write no saved roster or widget from it.
-Absent means false.
-
-`GET /api/events` is an authenticated household SSE stream. `event: roster`
-with `data: roster` means refresh bootstrap. It carries no assistant IDs or
-previews. The server evaluates the cheap roster at most once per second and
-notifies each viewer only when their visible roster changes. Private activity
-does not notify other household members. Clients fetch on open; there is no
-initial roster notice. The stream pings every 25 seconds, or 10 with `?ping=10`, and ends on sign-out. Refresh on
-reconnect and foreground as well. A bootstrap poll covers missed notices and
-changes no stream announces, such as preferences saved on another device. The iOS
-app reads bootstrap every 45 seconds. The web client reads it every 45 seconds
-while its household stream is down, and every 5 minutes while the stream is live,
-since that stream announces roster changes and runtime outages. The server shares one read of the
-assistant list, capabilities and connection status among bootstraps for 1.5
-seconds. It drops that read when this app writes an assistant, a routine, an
-integration or a connection retry, and never keeps a disconnected one.
-
-The household stream, with or without `?group=`, also sends `event: groups` with
-`data: groups` when that person's visible group catalog changes: a room added,
-removed, renamed or with changed members, or a room's newest message. Refetch
-`GET /api/groups`; the notice carries no room IDs or previews. Visibility follows
-`GET /api/groups`, so a room with someone else's private assistant never notifies.
-One server check serves every open stream: it checks the group catalog at most once
-every 30 seconds, only while a household stream is open, and compares each person's
-catalog with the last one, so an unchanged catalog sends nothing. A group write
-through this app (create, send, stop, settings, approval) or an assistant change
-checks within about a second instead. Every connection also gets one `groups` notice
-once its catalog is known: at once when the server already has a starting point, or
-when its first check lands. Fetch on that notice rather than on connect, which would
-read twice. Notices sent while disconnected are lost, and the connect notice covers
-them. Fetch on foreground as well, with a ~5-minute fallback poll for missed notices.
-
-`GET /api/events?group=ROOM_ID` also watches one group chat. The server checks the
-room like `GET /api/groups/:id`, answering 404 for a room the person cannot see,
-before the stream opens. While any stream watches a room, the server polls that
-room about every 2 seconds, one reader per room, and stops when the last watching
-stream closes. Reads slow down to every 30 seconds on errors. Each change to the
-room's latest event or its driver status sends `event: group` with
-`data: {"roomId":"ROOM_ID","latestSeq":N}`; fetch
-`GET /api/groups/:id/log?since=CURSOR&state=1` from your own cursor. `latestSeq`
-can repeat when only the driver status changed, such as a new pending approval,
-and is 0 when no sequence number is reported. There is no notice on open, so fetch
-then. A room that gains someone else's private assistant ends the stream. Watch
-one room per stream; roster events still arrive on the same stream. Each person
-may hold 8 room-watching streams at once across tabs and devices, and the server
-watches at most 24 rooms for the household. A watch beyond either limit answers
-429 with an `error` message before the stream opens; close the stream when the
-room leaves the screen, and rely on the fallback poll until a retry succeeds.
-Keep a 30-second fallback poll for missed notices.
-
-A personal assistant with a recorded owner is private to that owner. For anyone
-else it does not exist: lists such as `/api/bots`, bootstrap, Today, search, saved
-items, automations, routines and group chats leave it out, and every route that
-names it answers 404 with `code: "assistant_not_found"`. That covers every
-`/api/bots/:id` route and any `botId` or `profile` in a request body or query.
-Routine-ID routes for its routines answer 404 `Routine not found`. A group chat
-that includes it exists only for its owner. Bootstrap preferences drop it from
-favorites, sections, followed assistants and the default assistant. Treat a 404
-for the open assistant as "no longer available": refresh bootstrap and leave
-that conversation. An assistant that is not in the roster answers the same
-404, so a private assistant cannot be told from a made-up ID. A read that was
-under way when an assistant became private to the caller answers 404 for that
-assistant's own route, or 503 with `code: "assistants_changed"` for anything
-else; retry it. Inside a shared assistant's conversation, history and search,
-agent exchanges with someone else's private assistant read "Message from another
-member's assistant" without their content. A submission receipt is shown only to
-its sender. Shared assistants and personal assistants without a recorded
-owner stay open to every household member, who may also change them.
-
-`PATCH /api/bots/:id` with `"shared": false` on an assistant everyone can see
-makes it the caller's private assistant. The request needs
-`"confirmPrivate": true`, sent after the person confirms that it will disappear
-for the rest of the household. Without it the server returns 409 with
-`code: "private_confirmation_required"` and changes nothing. `POST /api/bots`
-records a personal assistant's owner before creating it, and returns 409
-when an assistant with that name already exists. If someone else
-changed its sharing while the save was under way, it returns 409 with
-`code: "sharing_changed"` and changes nothing. A private assistant's routines
-accept only its owner as a recipient; others return 400 with
-`code: "private_recipients"`. Routines also take `roomIds`, the group chats they post their
-results in, where `GET /api/groups` reports `routineDelivery: true`. A routine lists only the
-rooms the reader can open, and leaves `roomIds` out when the server could not read the room
-catalog; send `roomIds` only when it was present, since saving replaces the rooms you can see
-and keeps the ones you cannot. A new room must be one you can open (400), and a private
-assistant's routine may post only in rooms nobody else can open, in practice rooms with one of its
-owner's personal assistants (400 with `code: "private_recipients"`). An error that names a room you cannot
-open is replaced whole with "Couldn't post in a group chat you can't open.", and one that names an assistant you cannot see is hidden as private.
-A save merges your rooms with the routine's stored rooms when the save runs. Anything that
-lets a routine deliver checks every room in its `roomIds` (including rooms you cannot see) on a
-save that leaves it enabled, `PATCH /api/routines/:id/state` with `enabled: true`, and
-`POST /api/routines/:id/run`. If a room would expose the routine, these answer 409
-with `code: "routine_rooms"`. If the rooms or routine cannot be read, they answer
-`code: "routine_rooms_unknown"`. When two assistants hold jobs with one ID, a save checks the
-named assistant's routine, and `PATCH /api/routines/:id/state`,
-`POST /api/routines/:id/run` and `DELETE /api/routines/:id` act on the one you can see;
-a running trial blocks changes only to its own assistant's routine, a deletion answers 404 and deletes
-nothing if that assistant's copy is gone by the time it runs, and routine recipients are kept per assistant, answering 409 with `code: "routine_ambiguous"`
-when you can see two. Pausing and saving a paused routine always go ahead. `PATCH /api/bots/:id` refuses a sharing change that
-would let a routine post where people who cannot see its assistant read it, such as making an
-assistant personal while its routine posts in a room others can open, or sharing the last personal
-member of a room a personal routine posts in. `POST /api/bots` refuses the same way when a room
-still lists an earlier assistant with the new one's ID and the new one would open that room. Deleting
-an assistant is never refused: a room that lists a deleted assistant opens for nobody. These answer 409 with `code: "routine_rooms"` and names
-the routines and rooms you can see; remove those rooms from the routines first. When the routines or
-rooms cannot be read, it answers 409 with `code: "routine_rooms_unknown"` and changes nothing. Only its owner can
-reach a private assistant to share it again; sharing clears the recorded owner.
-`DELETE /api/bots/:id` also removes its owner, visibility and each person's
-drafts, read positions, reply choices, saved items and preference references,
-along with its recorded events, notifications, run participants, submissions and
-trials, so a new assistant reusing the ID starts clean.
-
-Browser APIs continue to require their HttpOnly session cookie, exact app Origin
-for writes, and CSRF token for authenticated writes. A bearer request carrying
-any Origin is rejected. Invalid bearer credentials never fall back to cookies.
-
-`POST /api/auth/logout` revokes the presented native session immediately and
-removes all device registrations linked to it. Await the operation before
-discarding a valid credential. A failed/offline logout needs a visible retry
-because clearing only local storage cannot revoke the server session. When the
-server stays unreachable, the app lets the person clear the local session anyway
-after warning that the server-side session remains valid until it expires.
-
-When another member signs in on a device that still holds the last member's
-token, as in the minute before that sign-in expires, the app sends this logout
-with the last member's token first. That ends their session and device
-registration. The app waits at most five seconds. If the logout fails or takes
-longer, the sign-in goes ahead, and the server ends that session and its
-registration when the session expires. Until then the new member's own
-registration gets a 409 and is asked again. Each sign-in then gets its own
-client. Requests started under the last one are dropped, and an answer still on
-its way, including a `session_expired` 401 or a logout's reply, does not touch
-the new session.
+- `POST /api/bots` records ownership before creating the assistant and returns `409` on duplicate
+  ID or `502 created_incomplete` if post-create setup fails.
+- `PATCH /api/bots/:id` making an assistant personal requires `"confirmPrivate": true` (else
+  `409 private_confirmation_required`); concurrent visibility edits return `409 sharing_changed`.
+  Sharing a main assistant or one with active check-ins/morning brief requires
+  `"confirmMainCleared": true` (else `409 main_share_confirmation_required`).
+- `DELETE /api/bots/:id` purges ownership, drafts, read positions, reply-card state, saved items,
+  preference references, notifications, submissions, and trials so reused IDs start clean.
+- Routine delivery guards (`POST /api/routines`, `PUT /api/routines/:id`,
+  `PATCH /api/routines/:id/state`, `POST /api/routines/:id/run`, `DELETE /api/routines/:id`,
+  `POST /api/bots`, `PATCH /api/bots/:id`): personal assistants accept only their owner as recipient
+  and only rooms invisible to other members (`400 private_recipients`). Enabling, running, or
+  changing sharing in a way that would expose a routine returns `409 routine_rooms` (or
+  `409 routine_rooms_unknown` if rooms/routines cannot be read; `409 routine_ambiguous` when two
+  visible assistants share a routine ID). Omit `roomIds` when absent from the read so hidden rooms
+  are preserved.
 
 ## Direct routes
 
-A server can offer the app shorter paths to itself, such as its household LAN or
-tailnet address, beside the primary origin. The app prefers one it can reach and
-falls back to the primary origin. The primary origin stays the server's identity:
-the Keychain, caches, links, sign-in and every web page use it.
-
-`GET /api/native/routes` returns `{ "routes": [ROUTE] }`, LAN routes before tailnet
-routes, or an empty list when the server offers none. A server from before direct
-routes answers 404; treat that as an empty list. Each route is
-`{ "kind": "lan" | "tailnet", "url": "https://ADDRESS:PORT", "certificateSha256": PIN }`.
-Each `ADDRESS` is an IPv4 literal. Skip a route with another kind or scheme, a host
-name, a path, no port or a malformed pin, rather than failing the list.
-
-`PIN` is the base64url SHA-256 of the route listener's certificate, in DER form. The
-certificate is self-signed and names no host. On a route's address, accept exactly
-that certificate and no other, whatever a certificate authority says, and cancel the
-handshake otherwise, so the session token is never sent to an impostor. Every other
-address keeps the system's own HTTPS evaluation. Learn routes and pins only over the
-primary origin or another pinned route.
-
-A route listener serves only the signed-in native API: a registered `/api/` route
-with `Authorization: Bearer TOKEN` and neither a cookie nor an Origin header. Of the
-`/api/auth/` routes it serves only `POST /api/auth/native/renew` and
-`POST /api/auth/logout`. Anything else, including sign-in, unknown paths and
-WebSockets, returns 403 with
-`code: "direct_route_refused"` before it is handled; send it to the primary origin
-instead. An unknown or expired bearer returns the usual 401 `session_expired`.
-
-The app probes each route with `GET /api/native/routes` and a three-second timeout,
-uses the best one that answers 200 (LAN, then tailnet, then the primary origin), and
-checks again when the app returns to the foreground, when the device's network
-changes, and every two minutes while it polls. When a request on a route fails at
-the network, the app stops using that route for a minute and sends the request
-again on the primary origin if it cannot have reached the server: the connection
-never opened, or the handshake failed, or the request is a GET. A write that timed
-out or lost its connection is not repeated; the app's usual retry rules apply.
-
-## Reusing a request ID
-
-`POST /api/bots/:id/messages` and `/steer` admit one message per `requestId`. The same
-ID with the same content answers that message's receipt again. The same ID with
-different text, files or sender answers 409 with `code: "submission_conflict"`, even
-when both arrive at once. The web's form cards rely on this: they derive one ID per
-person, message, card and attempt, so a second tab or device that sends different
-answers learns that the first one already went and follows its receipt.
-
-## Retrying a failed turn
-
-`POST /api/bots/:id/messages` accepts `retryOf`, the ID of a user message in this
-assistant's current conversation, to send that message again after the assistant's
-turn failed. Send the failed turn's retry ID as `requestId` (below), the original
-`text`, its files as `attachments`, and no `draftBaseRevision`; a retry with
-`draftBaseRevision` answers 400. The server answers 400 when `retryOf` names a
-message that is not a person's message in the current conversation, such as an
-assistant reply, a scheduled delivery, another assistant's message or an ID from
-another chat, and 400 on `POST /api/bots/:id/steer`. While the assistant is working
-or waiting on someone it answers 409; offer Retry only after a failed turn. A retry
-never reads, merges or clears the sender's draft. Receipts, uncertain receipts and
-attribution work as for any other message.
-
-### One retry per failed turn
-
-The server admits one retry per failed turn: the assistant, `retryOf`, and the
-conversation's `activity.runId` when the retry arrives, or empty without one. A
-retry's `requestId` must be exactly that turn's retry ID (below), derived from the
-run the server reads; any other ID answers 400 and records nothing, so reload the
-conversation and derive it again. An ordinary message or steer whose `requestId` is
-a version 8 UUID also answers 400: those IDs are kept for retries, so send ordinary
-messages with random version 4 IDs. The first retry claims the turn. A retry with
-the claimed `requestId` takes the usual idempotent path; from another person, or
-with different text, it answers the same receipt instead of 409, even when both
-arrive at once. Reviewing an `uncertain` retry with `reviewedUncertain: true`, from
-anyone who can see the assistant, sends the recorded request again: its original
-text, files and sender, which the runtime's idempotency check covers. Anyone who can see
-the assistant can read a retry's receipt with `GET /api/submissions/:id`. Once the
-retried message runs and fails again, the runtime records it as a new message in a new
-run, so retrying it is a new turn.
-
-While the conversation's activity is `failed`, `GET /api/bots/:id/conversation`
-carries `retry`, that turn's claim as a receipt with `retryOf`, once anyone retried
-it. Hide Retry when its `retryOf` is the latest person's message and its status is
-`accepted`, `rejected` or `interrupted`. A refused retry stays refused under its ID,
-so while `retry` is `rejected` or `interrupted`, show that the retry wasn't taken
-followed by its `message`, if any, and offer "Put my message in the message box". That
-adds the retried message's text after the draft's own, separated by a blank line, and
-its files after the draft's, up to the attachment limit. It never replaces the draft,
-and is not offered while a message is sending. The person sends it from the composer
-as a new message. While it is `uncertain`,
-show "Checking whether the retry arrived…" and check its `requestId` with
-`GET /api/submissions/:id`: at once, then after 2, 4, 8 and 16 seconds, then every
-30, until a receipt settles it or the conversation moves past that message or run.
-Retry in that state sends the same request with `reviewedUncertain: true`, only
-when the `idempotency` capability is supported; without it, keep Retry disabled and
-say the retry is unconfirmed and will not be sent again. Never make a new request
-ID for the same failed turn.
-
-### Retry request ID
-
-Every client derives the same `requestId` for a failed turn, so a lost response, a
-second tab, a reload or another device can never run it twice:
-
-1. Join `wildbots-retry`, the assistant ID, `retryOf` and the failed
-   `activity.runId` (empty without one) with a NUL character (U+0000) between
-   them, and encode the result as UTF-8.
-2. Take the first 16 bytes of its SHA-256 digest.
-3. Set byte 6 to `(byte6 & 0x0F) | 0x80` (version 8) and byte 8 to
-   `(byte8 & 0x3F) | 0x80` (the RFC 9562 variant).
-4. Format the bytes as a lowercase UUID, `8-4-4-4-12` hex digits.
-
-`src/shared/retry-id.ts` implements it; `tests/retry-id.test.ts` checks these
-vectors:
-
-| Assistant | `retryOf` | Run     | `requestId`                            |
-| --------- | --------- | ------- | -------------------------------------- |
-| `ranch`   | `msg-42`  | `run-7` | `97260a13-beba-8fb5-9218-204b5e8a2010` |
-| `ranch`   | `msg-42`  | empty   | `3bba2658-e84c-8ad5-a391-77d34308f4b8` |
-| `café`    | `👋`      | `run`   | `f0431e86-8678-8bc4-92de-7d27336108fb` |
-
-### Form request ID
-
-A form card's answers are sent as an ordinary message under an ID every device of the
-same person derives alike, so the server admits them once:
-
-1. Join `wildbots-form`, the person's `formKey` from `GET /api/bootstrap`, the
-   assistant ID, the message ID, the card's `id` and the attempt number in decimal,
-   with NUL between them, and encode the result as UTF-8.
-2. Take the first 16 bytes of its SHA-256 digest.
-3. Set byte 6 to `(byte6 & 0x0F) | 0x40` (version 4) and byte 8 to
-   `(byte8 & 0x3F) | 0x80`.
-4. Format the bytes as a lowercase UUID.
-
-`formKey` is private to the signed-in person and stable across their devices and
-the server's restarts; never log or share it. A server without it is older than form
-cards. Attempt 0 comes first. Move to the next attempt only after a receipt says
-`rejected`. On opening a form with nothing saved, look up attempts in order with
-`GET /api/submissions/:id`, skipping `rejected`, until one says where the form stands:
-`accepted` means sent, `interrupted` means the server restarted while holding it and the
-person decides whether to send again, and anything else means not sent yet.
-`src/shared/retry-id.ts` implements it; `tests/retry-id.test.ts` checks these vectors:
-
-| `formKey` | Assistant | Message  | Card   | Attempt | `requestId`                            |
-| --------- | --------- | -------- | ------ | ------- | -------------------------------------- |
-| `k3y_A-b` | `ranch`   | `msg-42` | `trip` | 0       | `1ab28536-230d-4777-84cf-8dcda31bb28c` |
-| `k3y_A-b` | `ranch`   | `msg-42` | `trip` | 3       | `76bbd8a5-8259-4c9e-8b2b-3b3fa7bec9d2` |
-| `café`    | `👋`      | `m`      | `c`    | 1       | `f2ec6d4c-7663-410f-88ba-49c4a6921df8` |
-
-## Approval scopes, recommended answers and steering
-
-**Recommended answers.** A clarify question may carry `multiple: true` and
-`recommended`, the index of the one option marked with a trailing
-` (Recommended)`. Several marked options, or a suffix with nothing before it,
-carry no `recommended`. Show the option without the suffix and a Recommended
-tag, pre-select it for a single-choice question, and never pre-select a
-multi-select one. Answer with the raw option text. A multi-select answer is one
-JSON array of strings, such as `["Hay","Feed"]`, with any written answer as one
-more item. Send `answerFormat: "json"` with the answers to say so; the server
-then refuses a multi-select answer that is not a non-empty JSON array of strings
-with 400, naming the question. Without it, the server reads the answer as an
-older client's: picks joined with `, ` in option order and any written text last.
-
-**Steering.** A `SubmissionReceipt` carries `steered`: whether the runtime
-admitted the message into the task that was already running. A user `Message`
-admitted that way carries `steered: true`, in every history read and on every
-device. Show "Added to the current task" under it. Absent means unknown, so show
-nothing.
-
-**Admission turn.** An accepted receipt for a new task carries `turn`, what the
-runtime did with the message's turn:
-
-| `turn`    | Meaning                                         | Show                                                                                                                                    |
-| --------- | ----------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
-| `started` | started the message's turn                      | the assistant thinking until the runtime reports the turn                                                                               |
-| `queued`  | placed in the busy queue behind running work    | as for a message that starts a turn                                                                                                     |
-| `joined`  | put it into the running turn                    | nothing more, as for `steered: true`; the saved copy carries `steered: true` once bound to its row                                      |
-| `none`    | nothing was admitted or saved                   | no thinking; remove the sent message, put its text and files back in the draft as for a refused message, and show the receipt's message |
-| `unknown` | answered in a way the server does not recognize | as for a message that starts a turn; never take it for `started`                                                                        |
-
-The server sends `started` only for an explicit one. Absent `turn` means unknown
-(a receipt that was never answered, a steer, or a receipt that is not `accepted`).
-`GET /api/submissions/:id` answers the lookup's `turn`, or the recorded receipt's
-when the lookup has none, while both say `accepted`; `admittedVersion` only ever
-comes from the recorded receipt.
-
-The same receipt carries `admittedVersion`, the assistant's structural version, as
-`Conversation.version` spells it, when admission finished.
-While the runtime admits a message, a conversation read can already show the message
-and still report the turn before it as `done`, `failed` or `interrupted`. A read
-whose `version` is newer than `admittedVersion` (`compareVersions` greater than zero)
-was asked after admission finished, so with `turn: "started"` its settled activity
-is this message's turn. A read at the same version or older may have been asked
-before, however late it arrives. Versions from another server process never
-compare; fall back to treating a settled report as this turn's only from a read
-newer than the one that first showed the message.
-
-**Progress lines.** An assistant `Message` with `interim: true` is a progress line: one
-short sentence the assistant wrote before using tools, such as "I'll check the forecast
-first". Show it as the assistant talking, visually lighter than an answer, in order
-with the turn, and never as the reply. Do not offer Copy, Listen, Quote or a time under
-it, do not read it aloud when it arrives, do not count it as a new message or as unread,
-do not take it for the answer when deciding whether a turn replied, and do not render
-inline pages from it. It carries the same `runId` as its turn, and its `id` is the saved
-row's `id` followed by `-progress-` and its position in that row. Lines are never cut or
-merged: a line the stream already showed is matched whole against the saved one. Saved history
-pages (`GET /api/bots/:id/history/:sessionId`) carry them by the same rules, but a progress
-line's `id` is synthetic, so `POST /api/saved` refuses it with 400 and clients offer
-no Save reply on it. Absent or `false` means an ordinary message.
-
-## Harnesses and the message queue
-
-A bot names the agent harness it runs on in `harness`, such as `antigravity`, `codex`,
-`claude-code`, `grok`, or `pi`.
-`GET /api/bootstrap` lists the native harnesses new bots can use in `harnesses`, each with
-`available` and, when unavailable, a `reason`. Clients send `harness` on `POST /api/bots`, and on
-`PATCH /api/bots/:id` only when the person changed it, because a change starts a fresh harness
-session.
-
-A bot's `capabilities` holds capabilities that differ from the bootstrap's for its harness. When
-`queueManagement` is supported, messages sent during a turn
-wait in a queue that clients show above the message box while it holds at least one message:
-
-| Route                                       | Body                                 | Answer                                                                        |
-| ------------------------------------------- | ------------------------------------ | ----------------------------------------------------------------------------- |
-| `GET /api/bots/:id/queue`                   |                                      | `{ items: [{ id, text, attachments?, senderId?, createdAt? }] }` in run order |
-| `PATCH /api/bots/:id/queue/:itemId`         | `{ text }`                           | The queue as it now stands                                                    |
-| `POST /api/bots/:id/queue/:itemId/reorder`  | `{ beforeItemId }`, null for the end | The queue as it now stands                                                    |
-| `POST /api/bots/:id/queue/:itemId/send-now` |                                      | The queue as it now stands                                                    |
-| `DELETE /api/bots/:id/queue/:itemId`        |                                      | The queue as it now stands                                                    |
-
-A message the runtime already claimed for a turn has left the queue: a change aimed at it answers
-409, and clients read the queue again and say so. Clients read the queue every 3 seconds while a
-turn runs or messages wait.
-
-## Drafts
-
-Each person has one draft per assistant, shared by their devices.
-`GET /api/bots/:id/draft` returns it, or `null` if they never saved one there. The
-conversation response carries the same object as `draft`:
-
-```json
-{
-  "text": "Add basil",
-  "attachments": [],
-  "revision": 4,
-  "reason": "edit",
-  "sentRevision": 2
-}
-```
-
-`revision` grows with every change. `reason` is `edit`, or `sent` when the latest
-change was the clear after an accepted message. `sentRevision` is the revision of
-the latest such clear, or 0. A draft saved before revisions existed is at revision 0.
-
-`PUT /api/bots/:id/draft` takes `{ "text": "...", "attachments": [], "baseRevision": 4 }`
-and returns the saved draft. `baseRevision` is the revision the edit was made on.
-If the draft has changed since, the server returns 409 with `code: "draft_conflict"`
-and the current draft as `draft`, and saves nothing. Without `baseRevision`, as from
-older app builds, the edit always applies. Content the server already has is not a
-conflict and does not advance the revision, so a retried save is harmless.
-
-Streams opened as `GET /api/bots/:id/events?drafts=1` also hear about the person's
-own draft: each new revision, from an edit or the clear after a send, sends `event:
-draft` on that person's streams for the assistant. Its data is the new revision
-number, never the draft. Without `drafts=1` none are sent, so a client that treats
-every data line as a change, as the iOS app does, is unaffected. A client holding
-an older revision reads the draft again, so an edit from another device appears at
-once without polling. Other household members' streams never see it. The web app
-keeps a 30-second draft read only as a fallback for a stream that fails unnoticed.
-
-A message submission may carry `draftBaseRevision`, the revision of the draft the
-message was written on. When the server accepts the message, it clears the
-sender's draft for that assistant if it is empty or missing, still holds exactly
-the sent text and attachments, or has a revision at or below `draftBaseRevision`.
-The last rule clears a draft whose final edits were never saved because the
-person sent first. An edit saved from another device after that base keeps the
-draft. Without `draftBaseRevision`, as from older app builds, the base rule does
-not apply. A clear always advances the revision with reason `sent`, even for an
-empty draft, so a save dispatched before the send conflicts instead of restoring
-the sent text.
-
-An accepted receipt with `turn: "none"` sent nothing to the assistant. The server
-leaves the draft, its files and its revision as they are, so no `draft` event
-follows and other devices keep the same text. Treat that receipt like a refused
-one: stop waiting for the clear, keep or restore the sent text and files in the
-local copy, and show the receipt's `message`. A repeat of the same request ID, or
-`GET /api/submissions/:id`, answers the same receipt and still clears nothing. A
-receipt with any other `turn`, or with none, clears the draft as above.
-
-Clients keep a local copy with its base revision, a fingerprint of the content at
-that revision, an unsaved-edits flag, and a sequence number that increases with
-every local edit. Each save records the sequence it carries. Every server draft
-that reaches the client, from a load, a save acknowledgment or a 409, is merged
-into the copy as it is now, never applied as the request's snapshot:
-
-1. A read older than the copy's base is ignored, unless it is the 409 answering
-   the copy's latest edit with no other save in flight, as after a database restore.
-2. A copy without unsaved edits adopts the server draft. While the text this device
-   sent is still on the server and `sentRevision` does not yet show that send, it
-   waits for the clear. Once it does, the guard ends, so a later draft with the
-   same text is adopted.
-3. If `sentRevision` is newer than the copy's base, and the copy still holds its
-   base content or the text this device sent, that text was sent: adopt the
-   server draft. A retry after a 409 goes through the same rule.
-4. Matching content is saved, but only once no other save of that draft is in
-   flight, because an older save may still land.
-5. Otherwise unsaved edits are new work and win, including text typed offline
-   while another device sent the shared draft. Keep them and save again on the
-   server's revision.
-
-A save in flight is never cancelled; its response is merged like any other. Saves
-of one draft go one at a time, except that leaving sends the latest edit at once.
-After every response or merge, a copy left unsaved with no save in flight or
-waiting saves again. A failed or timed-out save does the same after a backoff of
-1, 2 and 4 seconds, up to 30, reset by the next answered save.
-Fingerprints use a fixed attachment field order.
-
-The web client implements this in `src/app/draft-merge.ts` and iOS in
-`Draft.merge` in `Models.swift`. Both save a pending edit at once, instead of
-dropping it, when the person switches assistants or leaves: the web with a
-`keepalive` request on page hide, iOS with a short background task.
-
-## Household experience
-
-Web and native clients share these authenticated operations. See
-[Household experience](HouseholdExperience.md) for behavior and the card schema.
-
-| Method and route                                                     | Body or response                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| -------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET /api/today`                                                     | Canonical activity, pending decisions, paged recorded events, recent files, `generatedAt`, `frontier` and `hasMore`. The ETag leaves out `generatedAt`, so an unchanged recap answers 304 and the client keeps the body it has; show your own check time. With `pending=1`, an assistant whose read takes longer than 2 seconds is answered without: its item has `pending: true`, the roster's activity, no requests, and the files and reply of its last recap when nothing changed since; it is listed in `unavailableBots` too. Its read goes on, and a Today asked again within 5 seconds of it finishing takes that answer, so ask again soon. Without `pending=1`, as the installed iOS app asks, Today waits for every assistant                                                                                                                   |
-| `PUT /api/today/seen`                                                | `{ "seenAt": "LOADED_GENERATED_AT", "frontier": "LOADED_FRONTIER" }`; advances only the returned page                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| `GET /api/bots/:id/inference`, `PATCH /api/bots/:id/inference`       | Per-conversation `{ "reasoning": "none" \| "minimal" \| "low" \| "medium" \| "high" \| "xhigh" \| "max" \| "ultra", "speed": "normal" \| "auto" \| "fast" \| "ultrafast" }`. `PATCH` takes either field or both and answers 400 to any other word. `fast` and `ultrafast` answer 409 when unavailable for the active model. Returns the updated inference settings.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| `GET /api/bots/:id/memory`                                           | Assistant memory scope, document revisions, entries and character limits                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| `PATCH /api/bots/:id/memory/:target`                                 | `{ "revision": "SHA256", "entries": [{ "id": "EXISTING_ID", "text": "FACT" }] }`; target is `memory` or `user`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| `DELETE /api/bots/:id/memory/:target`                                | `{ "revision": "SHA256", "entryId": "EXISTING_ID" }`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| `POST /api/bots/:id/voice/transcribe`                                | Multipart `audio` field, maximum 8 MiB; returns a reviewable transcript                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| `POST /api/bots/:id/voice/speak`                                     | `{ "messageId": "COMPLETED_ASSISTANT_MESSAGE_ID" }`; returns a private, single-use audio URL                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| `PUT /api/bots/:id/voice`                                            | `{ "voice": "marin" }`, any OpenAI or xAI Grok voice in [src/shared/voice.ts](../src/shared/voice.ts); returns `{ "voice" }`. Absent `voice` defaults to `marin`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| `POST /api/bots/:id/talk/session`                                    | No body. Needs the `liveVoice` capability. Returns `{ "clientSecret", "expiresAt", "model", "voice", "provider"?, "wsUrl"?, "sessionUpdate"?, "sessionUpdateJson"? }` with `Cache-Control: no-store`; 429 for a second start within five seconds or past 20 an hour; 409 with the reason when live voice is unavailable; 503 when the voice provider is unavailable                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| `POST /api/bots/:id/talk/ask`                                        | `{ "requestId": "UUID", "request": "SPOKEN_TEXT", "heard"?: ["PROGRESS_LINE_ID"] }`; sends it as the caller's message and waits up to 20 seconds. Returns `{ "state": "done" \| "working" \| "needsApproval" \| "needsAnswer" \| "interrupted" \| "refused", "text"?, "progress"?: { "ids": [...], "text": "..." } }`. Repeat the same request ID while the state is `working`, `needsApproval`, or `needsAnswer`; it never sends twice. A `working` answer returns early when a new progress line exists for this request's turn not in `heard`; `progress.ids` lists all new IDs to append to `heard` (max 500 IDs, max 512 chars each; server stores none) and `progress.text` is the newest line (max 280 chars). When the answer exists, only the answer returns. Lines are scoped between the request's message and the next user message in the run |
-| `GET` or `PUT /api/bots/:id/messages/:messageId/cards/:cardId/state` | `{ "checkedIds": ["ITEM_ID"], "notes": { "ITEM_ID": "PERSONAL_NOTE" } }`, private to the caller                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| `GET /api/routines/templates`                                        | Routine recipes                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| `POST /api/routines/preview`                                         | `{ "botId": "ID", "schedule": "CRON_OR_NATIVE_SCHEDULE" }`; actual timezone and upcoming runs                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| `POST /api/routines/:id/run`                                         | `{ "requestId": "UUID" }`; durable native trial receipt                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| `GET /api/routines/:id/runs/:requestId`                              | Exact trial result; rechecking does not execute another trial                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| `GET /api/groups/:id/log?since=CURSOR&state=1`                       | The group's events after `since`. `state=1` adds the room and its driver status as `state`, so an open group polls with one request. A `message.user` event sent through this app carries `sender: { "id": "USER_ID", "name": "NAME" }`; label others "Household member"                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| `GET /api/groups/:id`                                                | A routine's post is a `message.user` event whose `actor.id` starts with `cron:` (`cron-notice:` for a failed run's notice) and whose `actor.display_name` is the routine's name, which may start with an `[bot:ID] ` tag to drop; show it as the routine's post. Returns the room, its driver status, and `context: { "purpose", "notes", "routing": "everyone" or "lead", "lead_member_id" }`. `driver_status.member_activity` lists each assistant's live turn (`member_id`, `status` of queued, running or stopping, 0-based `round_index`, `started_at`, current `tool`), and `max_rounds` bounds a discussion                                                                                                                                                                                                                                         |
-| `POST /api/groups/:id/context`                                       | `{ "requestId": "UUID", "purpose": "TEXT", "notes": "TEXT", "leadMemberId": "MEMBER_ID" or null }`. Anyone who can open the room may save; null means every assistant answers a message that names no one. Purpose is at most 500 characters and trimmed notes at most 4,096 UTF-8 bytes. `GET /api/groups` reports `settings: true` where room settings are supported                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| `GET /api/usage/accounts?refresh=1`                                  | `{ "accounts": [...], "unavailableBots": [...] }`: plan limits and credits for the provider accounts the caller's visible assistants use, main provider and fallbacks, each account once. An account has `key` (a 32-character digest, never the credential), `provider`, `plan`, `windows` (`label`, `usedPercent` 0 to 100 or null, `resetsAt`, `detail`, `scope` of `account` or `model`), `details`, `unavailableReason`, `bankedResets`, `botIds` and `fallbackOnly`. The server keeps one answer for a minute, and a failed read for 15 seconds; `refresh=1` reads again once the answer is 15 seconds old. A read still running is shared                                                                                                                                                                                                           |
-| `GET /api/search?q=TEXT&botId=ID`                                    | `{ "hits": [...], "unavailableBots": [...] }`. `botId` is optional and searches only that assistant, answering 404 with `code: "assistant_not_found"` for one the person cannot see. A hit whose `sessionId` is the assistant's current session and that has a `messageId` can open the live chat with `GET /api/bots/:id/conversation?start=MESSAGE_ID`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-
-Preserve memory drafts after a 409 revision conflict. Persist a trial's request ID
-before dispatch and reuse it after an uncertain admission. Do not replay a trial
-automatically. iOS read aloud plays `POST /api/bots/:id/voice/speak` audio from the server, as
-the web does, and refuses replies over 12,000 characters; transcription uses the server.
-iOS live Talk mints a session with `POST /api/bots/:id/talk/session` and sends
-spoken requests with `POST /api/bots/:id/talk/ask`, as the web does, including saying each new `progress` line once, briefly, when the voice is free. The app talks
-to OpenAI over the Realtime WebSocket (`wss://api.openai.com/v1/realtime?model=`
-the session's model) with the short-lived `clientSecret` as its bearer token and
-nothing else; the server configures the session, so the app sends only microphone audio
-(24 kHz mono PCM), the tool loop's events, and `conversation.item.truncate` when
-the person speaks over the voice.
-
-### Saving preferences
-
-`PATCH /api/preferences` selects merge-patch vs whole-object semantics strictly from `Content-Type`:
-
-| `Content-Type`                 | Kind                                      | A field the body leaves out                                                                                                                                                                                                                                                          |
-| ------------------------------ | ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `application/merge-patch+json` | Partial save, JSON Merge Patch (RFC 7396) | Keeps its saved value.                                                                                                                                                                                                                                                               |
-| `application/json`             | Whole object                              | Cleared, except `modelFavorites`, `startPage`, `chatStyle`, `ownBubble`, `notifications`, `hiddenRoutineRuns`, and `mainSuggestionDismissed` (kept). `presentation`, `theme`, `favorites`, `sections`, and `followBots` are required. `mainBotId` and `checkIns` are always ignored. |
-
-Partial save rules (`application/merge-patch+json`, supported on this route only):
-
-- Each supplied field replaces the saved value; list fields (`favorites`, `sections`,
-  `followBots`, `hiddenRoutineRuns`) replace the whole list (last write wins per field).
-- `null` clears `defaultBotId`, `startPage`, `chatStyle`, `ownBubble`, `notifications`,
-  `hiddenRoutineRuns`, or `mainSuggestionDismissed`. `null` on `presentation`, `theme`,
-  `favorites`, `sections`, or `followBots` returns 400 with `details[].path`.
-- `notifications` merges key by key (`"quietStart": null` / `"quietEnd": null` clear quiet hours;
-  omitted keys stay). The merged result must remain valid (`timezone`, `batchMinutes` 0–60, both
-  distinct quiet times or neither), else 400 with `["notifications"]` or
-  `["notifications", "<key>"]` in `details[].path`.
-- `mainBotId`, `checkIns`, `morningBrief`, and `modelFavorites` are ignored (use
-  `PUT /api/preferences/main`, `PUT /api/preferences/check-ins`,
-  `PUT /api/preferences/morning-brief`, and `PUT /api/preferences/models`). Unknown top-level keys
-  are dropped; unknown keys inside `hiddenRoutineRuns` return 400.
-- Body must be a JSON object; empty body returns 400 `FST_ERR_CTP_EMPTY_JSON_BODY`, malformed JSON
-  or `__proto__`/`constructor.prototype` returns 400 `FST_ERR_CTP_INVALID_JSON_BODY`. Any 400
-  saves nothing. Success returns the full visible `Preferences`.
-
-Client queue invariants:
-
-- Show one shared copy everywhere (last server response overlaid with queued/in-flight patches in
-  order). Build each patch once on tap from that copy, send patches sequentially as built, and
-  never recompute them.
-- Send only changed fields, encoding cleared optionals (`defaultBotId`, `quietStart`, `quietEnd`,
-  etc.) as explicit JSON `null` (Swift `Codable` omits `nil` unless encoded explicitly). Never
-  send a partial body as `application/json`.
-- On refusal or failure, drop the failed patch from the overlay, notify the user, and keep sending
-  queued patches behind it (a retry is a fresh tap on current state).
-- Ignore preferences from any bootstrap read that overlapped an in-flight save. On account switch
-  or sign-out, drop queued patches and ignore responses from in-flight saves.
-
-Examples:
-
-```http
-PATCH /api/preferences
-Content-Type: application/merge-patch+json
-
-{"theme":"dark","defaultBotId":null}
-```
-
-```http
-PATCH /api/preferences
-Content-Type: application/merge-patch+json
-
-{"favorites":["ranch","creek"],"notifications":{"timezone":"America/Chicago","batchMinutes":0,"quietStart":null,"quietEnd":null}}
-```
-
-415 fallback: if a server without merge-patch support returns 415
-`{"error":"Unsupported Media Type","code":"FST_ERR_CTP_INVALID_MEDIA_TYPE"}`, read
-`GET /api/bootstrap`, apply the RFC 7396 patch to its `preferences`, omit `modelFavorites`, and
-send the whole object as `application/json` (see `savePreferencePatch` in `src/app/use-session.ts`).
-
-### Chat style
-
-`chatStyle` (`"bubbles"` or `"classic"`, default `"bubbles"`) and `ownBubble` (`"tint"` or
-`"solid"`, default `"tint"`) are optional per-person `Preferences` fields. Invalid values return
-400 with the field name in `details[].path`. Whole saves that omit them preserve stored values;
-merge-patch `null` resets to defaults. Clients send them only when changed
-(`src/app/preference-queue.ts`).
-
-In `"bubbles"`, consecutive top-level prose blocks (paragraphs, lists, block quotes, headings)
-share one bubble, while tables, code blocks, media/images (web; iOS renders images as inline links
-inside prose), cards, and thematic breaks render full-width; `"classic"` renders replies flat.
-Scheduled deliveries always render flat under their "Scheduled" label.
-
-`"solid"` fills the sender's bubble with the assistant's avatar color (or `#246F59` in group chats,
-or tinted when no avatar color exists) under white text, staying opaque while sending to preserve
-4.5:1 contrast. Both web (`solidFill` in `src/app/bot-tint.ts`, CSS `--solid-fill`) and iOS
-(`SolidBubble.fill`) cap OKLCH lightness at 0.52, bisect chroma into sRGB, and step lightness down
-by 0.005 until white text reaches 4.5:1; shared test cases live in
-[ios/AgentInterfaceTests/Vectors/solid-bubble.json](../ios/AgentInterfaceTests/Vectors/solid-bubble.json)
-(for example `#1084FE` -> `#0066CA`). Group chat layouts live in `src/components/GroupChats.tsx`
-and `GroupConversationView` in `ios/AgentInterface/CollaborationViews.swift`.
-
-### Main assistant, check-ins, and morning brief
-
-`mainBotId`, `checkIns: { "enabled", "everyHours", "timezone" }`,
-`morningBrief: { "enabled", "timeOfDay", "timezone" }`, and
-`mainSuggestionDismissed` are optional `Preferences` fields; servers before them
-omit them. The server owns `mainBotId`, `checkIns`, and `morningBrief`: `PATCH /api/preferences`
-ignores whatever a client sends for them, so an older client's save can neither
-change nor clear them. Send `mainSuggestionDismissed: true` there; an omitted value
-keeps the saved one.
-
-| Method and route                     | Body or response                                                                                                                                                                                                                                                                                                                                                                                                               |
-| ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `PUT /api/preferences/main`          | `{ "botId": "ID" }` or `{ "botId": null }` to clear; the key is required, so encode null explicitly. Returns `Preferences`. 409 `main_not_personal` for an assistant that isn't the caller's own personal one, with the reason; 404 for one they can't see. A new main assistant starts with check-ins and morning brief off                                                                                                   |
-| `PUT /api/preferences/check-ins`     | `{ "enabled": true, "everyHours": 1-4, "timezone": "IANA_NAME" }`. Returns `Preferences`. 400 `check_in_hours`; 409 `main_required`; 502 `check_in_unavailable` when the check-in routine couldn't be created or updated (the switch is saved off), 502 `check_in_removal_pending` when removal is still pending                                                                                                               |
-| `PUT /api/preferences/morning-brief` | `{ "enabled": true, "timeOfDay": "HH:MM", "timezone": "IANA_NAME" }` (24-hour local clock time). Returns `Preferences`. 400 `morning_brief_time` for an invalid clock time; 409 `main_required` when no main assistant is set                                                                                                                                                                                                  |
-| `PATCH /api/bots/:id`                | Sharing the caller's main assistant, or a personal assistant a check-in or morning brief is still on, answers 409 `main_share_confirmation_required` until the body has `"confirmMainCleared": true`; then managed routines end first, or 502 `check_in_removal_pending` leaves it personal. Any change to who sees an assistant answers 502 `roster_update_failed`, changing nothing, if updating the delegation roster fails |
-
-For a main assistant's routine, saving (paused or not), resuming, or a trial run answers
-409 `routine_chats` unless its only destination is its own chat. `PUT /api/preferences/main` answers
-409 `main_routine_delivery`, naming them, while any of that assistant's routines posts anywhere else,
-and 409 `main_routine_busy`, naming them, while one is running. Show the message and let the member try
-again. Clearing or changing it answers 502 `main_clear_pending` if removing the previous main assistant's
-check-in is still pending: the change is saved, and that assistant keeps a main assistant's limits until
-removed.
-
-A refusal that comes after the server saved the member's preferences carries them as `preferences` in its
-error body: `main_clear_pending`, `check_in_removal_pending` (from `PUT /api/preferences/check-ins` and from
-sharing in `PATCH /api/bots/:id`) and `check_in_unavailable`. Apply them, or reload, so the screen shows
-what was saved, and keep showing the message. A routine with `managed: "check-in"` or
-`managed: "morning-brief"` is a managed main-assistant routine: show it without Edit, Pause, or Delete,
-which answer 409 `check_in_managed` or `morning_brief_managed`. A transcript `message_agent`
-handoff or incoming agent envelope may offer the other assistant's chat when its
-`target` or sender names, by ID or name, an assistant in the caller's bootstrap
-`bots`; a comma-separated fan-out names none.
-
-## Memory refresh
-
-Memory responses expose `refresh.state` as `next_turn`, `pending` or `applied`.
-Saved app edits reach the canonical Bot Chat at its next safe execution boundary
-without replacing its history or starting a message. A running turn keeps its existing prompt.
+`GET /api/native/routes` returns `{ "routes": DirectRoute[] }` (`lan` before `tailnet`, IPv4
+literal `https://ADDRESS:PORT`, base64url SHA-256 DER `certificateSha256`; treat `404` as empty
+and skip malformed entries). Primary origin stays canonical for Keychain, caches, links, and
+sign-in.
+
+- On a direct route IP, pin strictly to `certificateSha256` (self-signed, no hostname) and abort
+  any other certificate. Learn pins only over the primary origin or an already-pinned route.
+- Direct listeners serve only bearer-authenticated `/api/` routes (no cookies, no `Origin`, no
+  WebSockets; under `/api/auth/` only `POST /api/auth/native/renew` and `POST /api/auth/logout`).
+  Everything else returns `403 direct_route_refused`.
+- Probe each route with `GET /api/native/routes` (3 s timeout) on foreground, network change, and
+  every 2 minutes. On network error, bench that route for 1 minute and fall back to the primary
+  origin only when the request could not have reached the server (pre-connect, TLS failure, or
+  `GET`); never auto-replay timed-out writes.
+
+## Submissions, retries, form IDs, steering, and progress lines
+
+- `POST /api/bots/:id/messages` and `POST /api/bots/:id/steer` (`MessageRequest` ->
+  `SubmissionReceipt` in `src/shared/api.ts`) admit once per `requestId`. Reusing a `requestId`
+  with identical content returns the recorded receipt; different text, files, or sender returns
+  `409 submission_conflict`. Ordinary messages use random UUID v4 (UUID v8 is reserved for retries
+  and rejected with `400` on ordinary sends).
+- `GET /api/submissions/:id` returns the receipt (visible to the sender, or any viewer of the
+  assistant for a retry claim).
+- **One retry per failed turn:** `POST /api/bots/:id/messages` with `retryOf` (user message ID in
+  current conversation; forbidden on `/steer` or with `draftBaseRevision`) claims that failed turn
+  `(botId, retryOf, activity.runId)` using its deterministic UUID v8 `requestId`. Anyone viewing
+  the assistant gets the same claim (`ConversationPage.retry` while `activity.state === "failed"`).
+  For `uncertain` receipts, poll `GET /api/submissions/:id` (0, 2, 4, 8, 16 s, then every 30 s)
+  and retry only with `reviewedUncertain: true` when `idempotency` is supported.
+- **Deterministic IDs (`src/shared/retry-id.ts`, test vectors in `tests/retry-id.test.ts`):**
+  - Retry UUID v8: SHA-256 of NUL-joined `wildbots-retry`, `botId`, `retryOf`, and `runId` (empty
+    if none), first 16 bytes with version 8 (`byte6 & 0x0f | 0x80`) and RFC 9562 variant
+    (`byte8 & 0x3f | 0x80`).
+  - Form UUID v4: SHA-256 of NUL-joined `wildbots-form`, private `formKey` (from
+    `GET /api/bootstrap`; never log or share), `botId`, `messageId`, `cardId`, and decimal attempt
+    index (`0`, advancing only after `rejected`), first 16 bytes with version 4
+    (`byte6 & 0x0f | 0x40`) and RFC 9562 variant.
+- **Clarify questions:** `POST /api/bots/:id/requests/:approvalId` accepts
+  `{ answers, answerFormat?: "json" }`. With `answerFormat: "json"`, multi-select answers must be
+  non-empty JSON string arrays (`400` otherwise). `recommended` names the single ` (Recommended)`
+  option index (pre-select for single-choice only).
+- **Steering and admission `turn`:** `SubmissionReceipt.steered` / `Message.steered` mark messages
+  injected into a running turn. `turn` is `started`, `queued`, `joined`, `none` (nothing admitted;
+  restore draft and show `message`), or `unknown`. Compare `Conversation.version` against
+  `receipt.admittedVersion` via `compareVersions` to avoid mistaking a prior settled turn for the
+  new one.
+- **Progress lines:** `Message` rows with `interim: true` and synthetic `-progress-` IDs represent
+  short pre-tool status lines (`POST /api/saved` rejects them with `400`). See
+  [Progress lines](HouseholdExperience.md#progress-lines).
+
+## Harnesses, message queues, and drafts
+
+- `GET /api/bootstrap` returns available `harnesses` (`HarnessOption[]`); each `Bot` carries its
+  `harness` and any per-bot `capabilities` overrides. Send `harness` on `PATCH /api/bots/:id` only
+  when changing it (switching harnesses starts a fresh session).
+- **Queue (`queueManagement` capability):** `GET /api/bots/:id/queue`,
+  `PATCH /api/bots/:id/queue/:itemId`, `POST /api/bots/:id/queue/:itemId/reorder`,
+  `POST /api/bots/:id/queue/:itemId/send-now`, and `DELETE /api/bots/:id/queue/:itemId`. Mutations
+  return the updated queue (or `409` if already claimed). Watch live updates via `?queue=1` on
+  `/api/bots/:id/events` (3 s fallback poll while active).
+- **Drafts (`SavedDraft` in `src/shared/types.ts`):** `GET /api/bots/:id/draft` and
+  `PUT /api/bots/:id/draft` (`{ text, attachments, baseRevision? }`). Stale `baseRevision` returns
+  `409 draft_conflict` with the current `draft`; identical content is idempotent. Sending with
+  `draftBaseRevision` clears the server draft (advancing `revision` with `reason: "sent"` and
+  updating `sentRevision`) unless another device saved a newer edit or the receipt returned
+  `turn: "none"`. Client merge invariants are shared by `src/app/draft-merge.ts` and `Draft.merge`
+  in `ios/AgentInterface/Models.swift` (flush pending edits on hide/switch; retry failed saves
+  with 1, 2, 4…30 s backoff; listen to `?drafts=1` with 30 s fallback).
+
+## Active API route index
+
+All routes below require authentication and follow the exact request/response schemas in
+`src/shared/api.ts` (and fixtures in `ios/AgentInterfaceTests/Contract/*.json`).
+
+| Area                | Routes                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | Notes                                                                                                                                                                                             |
+| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Today & discovery   | `GET /api/today` (`?since`, `?pending=1`), `PUT /api/today/seen`, `GET /api/search` (`?q`, `?botId`), `GET /api/bots/:botId/history/:sessionId`, `GET` / `POST /api/saved`, `DELETE /api/saved/:id`, `GET /api/automations`, `GET /api/usage/accounts` (`?refresh=1`)                                                                                                                                                                                                                                                             | `GET /api/today` omits `generatedAt` from ETag (304 on unchanged recap); `?pending=1` returns slow bots (>2 s) as `pending: true`. `GET /api/usage/accounts` caches 60 s (15 s on error/refresh). |
+| Models & inference  | `GET /api/models`, `GET` / `PATCH /api/bots/:id/inference`, `GET` / `PUT /api/bots/:id/skills`, `PUT /api/bots/:id/avatar`, `POST /api/bots/:id/uploads`                                                                                                                                                                                                                                                                                                                                                                          | `InferenceSettings` returns `reasoning`, `speed` (`normal` / `fast` active native tiers; `auto` / `ultrafast` legacy persisted values), and `options?: InferenceOptions` (`src/shared/types.ts`). |
+| Provider accounts   | `GET` / `POST /api/provider-accounts`, `PATCH` / `DELETE /api/provider-accounts/:id`, `POST /api/provider-accounts/:id/check`, `POST /api/provider-accounts/:id/sign-in`, `POST /api/provider-accounts/:id/sign-out`, `POST /api/provider-accounts/providers/:harness/update`, `GET` / `DELETE /api/provider-accounts/flows/:flowId`                                                                                                                                                                                              | Manages provider credentials, login flows, and CLI updates (`?refresh=1` on `GET /api/provider-accounts` refreshes status and clears the model cache).                                            |
+| Memory & learning   | `GET /api/bots/:id/memory`, `PUT` / `PATCH` / `DELETE /api/bots/:id/memory/:target`, `GET /api/bots/:id/learning`, `GET /api/bots/:id/learning/revisions`, `PUT /api/bots/:id/learning/settings`, `POST /api/bots/:id/learning/proposals/:revisionId/approve`, `POST /api/bots/:id/learning/proposals/:revisionId/reject`, `POST /api/bots/:id/learning/revisions/:revisionId/undo`                                                                                                                                               | Memory docs use SHA-256 optimistic `revision` guards (`409` on conflict) and report `refresh.state` as `"pending"` or `"next_turn"` (edits take effect at the assistant's next turn boundary).    |
+| Voice & Live Talk   | `POST /api/bots/:id/voice/transcribe`, `POST /api/bots/:id/voice/speak`, `GET /api/voice/audio/:audioId`, `PUT /api/bots/:id/voice`, `POST /api/bots/:id/talk/session`, `POST /api/bots/:id/talk/ask`                                                                                                                                                                                                                                                                                                                             | See [Live Talk protocol](#live-talk-protocol) below. Transcription accepts multipart `audio` up to 8 MiB; read-aloud caps at 12,000 chars.                                                        |
+| Reply cards         | `GET` / `PUT /api/bots/:id/messages/:messageId/cards/:cardId/state`                                                                                                                                                                                                                                                                                                                                                                                                                                                               | Per-account checklist/itinerary state.                                                                                                                                                            |
+| Routines            | `GET` / `POST /api/routines`, `PUT` / `DELETE /api/routines/:id`, `PATCH /api/routines/:id/state`, `POST /api/routines/:id/stop`, `GET /api/routines/templates`, `POST /api/routines/preview`, `POST /api/routines/:id/run`, `GET /api/routines/:id/runs/:requestId`, `GET /api/bots/:botId/routine-runs`, `GET /api/bots/:botId/routines/:routineId/results`, `GET /api/bots/:botId/routines/:routineId/results/:resultId`                                                                                                       | Persist `requestId` before `POST /api/routines/:id/run`; recheck with `GET /api/routines/:id/runs/:requestId` without auto-replaying.                                                             |
+| Group chats         | `GET` / `POST /api/groups`, `GET` / `PATCH` / `DELETE /api/groups/:roomId`, `GET /api/groups/:roomId/log` (`?since`, `?state=1`), `POST /api/groups/:roomId/messages`, `POST /api/groups/:roomId/stop`, `POST /api/groups/:roomId/context`                                                                                                                                                                                                                                                                                        | Routine posts arrive as `message.user` with `actor.id` starting with `cron:` / `cron-notice:`. Purpose max 500 chars, notes max 4,096 UTF-8 bytes.                                                |
+| Tasks & channels    | `GET` / `POST /api/tasks`, `PATCH` / `DELETE /api/tasks/:id`, `GET /api/confirmations`, `POST /api/bots/:id/confirmations/:confirmationId`, `GET /api/deliverables`, `GET` / `POST /api/channels`                                                                                                                                                                                                                                                                                                                                 | Tracked SQLite tasks (`working`, `needs_input`, `ready_for_review`, `done`), external action confirmations, generated deliverables, and main-assistant topic channels.                            |
+| Vault & integration | `GET /api/bots/:id/vault`, `POST /api/bots/:id/vault/logins`, `PATCH` / `DELETE /api/bots/:id/vault/logins/:itemId`, `POST /api/bots/:id/vault/secrets`, `DELETE /api/bots/:id/vault/secrets/:name`, `POST /api/bots/:id/secure-requests/:requestId`, `GET /api/integrations`, `POST /api/integrations/:id/check`, `POST /api/integrations/:id/connect`, `POST /api/integrations/:id/disconnect`, `POST /api/integrations/mcp`, `GET` / `DELETE /api/integrations/flows/:flowId`, `POST /api/integrations/flows/:flowId/callback` | See [Passwords and logins](PasswordsAndLogins.md) and [Integrations](Integrations.md).                                                                                                            |
+
+### Live Talk protocol
+
+`PUT /api/bots/:id/voice` selects any OpenAI or xAI Grok voice from `src/shared/voice.ts` (default
+`marin` for OpenAI, `eve` for Grok). `POST /api/bots/:id/talk/session` (no body, requires
+`liveVoice`, `Cache-Control: no-store`, rate-limited to 1/5 s and 20/hour per person, `429` beyond)
+mints a short-lived realtime secret:
+
+- **OpenAI Realtime:** Returns `{ clientSecret, expiresAt, model, voice }`. Web negotiates WebRTC
+  against `https://api.openai.com`; iOS connects over
+  `wss://api.openai.com/v1/realtime?model=<model>` with `Authorization: Bearer <clientSecret>`.
+  The server preconfigures the session; clients send 24 kHz mono PCM, tool-loop events, and
+  `conversation.item.truncate` on barge-in.
+- **xAI Grok Voice:** Returns `{ clientSecret, expiresAt, model, voice, provider: "xai", wsUrl,
+  sessionUpdate, sessionUpdateJson }` where `wsUrl` is
+  `wss://api.x.ai/v1/realtime?model=<model>`. Both web and iOS connect over WebSocket with the
+  short-lived secret, immediately send the server-supplied `sessionUpdate` / `sessionUpdateJson`
+  payload, and stream 24 kHz mono PCM.
+
+`POST /api/bots/:id/talk/ask` (`{ requestId, request, heard? }`) admits the spoken request as an
+ordinary message and long-polls up to 20 s, returning `state` (`done`, `working`, `needsApproval`,
+`needsAnswer`, `interrupted`, `refused`), optional `text`, and `progress: { ids, text }` for
+unheard progress lines (`heard` max 500 IDs / 512 chars each; repeat the same `requestId` while
+non-terminal).
+
+## Preferences, chat style, and main assistant
+
+`PATCH /api/preferences` selects merge-patch vs whole-object semantics strictly from `Content-Type`
+(`src/shared/types.ts`, `src/app/preference-queue.ts`):
+
+| `Content-Type`                 | Kind                        | Omitted fields                                                                                                                                                                                                         |
+| ------------------------------ | --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `application/merge-patch+json` | JSON Merge Patch (RFC 7396) | Keep saved values. List fields replace whole; `notifications` merges key by key; `null` clears `ClearablePreference` fields or quiet hours; `mainBotId`, `checkIns`, `morningBrief`, and `modelFavorites` are ignored. |
+| `application/json`             | Whole object                | Cleared, except `modelFavorites`, `startPage`, `chatStyle`, `ownBubble`, `notifications`, `hiddenRoutineRuns`, and `mainSuggestionDismissed` (kept). `mainBotId`, `checkIns`, and `morningBrief` are always ignored.   |
+
+Client queue invariants: send only changed fields as `application/merge-patch+json` (encoding
+cleared optionals as explicit JSON `null`), send patches sequentially as tapped without recomputing,
+drop failed patches from the local overlay while continuing queued ones, ignore bootstrap reads
+that overlapped an in-flight save, and discard queued/in-flight state on account switch or sign-out.
+
+- `PUT /api/preferences/models`: saves `{ modelFavorites }`.
+- `chatStyle` (`"bubbles"` default or `"classic"`) and `ownBubble` (`"tint"` default or `"solid"`):
+  solid-fill 4.5:1 OKLCH contrast derivation is shared by `src/app/bot-tint.ts`, `SolidBubble.fill`
+  on iOS, and `ios/AgentInterfaceTests/Vectors/solid-bubble.json`.
+- `PUT /api/preferences/main`: `{ "botId": "ID" | null }` (explicit `null` clears; changing or
+  clearing turns off check-ins and morning brief). Refusals: `404 assistant_not_found`,
+  `409 main_not_personal`, `409 main_routine_delivery` (when any routine posts outside its own
+  chat).
+- `PUT /api/preferences/check-ins`: `{ "enabled", "everyHours": 1–4, "timezone" }`. Refusals:
+  `400 check_in_hours`, `409 main_required`.
+- `PUT /api/preferences/morning-brief`: `{ "enabled", "timeOfDay": "HH:MM", "timezone" }`.
+  Refusals: `400 morning_brief_time`, `409 main_required`.
+- Managed main-assistant routines carry `managed: "check-in"` or `"morning-brief"` (routine
+  edit/pause/delete return `409 check_in_managed` or `409 morning_brief_managed`; non-own-chat
+  delivery returns `409 routine_chats`).
+- Transcript `message_bot` handoffs and incoming agent envelopes link to another assistant's chat
+  when their target/sender matches a visible assistant in bootstrap `bots` (fan-outs link none).
 
 ## Native notifications
 
-| Method and route                 | Body or response                                                                      |
-| -------------------------------- | ------------------------------------------------------------------------------------- |
-| `GET /api/native/push/config`    | `{ "available": true, "environment": "sandbox" }`, or `{ "available": false }`        |
-| `PUT /api/native/push/device`    | `{ "deviceId": "UUID", "token": "HEX_APNS_DEVICE_TOKEN" }`                            |
-| `DELETE /api/native/push/device` | `{ "deviceId": "UUID" }`                                                              |
-| `POST /api/native/push/test`     | `{ "botId": "EXISTING_BOT_ID" }`; queues a notification only for the signed-in person |
+| Method and route                 | Body or response                                                                              |
+| -------------------------------- | --------------------------------------------------------------------------------------------- |
+| `GET /api/native/push/config`    | `{ "available": true, "environment": "sandbox" \| "production" }` or `{ "available": false }` |
+| `PUT /api/native/push/device`    | `{ "deviceId": "UUID", "token": "HEX_16_TO_256_BYTES" }`                                      |
+| `DELETE /api/native/push/device` | `{ "deviceId": "UUID" }`                                                                      |
+| `POST /api/native/push/test`     | `{ "botId": "ID" }`; queues a test notification for the signed-in user                        |
 
-Registration, removal, and tests require native bearer authentication. Registration
-binds the token to the current person, installation UUID, and native session.
-The token must contain 16 to 256 bytes encoded as hex. Do not assume a fixed
-Apple token length. Token rotation replaces the previous installation token.
-Cross-person ownership collisions return 409 until the former session signs out
-or removes that device. The app asks again 65 seconds after such a 409, while
-the same account stays signed in. An unconfigured host returns an explicit 409 for
-registration/tests. Removal remains available if APNs configuration is removed.
+APNs tokens are bound to user, installation UUID, and native session; the server chooses
+`APNS_ENVIRONMENT` (`sandbox` for Debug, `production` for TestFlight/App Store; unknown fields are
+rejected). Cross-account device collisions return `409` until the former session ends (iOS retries
+after 65 s). Unconfigured hosts return `409` on register/test while keeping `DELETE` available.
 
-The server exclusively chooses the APNs environment. The device must not supply
-an environment field; unknown fields are rejected. Configure the app's signed
-push entitlement to match the host. Development uses `sandbox`; TestFlight and
-App Store use `production`. A single host supports one environment at a time.
-An Xcode debug app and TestFlight app that need different environments should
-connect to hosts configured for those environments.
+APNs and Web Push share the durable outbox, privacy checks (evaluated at event time), and relative
+deep-link `url` (`/?bot=ID`, optional `&routine=ID`, or `/?view=today`; reject external URLs).
 
-APNs and Web Push share the durable notification outbox and existing rules for
-run participants, routine recipients, and bot followers. A private assistant's
-notifications reach only its owner, including any queued, held for quiet hours or
-batched into a digest before it became private, or mid-way through delivery.
-Each event reaches only whoever could see the assistant when it happened, judged
-by the event's own time; an event without a readable time counts as private.
-Today applies the same rule. Each endpoint records
-delivery independently; retrying a failed endpoint does not repeat successful
-deliveries. No registered endpoint keeps an event pending. Native devices are
-removed when their native session expires or APNs reports an invalid token.
-Notification taps receive the existing relative `url` field such as `/?bot=ID`
-and the event `tag`. Resolve links against the configured application origin;
-reject external URLs. Oversized links are omitted instead of truncated.
-
-### Notification payload and actions
-
-Each iOS alert carries `aps.thread-id` set to the assistant ID, so iOS groups
-notifications per assistant. Alerts without an assistant, such as digests and
-host alerts, have none. The request sets `apns-collapse-id` to the `tag` when it is
-1 to 64 printable ASCII characters, or to the tag's base64url SHA-256 otherwise.
-Tags name one notification, so the collapse ID only replaces a repeated delivery
-of the same one. Clearing still matches the payload's `tag`.
-
-Every alert sets `aps.filter-criteria` for the app's Focus filter: the assistant ID,
-or `household` for digests and host alerts. A Focus filter that chose some assistants lets their
-notifications and household news through; iOS delivers the rest quietly. The criteria are dropped
-before the alert itself would exceed APNs' limit.
-
-Every alert about an assistant names its account with `account`, the first 16 hex
-characters of SHA-256 of `wildbots-account:` and the user ID, and the assistant
-with `botId`, and sets `aps.mutable-content` to 1. The app's notification service
-extension then shows the assistant as the sender, with its avatar, like a person
-in Messages. People can then allow WildBots through a Focus. The extension reads
-only the avatar pictures the app keeps in the App Group per account and never
-holds a sign-in token. It waits for iOS to record the message donation before
-showing the notification. A portrait avatar shows the assistant's initials. A
-notification for an account not signed in on the device stays as sent, and
-signing out deletes that account's pictures and donated messages. Digests and
-host alerts have no assistant and stay as sent. `botId`, `account` and
-`mutable-content` are dropped before the alert itself would exceed APNs' limit.
-
-| Notification                                         | `aps.category` | Extra fields       |
-| ---------------------------------------------------- | -------------- | ------------------ |
-| Finished reply in a one-to-one chat                  | `REPLY`        | `botId`, `account` |
-| Routine results, failures and other assistant alerts | none           | `botId`, `account` |
-| Digests and host alerts                              | none           | none               |
-
-`REPLY` offers a Reply text field. It opens the app and adds the text to that assistant's
-draft for review. While a send to that assistant is unsettled, the text waits, as
-Share inbox items do. It is never sent for the person.
-
-Grouping and actions are optional: when they would push the payload past 4000
-bytes, the actions go first, then the grouping. IDs over 200 bytes get neither.
-
-### Badge
-
-Each alert sets `aps.badge` to the person's badge count when the server can read
-the roster; without one, the badge is left as it was. The count is the number
-of assistants they can see that show the unread mark, plus those waiting on an
-approval, a question or a secure request, each counted once. The notification being
-delivered counts too: an approval as a decision, other news as unread in a chat
-they have opened before. An approval the person was notified about keeps counting,
-even while the roster shows the assistant idle, until someone decides it in the
-app, its own run finishes, fails or is interrupted, or the open requests of the
-session that raised it no longer hold it. Another run or session on the same
-assistant, such as a routine, does not settle it. The server compares open requests whenever it reads the conversation
-and, a few assistants at a time, about once a minute in the background, and
-credits nobody with a decision made outside the app. Approvals count for a day at
-most. `src/shared/unread.ts` holds the rule, which iOS mirrors in `UnreadChats`. The read-elsewhere clear push carries the new count as `badge`
-beside `aps`, since a background push's `aps` may hold only `content-available`,
-and the server follows it with a silent alert push, `{ "aps": { "badge": N } }` at
-priority 5, which iOS applies even while the app is closed.
-
-### Web Push
-
-Web Push payloads carry `title`, `body`, `url`, `tag`, `kind`, `botId`, and `badge` as above.
-The service worker (`scripts/service-worker.js`) displays the notification with `data.url`
-restricted to same-origin app routes (`/?bot=...`, optional `&routine=...`, or `/?view=today`),
-sets the app badge from `badge` (or clears it at 0), and on notification click focuses an open
-app window via `OPEN_CHAT` or opens a new window at `data.url`.
-
-### Chat presence
-
-| Route                        | Body                                                                            |
-| ---------------------------- | ------------------------------------------------------------------------------- |
-| `PUT /api/bots/:id/presence` | `{ "client": "DEVICE_OR_TAB_ID", "state": "active" }`; returns `{ "ok": true }` |
-
-While a chat is on screen, uncovered by a sheet, and the app is active, send
-`active` every 15 seconds with the push `deviceId` as `client`. Send `left` when
-the chat leaves the screen, a sheet covers it, or the app leaves the foreground.
-Send one report at a time so they arrive in order. `idle` ends presence without marking the chat
-read; the web sends it after five minutes without input. The server treats a
-client as gone 45 seconds after its last beat.
-
-No device gets a notification for a chat its person has open on any client, or
-read on any client after the event happened. That includes retries to an endpoint
-that failed earlier. Routine results and security alerts always notify. After a
-chat is read, the worker sends each other iOS device that received its
-notifications one background push, `apns-push-type: background` at priority 5:
-`{ "aps": { "content-available": 1 }, "clear": { "tags": ["TAG"] } }`. It names
-the read notifications by their `tag`, newest first and within 4KB, so a clear
-that arrives late never removes a newer unread one. The app removes those. iOS
-throttles background pushes and drops them for an app the person force-quit, so
-the app also clears a chat's notifications when it opens. Browsers get no clearing
-push: Safari revokes a Web Push subscription after three pushes that show no
-notification. A browser closes its own notifications for a chat when it opens.
+- **Payload and actions:** `aps.thread-id` = `botId`; `apns-collapse-id` = `tag` (or base64url
+  SHA-256 if >64 chars/non-ASCII); `aps.filter-criteria` = `botId` or `"household"`; assistant
+  alerts carry `account` (first 16 hex chars of SHA-256 of `wildbots-account:<userId>`), `botId`,
+  and `aps.mutable-content: 1` for the Notification Service Extension (reads App Group avatars only,
+  never tokens); finished 1:1 replies set `aps.category: "REPLY"` (draft-only reply action). Drop
+  order above 4,000 bytes: actions, then grouping/filter/mutable fields (omitted for IDs >200
+  bytes).
+- **Badge and Web Push:** `aps.badge` counts visible unread chats plus chats with pending decisions
+  (`src/shared/unread.ts`, mirrored by iOS `UnreadChats`). Read-elsewhere clears send a background
+  push (`clear.tags` + `badge`) followed by a silent `{ "aps": { "badge": N } }` alert at priority 5. Web Push uses `POST /api/push/subscriptions`, `POST /api/push/subscriptions/status`,
+  `DELETE /api/push/subscriptions`, `POST /api/push/test`, and `scripts/service-worker.js`
+  (`OPEN_CHAT` window focus).
+- **Chat presence:** `PUT /api/bots/:id/presence` (`{ "client", "state": "active" | "left" | "idle" }`)
+  every 15 s while a chat is visible and active (`idle` after 5 min inactive without marking read;
+  server expires presence after 45 s). Open or already-read chats silence notifications everywhere
+  (except routine results and security alerts) and trigger iOS background `clear.tags` pushes.
 
 ### Device activity
 
-Notifications go only to the devices their person is using now. A device is one
-installation, named by a **device ID**: a lowercase UUID chosen once and kept across
-sign-ins. iOS uses the push `deviceId` it registers with `PUT /api/native/push/device`,
-one per install. The web keeps one per browser profile in local storage, shared by its
-tabs, and attaches it to its Web Push subscription with `deviceId` on
-`POST /api/push/subscriptions` or `POST /api/push/subscriptions/status`. The server
-accepts upper case and stores lower case. A registration without `deviceId` clears any
-earlier one for that endpoint.
+Notifications route only to the signed-in person's active devices. Each installation generates a
+persistent lowercase UUID **device ID** (iOS uses its push `deviceId`; web stores one per browser
+profile and attaches it via `POST /api/push/subscriptions` or `/api/push/subscriptions/status`).
+Signing into a browser profile whose Web Push endpoint and matching `keys` belonged to a prior
+member takes over that subscription (`409` if `keys` differ).
 
-A Web Push endpoint names one browser profile, which has one session. When a member's session
-lapses there, the browser still holds that member's subscription and nothing can remove it. The
-next member to sign in and `POST /api/push/subscriptions` with the same endpoint and the same
-`keys` takes it over: the server moves the row and its device label to them, and the earlier
-member is sent nothing through it. A request with another member's endpoint and different keys
-answers 409, so knowing an endpoint is not enough to silence its holder.
+| Route                       | Body                                                                                                              |
+| --------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| `PUT /api/devices/activity` | `{ "deviceId": "UUID", "state": "active", "idleMs": 0..299999 }` or `{ "deviceId": "UUID", "state": "inactive" }` |
 
-| Route                       | Body                                                                                                                                   |
-| --------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
-| `PUT /api/devices/activity` | `{ "deviceId": "UUID", "state": "active", "idleMs": 1200 }` or `{ "deviceId": "UUID", "state": "inactive" }`; returns `{ "ok": true }` |
+Send `active` every 15 s while foreground/focused and touched within 5 minutes, computing `idleMs`
+at send time (at most one request in flight plus one queued latest); send `inactive` on hide, blur,
+5-minute idle, sign-out, or account switch. A device is active while its heartbeat is <45 s old,
+input <5 min old, and session signed in. Another account's `active` report for the same `deviceId`
+returns `409` until the prior session signs out or expires.
 
-While the app is in the foreground (iOS) or the window is visible and focused (web),
-and the person touched it in the last five minutes, send `active` every 15 seconds on
-any screen, with `idleMs` the milliseconds since their last input, below 300000. Send
-`inactive` when that stops: the app leaves the foreground, the window loses focus or
-hides, five minutes pass without input, or the account signs out or switches. Send one
-report at a time and keep at most one waiting, the latest; work out its state and
-`idleMs` only as it goes, so a slow server never receives an old `active` after the
-device was left. The server answers 400 for a device ID that is not a UUID, a missing
-or unknown `state`, `idleMs` that is not a whole number from 0 to 299999, or any other
-field. A server from before device activity answers 404; one from before device IDs
-refuses `deviceId` on the status route with 400, so ask again without it.
-
-A device counts as in use while its last beat is under 45 seconds old, its last input
-under five minutes old, and the session that sent it is still signed in. Signing out
-ends it at once. A device ID belongs to one account at a time: the account whose
-signed-in session last reported it. Push registrations name a device but never hold one,
-so a stale or mistaken label only affects routing. Another account's `active` report for it is refused
-with 409 and `{ "error": "This device is signed in to another household member. Sign
-out there first." }` until that session signs out or expires, as switching accounts
-on the device does. An `inactive` report keeps the account's hold, and one account's
-`inactive` never ends another's.
-
-The device ID is a random installation UUID kept on-device and never returned to other accounts;
-no separate installation credential is issued, and alerts always remain scoped to their owner.
-
-When the person has a device in use that can receive the notification (an iOS device
-registered for push, or a browser subscription that named its device), only those get
-the alert. Each other iOS device gets the badge alone, `{ "aps": { "badge": N } }` at
-priority 5, and its later read-elsewhere clears lower that badge. Other browsers get
-nothing: Web Push cannot set a badge without showing a notification, so a browser left
-quiet updates its badge when it next opens the app. When no device is in use, or none of
-those in use could take it (no subscription, permission removed, an endpoint the push
-service reports gone, or a failed send), every device gets the alert as before. Security
-alerts always reach every device. A chat open on any device still silences that chat's
-notifications everywhere.
-
-Clients that send no device ID are never marked in use and still receive alerts unless another
-device is active.
-
-Configure `APNS_TEAM_ID`, `APNS_KEY_ID`, `APNS_TOPIC`, `APNS_PRIVATE_KEY_FILE`, and
-`APNS_ENVIRONMENT` together. `APNS_TOPIC` is the app's actual bundle ID.
-`APNS_PRIVATE_KEY_FILE` points to a private server file containing the Apple
-P-256 signing key. No keys or credentials ship in the iOS app. The server uses
-cached ES256 provider tokens, HTTP/2 over TLS, alert push type, bounded 4KB JSON
-payloads, and a 15-second request timeout.
-
-Physical device delivery requires an Apple developer team, matching signed push entitlement,
-real APNs signing key, notification permission, and a current device registration.
+When any active device can receive notifications, only active devices get alerts (other iOS devices
+get a priority-5 badge-only push; other browsers wait until next open). When no active device can
+receive, every device gets the alert; security alerts always go to every device. Configure
+`APNS_TEAM_ID`, `APNS_KEY_ID`, `APNS_TOPIC`, `APNS_PRIVATE_KEY_FILE`, and `APNS_ENVIRONMENT`
+together (ES256 cached tokens, HTTP/2 over TLS, 4 KB max payload, 15 s timeout).
 
 ## Shared computer
 
-The iOS app shows the shared desktop in a `WKWebView` without a web session:
+Native desktop streaming uses a nonpersistent `WKWebView` without a web session (see
+[Shared computer](SharedComputer.md)):
 
-1. `POST /api/computer/desktop` with the bearer token and `{}`, or
-   `{ "viewerId": "ID" }` to keep the same attachment identity on reconnect,
-   returns `{ "path": "/api/computer/desktop/ws?ticket=TICKET", "expiresAt": "...", "viewerId": "ID" }`.
-   The ticket works once, within 30 seconds.
-2. Load `ORIGIN/native/computer#path=ENCODED_PATH&control=0`. The page connects to
-   the ticketed WebSocket, full screen and scaled to fit, watch-only. Its socket
-   carries no bearer token or cookie: a ticket issued to a native session is
-   accepted on its own from the app's Origin, and the stream ends when that native
-   session ends.
-3. `POST /api/computer/control` with the bearer token and
-   `{ "action": "take" | "release", "viewerId": "ID" }` returns the computer status.
-   After a successful take, set `control=1` in the hash; set it back to 0 after
-   handing back or on any failure. Changing only `control` switches input without
-   reconnecting. A new `path` reconnects with that ticket.
-4. The page reports to the `computer` script message handler, when present, with
-   `{ "type": "connected" }`, `{ "type": "disconnected", "reason": "closed" | "lost" }`
-   or `{ "type": "failed", "reason": "invalid_ticket" | "viewer_unavailable" | "rejected" }`.
-   On disconnect, request a fresh ticket with the same `viewerId` and set the new
-   path. The page also sets `data-state` on its root element and announces the
-   state in a status line.
-
-The page accepts only a desktop ticket path. It is served with the app's content
-security policy and needs no bearer token.
+1. `POST /api/computer/desktop` (`{ viewerId? }`) returns a single-use 30 s ticket
+   `{ path: "/api/computer/desktop/ws?ticket=...", expiresAt, viewerId }`.
+2. Load `ORIGIN/native/computer#path=ENCODED_PATH&control=0`. The socket requires no bearer token
+   or cookie and closes when the issuing native session ends.
+3. `POST /api/computer/control` (`{ action: "take" | "release", viewerId }`) toggles control;
+   update `control=1` or `0` in the fragment without reconnecting, or supply a new `path` to
+   reconnect.
+4. The `computer` script message handler receives `{ type: "connected" }`,
+   `{ type: "disconnected", reason: "closed" | "lost" }`, or
+   `{ type: "failed", reason: "invalid_ticket" | "viewer_unavailable" | "rejected" }`.
 
 ### Confirming it's you
 
-The system terminal needs a confirmation from the last 2 hours, as on the web. A
-signed-in app confirms with the sign-in flow above:
-
-1. Open the `ASWebAuthenticationSession` at
-   `/native/sign-in?state=STATE&code_challenge=CHALLENGE&code_challenge_method=S256&purpose=confirm`
-   with a fresh state and PKCE verifier. `purpose=confirm` only changes the page's
-   heading to "Confirm it's you" and asks for the same household account. Any
-   other `purpose` is a 400.
-2. Take the code from the same `agentinterface://auth/callback?code=CODE&state=STATE`
-   callback, checking the state.
-3. `POST /api/auth/native/confirm` with the bearer token, no Origin header, and
-   `{ "code": "CODE", "state": "STATE", "codeVerifier": "VERIFIER" }`, validated
-   as for exchange. It spends the code and answers `{ "confirmedAt": "ISO8601" }`.
-   The session keeps the later of this and any earlier confirmation.
-
-Failures leave the session signed in. None of them uses `session_expired`:
-
-- 401 `{ "error": "That confirmation expired. Try again.", "code": "confirmation_expired" }`
-  for an unknown, used or expired code, or a wrong state or verifier.
-- 403 `{ "error": "Use the same Google account you signed in with." }` when the
-  code belongs to another household member. The code is spent.
-- 401 `{ "error": "That confirmation is too old. Try again.", "code": "confirmation_expired" }`
-  when the Google credential behind the code is more than 10 minutes old or has
-  no issue time.
-- 403 `{ "error": "Confirm your identity in the iOS app." }` for a browser session.
+Opening the system terminal requires confirmation within the last 2 hours. Re-run the sign-in flow
+with `purpose=confirm` (`/native/sign-in?...&purpose=confirm`; any other `purpose` returns `400`)
+and exchange the callback via `POST /api/auth/native/confirm` (bearer token, no `Origin`,
+`{ code, state, codeVerifier }`) -> `{ confirmedAt }`. Failures leave the session signed in:
+`401 confirmation_expired` (invalid/used/expired code or Google credential >10 min old / missing
+`iat`) or `403` (different household member or browser session).
 
 ### System terminal
 
-`GET /api/computer` reports `terminal: { "available", "target", "reason"?, "confirmationRequired"? }`.
-Only terminal administrators get `available: true`; everyone else gets the reason.
-`confirmationRequired: true` means the session has no confirmation from the last
-2 hours; confirm it first.
+`GET /api/computer` reports `terminal: { available, target, reason?, confirmationRequired? }`.
 
-1. `POST /api/computer/terminal` with the bearer token and `{}` returns
-   `{ "path": "/api/computer/terminal/ws?ticket=TICKET", "expiresAt": "...", "sessionId": "ID", "target": "..." }`.
-   The ticket works once, within 30 seconds, and only for the terminal socket. Without
-   a recent confirmation the answer is 401
-   `{ "error": "Confirm it's you to open the terminal.", "code": "reauthentication_required" }`;
-   confirm and try again. A non-administrator gets 403, a turned-off or unavailable
-   terminal 403 or 409 with the reason, and maintenance 409.
-2. Load `ORIGIN/native/terminal#path=ENCODED_PATH`. The page connects to the ticketed
-   WebSocket with no bearer token or cookie, as the desktop page does: a terminal
-   ticket issued to a native session is accepted on its own from the app's Origin.
-   The connection ends when that native session ends. A new `path` reconnects with
-   that ticket.
-3. `POST /api/computer/terminal/end` with the bearer token and `{ "sessionId": "ID" }`
-   ends the member's own shell and answers `{ "ok": true }`.
+1. `POST /api/computer/terminal` (`{}`) returns a single-use 30 s ticket
+   `{ path: "/api/computer/terminal/ws?ticket=...", expiresAt, sessionId, target }` (or
+   `401 reauthentication_required` if confirmation >2 h old, `403` for non-admin, `409` if
+   unavailable/maintenance).
+2. Load `ORIGIN/native/terminal#path=ENCODED_PATH` (socket closes when the native session ends).
+3. `POST /api/computer/terminal/end` (`{ sessionId }`) ends the caller's shell.
 
-The page reports to the `terminal` script message handler with:
-
-- `{ "type": "connected" }` once the shell is attached.
-- `{ "type": "disconnected", "reason": "closed" | "lost" }` when the connection ends
-  without the shell ending. Request a fresh ticket and set the new path.
-- `{ "type": "failed", "reason": "invalid_ticket" | "viewer_unavailable" }` for a path
-  that is not a terminal ticket or an emulator that could not load.
-- `{ "type": "ended" }` when the shell exited. Offer to start a new one.
-- `{ "type": "error", "message": "..." }` with the server's words, such as the
-  maintenance pause. The connection stays open.
-- `{ "type": "focus" }` when the person taps the terminal. Show the app's keyboard.
-
-The page never raises the web keyboard, so iOS smart quotes and autocorrect never
-reach the shell. The app types with its own keyboard through two functions, each
-returning whether it sent anything; both send nothing unless the shell is connected:
-
-- `terminalInput({ "text": "..." })` types text, with line breaks as Return.
-  `terminalInput({ "key": NAME })` presses one of `enter`, `tab`, `backspace`,
-  `escape`, `delete`, `left`, `up`, `right`, `down`, `home`, `end`, `pageUp` or
-  `pageDown`, using application cursor keys when the running program asks for them.
-  Add `"control": true` to text of one letter, `@`, `[`, `\`, `]`, `^`, `_` or a space
-  to send its control character, so `{ "text": "c", "control": true }` is Control-C.
-  Control with a key, or with longer text, sends them unchanged.
-- `terminalPaste(text)` pastes up to 8,192 characters through the terminal, bracketed
-  when the shell asked for it, so a pasted command waits for Return.
-
-The page fits the shell to the web view and sends the size on connect and on every
-size change. A finger drag scrolls as a mouse wheel does. The page sets `data-state`
-on its root element and announces the state in a status line.
+The `terminal` script message handler receives `connected`, `disconnected` (`closed` | `lost`),
+`failed` (`invalid_ticket` | `viewer_unavailable`), `ended`, `error` (`message`), and `focus`.
+The page never raises the web keyboard; iOS drives input via `terminalInput({ text, control? })` /
+`terminalInput({ key })` (`enter`, `tab`, `backspace`, `escape`, `delete`, `left`, `up`, `right`,
+`down`, `home`, `end`, `pageUp`, `pageDown`) and `terminalPaste(text)` (up to 8,192 chars,
+bracketed when requested).
 
 ### Handoff requests
 
-An assistant's request to take over the computer arrives in a conversation's
-`attention` with `kind: "computer"` and
-`computer: { "epoch", "sessionId", "reason", "whatToDo" }`. `reason` and
-`whatToDo` are the assistant's own words, at most 200 and 300 characters. Take
-over uses the steps above; the server answers the request when the person who took
-control hands back, so the client sends nothing extra. For **Not now**, call
-`POST /api/bots/:id/computer-handoffs/:requestId` with
-`{ "decision": "decline", "epoch": "...", "sessionId": "..." }`. It answers
-`{ "status": "ok" }`, or `{ "status": "expired" }` when the request already
-closed, and 409 when the binding no longer matches the assistant's conversation.
+Computer handoff cards arrive in `attention` (`kind: "computer"`, `{ epoch, sessionId, reason,
+whatToDo }`). Taking over and handing back resolves the request automatically; declining calls
+`POST /api/bots/:id/computer-handoffs/:requestId` with `{ decision: "decline", epoch, sessionId }`
+(`{ status: "ok" | "expired" }`, or `409` on binding mismatch). Sending a chat message via
+`POST /api/bots/:id/messages` closes open questions, secure requests (when sent by the requesting
+member), and handoffs after admission.
 
-A message sent with `POST /api/bots/:id/messages` while the assistant waits on a
-question, a secure request or a handoff closes those requests after the message
-is admitted, so the assistant reads it next. A login the assistant asked for by
-address stays open unless the sender is the member whose task asked for it. An
-answer that arrives after its request closed answers `{ "status": "expired" }`.
+## Crash reports, Linked Macs, Live Activity, Widgets, and Updates
 
-## Crash reports
+- **Crash reports:** `POST /api/client-errors` accepts web and iOS MetricKit diagnostics (`kind`:
+  `render` | `error` | `rejection` | `crash` | `hang`, `platform`, `message`, `stack`, `route`,
+  `release`; bounds in `CLIENT_ERROR_LIMITS` in `src/shared/api.ts`). Logged as warnings, not
+  stored; 20 reports per person per 10 minutes (`429` -> drop, do not retry). Never send tokens or
+  URL queries (`withoutUrlQueries`).
+- **Linked Macs:** `GET /api/mac/devices` and `DELETE /api/mac/devices/:id` manage linked Macs;
+  see [WildBots for Mac](MacLink.md#protocol-version-1) for enrollment and WebSocket protocol v1.
+- **Live Activity (`src/shared/live-activity.ts`):**
+  - `GET /api/native/live-activity` (`?deviceId=UUID&local=1`), `PUT /api/native/live-activity`
+    (`{ deviceId, token, botIds?, scope? }`), `DELETE /api/native/live-activity`
+    (`{ deviceId, token }`), `PUT /api/native/live-activity/start` (`{ deviceId, token, scope }`),
+    `DELETE /api/native/live-activity/start` (`{ deviceId }`).
+  - `LiveState` (`title`, `activeCount`, `attentionCount`, `updatedAt`, up to 4 `rows` ordered
+    attention -> failed/interrupted -> active -> done, Unix epoch seconds for `updatedAt`/`since`,
+    kept <3,500 JSON bytes) is both the GET response `state` and APNs `content-state`
+    (`apns-push-type: liveactivity`, topic `<APNS_TOPIC>.push-type.liveactivity`).
+  - `scope` is `base64url("<serverOrigin>|<userId>")` (`400` if mismatched). Push updates throttle
+    to 15 s (immediate on attention rise, completion, or active-count change), refresh every 5 min
+    for the 15-min `stale-date`, and `end` after grace (8-hour max disconnect hold). Dismissed
+    runs are suppressed from push-to-start until a new run begins.
+  - Stopping work: `POST /api/bots/:id/stop` accepts `{ account }` (iOS Live Activity; `409` on
+    account mismatch) or `{ runId }` (web; `409 run_changed`), or `{}` (`409 nothing_to_stop`).
+- **Widgets:** App writes a token-free App Group snapshot on refresh (stale after 30 min) and
+  clears it on sign-out/account switch. Worker checks visible rosters every 30 s and sends
+  background push `{ "aps": { "content-available": 1 }, "refresh": ["widgets"] }` at most every
+  15 min per device; iOS also schedules `dev.agentinterface.ios.widgets`. Taps open
+  `agentinterface://open?bot=ID`.
+- **Universal links and Handoff:** `GET /.well-known/apple-app-site-association` (served when APNs
+  is configured, else `404`) advertises `APNS_TEAM_ID.APNS_TOPIC` for `/?bot=ID` and
+  `/?view=today` (`applinks` and `activitycontinuation`, matching `LINK_DOMAIN` in
+  `ios/tools/generate-project.mjs`).
+- **App updates:** When both `IOS_APP_LATEST_BUILD` and `IOS_APP_UPDATE_URL` (HTTPS) are set,
+  bootstrap includes `nativeApp: { latestBuild, updateUrl }` compared against `CFBundleVersion`.
 
-While signed in, the app sends the crashes and hangs MetricKit delivers on a later launch to
-`POST /api/client-errors`, the route the web client uses for render crashes and uncaught errors.
-One request per diagnostic, with `kind` `crash` or `hang`, `platform` `ios`, a `message` naming
-the exception, signal and termination reason with the app version, a `stack` of the top frames as
-binary name and offset, `route` `/ios/crash` or `/ios/hang`, and `release` as `<version>-<build>`.
-The bounds are `CLIENT_ERROR_LIMITS` in `src/shared/api.ts`. The server logs each report as a
-`Client error` warning and stores nothing. It accepts 20 reports per person every 10 minutes and
-answers 429 beyond that: drop the report, do not retry it. Never send a token or a URL with a query.
-
-## Linked Macs
-
-`GET /api/mac/devices` lists the signed-in person's Macs linked with WildBots for
-Mac, and `DELETE /api/mac/devices/:id` revokes one, with the bearer session. The
-iOS app shows them in Settings > Macs. WildBots for Mac itself uses sign-in
-contract version 1 once, to enroll, then its own device credential. See
-[WildBots for Mac](MacLink.md#protocol-version-1).
-
-## Live Activity
-
-The app shows one aggregate Live Activity per device: the person's assistants that are
-working, waiting for them, or just finished. The server owns the content so the lock
-screen, Dynamic Island and the in-app view agree. Rows include an assistant visible to the
-signed-in person when that person sent to its current run (run participant) or follows it,
-the same rule as notifications. A private assistant appears only for its owner.
-
-| Method and route                              | Body or response                                                                                                                                                                                                                                                                                                                                            |
-| --------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET /api/native/live-activity?deviceId=UUID` | `{ "available": true, "state": ACTIVITY_STATE }`; `available` is false when APNs is not configured. The optional installation UUID restores this native session's starting grace and observed rows. `&local=1` says the app is about to start its own activity after a send, which holds pushed starts off this device for two minutes.                     |
-| `PUT /api/native/live-activity`               | `{ "deviceId": "UUID", "token": "HEX_ACTIVITY_PUSH_TOKEN", "botIds": ["kitchen"] }`; returns `{ "ok": true }`, and the next push within about five seconds replays the current state. An app launched in the background for a pushed activity adds `"scope": SCOPE`; the server answers 400 when it names another account.                                  |
-| `DELETE /api/native/live-activity`            | `{ "deviceId": "UUID", "token": "HEX_ACTIVITY_PUSH_TOKEN" }`; removes only that activity token, so late cleanup cannot remove a replacement. The app sends it when the activity is dismissed or ends. When that activity was still registered, the assistants running at the worker's next pass are not started again by push, even after a runtime outage. |
-| `PUT /api/native/live-activity/start`         | `{ "deviceId": "UUID", "token": "HEX_PUSH_TO_START_TOKEN", "scope": SCOPE }`; returns `{ "ok": true }`. Answers 400 when the scope names another account.                                                                                                                                                                                                   |
-| `DELETE /api/native/live-activity/start`      | `{ "deviceId": "UUID" }`; stops pushed starts on this device                                                                                                                                                                                                                                                                                                |
-
-`ACTIVITY_STATE` is both the response body field and the APNs `content-state`:
-
-```json
-{
-  "title": "Kitchen needs you",
-  "activeCount": 2,
-  "attentionCount": 1,
-  "updatedAt": 1760000000,
-  "rows": [
-    {
-      "botId": "kitchen",
-      "name": "Kitchen",
-      "phase": "waiting",
-      "status": "Needs you",
-      "detail": "Order groceries",
-      "since": 1759999900,
-      "color": "#1084FE"
-    }
-  ]
-}
-```
-
-- `phase` is `starting`, `thinking`, `working`, `waiting`, `blocked`, `done`, `failed` or
-  `interrupted`. Clients render an unknown phase as "Status unknown".
-- `status` is a short label of at most 24 characters. `detail` is optional, at most 80
-  characters, and comes from the current activity detail. `color` is the avatar color when
-  the assistant has a geometric or character avatar.
-- `updatedAt` and `since` are Unix epoch seconds. They are numbers, not ISO strings, because
-  ActivityKit decodes `Date` from the 2001 reference epoch.
-- At most four rows, ordered: attention (`waiting`, `blocked`), then `failed` and
-  `interrupted`, then `starting`, `thinking` and `working`, then `done`. The first row
-  drives the tint, the minimal Dynamic Island symbol and the tap target.
-- `activeCount` counts non-terminal rows, including any beyond the first four.
-
-The server retains previously observed work when its assistant disconnects or its conversation
-cannot be read, including work outside the four displayed rows. A fresh response can confirm
-completion. After eight hours continuously unknown, the server drops that hold; if no other
-work remains it removes the registration without sending a finished event. ActivityKit limits
-a Live Activity to eight hours, and the app uses a 15-minute stale date for missed updates.
-
-The first row gets a **Stop** button while the activity is current for a `thinking` or `working`
-row. It needs the phone unlocked and runs in the app, never in the widget extension. The app acts
-only when the activity's scope is the signed-in account, sending `POST /api/bots/:id/stop` with
-`{ "account": ACCOUNT }`. The server answers 409 when the account is not the signed-in
-person's, so a sign-in that changed since the app's check cannot act with another
-person's token. The chat's Stop sends an empty body, and a web client sends `{ "runId": RUN }` for the run it showed. Without a `runId` the server stops whatever is running, and answers 409 with code `nothing_to_stop` when nothing is; with one, it also answers 409 with code `run_changed` when another run is the one running, and sends no interrupt for either.
-When it does not go through, a local notification says so and opens the chat.
-
-Registration requires native bearer authentication and binds the activity token to the
-person, installation UUID and native session, like device registration. The app keeps a
-different installation UUID for each server/account so an offline sign-out cannot block
-the next person's activity. Re-registering the same session preserves its observed rows
-and starting grace; token rotation replays them. A token is 16 to
-256 bytes encoded as hex. `botIds` (at most 10) lists assistants the app just sent to: for
-two minutes, each appears as `starting` until the runtime reports it active or finished, and
-the server does not end the activity while one is still starting. Registering a new token for the same
-device replaces the previous one and replays the current state on the next push.
-Without APNs configuration, registration returns 409 and the app does not start an
-activity.
-
-The background worker pushes with `apns-push-type: liveactivity` and topic
-`APNS_TOPIC.push-type.liveactivity`:
-
-- `update` when the content changes, at most once every 15 seconds unless the attention
-  count rises, a row finishes, or the active count changes. While anything is active it
-  repeats the current state every five minutes so `stale-date` (15 minutes ahead) keeps
-  moving. Updates use priority 5; a rise in attention uses priority 10.
-- `end` at priority 10 when no row is active and the grace period has passed. The final
-  state keeps finished rows and sets `dismissal-date` five minutes ahead. The server then
-  forgets the registration.
-- Updates never carry an `alert`; ordinary notifications already announce finished work
-  and decisions.
-- Content stays below 3500 JSON bytes, leaving space for the APNs envelope. Long names
-  are shortened and excess previews or rows are omitted without changing aggregate counts.
-- A 410 or `BadDeviceToken`, `DeviceTokenNotForTopic` or `Unregistered` response removes
-  the registration. Sign-out removes it with the native session.
-
-### Starting by push
-
-On iOS 18 and later the app registers the device's push-to-start token with its
-`SCOPE`: the base64url of the server address the app uses, `|`, and the user ID,
-the same value it stores in the activity's attributes. The server checks the
-scope names the signed-in person. A token belongs to the device, so registering
-it for another account, as after an offline sign-out, takes it over. Sign-out
-removes it with the native session.
-
-When a device has no registered activity and the person's aggregate gains a
-running assistant, the worker sends `event: "start"` at priority 10 with
-`attributes-type: "AssistantsActivityAttributes"`, `attributes: { "scope": SCOPE }`,
-the current state, a `stale-date` and `input-push-token: 1`. iOS requires an
-`alert` to start an activity; it carries the title and the first row's status,
-never approval details, and no sound. iOS then wakes the app with the new
-activity's update token, which the app registers as above, and updates follow.
-This covers work that starts away from the phone, such as a routine or a message
-sent from the web. The server remembers which runs an activity on that device already
-showed: dismissing an activity keeps those runs off the Lock Screen, and a new run,
-even of the same assistant, starts it again. The record drops each run once it
-finishes.
-Rejected tokens are forgotten and failures back off as for updates.
-
-The app starts the activity in the foreground after sending a message, or on foreground
-when the state has active rows. It shows a `starting` seed row for the assistant it sent
-to, registers the push token as soon as iOS provides it, and re-registers on every
-foreground. It ends extra activities, ends its activity on sign-out or account change,
-and respects a per-device Live Activities switch in Preferences.
-
-## Widgets
-
-The widget extension never receives a sign-in token. The app writes a snapshot of the
-signed-in person's visible assistants into the shared App Group whenever the household
-refreshes, removes it on sign-out or account change, and reloads widget timelines when it
-changes. Widgets show the snapshot time and say "Open WildBots to refresh" once it is
-older than 30 minutes.
-
-While the app is closed, the background worker compares each person's visible roster
-every 30 seconds: names, states, latest messages, avatar colors and pins. When it
-changed, it sends each of their devices a background push,
-`{ "aps": { "content-available": 1 }, "refresh": ["widgets"] }` with
-`apns-push-type: background` and priority 5, at most once per device every 15 minutes.
-A change inside that window goes out when it ends. The push carries no names or
-previews. The app reads `GET /api/bootstrap?roster=lean` with its own sign-in and
-rewrites the snapshot, as it does in the foreground; an outage or a sign-in that changed
-during the read leaves the snapshot alone. iOS also runs the app's background refresh
-task, `dev.agentinterface.ios.widgets`, when it chooses. Both are best effort: iOS
-budgets background pushes and skips them for an app the person force-quit. A device
-first seen after the server starts is not woken until its person's roster next changes. Message previews are privacy-sensitive, so a locked device that
-hides widget data redacts them. A tap opens `agentinterface://open?bot=ID`, which the app
-handles exactly like a notification link to `/?bot=ID`.
-
-## Universal links and Handoff
-
-When APNs is configured, the server answers
-`GET /.well-known/apple-app-site-association` without a session. It names
-`APNS_TEAM_ID.APNS_TOPIC`, which is the app's bundle ID, for `applinks` and
-`activitycontinuation`. Only `/?bot=ID` and `/?view=today` open the app; sign-in and
-every other page stay on the web. Without APNs the route answers 404.
-
-The app lists `applinks:` and `activitycontinuation:` for the household's domain,
-set by `LINK_DOMAIN` in `ios/tools/generate-project.mjs`. A link for another server
-shows a notice instead of opening. An open chat advertises Handoff with its web link,
-`https://SERVER/?bot=ID`, so a Mac without the app opens the web client there. A device
-with the app opens it only when that link is its own server's, since another household's
-server may use the same assistant ID.
-
-## App updates
-
-The bootstrap includes `"nativeApp": { "latestBuild": 12, "updateUrl": "https://testflight.apple.com/join/CODE" }`
-when the host sets both `IOS_APP_LATEST_BUILD` and `IOS_APP_UPDATE_URL`. The app compares
-`latestBuild` with its own `CFBundleVersion` and, when it is behind, shows an update
-banner and a Preferences row whose button opens `updateUrl`. The URL must use HTTPS.
-Setting only one of the two variables is a configuration error. Raise
-`IOS_APP_LATEST_BUILD` after each distributed build.
-
-Protocol references: [Apple APNs requests](https://developer.apple.com/documentation/usernotifications/sending-notification-requests-to-apns),
+Protocol references:
+[Apple APNs requests](https://developer.apple.com/documentation/usernotifications/sending-notification-requests-to-apns),
 [Apple APNs connections](https://developer.apple.com/documentation/usernotifications/establishing-a-connection-to-apns),
 and [Google ID token verification](https://developers.google.com/identity/gsi/web/guides/verify-google-id-token).
