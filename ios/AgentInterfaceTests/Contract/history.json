@@ -1,17 +1,14 @@
 {
-  "request": "GET /api/bots/household/history/session-household?offset=0",
+  "request": "GET /api/bots/household/history/household?offset=0",
   "response": {
     "botId": "household",
-    "sessionId": "session-household",
-    "offset": 0,
-    "hasMore": true,
+    "sessionId": "household",
     "messages": [
       {
         "id": "message-user",
-        "runId": "run-dinner",
         "role": "user",
         "text": "Plan five dinners",
-        "createdAt": "2026-10-01T11:00:00.000Z",
+        "runId": "run-dinner",
         "files": [
           {
             "id": "pantry.signature",
@@ -21,18 +18,33 @@
             "url": "/api/files/pantry.signature"
           }
         ],
-        "app_sender_id": "local-two",
         "sender": {
-          "id": "local-two",
-          "name": "Local member two"
+          "id": "local-one",
+          "name": "Local member one"
+        },
+        "createdAt": "2026-10-01T11:00:00.000Z"
+      },
+      {
+        "id": "message-tool",
+        "role": "tool",
+        "text": "",
+        "runId": "run-dinner",
+        "toolName": "web_search",
+        "toolCall": {
+          "id": "call-search",
+          "name": "web_search",
+          "arguments": "{\"query\":\"easy dinners\"}",
+          "status": "completed",
+          "result": "{\"ok\":true,\"url\":\"https://recipes.example.test\"}",
+          "startedAt": "2026-10-01T11:01:00.000Z",
+          "completedAt": "2026-10-01T11:02:00.000Z"
         }
       },
       {
         "id": "message-assistant",
-        "runId": "run-dinner",
         "role": "assistant",
         "text": "Here are five dinners.\n\n```agent-ui\n{\"version\":1,\"cards\":[{\"id\":\"groceries\",\"type\":\"checklist\",\"title\":\"Groceries\",\"items\":[{\"id\":\"milk\",\"text\":\"Milk\"},{\"id\":\"basil\",\"text\":\"Basil\"}]}]}\n```",
-        "createdAt": "2026-10-01T11:05:00.000Z",
+        "runId": "run-dinner",
         "reasoning": "Balanced the week around the pantry list.",
         "files": [
           {
@@ -42,8 +54,120 @@
             "size": 18432,
             "url": "/api/files/plan.signature"
           }
-        ]
+        ],
+        "createdAt": "2026-10-01T11:05:00.000Z"
+      },
+      {
+        "id": "message-steer",
+        "role": "user",
+        "text": "Keep it vegetarian",
+        "runId": "run-dinner",
+        "steered": true,
+        "createdAt": "2026-10-01T11:06:00.000Z"
+      },
+      {
+        "id": "message-progress",
+        "role": "assistant",
+        "text": "I'll check the menu for meat first.",
+        "runId": "run-dinner",
+        "interim": true,
+        "createdAt": "2026-10-01T11:07:00.000Z"
+      },
+      {
+        "id": "harness-user-00000000-0000-4000-8000-000000000001",
+        "role": "user",
+        "text": "Plan five dinners",
+        "runId": "00000000-0000-4000-8000-000000000002",
+        "files": [
+          {
+            "id": "v2.normalized.upload.1",
+            "name": "pantry.txt",
+            "mime": "text/plain",
+            "url": "/api/files/v2.normalized.upload.1"
+          }
+        ],
+        "sender": {
+          "id": "local-one",
+          "name": "Local member one"
+        },
+        "createdAt": "2026-10-01T12:00:00.000Z"
+      },
+      {
+        "id": "harness-tool-00000000-0000-4000-8000-000000000002-call-search",
+        "role": "tool",
+        "text": "{\"ok\":true,\"url\":\"https://recipes.example.test\"}",
+        "runId": "00000000-0000-4000-8000-000000000002",
+        "toolName": "web_search",
+        "toolCall": {
+          "id": "call-search",
+          "name": "web_search",
+          "arguments": "{\"query\":\"easy dinners\"}",
+          "status": "completed",
+          "startedAt": "2026-10-01T12:00:00.000Z",
+          "result": "{\"ok\":true,\"url\":\"https://recipes.example.test\"}",
+          "completedAt": "2026-10-01T12:00:00.000Z"
+        },
+        "createdAt": "2026-10-01T12:00:00.000Z"
+      },
+      {
+        "id": "harness-tool-00000000-0000-4000-8000-000000000002-call-calendar",
+        "role": "tool",
+        "text": "Calendar access expired.",
+        "runId": "00000000-0000-4000-8000-000000000002",
+        "toolName": "calendar_read",
+        "toolCall": {
+          "id": "call-calendar",
+          "name": "calendar_read",
+          "arguments": "{}",
+          "status": "failed",
+          "startedAt": "2026-10-01T12:00:00.000Z",
+          "error": "Calendar access expired.",
+          "completedAt": "2026-10-01T12:00:00.000Z"
+        },
+        "createdAt": "2026-10-01T12:00:00.000Z"
+      },
+      {
+        "id": "harness-reply-00000000-0000-4000-8000-000000000002",
+        "role": "assistant",
+        "text": "Updated the five dinners for this week.",
+        "runId": "00000000-0000-4000-8000-000000000002",
+        "createdAt": "2026-10-01T12:00:00.000Z"
+      },
+      {
+        "id": "harness-user-00000000-0000-4000-8000-000000000003",
+        "role": "user",
+        "text": "What is in the pantry?",
+        "runId": "00000000-0000-4000-8000-000000000004",
+        "files": [],
+        "sender": {
+          "id": "local-one",
+          "name": "Local member one"
+        },
+        "createdAt": "2026-10-01T12:00:00.000Z"
+      },
+      {
+        "id": "harness-reply-00000000-0000-4000-8000-000000000004",
+        "role": "assistant",
+        "text": "We have basil and tomatoes ready.",
+        "runId": "00000000-0000-4000-8000-000000000004",
+        "createdAt": "2026-10-01T12:00:00.000Z"
+      },
+      {
+        "id": "routine-run-00000000-0000-4000-8000-000000000005",
+        "role": "assistant",
+        "text": "[Cron delivery: Morning brief]\n\nFive dinners and a grocery list.",
+        "origin": {
+          "kind": "scheduled",
+          "visibility": "conversation",
+          "name": "Morning brief",
+          "title": "Morning brief",
+          "routineId": "00000000-0000-4000-8000-000000000006",
+          "runId": "00000000-0000-4000-8000-000000000005"
+        },
+        "createdAt": "2026-10-01T12:00:00.000Z"
       }
-    ]
+    ],
+    "offset": 0,
+    "hasMore": false
   }
 }

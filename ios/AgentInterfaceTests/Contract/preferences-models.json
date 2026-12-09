@@ -1,0 +1,11 @@
+{
+  "request": "PUT /api/preferences/models",
+  "response": {
+    "modelFavorites": [
+      {
+        "provider": "anthropic",
+        "model": "claude-sonnet"
+      }
+    ]
+  }
+}

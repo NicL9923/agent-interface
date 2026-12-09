@@ -7,6 +7,35 @@
         "target": "skill",
         "itemId": "skl_00000000-0000-4000-8000-000000000002",
         "name": "meal-planning",
+        "version": 3,
+        "action": "update",
+        "status": "rejected",
+        "previous": {
+          "status": "active",
+          "text": "# Meal planning\nPlan five vegetarian dinners and check pantry staples.",
+          "title": "Meal planning",
+          "description": "Plan balanced meals."
+        },
+        "next": {
+          "status": "active",
+          "text": "# Meal planning\nOrder takeout every night.",
+          "title": "Meal planning",
+          "description": "Plan balanced meals."
+        },
+        "reason": "Alternative dinner shortcut",
+        "sourceTaskId": null,
+        "actor": "learning",
+        "createdAt": "2026-10-01T12:00:00.007Z",
+        "decidedAt": "2026-10-01T12:00:00.008Z",
+        "decidedBy": "user:local-one",
+        "undoes": null,
+        "undoneBy": null
+      },
+      {
+        "id": "srev_00000000-0000-4000-8000-000000000003",
+        "target": "skill",
+        "itemId": "skl_00000000-0000-4000-8000-000000000002",
+        "name": "meal-planning",
         "version": 2,
         "action": "update",
         "status": "applied",
@@ -14,25 +43,94 @@
           "status": "active",
           "text": "# Meal planning\nPlan five vegetarian dinners.",
           "title": "Meal planning",
-          "description": "Weekly dinner rotation."
+          "description": "Plan balanced meals."
         },
         "next": {
           "status": "active",
           "text": "# Meal planning\nPlan five vegetarian dinners and check pantry staples.",
           "title": "Meal planning",
-          "description": "Weekly dinner rotation."
+          "description": "Plan balanced meals."
         },
         "reason": "Include pantry check before building the list",
         "sourceTaskId": null,
         "actor": "learning",
-        "createdAt": "2026-10-01T12:00:00.002Z",
-        "decidedAt": "2026-10-01T12:00:00.003Z",
+        "createdAt": "2026-10-01T12:00:00.005Z",
+        "decidedAt": "2026-10-01T12:00:00.006Z",
         "decidedBy": "user:local-one",
         "undoes": null,
         "undoneBy": null
       },
       {
-        "id": "srev_00000000-0000-4000-8000-000000000003",
+        "id": "mrev_00000000-0000-4000-8000-000000000004",
+        "target": "memory",
+        "itemId": "mem_00000000-0000-4000-8000-000000000005",
+        "name": "note.prefer-local-seasonal-produce",
+        "version": 2,
+        "action": "retire",
+        "status": "applied",
+        "previous": {
+          "status": "active",
+          "text": "Prefer local seasonal produce."
+        },
+        "next": {
+          "status": "retired",
+          "text": "Prefer local seasonal produce."
+        },
+        "reason": "Deleted in memory settings.",
+        "sourceTaskId": null,
+        "actor": "human",
+        "createdAt": "2026-10-01T12:00:00.004Z",
+        "decidedAt": "2026-10-01T12:00:00.004Z",
+        "decidedBy": "human",
+        "undoes": null,
+        "undoneBy": null
+      },
+      {
+        "id": "mrev_00000000-0000-4000-8000-000000000006",
+        "target": "memory",
+        "itemId": "mem_00000000-0000-4000-8000-000000000005",
+        "name": "note.prefer-local-seasonal-produce",
+        "version": 1,
+        "action": "create",
+        "status": "applied",
+        "previous": null,
+        "next": {
+          "status": "active",
+          "text": "Prefer local seasonal produce."
+        },
+        "reason": "Added in memory settings.",
+        "sourceTaskId": null,
+        "actor": "human",
+        "createdAt": "2026-10-01T12:00:00.003Z",
+        "decidedAt": "2026-10-01T12:00:00.003Z",
+        "decidedBy": "human",
+        "undoes": null,
+        "undoneBy": null
+      },
+      {
+        "id": "mrev_00000000-0000-4000-8000-000000000007",
+        "target": "memory",
+        "itemId": "mem_00000000-0000-4000-8000-000000000008",
+        "name": "note.the-household-prefers-vegetarian",
+        "version": 1,
+        "action": "create",
+        "status": "applied",
+        "previous": null,
+        "next": {
+          "status": "active",
+          "text": "The household prefers vegetarian dinners."
+        },
+        "reason": "Added in memory settings.",
+        "sourceTaskId": null,
+        "actor": "human",
+        "createdAt": "2026-10-01T12:00:00.002Z",
+        "decidedAt": "2026-10-01T12:00:00.002Z",
+        "decidedBy": "human",
+        "undoes": null,
+        "undoneBy": null
+      },
+      {
+        "id": "srev_00000000-0000-4000-8000-000000000009",
         "target": "skill",
         "itemId": "skl_00000000-0000-4000-8000-000000000002",
         "name": "meal-planning",
@@ -44,7 +142,7 @@
           "status": "active",
           "text": "# Meal planning\nPlan five vegetarian dinners.",
           "title": "Meal planning",
-          "description": "Weekly dinner rotation."
+          "description": "Plan balanced meals."
         },
         "reason": "Seed meal planning skill",
         "sourceTaskId": null,

@@ -1,0 +1,6 @@
+{
+  "request": "PUT /api/bots/household/voice",
+  "response": {
+    "voice": "sage"
+  }
+}

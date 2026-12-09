@@ -1,23 +1,60 @@
 {
-  "request": "GET /api/search?q=dinner",
+  "request": "GET /api/search?q=dinners",
   "response": {
     "hits": [
       {
         "botId": "household",
         "botName": "Household",
-        "sessionId": "session-household",
-        "title": "Dinner planning",
-        "snippet": "Five easy dinners",
+        "sessionId": "household",
+        "title": "Household",
+        "snippet": "[Cron delivery: Morning brief] Five dinners and a grocery list.",
+        "messageId": "routine-run-00000000-0000-4000-8000-000000000001",
+        "updatedAt": "2026-10-01T12:00:00.000Z"
+      },
+      {
+        "botId": "household",
+        "botName": "Household",
+        "sessionId": "household",
+        "title": "Household",
+        "snippet": "Updated the five dinners for this week.",
+        "messageId": "harness-reply-00000000-0000-4000-8000-000000000002",
+        "updatedAt": "2026-10-01T12:00:00.000Z"
+      },
+      {
+        "botId": "household",
+        "botName": "Household",
+        "sessionId": "household",
+        "title": "Household",
+        "snippet": "Plan five dinners",
+        "messageId": "harness-user-00000000-0000-4000-8000-000000000003",
+        "updatedAt": "2026-10-01T12:00:00.000Z"
+      },
+      {
+        "botId": "household",
+        "botName": "Household",
+        "sessionId": "household",
+        "title": "Household",
+        "snippet": "Here are five dinners.",
+        "messageId": "message-assistant",
         "updatedAt": "2026-10-01T11:05:00.000Z"
       },
       {
         "botId": "household",
         "botName": "Household",
-        "sessionId": "routine:routine-morning:result-1",
-        "title": "Dinner ideas for the week",
+        "sessionId": "household",
+        "title": "Household",
+        "snippet": "Plan five dinners",
+        "messageId": "message-user",
+        "updatedAt": "2026-10-01T11:00:00.000Z"
+      },
+      {
+        "botId": "household",
+        "botName": "Household",
+        "sessionId": "routine:00000000-0000-4000-8000-000000000004:00000000-0000-4000-8000-000000000001",
+        "title": "Morning brief",
         "snippet": "Five dinners and a grocery list.",
-        "routineId": "routine-morning",
-        "resultId": "result-1"
+        "routineId": "00000000-0000-4000-8000-000000000004",
+        "resultId": "00000000-0000-4000-8000-000000000001"
       }
     ],
     "unavailableBots": ["archive"]

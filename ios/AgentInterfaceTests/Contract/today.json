@@ -3,113 +3,68 @@
   "response": {
     "upcoming": [
       {
-        "id": "routine-morning",
+        "id": "00000000-0000-4000-8000-000000000001",
         "botId": "household",
         "name": "Morning brief",
         "prompt": "Prepare a morning brief.",
         "schedule": "0 7 * * *",
         "enabled": true,
-        "recipientIds": ["local-one"],
+        "model": null,
+        "provider": null,
         "timezone": "America/Chicago",
         "quietHours": {
           "start": "22:00",
           "end": "07:00"
         },
         "missedPolicy": "skip",
-        "nextRunAt": "2026-10-02T07:00:00.000Z",
-        "lastRunAt": "2026-10-01T07:00:00.000Z",
-        "lastStatus": "ok",
-        "lastError": "The weather source timed out.",
-        "lastDeliveryError": "One device was offline."
+        "script": null,
+        "noAgent": false,
+        "running": false,
+        "nextRunAt": "2026-10-02T12:00:00.000Z",
+        "lastRunAt": "2026-10-01T12:00:00.000Z",
+        "lastStatus": "succeeded"
       }
     ],
     "generatedAt": "2026-10-01T12:00:00.000Z",
     "since": "2026-09-30T12:00:00.000Z",
-    "frontier": "1",
+    "frontier": "4",
     "hasMore": false,
     "items": [
+      {
+        "botId": "archive",
+        "botName": "Archive",
+        "activity": {
+          "state": "disconnected"
+        },
+        "attention": [],
+        "files": [],
+        "error": "Could not read this conversation. Open it to reconnect."
+      },
+      {
+        "botId": "garden",
+        "botName": "Garden",
+        "activity": {
+          "state": "idle"
+        },
+        "attention": [],
+        "latestMessage": {
+          "id": "harness-reply-00000000-0000-4000-8000-000000000002",
+          "text": "Checked the raised beds.",
+          "createdAt": "2026-10-01T12:00:00.000Z"
+        },
+        "files": []
+      },
       {
         "botId": "household",
         "botName": "Household",
         "activity": {
-          "state": "working",
-          "detail": "Comparing recipes",
-          "runId": "run-dinner",
-          "updatedAt": "2026-10-01T11:59:00.000Z"
+          "state": "idle"
         },
-        "attention": [
-          {
-            "id": "clarify-store",
-            "kind": "clarify",
-            "title": "Which store?",
-            "detail": "Choose where to shop this week.",
-            "questions": [
-              {
-                "id": "store",
-                "prompt": "Which store should I use?",
-                "options": ["Market", "Co-op"]
-              },
-              {
-                "id": "extras",
-                "prompt": "Anything else?",
-                "options": ["Basil (Recommended)", "Bread"],
-                "multiple": true
-              }
-            ]
-          },
-          {
-            "id": "secure-login",
-            "kind": "secure",
-            "title": "Save the grocery login",
-            "detail": "Assistant asks to save a login.",
-            "secure": {
-              "epoch": "epoch-1",
-              "sessionId": "session-household",
-              "method": "vault.save_login",
-              "origin": "https://grocer.example.test",
-              "site": "Grocer"
-            }
-          },
-          {
-            "id": "secure-code",
-            "kind": "secure",
-            "title": "Enter the code",
-            "detail": "Assistant needs a sign-in code.",
-            "secure": {
-              "epoch": "epoch-1",
-              "sessionId": "session-household",
-              "method": "vault.code",
-              "site": "Grocer",
-              "hint": "Sent to the family phone"
-            }
-          },
-          {
-            "id": "secure-secret",
-            "kind": "secure",
-            "title": "Add an API key",
-            "detail": "Assistant needs a key.",
-            "secure": {
-              "epoch": "epoch-1",
-              "sessionId": "session-household",
-              "method": "secret",
-              "envVar": "GROCER_API_KEY",
-              "prompt": "Grocer API key"
-            }
-          }
-        ],
+        "attention": [],
         "latestMessage": {
-          "id": "message-assistant",
-          "text": "Here are five dinners.\n\n```agent-ui\n{\"version\":1,\"cards\":[{\"id\":\"groceries\",\"type\":\"checklist\",\"title\":\"Groceries\",\"items\":[{\"id\":\"milk\",\"text\":\"Milk\"},{\"id\":\"basil\",\"text\":\"Basil\"}]}]}\n```",
-          "createdAt": "2026-10-01T11:05:00.000Z",
-          "files": [
-            {
-              "id": "plan.signature",
-              "name": "dinner-plan.pdf",
-              "mime": "application/pdf",
-              "size": 18432,
-              "url": "/api/files/plan.signature"
-            }
-          ]
+          "id": "routine-run-00000000-0000-4000-8000-000000000003",
+          "text": "[Cron delivery: Morning brief]\n\nFive dinners and a grocery list.",
+          "createdAt": "2026-10-01T12:00:00.000Z"
         },
         "files": [
           {
@@ -125,35 +80,52 @@
             "mime": "application/pdf",
             "size": 18432,
             "url": "/api/files/plan.signature"
+          },
+          {
+            "id": "v2.normalized.upload.1",
+            "name": "pantry.txt",
+            "mime": "text/plain",
+            "url": "/api/files/v2.normalized.upload.1"
           }
         ]
-      },
-      {
-        "botId": "garden",
-        "botName": "Garden",
-        "activity": {
-          "state": "waiting"
-        },
-        "attention": [],
-        "files": []
-      },
-      {
-        "botId": "archive",
-        "botName": "Archive",
-        "activity": {
-          "state": "disconnected"
-        },
-        "attention": [],
-        "files": [],
-        "error": "Could not read this conversation. Open it to reconnect."
       }
     ],
     "events": [
       {
+        "id": "harness:00000000-0000-4000-8000-000000000004",
+        "botId": "household",
+        "runId": "00000000-0000-4000-8000-000000000004",
+        "sessionId": "00000000-0000-4000-8000-000000000005",
+        "kind": "completed",
+        "title": "Household replied",
+        "body": "Updated the five dinners for this week.",
+        "occurredAt": "2026-10-01T12:00:00.000Z"
+      },
+      {
+        "id": "harness:00000000-0000-4000-8000-000000000002",
+        "botId": "garden",
+        "runId": "00000000-0000-4000-8000-000000000002",
+        "sessionId": "00000000-0000-4000-8000-000000000006",
+        "kind": "completed",
+        "title": "Garden replied",
+        "body": "Checked the raised beds.",
+        "occurredAt": "2026-10-01T12:00:00.000Z"
+      },
+      {
+        "id": "harness:00000000-0000-4000-8000-000000000007",
+        "botId": "household",
+        "runId": "00000000-0000-4000-8000-000000000007",
+        "sessionId": "00000000-0000-4000-8000-000000000005",
+        "kind": "completed",
+        "title": "Household replied",
+        "body": "We have basil and tomatoes ready.",
+        "occurredAt": "2026-10-01T12:00:00.000Z"
+      },
+      {
         "id": "event-dinner",
         "botId": "household",
         "runId": "run-dinner",
-        "routineId": "routine-morning",
+        "routineId": "00000000-0000-4000-8000-000000000001",
         "kind": "completed",
         "title": "Dinner plan ready",
         "body": "Five dinners and a grocery list.",

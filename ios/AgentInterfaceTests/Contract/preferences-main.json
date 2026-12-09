@@ -1,0 +1,33 @@
+{
+  "request": "PUT /api/preferences/main",
+  "response": {
+    "presentation": "advanced",
+    "theme": "dark",
+    "favorites": ["household"],
+    "modelFavorites": [
+      {
+        "provider": "anthropic",
+        "model": "claude-sonnet"
+      }
+    ],
+    "defaultBotId": "household",
+    "sections": [
+      {
+        "id": "home",
+        "name": "Home",
+        "botIds": ["household", "garden"]
+      }
+    ],
+    "followBots": ["household"],
+    "startPage": "today",
+    "chatStyle": "classic",
+    "ownBubble": "solid",
+    "notifications": {
+      "timezone": "America/Chicago",
+      "quietStart": "22:00",
+      "quietEnd": "07:00",
+      "batchMinutes": 15
+    },
+    "mainBotId": "garden"
+  }
+}

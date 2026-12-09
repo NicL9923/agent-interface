@@ -1,7 +1,7 @@
 {
   "request": "GET /api/bots/household/queue",
   "response": {
-    "conversationVersion": 1,
+    "conversationVersion": 7,
     "items": [
       {
         "id": "00000000-0000-4000-8000-000000000001",
@@ -10,9 +10,9 @@
         "senderId": "local-one",
         "senderName": "Local member one",
         "text": "Also pick up olive oil",
-        "position": 1,
+        "position": 2,
         "status": "queued",
-        "conversationVersion": 1,
+        "conversationVersion": 7,
         "createdAt": "2026-10-01T12:00:00.000Z",
         "updatedAt": 1790856000000,
         "files": [

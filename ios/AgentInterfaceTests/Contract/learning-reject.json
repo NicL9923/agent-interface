@@ -1,0 +1,34 @@
+{
+  "request": "POST /api/bots/household/learning/proposals/normalized-revision/reject",
+  "response": {
+    "revision": {
+      "id": "srev_00000000-0000-4000-8000-000000000001",
+      "target": "skill",
+      "itemId": "skl_00000000-0000-4000-8000-000000000002",
+      "name": "meal-planning",
+      "version": 3,
+      "action": "update",
+      "status": "rejected",
+      "previous": {
+        "status": "active",
+        "text": "# Meal planning\nPlan five vegetarian dinners and check pantry staples.",
+        "title": "Meal planning",
+        "description": "Plan balanced meals."
+      },
+      "next": {
+        "status": "active",
+        "text": "# Meal planning\nOrder takeout every night.",
+        "title": "Meal planning",
+        "description": "Plan balanced meals."
+      },
+      "reason": "Alternative dinner shortcut",
+      "sourceTaskId": null,
+      "actor": "learning",
+      "createdAt": "2026-10-01T12:00:00.007Z",
+      "decidedAt": "2026-10-01T12:00:00.008Z",
+      "decidedBy": "user:local-one",
+      "undoes": null,
+      "undoneBy": null
+    }
+  }
+}

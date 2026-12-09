@@ -1,5 +1,5 @@
 {
-  "request": "DELETE /api/bots/household/vault/logins/login-grocer",
+  "request": "DELETE /api/bots/household/vault/logins/vault_000000000001",
   "response": {
     "removed": true
   }

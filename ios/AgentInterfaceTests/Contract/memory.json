@@ -4,32 +4,32 @@
     "botId": "household",
     "profile": "household",
     "scope": "profile",
-    "owner": "Hermes",
-    "notice": "Hermes owns this memory.",
+    "owner": "WildBots",
     "documents": [
       {
         "target": "memory",
         "label": "Assistant memory",
-        "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "revision": "0000000000000000000000000000000000000000000000000000000000000001",
         "enabled": true,
         "entries": [
           {
-            "id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "id": "0000000000000000000000000000000000000000000000000000000000000002",
             "text": "The household prefers vegetarian dinners."
           }
         ],
-        "charLimit": 2200,
+        "charLimit": 12000,
         "charCount": 41
       },
       {
         "target": "user",
-        "label": "About you",
-        "revision": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
-        "enabled": false,
+        "label": "About the people",
+        "revision": "0000000000000000000000000000000000000000000000000000000000000003",
+        "enabled": true,
         "entries": [],
-        "charLimit": 1375,
+        "charLimit": 12000,
         "charCount": 0
       }
-    ]
+    ],
+    "notice": "Saved in WildBots for this assistant. Changes apply at the next turn without resetting chat history."
   }
 }

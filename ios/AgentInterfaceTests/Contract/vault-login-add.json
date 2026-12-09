@@ -1,6 +1,6 @@
 {
   "request": "POST /api/bots/household/vault/logins",
   "response": {
-    "id": "login-new"
+    "id": "vault_000000000001"
   }
 }

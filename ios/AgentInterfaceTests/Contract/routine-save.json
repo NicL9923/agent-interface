@@ -1,24 +1,25 @@
 {
-  "request": "PUT /api/routines/routine-morning",
+  "request": "PUT /api/routines/00000000-0000-4000-8000-000000000001",
   "response": {
-    "id": "routine-morning",
+    "id": "00000000-0000-4000-8000-000000000001",
     "botId": "household",
     "name": "Morning brief",
     "prompt": "Prepare a morning brief.",
     "schedule": "0 7 * * *",
     "enabled": true,
-    "recipientIds": ["local-one", "local-two"],
+    "model": null,
+    "provider": null,
     "timezone": "America/Chicago",
     "quietHours": {
       "start": "22:00",
       "end": "07:00"
     },
     "missedPolicy": "skip",
-    "nextRunAt": "2026-10-02T07:00:00.000Z",
-    "lastRunAt": "2026-10-01T07:00:00.000Z",
-    "lastStatus": "ok",
-    "lastError": "The weather source timed out.",
-    "lastDeliveryError": "One device was offline.",
+    "script": null,
+    "noAgent": false,
+    "running": false,
+    "nextRunAt": "2026-10-02T12:00:00.000Z",
+    "recipientIds": ["local-one", "local-two"],
     "roomIds": ["room-dinner"]
   }
 }

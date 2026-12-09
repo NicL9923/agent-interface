@@ -1,0 +1,12 @@
+{
+  "request": "GET /api/bots/household/inference",
+  "response": {
+    "reasoning": "none",
+    "speed": "normal",
+    "options": {
+      "reasoning": ["none", "low", "medium", "high"],
+      "speed": ["normal"],
+      "defaultReasoning": "medium"
+    }
+  }
+}
