@@ -179,13 +179,45 @@ describe("check-all.mjs locks, ports, counts, and battery", () => {
     }
   });
 
-  it("parses counts and formats summaries for test, build, and e2e", () => {
-    expect(
-      checkAll.formatCounts(
-        "test",
-        checkAll.parseCounts("test", " Test Files  3 passed (3)\n      Tests  12 passed (12)\n"),
-      ),
-    ).toBe("3 files, 12 tests");
+  it("parses counts and formats summaries for test, build, and e2e including skipped Vitest tests", () => {
+    const clean = checkAll.parseCounts(
+      "test",
+      " Test Files  3 passed (3)\n      Tests  12 passed (12)\n",
+    );
+    expect(clean).toEqual({
+      files: 3,
+      files_failed: 0,
+      files_skipped: 0,
+      tests: 12,
+      tests_failed: 0,
+      tests_skipped: 0,
+    });
+    expect(checkAll.formatCounts("test", clean)).toBe("3 files, 12 tests");
+
+    const withSkipped = checkAll.parseCounts(
+      "test",
+      " Test Files  1 skipped | 2 passed (3)\n      Tests  10 passed | 2 skipped (12)\n",
+    );
+    expect(withSkipped).toEqual({
+      files: 3,
+      files_failed: 0,
+      files_skipped: 1,
+      tests: 12,
+      tests_failed: 0,
+      tests_skipped: 2,
+    });
+    expect(checkAll.formatCounts("test", withSkipped)).toBe("3 files, 12 tests, 2 skipped");
+
+    const withFailedAndSkipped = checkAll.parseCounts(
+      "test",
+      " Test Files  1 failed | 2 passed (3)\n      Tests  1 failed | 9 passed | 2 skipped (12)\n",
+    );
+    expect(withFailedAndSkipped.tests_failed).toBe(1);
+    expect(withFailedAndSkipped.tests_skipped).toBe(2);
+    expect(checkAll.formatCounts("test", withFailedAndSkipped)).toBe(
+      "3 files, 12 tests, 1 failed, 2 skipped",
+    );
+
     expect(
       checkAll.formatCounts("build", checkAll.parseCounts("build", "✓ 912 modules transformed.\n")),
     ).toBe("912 modules");
@@ -264,14 +296,15 @@ if [[ "$1" == "run" ]]; then echo "  2 passed (2s)"; fi
     expect(logged).toContain("podman rm --force --ignore --time 5 check-all-webkit-");
   });
 
-  it("includes format and docs in CHECKS, covers FAST_CHECKS, and uses build:client only when typecheck is also selected", async () => {
+  it("includes format, docs, and bun in CHECKS, covers FAST_CHECKS, and uses build:client only when typecheck is also selected", async () => {
     expect(checkAll.CHECKS).toEqual([
       "typecheck",
       "lint",
       "format",
       "docs",
-      "test",
       "build",
+      "bun",
+      "test",
       "e2e",
     ]);
     for (const script of FAST_CHECKS) {
@@ -284,7 +317,7 @@ if [[ "$1" == "run" ]]; then echo "  2 passed (2s)"; fi
       "docs",
       "build",
     ]);
-    expect(checkAll.selectChecks({ skip: "e2e,test" })).toEqual([
+    expect(checkAll.selectChecks({ skip: "e2e,test,bun" })).toEqual([
       "typecheck",
       "lint",
       "format",
@@ -368,12 +401,176 @@ if [[ "$*" == *"build"* ]]; then echo "✓ 921 modules transformed."; fi
     ).toEqual([["build", "pass"]]);
 
     const logged = readFileSync(callsLog, "utf8").trim().split("\n");
-    expect(logged).toEqual([
-      "pnpm run typecheck",
-      "pnpm run format:check",
-      "pnpm run check:docs",
+    expect(logged.slice(0, 4).sort()).toEqual([
       "pnpm run build:client",
-      "pnpm run build",
+      "pnpm run check:docs",
+      "pnpm run format:check",
+      "pnpm run typecheck",
+    ]);
+    expect(logged[4]).toBe("pnpm run build");
+  });
+
+  it("runs fast checks in parallel before heavy slots", async () => {
+    const root = join(tmp, "repo-parallel");
+    const cache = join(tmp, "cache-parallel");
+    const bin = join(tmp, "bin-parallel");
+    const barrierDir = join(tmp, "barrier");
+    mkdirSync(join(root, "node_modules", ".pnpm"), { recursive: true });
+    mkdirSync(bin, { recursive: true });
+    mkdirSync(barrierDir, { recursive: true });
+
+    const lock = lockYaml({ "a@1.0.0": {} });
+    writeFileSync(join(root, "pnpm-lock.yaml"), lock, "utf8");
+    writeFileSync(join(root, "node_modules", ".pnpm", "lock.yaml"), lock, "utf8");
+
+    writeScript(
+      join(bin, "node"),
+      `#!/usr/bin/env bash
+if [[ "$*" == *"satisfiesEngine"* ]]; then
+  echo '{"ok":true,"version":"v24.22.2","range":"^24.22.2"}'
+  exit 0
+fi
+exit 97
+`,
+    );
+    // Synchronization barrier: typecheck and lint each wait for the other's marker file.
+    // Sequential execution would time out; parallel execution completes immediately.
+    writeScript(
+      join(bin, "pnpm"),
+      `#!/usr/bin/env bash
+set -euo pipefail
+BARRIER=${JSON.stringify(barrierDir)}
+if [[ "\${2:-}" == "typecheck" ]]; then
+  touch "$BARRIER/typecheck"
+  for _ in $(seq 1 50); do
+    [[ -f "$BARRIER/lint" ]] && exit 0
+    sleep 0.05
+  done
+  echo "lint did not start concurrently with typecheck" >&2
+  exit 1
+fi
+if [[ "\${2:-}" == "lint" ]]; then
+  touch "$BARRIER/lint"
+  for _ in $(seq 1 50); do
+    [[ -f "$BARRIER/typecheck" ]] && exit 0
+    sleep 0.05
+  done
+  echo "typecheck did not start concurrently with lint" >&2
+  exit 1
+fi
+echo " Test Files  1 passed (1)"
+echo "      Tests  1 passed (1)"
+`,
+    );
+
+    const env = { ...process.env, PATH: `${bin}${delimiter}/usr/bin:/bin` };
+    const { results } = await checkAll.runBattery(
+      root,
+      {
+        only: "typecheck,lint,test",
+        keepGoing: false,
+        verbose: false,
+        lockTimeout: 10,
+        checkTimeout: 10,
+      },
+      cache,
+      () => {},
+      env,
+    );
+    expect(results.map((r: { name: string; status: string }) => [r.name, r.status])).toEqual([
+      ["typecheck", "pass"],
+      ["lint", "pass"],
+      ["test", "pass"],
+    ]);
+  });
+
+  it("discovers bun from ~/.bun/bin fallback, runs build:server:bun + smoke:bun, and warns/skips when absent", async () => {
+    const root = join(tmp, "repo-bun");
+    const cache = join(tmp, "cache-bun");
+    const bin = join(tmp, "bin-bun");
+    const fakeHome = join(tmp, "home-with-bun");
+    const emptyHome = join(tmp, "home-without-bun");
+    const callsLog = join(tmp, "calls-bun.log");
+    mkdirSync(join(root, "node_modules", ".pnpm"), { recursive: true });
+    mkdirSync(bin, { recursive: true });
+    mkdirSync(join(fakeHome, ".bun", "bin"), { recursive: true });
+    mkdirSync(emptyHome, { recursive: true });
+
+    const lock = lockYaml({ "a@1.0.0": {} });
+    writeFileSync(join(root, "pnpm-lock.yaml"), lock, "utf8");
+    writeFileSync(join(root, "node_modules", ".pnpm", "lock.yaml"), lock, "utf8");
+    writeFileSync(join(root, ".bun-version"), "1.4.5\n", "utf8");
+
+    writeScript(
+      join(bin, "node"),
+      `#!/usr/bin/env bash
+if [[ "$*" == *"satisfiesEngine"* ]]; then
+  echo '{"ok":true,"version":"v24.22.2","range":"^24.22.2"}'
+  exit 0
+fi
+exit 97
+`,
+    );
+    writeScript(
+      join(bin, "pnpm"),
+      `#!/usr/bin/env bash
+echo "pnpm $* | bun=$(command -v bun || echo missing)" >> ${JSON.stringify(callsLog)}
+`,
+    );
+    writeScript(join(fakeHome, ".bun", "bin", "bun"), "#!/usr/bin/env bash\necho 1.4.5\n");
+
+    // 1. Absent from both PATH and ~/.bun/bin -> skipped + explicit warning.
+    const envMissing = { ...process.env, HOME: emptyHome, PATH: `${bin}${delimiter}/usr/bin:/bin` };
+    expect(checkAll.findBun(envMissing)).toBeNull();
+    const skippedRun = await checkAll.runBattery(
+      root,
+      { only: "bun", keepGoing: false, verbose: false, lockTimeout: 10, checkTimeout: 30 },
+      cache,
+      () => {},
+      envMissing,
+    );
+    expect(
+      skippedRun.results.map((r: { name: string; status: string }) => [r.name, r.status]),
+    ).toEqual([["bun", "skipped"]]);
+    expect(skippedRun.warnings).toEqual([
+      expect.stringContaining("bun is not on PATH or ~/.bun/bin; skipped bun validation"),
+    ]);
+    expect(skippedRun.warnings[0]).toContain("1.4.5");
+    const skippedSummary = checkAll.renderSummary(skippedRun.results, skippedRun.warnings);
+    expect(skippedSummary).toContain("SKIPPED");
+    expect(skippedSummary).toContain("0 run checks passed, 1 skipped");
+    expect(skippedSummary).toContain("warning: bun is not on PATH");
+
+    // 2. Present in ~/.bun/bin -> prepended to PATH and runs build:server:bun + smoke:bun.
+    const envFallback = {
+      ...process.env,
+      HOME: fakeHome,
+      PATH: `${bin}${delimiter}/usr/bin:/bin`,
+    };
+    const found = checkAll.findBun(envFallback);
+    expect(found).toEqual({
+      bin: join(fakeHome, ".bun", "bin", "bun"),
+      dir: join(fakeHome, ".bun", "bin"),
+      fromHomeFallback: true,
+    });
+    const fallbackRun = await checkAll.runBattery(
+      root,
+      { only: "bun", keepGoing: false, verbose: false, lockTimeout: 10, checkTimeout: 30 },
+      cache,
+      () => {},
+      envFallback,
+    );
+    expect(
+      fallbackRun.results.map((r: { name: string; status: string }) => [r.name, r.status]),
+    ).toEqual([
+      ["bun:build", "pass"],
+      ["bun:smoke", "pass"],
+    ]);
+    expect(fallbackRun.warnings).toEqual([]);
+    const logged = readFileSync(callsLog, "utf8").trim().split("\n");
+    expect(logged).toEqual([
+      `pnpm run build:server:bun | bun=${join(fakeHome, ".bun", "bin", "bun")}`,
+      `pnpm run smoke:bun | bun=${join(fakeHome, ".bun", "bin", "bun")}`,
     ]);
   });
 });
