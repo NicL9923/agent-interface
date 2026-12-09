@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useInsertionEffect, useRef } from "react";
 
 /**
  * Keyboard shortcuts in one place: the help dialog, palette hints and tooltips read the same
@@ -158,7 +158,9 @@ export type ShortcutHandlers = Partial<
  */
 export function useShortcuts(handlers: ShortcutHandlers) {
   const latest = useRef(handlers);
-  latest.current = handlers;
+  useInsertionEffect(() => {
+    latest.current = handlers;
+  });
   useEffect(() => {
     const listener = (event: KeyboardEvent) => {
       if (event.defaultPrevented) return;

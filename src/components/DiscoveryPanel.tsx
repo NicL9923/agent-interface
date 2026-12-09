@@ -108,11 +108,14 @@ export function DiscoveryPanel({
   // Each search outdates the ones before it, so a slow answer for older words never replaces newer results.
   const searchSeq = useRef(0);
   const searched = useRef("");
+  const [searchedKey, setSearchedKey] = useState("");
   const [searching, setSearching] = useState(false);
   const [searchError, setSearchError] = useState("");
   const find = useStableCallback(async (text: string, filterBot: string = botFilter) => {
     const seq = ++searchSeq.current;
-    searched.current = `${text.trim()}\0${filterBot}`;
+    const key = `${text.trim()}\0${filterBot}`;
+    searched.current = key;
+    setSearchedKey(key);
     setSearching(true);
     setSearchError("");
     try {
@@ -134,6 +137,20 @@ export function DiscoveryPanel({
       if (seq === searchSeq.current) setSearching(false);
     }
   });
+  const trimmedQuery = query.trim();
+  const [prevSearchScope, setPrevSearchScope] = useState(`${tab}\0${trimmedQuery}\0${botFilter}`);
+  const searchScope = `${tab}\0${trimmedQuery}\0${botFilter}`;
+  if (prevSearchScope !== searchScope) {
+    setPrevSearchScope(searchScope);
+    if (tab === "search" && trimmedQuery.length < SEARCH_MIN_CHARS) {
+      setSearching(false);
+      setSearchedKey("");
+      if (!trimmedQuery) {
+        setHits([]);
+        setNotice("");
+      }
+    }
+  }
   useEffect(() => {
     if (tab !== "search") return;
     const text = query.trim();
@@ -142,11 +159,6 @@ export function DiscoveryPanel({
     if (text.length < SEARCH_MIN_CHARS) {
       searchSeq.current++;
       searched.current = "";
-      setSearching(false);
-      if (!text) {
-        setHits([]);
-        setNotice("");
-      }
       return;
     }
     // Enter may already have searched these words meanwhile.
@@ -154,7 +166,7 @@ export function DiscoveryPanel({
       if (key !== searched.current) void find(text, botFilter);
     }, SEARCH_DEBOUNCE_MS);
     return () => clearTimeout(timer);
-  }, [query, botFilter, tab, find, setNotice]);
+  }, [query, botFilter, tab, find]);
   // A pointer user opens search to type. On touch, focusing would cover the page with the keyboard.
   useEffect(() => {
     if (window.matchMedia?.("(pointer: fine)").matches) searchInput.current?.focus();
@@ -172,8 +184,13 @@ export function DiscoveryPanel({
     !!hit.messageId &&
     !!hit.sessionId &&
     bootstrap.bots.find((bot) => bot.id === hit.botId)?.sessionId === hit.sessionId;
-  useEffect(() => {
+  const [prevLoadScope, setPrevLoadScope] = useState(`${tab}\0${usageDays}`);
+  const loadScope = `${tab}\0${usageDays}`;
+  if (prevLoadScope !== loadScope) {
+    setPrevLoadScope(loadScope);
     setPage(null);
+  }
+  useEffect(() => {
     void run(async ({ current }) => {
       if (tab === "saved") {
         const items = await request("GET /saved");
@@ -506,7 +523,7 @@ export function DiscoveryPanel({
               <p className="sr-only" role="status">
                 {searching
                   ? "Searching…"
-                  : searched.current && hits.length
+                  : searchedKey && hits.length
                     ? `${hits.length} ${hits.length === 1 ? "result" : "results"}`
                     : ""}
               </p>

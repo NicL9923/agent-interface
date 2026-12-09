@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useInsertionEffect, useRef, useState } from "react";
 import { ApiError, pollWhileVisible, request } from "../client-api";
 import type { RoutinePreview, RoutineRunReceipt } from "../shared/experience";
 import type { Routine } from "../shared/types";
@@ -28,9 +28,11 @@ export function RoutineSchedulePreview({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const current = useRef({ botId, schedule });
-  current.current = { botId, schedule };
   const onReadyRef = useRef(onReady);
-  onReadyRef.current = onReady;
+  useInsertionEffect(() => {
+    current.current = { botId, schedule };
+    onReadyRef.current = onReady;
+  });
   const [requested, setRequested] = useState("");
   const load = useStableCallback(async (targetSchedule: string = schedule) => {
     const trimmed = targetSchedule.trim();
@@ -130,9 +132,11 @@ export function RoutineEnhancements({
     }
   });
   const receiptRef = useRef(receipt);
-  receiptRef.current = receipt;
   const busyRef = useRef(busy);
-  busyRef.current = busy;
+  useInsertionEffect(() => {
+    receiptRef.current = receipt;
+    busyRef.current = busy;
+  });
   useEffect(() => {
     if (requestId && !receiptRef.current && !busyRef.current) void check(requestId);
   }, [requestId, check]);

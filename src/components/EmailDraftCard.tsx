@@ -26,12 +26,15 @@ const BUTTON_LINK_CLASS =
 const blank = (text: string) => !/[^ \t\r\n]/.test(text);
 /** Changed words marked in place. Screen readers hear "added" and "removed" before each change. */
 function DiffText({ parts }: { parts: DiffPart[] }) {
+  const positioned: Array<{ part: DiffPart; start: number }> = [];
   let offset = 0;
+  for (const part of parts) {
+    positioned.push({ part, start: offset });
+    offset += part.text.length;
+  }
   return (
     <>
-      {parts.map((part) => {
-        const start = offset;
-        offset += part.text.length;
+      {positioned.map(({ part, start }) => {
         const key = `${part.kind}:${start}`;
         return part.kind === "same" ? (
           <span key={key}>{part.text}</span>

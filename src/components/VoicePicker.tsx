@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useInsertionEffect, useRef, useState } from "react";
 import { request } from "../client-api";
 import type { Capability } from "../shared/types";
 import {
@@ -91,7 +91,9 @@ export function VoicePicker({
   const [provider, setProvider] = useState<TalkProvider>(() => talkProviderForVoice(voice));
   const [saving, setSaving] = useState<TalkVoice | null>(null);
   const savingRef = useRef(saving);
-  savingRef.current = saving;
+  useInsertionEffect(() => {
+    savingRef.current = saving;
+  });
   const [error, setError] = useState("");
   const preview = usePreview();
   const group = useId();

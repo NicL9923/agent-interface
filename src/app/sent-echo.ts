@@ -3,6 +3,7 @@ import type { Message, SubmissionReceipt, User } from "../shared/types";
 import { compareVersions } from "../shared/inflight";
 import { isSentCopy, sameDraft } from "./storage";
 import type { Draft, Pending, SavedConversation } from "./storage";
+import type { SubmissionMap } from "./use-submission";
 /** How long an accepted message may stay missing from a conversation that never shows its run. */
 export const ECHO_PATIENCE = 30_000;
 /**
@@ -216,25 +217,77 @@ export function nextEcho(
   if (active(conversation.activity.state)) return next.ran ? next : { ...next, ran: true };
   return next.ran || now - (next.acceptedAt ?? now) > ECHO_PATIENCE ? null : next;
 }
-type EchoInput = Parameters<typeof nextEcho>[1];
+type SingleEchoInput = Parameters<typeof nextEcho>[1];
+export type EchoInput =
+  | (SingleEchoInput & { submissions?: undefined })
+  | {
+      submissions: SubmissionMap;
+      pending?: undefined;
+      receipt?: undefined;
+      sending?: undefined;
+      conversation: SavedConversation | null;
+      sender?: Pick<User, "id" | "name">;
+      now: number;
+    };
+
+function botSubmissionOf(submissions: SubmissionMap, botId: string) {
+  const state = submissions[botId];
+  return {
+    pending: state?.kind === "sending" || state?.kind === "unconfirmed" ? state.pending : null,
+    receipt: state?.kind === "settled" ? state.receipt : null,
+    sending: state?.kind === "sending",
+  };
+}
+
 /**
- * Every echo after a change. A message Hermes accepted stays until its own copy arrives, even
+ * Every echo after a change. A message the runtime accepted stays until its own copy arrives, even
  * when another is sent meanwhile, such as guidance after a photo whose row is saved only when its
- * run ends. The same list comes back when nothing changed.
+ * run ends. When per-bot `submissions` are supplied, switching bots preserves other bots' echoes
+ * and receipts. The same list comes back when nothing changed.
  */
 export function nextEchoes(echoes: SentEcho[], input: EchoInput): SentEcho[] {
-  const { pending } = input;
-  const next = echoes.flatMap((echo) => {
-    const advanced = nextEcho(echo, {
-      ...input,
-      pending: pending?.requestId === echo.request.requestId ? pending : null,
+  let next: SentEcho[];
+  if (input.submissions) {
+    const { submissions, conversation, sender, now } = input;
+    next = echoes.flatMap((echo) => {
+      const sub = botSubmissionOf(submissions, echo.request.botId);
+      const advanced = nextEcho(echo, {
+        pending: sub.pending?.requestId === echo.request.requestId ? sub.pending : null,
+        receipt: sub.receipt,
+        sending: sub.sending,
+        conversation,
+        sender,
+        now,
+      });
+      return advanced ? [advanced] : [];
     });
-    return advanced ? [advanced] : [];
-  });
-  // A send gets one echo; once it leaves, the same pending submission never brings it back.
-  if (pending && !echoes.some((echo) => echo.request.requestId === pending.requestId)) {
-    const created = nextEcho(null, input);
-    if (created) next.push(created);
+    for (const sub of Object.values(submissions)) {
+      if (sub.kind !== "sending" && sub.kind !== "unconfirmed") continue;
+      if (echoes.some((echo) => echo.request.requestId === sub.pending.requestId)) continue;
+      const created = nextEcho(null, {
+        pending: sub.pending,
+        receipt: null,
+        sending: sub.kind === "sending",
+        conversation,
+        sender,
+        now,
+      });
+      if (created) next.push(created);
+    }
+  } else {
+    const { pending } = input;
+    next = echoes.flatMap((echo) => {
+      const advanced = nextEcho(echo, {
+        ...input,
+        pending: pending?.requestId === echo.request.requestId ? pending : null,
+      });
+      return advanced ? [advanced] : [];
+    });
+    // A send gets one echo; once it leaves, the same pending submission never brings it back.
+    if (pending && !echoes.some((echo) => echo.request.requestId === pending.requestId)) {
+      const created = nextEcho(null, input);
+      if (created) next.push(created);
+    }
   }
   return next.length === echoes.length && next.every((echo, index) => echo === echoes[index])
     ? echoes
@@ -388,32 +441,58 @@ export function nextSends(
   sends: OwnSend[],
   before: SentEcho[],
   after: SentEcho[],
-  { receipt, sender, conversation }: Pick<EchoInput, "receipt" | "sender" | "conversation">,
-): OwnSend[] {
-  let next = sends.filter((send) => send.senderId === sender?.id);
-  const echo =
-    receipt?.status === "accepted" && receipt.turn !== "none" && sender
-      ? before.find(
-          (each) => each.request.requestId === receipt.requestId && each.sender.id === sender.id,
-        )
-      : undefined;
-  if (echo && receipt && !next.some((send) => send.requestId === echo.request.requestId)) {
-    const { request, after: anchor } = echo;
-    const messageId = echo.messageId ?? receipt.messageId;
-    next = [
-      ...next,
-      {
-        requestId: request.requestId,
-        botId: request.botId,
-        senderId: echo.sender.id,
-        text: request.text,
-        after: anchor,
-        ...(messageId ? { messageId } : {}),
+  input:
+    | Pick<SingleEchoInput, "receipt" | "sender" | "conversation">
+    | {
+        submissions: SubmissionMap;
+        sender?: Pick<User, "id" | "name">;
+        conversation: SavedConversation | null;
       },
-    ];
-    const ofChat = next.filter((send) => send.botId === request.botId);
-    const dropped = new Set(ofChat.slice(0, Math.max(0, ofChat.length - OWN_SENDS_KEPT)));
-    if (dropped.size) next = next.filter((send) => !dropped.has(send));
+): OwnSend[] {
+  const { sender, conversation } = input;
+  let next = sends.filter((send) => send.senderId === sender?.id);
+  const receipts: SubmissionReceipt[] = [];
+  if ("submissions" in input && input.submissions) {
+    for (const sub of Object.values(input.submissions)) {
+      if (
+        sub.kind === "settled" &&
+        sub.receipt.status === "accepted" &&
+        sub.receipt.turn !== "none"
+      ) {
+        receipts.push(sub.receipt);
+      }
+    }
+  } else if (
+    "receipt" in input &&
+    input.receipt?.status === "accepted" &&
+    input.receipt.turn !== "none"
+  ) {
+    receipts.push(input.receipt);
+  }
+  if (sender) {
+    for (const receipt of receipts) {
+      const echo = before.find(
+        (each) => each.request.requestId === receipt.requestId && each.sender.id === sender.id,
+      );
+      if (echo && !next.some((send) => send.requestId === echo.request.requestId)) {
+        const { request, after: anchor } = echo;
+        const messageId = echo.messageId ?? receipt.messageId;
+        next = [
+          ...next,
+          {
+            requestId: request.requestId,
+            botId: request.botId,
+            senderId: echo.sender.id,
+            text: request.text,
+            after: anchor,
+            ...(messageId ? { messageId } : {}),
+          },
+        ];
+        const ofChat = next.filter((send) => send.botId === request.botId);
+        const dropped = new Set(ofChat.slice(0, Math.max(0, ofChat.length - OWN_SENDS_KEPT)));
+        if (dropped.size) next = next.filter((send) => !dropped.has(send));
+      }
+    }
   }
   if (conversation) {
     const noCopyComing = (send: OwnSend) =>
@@ -435,29 +514,45 @@ export const advance = (current: EchoState, input: EchoInput): EchoState => {
   return echoes === current.echoes && sends === current.sends ? current : { echoes, sends };
 };
 /**
- * Follows the open assistant's submissions, and keeps each echo until Hermes's copy replaces it. Also
+ * Follows submissions across assistants, and keeps each echo until the runtime's copy replaces it. Also
  * keeps the person's accepted sends, for as long as this mounted app lives (see OwnSend).
  */
-export function useSentEchoes(input: Omit<EchoInput, "now">) {
-  const { pending, receipt, sending, conversation, sender } = input;
-  const [{ echoes, sends }, setState] = useState<EchoState>({ echoes: [], sends: [] });
+export function useSentEchoes(
+  input:
+    | Omit<SingleEchoInput, "now">
+    | {
+        submissions: SubmissionMap;
+        conversation: SavedConversation | null;
+        sender?: Pick<User, "id" | "name">;
+      },
+) {
+  const { conversation, sender } = input;
+  const submissions = "submissions" in input ? input.submissions : undefined;
+  const pending = "submissions" in input ? undefined : input.pending;
+  const receipt = "submissions" in input ? undefined : input.receipt;
+  const sending = "submissions" in input ? undefined : input.sending;
+  const [{ echoes, sends, now: echoNow }, setState] = useState<EchoState & { now: number }>(() => ({
+    echoes: [],
+    sends: [],
+    now: Date.now(),
+  }));
   // Capture the anchor and account at the instant the form is sent, before its asynchronous ID or receipt.
   const beginFormSend = (botId: string, senderId: string, text: string) => {
     const anchor =
       conversation?.botId === botId
         ? conversation.messages.findLast((message) => !message.id.endsWith("-inflight"))?.id
         : undefined;
-    return (receipt: SubmissionReceipt) => {
+    return (formReceipt: SubmissionReceipt) => {
       if (
-        receipt.status !== "accepted" ||
-        receipt.turn === "none" ||
-        (receipt.text !== undefined && receipt.text !== text)
+        formReceipt.status !== "accepted" ||
+        formReceipt.turn === "none" ||
+        (formReceipt.text !== undefined && formReceipt.text !== text)
       )
         return;
       setState((current) => {
         const echo: SentEcho = {
           request: {
-            requestId: receipt.requestId,
+            requestId: formReceipt.requestId,
             botId,
             text,
             attachments: [],
@@ -469,7 +564,7 @@ export function useSentEchoes(input: Omit<EchoInput, "now">) {
           after: anchor,
         };
         const next = nextSends(current.sends, [echo], [echo], {
-          receipt,
+          receipt: formReceipt,
           sender: { id: senderId, name: "" },
           conversation: null,
         });
@@ -479,12 +574,34 @@ export function useSentEchoes(input: Omit<EchoInput, "now">) {
   };
   const step = useCallback(
     () =>
-      setState((current) =>
-        advance(current, { pending, receipt, sending, conversation, sender, now: Date.now() }),
-      ),
-    [pending, receipt, sending, conversation, sender],
+      setState((current) => {
+        const now = Date.now();
+        const next = advance(
+          current,
+          submissions
+            ? { submissions, conversation, sender, now }
+            : {
+                pending: pending ?? null,
+                receipt: receipt ?? null,
+                sending: sending ?? false,
+                conversation,
+                sender,
+                now,
+              },
+        );
+        return next === current && current.now === now ? current : { ...next, now };
+      }),
+    [submissions, pending, receipt, sending, conversation, sender],
   );
-  useEffect(step, [step]);
+  useEffect(() => {
+    let active = true;
+    queueMicrotask(() => {
+      if (active) step();
+    });
+    return () => {
+      active = false;
+    };
+  }, [step]);
   const waiting = echoes.some((echo) => echo.status === "accepted" && !echo.ran);
   // An accepted message that never shows is checked again once its patience runs out.
   useEffect(() => {
@@ -507,5 +624,5 @@ export function useSentEchoes(input: Omit<EchoInput, "now">) {
     const timer = setTimeout(step, Math.max(0, deadline - Date.now()));
     return () => clearTimeout(timer);
   }, [deadline, step]);
-  return { echoes, sends, beginFormSend };
+  return { echoes, sends, echoNow, beginFormSend };
 }

@@ -12,12 +12,13 @@ import { Icon } from "./Icon";
  */
 export function ComputerPeek({ name }: { name: string }) {
   const screen = useRef<HTMLSpanElement>(null);
-  const [state, setState] = useState<"connecting" | "live" | "gone">("connecting");
-  const [dismissed, setDismissed] = useState(false);
   const [attempt, setAttempt] = useState(0);
+  const [settled, setSettled] = useState<{ attempt: number; state: "live" | "gone" } | null>(null);
+  const [dismissed, setDismissed] = useState(false);
+  const state: "connecting" | "live" | "gone" =
+    settled?.attempt === attempt ? settled.state : "connecting";
   useEffect(() => {
     if (dismissed) return;
-    setState("connecting");
     const controller = new AbortController();
     let client: RFB | null = null;
     void (async () => {
@@ -34,11 +35,11 @@ export function ComputerPeek({ name }: { name: string }) {
         client.viewOnly = true;
         client.scaleViewport = true;
         client.resizeSession = false;
-        client.addEventListener("connect", () => setState("live"));
-        client.addEventListener("disconnect", () => setState("gone"));
-        client.addEventListener("securityfailure", () => setState("gone"));
+        client.addEventListener("connect", () => setSettled({ attempt, state: "live" }));
+        client.addEventListener("disconnect", () => setSettled({ attempt, state: "gone" }));
+        client.addEventListener("securityfailure", () => setSettled({ attempt, state: "gone" }));
       } catch {
-        if (!controller.signal.aborted) setState("gone");
+        if (!controller.signal.aborted) setSettled({ attempt, state: "gone" });
       }
     })();
     return () => {
@@ -55,7 +56,6 @@ export function ComputerPeek({ name }: { name: string }) {
           className="computer-peek-restore inline-flex min-h-10 items-center gap-1.5 rounded-full border border-line bg-raised px-3.5 py-2 text-[0.8125rem] font-semibold text-ink shadow-[0_8px_22px_#0003] hover:enabled:border-brand hover:enabled:bg-accent-soft"
           aria-label={label}
           onClick={() => {
-            setState("connecting");
             setDismissed(false);
             setAttempt((value) => value + 1);
           }}

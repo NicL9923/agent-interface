@@ -147,9 +147,10 @@ async function send<T>(path: string, init: RequestInit, retried: boolean): Promi
         remember(path, { ...cached, etag: response.headers.get("ETag"), started });
       return cached.data as T;
     }
-    let data: Record<string, any> = {};
+    let data: Record<string, unknown> = {};
     try {
-      data = body ? JSON.parse(body) : {};
+      const parsed: unknown = body ? JSON.parse(body) : {};
+      data = parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>) : {};
     } catch {
       if (response.ok)
         throw new ApiError(
@@ -158,17 +159,25 @@ async function send<T>(path: string, init: RequestInit, retried: boolean): Promi
           "INVALID_RESPONSE",
         );
     }
+    const code = typeof data.code === "string" ? data.code : undefined;
     // An assistant turned private while this read ran; the server dropped it, so read again.
-    if (get && response.status === 503 && data?.code === "assistants_changed" && !retried)
+    if (get && response.status === 503 && code === "assistants_changed" && !retried)
       return api<T>(path, init, true);
-    if (!response.ok)
+    if (!response.ok) {
+      const detail =
+        typeof data.detail === "string"
+          ? data.detail
+          : typeof data.error === "string"
+            ? data.error
+            : `Request failed (${response.status})`;
       throw new ApiError(
-        data?.detail || data?.error || `Request failed (${response.status})`,
+        detail,
         response.status,
-        data?.code,
-        data?.confirmRequired,
+        code as ErrorCode | undefined,
+        typeof data.confirmRequired === "boolean" ? data.confirmRequired : undefined,
         data,
       );
+    }
     if (get && scope === generation)
       remember(path, { etag: response.headers.get("ETag"), text: body, data, started });
     return data as T;

@@ -2,7 +2,10 @@
 import { act, createElement } from "react";
 import type { Root } from "react-dom/client";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { ProviderConnectDialog } from "../src/components/ProviderConnectDialog";
+import {
+  ProviderConnectDialog,
+  providerFlowStorageKey,
+} from "../src/components/ProviderConnectDialog";
 import { ProviderAccountsPanel } from "../src/components/ProviderAccountsPanel";
 import { api, write } from "../src/client-api";
 import type { ProviderAccountsOverview } from "../src/shared/provider-accounts";
@@ -260,6 +263,138 @@ describe("ProviderConnectDialog", () => {
     expect(container.textContent).toContain("API key");
     expect(container.textContent).not.toContain("Sign in to a separate");
     expect(container.textContent).not.toContain("Start sign-in");
+  });
+
+  it("scopes flow storage by userId, clears persisted flow on checkPending approval, and guards concurrent cancelFlow", async () => {
+    const pendingFlow = {
+      flowId: "flow-user-1",
+      kind: "device_code" as const,
+      status: "pending" as const,
+      userCode: "USER-1111",
+      url: "https://auth.openai.com/codex/device",
+      message: "Enter code.",
+      accountId: "acc-u1",
+    };
+    const keyU1 = providerFlowStorageKey("user-1", "codex");
+    const keyU2 = providerFlowStorageKey("user-2", "codex");
+    expect(keyU1).not.toBe(keyU2);
+    sessionStorage.setItem(keyU1, JSON.stringify(pendingFlow));
+
+    // User 2 must NOT see user 1's persisted flow
+    vi.mocked(api).mockResolvedValue(overview);
+    await act(async () =>
+      root.render(
+        createElement(ProviderConnectDialog, {
+          userId: "user-2",
+          harness: "codex",
+          onClose: vi.fn(),
+          onConnected: vi.fn(),
+        }),
+      ),
+    );
+    expect(container.textContent).not.toContain("USER-1111");
+
+    // User 1 sees its persisted flow, and checkPending approval clears sessionStorage
+    const onConnected = vi.fn();
+    vi.mocked(api).mockImplementation(async (path: string) =>
+      path.startsWith("/provider-accounts/flows/") ? (pendingFlow as never) : (overview as never),
+    );
+    vi.mocked(write).mockResolvedValueOnce({
+      ...overview.accounts[0],
+      id: "acc-u1",
+      state: "connected",
+    });
+    await act(async () =>
+      root.render(
+        createElement(ProviderConnectDialog, {
+          userId: "user-1",
+          harness: "codex",
+          onClose: vi.fn(),
+          onConnected,
+        }),
+      ),
+    );
+    expect(container.textContent).toContain("USER-1111");
+    await click("Refresh", container);
+    expect(onConnected).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "acc-u1", state: "connected" }),
+    );
+    expect(sessionStorage.getItem(keyU1)).toBeNull();
+
+    // Concurrent cancelFlow calls issue only one DELETE (fresh dialog mount reloads persisted flow)
+    await act(async () => root.unmount());
+    sessionStorage.setItem(keyU1, JSON.stringify(pendingFlow));
+    let resolveDelete!: () => void;
+    vi.mocked(write).mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveDelete = () => resolve({});
+        }),
+    );
+    const onClose = vi.fn();
+    await act(async () =>
+      root.render(
+        createElement(ProviderConnectDialog, {
+          userId: "user-1",
+          harness: "codex",
+          onClose,
+          onConnected: vi.fn(),
+        }),
+      ),
+    );
+    const cancelBtn = [...container.querySelectorAll("button")].find(
+      (btn) => btn.textContent?.trim() === "Cancel sign-in",
+    )!;
+    await act(async () => {
+      cancelBtn.click();
+      cancelBtn.click();
+    });
+    const deleteCalls = vi
+      .mocked(write)
+      .mock.calls.filter(
+        ([path, , method]) =>
+          path === "/provider-accounts/flows/flow-user-1" && method === "DELETE",
+      );
+    expect(deleteCalls).toHaveLength(1);
+    await act(async () => resolveDelete());
+    expect(onClose).toHaveBeenCalledOnce();
+    expect(sessionStorage.getItem(keyU1)).toBeNull();
+  });
+
+  it("resets/reloads flow when switching harness in the Provider select", async () => {
+    const claudeFlow = {
+      flowId: "flow-claude-99",
+      kind: "host_command" as const,
+      status: "pending" as const,
+      command: "claude auth login",
+      message: "Run command.",
+      accountId: "acc-claude",
+    };
+    sessionStorage.setItem(
+      providerFlowStorageKey("user-1", "claude-code"),
+      JSON.stringify(claudeFlow),
+    );
+    vi.mocked(api).mockImplementation(async (path: string) =>
+      path.startsWith("/provider-accounts/flows/") ? (claudeFlow as never) : (overview as never),
+    );
+    await act(async () =>
+      root.render(
+        createElement(ProviderConnectDialog, {
+          userId: "user-1",
+          onClose: vi.fn(),
+          onConnected: vi.fn(),
+        }),
+      ),
+    );
+    // Initially on Codex (no pending flow)
+    expect(container.textContent).not.toContain("claude auth login");
+    const select = container.querySelector<HTMLSelectElement>("select")!;
+    await act(async () => {
+      select.value = "claude-code";
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    // Switching to Claude loads Claude's persisted pending flow
+    expect(container.textContent).toContain("claude auth login");
   });
 });
 

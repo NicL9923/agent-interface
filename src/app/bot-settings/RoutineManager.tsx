@@ -67,12 +67,11 @@ export function RoutineManager({
     button?.focus({ preventScroll: true });
   }
   const editorId = useId();
-  const [focusEditor, setFocusEditor] = useState(false);
+  const [focusEditor, setFocusEditor] = useState(0);
   useEffect(() => {
     if (!focusEditor) return;
     editor.current?.scrollIntoView({ block: "start" });
     nameInput.current?.focus({ preventScroll: true });
-    setFocusEditor(false);
   }, [focusEditor]);
   const [form, setForm] = useState<Omit<Routine, "id">>({
     botId,
@@ -128,7 +127,7 @@ export function RoutineManager({
             onClick={() => {
               setEditing(null);
               setPreviewedSchedule(preset.schedule);
-              setFocusEditor(true);
+              setFocusEditor((count) => count + 1);
               setForm({
                 botId,
                 name: preset.name,
@@ -313,7 +312,7 @@ export function RoutineManager({
                 }}
                 onClick={() => {
                   setEditing(routine.id);
-                  setFocusEditor(true);
+                  setFocusEditor((count) => count + 1);
                   setPreviewedSchedule(routine.schedule);
                   setForm(routine);
                 }}

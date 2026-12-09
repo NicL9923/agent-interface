@@ -117,18 +117,23 @@ export function App() {
   const pending = changes !== shown.changes;
   useEffect(() => {
     if (!pending) return;
+    let active = true;
     const start = accountStart();
     const next = { changes, start, generation: accountGeneration() };
+    const settle = () => {
+      if (active) setShown((held) => (held.changes > next.changes ? held : next));
+    };
     if (
       start.leftAccount &&
       (location.search || location.hash || location.pathname !== "/" || depthOf(history.state) > 0)
     ) {
-      void leaveAccountEntries().then(() =>
-        setShown((held) => (held.changes > next.changes ? held : next)),
-      );
-      return;
+      void leaveAccountEntries().then(settle);
+    } else {
+      queueMicrotask(settle);
     }
-    setShown(next);
+    return () => {
+      active = false;
+    };
   }, [pending, changes]);
   if (pending) return <Connecting />;
   return <AccountApp key={shown.generation} start={shown.start.start} />;
@@ -325,7 +330,7 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
   useEffect(() => {
     if (conversationReadFailed) void refreshNow();
   }, [conversationReadFailed, refreshNow]);
-  const { pending, receipt, sending, send, retry, discard } = useSubmission({
+  const { pending, receipt, sending, submissions, send, retry, discard } = useSubmission({
     botId,
     userId,
     identityEpoch,
@@ -374,11 +379,9 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
     window.addEventListener("wildbots:computer", opened);
     return () => window.removeEventListener("wildbots:computer", opened);
   }, []);
-  // A sent message shows in the transcript at once; Send keeps spinning until Hermes answers.
-  const { echoes, sends, beginFormSend } = useSentEchoes({
-    pending,
-    receipt,
-    sending,
+  // A sent message shows in the transcript at once; Send keeps spinning until the runtime answers.
+  const { echoes, sends, echoNow, beginFormSend } = useSentEchoes({
+    submissions,
     conversation,
     sender: boot?.user,
   });
@@ -402,8 +405,9 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
   });
   const ownRows = useMemo(() => ownSentRows(sends, conversation), [sends, conversation]);
   const transcript = useMemo(() => withEchoes(conversation, echoes), [conversation, echoes]);
-  // At most one message is on its way; accepted ones read as ordinary messages.
-  const outgoing = echoes.find((echo) => echo.status !== "accepted") ?? null;
+  // At most one message is on its way per chat; accepted ones read as ordinary messages.
+  const outgoing =
+    echoes.find((echo) => echo.request.botId === botId && echo.status !== "accepted") ?? null;
   const theme = boot?.preferences.theme || "system";
   useEffect(() => {
     document.documentElement.dataset.theme = userId ? theme : "system";
@@ -938,7 +942,7 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
   const selected = boot.bots.find((bot) => bot.id === botId);
   const known: ActivityState = conversation?.activity.state || selected?.activity || "idle";
   const reported: ActivityState = connectionShown && connectionLost ? "disconnected" : known;
-  const sent = conversation?.botId === botId && awaitingTurn(echoes, conversation, Date.now());
+  const sent = conversation?.botId === botId && awaitingTurn(echoes, conversation, echoNow);
   const listed: ActivityState = sent ? "thinking" : known;
   const state: ActivityState = connectionShown ? "disconnected" : listed;
   const active = ["thinking", "working", "waiting", "blocked"].includes(reported);

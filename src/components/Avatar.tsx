@@ -66,7 +66,7 @@ export const defaultAvatar: Extract<AvatarConfig, { mode: "geometric" }> = {
 
 /**
  * A shape's outline and face. A shape this release does not have still draws, as the blob: one a
- * newer release saved, or anything else Hermes metadata holds, such as the name of a property
+ * newer release saved, or anything else assistant metadata holds, such as the name of a property
  * every object inherits.
  */
 const artOf = (shape: AvatarShape) => (Object.hasOwn(shapes, shape) ? shapes[shape] : shapes.blob);
@@ -169,28 +169,37 @@ export function Avatar({
   const statusLabel = state === "disconnected" && offline ? "Offline" : stateLabels[state];
   const owner = motionOwner(botId, name, id);
   const basePlan = ownerPlan(owner);
-  const [, setFrame] = useState(0);
-  // Mutable animation clock. Only commit-phase effects and frame callbacks write
-  // it, so an interrupted or replayed render never disturbs the running motion.
-  const motion = useRef({
+  const initialClock = {
     state,
-    since: performance.now(),
+    since: 0,
     plan: basePlan,
     elapsed: 0,
     level: 0,
     sweep: 0,
     carry: 0,
     carrySweep: 0,
-    now: performance.now(),
+    now: 0,
     prop,
-    propSince: performance.now(),
-  });
+    propSince: 0,
+  };
+  const [snapshot, setSnapshot] = useState(() => ({
+    motion: initialClock,
+    expression: expressionFor(state, 0),
+    morph: morphTargets(state),
+  }));
+  // Mutable animation clock. Only commit-phase effects and frame callbacks write
+  // it, so an interrupted or replayed render never disturbs the running motion.
+  const motion = useRef(initialClock);
   const expression = useRef<Expression>(expressionFor(state, 0));
   const morph = useRef(morphTargets(state));
   const still = reduce || !visible || avatar.mode === "portrait" || frozenStates.includes(state);
   useLayoutEffect(() => {
+    const now = performance.now();
+    if (motion.current.since === 0) {
+      motion.current = { ...motion.current, since: now, now, propSince: now };
+    }
     if (motion.current.prop === prop) return;
-    motion.current = { ...motion.current, prop, propSince: performance.now() };
+    motion.current = { ...motion.current, prop, propSince: now };
   }, [prop]);
   useLayoutEffect(() => {
     const clock = motion.current;
@@ -217,7 +226,6 @@ export function Avatar({
         carry: 0,
         carrySweep: 0,
       };
-      setFrame((f) => f + 1);
       return;
     }
     const plan = ownerPlan(owner);
@@ -249,12 +257,17 @@ export function Avatar({
             ? 0
             : 24;
       },
-      commit: () => setFrame((f) => f + 1),
+      commit: () =>
+        setSnapshot({
+          motion: motion.current,
+          expression: expression.current,
+          morph: morph.current,
+        }),
     });
   }, [state, still, size, owner]);
 
   // A state that has not committed yet renders from its first frame.
-  const clock = motion.current;
+  const clock = snapshot.motion;
   const fresh = clock.state !== state;
   const t = still || fresh ? 0 : clock.elapsed;
   const plan = still || fresh ? soloPlan : clock.plan;
@@ -265,8 +278,8 @@ export function Avatar({
     : fresh
       ? trailsAt(pose, 0, clock.level, clock.sweep)
       : trailsAt(pose, t, clock.carry, clock.carrySweep);
-  const face = expression.current;
-  const { bang } = morph.current;
+  const face = still ? expressionFor(state, Infinity) : snapshot.expression;
+  const { bang } = still ? morphTargets(state) : snapshot.morph;
   const symbolic = bang;
 
   const color = avatar.mode === "portrait" ? "#1084FE" : avatar.color;
@@ -388,7 +401,7 @@ export function Avatar({
       />
     </g>
   );
-  // A held prop pops in when Hermes starts a new kind of tool.
+  // A held prop pops in when the assistant starts a new kind of tool.
   const propAge = still ? 1 : clock.prop !== prop ? 0 : (clock.now - clock.propSince) / 1000;
   const heldProp = held && (
     <g className="avatar-prop" data-prop={held} opacity={smoothstep(propAge / 0.2)}>

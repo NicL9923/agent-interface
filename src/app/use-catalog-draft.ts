@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useInsertionEffect, useRef, useState } from "react";
 import { request } from "../client-api";
 import type { Skill } from "../shared/types";
 
@@ -33,37 +33,37 @@ export function useCatalogDraft(
 ) {
   const [items, setItems] = useState<CatalogItem[]>([]);
   const [baseline, setBaseline] = useState<string>();
-  const [status, setStatus] = useState<"loading" | "ready" | "error">();
+  const [settled, setSettled] = useState<{ key: string; status: "ready" | "error" } | null>(null);
   const [attempt, setAttempt] = useState(0);
   const staged = baseline !== undefined && enabledKey(items) !== baseline;
   const stagedNow = useRef(staged);
-  stagedNow.current = staged;
   const reportNow = useRef(report);
-  reportNow.current = report;
+  useInsertionEffect(() => {
+    stagedNow.current = staged;
+    reportNow.current = report;
+  });
+  const loadKey = botId ? `${kind}:${botId}:${attempt}` : "";
   useEffect(() => {
     if (!active || !botId) return;
     // Reloading would replace choices that are still waiting for their Save button.
-    if (stagedNow.current) {
-      setStatus("ready");
-      return;
-    }
+    if (stagedNow.current) return;
     if (!supported) return;
     const controller = new AbortController();
-    setStatus("loading");
     request(`GET /bots/:id/${kind}`, { params: { id: botId }, signal: controller.signal })
       .then((loaded) => {
         if (controller.signal.aborted) return;
         setItems(loaded);
         setBaseline(enabledKey(loaded));
-        setStatus("ready");
+        setSettled({ key: loadKey, status: "ready" });
       })
       .catch((cause) => {
         if (controller.signal.aborted) return;
         reportNow.current((cause as Error).message);
-        setStatus("error");
+        setSettled({ key: loadKey, status: "error" });
       });
     return () => controller.abort();
-  }, [kind, active, botId, supported, attempt]);
+  }, [kind, active, botId, supported, attempt, loadKey]);
+  const status = staged ? "ready" : settled?.key === loadKey ? settled.status : undefined;
   return {
     kind,
     items,

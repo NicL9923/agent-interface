@@ -1,4 +1,4 @@
-import { useId, useRef, useState, type ReactNode } from "react";
+import { useId, useInsertionEffect, useRef, useState, type ReactNode } from "react";
 import {
   avatarShapeGroups,
   type Accessory,
@@ -97,8 +97,10 @@ export function AvatarEditor({
   // portrait chosen before.
   const lastDrawn = useRef<DrawnAvatar>(drawn ?? defaultAvatar);
   const lastPortrait = useRef(avatar.mode === "portrait" ? avatar : null);
-  if (drawn) lastDrawn.current = drawn;
-  if (avatar.mode === "portrait" && avatar.src) lastPortrait.current = avatar;
+  useInsertionEffect(() => {
+    if (drawn) lastDrawn.current = drawn;
+    if (avatar.mode === "portrait" && avatar.src) lastPortrait.current = avatar;
+  });
   const switchMode = (mode: AvatarConfig["mode"]) => {
     if (mode === avatar.mode) return;
     if (mode === "geometric") onChange(lastDrawn.current);

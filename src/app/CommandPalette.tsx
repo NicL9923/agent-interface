@@ -443,7 +443,6 @@ export function CommandPalette({
   ]);
   const searching = !!query.trim();
   const results = useMemo(() => rankItems(query, commands), [query, commands]);
-  useEffect(() => setActive(0), [query]);
   const current = results[Math.min(active, results.length - 1)];
   const optionId = (command: Command) => `${listId}-${command.id.replace(/[^\w-]/g, "_")}`;
   const currentOptionId = current ? optionId(current) : undefined;
@@ -534,7 +533,10 @@ export function CommandPalette({
           maxLength={200}
           autoComplete="off"
           spellCheck={false}
-          onChange={(event) => setQuery(event.target.value)}
+          onChange={(event) => {
+            setQuery(event.target.value);
+            setActive(0);
+          }}
           onKeyDown={(event) => {
             if (imeKey(event.nativeEvent)) return;
             if (event.key === "ArrowDown" || event.key === "ArrowUp") {

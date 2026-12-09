@@ -1,7 +1,14 @@
 // @vitest-environment jsdom
 import { act, createElement, useRef } from "react";
-import { expect, it, vi } from "vitest";
-import { useSubmission } from "../src/app/use-submission";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  IDLE_SUBMISSION,
+  transitionSubmission,
+  useSubmission,
+  type SubmissionMap,
+} from "../src/app/use-submission";
+import { ownSentRows, useSentEchoes } from "../src/app/sent-echo";
+import type { Pending, SavedConversation } from "../src/app/storage";
 import { request } from "../src/client-api";
 import { mountRoot } from "./ui-harness";
 import type { SubmissionReceipt } from "../src/shared/types";
@@ -10,6 +17,105 @@ vi.mock("../src/client-api", async (original) => ({
   ...(await original<object>()),
   request: vi.fn(),
 }));
+
+beforeEach(() => {
+  vi.clearAllMocks();
+});
+
+describe("transitionSubmission", () => {
+  const pendingFor = (botId: string, requestId: string): Pending => ({
+    requestId,
+    botId,
+    text: `Hello ${botId}`,
+    attachments: [],
+    reviewedInterruption: false,
+  });
+
+  it("tracks independent bot states across switches, settlement, failure, and hydration", () => {
+    const reqA = pendingFor("a", "req-a");
+    const reqB = pendingFor("b", "req-b");
+    let state: SubmissionMap = {};
+
+    // Start Bot A send
+    state = transitionSubmission(state, { type: "start", request: reqA });
+    expect(state.a).toEqual({ kind: "sending", pending: reqA });
+
+    // Hydrating Bot B with nothing does not disturb Bot A
+    state = transitionSubmission(state, { type: "hydrate", botId: "b", pending: null });
+    expect(state.a).toEqual({ kind: "sending", pending: reqA });
+
+    // Hydrating Bot A while sending does not downgrade it to unconfirmed
+    state = transitionSubmission(state, { type: "hydrate", botId: "a", pending: reqA });
+    expect(state.a).toEqual({ kind: "sending", pending: reqA });
+
+    // Start Bot B while Bot A is still in flight
+    state = transitionSubmission(state, { type: "start", request: reqB });
+    expect(state.a).toEqual({ kind: "sending", pending: reqA });
+    expect(state.b).toEqual({ kind: "sending", pending: reqB });
+
+    // Stale requestId settlement is ignored
+    const beforeStale = state;
+    state = transitionSubmission(state, {
+      type: "settle",
+      botId: "a",
+      requestId: "stale-id",
+      receipt: { requestId: "stale-id", status: "accepted" },
+    });
+    expect(state).toBe(beforeStale);
+
+    // Bot A settles while Bot B is still sending
+    const receiptA: SubmissionReceipt = {
+      requestId: "req-a",
+      status: "accepted",
+      messageId: "msg-a",
+    };
+    state = transitionSubmission(state, {
+      type: "settle",
+      botId: "a",
+      requestId: "req-a",
+      receipt: receiptA,
+    });
+    expect(state.a).toEqual({ kind: "settled", receipt: receiptA });
+    expect(state.b).toEqual({ kind: "sending", pending: reqB });
+
+    // Bot B fails transiently -> becomes unconfirmed, then can be discarded
+    state = transitionSubmission(state, {
+      type: "fail",
+      botId: "b",
+      requestId: "req-b",
+      refused: false,
+    });
+    expect(state.b).toEqual({ kind: "unconfirmed", pending: reqB });
+    state = transitionSubmission(state, { type: "discard", botId: "b" });
+    expect(state.b).toEqual(IDLE_SUBMISSION);
+
+    // Refused (4xx) returns immediately to idle
+    const reqC = pendingFor("c", "req-c");
+    state = transitionSubmission(state, { type: "start", request: reqC });
+    state = transitionSubmission(state, {
+      type: "fail",
+      botId: "c",
+      requestId: "req-c",
+      refused: true,
+    });
+    expect(state.c).toEqual(IDLE_SUBMISSION);
+
+    // Uncertain receipt transitions sending -> unconfirmed
+    const reqD = pendingFor("d", "req-d");
+    state = transitionSubmission(state, { type: "start", request: reqD });
+    state = transitionSubmission(state, {
+      type: "settle",
+      botId: "d",
+      requestId: "req-d",
+      receipt: { requestId: "req-d", status: "uncertain" },
+    });
+    expect(state.d).toEqual({ kind: "unconfirmed", pending: reqD });
+
+    // Reset clears all bots
+    state = transitionSubmission(state, { type: "reset" });
+    expect(state).toEqual({});
+  });
+});
 
 it("tracks two assistants independently and ignores an earlier send finishing during a later one", async () => {
   const completions = new Map<string, (receipt: SubmissionReceipt) => void>();
@@ -67,4 +173,164 @@ it("tracks two assistants independently and ignores an earlier send finishing du
   expect(submission.sending).toBe(false);
   expect(submission.pending).toBeNull();
   expect(errors.mock.calls.filter(([message]) => message)).toEqual([]);
+});
+
+it("rapid double-click send() in a single tick issues only one POST", async () => {
+  let resolvePost!: (receipt: SubmissionReceipt) => void;
+  vi.mocked(request).mockImplementation((route, options) => {
+    if (route === "POST /bots/:id/messages") {
+      const body = options!.body as unknown as { requestId: string };
+      return new Promise((resolve) => {
+        resolvePost = (receipt) => resolve({ ...receipt, requestId: body.requestId } as never);
+      }) as never;
+    }
+    throw new Error(`Unexpected request: ${String(route)}`);
+  });
+  let submission!: ReturnType<typeof useSubmission>;
+  function Harness() {
+    const identityEpoch = useRef(0);
+    submission = useSubmission({
+      botId: "a",
+      userId: "one",
+      identityEpoch,
+      draft: { botId: "a", userId: "one", text: "Double click", attachments: [] },
+      setDraft: vi.fn(),
+      draftReady: true,
+      reviewed: false,
+      connectionLost: false,
+      setError: vi.fn(),
+    });
+    return null;
+  }
+  const ui = mountRoot();
+  await ui.render(createElement(Harness));
+  let first!: Promise<void>, second!: Promise<void>;
+  await act(async () => {
+    // Two synchronous send() calls before React commits the state update.
+    first = submission.send();
+    second = submission.send();
+  });
+  const posts = vi
+    .mocked(request)
+    .mock.calls.filter(([route]) => route === "POST /bots/:id/messages");
+  expect(posts).toHaveLength(1);
+  await act(async () => {
+    resolvePost({ requestId: "", status: "accepted" });
+    await Promise.all([first, second]);
+  });
+  expect(submission.sending).toBe(false);
+  expect(submission.receipt?.status).toBe("accepted");
+});
+
+it("switching bots mid-send preserves Bot A's echo, receipt, and OwnSend attribution", async () => {
+  let resolveBotA!: (receipt: SubmissionReceipt) => void;
+  let botARequestId = "";
+  vi.mocked(request).mockImplementation((route, options) => {
+    if (route === "POST /bots/:id/messages") {
+      const body = options!.body as unknown as { requestId: string; botId: string };
+      botARequestId = body.requestId;
+      return new Promise((resolve) => {
+        resolveBotA = (receipt) => resolve({ ...receipt, requestId: body.requestId } as never);
+      }) as never;
+    }
+    throw new Error(`Unexpected request: ${String(route)}`);
+  });
+
+  const conv = (botId: string, messages: SavedConversation["messages"]): SavedConversation => ({
+    botId,
+    messages,
+    files: [],
+    activity: { state: "idle" },
+    draft: null,
+    readPosition: null,
+  });
+  const sender = { id: "one", name: "One" };
+
+  let submission!: ReturnType<typeof useSubmission>;
+  let echoState!: ReturnType<typeof useSentEchoes>;
+  function Harness({
+    botId,
+    conversation,
+  }: {
+    botId: string;
+    conversation: SavedConversation | null;
+  }) {
+    const identityEpoch = useRef(0);
+    submission = useSubmission({
+      botId,
+      userId: "one",
+      identityEpoch,
+      draft: { botId, userId: "one", text: "Check the barn", attachments: [] },
+      setDraft: vi.fn(),
+      draftReady: true,
+      reviewed: false,
+      connectionLost: false,
+      setError: vi.fn(),
+    });
+    echoState = useSentEchoes({
+      submissions: submission.submissions,
+      conversation,
+      sender,
+    });
+    return null;
+  }
+
+  const ui = mountRoot();
+  const initialA = conv("a", [{ id: "m0", role: "assistant", text: "Ready" }]);
+  await ui.render(createElement(Harness, { botId: "a", conversation: initialA }));
+
+  // Start sending on Bot A
+  let sendPromise!: Promise<void>;
+  await act(async () => {
+    sendPromise = submission.send();
+  });
+  expect(echoState.echoes).toHaveLength(1);
+  expect(echoState.echoes[0]).toMatchObject({
+    status: "sending",
+    after: "m0",
+    request: { botId: "a", text: "Check the barn" },
+  });
+
+  // Switch to Bot B mid-send: Bot A's echo stays intact (not dropped!)
+  const convB = conv("b", [{ id: "b0", role: "assistant", text: "Hi from B" }]);
+  await ui.render(createElement(Harness, { botId: "b", conversation: convB }));
+  expect(echoState.echoes).toHaveLength(1);
+  expect(echoState.echoes[0]).toMatchObject({
+    status: "sending",
+    request: { botId: "a", requestId: botARequestId },
+  });
+
+  // Bot A settles while user is still viewing Bot B
+  await act(async () => {
+    resolveBotA({ requestId: botARequestId, status: "accepted", messageId: "row-a-1" });
+    await sendPromise;
+  });
+  expect(submission.submissions.a).toEqual({
+    kind: "settled",
+    receipt: { requestId: botARequestId, status: "accepted", messageId: "row-a-1" },
+  });
+  expect(echoState.echoes).toHaveLength(1);
+  expect(echoState.echoes[0]).toMatchObject({
+    status: "accepted",
+    messageId: "row-a-1",
+    request: { botId: "a", requestId: botARequestId },
+  });
+  expect(echoState.sends).toEqual([
+    expect.objectContaining({
+      requestId: botARequestId,
+      messageId: "row-a-1",
+      botId: "a",
+      senderId: "one",
+      text: "Check the barn",
+      after: "m0",
+    }),
+  ]);
+
+  // Switch back to Bot A when server has saved the row without sender metadata: OwnSend claims it
+  const updatedA = conv("a", [
+    { id: "m0", role: "assistant", text: "Ready" },
+    { id: "row-a-1", role: "user", text: "Check the barn" },
+  ]);
+  await ui.render(createElement(Harness, { botId: "a", conversation: updatedA }));
+  expect(ownSentRows(echoState.sends, updatedA).has("row-a-1")).toBe(true);
 });
