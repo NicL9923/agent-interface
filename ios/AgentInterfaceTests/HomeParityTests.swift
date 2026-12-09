@@ -21,6 +21,20 @@ import XCTest
     let data = Data(#"{"botId":"ranch","botName":"Ranch","sessionId":"history","title":"Gate","snippet":"Plan","updatedAt":"2026-10-28T12:00:00Z"}"#.utf8)
     XCTAssertEqual(try JSONDecoder().decode(SearchHit.self, from: data).updatedAt, "2026-10-28T12:00:00Z")
   }
+  func testSearchResultAccessibilityIdentifiersDistinguishMultipleHitsInOneSession() throws {
+    let uniqueHistory = try JSONDecoder().decode(SearchHit.self, from: Data(#"{"botId":"ranch","botName":"Ranch","sessionId":"history-1","title":"Dinner","snippet":"s","messageId":"m-h"}"#.utf8))
+    let firstNative = try JSONDecoder().decode(SearchHit.self, from: Data(#"{"botId":"sage","botName":"Sage","sessionId":"sage","title":"First","snippet":"s1","messageId":"m-1"}"#.utf8))
+    let secondNative = try JSONDecoder().decode(SearchHit.self, from: Data(#"{"botId":"sage","botName":"Sage","sessionId":"sage","title":"Second","snippet":"s2","messageId":"m-2"}"#.utf8))
+    let hits = [uniqueHistory, firstNative, secondNative]
+    // Unique session preserves legacy "nativeSearchResult-\(sessionId)" for existing UI tests.
+    XCTAssertEqual(DiscoveryView.resultAccessibilityIdentifier(for: uniqueHistory, in: hits), "nativeSearchResult-history-1")
+    // Multiple hits in the same native bot session get distinct identifiers.
+    let id1 = DiscoveryView.resultAccessibilityIdentifier(for: firstNative, in: hits)
+    let id2 = DiscoveryView.resultAccessibilityIdentifier(for: secondNative, in: hits)
+    XCTAssertNotEqual(id1, id2)
+    XCTAssertTrue(id1.hasPrefix("nativeSearchResult-"))
+    XCTAssertTrue(id2.hasPrefix("nativeSearchResult-"))
+  }
   func testSavedReplyTitleStripsMarkdownSymbolsLikeTheWeb() {
     XCTAssertEqual(DiscoveryView.replyTitle("## **Gate**"), "Gate")
     XCTAssertEqual(DiscoveryView.replyTitle("a_b"), "a_b")

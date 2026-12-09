@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ApiError, changeStream, request } from "../client-api";
+import { ApiError, openManagedStream, request } from "../client-api";
 import { insertMention, matchMembers, mentionAt } from "../app/mentions";
 import { useAction } from "../app/use-action";
 import { useResource } from "../app/use-resource";
@@ -233,47 +233,26 @@ export function GroupRoomView({
         }
       });
     };
-    const stream = changeStream(`/events?group=${encodeURIComponent(roomId)}`, refresh, undefined, {
-      // Every notice counts, even one at the cursor: the server also announces driver status
-      // changes, such as a new pending approval, that add no event.
-      group: (data) => {
-        try {
-          if ((JSON.parse(data) as { roomId?: string }).roomId === roomId) refresh();
-        } catch {
-          refresh();
-        }
+    const stream = openManagedStream({
+      path: `/events?group=${encodeURIComponent(roomId)}`,
+      onChange: refresh,
+      named: {
+        // Every notice counts, even one at the cursor: the server also announces driver status
+        // changes, such as a new pending approval, that add no event.
+        group: (data) => {
+          try {
+            if ((JSON.parse(data) as { roomId?: string }).roomId === roomId) refresh();
+          } catch {
+            refresh();
+          }
+        },
       },
     });
-    // A hidden page or an offline device pauses the stream, keeping its retry budget for when it wakes.
-    const wake = () => {
-      if (document.visibilityState !== "hidden" && navigator.onLine !== false) {
-        stream.open();
-        stream.probe?.();
-      } else stream.suspend();
-    };
-    // The network returning makes the stream's earlier failures stale, so it connects without its backoff,
-    // or, on a hidden page, when the page is shown.
-    const revive = () => {
-      stream.reconnect();
-      stream.probe?.(true);
-    };
-    wake();
-    const retry = setInterval(wake, 45_000);
-    const offline = () => stream.suspend();
-    window.addEventListener("online", revive);
-    window.addEventListener("offline", offline);
-    window.addEventListener("focus", wake);
-    document.addEventListener("visibilitychange", wake);
     // The household stream's catalog notice also covers this room leaving the person's list, which ends
     // this stream without a notice of its own.
     window.addEventListener(GROUPS_EVENT, refresh);
     return () => {
-      clearInterval(retry);
       stream.close();
-      window.removeEventListener("online", revive);
-      window.removeEventListener("offline", offline);
-      window.removeEventListener("focus", wake);
-      document.removeEventListener("visibilitychange", wake);
       window.removeEventListener(GROUPS_EVENT, refresh);
     };
   }, [roomId]);

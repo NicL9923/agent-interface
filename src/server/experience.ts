@@ -423,17 +423,39 @@ export async function installExperienceRoutes(
     const mainBotId = store.personalState.preferences(userId).mainBotId;
     if (mainBotId && ids.has(mainBotId)) {
       const recentMain = store.transcripts.listPage(mainBotId, { limit: 30 }).messages;
+      const assistantMessages = [...recentMain]
+        .reverse()
+        .filter((msg) => msg.role === "assistant" && msg.text.trim());
+      const briefJobIds = new Set(
+        store.checkIns
+          .currentBriefs()
+          .filter((job) => job.botId === mainBotId && job.userId === userId)
+          .map((job) => job.jobId),
+      );
       const briefNeedle = MORNING_BRIEF_ROUTINE_NAME.toLowerCase();
-      const briefMessage = [...recentMain].reverse().find((msg) => {
-        if (msg.role !== "assistant" || !msg.text.trim()) return false;
-        const origin = msg.origin;
-        if (origin?.kind === "scheduled") {
-          const label = (origin.title ?? origin.name ?? "").toLowerCase();
-          if (label.includes(briefNeedle)) return true;
-        }
-        const deliveredName = parseCronDeliveryPrefix(msg.text.trimStart());
-        return !!deliveredName && deliveredName.toLowerCase().includes(briefNeedle);
-      });
+      const normalizedLabel = (raw: string) =>
+        raw
+          .replace(/^\[bot:[^\]]+\]\s*/u, "")
+          .trim()
+          .toLowerCase();
+      const canonicalBrief =
+        briefJobIds.size > 0
+          ? assistantMessages.find(
+              (msg) => !!msg.origin?.routineId && briefJobIds.has(msg.origin.routineId),
+            )
+          : undefined;
+      const briefMessage =
+        canonicalBrief ??
+        assistantMessages.find((msg) => {
+          if (msg.origin?.routineId) return false;
+          const origin = msg.origin;
+          if (origin?.kind === "scheduled") {
+            const label = normalizedLabel(origin.title ?? origin.name ?? "");
+            if (label === briefNeedle) return true;
+          }
+          const deliveredName = parseCronDeliveryPrefix(msg.text.trimStart());
+          return !!deliveredName && normalizedLabel(deliveredName) === briefNeedle;
+        });
       if (briefMessage) {
         const cleanText = redact.text(stripCronDeliveryPrefix(briefMessage.text));
         morningBrief = {

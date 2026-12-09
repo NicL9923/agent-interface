@@ -14,7 +14,6 @@ import { excerpt } from "../../shared/event-copy.js";
 import { inlineUiInstructions, progressLineInstructions } from "../../shared/inline-ui.js";
 import {
   credentialSourceOf,
-  type CredentialRecord,
   type ManagedBotRecord,
   type NativeHarnessKind,
 } from "../../shared/harness.js";
@@ -42,11 +41,6 @@ import {
 import type { TalkSession, TalkVoice, VoiceAudio, VoiceTranscript } from "../../shared/voice.js";
 import type { HarnessFallbackConfig } from "../config.js";
 import { assertCredentialPolicy } from "../credential-policy.js";
-import {
-  resolveCredentialEnv as resolveSharedCredentialEnv,
-  type CredentialEnv,
-} from "../credential-env.js";
-import { VENDOR_KEY_ENVIRONMENT } from "../provider-methods.js";
 import type { FileSigner } from "../file-signer.js";
 import {
   pruningDue,
@@ -57,16 +51,24 @@ import {
 import type { Store } from "../store.js";
 import {
   HARNESS_DRIVER_IDS,
-  isQuotaOrRateLimitMessage,
   materializeMcpServers,
   normalizeHarnessId,
-  sanitizeUsage,
   type HarnessDriver,
   type HarnessDriverId,
   type HarnessEvent,
   type HarnessMcpServerSpec,
 } from "./driver.js";
 import { readConversationHistory } from "./conversation-history.js";
+import {
+  applyUsageEvent,
+  collectSessionTurn,
+  createLaunchPolicy,
+  createTurnUsage,
+  DEFAULT_FALLBACK_COOLDOWN_MS,
+  errorText,
+  type LaunchTarget,
+  type TurnUsageAccumulator,
+} from "./launch-policy.js";
 import { createModelCatalog, DEFAULT_PROBE_TTL_MS } from "./model-catalog.js";
 import type { NativeComputerService } from "./native-computer.js";
 import { createNativeExperienceHandler } from "./native-experience.js";
@@ -79,7 +81,6 @@ import {
   type LoginInputOutcome,
 } from "./native-vault.js";
 import type { SecretInputOutcome } from "../mcp/wildbots-mcp.js";
-import { otherHarnessUser } from "./process-spawn.js";
 import {
   DEFAULT_IDLE_SESSION_TTL_MS,
   DEFAULT_MAX_IDLE_SESSIONS,
@@ -126,7 +127,6 @@ const now = () => new Date().toISOString();
 const supported = (value: boolean, reason?: string): Capability =>
   reason !== undefined ? { supported: value, reason } : { supported: value };
 const userMessageId = (item: { id: string }) => `harness-user-${item.id}`;
-const vendorEnvironment = VENDOR_KEY_ENVIRONMENT;
 const MAX_BOT_HANDOFF_HOPS = 3;
 const HANDOFF_DEPTH_RE = /^handoff:d(\d+):/;
 
@@ -145,44 +145,6 @@ export interface HarnessTurnUsage {
   outputTokens: number;
   contextTokens?: number | null;
   contextWindow?: number | null;
-}
-
-type TurnUsageAccumulator = {
-  reported: boolean;
-  inputTokens: number;
-  outputTokens: number;
-  contextTokens?: number;
-  contextWindow?: number;
-};
-
-function createTurnUsage(): TurnUsageAccumulator {
-  return { reported: false, inputTokens: 0, outputTokens: 0 };
-}
-
-function applyUsageEvent(
-  usage: TurnUsageAccumulator,
-  event: Extract<HarnessEvent, { type: "usage.reported" }>,
-) {
-  const sanitized = sanitizeUsage(event);
-  const isDelta = event.mode === "delta";
-  if (sanitized.inputTokens !== undefined) {
-    usage.inputTokens = isDelta ? usage.inputTokens + sanitized.inputTokens : sanitized.inputTokens;
-    usage.reported = true;
-  }
-  if (sanitized.outputTokens !== undefined) {
-    usage.outputTokens = isDelta
-      ? usage.outputTokens + sanitized.outputTokens
-      : sanitized.outputTokens;
-    usage.reported = true;
-  }
-  if (sanitized.contextTokens !== undefined) {
-    usage.contextTokens = sanitized.contextTokens;
-    usage.reported = true;
-  }
-  if (sanitized.contextWindow !== undefined) {
-    usage.contextWindow = sanitized.contextWindow;
-    usage.reported = true;
-  }
 }
 
 function stripLeadingBlankLines(text: string): string {
@@ -242,27 +204,6 @@ type ActiveTurn = {
   resumedSession?: boolean;
   resumeFallbackAttempted?: boolean;
   syncedSnapshot?: DynamicContextSnapshot;
-};
-
-type ResolvedTarget = {
-  driver: HarnessDriver;
-  model: string;
-  provider: string;
-  env: Record<string, string> | undefined;
-  /** Ambient names the credential strips from the harness process. */
-  unset?: string[];
-  osUser: string | undefined;
-  credentialRevision?: string;
-  isFallback: boolean;
-};
-type LaunchTarget = {
-  driver: HarnessDriver;
-  model: string;
-  provider: string | undefined;
-  env: Record<string, string> | undefined;
-  unset?: string[];
-  osUser: string | undefined;
-  credentialRevision?: string;
 };
 
 export interface HarnessVoiceDelegate {
@@ -328,14 +269,6 @@ export interface HarnessRuntimeOptions {
 }
 
 const DEFAULT_GROUP_SESSION_IDLE_TTL_MS = 2 * 60_000;
-const DEFAULT_FALLBACK_COOLDOWN_MS = 5 * 60_000;
-
-const isQuotaOrRateLimitError = isQuotaOrRateLimitMessage;
-
-function errorText(error: unknown): string | undefined {
-  if (error instanceof Error) return error.message;
-  return typeof error === "string" ? error : undefined;
-}
 
 type GroupTurn = {
   runId: string;
@@ -400,7 +333,6 @@ export function createHarnessRuntime({
   const deleting = new Set<string>();
   const preparations = new Map<string, Set<Promise<void>>>();
   const oneShotArtifacts = new Map<string, FileRef[]>();
-  const primaryCooldownUntil = new Map<string, number>();
   const bootId = randomUUID();
   let closed = false;
   let closing: Promise<void> | undefined;
@@ -422,10 +354,6 @@ export function createHarnessRuntime({
 
   const version = (botId: string) => `${bootId}:0:${store.queue.version(botId)}`;
   const registered = HARNESS_DRIVER_IDS.flatMap((id) => (drivers[id] ? [drivers[id]] : []));
-  const driverFor = (bot: ManagedBotRecord) => {
-    const id = normalizeHarnessId(bot.harness);
-    return id ? drivers[id] : undefined;
-  };
   const getBot = (id: string) => {
     const bot = store.managedBots.getManagedBot(id);
     return validBotId(id) && bot && bot.archivedAt == null && !deleting.has(id) ? bot : undefined;
@@ -435,28 +363,11 @@ export function createHarnessRuntime({
     if (!bot) throw missingBot();
     return bot;
   };
-  const requireDriver = (bot: ManagedBotRecord) => {
-    const driver = driverFor(bot);
-    if (!driver) throw new Conflict("This assistant's harness is unavailable.", "not_configured");
-    return driver;
-  };
   const assertOpen = () => {
     if (closed) throw new Conflict("The harness runtime is closed.", "closed");
   };
 
-  function effectiveOsUserFor(
-    bot: Pick<ManagedBotRecord, "ownerOsUser" | "shared">,
-  ): string | undefined {
-    if (!bot.shared && sharedOsUser) {
-      if (!bot.ownerOsUser || bot.ownerOsUser === sharedOsUser) {
-        throw new Conflict(
-          "Personal assistants require a dedicated owner Unix account while Unix user isolation is enabled.",
-        );
-      }
-      return bot.ownerOsUser;
-    }
-    return bot.ownerOsUser || (bot.shared && sharedOsUser ? sharedOsUser : undefined);
-  }
+  const nativeIntegrations = createNativeIntegrationsHandler({ store, requireBot });
 
   const workspaceFiles = createWorkspaceFileStore({
     workspaceRoot,
@@ -464,13 +375,35 @@ export function createHarnessRuntime({
     grantAcl,
     getBot,
     requireBot,
-    effectiveOsUserFor,
+    effectiveOsUserFor: (bot) => launchPolicy.effectiveOsUserFor(bot),
     isDeleting: (botId) => deleting.has(botId),
     isClosed: () => closed,
     assertOpen,
     trackPreparation,
   });
   const { authRoot, cwdFor, normalizedFiles, driverInput } = workspaceFiles;
+
+  const launchPolicy = createLaunchPolicy({
+    store,
+    drivers,
+    authRoot,
+    sharedOsUser,
+    fallback,
+    fallbackCooldownMs,
+    clock,
+    extraEnvForBot: (botId) => nativeIntegrations.envForBot(botId),
+  });
+  const {
+    driverFor,
+    requireDriver,
+    effectiveOsUserFor,
+    credentialFor,
+    resolveCredentialEnv,
+    pickCredential,
+    resolveFallback,
+    mergedEnvFor,
+    buildSessionSpec,
+  } = launchPolicy;
 
   function changed(botId: string, kind?: "inflight" | "urgent", turnVersion?: string) {
     for (const listener of watching.get(botId) ?? []) listener(kind, turnVersion);
@@ -500,88 +433,6 @@ export function createHarnessRuntime({
   const resolvedComputer =
     typeof computer === "function" ? computer(notifyHandoffChanged) : computer;
 
-  function credentialFor(bot: ManagedBotRecord) {
-    const credential = bot.credentialId && store.managedBots.getCredential(bot.credentialId);
-    if (!credential) throw new InvalidInput("Choose a credential for this native harness.");
-    assertCredentialPolicy(bot, credential, { kind: "configure" });
-    // A legacy subscription names a Unix account's own CLI login. Provider accounts record their
-    // source and run as the server user, against an isolated auth home or the host login.
-    const effectiveUser = effectiveOsUserFor(bot);
-    if (credential.kind === "subscription" && credential.source === undefined && !effectiveUser)
-      throw new InvalidInput("Set the Unix account that owns this subscription login.");
-    if (effectiveUser) otherHarnessUser(effectiveUser);
-    return credential;
-  }
-
-  const credentialRevisions = new Map<string, number>();
-  const credentialRevisionFor = (credential: CredentialRecord | undefined) =>
-    credential ? `${credential.id}:${credentialRevisions.get(credential.id) ?? 0}` : undefined;
-
-  function resolveCredentialEnv(
-    credential: CredentialRecord,
-    harness: NativeHarnessKind = credential.allowedHarnesses[0],
-  ): CredentialEnv {
-    return resolveSharedCredentialEnv(credential, harness, {
-      authRoot,
-      secrets: store.secrets,
-    });
-  }
-
-  /**
-   * The credential a new or changed assistant uses: a usable preferred one, else the owner's own
-   * subscription, then a household subscription for shared assistants, then the owner's personal
-   * key for personal assistants, then a household key. A tier with several candidates picks the
-   * last one seen healthy, then the oldest.
-   */
-  function pickCredential(
-    target: { harness: NativeHarnessKind; ownerId: string; shared: boolean },
-    preferredId?: string | null,
-  ): CredentialRecord | undefined {
-    const all = store.managedBots
-      .listCredentials()
-      .filter((credential) => credential.allowedHarnesses.includes(target.harness));
-    const usable = (credential: CredentialRecord) => {
-      try {
-        assertCredentialPolicy(
-          {
-            harness: target.harness,
-            ownerId: target.ownerId,
-            ownerOsUser: credential.osUser ?? "",
-            shared: target.shared,
-          },
-          credential,
-          { kind: "configure" },
-        );
-        return true;
-      } catch {
-        return false;
-      }
-    };
-    if (preferredId) {
-      const preferred = all.find((credential) => credential.id === preferredId);
-      if (preferred && usable(preferred)) return preferred;
-    }
-    const owned = (credential: CredentialRecord) =>
-      Boolean(target.ownerId) && credential.ownerId === target.ownerId;
-    const tiers: ((credential: CredentialRecord) => boolean)[] = [
-      (credential) => credential.kind === "subscription" && owned(credential),
-      // Legacy household/host subscriptions stay preferred for shared bots (#482) without
-      // silently binding a shared bot to another member's personal isolated CLI sign-in.
-      (credential) =>
-        target.shared &&
-        credential.kind === "subscription" &&
-        (credential.ownerId === undefined || credential.source === undefined),
-      (credential) => !target.shared && credential.kind === "api_key" && owned(credential),
-      (credential) => credential.kind === "api_key" && credential.ownerId === undefined,
-    ];
-    for (const tier of tiers) {
-      const candidates = all.filter((credential) => tier(credential) && usable(credential));
-      if (!candidates.length) continue;
-      return candidates.find((credential) => credential.lastState === "connected") ?? candidates[0];
-    }
-    return undefined;
-  }
-
   const modelCatalog = createModelCatalog({
     store,
     drivers,
@@ -597,110 +448,6 @@ export function createHarnessRuntime({
     rosterChanged,
   });
   const { probeAll, clearProbeCache, modelNameFor, clampInference } = modelCatalog;
-
-  const primaryCooldownKey = (bot: ManagedBotRecord) =>
-    `${bot.id}\0${bot.harness}\0${bot.credentialId ?? ""}\0${bot.model}`;
-
-  function isPrimaryInCooldown(bot: ManagedBotRecord): boolean {
-    if (fallbackCooldownMs <= 0) return false;
-    const key = primaryCooldownKey(bot);
-    const until = primaryCooldownUntil.get(key);
-    if (until === undefined) return false;
-    if (clock() >= until) {
-      primaryCooldownUntil.delete(key);
-      return false;
-    }
-    return true;
-  }
-
-  function notePrimaryFailure(bot: ManagedBotRecord, message: string | undefined) {
-    if (fallbackCooldownMs <= 0 || !isQuotaOrRateLimitError(message)) return;
-    primaryCooldownUntil.set(primaryCooldownKey(bot), clock() + fallbackCooldownMs);
-  }
-
-  function clearPrimaryCooldown(bot: ManagedBotRecord) {
-    primaryCooldownUntil.delete(primaryCooldownKey(bot));
-  }
-
-  function resolveFallback(bot: ManagedBotRecord): ResolvedTarget | undefined {
-    if (!fallback) return undefined;
-    if (bot.harness === fallback.harness && bot.model === fallback.model) return undefined;
-    const driver = drivers[fallback.harness];
-    if (!driver) return undefined;
-    let requiredOsUser: string | undefined;
-    try {
-      requiredOsUser = effectiveOsUserFor(bot);
-    } catch {
-      return undefined;
-    }
-    const all = store.managedBots.listCredentials();
-    const usableFallback = (entry: CredentialRecord) => {
-      if (!entry.allowedHarnesses.includes(fallback.harness)) return false;
-      // Fallback must never silently bill a member's personal API key.
-      if (entry.kind === "api_key" && entry.ownerId !== undefined) return false;
-      try {
-        assertCredentialPolicy(
-          {
-            harness: fallback.harness,
-            ownerId: bot.ownerId,
-            ownerOsUser: entry.osUser ?? bot.ownerOsUser,
-            shared: bot.shared,
-          },
-          entry,
-          { kind: "configure" },
-        );
-        return true;
-      } catch {
-        return false;
-      }
-    };
-    const explicit = fallback.credentialId
-      ? store.managedBots.getCredential(fallback.credentialId)
-      : undefined;
-    const credential = fallback.credentialId
-      ? explicit && usableFallback(explicit)
-        ? explicit
-        : undefined
-      : (all.find(
-          (entry) =>
-            entry.kind === "api_key" && entry.vendor === fallback.provider && usableFallback(entry),
-        ) ?? all.find((entry) => entry.kind === "api_key" && usableFallback(entry)));
-    let env: Record<string, string> | undefined;
-    let unset: string[] = [];
-    if (credential) {
-      if (!credential.allowedHarnesses.includes(fallback.harness)) return undefined;
-      if (
-        credential.kind === "subscription" &&
-        requiredOsUser &&
-        credential.osUser &&
-        credential.osUser !== requiredOsUser
-      ) {
-        return undefined;
-      }
-      try {
-        ({ env, unset } = resolveCredentialEnv(credential, fallback.harness));
-      } catch {
-        return undefined;
-      }
-    } else {
-      const envKey = vendorEnvironment[fallback.provider as CredentialRecord["vendor"]];
-      const secret = envKey && Object.hasOwn(process.env, envKey) ? process.env[envKey] : undefined;
-      if (!envKey || !secret) return undefined;
-      env = { [envKey]: secret };
-    }
-    return {
-      driver,
-      model: fallback.model,
-      provider: fallback.provider,
-      env,
-      unset,
-      // Always preserve the bot's Unix isolation account across fallback launches!
-      osUser:
-        requiredOsUser ?? (credential?.kind === "subscription" ? credential.osUser : undefined),
-      credentialRevision: credentialRevisionFor(credential),
-      isFallback: true,
-    };
-  }
 
   const active = (botId: string) => coordinator.active(botId);
   const latestSettlement = (botId: string) =>
@@ -785,7 +532,7 @@ export function createHarnessRuntime({
       shared: bot.shared,
       ownerId: bot.ownerId || undefined,
       activity: activity(bot).state,
-      sessionId: coordinator.session(bot.id)?.id,
+      sessionId: bot.id,
       lastMessage: preview && { text: preview.text, at: preview.at },
       enabledMcpServers: bot.enabledMcpServers,
       enabledSkills: activeSkills,
@@ -1104,36 +851,37 @@ export function createHarnessRuntime({
     if (event.type === "turn.failed" || event.stopReason === "error") {
       if (tryResumeFallback(turn)) return;
       const failureMessage = event.type === "turn.failed" ? event.message : undefined;
-      if (!turn.fallbackAttempted) notePrimaryFailure(turn.bot, failureMessage);
-      if (!turn.fallbackAttempted && !turn.reply.text && !turn.tools.size && !turn.progressSeq) {
-        const target = resolveFallback(turn.bot);
-        if (target) {
-          turn.fallbackAttempted = true;
-          emitTurnUsage(turn.bot.id, turn.runId, turn.model, turn.usage);
-          turn.rawText = "";
-          turn.rawReasoning = "";
-          turn.lastProgress = undefined;
-          turn.usage = createTurnUsage();
-          turn.reply.reasoning = undefined;
-          turn.activity.state = "thinking";
-          void trackPreparation(
-            turn.bot.id,
-            coordinator
-              .retireSession(turn.bot.id)
-              .catch(() => {})
-              .then(() => {
-                if (!closed && active(turn.bot.id) === turn && !turn.stopping)
-                  return prepareTurn(turn, target);
-              }),
-          );
-          return;
-        }
+      const target = launchPolicy.fallbackAfterFailure(
+        turn.bot,
+        failureMessage,
+        Boolean(turn.fallbackAttempted),
+      );
+      if (target && !turn.reply.text && !turn.tools.size && !turn.progressSeq) {
+        turn.fallbackAttempted = true;
+        emitTurnUsage(turn.bot.id, turn.runId, turn.model, turn.usage);
+        turn.rawText = "";
+        turn.rawReasoning = "";
+        turn.lastProgress = undefined;
+        turn.usage = createTurnUsage();
+        turn.reply.reasoning = undefined;
+        turn.activity.state = "thinking";
+        void trackPreparation(
+          turn.bot.id,
+          coordinator
+            .retireSession(turn.bot.id)
+            .catch(() => {})
+            .then(() => {
+              if (!closed && active(turn.bot.id) === turn && !turn.stopping)
+                return prepareTurn(turn, target);
+            }),
+        );
+        return;
       }
       finish(turn, "failed", "The harness reported a turn failure.");
     } else if (event.stopReason === "interrupted") {
       finish(turn, "interrupted", "The harness interrupted the reply.");
     } else {
-      if (!turn.fallbackAttempted) clearPrimaryCooldown(turn.bot);
+      if (!turn.fallbackAttempted) launchPolicy.clearPrimaryCooldown(turn.bot);
       if (event.text !== undefined) {
         turn.rawText = stripEmittedProgressPrefix(event.text, turn.emittedProgressPrefix);
       } else if (turn.emittedProgressPrefix) {
@@ -1525,96 +1273,44 @@ export function createHarnessRuntime({
     const cwd = await cwdFor(bot);
     const turnId = `${sessionKeyPrefix}-${randomUUID()}`;
     const sessionKey = `${sessionKeyPrefix}-${randomUUID()}`;
-    const collectedArtifacts: FileRef[] = [];
-    oneShotArtifacts.set(sessionKey, collectedArtifacts);
     const rawMcpServers = target.driver.capabilities.supportsMcp
       ? await prepareMcpServersFor(bot)
       : undefined;
     // A cancel (such as deleting the assistant) that lands before the session opens must not open one.
-    if (signal.aborted) {
-      oneShotArtifacts.delete(sessionKey);
-      signal.throwIfAborted();
-    }
+    signal.throwIfAborted();
     const { mcpServers, revoke: revokeMcp } = materializeMcpServers(rawMcpServers, sessionKey, {
       scheduled: true,
     });
     let session;
     try {
-      session = await target.driver.openSession({
-        botId: bot.id,
-        sessionKey,
-        cwd,
-        osUser: target.osUser,
-        model: target.model,
-        provider: target.provider,
-        reasoning: target.driver.capabilities.supportsReasoning ? bot.reasoning : undefined,
-        speed: target.driver.capabilities.supportsSpeed ? bot.speed : undefined,
-        systemPrompt: systemPromptFor(bot),
-        env: mergedEnvFor(bot, target.env, target.unset),
-        unsetEnv: target.unset,
-        mcpServers,
-        fullPermissions: true,
-      });
+      session = await target.driver.openSession(
+        buildSessionSpec({
+          bot,
+          target,
+          cwd,
+          sessionKey,
+          systemPrompt: systemPromptFor(bot),
+          mcpServers,
+        }),
+      );
     } catch (error) {
-      oneShotArtifacts.delete(sessionKey);
       revokeMcp();
       throw error;
     }
     try {
-      // The abort listener below cannot hear an abort that landed while the session was opening.
-      signal.throwIfAborted();
-      let text = "";
-      let finished = false;
-      let failure: string | undefined;
-      const usage = createTurnUsage();
-      let usageFlushed = false;
-      const flushUsage = () => {
-        if (usageFlushed) return;
-        usageFlushed = true;
-        emitTurnUsage(bot.id, turnId, target.model, usage);
-      };
-      let resolveDone!: () => void;
-      const done = new Promise<void>((resolve) => {
-        resolveDone = resolve;
+      const result = await collectSessionTurn({
+        session,
+        turnId,
+        promptText,
+        signal,
+        subscribe: (listener) => session.events(listener),
+        onUsage: (usage) => emitTurnUsage(bot.id, turnId, target.model, usage),
+        redactText: (value) => redactText(bot.id, value),
+        artifacts: { registry: oneShotArtifacts, key: sessionKey },
       });
-      const onAbort = () => {
-        void session.interrupt(turnId).catch(() => undefined);
-        finished = true;
-        resolveDone();
-      };
-      signal.addEventListener("abort", onAbort, { once: true });
-      const unsub = session.events((event) => {
-        if (event.type === "text.delta") text += event.delta;
-        else if (event.type === "usage.reported" && event.turnId === turnId) {
-          applyUsageEvent(usage, event);
-        } else if (event.type === "turn.completed") {
-          if (event.text !== undefined) text = event.text;
-          finished = true;
-          resolveDone();
-        } else if (event.type === "turn.failed") {
-          failure = event.message;
-          finished = true;
-          resolveDone();
-        } else if (event.type === "session.closed" && !finished) {
-          failure = event.reason || "Session closed unexpectedly.";
-          finished = true;
-          resolveDone();
-        }
-      });
-      try {
-        await session.startTurn({ turnId, text: promptText });
-        await done;
-      } finally {
-        unsub();
-        signal.removeEventListener("abort", onAbort);
-        flushUsage();
-      }
-      signal.throwIfAborted();
-      if (failure) throw new Error(failure);
-      if (collectedArtifacts.length) onArtifacts?.([...collectedArtifacts]);
-      return redactText(bot.id, text.trim());
+      if (result.files.length) onArtifacts?.([...result.files]);
+      return result.text;
     } finally {
-      oneShotArtifacts.delete(sessionKey);
       revokeMcp();
       await session.close().catch(() => undefined);
     }
@@ -1629,38 +1325,14 @@ export function createHarnessRuntime({
     providerOverride?: string | null,
     onArtifacts?: (files: FileRef[]) => void,
   ): Promise<string> {
-    if (!modelOverride && !providerOverride && isPrimaryInCooldown(bot)) {
-      const target = resolveFallback(bot);
-      if (target)
-        return executeOneShotOn(bot, sessionKeyPrefix, promptText, signal, target, onArtifacts);
-    }
-    try {
-      const driver = requireDriver(bot);
-      const { env, unset } = resolveCredentialEnv(credentialFor(bot), bot.harness);
-      const result = await executeOneShotOn(
-        bot,
-        sessionKeyPrefix,
-        promptText,
-        signal,
-        {
-          driver,
-          model: modelOverride ?? bot.model,
-          provider: providerOverride ?? (bot.provider || undefined),
-          env,
-          unset,
-          osUser: effectiveOsUserFor(bot),
-        },
-        onArtifacts,
-      );
-      if (!modelOverride && !providerOverride) clearPrimaryCooldown(bot);
-      return result;
-    } catch (error) {
-      if (signal.aborted) throw error;
-      if (!modelOverride && !providerOverride) notePrimaryFailure(bot, errorText(error));
-      const target = resolveFallback(bot);
-      if (!target) throw error;
-      return executeOneShotOn(bot, sessionKeyPrefix, promptText, signal, target, onArtifacts);
-    }
+    return launchPolicy.runWithFallback({
+      bot,
+      signal,
+      modelOverride,
+      providerOverride,
+      run: (target) =>
+        executeOneShotOn(bot, sessionKeyPrefix, promptText, signal, target, onArtifacts),
+    });
   }
 
   async function executePooledGroupOn(
@@ -1684,20 +1356,13 @@ export function createHarnessRuntime({
         slotKey,
         turn,
         target.driver,
-        {
-          botId: bot.id,
+        buildSessionSpec({
+          bot,
+          target,
           cwd,
-          osUser: target.osUser,
-          model: target.model,
-          provider: target.provider,
-          reasoning: target.driver.capabilities.supportsReasoning ? bot.reasoning : undefined,
-          speed: target.driver.capabilities.supportsSpeed ? bot.speed : undefined,
           systemPrompt: systemPromptFor(bot),
-          env: mergedEnvFor(bot, target.env, target.unset),
-          unsetEnv: target.unset,
           mcpServers: preparedMcpServers,
-          fullPermissions: true,
-        },
+        }),
         (current, event) => {
           current?.onEvent?.(event);
         },
@@ -1708,67 +1373,30 @@ export function createHarnessRuntime({
         retireOnExit = true;
         signal.throwIfAborted();
       }
-      let text = "";
-      let finished = false;
-      let failure: string | undefined;
-      const collectedArtifacts: FileRef[] = [];
-      const usage = createTurnUsage();
-      let usageFlushed = false;
-      const flushUsage = () => {
-        if (usageFlushed) return;
-        usageFlushed = true;
-        emitTurnUsage(bot.id, turnId, target.model, usage);
-      };
-      let resolveDone!: () => void;
-      const done = new Promise<void>((resolve) => {
-        resolveDone = resolve;
-      });
-      const onAbort = () => {
-        retireOnExit = true;
-        void session.interrupt(turnId).catch(() => undefined);
-        finished = true;
-        resolveDone();
-      };
-      signal.addEventListener("abort", onAbort, { once: true });
-      turn.onEvent = (event) => {
-        if (event.type === "text.delta") text += event.delta;
-        else if (event.type === "usage.reported") {
-          applyUsageEvent(usage, event);
-        } else if (event.type === "turn.completed") {
-          if (event.stopReason === "error") {
-            failure = "The harness reported a turn failure.";
-            retireOnExit = true;
-          } else if (event.text !== undefined) {
-            text = event.text;
-          }
-          finished = true;
-          resolveDone();
-        } else if (event.type === "turn.failed") {
-          failure = event.message;
+      const result = await collectSessionTurn({
+        session,
+        turnId,
+        promptText,
+        signal,
+        subscribe: (listener) => {
+          turn.onEvent = listener;
+          return () => {
+            turn.onEvent = undefined;
+          };
+        },
+        onUsage: (usage) => emitTurnUsage(bot.id, turnId, target.model, usage),
+        onFailure: () => {
           retireOnExit = true;
-          finished = true;
-          resolveDone();
-        } else if (event.type === "session.closed" && !finished) {
-          failure = event.reason || "Session closed unexpectedly.";
-          finished = true;
-          resolveDone();
-        }
-      };
-      oneShotArtifacts.set(session.id, collectedArtifacts);
-      try {
-        await session.startTurn({ turnId, text: promptText });
-        await done;
-      } finally {
-        oneShotArtifacts.delete(session.id);
-        turn.onEvent = undefined;
-        signal.removeEventListener("abort", onAbort);
-        flushUsage();
-      }
-      signal.throwIfAborted();
-      if (failure) throw new Error(failure);
+        },
+        onAbort: () => {
+          retireOnExit = true;
+        },
+        redactText: (value) => redactText(bot.id, value),
+        artifacts: { registry: oneShotArtifacts, key: session.id },
+      });
       return {
-        text: redactText(bot.id, text.trim()),
-        ...(collectedArtifacts.length ? { files: collectedArtifacts } : {}),
+        text: result.text,
+        ...(result.files.length ? { files: result.files } : {}),
       };
     } catch (error) {
       retireOnExit = true;
@@ -1816,32 +1444,12 @@ export function createHarnessRuntime({
     if (groupCoordinator.active(slotKey)) {
       return runGroupOneShot();
     }
-    if (isPrimaryInCooldown(bot)) {
-      const target = resolveFallback(bot);
-      if (target) return executePooledGroupOn(bot, slotKey, cwd, promptText, signal, target);
-    }
-    try {
-      const driver = requireDriver(bot);
-      const credential = credentialFor(bot);
-      const { env, unset } = resolveCredentialEnv(credential, bot.harness);
-      const result = await executePooledGroupOn(bot, slotKey, cwd, promptText, signal, {
-        driver,
-        model: bot.model,
-        provider: bot.provider || undefined,
-        env,
-        unset,
-        osUser: effectiveOsUserFor(bot),
-        credentialRevision: credentialRevisionFor(credential),
-      });
-      clearPrimaryCooldown(bot);
-      return result;
-    } catch (error) {
-      if (signal.aborted) throw error;
-      notePrimaryFailure(bot, errorText(error));
-      const target = resolveFallback(bot);
-      if (!target) throw error;
-      return runGroupOneShot(target);
-    }
+    return launchPolicy.runWithFallback({
+      bot,
+      signal,
+      run: (target) => executePooledGroupOn(bot, slotKey, cwd, promptText, signal, target),
+      runOnFailureFallback: (target) => runGroupOneShot(target),
+    });
   }
 
   const nativeGroups = createNativeGroupAdapter({
@@ -1864,7 +1472,6 @@ export function createHarnessRuntime({
       }
     },
   });
-  const nativeIntegrations = createNativeIntegrationsHandler({ store, requireBot });
 
   function secureSessionContext(botId: string) {
     const current = active(botId);
@@ -1928,23 +1535,6 @@ export function createHarnessRuntime({
       ...defaultMcpServerProvider(bot).filter(({ name }) => allowed.has(name)),
       ...custom,
     ]);
-  }
-
-  /**
-   * Integration keys join the credential's env, but never replace a credential-owned variable or
-   * re-add one the credential strips, so an integration's OPENAI_API_KEY cannot flip a
-   * subscription session onto API billing.
-   */
-  function mergedEnvFor(
-    bot: ManagedBotRecord,
-    baseEnv: Record<string, string> | undefined,
-    unset: readonly string[] = [],
-  ): Record<string, string> | undefined {
-    const extra = nativeIntegrations.envForBot(bot.id);
-    const blocked = new Set([...unset, ...Object.keys(baseEnv ?? {})]);
-    const allowed = Object.entries(extra).filter(([key]) => !blocked.has(key));
-    if (!allowed.length) return baseEnv;
-    return { ...Object.fromEntries(allowed), ...baseEnv };
   }
 
   const nativeRoutines = createNativeRoutinesService({
@@ -2044,32 +1634,11 @@ export function createHarnessRuntime({
     return sweptQueueItemsCount;
   }
 
-  async function prepareTurn(turn: ActiveTurn, override?: ResolvedTarget) {
+  async function prepareTurn(turn: ActiveTurn, override?: LaunchTarget) {
     const { bot, runId } = turn;
     try {
-      let target: ResolvedTarget;
-      if (override) {
-        target = override;
-      } else {
-        const cooledFallback = isPrimaryInCooldown(bot) ? resolveFallback(bot) : undefined;
-        if (cooledFallback) {
-          turn.fallbackAttempted = true;
-          target = cooledFallback;
-        } else {
-          const credential = credentialFor(bot);
-          const { env, unset } = resolveCredentialEnv(credential, bot.harness);
-          target = {
-            driver: turn.driver,
-            model: bot.model,
-            provider: bot.provider || "",
-            env,
-            unset,
-            osUser: effectiveOsUserFor(bot),
-            credentialRevision: credentialRevisionFor(credential),
-            isFallback: false,
-          };
-        }
-      }
+      const target = launchPolicy.resolveInteractiveTarget(bot, override);
+      if (target.isFallback) turn.fallbackAttempted = true;
       turn.driver = target.driver;
       turn.model = target.model;
       const cwd = await cwdFor(bot);
@@ -2085,20 +1654,13 @@ export function createHarnessRuntime({
         bot.id,
         turn,
         target.driver,
-        {
-          botId: bot.id,
+        buildSessionSpec({
+          bot,
+          target,
           cwd,
-          osUser: target.osUser,
-          model: target.model,
-          provider: target.provider || undefined,
-          reasoning: target.driver.capabilities.supportsReasoning ? bot.reasoning : undefined,
-          speed: target.driver.capabilities.supportsSpeed ? bot.speed : undefined,
           systemPrompt: promptParts.fullPrompt,
-          env: mergedEnvFor(bot, target.env, target.unset),
-          unsetEnv: target.unset,
           mcpServers: preparedMcpServers,
-          fullPermissions: true,
-        },
+        }),
         (current, event) => onEvent(bot.id, current, event),
         {
           fingerprintPrompt: promptParts.basePrompt,
@@ -2153,16 +1715,17 @@ export function createHarnessRuntime({
   async function failStart(turn: ActiveTurn, error?: unknown) {
     if (active(turn.bot.id) !== turn || turn.stopping) return;
     if (tryResumeFallback(turn)) return;
-    if (!turn.fallbackAttempted) notePrimaryFailure(turn.bot, errorText(error));
-    if (!turn.fallbackAttempted && !closed) {
-      const target = resolveFallback(turn.bot);
-      if (target) {
-        turn.fallbackAttempted = true;
-        await coordinator.retireSession(turn.bot.id).catch(() => {});
-        if (closed || active(turn.bot.id) !== turn || turn.stopping) return;
-        await prepareTurn(turn, target);
-        return;
-      }
+    const target = launchPolicy.fallbackAfterFailure(
+      turn.bot,
+      errorText(error),
+      Boolean(turn.fallbackAttempted),
+    );
+    if (target && !closed) {
+      turn.fallbackAttempted = true;
+      await coordinator.retireSession(turn.bot.id).catch(() => {});
+      if (closed || active(turn.bot.id) !== turn || turn.stopping) return;
+      await prepareTurn(turn, target);
+      return;
     }
     turn.stopping = true;
     const retired = coordinator.retireSession(turn.bot.id).catch(() => {});
@@ -2616,12 +2179,7 @@ export function createHarnessRuntime({
       const bot = requireBot(botId);
       const current = options.window?.before === undefined ? active(botId) : undefined;
       const result = readConversationHistory(store, botId, options);
-      const sessionId =
-        options.window?.before === undefined
-          ? current
-            ? current.sessionId
-            : coordinator.session(botId)?.id
-          : undefined;
+      const sessionId = options.window?.before === undefined ? bot.id : undefined;
       const state =
         options.window?.before === undefined ? activity(bot) : { state: "idle" as const };
       const securePending =
@@ -2867,7 +2425,7 @@ export function createHarnessRuntime({
      * their next turn instead of reusing pre-revocation auth.
      */
     async retireCredentialSessions(credentialId: string) {
-      credentialRevisions.set(credentialId, (credentialRevisions.get(credentialId) ?? 0) + 1);
+      launchPolicy.bumpCredentialRevision(credentialId);
       const bots = store.managedBots.botsUsingCredential(credentialId);
       const botIds = new Set(bots.map((bot) => bot.id));
       await Promise.allSettled([
@@ -2885,37 +2443,28 @@ export function createHarnessRuntime({
     async warmSession(botId: string) {
       if (closed || deleting.has(botId) || active(botId)) return;
       const bot = getBot(botId);
-      if (!bot || isPrimaryInCooldown(bot)) return;
+      if (!bot || launchPolicy.isPrimaryInCooldown(bot)) return;
       await trackPreparation(
         botId,
         (async () => {
           try {
-            const driver = requireDriver(bot);
-            const credential = credentialFor(bot);
-            const { env, unset } = resolveCredentialEnv(credential, bot.harness);
+            const target = launchPolicy.resolvePrimary(bot);
             const cwd = await cwdFor(bot);
-            const preparedMcpServers = driver.capabilities.supportsMcp
+            const preparedMcpServers = target.driver.capabilities.supportsMcp
               ? await prepareMcpServersFor(bot)
               : undefined;
             if (closed || deleting.has(botId) || active(botId)) return;
             const promptParts = promptPartsFor(bot);
             await coordinator.warm(
               botId,
-              driver,
-              {
-                botId: bot.id,
+              target.driver,
+              buildSessionSpec({
+                bot,
+                target,
                 cwd,
-                osUser: effectiveOsUserFor(bot),
-                model: bot.model,
-                provider: bot.provider || undefined,
-                reasoning: driver.capabilities.supportsReasoning ? bot.reasoning : undefined,
-                speed: driver.capabilities.supportsSpeed ? bot.speed : undefined,
                 systemPrompt: promptParts.fullPrompt,
-                env: mergedEnvFor(bot, env, unset),
-                unsetEnv: unset,
                 mcpServers: preparedMcpServers,
-                fullPermissions: true,
-              },
+              }),
               (current, event) => onEvent(bot.id, current, event),
               {
                 fingerprintPrompt: promptParts.basePrompt,
@@ -2924,7 +2473,7 @@ export function createHarnessRuntime({
                   tasksHash: promptParts.dynamic.tasksHash,
                 },
                 scheduled: false,
-                credentialRevision: credentialRevisionFor(credential),
+                credentialRevision: target.credentialRevision,
               },
             );
           } catch {
@@ -3054,7 +2603,6 @@ export function createHarnessRuntime({
     },
     recordArtifact,
     start,
-    notifyHandoffChanged,
     close() {
       return (closing ??= (async () => {
         closed = true;
@@ -3119,7 +2667,6 @@ export function createHarnessRuntime({
       file: FileRef;
     }): void;
     start(): number;
-    notifyHandoffChanged(botId: string): void;
   };
 
   const nativeExperience = createNativeExperienceHandler({

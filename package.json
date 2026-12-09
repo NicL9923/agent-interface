@@ -14,7 +14,7 @@
     "start:bun": "bun run --no-env-file --no-install src/server/index.ts",
     "smoke:bun": "bun run --no-env-file --no-install scripts/bun-smoke.ts",
     "typecheck": "tsrs --noEmit",
-    "lint": "oxlint --deny-warnings src scripts tests e2e .agents/tools",
+    "lint": "oxlint --deny-warnings src scripts tests e2e .agents/tools ios/tools",
     "test": "vitest run",
     "test:e2e": "playwright test",
     "deploy": "tsx scripts/deploy.ts",

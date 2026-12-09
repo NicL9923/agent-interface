@@ -909,18 +909,20 @@ export function VaultPanel({ botId, isPersonal = false }: { botId: string; isPer
                               type="button"
                               className="danger"
                               disabled={disabled}
-                              onClick={() =>
+                              onClick={() => {
+                                const query: { scope: VaultItemScope; id?: string } = {
+                                  scope: secret.scope ?? "bot",
+                                  ...(secret.id ? { id: secret.id } : {}),
+                                };
                                 void mutate(
                                   () =>
                                     request("DELETE /bots/:id/vault/secrets/:name", {
                                       params: { id: botId, name: secret.name },
-                                      ...(secret.scope && secret.scope !== "bot"
-                                        ? { query: { scope: secret.scope } }
-                                        : {}),
+                                      query,
                                     }),
                                   "Secret removed from WildBots.",
-                                )
-                              }
+                                );
+                              }}
                             >
                               Remove secret
                             </button>

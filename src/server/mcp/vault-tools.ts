@@ -12,7 +12,13 @@ import {
   sharedComputerLock,
   type ComputerLeaseLock,
 } from "./computer-tools.js";
-import { toolDefinition, toolFailure, toolResult, type McpToolProvider } from "./mac-tools.js";
+import {
+  toolFailure,
+  toolResult,
+  type McpToolDefinition,
+  type McpToolProvider,
+} from "./mac-tools.js";
+import { mcpInputSchema } from "./schema.js";
 import type { McpBotContext } from "./wildbots-mcp.js";
 
 const LOGIN_PREFIX = "login:";
@@ -49,27 +55,33 @@ const requestCodeSchema = z.strictObject({
   submit: z.boolean().optional(),
 });
 
-const listDef = toolDefinition(
+const vaultTool = (name: string, description: string, schema: z.ZodObject): McpToolDefinition => ({
+  name,
+  description,
+  inputSchema: mcpInputSchema(schema, name),
+});
+
+const listDef = vaultTool(
   "vault_list_logins",
   "List saved website logins in this assistant's encrypted WildBots vault (metadata only — passwords are never returned).",
   emptySchema,
 );
-const fillLoginDef = toolDefinition(
+const fillLoginDef = vaultTool(
   "vault_login_fill",
   "Sign in on the shared browser using a saved login from this assistant's encrypted WildBots vault. Only fills when the browser's current origin matches the saved login's origin; passwords are never exposed.",
   fillLoginSchema,
 );
-const fillTotpDef = toolDefinition(
+const fillTotpDef = vaultTool(
   "vault_totp_fill",
   "Fill a current 6-digit TOTP authenticator code from a saved login directly into the shared browser when the current origin matches.",
   fillTotpSchema,
 );
-const requestLoginDef = toolDefinition(
+const requestLoginDef = vaultTool(
   "vault_request_login",
   "Ask a household member to securely save a website login into this assistant's encrypted WildBots vault. Returns only the saved login handle and username — never the password.",
   requestLoginSchema,
 );
-const requestCodeDef = toolDefinition(
+const requestCodeDef = vaultTool(
   "vault_request_code",
   "Ask a household member for a one-time verification code and fill it directly into the shared browser when the current origin matches — the code is never returned to the model.",
   requestCodeSchema,

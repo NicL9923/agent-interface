@@ -496,7 +496,60 @@ it("manages named assistant secrets with inline validation and removal confirmat
   await act(async () => removeButtons[1]!.click());
   expect(container.textContent).toContain("Remove secret WEATHER_API_KEY from WildBots?");
   await click("Remove secret");
-  expect(write).toHaveBeenLastCalledWith("/bots/ranch/vault/secrets/WEATHER_API_KEY", {}, "DELETE");
+  expect(write).toHaveBeenLastCalledWith(
+    "/bots/ranch/vault/secrets/WEATHER_API_KEY?scope=bot",
+    {},
+    "DELETE",
+  );
+});
+
+it("always sends explicit scope=bot and canonical secret id when removing a secret", async () => {
+  const withIds: ProfileVault = {
+    ...vault,
+    items: [],
+    secrets: [
+      {
+        id: "sec-bot-1",
+        name: "API_TOKEN",
+        createdAt: "2026-11-27T12:00:00Z",
+        updatedAt: "2026-11-27T12:00:00Z",
+        scope: "bot",
+        canRemove: true,
+      },
+      {
+        id: "sec-hh-2",
+        name: "API_TOKEN",
+        createdAt: "2026-11-27T12:00:00Z",
+        updatedAt: "2026-11-27T12:00:00Z",
+        scope: "household",
+        canRemove: true,
+      },
+    ],
+  };
+  vi.mocked(api).mockResolvedValue(withIds);
+  vi.mocked(write).mockResolvedValue({ removed: true });
+  await render(createElement(VaultPanel, { botId: "ranch" }));
+  const removeButtons = Array.from(container.querySelectorAll("button")).filter(
+    (item) => item.textContent === "Remove...",
+  );
+  expect(removeButtons).toHaveLength(2);
+  await act(async () => removeButtons[0]!.click());
+  await click("Remove secret");
+  expect(write).toHaveBeenLastCalledWith(
+    "/bots/ranch/vault/secrets/API_TOKEN?scope=bot&id=sec-bot-1",
+    {},
+    "DELETE",
+  );
+  const removeButtonsAfter = Array.from(container.querySelectorAll("button")).filter(
+    (item) => item.textContent === "Remove...",
+  );
+  await act(async () => removeButtonsAfter[1]!.click());
+  await click("Remove secret");
+  expect(write).toHaveBeenLastCalledWith(
+    "/bots/ranch/vault/secrets/API_TOKEN?scope=household&id=sec-hh-2",
+    {},
+    "DELETE",
+  );
 });
 
 const FIVE_MINUTES = 5 * 60_000;

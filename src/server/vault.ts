@@ -14,6 +14,10 @@ import { httpError } from "./http-error.js";
 const itemScope = z.enum(["bot", "owner", "household"]);
 const method = z.enum(["vault.save_login", "vault.code", "secret"]);
 const id = z.string().regex(/^[A-Za-z0-9_-]{1,200}$/);
+const secretId = z
+  .string()
+  .trim()
+  .regex(/^[A-Za-z0-9][A-Za-z0-9.:_-]{0,199}$/);
 const secretName = z
   .string()
   .trim()
@@ -190,7 +194,7 @@ export async function installVaultRoutes(
   apiRoute(app, "DELETE /bots/:id/vault/secrets/:name", {}, (req) => {
     const params = z.object({ id, name: secretName }).strict().parse(req.params);
     const query = z
-      .object({ scope: itemScope.optional() })
+      .object({ scope: itemScope.optional(), id: secretId.optional() })
       .strict()
       .parse(req.query ?? {});
     assertHouseholdWrite(req, query.scope);
@@ -198,6 +202,7 @@ export async function installVaultRoutes(
       operation: "remove_secret",
       profile: params.id,
       name: params.name,
+      ...(query.id ? { id: query.id } : {}),
       ...(query.scope ? { scope: query.scope } : {}),
       ...(options.canManageHousehold ? { canManageHousehold: canManageHousehold(req) } : {}),
     });

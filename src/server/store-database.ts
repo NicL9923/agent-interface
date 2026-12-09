@@ -528,6 +528,23 @@ const additions = `
   -- END turn_usage
 `;
 export const schemaVersion = migrations.length;
+export function savedItemPointerKey(pointer: {
+  kind: string;
+  botId: string;
+  sessionId?: string;
+  messageId?: string;
+  routineId?: string;
+  resultId?: string;
+}): string {
+  return JSON.stringify([
+    pointer.kind,
+    pointer.botId,
+    pointer.sessionId,
+    pointer.messageId,
+    pointer.routineId,
+    pointer.resultId,
+  ]);
+}
 function addColumn(db: DatabaseSync, table: string, column: string, definition: string) {
   const columns = db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[];
   if (!columns.some((existing) => existing.name === column))
@@ -633,6 +650,116 @@ export class StoreDatabase {
       "INSERT INTO notification_ingestion(event_id) SELECT id FROM notification_events e WHERE NOT EXISTS(SELECT 1 FROM notification_ingestion i WHERE i.event_id=e.id) ORDER BY e.rowid",
     );
     this.backfillSettlements();
+    this.normalizeNativeSavedItems();
+  }
+  /**
+   * Normalizes `saved_items` session rows for managed bots so `sessionId` equals `botId` and
+   * `pointer_key` matches the canonical tuple. Deduplicates pre-existing rows that collide on
+   * `(user_id, bot_id, message_id)` deterministically by keeping the earliest rowid, preserving
+   * its `id` when no conflict exists. Idempotent across restarts.
+   */
+  private normalizeNativeSavedItems() {
+    const managedBotIds = new Set(
+      (this.db.prepare("SELECT id FROM managed_bots").all() as { id: string }[]).map(
+        (row) => row.id,
+      ),
+    );
+    if (!managedBotIds.size) return;
+    const rows = this.db
+      .prepare(
+        "SELECT rowid, id, user_id AS userId, pointer_key AS pointerKey, value FROM saved_items WHERE json_valid(value) AND json_extract(value,'$.kind')='session' ORDER BY rowid ASC",
+      )
+      .all() as {
+      rowid: number;
+      id: string;
+      userId: string;
+      pointerKey: string;
+      value: string;
+    }[];
+    if (!rows.length) return;
+    type Candidate = {
+      id: string;
+      userId: string;
+      pointerKey: string;
+      canonicalKey: string;
+      item: Record<string, unknown> & {
+        kind: string;
+        botId: string;
+        sessionId?: string;
+        messageId?: string;
+        routineId?: string;
+        resultId?: string;
+      };
+    };
+    const groups = new Map<string, Candidate[]>();
+    for (const row of rows) {
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(row.value);
+      } catch {
+        continue;
+      }
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) continue;
+      const item = parsed as Candidate["item"];
+      if (
+        item.kind !== "session" ||
+        typeof item.botId !== "string" ||
+        !managedBotIds.has(item.botId)
+      )
+        continue;
+      const canonicalKey = savedItemPointerKey({
+        kind: item.kind,
+        botId: item.botId,
+        sessionId: item.botId,
+        messageId: typeof item.messageId === "string" ? item.messageId : undefined,
+        routineId: typeof item.routineId === "string" ? item.routineId : undefined,
+        resultId: typeof item.resultId === "string" ? item.resultId : undefined,
+      });
+      const groupKey = `${row.userId}\0${canonicalKey}`;
+      const candidate: Candidate = {
+        id: row.id,
+        userId: row.userId,
+        pointerKey: row.pointerKey,
+        canonicalKey,
+        item,
+      };
+      const list = groups.get(groupKey);
+      if (list) list.push(candidate);
+      else groups.set(groupKey, [candidate]);
+    }
+    let needsWrite = false;
+    for (const group of groups.values()) {
+      const [winner, ...duplicates] = group;
+      if (
+        duplicates.length > 0 ||
+        winner.pointerKey !== winner.canonicalKey ||
+        winner.item.sessionId !== winner.item.botId
+      ) {
+        needsWrite = true;
+        break;
+      }
+    }
+    if (!needsWrite) return;
+    this.transaction(() => {
+      const deleteStmt = this.db.prepare("DELETE FROM saved_items WHERE id=?");
+      const updateStmt = this.db.prepare(
+        "UPDATE saved_items SET pointer_key=?, value=? WHERE id=?",
+      );
+      for (const group of groups.values()) {
+        const [winner, ...duplicates] = group;
+        for (const dup of duplicates) deleteStmt.run(dup.id);
+        if (
+          winner.pointerKey !== winner.canonicalKey ||
+          winner.item.sessionId !== winner.item.botId
+        ) {
+          const updatedValue = JSON.stringify({
+            ...winner.item,
+            sessionId: winner.item.botId,
+          });
+          updateStmt.run(winner.canonicalKey, updatedValue, winner.id);
+        }
+      }
+    });
   }
   /**
    * Records run outcomes that a previous release, after a rollback, recorded without settlements.

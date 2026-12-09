@@ -179,6 +179,144 @@ describe("runs a delivery already shows", () => {
     // The second Tuesday message finds Tuesday taken, and Monday's run is a day earlier.
     expect([...delivered].sort()).toEqual(["by-id", "tuesday"]);
   });
+  it("matches canonical runId, routine-run- message ID, and canonical routineId before legacy names so renamed and duplicate-named routines never collide", () => {
+    const runs = [
+      run("run-renamed-1", "2026-10-06T07:00:00Z", {
+        routineId: "routine-a",
+        routineName: "Renamed morning check",
+        finishedAt: "2026-10-06T07:01:00Z",
+      }),
+      run("run-msg-id-2", "2026-10-06T07:05:00Z", {
+        routineId: "routine-b",
+        routineName: "Completely Different Name",
+        finishedAt: "2026-10-06T07:06:00Z",
+      }),
+      run("run-routine-id-3", "2026-10-06T08:00:00Z", {
+        routineId: "routine-c",
+        routineName: "After Rename",
+        finishedAt: "2026-10-06T08:01:00Z",
+      }),
+      // Duplicate routine names at the same time: routine-dup-1 vs routine-dup-2.
+      run("dup-run-1", "2026-10-06T09:00:00Z", {
+        routineId: "routine-dup-1",
+        routineName: "Daily check",
+        finishedAt: "2026-10-06T09:00:30Z",
+      }),
+      run("dup-run-2", "2026-10-06T09:00:00Z", {
+        routineId: "routine-dup-2",
+        routineName: "Daily check",
+        finishedAt: "2026-10-06T09:00:30Z",
+      }),
+    ];
+    const delivered = deliveredRuns(runs, [
+      // 1a. Canonical origin.runId matches renamed routine even without timestamp.
+      {
+        id: "msg-custom-1",
+        text: "[Cron delivery: Old Morning Name]\nDone",
+        origin: {
+          kind: "scheduled",
+          visibility: "conversation",
+          name: "Old Morning Name",
+          routineId: "routine-a",
+          runId: "run-renamed-1",
+        },
+      },
+      // 1b. Canonical message.id ("routine-run-<runId>") matches renamed routine even without origin.runId.
+      {
+        id: "routine-run-run-msg-id-2",
+        text: "[Cron delivery: Old Name Before Rename]\nDone",
+        createdAt: "2026-10-06T07:06:05Z",
+      },
+      // 2. Canonical origin.routineId (without runId) matches renamed routine within delivery window.
+      {
+        id: "msg-routine-id-only",
+        text: "[Cron delivery: Before Rename]\nDone",
+        createdAt: "2026-10-06T08:01:20Z",
+        origin: {
+          kind: "scheduled",
+          visibility: "conversation",
+          name: "Before Rename",
+          routineId: "routine-c",
+        },
+      },
+      // Duplicate-name routine-dup-2 with canonical IDs claims ONLY dup-run-2 (never dup-run-1).
+      {
+        id: "routine-run-dup-run-2",
+        text: "[Cron delivery: Daily check]\nCheck 2",
+        createdAt: "2026-10-06T09:00:35Z",
+        origin: {
+          kind: "scheduled",
+          visibility: "conversation",
+          name: "Daily check",
+          routineId: "routine-dup-2",
+          runId: "dup-run-2",
+        },
+      },
+      // Unmatched canonical message for routine-dup-2 must NOT fall through to legacy name matching and steal dup-run-1.
+      {
+        id: "routine-run-missing-run",
+        text: "[Cron delivery: Daily check]\nOlder run",
+        createdAt: "2026-10-06T09:00:40Z",
+        origin: {
+          kind: "scheduled",
+          visibility: "conversation",
+          name: "Daily check",
+          routineId: "routine-dup-2",
+          runId: "missing-run",
+        },
+      },
+      // Canonical routineId outside the delivery window must NOT fall through to legacy matching either.
+      {
+        id: "msg-out-of-window",
+        text: "[Cron delivery: Daily check]\nWay too late",
+        createdAt: "2026-10-06T12:00:00Z",
+        origin: {
+          kind: "scheduled",
+          visibility: "conversation",
+          name: "Daily check",
+          routineId: "routine-dup-1",
+        },
+      },
+    ]);
+    expect([...delivered].sort()).toEqual([
+      "dup-run-2",
+      "run-msg-id-2",
+      "run-renamed-1",
+      "run-routine-id-3",
+    ]);
+  });
+  it("gives canonical runId priority over earlier legacy messages in the transcript", () => {
+    const runs = [
+      run("run-1", "2026-10-06T09:00:00Z", {
+        routineId: "routine-1",
+        routineName: "Daily check",
+        finishedAt: "2026-10-06T09:00:10Z",
+      }),
+      run("run-2", "2026-10-06T09:00:00Z", {
+        routineId: "routine-2",
+        routineName: "Daily check",
+        finishedAt: "2026-10-06T09:00:20Z",
+      }),
+    ];
+    // Legacy message appears first and is closer to run-1, but canonical message explicitly owns run-1.
+    const delivered = deliveredRuns(runs, [
+      { text: "[Cron delivery: Daily check]\nLegacy", createdAt: "2026-10-06T09:00:11Z" },
+      {
+        id: "routine-run-run-1",
+        text: "[Cron delivery: Daily check]\nCanonical",
+        createdAt: "2026-10-06T09:00:25Z",
+        origin: {
+          kind: "scheduled",
+          visibility: "conversation",
+          name: "Daily check",
+          routineId: "routine-1",
+          runId: "run-1",
+        },
+      },
+    ]);
+    // Canonical claims run-1, then legacy claims run-2 (both runs covered cleanly).
+    expect([...delivered].sort()).toEqual(["run-1", "run-2"]);
+  });
 });
 
 const apps: ReturnType<typeof Fastify>[] = [];

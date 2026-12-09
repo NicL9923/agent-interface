@@ -159,6 +159,7 @@ struct DiscoveryView: View {
             Button("Search") { Task { await search() } }.buttonStyle(.bordered).controlSize(.small)
               .disabled(Self.trimmed(query).isEmpty || busy).accessibilityIdentifier("nativeSearchSubmit")
           }
+          let duplicateSessions = Self.duplicateSessionIds(in: hits)
           ForEach(hits) { hit in
             Button { open(hit) } label: {
               HStack(spacing: 12) {
@@ -170,7 +171,7 @@ struct DiscoveryView: View {
                 }.frame(maxWidth: .infinity, alignment: .leading)
                 Image(systemName: "chevron.right").font(.caption).foregroundStyle(Palette.muted)
               }
-            }.accessibilityIdentifier("nativeSearchResult-" + hit.sessionId)
+            }.accessibilityIdentifier(Self.resultAccessibilityIdentifier(for: hit, duplicateSessions: duplicateSessions))
           }
         } footer: { Text("Searches answers, attachment names and routine previews across your assistants.") }
       } else if tab == "saved" {
@@ -415,6 +416,23 @@ struct DiscoveryView: View {
     } else {
       Task { await history(hit.botId, hit.sessionId, hit.offset ?? 0, hit.messageId, searchHit: true, title: hit.title) }
     }
+  }
+  /// Sessions that appear on more than one search hit (common for native bots whose sessionId is botId).
+  static func duplicateSessionIds(in hits: [SearchHit]) -> Set<String> {
+    var seen = Set<String>()
+    var duplicates = Set<String>()
+    for hit in hits where !seen.insert(hit.sessionId).inserted {
+      duplicates.insert(hit.sessionId)
+    }
+    return duplicates
+  }
+  /// Distinct per-hit accessibility identifier that keeps `"nativeSearchResult-\(sessionId)"` when a
+  /// session appears once and disambiguates with `hit.id` when multiple hits share one session.
+  static func resultAccessibilityIdentifier(for hit: SearchHit, duplicateSessions: Set<String>) -> String {
+    duplicateSessions.contains(hit.sessionId) ? "nativeSearchResult-\(hit.id)" : "nativeSearchResult-\(hit.sessionId)"
+  }
+  static func resultAccessibilityIdentifier(for hit: SearchHit, in hits: [SearchHit]) -> String {
+    resultAccessibilityIdentifier(for: hit, duplicateSessions: duplicateSessionIds(in: hits))
   }
   /// The message to open in the live conversation, when the hit is in its assistant's current session.
   static func liveMessage(_ hit: SearchHit, bots: [Bot]) -> String? {

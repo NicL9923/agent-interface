@@ -20,6 +20,17 @@
         "canRemove": true
       }
     ],
+    "secrets": [
+      {
+        "id": "sec-grocer",
+        "name": "GROCER_API_KEY",
+        "createdAt": "2026-10-01T09:00:00.000Z",
+        "updatedAt": "2026-10-01T09:00:00.000Z",
+        "scope": "bot",
+        "backend": "local",
+        "canRemove": true
+      }
+    ],
     "sources": [
       {
         "name": "local",

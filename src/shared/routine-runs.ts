@@ -147,14 +147,72 @@ export function deliveredRoutineName(message: Pick<Message, "text">) {
 /** A delivery lands after its run finishes, usually within seconds; a slow agent turn can take minutes. */
 export const DELIVERY_BEFORE_MS = 60_000;
 export const DELIVERY_AFTER_MS = 30 * 60_000;
+const ROUTINE_RUN_MESSAGE_PREFIX = "routine-run-";
+
+function canonicalRunId(message: { id?: string; origin?: Message["origin"] }): string | undefined {
+  const originRunId = message.origin?.runId?.trim();
+  if (originRunId) return originRunId;
+  if (message.id?.startsWith(ROUTINE_RUN_MESSAGE_PREFIX)) {
+    const suffix = message.id.slice(ROUTINE_RUN_MESSAGE_PREFIX.length);
+    if (suffix) return suffix;
+  }
+  return undefined;
+}
+
+function canonicalRoutineId(message: { origin?: Message["origin"] }): string | undefined {
+  const originRoutineId = message.origin?.routineId?.trim();
+  return originRoutineId || undefined;
+}
+
+export type DeliveredRunMessage = Pick<Message, "text" | "createdAt"> &
+  Partial<Pick<Message, "id" | "origin">>;
+
 /**
- * The runs a scheduled delivery in the transcript already shows. Each delivery claims the one
- * run of the routine it names whose finish it follows most closely, inside the delivery window,
- * so two runs of the same routine are never both hidden by one message.
+ * The runs a scheduled delivery in the transcript already shows. Matches in strict priority order:
+ * 1. Canonical run ID (`origin.runId` or `routine-run-<runId>` message ID)
+ * 2. Canonical routine ID (`origin.routineId`) within the delivery window (when canonical run ID is absent)
+ * 3. Legacy name-prefix + timestamp heuristic (only when neither canonical run ID nor routine ID is present)
  */
-export function deliveredRuns(runs: RoutineRun[], messages: Pick<Message, "text" | "createdAt">[]) {
+export function deliveredRuns(runs: RoutineRun[], messages: DeliveredRunMessage[]) {
   const claimed = new Set<string>();
+
+  // 1. Canonical run ID match.
   for (const message of messages) {
+    const runId = canonicalRunId(message);
+    if (!runId) continue;
+    const routineId = canonicalRoutineId(message);
+    const matched = runs.find(
+      (run) =>
+        !claimed.has(run.id) &&
+        run.id === runId &&
+        (routineId === undefined || run.routineId === routineId),
+    );
+    if (matched) claimed.add(matched.id);
+  }
+
+  // 2. Canonical routine ID match within the delivery window (only when canonical run ID is absent).
+  for (const message of messages) {
+    if (canonicalRunId(message)) continue;
+    const routineId = canonicalRoutineId(message);
+    if (!routineId) continue;
+    const at = Date.parse(message.createdAt ?? "");
+    if (Number.isNaN(at)) continue;
+    let best: { id: string; gap: number } | undefined;
+    for (const run of runs) {
+      if (claimed.has(run.id) || run.routineId !== routineId) continue;
+      const start = runTime(run),
+        end = Date.parse(run.finishedAt ?? "") || start;
+      if (Number.isNaN(start) || at < start - DELIVERY_BEFORE_MS || at > end + DELIVERY_AFTER_MS)
+        continue;
+      const gap = Math.abs(at - end);
+      if (!best || gap < best.gap) best = { id: run.id, gap };
+    }
+    if (best) claimed.add(best.id);
+  }
+
+  // 3. Legacy name-prefix + timestamp heuristic only when no canonical run/routine identity is present.
+  for (const message of messages) {
+    if (canonicalRunId(message) || canonicalRoutineId(message)) continue;
     const name = deliveredRoutineName(message),
       at = Date.parse(message.createdAt ?? "");
     if (!name || Number.isNaN(at)) continue;
@@ -174,6 +232,7 @@ export function deliveredRuns(runs: RoutineRun[], messages: Pick<Message, "text"
     }
     if (best) claimed.add(best.id);
   }
+
   return claimed;
 }
 

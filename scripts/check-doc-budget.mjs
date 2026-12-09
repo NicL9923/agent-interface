@@ -228,7 +228,8 @@ export function extractMarkdownLinks(markdown) {
   return links;
 }
 
-const REPO_PATH_RE = /^(?:src|scripts|ios|tests|docs)\/[A-Za-z0-9_./-]+\.[A-Za-z0-9]+$/;
+const REPO_PATH_RE =
+  /^(?:src|scripts|ios|tests|docs|mac|e2e|\.agents|\.github)\/[A-Za-z0-9_./-]+\.[A-Za-z0-9]+$/;
 
 /**
  * Extracts backticked repository file paths outside fenced code blocks, skipping placeholders

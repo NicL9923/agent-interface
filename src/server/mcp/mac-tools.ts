@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import type { MacBroker } from "../mac-link.js";
 import type { Store } from "../store.js";
+import { mcpInputSchema } from "./schema.js";
 
 /** Identity supplied by the MCP session, never by tool arguments. */
 export interface McpToolContext {
@@ -76,7 +77,7 @@ export function toolDefinition(
   description: string,
   schema: z.ZodObject,
 ): McpToolDefinition {
-  return { name, description, inputSchema: z.toJSONSchema(schema) };
+  return { name, description, inputSchema: mcpInputSchema(schema, name) };
 }
 
 /** The app's live MacBroker implements the same relay contract. */

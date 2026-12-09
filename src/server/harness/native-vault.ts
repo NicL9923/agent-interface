@@ -333,6 +333,7 @@ export function createNativeVaultService({
             } else if (!isReservedSecretName(row.name) && !seenSecrets.has(row.name)) {
               seenSecrets.add(row.name);
               secrets.push({
+                id: row.id,
                 name: row.name,
                 createdAt: new Date(row.createdAt).toISOString(),
                 updatedAt: new Date(row.updatedAt).toISOString(),
@@ -355,6 +356,7 @@ export function createNativeVaultService({
                 headnetCount += 1;
                 const nowIso = new Date().toISOString();
                 secrets.push({
+                  id: `headnet:${scope.kind}:${name}`,
                   name,
                   createdAt: nowIso,
                   updatedAt: nowIso,
@@ -506,18 +508,39 @@ export function createNativeVaultService({
       case "remove_secret": {
         const name = validateSecretName(input.name);
         const allowHouseholdWrite = input.canManageHousehold !== false;
-        if (input.scope) {
-          const removed = store.secrets.deleteSecret(
-            resolveWriteScope(bot, input.scope, allowHouseholdWrite),
-            name,
+        if (input.id !== undefined) {
+          const secretId = input.id.trim();
+          if (!secretId) throw new InvalidInput("Invalid secret identifier.");
+          const requestedScope = input.scope
+            ? resolveWriteScope(bot, input.scope, allowHouseholdWrite)
+            : undefined;
+          const existing = store.secrets.getSecretById(secretId);
+          if (!existing || existing.name !== name || isReservedSecretName(existing.name)) {
+            return { removed: false };
+          }
+          const visible = scopesForBot(bot).some(
+            (scope) => scope.kind === existing.scope.kind && scope.id === existing.scope.id,
           );
+          if (!visible) return { removed: false };
+          if (
+            requestedScope &&
+            (existing.scope.kind !== requestedScope.kind || existing.scope.id !== requestedScope.id)
+          ) {
+            return { removed: false };
+          }
+          if (existing.scope.kind === "household" && !allowHouseholdWrite) {
+            throw httpError(
+              403,
+              "Only a household integration administrator can change household vault entries.",
+            );
+          }
+          const removed = store.secrets.deleteSecretById(secretId, [existing.scope], name);
           return { removed };
         }
-        for (const scope of scopesForBot(bot)) {
-          if (scope.kind === "household" && !allowHouseholdWrite) continue;
-          if (store.secrets.deleteSecret(scope, name)) return { removed: true };
-        }
-        return { removed: false };
+        // Legacy callers omitting both id and scope target strictly the bot's own scope, never cascading.
+        const targetScope = resolveWriteScope(bot, input.scope ?? "bot", allowHouseholdWrite);
+        const removed = store.secrets.deleteSecret(targetScope, name);
+        return { removed };
       }
       case "answer": {
         const entry = pending.get(input.requestId);

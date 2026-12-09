@@ -125,6 +125,15 @@ function createEnv(
     defaultMcpServers?: (bot: { id: string }) => HarnessMcpServerSpec[];
     sharedOsUser?: string;
     grantAcl?: (path: string, user: string, permissions: string) => Promise<void>;
+    onTurnUsage?: (entry: {
+      botId: string;
+      runId?: string | null;
+      model?: string | null;
+      inputTokens: number;
+      outputTokens: number;
+      contextTokens?: number | null;
+      contextWindow?: number | null;
+    }) => void;
   } = {},
 ) {
   const dir = mkdtempSync(join(tmpdir(), "wildbots-runtime-hardening-"));
@@ -145,6 +154,7 @@ function createEnv(
     defaultMcpServers: options.defaultMcpServers,
     sharedOsUser: options.sharedOsUser,
     grantAcl: options.grantAcl,
+    onTurnUsage: options.onTurnUsage,
   });
 
   store.accounts.user({ id: "alice", name: "Alice", email: "alice@example.net" });
@@ -1207,5 +1217,274 @@ describe("deleting an assistant", () => {
     // Bot B's maintenance was untouched.
     expect(botBMaintSession.interrupted).toBe(false);
     expect(botBMaintSession.closed).toBe(false);
+  });
+});
+
+describe("launch policy, collected turns, and canonical sessionId", () => {
+  it("treats one-shot turn.completed stopReason error as a failure and triggers fallback without clearing cooldown", async () => {
+    let nowMs = 10_000;
+    const { runtime, codex, claude } = createEnv({
+      now: () => nowMs,
+      fallback: {
+        harness: "claude-code",
+        model: "claude-sonnet-4-6",
+        provider: "anthropic",
+        credentialId: "claude-fallback-cred",
+      },
+      fallbackCooldownMs: 60_000,
+    });
+    const bot = await createBot(runtime, { name: "OneShotError" });
+
+    codex.onOpen = (spec) => {
+      const s = new MockSession(spec.sessionKey, spec);
+      s.onStartTurn = (input) => {
+        s.emit({
+          type: "turn.completed",
+          turnId: input.turnId,
+          text: "partial bad text",
+          stopReason: "error",
+        });
+      };
+      return s;
+    };
+    claude.onOpen = (spec) => {
+      const s = new MockSession(spec.sessionKey, spec);
+      s.onStartTurn = (input) => {
+        s.emit({
+          type: "turn.completed",
+          turnId: input.turnId,
+          text: "Recovered via fallback.",
+          stopReason: "end_turn",
+        });
+      };
+      return s;
+    };
+
+    const saved = await runtime.saveRoutine({
+      botId: bot.id,
+      name: "Daily check",
+      schedule: "every 1h",
+      prompt: "Check the barn.",
+      enabled: true,
+    });
+    await runtime.experienceRequest({
+      operation: "run",
+      profile: bot.id,
+      routineId: saved.id,
+      requestId: "oneshot-err-1",
+      senderId: "alice",
+    });
+
+    await vi.waitFor(async () => {
+      const results = await runtime.routineResults(bot.id, saved.id);
+      expect(results[0]?.status).toBe("succeeded");
+    });
+
+    expect(codex.opened).toHaveLength(1);
+    expect(claude.opened).toHaveLength(1);
+    const results = await runtime.routineResults(bot.id, saved.id);
+    const output = await runtime.routineOutput(bot.id, saved.id, results[0]!.id);
+    expect(output.messages[0]?.text).toContain("Recovered via fallback.");
+
+    // Also verify a quota-rate-limited primary starts cooldown so a subsequent one-shot skips primary.
+    codex.onOpen = (spec) => {
+      const s = new MockSession(spec.sessionKey, spec);
+      s.onStartTurn = (input) => {
+        s.emit({
+          type: "turn.failed",
+          turnId: input.turnId,
+          message: "HTTP 429 rate_limit_exceeded",
+        });
+      };
+      return s;
+    };
+    await runtime.experienceRequest({
+      operation: "run",
+      profile: bot.id,
+      routineId: saved.id,
+      requestId: "oneshot-err-2",
+      senderId: "alice",
+    });
+    await vi.waitFor(async () => {
+      const runs = await runtime.routineResults(bot.id, saved.id);
+      expect(runs.filter((r) => r.status === "succeeded")).toHaveLength(2);
+    });
+    expect(codex.opened).toHaveLength(2);
+    expect(claude.opened).toHaveLength(2);
+
+    // Within cooldown window, the next routine run routes straight to fallback without touching primary.
+    nowMs += 10_000;
+    await runtime.experienceRequest({
+      operation: "run",
+      profile: bot.id,
+      routineId: saved.id,
+      requestId: "oneshot-err-3",
+      senderId: "alice",
+    });
+    await vi.waitFor(async () => {
+      const runs = await runtime.routineResults(bot.id, saved.id);
+      expect(runs.filter((r) => r.status === "succeeded")).toHaveLength(3);
+    });
+    expect(codex.opened).toHaveLength(2);
+    expect(claude.opened).toHaveLength(3);
+  });
+
+  it("filters pooled group session usage.reported by turnId so reused sessions cannot bleed cross-turn usage", async () => {
+    const usages: Array<{
+      botId: string;
+      runId?: string | null;
+      inputTokens: number;
+      outputTokens: number;
+    }> = [];
+    const { runtime, codex } = createEnv({
+      onTurnUsage: (entry) => usages.push(entry),
+    });
+    const bot = await createBot(runtime, { name: "GroupUsage" });
+    const peer = await createBot(runtime, { name: "GroupPeer" });
+
+    let firstTurnId: string | undefined;
+    let turnNumber = 0;
+    codex.onOpen = (spec) => {
+      const s = new MockSession(spec.sessionKey, spec);
+      s.onStartTurn = (input) => {
+        if (spec.botId !== bot.id) {
+          s.emit({ type: "turn.completed", turnId: input.turnId, text: "Peer ack." });
+          return;
+        }
+        turnNumber += 1;
+        if (turnNumber === 1) {
+          firstTurnId = input.turnId;
+          s.emit({
+            type: "usage.reported",
+            turnId: input.turnId,
+            inputTokens: 120,
+            outputTokens: 30,
+          });
+          s.emit({ type: "turn.completed", turnId: input.turnId, text: "First reply." });
+        } else {
+          // Emit a stale usage event tagged with Turn 1's turnId alongside Turn 2's real usage.
+          s.emit({
+            type: "usage.reported",
+            turnId: firstTurnId!,
+            mode: "delta",
+            inputTokens: 9_999,
+            outputTokens: 8_888,
+          });
+          s.emit({
+            type: "usage.reported",
+            turnId: input.turnId,
+            mode: "delta",
+            inputTokens: 45,
+            outputTokens: 15,
+          });
+          s.emit({ type: "turn.completed", turnId: input.turnId, text: "Second reply." });
+        }
+      };
+      return s;
+    };
+
+    const roomId = "usage-room";
+    await runtime.groupRequest({
+      operation: "create",
+      roomId,
+      name: "Usage room",
+      actorId: "alice",
+      members: [
+        {
+          member_id: bot.id,
+          profile: bot.id,
+          handle: bot.id,
+          display_name: bot.name,
+        },
+        {
+          member_id: peer.id,
+          profile: peer.id,
+          handle: peer.id,
+          display_name: peer.name,
+        },
+      ],
+    });
+
+    await runtime.groupRequest({
+      operation: "send",
+      roomId,
+      actorId: "alice",
+      actorName: "Alice",
+      requestId: "req-g1",
+      threadId: "t1",
+      text: `@${bot.id} turn one`,
+    });
+    await vi.waitFor(() => expect(usages.filter((u) => u.botId === bot.id)).toHaveLength(1));
+
+    await runtime.groupRequest({
+      operation: "send",
+      roomId,
+      actorId: "alice",
+      actorName: "Alice",
+      requestId: "req-g2",
+      threadId: "t1",
+      text: `@${bot.id} turn two`,
+    });
+    await vi.waitFor(() => expect(usages.filter((u) => u.botId === bot.id)).toHaveLength(2));
+
+    // Pooled session was reused across both turns for `bot`.
+    expect(codex.opened.filter((s) => s.spec.botId === bot.id)).toHaveLength(1);
+    const botUsages = usages.filter((u) => u.botId === bot.id);
+    expect(botUsages[0]).toMatchObject({ botId: bot.id, inputTokens: 120, outputTokens: 30 });
+    expect(botUsages[1]).toMatchObject({ botId: bot.id, inputTokens: 45, outputTokens: 15 });
+  });
+
+  it("keeps Bot.sessionId and Conversation.sessionId stable as bot.id when idle, active, and after session rotation", async () => {
+    const { runtime, codex } = createEnv();
+    const bot = await createBot(runtime, { name: "CanonicalSession" });
+
+    // 1. Idle (before any live session opens).
+    expect((await runtime.botDetail(bot.id)).sessionId).toBe(bot.id);
+    expect((await runtime.listBots()).find((b) => b.id === bot.id)?.sessionId).toBe(bot.id);
+    expect((await runtime.conversation(bot.id)).sessionId).toBe(bot.id);
+
+    // 2. Active turn with a live internal UUID session.
+    const r1 = await runtime.submit(submitReq(bot.id, "req-canon-1", "First message"));
+    await vi.waitFor(() => expect(codex.opened[0]?.turns).toHaveLength(1));
+    const firstInternalSessionId = codex.opened[0]!.id;
+    expect(firstInternalSessionId).not.toBe(bot.id);
+
+    expect((await runtime.botDetail(bot.id)).sessionId).toBe(bot.id);
+    expect((await runtime.conversation(bot.id)).sessionId).toBe(bot.id);
+
+    // Trigger over-budget context usage so the next turn rotates to a brand-new internal session.
+    codex.opened[0]!.emit({
+      type: "usage.reported",
+      turnId: r1.runId!,
+      contextTokens: 90_000,
+      contextWindow: 100_000,
+    });
+    codex.opened[0]!.emit({ type: "turn.completed", turnId: r1.runId!, text: "First answer." });
+    await vi.waitFor(async () => {
+      expect((await runtime.conversation(bot.id)).activity.state).toBe("idle");
+    });
+
+    // Historical `before` window continues to omit sessionId.
+    const currentConvo = await runtime.conversation(bot.id);
+    expect(currentConvo.sessionId).toBe(bot.id);
+    const earlierWindow = await runtime.conversation(bot.id, {
+      window: { before: currentConvo.messages.at(-1)!.id },
+    });
+    expect(earlierWindow.sessionId).toBeUndefined();
+
+    // 3. After session rotation to a second internal session UUID.
+    const r2 = await runtime.submit(submitReq(bot.id, "req-canon-2", "Second message"));
+    await vi.waitFor(() => expect(codex.opened[1]?.turns).toHaveLength(1));
+    expect(codex.opened[1]!.id).not.toBe(firstInternalSessionId);
+
+    expect((await runtime.botDetail(bot.id)).sessionId).toBe(bot.id);
+    expect((await runtime.conversation(bot.id)).sessionId).toBe(bot.id);
+
+    codex.opened[1]!.emit({ type: "turn.completed", turnId: r2.runId!, text: "Second answer." });
+    await vi.waitFor(async () => {
+      expect((await runtime.conversation(bot.id)).activity.state).toBe("idle");
+    });
+    expect((await runtime.botDetail(bot.id)).sessionId).toBe(bot.id);
+    expect((await runtime.conversation(bot.id)).sessionId).toBe(bot.id);
   });
 });

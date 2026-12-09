@@ -10,44 +10,24 @@ import {
   type OutboundFetch,
 } from "../net/safe-http.js";
 import type { SecretScope } from "../store-secrets.js";
+import {
+  MCP_PREFIX,
+  type McpServerStore,
+  type ScopedMcpServer,
+  type StoredMcpOAuth,
+  type StoredMcpServer,
+} from "./mcp-server-store.js";
 
-export const MCP_PREFIX = "mcp:";
+export {
+  MCP_PREFIX,
+  parseStoredOAuth,
+  type ScopedMcpServer,
+  type StoredMcpOAuth,
+  type StoredMcpServer,
+} from "./mcp-server-store.js";
 export const OAUTH_FLOW_TTL_MS = 10 * 60 * 1000;
 export const OAUTH_REFRESH_SKEW_MS = 60 * 1000;
 export const OAUTH_HTTP_TIMEOUT_MS = 10_000;
-
-export interface StoredMcpOAuth {
-  authorizationEndpoint: string;
-  tokenEndpoint: string;
-  registrationEndpoint?: string;
-  issuer?: string;
-  resource: string;
-  clientId: string;
-  clientSecret?: string;
-  redirectUri: string;
-  scope?: string;
-  accessToken?: string;
-  refreshToken?: string;
-  expiresAt?: number;
-}
-
-export interface StoredMcpServer {
-  name: string;
-  url: string;
-  auth: "none" | "bearer" | "oauth";
-  token?: string;
-  oauth?: StoredMcpOAuth;
-  recordRevision?: string;
-  createdAt: string;
-  checkedAt?: string;
-  lastStatus?: IntegrationStatus;
-  lastDetail?: string;
-}
-
-export interface ScopedMcpServer {
-  server: StoredMcpServer;
-  scope: SecretScope;
-}
 
 export interface PendingOAuthFlow {
   flowId: string;
@@ -56,7 +36,7 @@ export interface PendingOAuthFlow {
   name: string;
   url: string;
   scope: SecretScope;
-  expectedRecordRevision?: string;
+  expectedRecordRevision: string;
   oauth: StoredMcpOAuth;
   codeVerifier: string;
   authUrl: string;
@@ -115,47 +95,6 @@ export async function fetchJsonOptional(
   } catch {
     return undefined;
   }
-}
-
-export function parseStoredOAuth(raw: unknown, fallbackUrl: string): StoredMcpOAuth | undefined {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
-  const obj = raw as Partial<StoredMcpOAuth>;
-  if (
-    typeof obj.authorizationEndpoint !== "string" ||
-    typeof obj.tokenEndpoint !== "string" ||
-    typeof obj.clientId !== "string" ||
-    typeof obj.redirectUri !== "string"
-  ) {
-    return undefined;
-  }
-  const resource =
-    typeof obj.resource === "string" && obj.resource.trim()
-      ? obj.resource.trim()
-      : canonicalResourceUrl(fallbackUrl);
-  return {
-    authorizationEndpoint: obj.authorizationEndpoint,
-    tokenEndpoint: obj.tokenEndpoint,
-    ...(typeof obj.registrationEndpoint === "string" && obj.registrationEndpoint
-      ? { registrationEndpoint: obj.registrationEndpoint }
-      : {}),
-    ...(typeof obj.issuer === "string" && obj.issuer ? { issuer: obj.issuer } : {}),
-    resource,
-    clientId: obj.clientId,
-    ...(typeof obj.clientSecret === "string" && obj.clientSecret
-      ? { clientSecret: obj.clientSecret }
-      : {}),
-    redirectUri: obj.redirectUri,
-    ...(typeof obj.scope === "string" && obj.scope ? { scope: obj.scope } : {}),
-    ...(typeof obj.accessToken === "string" && obj.accessToken
-      ? { accessToken: obj.accessToken }
-      : {}),
-    ...(typeof obj.refreshToken === "string" && obj.refreshToken
-      ? { refreshToken: obj.refreshToken }
-      : {}),
-    ...(typeof obj.expiresAt === "number" && Number.isFinite(obj.expiresAt)
-      ? { expiresAt: obj.expiresAt }
-      : {}),
-  };
 }
 
 export function isTokenRevokedError(httpStatus: number, oauthError?: string): boolean {
@@ -435,38 +374,14 @@ export async function discoverMcpOAuth(
 export interface McpOAuthStorageHooks {
   outboundFetch: OutboundFetch;
   runProbe: (url: string, token: string | undefined) => Promise<McpProbeResult>;
-  readExactScopeMcp: (scope: SecretScope, name: string) => StoredMcpServer | undefined;
-  saveStoredMcp: (
-    scope: SecretScope,
-    server: StoredMcpServer,
-    options?: { preserveRevision?: boolean },
-  ) => StoredMcpServer;
-  ensureRecordRevision: (
-    scope: SecretScope,
-    server: StoredMcpServer,
-  ) => StoredMcpServer | undefined;
-  recordMatchesRevision: (
-    scope: SecretScope,
-    name: string,
-    expectedRevision: string | undefined,
-  ) => boolean;
+  mcpStore: McpServerStore;
   onAuthorized: (botId: string, mcpName: string) => void;
   now: () => string;
   nowMs: () => number;
 }
 
 export function createMcpOAuthManager(hooks: McpOAuthStorageHooks) {
-  const {
-    outboundFetch,
-    runProbe,
-    readExactScopeMcp,
-    saveStoredMcp,
-    ensureRecordRevision,
-    recordMatchesRevision,
-    onAuthorized,
-    now,
-    nowMs,
-  } = hooks;
+  const { outboundFetch, runProbe, mcpStore, onAuthorized, now, nowMs } = hooks;
 
   const flowsById = new Map<string, PendingOAuthFlow>();
   const flowsByState = new Map<string, PendingOAuthFlow>();
@@ -536,7 +451,7 @@ export function createMcpOAuthManager(hooks: McpOAuthStorageHooks) {
     const validRedirect = validateHttpEndpointUrl(redirectUri, "OAuth redirect URI", {
       requireHttpsUnlessLoopback: true,
     });
-    const baselineExisting = existing ? ensureRecordRevision(scope, existing) : undefined;
+    const baselineExisting = existing ? mcpStore.getVersioned(scope, existing.name) : undefined;
     const initialRevision = baselineExisting?.recordRevision;
     const oauth = await discoverMcpOAuth(
       outboundFetch,
@@ -546,11 +461,36 @@ export function createMcpOAuthManager(hooks: McpOAuthStorageHooks) {
       requestedScopes,
     );
     // Re-verify the record state after async discovery so a concurrent bearer/OAuth save cannot be overwritten.
-    if (!recordMatchesRevision(scope, name, initialRevision)) {
-      throw new Conflict(
-        "This MCP connection changed while OAuth discovery was in progress. Try again.",
-      );
+    // Only create a preliminary record when no record exists yet. Never mutate or carry old tokens
+    // onto a replacement endpoint before the new OAuth flow succeeds!
+    let expectedRecordRevision: string;
+    if (baselineExisting) {
+      if (mcpStore.get(scope, name)?.recordRevision !== initialRevision) {
+        throw new Conflict(
+          "This MCP connection changed while OAuth discovery was in progress. Try again.",
+        );
+      }
+      expectedRecordRevision = initialRevision!;
+    } else {
+      const checkedAt = now();
+      const created = mcpStore.createIfAbsent(scope, {
+        name,
+        url,
+        auth: "oauth",
+        oauth,
+        createdAt: checkedAt,
+        checkedAt,
+        lastStatus: "not_connected",
+        lastDetail: "Waiting for browser OAuth sign-in.",
+      });
+      if (!created.ok) {
+        throw new Conflict(
+          "This MCP connection changed while OAuth discovery was in progress. Try again.",
+        );
+      }
+      expectedRecordRevision = created.server.recordRevision!;
     }
+
     const flowId = randomBytes(18).toString("base64url");
     const state = randomBytes(24).toString("base64url");
     const codeVerifier = randomBytes(32).toString("base64url");
@@ -565,24 +505,6 @@ export function createMcpOAuthManager(hooks: McpOAuthStorageHooks) {
     authUrl.searchParams.set("state", state);
     authUrl.searchParams.set("resource", oauth.resource);
     if (oauth.scope) authUrl.searchParams.set("scope", oauth.scope);
-
-    // Only create a preliminary record when no record exists yet. Never mutate or carry old tokens
-    // onto a replacement endpoint before the new OAuth flow succeeds!
-    let expectedRecordRevision = initialRevision;
-    if (!baselineExisting) {
-      const checkedAt = now();
-      const created = saveStoredMcp(scope, {
-        name,
-        url,
-        auth: "oauth",
-        oauth,
-        createdAt: checkedAt,
-        checkedAt,
-        lastStatus: "not_connected",
-        lastDetail: "Waiting for browser OAuth sign-in.",
-      });
-      expectedRecordRevision = created.recordRevision;
-    }
 
     const expiresAtMs = nowMs() + OAUTH_FLOW_TTL_MS;
     const pendingFlow: PendingOAuthFlow = {
@@ -732,7 +654,7 @@ export function createMcpOAuthManager(hooks: McpOAuthStorageHooks) {
     // Check that the flow was not cancelled and the connection was not disconnected or replaced mid-flight.
     if (
       flow.status !== "pending" ||
-      !recordMatchesRevision(flow.scope, flow.name, flow.expectedRecordRevision)
+      mcpStore.get(flow.scope, flow.name)?.recordRevision !== flow.expectedRecordRevision
     ) {
       flow.status = "cancelled";
       flow.settledKind = "instructions";
@@ -755,28 +677,27 @@ export function createMcpOAuthManager(hooks: McpOAuthStorageHooks) {
     };
 
     const probe = await runProbe(flow.url, completedOAuth.accessToken);
-    if (
-      flow.status !== "pending" ||
-      !recordMatchesRevision(flow.scope, flow.name, flow.expectedRecordRevision)
-    ) {
+    const checkedAt = now();
+    const status: IntegrationStatus = probe.httpStatus === 401 ? "expired" : probe.status;
+    const cas =
+      flow.status === "pending"
+        ? mcpStore.updateIfRevision(flow.scope, flow.name, flow.expectedRecordRevision, () => ({
+            name: flow.name,
+            url: flow.url,
+            auth: "oauth",
+            oauth: completedOAuth,
+            createdAt: checkedAt,
+            checkedAt,
+            lastStatus: status,
+            lastDetail: probe.detail,
+          }))
+        : undefined;
+    if (!cas?.ok) {
       flow.status = "cancelled";
       flow.settledKind = "instructions";
       flow.message = "This connection changed or was disconnected while sign-in was in flight.";
       return toFlowResponse(flow);
     }
-
-    const checkedAt = now();
-    const status: IntegrationStatus = probe.httpStatus === 401 ? "expired" : probe.status;
-    saveStoredMcp(flow.scope, {
-      name: flow.name,
-      url: flow.url,
-      auth: "oauth",
-      oauth: completedOAuth,
-      createdAt: checkedAt,
-      checkedAt,
-      lastStatus: status,
-      lastDetail: probe.detail,
-    });
     onAuthorized(flow.botId, flow.name);
 
     flow.status = "approved";
@@ -828,7 +749,7 @@ export function createMcpOAuthManager(hooks: McpOAuthStorageHooks) {
 
   async function refreshOAuthServer(entry: ScopedMcpServer): Promise<StoredMcpServer | undefined> {
     const { scope } = entry;
-    const server = ensureRecordRevision(scope, entry.server);
+    const server = mcpStore.getVersioned(scope, entry.server.name);
     if (!server) return undefined;
     const oauth = server.oauth;
     if (server.auth !== "oauth" || !oauth?.refreshToken) return server;
@@ -873,7 +794,7 @@ export function createMcpOAuthManager(hooks: McpOAuthStorageHooks) {
           },
         );
       } catch {
-        return readExactScopeMcp(scope, server.name);
+        return mcpStore.get(scope, server.name);
       }
       const checkedAt = now();
       let payload: Record<string, unknown> = {};
@@ -882,10 +803,6 @@ export function createMcpOAuthManager(hooks: McpOAuthStorageHooks) {
       } catch {
         /* Handled via status below. */
       }
-      // Compare unrepeatable revision immediately before writing, after all awaits have settled.
-      if (!recordMatchesRevision(scope, server.name, startRevision)) {
-        return readExactScopeMcp(scope, server.name);
-      }
       if (!response.ok || typeof payload.access_token !== "string" || !payload.access_token) {
         const oauthError = typeof payload.error === "string" ? payload.error : undefined;
         if (isTokenRevokedError(response.status, oauthError)) {
@@ -893,15 +810,16 @@ export function createMcpOAuthManager(hooks: McpOAuthStorageHooks) {
           delete expiredOAuth.accessToken;
           delete expiredOAuth.expiresAt;
           if (oauthError?.toLowerCase() === "invalid_grant") delete expiredOAuth.refreshToken;
-          return saveStoredMcp(scope, {
-            ...server,
+          const cas = mcpStore.updateIfRevision(scope, server.name, startRevision, (latest) => ({
+            ...latest,
             oauth: expiredOAuth,
             checkedAt,
             lastStatus: "expired",
             lastDetail: "OAuth session expired or was revoked. Reconnect to sign in again.",
-          });
+          }));
+          return cas.ok ? cas.server : cas.reason === "conflict" ? cas.latest : undefined;
         }
-        return server;
+        return mcpStore.get(scope, server.name);
       }
       const expiresIn =
         typeof payload.expires_in === "number" && Number.isFinite(payload.expires_in)
@@ -917,13 +835,14 @@ export function createMcpOAuthManager(hooks: McpOAuthStorageHooks) {
       };
       if (expiresIn !== undefined) updatedOAuth.expiresAt = nowMs() + expiresIn * 1000;
       else delete updatedOAuth.expiresAt;
-      return saveStoredMcp(scope, {
-        ...server,
+      const cas = mcpStore.updateIfRevision(scope, server.name, startRevision, (latest) => ({
+        ...latest,
         oauth: updatedOAuth,
         checkedAt,
         lastStatus: "connected",
-        lastDetail: `Connected to ${new URL(server.url).origin} via OAuth.`,
-      });
+        lastDetail: `Connected to ${new URL(latest.url).origin} via OAuth.`,
+      }));
+      return cas.ok ? cas.server : cas.reason === "conflict" ? cas.latest : undefined;
     })();
 
     refreshInFlight.set(inflightKey, run);

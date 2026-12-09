@@ -303,7 +303,11 @@ private typealias Check = @MainActor (Data) throws -> Void
       XCTAssertTrue($0.accounts[0].windows.isEmpty)
       XCTAssertEqual($0.accounts[0].details.first, "CLI sign-in \u{B7} Household")
     },
-    "vault": check(ProfileVault.self) { XCTAssertEqual($0.items.first?.hasOtp, true); XCTAssertEqual($0.sources.map(\.name), ["local"]) },
+    "vault": check(ProfileVault.self) {
+      XCTAssertEqual($0.items.first?.hasOtp, true)
+      XCTAssertEqual($0.sources.map(\.name), ["local"])
+      XCTAssertEqual($0.secrets?.first?.serverId, "sec-grocer")
+    },
     "vault-login-add": check(AddedVaultLogin.self) { XCTAssertEqual($0.id, "login-new") },
     "vault-login-remove": check(RemovedVaultLogin.self) { XCTAssertTrue($0.removed) },
     "vault-secure-answer": check(SecureRequestResult.self) { XCTAssertEqual($0.status, "ok") },

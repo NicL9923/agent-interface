@@ -4,7 +4,7 @@
   "options": {
     "typeAware": true
   },
-  "ignorePatterns": ["dist/**", "ios/**", "public/**", "build/**"],
+  "ignorePatterns": ["dist/**", "ios/AgentInterface*/**", "public/**", "build/**"],
   "rules": {
     "no-unused-vars": [
       "warn",

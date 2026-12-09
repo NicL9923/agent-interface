@@ -1,12 +1,13 @@
 import { z } from "zod";
 import {
   screenshotResult,
-  toolDefinition,
   toolFailure,
   toolResult,
   type McpToolContext,
+  type McpToolDefinition,
   type McpToolProvider,
 } from "./mac-tools.js";
+import { mcpInputSchema } from "./schema.js";
 
 export class ComputerLeaseError extends Error {
   constructor(
@@ -195,13 +196,18 @@ const cardText = (limit: number) =>
     // pattern in JSON Schema, which RE2/Go JSON Schema validators reject.
     .refine((value) => visibleCardTextPattern.test(value), "Use visible characters.");
 const handoffSchema = z.strictObject({ reason: cardText(200), what_to_do: cardText(300) });
-const handoffDefinition = toolDefinition(
-  handoffName,
-  "Ask a person in WildBots to take over the household computer. Wait for them to hand it back or decline. Ask them to enter passwords or codes on the computer itself.",
-  handoffSchema,
-);
-const definitions = Object.entries(computerActions).map(([name, { description, schema }]) =>
-  toolDefinition(name, description, schema),
+const handoffDefinition: McpToolDefinition = {
+  name: handoffName,
+  description:
+    "Ask a person in WildBots to take over the household computer. Wait for them to hand it back or decline. Ask them to enter passwords or codes on the computer itself.",
+  inputSchema: mcpInputSchema(handoffSchema, handoffName),
+};
+const definitions: McpToolDefinition[] = Object.entries(computerActions).map(
+  ([name, { description, schema }]) => ({
+    name,
+    description,
+    inputSchema: mcpInputSchema(schema, name),
+  }),
 );
 const configuredDefinitions = [...definitions, handoffDefinition];
 /** The one lock for the household computer, shared by the computer and vault tools. */

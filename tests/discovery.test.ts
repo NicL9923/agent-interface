@@ -32,6 +32,54 @@ it("stores account-specific pointers and deduplicates original references withou
   store.personalState.deleteSavedItem("one", item.id);
   expect(store.personalState.savedItems("one")).toEqual([]);
 });
+it("normalizes managed-bot session saved items to botId so legacy sessionIds deduplicate", () => {
+  const store = setup();
+  store.managedBots.upsertCredential({
+    id: "cred-1",
+    label: "Key",
+    kind: "api_key",
+    vendor: "openai",
+    envVar: "KEY",
+    allowedHarnesses: ["codex"],
+  });
+  store.managedBots.upsertManagedBot({
+    id: "sage",
+    name: "Sage",
+    description: "",
+    instructions: "",
+    harness: "codex",
+    model: "m",
+    provider: "openai",
+    reasoning: "",
+    speed: "",
+    ownerId: "one",
+    ownerOsUser: "",
+    shared: false,
+    credentialId: "cred-1",
+    enabledTools: [],
+    enabledSkills: [],
+    enabledMcpServers: [],
+    createdAt: 1,
+    updatedAt: 1,
+  });
+  const first = store.personalState.saveItem("one", {
+    kind: "session",
+    botId: "sage",
+    sessionId: "old-uuid-123",
+    messageId: "m1",
+    title: "Saved answer",
+  });
+  expect(first.sessionId).toBe("sage");
+  const second = store.personalState.saveItem("one", {
+    kind: "session",
+    botId: "sage",
+    sessionId: "sage",
+    messageId: "m1",
+    title: "Saved answer",
+  });
+  expect(second.id).toBe(first.id);
+  expect(store.personalState.savedItems("one")).toHaveLength(1);
+});
 it("handles overnight quiet windows in the person’s timezone, including DST transitions", () => {
   const settings = {
     timezone: "America/Chicago",

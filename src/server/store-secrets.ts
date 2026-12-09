@@ -226,26 +226,97 @@ export class SecretRepository {
     );
   }
 
+  /** Returns metadata (never plaintext value) for a single secret by canonical row ID. */
+  getSecretById(id: string): SecretMetadata | undefined {
+    const trimmed = id.trim();
+    if (!trimmed) throw new InvalidInput("A secret identifier is required.");
+    const row = this.db
+      .prepare(
+        "SELECT id,scope_kind AS scopeKind,scope_id AS scopeId,name,created_by AS createdBy,created_at AS createdAt,updated_at AS updatedAt FROM bot_secrets WHERE id=?",
+      )
+      .get(trimmed) as
+      | {
+          id: string;
+          scopeKind: SecretScope["kind"];
+          scopeId: string;
+          name: string;
+          createdBy: string;
+          createdAt: number;
+          updatedAt: number;
+        }
+      | undefined;
+    if (!row) return undefined;
+    return {
+      id: row.id,
+      scope: { kind: row.scopeKind, id: row.scopeId },
+      name: row.name,
+      createdBy: row.createdBy,
+      createdAt: row.createdAt,
+      updatedAt: row.updatedAt,
+    };
+  }
+
+  /**
+   * Deletes a single secret by canonical row `id`, only when its `(scope_kind, scope_id)` is in
+   * `allowedScopes` (and, when given, its `name` matches `expectedName`). Returns true when a row
+   * was removed.
+   */
+  deleteSecretById(
+    id: string,
+    allowedScopes: readonly SecretScope[],
+    expectedName?: string,
+  ): boolean {
+    const trimmed = id.trim();
+    if (!trimmed) throw new InvalidInput("A secret identifier is required.");
+    if (!allowedScopes.length) return false;
+    for (const scope of allowedScopes) {
+      if (scope.kind === "household" ? scope.id !== "" : !scope.id.trim())
+        throw new InvalidInput("A secret scope requires an identifier.");
+    }
+    const existing = this.getSecretById(trimmed);
+    if (!existing) return false;
+    if (expectedName !== undefined && existing.name !== expectedName) return false;
+    const allowed = allowedScopes.some(
+      (scope) => scope.kind === existing.scope.kind && scope.id === existing.scope.id,
+    );
+    if (!allowed) return false;
+    return (
+      Number(
+        this.db
+          .prepare("DELETE FROM bot_secrets WHERE id=? AND scope_kind=? AND scope_id=? AND name=?")
+          .run(trimmed, existing.scope.kind, existing.scope.id, existing.name).changes,
+      ) > 0
+    );
+  }
+
   /** Lists and decrypts secrets belonging directly to `scope`, optionally filtered by a name prefix. */
   listScopeSecrets(
     scope: SecretScope,
     prefix?: string,
-  ): { name: string; value: string; createdAt: number; updatedAt: number }[] {
+  ): { id: string; name: string; value: string; createdAt: number; updatedAt: number }[] {
     if (scope.kind === "household" ? scope.id !== "" : !scope.id.trim())
       throw new InvalidInput("A secret scope requires an identifier.");
     const rows = this.db
       .prepare(
-        "SELECT name,ciphertext,iv,tag,created_at AS createdAt,updated_at AS updatedAt FROM bot_secrets WHERE scope_kind=? AND scope_id=? ORDER BY created_at,name",
+        "SELECT id,name,ciphertext,iv,tag,created_at AS createdAt,updated_at AS updatedAt FROM bot_secrets WHERE scope_kind=? AND scope_id=? ORDER BY created_at,name",
       )
       .all(scope.kind, scope.id) as (SecretRow & {
+      id: string;
       name: string;
       createdAt: number;
       updatedAt: number;
     })[];
-    const result: { name: string; value: string; createdAt: number; updatedAt: number }[] = [];
+    const result: {
+      id: string;
+      name: string;
+      value: string;
+      createdAt: number;
+      updatedAt: number;
+    }[] = [];
     for (const row of rows) {
       if (prefix !== undefined && !row.name.startsWith(prefix)) continue;
       result.push({
+        id: row.id,
         name: row.name,
         value: this.decrypt(row, scope, row.name),
         createdAt: row.createdAt,
