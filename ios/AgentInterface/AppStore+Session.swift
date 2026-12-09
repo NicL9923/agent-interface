@@ -198,6 +198,7 @@ extension AppStore {
       if !sessionExpired {
         // Refresh the open conversation alongside bootstrap rather than waiting behind it.
         if followedBotId != nil, !chatReadWaits, !deviceOffline { requestConversationRefresh() }
+        if !deviceOffline { flushDirtyDrafts() }
         if wasSuspended || pollTask == nil {
           startPolling()
         } else {
@@ -492,6 +493,7 @@ extension AppStore {
     NotificationController.shared.clearPendingNavigation()
     draftTask?.cancel()
     scheduledDraftSave = nil
+    cancelDraftRetries(clearBackoff: true)
     fileTask?.cancel()
     generation = UUID()
     selectionGeneration = UUID()
@@ -511,11 +513,9 @@ extension AppStore {
     notice = nil
     draft = Draft()
     draftReady = false
-    pendings = [:]
+    submissions = [:]
     earlyAdditions = []
-    receipts = [:]
     submissionChecks = [:]
-    sendingRequests = [:]
     uploads.reset()
     uploads.notice = []
     appUnavailable = false

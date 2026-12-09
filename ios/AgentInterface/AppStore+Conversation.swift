@@ -1,5 +1,13 @@
 import SwiftUI
 
+/// Outcome of paging earlier conversation history, so views only show a failure state when the
+/// request actually failed rather than when it was skipped or overtaken.
+enum LoadEarlierResult: Equatable, Sendable {
+  case loaded
+  case skipped
+  case failed
+}
+
 // Opening a chat and reading its conversation, its history and its files.
 extension AppStore {
   /// Another member made the open assistant personal, or it was deleted: return home and stop asking for it.
@@ -13,7 +21,7 @@ extension AppStore {
     if deletedBotId == id { deletedBotId = nil } else { notice = "That assistant is no longer available to you." }
     error = nil
     stayHome = true
-    if pendings[id] == nil { receipts[id] = nil }
+    if submissions[id]?.pending == nil { submissions[id] = nil }
     await select(nil)
     leftBotId = id
   }
@@ -215,7 +223,7 @@ extension AppStore {
         await leave(id)
       } else {
         // One chat's failed read is that chat's, as on the web: the bootstrap it asks for says
-        // whether the app or Hermes is gone too.
+        // whether the app or runtime is gone too.
         conversationReadFailed(id)
         reportPoll(error, .chat)
       }
@@ -225,21 +233,38 @@ extension AppStore {
   /// the first loaded message and puts them in front of it, keeping the live state the view already has.
   /// A failure is reported but does not mark the server unavailable, because the loaded conversation is
   /// still current.
-  func loadEarlier() async {
+  @discardableResult
+  func loadEarlier() async -> LoadEarlierResult {
     // An open-at-message read in flight owns the window: a page read before it lands would move the
     // window start above the message that was asked for, and drop that read.
     guard let id = selectedBotId, api != nil, !loadingEarlier, requestedWindow == nil,
       let first = conversation?.messages.first?.id, (conversation?.earlier ?? 0) > 0
-    else { return }
+    else { return .skipped }
     loadingEarlier = true
     defer { loadingEarlier = false }
-    if await readEarlier(of: id, before: first, whole: false) { _ = await readEarlier(of: id, before: first, whole: true) }
+    switch await readEarlier(of: id, before: first, whole: false) {
+    case .needsWhole:
+      switch await readEarlier(of: id, before: first, whole: true) {
+      case .loaded: return .loaded
+      case .skipped, .needsWhole: return .skipped
+      case .failed: return .failed
+      }
+    case .loaded: return .loaded
+    case .skipped: return .skipped
+    case .failed: return .failed
+    }
+  }
+  private enum EarlierReadStep {
+    case loaded
+    case skipped
+    case failed
+    case needsWhole
   }
   /// One read of the page before `first`. `whole` asks the old way, `start=` that message, which answers
-  /// everything from there to the newest message and replaces the view. Answers true when the page cannot
-  /// go in front of the view and should be read whole instead.
-  private func readEarlier(of id: String, before first: String, whole: Bool) async -> Bool {
-    guard let api else { return false }
+  /// everything from there to the newest message and replaces the view. Answers `.needsWhole` when the
+  /// page cannot go in front of the view and should be read whole instead.
+  private func readEarlier(of id: String, before first: String, whole: Bool) async -> EarlierReadStep {
+    guard let api else { return .skipped }
     let selectedGeneration = selectionGeneration
     let windowAtStart = windowGeneration
     conversationReadAsks += 1
@@ -252,16 +277,16 @@ extension AppStore {
       let anchor = APIClient.component(first)
       let query = whole ? "start=\(anchor)&turns=\(Self.historyPageTurns)" : "before=\(anchor)&turns=\(Self.historyPageTurns)"
       let value: Conversation = try await api.get(conversationPath(id, query: query))
-      guard selectedGeneration == selectionGeneration else { return false }
+      guard selectedGeneration == selectionGeneration else { return .skipped }
       // The window was moved while this loaded, as by opening at a message: the answer is for the window
       // before it, and the person's request wins.
-      guard windowAtStart == windowGeneration else { return false }
+      guard windowAtStart == windowGeneration else { return .skipped }
       if let from = ConversationVersion.boot(value.version),
         let boot = conversationBoot,
         from != boot,
         asked < conversationReadAsks
       {
-        return false
+        return .skipped
       }
       if !whole, value.before == first {
         // Only the page's messages and files go in front of the message. The view keeps its own live
@@ -269,7 +294,7 @@ extension AppStore {
         guard conversation?.botId == id, let merged = conversation?.prepending(value, before: first) else {
           // The view no longer starts at that message, as after a turn that replaced everything: read
           // the page whole, with everything after it.
-          return true
+          return .needsWhole
         }
         windowGeneration += 1
         historyStarts[id] = value.messages.first?.id ?? first
@@ -279,7 +304,7 @@ extension AppStore {
         // A read asked before the window moved is dropped when it answers, with whatever newer turns it
         // carried, so the whole window is read again.
         if conversationReadsInFlight > 1 { await refreshConversation() }
-        return false
+        return .loaded
       }
       // A whole read, or an answer that does not name the message because the history lost it: the
       // latest page, which replaces the view as any read does.
@@ -289,17 +314,21 @@ extension AppStore {
         // A newer read landed while this page loaded. Keep the wider window, but read it fresh
         // instead of showing this older snapshot of the recent turns.
         await refreshConversation()
-        return false
+        return .loaded
       }
       appliedConversationRead = read
       hearReplies(in: value, botId: id)
       let needsFollowUp = apply(value, botId: id, asked: asked)
       // Moving the window dropped any read asked before it, with whatever newer turns it carried.
       if conversationReadsInFlight > 1 || needsFollowUp { await refreshConversation() }
-    } catch is CancellationError {} catch {
-      if selectedGeneration == selectionGeneration { report(error) }
+      return .loaded
+    } catch is CancellationError {
+      return .skipped
+    } catch {
+      guard selectedGeneration == selectionGeneration else { return .skipped }
+      report(error)
+      return .failed
     }
-    return false
   }
   /// Every file the open conversation knows, oldest first, with where it came from. Listed once per
   /// change of its inputs, not on every render of the header that counts them.
@@ -380,7 +409,7 @@ extension AppStore {
       // held unless a turn already held from this process is as new; `compose` then puts the held
       // turn on top only when it is newer.
       let order = ConversationVersion.compare(heldTurn?.version, waiting.version)
-      if let from, ConversationVersion.boot(waiting.version) == from, order == nil || order! < 0 {
+      if let from, ConversationVersion.boot(waiting.version) == from, (order ?? -1) < 0 {
         heldTurn = waiting
         // Newer than this read, which holds neither its first message nor `after`: one more read,
         // asked after it, is as new.

@@ -1,13 +1,46 @@
 import SwiftUI
 
+/// Explicit submission lifecycle for one assistant, replacing parallel `pendings`, `receipts`,
+/// and `sendingRequests` dictionaries so impossible combinations cannot be constructed.
+enum BotSubmission: Equatable {
+  case sending(PendingSubmission)
+  case awaitingConfirmation(PendingSubmission, Receipt?)
+  case settled(PendingSubmission, Receipt)
+
+  var pending: PendingSubmission? {
+    switch self {
+    case .sending(let submission), .awaitingConfirmation(let submission, _): return submission
+    case .settled: return nil
+    }
+  }
+
+  var receipt: Receipt? {
+    switch self {
+    case .sending: return nil
+    case .awaitingConfirmation(_, let receipt): return receipt
+    case .settled(_, let receipt): return receipt
+    }
+  }
+
+  var isSending: Bool {
+    if case .sending = self { return true }
+    return false
+  }
+
+  var sendingRequestId: String? {
+    if case .sending(let submission) = self { return submission.requestId }
+    return nil
+  }
+}
+
 // Sending messages and settling unconfirmed sends by their receipts.
 extension AppStore {
   func send(reviewedUncertain: Bool = false) async {
     // Rechecked here, not only by the button: retrying an uncertain send skips `canSend`, and a tap can
     // land as the connection goes.
-    guard let api, let id = selectedBotId, !sending, connected else { return }
+    guard let api, let id = selectedBotId, submissions[id]?.isSending != true, connected else { return }
     let submission: PendingSubmission
-    if reviewedUncertain, var old = pendings[id] {
+    if reviewedUncertain, case .awaitingConfirmation(var old, _) = submissions[id] {
       old.reviewedUncertain = true
       submission = old
     } else {
@@ -17,23 +50,29 @@ extension AppStore {
         attachments: draft.attachments, reviewedInterruption: interruptionReviewed,
         draftBaseRevision: draft.baseRevision ?? 0)
     }
-    pendings[id] = submission
     submissionChecks[submission.requestId] = nil
     save(submission, key(.pending, id))
     // Until the server shows the send, a save of the sent text from this copy is not new work.
     // A retry sends the same request again; the copy it came from is already marked, and a copy
     // edited since is not it.
     if !reviewedUncertain { markSent(submission, true) }
-    sendingRequests[id] = submission.requestId
+    submissions[id] = .sending(submission)
     error = nil
     let currentGeneration = generation
-    defer { if currentGeneration == generation, sendingRequests[id] == submission.requestId { sendingRequests[id] = nil } }
+    defer {
+      if currentGeneration == generation,
+        case .sending(let active) = submissions[id],
+        active.requestId == submission.requestId
+      {
+        submissions[id] = .awaitingConfirmation(active, nil)
+      }
+    }
     do {
       let value: Receipt = try await api.write(
         "/bots/\(APIClient.component(id))/messages", submission)
       guard currentGeneration == generation else { return }
       await handleReceipt(value, botId: id)
-      // A typed stop phrase that ended Hermes's voice chat admitted nothing: no sent cue, no Live Activity
+      // A typed stop phrase that ended the voice chat admitted nothing: no sent cue, no Live Activity
       // for work that never starts, and no error tone, since the dock says what happened.
       if value.admitted { buzz(.sent); Task { await LiveActivityController.shared.sent(to: id) } }
       else if value.status == "rejected" || value.status == "interrupted" { buzz(.failed) }
@@ -43,16 +82,18 @@ extension AppStore {
       // As on the web, any answer below 500 is the server refusing the message. That includes 408:
       // the server stopped waiting for the request before handling it.
       if let failure = error as? APIError, (400..<500).contains(failure.status) {
-        clearPending(id)
+        let rejected = Receipt(
+          requestId: submission.requestId, status: "rejected", message: failure.message)
+        clearPendingStorage(id)
+        submissions[id] = .settled(submission, rejected)
         refused(submission)
         buzz(.failed)
-        receipts[id] = Receipt(
-          requestId: submission.requestId, status: "rejected", message: failure.message)
       } else {
-        receipts[id] = Receipt(
+        let uncertain = Receipt(
           requestId: submission.requestId, status: "uncertain",
           message:
             "Checking whether WildBots accepted this message. The original request ID is preserved.")
+        submissions[id] = .awaitingConfirmation(submission, uncertain)
       }
     }
     await refreshConversation()
@@ -70,14 +111,22 @@ extension AppStore {
   func reconcilePending() async {
     guard let api else { return }
     let currentGeneration = generation
-    for pending in pendings.values.sorted(by: { $0.botId < $1.botId }) {
-      if sendingRequests[pending.botId] != nil { continue }
+    let awaiting = submissions.values.compactMap { submission -> PendingSubmission? in
+      if case .awaitingConfirmation(let pending, _) = submission { return pending }
+      return nil
+    }.sorted { $0.botId < $1.botId }
+    for pending in awaiting {
+      guard case .awaitingConfirmation(let active, _) = submissions[pending.botId],
+        active.requestId == pending.requestId
+      else { continue }
       if let check = submissionChecks[pending.requestId], now() < check.next { continue }
       do {
         let value: Receipt = try await api.get(
           "/submissions/\(APIClient.component(pending.requestId))")
         guard currentGeneration == generation else { return }
-        if sendingRequests[pending.botId] != nil { continue }
+        guard case .awaitingConfirmation(let stillActive, _) = submissions[pending.botId],
+          stillActive.requestId == pending.requestId
+        else { continue }
         checkedSubmission(pending.requestId)
         pollSucceeded(.submissions)
         await handleReceipt(value, botId: pending.botId)
@@ -88,7 +137,8 @@ extension AppStore {
         return
       }
     }
-    submissionChecks = submissionChecks.filter { id, _ in pendings.values.contains { $0.requestId == id } }
+    let activeIds = Set(submissions.values.compactMap { $0.pending?.requestId })
+    submissionChecks = submissionChecks.filter { id, _ in activeIds.contains(id) }
   }
   /// How long an unconfirmed send waits between checks: 1.5 s, 5 s, 15 s, then a minute. A new
   /// send, a retry of it, a change notice from its conversation or Reconnect asks again at once.
@@ -97,8 +147,7 @@ extension AppStore {
     let count = (submissionChecks[requestId]?.count ?? 0) + 1
     submissionChecks[requestId] = (count, now() + Self.submissionCheckDelays[min(count, Self.submissionCheckDelays.count) - 1])
   }
-  private func clearPending(_ botId: String) {
-    pendings[botId] = nil
+  private func clearPendingStorage(_ botId: String) {
     save(Optional<PendingSubmission>.none, key(.pending, botId))
   }
   /// Reads each assistant's unconfirmed send. One saved by an older version, which held a single
@@ -109,32 +158,43 @@ extension AppStore {
       if current == nil { save(legacy, key(.pending, legacy.botId)) }
       save(Optional<PendingSubmission>.none, key(.pending))
     }
-    for bot in bots where pendings[bot.id] == nil {
-      if let stored: PendingSubmission = read(key(.pending, bot.id)) { pendings[bot.id] = stored }
+    for bot in bots where submissions[bot.id]?.pending == nil {
+      if let stored: PendingSubmission = read(key(.pending, bot.id)) {
+        submissions[bot.id] = .awaitingConfirmation(stored, nil)
+      }
     }
   }
   private func handleReceipt(_ value: Receipt, botId: String) async {
-    if receipts[botId] != value { receipts[botId] = value }
-    guard let original = pendings[botId], value.requestId == original.requestId else { return }
-    guard ["accepted", "rejected", "interrupted"].contains(value.status) else { return }
-    if value.admitted {
-      // The server clears its copy for this send, which a later save here must not mistake
-      // for a send from another device.
-      if selectedBotId == original.botId && draftReady {
-        if draft.isSentCopy && draft.text == original.text && draft.attachments == original.attachments {
-          draftTask?.cancel()
-          scheduledDraftSave = nil
-        }
-        draft = draft.sent(original)
-        persistDraft()
-      } else {
-        let draftKey = key(.draft, original.botId)
-        if let cached: Draft = read(draftKey) { save(cached.sent(original), draftKey) }
+    guard let current = submissions[botId] else { return }
+    switch current {
+    case .sending(let original), .awaitingConfirmation(let original, _):
+      guard value.requestId == original.requestId else { return }
+      guard ["accepted", "rejected", "interrupted"].contains(value.status) else {
+        submissions[botId] = .awaitingConfirmation(original, value)
+        return
       }
+      if value.admitted {
+        // The server clears its copy for this send, which a later save here must not mistake
+        // for a send from another device.
+        if selectedBotId == original.botId && draftReady {
+          if draft.isSentCopy && draft.text == original.text && draft.attachments == original.attachments {
+            draftTask?.cancel()
+            scheduledDraftSave = nil
+          }
+          draft = draft.sent(original)
+          persistDraft()
+        } else {
+          let draftKey = key(.draft, original.botId)
+          if let cached: Draft = read(draftKey) { save(cached.sent(original), draftKey) }
+        }
+      }
+      // The server keeps the draft for a send that admitted nothing, so it goes back as for a refusal.
+      if value.status == "rejected" || value.status == "interrupted" || value.admittedNothing { refused(original) }
+      clearPendingStorage(botId)
+      submissions[botId] = .settled(original, value)
+    case .settled(let original, let existing):
+      if existing != value { submissions[botId] = .settled(original, value) }
     }
-    // The server keeps the draft for a send that admitted nothing, so it goes back as for a refusal.
-    if value.status == "rejected" || value.status == "interrupted" || value.admittedNothing { refused(original) }
-    clearPending(botId)
   }
   /// A refused message goes back into its draft, in front of anything that replaced it meanwhile,
   /// such as an edit from another device or the Share inbox, unless the draft still holds it, as
@@ -177,7 +237,8 @@ extension AppStore {
   /// draft of the assistant it was written for, where the person decides whether to send again.
   /// Without an assistant, it is the open assistant's send.
   func discardUnconfirmedSubmission(botId: String? = nil) {
-    guard let id = botId ?? selectedBotId, let old = pendings[id], !sending,
+    guard let id = botId ?? selectedBotId,
+      case .awaitingConfirmation(let old, _) = submissions[id],
       let localKey = key(.draft, old.botId)
     else { return }
     let open = selectedBotId == old.botId
@@ -187,14 +248,16 @@ extension AppStore {
     target.dirty = true
     // Taken back: no longer text this device sent.
     target.sentHash = nil
+    target.sentBase = nil
     // Durable first: a dirty local draft wins over any draft read still in flight.
     save(target, localKey)
     save(true, key(.recovered, old.botId))
-    clearPending(id)
-    receipts[id] = nil
+    clearPendingStorage(id)
+    submissions[id] = nil
     if open {
       if draftReady {
         draft.sentHash = nil
+        draft.sentBase = nil
         updateDraft(target)
       } else { draft = target }
     } else {
