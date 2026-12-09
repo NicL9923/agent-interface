@@ -194,7 +194,10 @@ import Foundation
     // It must be staged durably as a DraftAddition with `.queue` source instead of being dropped.
     let overflow = value.moveQueuedMessageToDraft(item, botId: "family", scope: value.scope)
     XCTAssertEqual(overflow, 0)
-    XCTAssertTrue(value.holdsAdditions("family"), "Off-screen move-to-draft must stage durably")
+    XCTAssertTrue(
+      value.additions.contains { $0.botId == "family" && $0.source == .queue && $0.text == "Bring the lantern" },
+      "Off-screen move-to-draft must stage durably"
+    )
     XCTAssertEqual(value.draft.text, "Send this", "Current open chat draft must remain untouched")
 
     // Case B: selectedBotId is "bot", and "bot" is actively sending.
@@ -204,13 +207,18 @@ import Foundation
     value.submissions["bot"] = .sending(activeSend)
     let stagedWhileSending = value.moveQueuedMessageToDraft(item, botId: "bot", scope: value.scope)
     XCTAssertEqual(stagedWhileSending, 0)
-    XCTAssertTrue(value.holdsAdditions("bot"), "Move-to-draft during active send must stage durably")
+    XCTAssertTrue(value.holdsAdditions("bot"), "Active send must hold additions until settled")
+    XCTAssertTrue(
+      value.additions.contains { $0.botId == "bot" && $0.source == .queue && $0.text == "Bring the lantern" },
+      "Move-to-draft during active send must stage durably"
+    )
     XCTAssertEqual(value.draft.text, "Send this")
 
     // Once the send settles, delivering additions lands both text and attachment into the draft.
     value.submissions["bot"] = nil
     await value.deliverAdditions()
     XCTAssertFalse(value.holdsAdditions("bot"))
+    XCTAssertFalse(value.additions.contains { $0.botId == "bot" })
     XCTAssertTrue(value.draft.text.contains("Bring the lantern"))
     XCTAssertTrue(value.draft.attachments.contains(where: { $0.id == "f1" }))
   }
@@ -266,6 +274,7 @@ import Foundation
 
     // In-flight save now fails: stale failure must not resurrect draft or set preferencesSaveFailed.
     server.failHeld("/api/preferences")
+    // Absence: allow the failed in-flight response to settle and confirm state remains clean.
     try await Task.sleep(for: .milliseconds(50))
     XCTAssertEqual(value.preferencesSync, .clean)
     XCTAssertNil(value.preferencesDraft)
@@ -291,6 +300,7 @@ import Foundation
     XCTAssertTrue(value.draftRetryTasks.isEmpty)
     let putsWhileOffline = server.draftSaves("bot").count
     value.ensureDraftSaved("bot")
+    // Absence: confirm no draft PUT is dispatched while offline.
     try await Task.sleep(for: .milliseconds(30))
     XCTAssertEqual(server.draftSaves("bot").count, putsWhileOffline, "Offline gate must skip draft PUT")
 
@@ -301,15 +311,17 @@ import Foundation
     try await until { value.draft.dirty != true }
     XCTAssertNotEqual(value.draft.dirty, true)
 
-    // Suspending cancels retry tasks and gates ensureDraftSaved.
+    // Suspending cancels retry tasks, finishes its one background flush without rescheduling, and gates ensureDraftSaved.
     server.failDraftSaves(true)
     value.draft = Draft(text: "Suspend check", attachments: [], dirty: true)
     value.ensureDraftSaved("bot")
     try await until { !value.draftRetryTasks.isEmpty }
     value.suspend()
-    XCTAssertTrue(value.draftRetryTasks.isEmpty)
+    try await until { value.draftSavesInFlight.isEmpty }
+    XCTAssertTrue(value.draftRetryTasks.isEmpty, "Failed background flush while suspended must not schedule a retry")
     let putsWhileSuspended = server.draftSaves("bot").count
     value.ensureDraftSaved("bot")
+    // Absence: confirm no draft PUT is dispatched while suspended.
     try await Task.sleep(for: .milliseconds(30))
     XCTAssertEqual(server.draftSaves("bot").count, putsWhileSuspended, "Suspended gate must skip draft PUT")
 

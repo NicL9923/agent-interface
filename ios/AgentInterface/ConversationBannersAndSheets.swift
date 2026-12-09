@@ -339,6 +339,7 @@ struct QuestionAnswers: Equatable {
   }
   /// Picks an option. Returns true when a single-choice answer is complete and can advance.
   @discardableResult mutating func choose(_ index: Int, in question: Question) -> Bool {
+    guard let options = question.options, options.indices.contains(index) else { return false }
     choices += 1
     if question.multiple == true {
       var set = chosen[question.id] ?? []
