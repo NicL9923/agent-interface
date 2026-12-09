@@ -1,29 +1,46 @@
 import { constants, promises as fs } from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
+import { DatabaseSync } from "node:sqlite";
 import { parseEnv } from "node:util";
 import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
-import { loadConfig, loopback, parseAppOrigin } from "../src/server/config.js";
+import {
+  CONFIG_ENV_KEYS,
+  loadConfig,
+  loopback,
+  parseAppOrigin,
+  type Config,
+} from "../src/server/config.js";
+import type { NativeHarnessKind } from "../src/shared/harness.js";
 import type { RuntimeStatus } from "../src/shared/types.js";
 
-const settingKeys = [
-  "NODE_ENV",
-  "HOST",
-  "PORT",
-  "APP_ORIGIN",
-  "APP_DATABASE",
-  "LOCAL_DEV_AUTH",
-  "GOOGLE_CLIENT_ID",
-  "HOUSEHOLD_EMAILS",
-  "VAPID_PUBLIC_KEY",
-  "VAPID_PRIVATE_KEY",
-  "VAPID_SUBJECT",
-];
+export const HARNESS_BINARIES: Readonly<Record<NativeHarnessKind, string>> = {
+  antigravity: "agy",
+  codex: "codex",
+  "claude-code": "claude",
+  grok: "grok",
+  pi: "pi",
+};
+
+export type DoctorCheckStatus = "pass" | "warn" | "fail";
+
+export interface DoctorCheck {
+  id: "config" | "database" | "harnesses";
+  label: string;
+  status: DoctorCheckStatus;
+  detail: string;
+}
+
+export interface DoctorReport {
+  ok: boolean;
+  checks: DoctorCheck[];
+}
+
 export type EnvValues = Record<string, string>;
 export function effectiveEnv(text: string, exported: NodeJS.ProcessEnv = process.env) {
   const values = parseEnv(text);
-  const shadowed = settingKeys.filter((key) => key in values && exported[key] !== undefined);
+  const shadowed = CONFIG_ENV_KEYS.filter((key) => key in values && exported[key] !== undefined);
   return {
     values: {
       ...values,
@@ -143,6 +160,262 @@ export async function checkSetup(values: NodeJS.ProcessEnv): Promise<RuntimeStat
   return { connected: true, code: "ready", detail: "Configuration is valid." };
 }
 
+export async function findExecutableOnPath(
+  binary: string,
+  pathEnv: string | undefined = process.env.PATH,
+): Promise<string | null> {
+  if (!pathEnv) return null;
+  for (const dir of pathEnv.split(path.delimiter).filter(Boolean)) {
+    const candidate = path.join(dir, binary);
+    try {
+      const stat = await fs.stat(candidate);
+      if (!stat.isFile()) continue;
+      await fs.access(candidate, constants.X_OK);
+      return candidate;
+    } catch {
+      continue;
+    }
+  }
+  return null;
+}
+
+export async function checkDatabasePath(
+  database: string,
+  cwd: string = process.cwd(),
+): Promise<DoctorCheck> {
+  if (database === ":memory:") {
+    return {
+      id: "database",
+      label: "SQLite database",
+      status: "warn",
+      detail: "APP_DATABASE is :memory:; data will not persist across restarts.",
+    };
+  }
+  const dbPath = path.resolve(cwd, database);
+  try {
+    const stat = await fs.stat(dbPath);
+    if (!stat.isFile()) {
+      return {
+        id: "database",
+        label: "SQLite database",
+        status: "fail",
+        detail: `${dbPath} exists but is not a regular file.`,
+      };
+    }
+    try {
+      await fs.access(dbPath, constants.R_OK | constants.W_OK);
+    } catch (error) {
+      return {
+        id: "database",
+        label: "SQLite database",
+        status: "fail",
+        detail: `${dbPath} is not readable and writable (${error instanceof Error ? error.message : String(error)}).`,
+      };
+    }
+    let db: DatabaseSync | undefined;
+    try {
+      db = new DatabaseSync(dbPath, { readOnly: true });
+      db.prepare("SELECT 1").get();
+      const row = db.prepare("PRAGMA user_version").get() as { user_version?: number } | undefined;
+      const version = typeof row?.user_version === "number" ? row.user_version : 0;
+      return {
+        id: "database",
+        label: "SQLite database",
+        status: "pass",
+        detail: `SQLite database readable and writable at ${dbPath} (schema v${version}).`,
+      };
+    } catch (error) {
+      return {
+        id: "database",
+        label: "SQLite database",
+        status: "fail",
+        detail: `SQLite validation failed for ${dbPath}: ${error instanceof Error ? error.message : String(error)}`,
+      };
+    } finally {
+      db?.close();
+    }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+      return {
+        id: "database",
+        label: "SQLite database",
+        status: "fail",
+        detail: `Cannot inspect ${dbPath}: ${error instanceof Error ? error.message : String(error)}`,
+      };
+    }
+  }
+
+  // Database file does not exist yet: walk up to nearest existing ancestor without creating anything.
+  let ancestor = path.dirname(dbPath);
+  while (true) {
+    try {
+      const stat = await fs.stat(ancestor);
+      if (!stat.isDirectory()) {
+        return {
+          id: "database",
+          label: "SQLite database",
+          status: "fail",
+          detail: `Database parent path ${ancestor} is not a directory.`,
+        };
+      }
+      try {
+        await fs.access(ancestor, constants.W_OK | constants.X_OK);
+        return {
+          id: "database",
+          label: "SQLite database",
+          status: "warn",
+          detail: `Database file ${dbPath} does not exist yet (directory ${ancestor} is writable; it will be created on first start).`,
+        };
+      } catch {
+        return {
+          id: "database",
+          label: "SQLite database",
+          status: "fail",
+          detail: `Directory ${ancestor} is not writable for database ${dbPath}.`,
+        };
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+        return {
+          id: "database",
+          label: "SQLite database",
+          status: "fail",
+          detail: `Cannot inspect parent directory ${ancestor}: ${error instanceof Error ? error.message : String(error)}`,
+        };
+      }
+      const next = path.dirname(ancestor);
+      if (next === ancestor) {
+        return {
+          id: "database",
+          label: "SQLite database",
+          status: "fail",
+          detail: `No existing ancestor directory found for database ${dbPath}.`,
+        };
+      }
+      ancestor = next;
+    }
+  }
+}
+
+export async function checkHarnessBinaries(
+  pathEnv: string | undefined = process.env.PATH,
+  fallbackHarness?: NativeHarnessKind,
+): Promise<DoctorCheck> {
+  const entries = Object.entries(HARNESS_BINARIES) as [NativeHarnessKind, string][];
+  const resolved = await Promise.all(
+    entries.map(async ([harness, bin]) => ({
+      harness,
+      bin,
+      found: await findExecutableOnPath(bin, pathEnv),
+    })),
+  );
+  const available = resolved.filter((entry) => entry.found !== null);
+  const missing = resolved.filter((entry) => entry.found === null);
+
+  if (available.length === 0) {
+    return {
+      id: "harnesses",
+      label: "Harness binaries",
+      status: "warn",
+      detail: `No native harness binaries found on PATH (checked: ${entries.map(([, bin]) => bin).join(", ")}).`,
+    };
+  }
+
+  const foundSummary = available.map((entry) => `${entry.harness} (${entry.bin})`).join(", ");
+  const missingSummary = missing.length
+    ? `; not found: ${missing.map((entry) => `${entry.harness} (${entry.bin})`).join(", ")}`
+    : "";
+
+  if (fallbackHarness) {
+    const fallbackEntry = resolved.find((entry) => entry.harness === fallbackHarness);
+    if (fallbackEntry && fallbackEntry.found === null) {
+      return {
+        id: "harnesses",
+        label: "Harness binaries",
+        status: "warn",
+        detail: `Configured fallback harness ${fallbackHarness} (${fallbackEntry.bin}) not found on PATH. Available: ${foundSummary}${missingSummary}.`,
+      };
+    }
+  }
+
+  return {
+    id: "harnesses",
+    label: "Harness binaries",
+    status: "pass",
+    detail: `Available: ${foundSummary}${missingSummary}.`,
+  };
+}
+
+export async function runDoctor(
+  values: NodeJS.ProcessEnv,
+  options: { cwd?: string; pathEnv?: string } = {},
+): Promise<DoctorReport> {
+  const checks: DoctorCheck[] = [];
+  let config: Config | undefined;
+
+  try {
+    config = loadConfig(values);
+    if (!config.localDevAuth && (!config.googleClientId || !config.householdEmails.length)) {
+      checks.push({
+        id: "config",
+        label: "Configuration",
+        status: "fail",
+        detail:
+          "Configure Google sign-in and HOUSEHOLD_EMAILS, or explicitly select local test sign-in on a loopback development installation.",
+      });
+    } else {
+      const authMode = config.localDevAuth
+        ? "local dev auth"
+        : `Google sign-in (${config.householdEmails.length} household member${config.householdEmails.length === 1 ? "" : "s"})`;
+      checks.push({
+        id: "config",
+        label: "Configuration",
+        status: "pass",
+        detail: `${config.production ? "Production" : "Development"} mode at ${config.origin} (${authMode}).`,
+      });
+    }
+  } catch (error) {
+    checks.push({
+      id: "config",
+      label: "Configuration",
+      status: "fail",
+      detail: error instanceof Error ? error.message : String(error),
+    });
+  }
+
+  const database = config?.database ?? values.APP_DATABASE ?? "./data/app.sqlite";
+  checks.push(await checkDatabasePath(database, options.cwd));
+  checks.push(
+    await checkHarnessBinaries(
+      options.pathEnv ?? values.PATH ?? process.env.PATH,
+      config?.nativeHarness?.fallback?.harness,
+    ),
+  );
+
+  return {
+    ok: checks.every((check) => check.status !== "fail"),
+    checks,
+  };
+}
+
+export function formatDoctorReport(report: DoctorReport): string {
+  const lines = report.checks.map(
+    (check) => `[${check.status.toUpperCase()}] ${check.label}: ${check.detail}`,
+  );
+  const warnings = report.checks.filter((check) => check.status === "warn").length;
+  const failures = report.checks.filter((check) => check.status === "fail").length;
+  if (failures > 0) {
+    lines.push(
+      `WildBots doctor: ${failures} failed, ${warnings} warning${warnings === 1 ? "" : "s"}.`,
+    );
+  } else if (warnings > 0) {
+    lines.push(`WildBots doctor: ready with ${warnings} warning${warnings === 1 ? "" : "s"}.`);
+  } else {
+    lines.push("WildBots doctor: ready.");
+  }
+  return lines.join("\n");
+}
+
 export async function verifyAndSave(
   filename: string,
   original: string | undefined,
@@ -183,9 +456,9 @@ async function main() {
       `Exported environment settings override the file: ${current.shadowed.join(", ")}. Values are not displayed.`,
     );
   if (doctor) {
-    const status = await checkSetup(current.values);
-    console.log(`WildBots: ${status.code ?? "ready"}. ${status.detail ?? ""}`);
-    process.exitCode = status.connected ? 0 : 1;
+    const report = await runDoctor(current.values);
+    console.log(formatDoctorReport(report));
+    process.exitCode = report.ok ? 0 : 1;
     return;
   }
   if (!process.stdin.isTTY || !process.stdout.isTTY)

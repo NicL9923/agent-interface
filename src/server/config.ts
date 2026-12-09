@@ -81,6 +81,114 @@ export interface Config {
 }
 const logLevels = ["fatal", "error", "warn", "info", "debug", "trace", "silent"] as const;
 export type LogLevel = (typeof logLevels)[number];
+
+export type EnvKeySection =
+  | "core"
+  | "auth"
+  | "push"
+  | "apns"
+  | "direct-routes"
+  | "computer"
+  | "harness"
+  | "vault"
+  | "native-app"
+  | "mac-link"
+  | "voice";
+
+export interface EnvKeySpec {
+  key: string;
+  section: EnvKeySection;
+  secret?: boolean;
+}
+
+/**
+ * Canonical registry of application environment variables consumed by `loadConfig()` and server
+ * runtime modules. Shared by `scripts/setup.ts` (`pnpm run setup` / `doctor`) and
+ * `scripts/check-doc-budget.mjs` so setup shadowing detection and hosting docs cannot drift.
+ */
+export const CONFIG_ENV_SPECS = [
+  // Core server & storage
+  { key: "NODE_ENV", section: "core" },
+  { key: "HOST", section: "core" },
+  { key: "PORT", section: "core" },
+  { key: "APP_ORIGIN", section: "core" },
+  { key: "APP_DATABASE", section: "core" },
+  { key: "APP_BACKUP_DIR", section: "core" },
+  { key: "LOG_LEVEL", section: "core" },
+
+  // Authentication & administration
+  { key: "LOCAL_DEV_AUTH", section: "auth" },
+  { key: "GOOGLE_CLIENT_ID", section: "auth" },
+  { key: "HOUSEHOLD_EMAILS", section: "auth" },
+  { key: "INTEGRATION_ADMINS", section: "auth" },
+  { key: "COMPUTER_TERMINAL_ADMINS", section: "auth" },
+
+  // Web Push (VAPID)
+  { key: "VAPID_PUBLIC_KEY", section: "push" },
+  { key: "VAPID_PRIVATE_KEY", section: "push", secret: true },
+  { key: "VAPID_SUBJECT", section: "push" },
+
+  // Apple Push Notifications (APNs)
+  { key: "APNS_TEAM_ID", section: "apns" },
+  { key: "APNS_KEY_ID", section: "apns" },
+  { key: "APNS_TOPIC", section: "apns" },
+  { key: "APNS_PRIVATE_KEY_FILE", section: "apns" },
+  { key: "APNS_ENVIRONMENT", section: "apns" },
+
+  // Direct LAN / tailnet routes
+  { key: "DIRECT_ROUTES", section: "direct-routes" },
+  { key: "DIRECT_PORT", section: "direct-routes" },
+  { key: "DIRECT_TLS_DIR", section: "direct-routes" },
+
+  // Shared computer (terminal & desktop)
+  { key: "COMPUTER_TERMINAL_ENABLED", section: "computer" },
+  { key: "COMPUTER_STATE_DIR", section: "computer" },
+  { key: "COMPUTER_TERMINAL_CWD", section: "computer" },
+  { key: "COMPUTER_TERMINAL_RUNTIME", section: "computer" },
+  { key: "COMPUTER_DESKTOP_ENABLED", section: "computer" },
+  { key: "COMPUTER_DESKTOP_DIR", section: "computer" },
+  { key: "COMPUTER_VNC_PORT", section: "computer" },
+  { key: "COMPUTER_CDP_PORT", section: "computer" },
+  { key: "COMPUTER_DISPLAY", section: "computer" },
+  { key: "COMPUTER_GEOMETRY", section: "computer" },
+  { key: "COMPUTER_VNC_BIN", section: "computer" },
+  { key: "COMPUTER_CHROME_BIN", section: "computer" },
+
+  // Native agent harnesses & fallback
+  { key: "WILDBOTS_WORKSPACE_ROOT", section: "harness" },
+  { key: "WILDBOTS_FALLBACK_ENABLED", section: "harness" },
+  { key: "WILDBOTS_FALLBACK_HARNESS", section: "harness" },
+  { key: "WILDBOTS_FALLBACK_MODEL", section: "harness" },
+  { key: "WILDBOTS_FALLBACK_PROVIDER", section: "harness" },
+  { key: "WILDBOTS_FALLBACK_CREDENTIAL", section: "harness" },
+  { key: "WILDBOTS_USER_ISOLATION", section: "harness" },
+  { key: "WILDBOTS_SHARED_OS_USER", section: "harness" },
+
+  // Secrets & Headnet Vault
+  { key: "WILDBOTS_VAULT_KEY", section: "vault", secret: true },
+  { key: "HEADNET_VAULT_ENABLED", section: "vault" },
+  { key: "HEADNET_VAULT_URL", section: "vault" },
+  { key: "HEADNET_VAULT_PASSWORD_FILE", section: "vault" },
+  { key: "HEADNET_VAULT_PASSWORD_COMMAND", section: "vault" },
+  { key: "HEADNET_VAULT_BIN", section: "vault" },
+  { key: "HEADNET_VAULT_PREFIX", section: "vault" },
+
+  // Provider API keys & direct voice
+  { key: "OPENAI_API_KEY", section: "voice", secret: true },
+  { key: "XAI_API_KEY", section: "voice", secret: true },
+  { key: "ANTHROPIC_API_KEY", section: "voice", secret: true },
+  { key: "GEMINI_API_KEY", section: "voice", secret: true },
+  { key: "OPENROUTER_API_KEY", section: "voice", secret: true },
+
+  // Native iOS update banner & Mac link
+  { key: "IOS_APP_LATEST_BUILD", section: "native-app" },
+  { key: "IOS_APP_UPDATE_URL", section: "native-app" },
+  { key: "MAC_LINK_KEY", section: "mac-link", secret: true },
+] as const satisfies readonly EnvKeySpec[];
+
+export type ConfigEnvKey = (typeof CONFIG_ENV_SPECS)[number]["key"];
+export const CONFIG_ENV_KEYS: readonly ConfigEnvKey[] = CONFIG_ENV_SPECS.map((spec) => spec.key);
+
 export const loopback = (host: string) => ["127.0.0.1", "localhost", "::1", "[::1]"].includes(host);
 export function parseAppOrigin(value: string): URL {
   let origin: URL;

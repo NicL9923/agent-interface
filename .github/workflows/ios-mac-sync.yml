@@ -1,0 +1,40 @@
+name: iOS & Mac sync
+
+on:
+  pull_request:
+    paths:
+      - "ios/**"
+      - "mac/**"
+      - ".github/workflows/ios-mac-sync.yml"
+  push:
+    branches: [main]
+    paths:
+      - "ios/**"
+      - "mac/**"
+      - ".github/workflows/ios-mac-sync.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-mac-sync-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  sync:
+    name: Xcode project, docs, and cross-platform parity
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          filter: blob:none
+      - uses: ./.github/actions/setup-node-pnpm
+      - name: Check Xcode project sync
+        run: node ios/tools/generate-project.mjs --check
+      - name: Check documentation budgets and links
+        run: pnpm run check:docs
+      - name: Run cross-platform parity tests
+        run: pnpm exec vitest run tests/native-contract.test.ts tests/avatar-art-parity.test.ts tests/provider-icon.test.ts

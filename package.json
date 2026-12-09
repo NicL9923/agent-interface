@@ -76,8 +76,15 @@
       "oxlint --deny-warnings --no-error-on-unmatched-pattern",
       "oxfmt --write --no-error-on-unmatched-pattern"
     ],
-    "*.{css,json,md,yml,yaml}": [
+    "*.{css,json,yml,yaml}": [
       "oxfmt --write --no-error-on-unmatched-pattern"
+    ],
+    "*.md": [
+      "oxfmt --write --no-error-on-unmatched-pattern",
+      "sh -c 'node scripts/check-doc-budget.mjs' --"
+    ],
+    "{ios/**/*.swift,ios/tools/generate-project.mjs}": [
+      "sh -c 'node ios/tools/generate-project.mjs --check' --"
     ]
   },
   "engines": {
