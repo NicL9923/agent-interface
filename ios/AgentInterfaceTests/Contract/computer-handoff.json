@@ -1,0 +1,6 @@
+{
+  "request": "POST /api/bots/household/computer-handoffs/handoff-1",
+  "response": {
+    "status": "ok"
+  }
+}

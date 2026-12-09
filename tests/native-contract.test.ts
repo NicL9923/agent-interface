@@ -1,4 +1,3 @@
-import { experienceRequester } from "./helpers/runtime-fixtures.js";
 import { execFileSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import {
@@ -10,51 +9,47 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
+import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { afterEach, expect, it, vi } from "vitest";
 import { createApp } from "../src/server/app.js";
 import { loadConfig } from "../src/server/config.js";
+import { fileSigner } from "../src/server/file-signer.js";
 import type {
-  GroupCatalog,
-  GroupContext,
-  GroupPage,
-  GroupRoom,
-  GroupState,
-  RoutineOutput,
-  RoutineResult,
-} from "../src/shared/collaboration.js";
-import type { HistoryPage, SearchHit, UsageSummary } from "../src/shared/discovery.js";
-import type { ProfileMemory, RoutinePreview, RoutineRunReceipt } from "../src/shared/experience.js";
-import type {
-  ProviderAccountsOverview,
-  ProviderUpdateResult,
-} from "../src/shared/provider-accounts.js";
+  HarnessDriver,
+  HarnessDriverId,
+  HarnessEvent,
+  HarnessSession,
+  HarnessSessionSpec,
+  HarnessTurnInput,
+} from "../src/server/harness/driver.js";
+import type { NativeComputerService } from "../src/server/harness/native-computer.js";
+import { createHarnessRuntime, type HarnessVoiceDelegate } from "../src/server/harness/runtime.js";
 import type { ProviderAccountsService } from "../src/server/provider-accounts.js";
+import { Store } from "../src/server/store.js";
+import { routeParts, type ApiRoute } from "../src/shared/api.js";
+import type { ComputerStatus } from "../src/shared/computer.js";
 import type {
   IntegrationCatalog,
   IntegrationConnection,
   IntegrationFlow,
 } from "../src/shared/integrations.js";
 import type {
-  Bot,
-  Capabilities,
-  Conversation,
+  ProviderAccountsOverview,
+  ProviderUpdateResult,
+} from "../src/shared/provider-accounts.js";
+import type {
+  Avatar,
   FileRef,
   Message,
-  ModelCatalog,
+  ModelProvider,
   Preferences,
-  Routine,
   Runtime,
   RuntimeEvent,
-  RuntimeStatus,
-  Skill,
-  SubmissionReceipt,
   ToolCall,
 } from "../src/shared/types.js";
-import type { ProfileVault } from "../src/shared/vault.js";
 import type { VoiceTranscript } from "../src/shared/voice.js";
 import { requireSecondLoopback, SECOND_LOOPBACK } from "./helpers/loopback.js";
 
@@ -66,20 +61,183 @@ const instruction =
 const now = "2026-10-01T12:00:00.000Z";
 const origin = "http://127.0.0.1:3000";
 const at = (time: string) => `2026-10-01T${time}:00.000Z`;
+const currentOsUser = userInfo().username;
+
 // Request IDs this test chooses stay readable; any other UUID is server-generated and normalized.
 const ids = {
   submission: "3f1c2a4e-8b7d-4c6e-9a5f-1d2e3c4b5a69",
+  gardenSubmission: "2e0b1a3d-7a6c-4b5d-8e4f-0c1d2e3f4a58",
+  steer: "6b4d2f0e-9c8a-4d7b-9e6f-1a2b3c4d5e67",
+  talkAsk: "8c7d6e5f-4a3b-4c2d-8e1f-9a8b7c6d5e4f",
   run: "7d9e0f1a-2b3c-4d5e-8f60-718293a4b5c6",
   group: "c0ffee00-1234-4abc-8def-0123456789ab",
+  groupUpdate: "d1e2f3a4-5678-4bcd-9efa-123456789abc",
   groupMessage: "5e6f7a8b-9c0d-4e1f-a2b3-c4d5e6f7a8b9",
   groupStop: "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d",
   groupContext: "b2c3d4e5-f6a7-4b8c-9d0e-1f2a3b4c5d6e",
-  operation: "9a8b7c6d-5e4f-4a3b-9c2d-1e0f9a8b7c6d",
-  control: "0f1e2d3c-4b5a-4968-8776-5a4b3c2d1e0f",
-  device: "6c5b4a39-2817-4f6e-9d5c-4b3a29180f7e",
   queueItem: "4d3c2b1a-7f6e-4d5c-8b9a-0f1e2d3c4b5a",
+  queueItemSecond: "5e4d3c2b-8a7f-4e6d-9c0b-1a2f3e4d5c6b",
 };
 const ourIds = new Set(Object.values(ids));
+
+type ApiRouteExemption =
+  | "web-only"
+  | "void-action"
+  | "sse-stream"
+  | "binary-or-html"
+  | "auth-redirect"
+  | "external-provider";
+
+type ApiRouteContractEntry = { fixture: string } | { exempt: ApiRouteExemption };
+
+/**
+ * Exhaustive manifest of every JSON route in `ApiRoutes` (`src/shared/api.ts`).
+ * Adding a new route to `ApiRoutes` fails typecheck until it is mapped to a committed iOS
+ * contract fixture or explicitly exempted with an accurate reason.
+ */
+const apiRouteManifest = {
+  "GET /today": { fixture: "today" },
+  "PUT /today/seen": { fixture: "today-seen" },
+  "GET /search": { fixture: "search" },
+  "GET /bots/:botId/history/:sessionId": { fixture: "history" },
+  "GET /saved": { fixture: "saved" },
+  "POST /saved": { fixture: "saved-session" },
+  "DELETE /saved/:id": { exempt: "void-action" },
+  "GET /automations": { fixture: "automations" },
+  "GET /usage/accounts": { fixture: "usage-accounts" },
+  "GET /bots/:id/memory": { fixture: "memory" },
+  "PUT /bots/:id/memory/:target": { exempt: "web-only" },
+  "PATCH /bots/:id/memory/:target": { fixture: "memory-save" },
+  "DELETE /bots/:id/memory/:target": { fixture: "memory-delete" },
+  "GET /routines": { fixture: "routines" },
+  "POST /routines": { fixture: "routine-create" },
+  "PUT /routines/:id": { fixture: "routine-save" },
+  "DELETE /routines/:id": { exempt: "void-action" },
+  "PATCH /routines/:id/state": { exempt: "void-action" },
+  "POST /routines/:id/stop": { fixture: "routine-stop" },
+  "GET /routines/templates": { fixture: "routine-templates" },
+  "POST /routines/preview": { fixture: "routine-preview" },
+  "POST /routines/:id/run": { fixture: "routine-run" },
+  "GET /routines/:id/runs/:requestId": { fixture: "routine-run-receipt" },
+  "GET /bots/:botId/routines/:routineId/results": { fixture: "routine-results" },
+  "GET /bots/:botId/routines/:routineId/results/:resultId": { fixture: "routine-output" },
+  "GET /bots/:botId/routine-runs": { fixture: "routine-runs" },
+  "GET /bots/:id/messages/:messageId/cards/:cardId/state": { fixture: "card-state" },
+  "PUT /bots/:id/messages/:messageId/cards/:cardId/state": { fixture: "card-state-save" },
+  "GET /bootstrap": { fixture: "bootstrap" },
+  "POST /connection/retry": { fixture: "connection-retry" },
+  "PATCH /preferences": { fixture: "preferences" },
+  "PUT /preferences/models": { fixture: "preferences-models" },
+  "PUT /preferences/main": { fixture: "preferences-main" },
+  "PUT /preferences/check-ins": { fixture: "preferences-check-ins" },
+  "PUT /preferences/morning-brief": { fixture: "preferences-morning-brief" },
+  "GET /models": { fixture: "models" },
+  "GET /provider-accounts": { fixture: "provider-accounts" },
+  "POST /provider-accounts": { exempt: "external-provider" },
+  "PATCH /provider-accounts/:id": { exempt: "external-provider" },
+  "DELETE /provider-accounts/:id": { exempt: "void-action" },
+  "POST /provider-accounts/:id/check": { exempt: "external-provider" },
+  "POST /provider-accounts/:id/sign-in": { exempt: "external-provider" },
+  "POST /provider-accounts/:id/sign-out": { exempt: "external-provider" },
+  "POST /provider-accounts/providers/:harness/update": { fixture: "provider-update" },
+  "GET /provider-accounts/flows/:flowId": { exempt: "external-provider" },
+  "DELETE /provider-accounts/flows/:flowId": { exempt: "external-provider" },
+  "POST /client-errors": { exempt: "void-action" },
+  "GET /bots": { exempt: "web-only" },
+  "POST /bots": { fixture: "bot-create" },
+  "GET /bots/:id": { fixture: "bot-detail" },
+  "PATCH /bots/:id": { fixture: "bot-update" },
+  "DELETE /bots/:id": { exempt: "void-action" },
+  "PUT /bots/:id/avatar": { fixture: "bot-avatar" },
+  "PUT /bots/:id/voice": { fixture: "bot-voice" },
+  "POST /bots/:id/talk/session": { fixture: "talk-session" },
+  "POST /bots/:id/talk/ask": { fixture: "talk-ask" },
+  "GET /bots/:id/inference": { fixture: "bot-inference" },
+  "PATCH /bots/:id/inference": { fixture: "bot-inference-save" },
+  "GET /bots/:id/skills": { fixture: "bot-skills" },
+  "PUT /bots/:id/skills": { exempt: "void-action" },
+  "GET /bots/:id/conversation": { fixture: "conversation" },
+  "GET /bots/:id/files": { fixture: "bot-files" },
+  "POST /bots/:id/messages": { fixture: "message-submit" },
+  "GET /bots/:id/queue": { fixture: "queue" },
+  "PATCH /bots/:id/queue/:itemId": { fixture: "queue-edit" },
+  "POST /bots/:id/queue/:itemId/reorder": { fixture: "queue-reorder" },
+  "POST /bots/:id/queue/:itemId/send-now": { fixture: "queue-send-now" },
+  "DELETE /bots/:id/queue/:itemId": { fixture: "queue-cancel" },
+  "GET /bots/:id/learning": { fixture: "learning" },
+  "GET /bots/:id/learning/revisions": { fixture: "learning-revisions" },
+  "PUT /bots/:id/learning/settings": { fixture: "learning-settings" },
+  "POST /bots/:id/learning/proposals/:revisionId/approve": { fixture: "learning-approve" },
+  "POST /bots/:id/learning/proposals/:revisionId/reject": { fixture: "learning-reject" },
+  "POST /bots/:id/learning/revisions/:revisionId/undo": { fixture: "learning-undo" },
+  "POST /bots/:id/steer": { fixture: "message-steer" },
+  "GET /submissions/:id": { fixture: "submission" },
+  "POST /bots/:id/requests/:approvalId": { exempt: "void-action" },
+  "POST /bots/:id/stop": { exempt: "void-action" },
+  "GET /bots/:id/draft": { fixture: "bot-draft" },
+  "PUT /bots/:id/draft": { fixture: "bot-draft-save" },
+  "GET /bots/:id/read-position": { exempt: "web-only" },
+  "PUT /bots/:id/read-position": { fixture: "bot-read-position" },
+  "PUT /bots/:id/presence": { fixture: "bot-presence" },
+  "POST /bots/:id/uploads": { fixture: "bot-upload" },
+  "POST /push/subscriptions/status": { exempt: "web-only" },
+  "POST /push/subscriptions": { exempt: "web-only" },
+  "PUT /devices/activity": { fixture: "device-activity" },
+  "DELETE /push/subscriptions": { exempt: "web-only" },
+  "POST /push/test": { exempt: "web-only" },
+  "GET /native/routes": { fixture: "native-routes" },
+  "GET /native/push/config": { fixture: "push-config" },
+  "PUT /native/push/device": { exempt: "void-action" },
+  "DELETE /native/push/device": { exempt: "void-action" },
+  "GET /mac/devices": { fixture: "mac-devices" },
+  "DELETE /mac/devices/:id": { exempt: "void-action" },
+  "GET /native/live-activity": { fixture: "live-activity" },
+  "PUT /native/live-activity": { fixture: "live-activity-register" },
+  "DELETE /native/live-activity": { exempt: "void-action" },
+  "PUT /native/live-activity/start": { exempt: "void-action" },
+  "DELETE /native/live-activity/start": { exempt: "void-action" },
+  "POST /native/push/test": { fixture: "push-test" },
+  "POST /bots/:id/voice/speak": { fixture: "voice-speak" },
+  "GET /computer": { fixture: "computer" },
+  "POST /computer/desktop": { fixture: "computer-desktop" },
+  "POST /computer/control": { fixture: "computer-control" },
+  "POST /computer/terminal": { exempt: "external-provider" },
+  "POST /computer/terminal/end": { exempt: "void-action" },
+  "POST /bots/:id/computer-handoffs/:requestId": { fixture: "computer-handoff" },
+  "GET /integrations": { fixture: "integrations" },
+  "POST /integrations/:id/check": { fixture: "integration-check" },
+  "POST /integrations/:id/connect": { fixture: "integration-connect" },
+  "POST /integrations/:id/disconnect": { fixture: "integration-disconnect" },
+  "POST /integrations/mcp": { fixture: "integration-mcp" },
+  "GET /integrations/flows/:flowId": { fixture: "integration-flow" },
+  "DELETE /integrations/flows/:flowId": { fixture: "integration-flow-cancel" },
+  "POST /integrations/flows/:flowId/callback": { fixture: "integration-callback" },
+  "GET /groups": { fixture: "groups" },
+  "POST /groups": { fixture: "group-create" },
+  "GET /groups/:roomId": { fixture: "group-state" },
+  "GET /groups/:roomId/log": { fixture: "group-log" },
+  "POST /groups/:roomId/messages": { fixture: "group-message" },
+  "POST /groups/:roomId/stop": { fixture: "group-stop" },
+  "POST /groups/:roomId/context": { fixture: "group-context" },
+  "PATCH /groups/:roomId": { fixture: "group-update" },
+  "DELETE /groups/:roomId": { exempt: "web-only" },
+  "GET /bots/:id/vault": { fixture: "vault" },
+  "POST /bots/:id/vault/logins": { fixture: "vault-login-add" },
+  "PATCH /bots/:id/vault/logins/:itemId": { fixture: "vault-login-update" },
+  "DELETE /bots/:id/vault/logins/:itemId": { fixture: "vault-login-remove" },
+  "POST /bots/:id/vault/secrets": { fixture: "vault-secret-add" },
+  "DELETE /bots/:id/vault/secrets/:name": { fixture: "vault-secret-remove" },
+  "POST /bots/:id/secure-requests/:requestId": { fixture: "vault-secure-answer" },
+  "GET /tasks": { fixture: "tasks" },
+  "POST /tasks": { exempt: "web-only" },
+  "PATCH /tasks/:id": { fixture: "task-update" },
+  "DELETE /tasks/:id": { exempt: "void-action" },
+  "GET /confirmations": { fixture: "confirmations" },
+  "POST /bots/:id/confirmations/:confirmationId": { fixture: "confirmation-decide" },
+  "GET /deliverables": { fixture: "deliverables" },
+  "GET /channels": { fixture: "channels" },
+  "POST /channels": { exempt: "web-only" },
+} satisfies Record<ApiRoute, ApiRouteContractEntry>;
 
 const generated = {
   id: "plan.signature",
@@ -102,89 +260,33 @@ const portrait = {
   size: 52000,
   url: "/api/files/portrait.signature",
 } satisfies FileRef;
-const bots = [
-  {
-    id: "household",
-    name: "Household",
-    description: "Plans meals and errands",
-    instructions: "Be concise.",
-    model: "claude-sonnet",
-    provider: "anthropic",
-    enabledMcpServers: ["calendar"],
-    shared: true,
-    avatar: {
-      mode: "geometric",
-      shape: "pebble",
-      color: "#00BCA6",
-      eyes: "oval",
-      accessory: "glasses",
-      eyeWidth: 1.1,
-      eyeHeight: 0.9,
-      eyeSpacing: 1.2,
-    },
-    enabledTools: ["terminal", "web"],
-    enabledSkills: ["meal-planning"],
-    sessionId: "session-household",
-    activity: "working",
-  },
-  {
-    id: "garden",
-    name: "Garden",
-    model: "gpt-mini",
-    provider: "openai",
-    shared: false,
-    ownerId: "local-one",
-    avatar: {
-      mode: "geometric",
-      shape: "fox",
-      color: "#FF9800",
-      eyes: "round",
-      accessory: "hat",
-      eyeWidth: 1,
-      eyeHeight: 1,
-      eyeSpacing: 1,
-    },
-    activity: "waiting",
-  },
-  // Archive's Hermes profile is offline, so its reads fail and report it as unavailable.
-  {
-    id: "archive",
-    name: "Archive",
-    model: "claude-haiku",
-    shared: true,
-    avatar: { mode: "portrait", src: portrait.url, origin: "generated" },
-    activity: "done",
-  },
-] satisfies Bot[];
-const supported = { supported: true };
-const capabilities = {
-  chat: supported,
-  steering: supported,
-  uploads: supported,
-  generatedFiles: supported,
-  botConfiguration: supported,
-  skills: supported,
-  routines: supported,
-  durableEvents: supported,
-  idempotency: supported,
-  stop: supported,
-  avatarMetadata: supported,
-  liveVoice: { supported: false, reason: "Voice is not configured." },
-  queueManagement: { supported: true },
-  imageGeneration: {
-    supported: false,
-    reason: "No image provider configured.",
-  },
-} satisfies Capabilities;
-const status = {
-  connected: true,
-  code: "ready",
-  version: "0.9.4",
-  detail: "Connected to Hermes on the household VPS.",
-  address: "wss://hermes.example.test/agent-ui",
-  retryAt: at("12:05"),
-  lastConnectedAt: at("11:58"),
-} satisfies RuntimeStatus;
+
+const householdAvatar = {
+  mode: "geometric",
+  shape: "pebble",
+  color: "#00BCA6",
+  eyes: "oval",
+  accessory: "glasses",
+  eyeWidth: 1.1,
+  eyeHeight: 0.9,
+  eyeSpacing: 1.2,
+} satisfies Avatar;
+const gardenAvatar = {
+  mode: "geometric",
+  shape: "fox",
+  color: "#FF9800",
+  eyes: "round",
+  accessory: "hat",
+  eyeWidth: 1,
+  eyeHeight: 1,
+  eyeSpacing: 1,
+} satisfies Avatar;
+const archiveAvatar = {
+  mode: "portrait",
+  src: portrait.url,
+  origin: "generated",
+} satisfies Avatar;
+
 const cards = {
   version: 1,
   cards: [
@@ -208,16 +310,7 @@ const searchCall = {
   startedAt: at("11:01"),
   completedAt: at("11:02"),
 } satisfies ToolCall;
-const calendarCall = {
-  id: "call-calendar",
-  name: "calendar_read",
-  arguments: "{}",
-  status: "failed",
-  error: "Calendar access expired.",
-  startedAt: at("11:03"),
-  completedAt: at("11:03"),
-} satisfies ToolCall;
-const messages = [
+const seededMessages = [
   {
     id: "message-user",
     runId: "run-dinner",
@@ -225,6 +318,7 @@ const messages = [
     text: "Plan five dinners",
     createdAt: at("11:00"),
     files: [attached],
+    sender: { id: "local-one", name: "Local member one" },
   },
   {
     id: "message-tool",
@@ -260,381 +354,31 @@ const messages = [
     interim: true,
   },
 ] satisfies Message[];
-const conversation = {
-  attention: [
-    {
-      id: "clarify-store",
-      kind: "clarify",
-      title: "Which store?",
-      detail: "Choose where to shop this week.",
-      questions: [
-        { id: "store", prompt: "Which store should I use?", options: ["Market", "Co-op"] },
-        {
-          id: "extras",
-          prompt: "Anything else?",
-          options: ["Basil (Recommended)", "Bread"],
-          multiple: true,
-        },
-      ],
-    },
-    {
-      id: "secure-login",
-      kind: "secure",
-      title: "Save the grocery login",
-      detail: "Assistant asks to save a login.",
-      secure: {
-        epoch: "epoch-1",
-        sessionId: "session-household",
-        method: "vault.save_login",
-        origin: "https://grocer.example.test",
-        site: "Grocer",
-      },
-    },
-    {
-      id: "secure-code",
-      kind: "secure",
-      title: "Enter the code",
-      detail: "Assistant needs a sign-in code.",
-      secure: {
-        epoch: "epoch-1",
-        sessionId: "session-household",
-        method: "vault.code",
-        site: "Grocer",
-        hint: "Sent to the family phone",
-      },
-    },
-    {
-      id: "secure-secret",
-      kind: "secure",
-      title: "Add an API key",
-      detail: "Assistant needs a key.",
-      secure: {
-        epoch: "epoch-1",
-        sessionId: "session-household",
-        method: "secret",
-        envVar: "GROCER_API_KEY",
-        prompt: "Grocer API key",
-      },
-    },
-  ],
-  botId: "household",
-  sessionId: "session-household",
-  messages,
-  activity: {
-    state: "working",
-    detail: "Comparing recipes",
-    runId: "run-dinner",
-    updatedAt: at("11:59"),
-  },
-  files: [generated],
-  toolCalls: [searchCall, calendarCall],
-} satisfies Conversation;
-const gardenConversation = {
-  botId: "garden",
-  messages: [],
-  activity: { state: "waiting" },
-  files: [],
-} satisfies Conversation;
-const receipt = {
-  requestId: ids.submission,
-  status: "accepted",
-  runId: "run-dinner",
-  messageId: "message-user",
-  message: "Hermes accepted the message.",
-} satisfies SubmissionReceipt;
-const models = {
-  provider: "anthropic",
-  model: "claude-sonnet",
-  providers: [
-    {
-      id: "anthropic",
-      name: "Anthropic",
-      aliases: ["claude"],
-      authenticated: true,
-      warning: "Usage is billed to the household account.",
-      models: [
-        { id: "claude-sonnet", name: "Claude Sonnet", available: true },
-        { id: "claude-opus", name: "Claude Opus", available: false },
-      ],
-    },
-  ],
-} satisfies ModelCatalog;
-const skills = [
-  {
-    id: "meal-planning",
-    name: "Meal planning",
-    description: "Plan balanced meals.",
-    enabled: true,
-    required: true,
-  },
-] satisfies Skill[];
-const routines = [
-  {
-    id: "routine-morning",
-    botId: "household",
-    name: "Morning brief",
-    prompt: "Prepare a morning brief.",
-    schedule: "0 7 * * *",
-    enabled: true,
-    recipientIds: ["local-one"],
-    roomIds: ["room-dinner"],
+
+const preferences = {
+  presentation: "advanced",
+  theme: "dark",
+  favorites: ["household"],
+  modelFavorites: [{ provider: "anthropic", model: "claude-sonnet" }],
+  defaultBotId: "household",
+  sections: [{ id: "home", name: "Home", botIds: ["household", "garden"] }],
+  followBots: ["household"],
+  startPage: "today",
+  chatStyle: "classic",
+  ownBubble: "solid",
+  notifications: {
     timezone: "America/Chicago",
-    quietHours: { start: "22:00", end: "07:00" },
-    missedPolicy: "skip",
-    nextRunAt: "2026-10-02T07:00:00.000Z",
-    lastRunAt: at("07:00"),
-    lastStatus: "ok",
-    lastError: "The weather source timed out.",
-    lastDeliveryError: "One device was offline.",
+    quietStart: "22:00",
+    quietEnd: "07:00",
+    batchMinutes: 15,
   },
-  {
-    id: "routine-garden",
-    botId: "garden",
-    name: "Watering reminder",
-    prompt: "Remind me to water.",
-    schedule: "0 18 * * *",
-    enabled: false,
-  },
-] satisfies Routine[];
-const routineResults = [
-  {
-    id: "result-1",
-    title: "Dinner ideas for the week",
-    startedAt: at("07:00"),
-    preview: "Five dinners and a grocery list.",
-    previewOnly: false,
-  },
-] satisfies RoutineResult[];
-const routineOutput = {
-  messages: [
-    {
-      id: "result-message",
-      role: "assistant",
-      text: "Five dinners and a grocery list.",
-      createdAt: at("07:02"),
-    },
-  ],
-  previewOnly: false,
-} satisfies RoutineOutput;
-const memory = {
-  botId: "household",
-  profile: "household",
-  scope: "profile",
-  owner: "Hermes",
-  notice: "Hermes owns this memory.",
-  documents: [
-    {
-      target: "memory",
-      label: "Assistant memory",
-      revision: "a".repeat(64),
-      enabled: true,
-      entries: [{ id: "b".repeat(64), text: "The household prefers vegetarian dinners." }],
-      charLimit: 2200,
-      charCount: 41,
-    },
-    {
-      target: "user",
-      label: "About you",
-      revision: "c".repeat(64),
-      enabled: false,
-      entries: [],
-      charLimit: 1375,
-      charCount: 0,
-    },
-  ],
-} satisfies ProfileMemory;
-const preview = {
-  botId: "household",
-  schedule: "0 7 * * *",
-  timezone: "America/Chicago",
-  nextRuns: ["2026-10-02T12:00:00.000Z", "2026-10-03T12:00:00.000Z"],
-  kind: "cron",
-} satisfies RoutinePreview;
-const runReceipt = {
-  requestId: ids.run,
-  routineId: "routine-morning",
-  botId: "household",
-  status: "completed",
-  message: "The trial finished.",
-  startedAt: at("11:30"),
-  finishedAt: at("11:31"),
-  executionId: "execution-1",
-  ownerStatus: "succeeded",
-} satisfies RoutineRunReceipt;
-const hits = [
-  {
-    botId: "household",
-    botName: "Household",
-    sessionId: "session-household",
-    title: "Dinner planning",
-    snippet: "Five easy dinners",
-    updatedAt: at("11:05"),
-  },
-] satisfies SearchHit[];
-const history = {
-  botId: "household",
-  sessionId: "session-household",
-  offset: 0,
-  hasMore: true,
-  // Hermes reports the app sender; the server turns it into a household sender.
-  messages: [
-    Object.assign(structuredClone(messages[0]), { app_sender_id: "local-two" }),
-    messages[2],
-  ],
-} satisfies HistoryPage;
-const usage = {
-  botId: "household",
-  days: 30,
-  sessions: 12,
-  inputTokens: 48000,
-  outputTokens: 9100,
-  actualCost: 1.25,
-  estimatedCost: 1.4,
-  partial: false,
-  notice: "Costs come from provider billing.",
-} satisfies UsageSummary;
-const room = {
-  room_id: "room-dinner",
-  name: "Dinner team",
-  latest_seq: 2,
-  members: [
-    {
-      member_id: "household",
-      profile: "household",
-      handle: "household",
-      display_name: "Household",
-      target: { kind: "local", profile: "household" },
-    },
-    {
-      member_id: "garden",
-      profile: "garden",
-      handle: "garden",
-      display_name: "Garden",
-      target: { kind: "local", profile: "garden" },
-    },
-  ],
-} satisfies GroupRoom;
-const groups = {
-  supported: true,
-  canSend: true,
-  reason: "Hosted group chats run on the household VPS.",
-  rooms: [room],
-  settings: true,
-  routineDelivery: true,
-} satisfies GroupCatalog;
-const groupContext = {
-  purpose: "Plan the week's dinners.",
-  notes: "No mushrooms.\nBudget is $120.",
-  routing: "lead",
-  lead_member_id: "garden",
-} satisfies GroupContext;
-const approval = {
-  request_id: "approval-request-1",
-  description: "Order groceries",
-  command: "grocer order --items 12",
-};
-const groupState = {
-  room,
-  driver_status: {
-    running: true,
-    working: true,
-    blocked: true,
-    pending_actions: [
-      {
-        kind: "approval",
-        task_id: "task-1",
-        member_id: "household",
-        execution_generation: 1,
-        ...approval,
-        approval,
-      },
-    ],
-    member_activity: [
-      {
-        member_id: "garden",
-        status: "running",
-        thread_id: "thread-1",
-        round_index: 1,
-        started_at: 1790852410.25,
-        tool: "web_search",
-        progress_at: 1790852415.5,
-      },
-      { member_id: "household", status: "queued", thread_id: "thread-1", round_index: 1 },
-    ],
-    max_rounds: 3,
-  },
-  context: groupContext,
-} satisfies GroupState;
-const groupPage = {
-  cursor: 1,
-  latest_seq: 2,
-  has_more: false,
-  events: [
-    {
-      event_id: "group-event-1",
-      seq: 1,
-      kind: "message",
-      created_at: 1790852400.5,
-      actor: { kind: "human", id: "local-one" },
-      payload: {
-        text: "Plan dinners together",
-        thread_id: "thread-1",
-        member_id: "household",
-        files: [generated],
-      },
-    },
-  ],
-} satisfies GroupPage;
-const vault = {
-  botId: "household",
-  profile: "household",
-  scope: "profile",
-  owner: "Hermes",
-  notice: "Hermes stores these logins for this profile.",
-  items: [
-    {
-      id: "login-grocer",
-      kind: "login",
-      label: "Grocer",
-      origin: "https://grocer.example.test",
-      createdAt: at("09:00"),
-      identifier: "o***@example.test",
-      identifierType: "email",
-      hasOtp: true,
-      backend: "local",
-      canRemove: true,
-    },
-  ],
-  secrets: [
-    {
-      id: "sec-grocer",
-      name: "GROCER_API_KEY",
-      createdAt: at("09:00"),
-      updatedAt: at("09:00"),
-      scope: "bot",
-      backend: "local",
-      canRemove: true,
-    },
-  ],
-  sources: [
-    {
-      name: "local",
-      displayName: "This profile",
-      enabled: true,
-      needsUnlock: false,
-      unlocked: true,
-      installed: true,
-      canToggle: false,
-      canUnlock: false,
-      canLock: false,
-    },
-  ],
-} satisfies ProfileVault;
-const connection = {
+} satisfies Preferences;
+
+const integrationConnection = {
   id: "google-calendar",
   name: "Google Calendar",
   category: "productivity",
-  owner: "Hermes",
+  owner: "WildBots",
   profile: "household",
   account: "one@example.test",
   status: "connected",
@@ -660,12 +404,12 @@ const connection = {
     { key: "token", label: "Token", kind: "secret", required: false },
   ],
 } satisfies IntegrationConnection;
-const integrations = {
+const integrationsCatalog = {
   profile: "household",
   canManage: false,
-  connections: [connection],
+  connections: [integrationConnection],
 } satisfies IntegrationCatalog;
-const flow = {
+const integrationFlow = {
   kind: "redirect",
   status: "pending",
   flowId: "flow_a1b2c3d4e5f6g7h8i9j0",
@@ -675,206 +419,205 @@ const flow = {
   expiresAt: at("12:10"),
   callbackInput: true,
 } satisfies IntegrationFlow;
-const transcript = {
+const voiceTranscript = {
   text: " Add basil to the list. ",
   provider: "whisper",
 } satisfies VoiceTranscript;
-const event = {
-  id: "event-dinner",
-  botId: "household",
-  runId: "run-dinner",
-  routineId: "routine-morning",
-  kind: "completed",
-  title: "Dinner plan ready",
-  body: "Five dinners and a grocery list.",
-  occurredAt: at("11:05"),
-  files: [generated],
-} satisfies RuntimeEvent;
-const preferences = {
-  presentation: "advanced",
-  theme: "dark",
-  favorites: ["household"],
-  modelFavorites: [{ provider: "anthropic", model: "claude-sonnet" }],
-  defaultBotId: "household",
-  sections: [{ id: "home", name: "Home", botIds: ["household", "garden"] }],
-  followBots: ["household"],
-  startPage: "today",
-  chatStyle: "classic",
-  ownBubble: "solid",
-  notifications: {
-    timezone: "America/Chicago",
-    quietStart: "22:00",
-    quietEnd: "07:00",
-    batchMinutes: 15,
-  },
-} satisfies Preferences;
 
-const offline = () =>
-  Object.assign(new Error("The Archive Hermes profile is offline"), { statusCode: 503 });
-const runtime = {
-  status: async () => status,
-  reconnect: async () => status,
-  capabilities: async () => capabilities,
-  listBots: async () => structuredClone(bots),
-  saveBot: async (_input, id) => structuredClone(bots.find((bot) => bot.id === id) ?? bots[0]),
-  deleteBot: async () => {},
-  stop: async () => {},
-  conversation: async (botId) => {
-    if (botId === "household") return structuredClone(conversation);
-    if (botId === "garden") return structuredClone(gardenConversation);
-    throw offline();
-  },
-  submit: async () => receipt,
-  steer: async () => receipt,
-  lookupSubmission: async () => receipt,
-  answerRequest: async () => {},
-  upload: async (_botId, input) => ({
-    id: "upload.signature",
-    name: input.name,
-    mime: input.mime,
-    size: input.data.length,
-    url: "/api/files/upload.signature",
-  }),
-  download: async () => ({
-    body: new Blob(["file"]).stream(),
-    name: "file.txt",
-    mime: "text/plain",
-  }),
-  skills: async () => skills,
-  setSkills: async () => {},
-  routines: async () => structuredClone(routines),
-  saveRoutine: async (input, id) => ({ ...routines[0], ...input, id: id ?? "routine-new" }),
-  deleteRoutine: async () => {},
-  setRoutineEnabled: async () => {},
-  routineResults: async (_botId, routineId) =>
-    routineId === "routine-morning" ? routineResults : [],
-  routineOutput: async () => routineOutput,
-  discoverEvents: async (cursor) => ({ cursor, events: [] }),
-  modelOptions: async () => models,
-  transcribeVoice: async () => transcript,
-  experienceRequest: experienceRequester({
-    search: (input) => {
-      if (input.profile === "archive") throw offline();
-      return input.profile === "household" ? hits : [];
+class FakeSession implements HarnessSession {
+  private listener?: (event: HarnessEvent) => void;
+  readonly providerSessionId: string;
+  readonly turns: HarnessTurnInput[] = [];
+  readonly steers: HarnessTurnInput[] = [];
+  readonly answers: { requestId: string; answers: Record<string, string> }[] = [];
+  readonly interrupts: (string | undefined)[] = [];
+  closed = false;
+
+  constructor(
+    readonly id: string,
+    supportsSteering: boolean,
+    private readonly onTurn?: (session: FakeSession, input: HarnessTurnInput) => void,
+  ) {
+    this.providerSessionId = `provider-${id}`;
+    if (supportsSteering) {
+      this.steer = async (input) => {
+        this.steers.push(input);
+      };
+    }
+  }
+
+  steer?: HarnessSession["steer"];
+
+  events(listener: (event: HarnessEvent) => void) {
+    this.listener = listener;
+    return () => {
+      this.listener = undefined;
+    };
+  }
+
+  emit(event: HarnessEvent) {
+    if (!this.listener) throw new Error("No harness event listener.");
+    this.listener(event);
+  }
+
+  async startTurn(input: HarnessTurnInput) {
+    this.turns.push(input);
+    this.emit({ type: "turn.started", turnId: input.turnId });
+    this.onTurn?.(this, input);
+  }
+
+  async answerQuestion(requestId: string, answers: Record<string, string>) {
+    this.answers.push({ requestId, answers });
+  }
+
+  async interrupt(turnId?: string) {
+    this.interrupts.push(turnId);
+  }
+
+  async close() {
+    this.closed = true;
+  }
+}
+
+class FakeDriver implements HarnessDriver {
+  readonly capabilities;
+  readonly opened: { spec: HarnessSessionSpec; session: FakeSession }[] = [];
+  private readonly turnWaiters = new Map<string, (session: FakeSession) => void>();
+  onTurn?: (spec: HarnessSessionSpec, session: FakeSession, input: HarnessTurnInput) => void;
+
+  constructor(
+    readonly id: HarnessDriverId,
+    readonly displayName: string,
+    nativeSteering: boolean,
+    private readonly catalog: ModelProvider[],
+  ) {
+    this.capabilities = {
+      nativeSteering,
+      resumable: true,
+      supportsMcp: true,
+      supportsImages: true,
+      supportsReasoning: true,
+      supportsSpeed: nativeSteering,
+    };
+  }
+
+  waitForTurn(turnId: string | undefined): Promise<FakeSession> {
+    if (!turnId) return Promise.reject(new Error("Missing turnId"));
+    const existing = this.opened.find(({ session }) =>
+      session.turns.some((turn) => turn.turnId === turnId),
+    )?.session;
+    if (existing) return Promise.resolve(existing);
+    return new Promise((resolve) => {
+      this.turnWaiters.set(turnId, resolve);
+    });
+  }
+
+  async probe() {
+    return { available: true };
+  }
+
+  async listModels(): Promise<ModelProvider[]> {
+    return structuredClone(this.catalog);
+  }
+
+  async openSession(spec: HarnessSessionSpec) {
+    const session = new FakeSession(
+      spec.sessionKey,
+      this.capabilities.nativeSteering,
+      (s, input) => {
+        const waiter = this.turnWaiters.get(input.turnId);
+        if (waiter) {
+          this.turnWaiters.delete(input.turnId);
+          waiter(s);
+        }
+        this.onTurn?.(spec, s, input);
+      },
+    );
+    this.opened.push({ spec, session });
+    return session;
+  }
+}
+
+function strictFakeDriver(driver: FakeDriver): HarnessDriver {
+  return new Proxy(driver, {
+    get(target, prop, receiver) {
+      if (prop === "then") return undefined;
+      if (prop in target) {
+        const value = Reflect.get(target, prop, receiver);
+        return typeof value === "function" ? value.bind(target) : value;
+      }
+      if (prop === "invalidateModels" || prop === "close") return undefined;
+      throw new Error(`Unexpected HarnessDriver call in contract test: ${String(prop)}`);
     },
-    history: () => history,
-    usage: (input) => {
-      if (input.profile === "archive") throw offline();
-      return input.profile === "household"
-        ? usage
-        : {
-            ...usage,
-            botId: input.profile,
-            sessions: 0,
-            inputTokens: 0,
-            outputTokens: 0,
-            actualCost: null,
-            estimatedCost: null,
-            partial: true,
-          };
-    },
-    routine_results: () => routineResults,
-    routine_output: () => routineOutput,
-    memory: () => memory,
-    save_memory: () => memory,
-    delete_memory: () => memory,
-    preview: () => preview,
-    run: (input) => ({ ...runReceipt, requestId: input.requestId }),
-    run_receipt: (input) => ({ ...runReceipt, requestId: input.requestId }),
-  }),
-  groupRequest: async (input) => {
-    switch (input.operation) {
-      case "list":
-        return groups;
-      case "state":
-        return groupState;
-      case "log":
-        return groupPage;
-      case "create":
-        return {
-          room: { room_id: input.roomId, name: input.name, members: input.members, latest_seq: 0 },
-        };
-      case "send":
-        return { accepted: true };
-      case "stop":
-        return { cancelled: 1 };
-      case "context":
-        return {
-          context: {
-            ...groupContext,
-            purpose: input.purpose,
-            notes: input.notes,
-            routing: input.routing,
-            lead_member_id: input.leadMemberId,
-          },
-          event: {
-            event_id: input.requestId,
-            seq: 3,
-            kind: "room.context_set",
-            created_at: 1790852420,
-            actor: { kind: "system", id: "room-control" },
-            payload: {},
-          },
-        };
-      case "update":
-        return {
-          room: {
-            ...groupState.room,
-            ...(input.name ? { name: input.name } : {}),
-            ...(input.members ? { members: input.members } : {}),
-          },
-        };
-      case "archive":
-        return { archived: true };
-    }
-  },
-  vaultRequest: async (input) => {
-    switch (input.operation) {
-      case "overview":
-        return vault;
-      case "add_login":
-        return { id: "login-new" };
-      case "update_login":
-        return { id: input.itemId };
-      case "remove_login":
-        return { removed: true };
-      case "add_secret":
-        return { name: input.secret.name };
-      case "remove_secret":
-        return { removed: true };
-      case "answer":
-        return { status: "ok" };
-    }
-  },
-  integrationRequest: async (input) => {
-    switch (input.operation) {
-      case "list":
-        return integrations;
-      case "check":
-      case "add_mcp":
-        return connection;
-      case "cancel":
-        return { ...flow, status: "cancelled" };
-      default:
-        return flow;
-    }
-  },
-  // The shared desktop as Hermes reports it; the server adds this person's terminal access.
-  computerRequest: async () => ({
+  });
+}
+
+function createFakeComputerService(): NativeComputerService {
+  let control: ComputerStatus["control"] = { kind: "bot", botId: "garden", name: "Garden" };
+  const status = (): ComputerStatus => ({
     available: true,
     running: true,
     browserReady: true,
     label: "Household computer",
-    control: { kind: "bot", botId: "garden", name: "Garden" },
+    control,
     terminal: { available: false, target: "" },
-  }),
-  close: async () => {},
-} satisfies Runtime;
+  });
+  const impl = {
+    enabled: true,
+    async computerRequest(input: Parameters<NativeComputerService["computerRequest"]>[0]) {
+      switch (input.action) {
+        case "status":
+          return status();
+        case "observe":
+          return {
+            ticket: "desktop-ticket-fixture",
+            path: "/api/display/ws",
+            viewerId: input.viewerId ?? "viewer_contractFixture01",
+          };
+        case "take":
+          control = { kind: "human", name: input.actorName ?? "Household member", mine: true };
+          return status();
+        case "release":
+          control = { kind: "idle" };
+          return status();
+        case "handoff":
+          return { status: "ok" as const };
+      }
+    },
+    listHandoffs: () => [],
+    cancelHandoffs: () => {},
+    close: async () => {},
+  };
+  return new Proxy(impl, {
+    get(target, prop) {
+      if (prop === "connectComputerDisplay") {
+        return () => {
+          throw new Error("Unexpected connectComputerDisplay call in contract test");
+        };
+      }
+      if (prop in target) return target[prop as keyof typeof target];
+      throw new Error(`Unexpected NativeComputerService call in contract test: ${String(prop)}`);
+    },
+  }) as unknown as NativeComputerService;
+}
 
-const uuid =
-  /^((?:skl|srev|mem|mrev)_)?([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
+const embeddedUuid = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
+const vaultLoginPattern = /\bvault_[0-9a-f]{12}\b/g;
+const secureRequestPattern = /\bsr_[0-9a-f]{16}\b/g;
+const signedFilePattern = /v2\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g;
+const sha256Pattern = /^[a-f0-9]{64}$/;
+
 /** Replaces values that differ per run. The frozen clock already fixes server timestamps. */
-function normalize(value: unknown, seen = new Map<string, string>()): unknown {
+function normalize(
+  value: unknown,
+  seen = {
+    uuid: new Map<string, string>(),
+    vault: new Map<string, string>(),
+    secure: new Map<string, string>(),
+    file: new Map<string, string>(),
+    hash: new Map<string, string>(),
+  },
+): unknown {
   if (Array.isArray(value)) return value.map((item) => normalize(item, seen));
   if (value && typeof value === "object")
     return Object.fromEntries(
@@ -885,20 +628,41 @@ function normalize(value: unknown, seen = new Map<string, string>()): unknown {
           : normalize(item, seen),
       ]),
     );
-  if (typeof value === "string" && !ourIds.has(value)) {
-    const match = uuid.exec(value);
-    if (match) {
-      const prefix = match[1] ?? "";
-      if (!seen.has(value))
-        seen.set(
-          value,
-          `${prefix}00000000-0000-4000-8000-${String(seen.size + 1).padStart(12, "0")}`,
-        );
-      return seen.get(value);
+  if (typeof value === "string") {
+    if (sha256Pattern.test(value)) {
+      if (!seen.hash.has(value)) seen.hash.set(value, String(seen.hash.size + 1).padStart(64, "0"));
+      return seen.hash.get(value)!;
     }
+    let text = value.replace(embeddedUuid, (match) => {
+      const lower = match.toLowerCase();
+      if (ourIds.has(lower)) return match;
+      if (!seen.uuid.has(lower))
+        seen.uuid.set(
+          lower,
+          `00000000-0000-4000-8000-${String(seen.uuid.size + 1).padStart(12, "0")}`,
+        );
+      return seen.uuid.get(lower)!;
+    });
+    text = text.replace(vaultLoginPattern, (match) => {
+      if (!seen.vault.has(match))
+        seen.vault.set(match, `vault_${String(seen.vault.size + 1).padStart(12, "0")}`);
+      return seen.vault.get(match)!;
+    });
+    text = text.replace(secureRequestPattern, (match) => {
+      if (!seen.secure.has(match))
+        seen.secure.set(match, `sr_${String(seen.secure.size + 1).padStart(16, "0")}`);
+      return seen.secure.get(match)!;
+    });
+    text = text.replace(signedFilePattern, (match) => {
+      if (!seen.file.has(match)) seen.file.set(match, `v2.normalized.upload.${seen.file.size + 1}`);
+      return seen.file.get(match)!;
+    });
+    text = text.replace(/ticket=[A-Za-z0-9_-]{20,}/g, "ticket=normalized-ticket");
+    return text;
   }
   return value;
 }
+
 function multipart(field: string, name: string, mime: string, body: string) {
   const boundary = "AgentInterfaceContract";
   return {
@@ -907,13 +671,29 @@ function multipart(field: string, name: string, mime: string, body: string) {
   };
 }
 
+async function waitUntil(check: () => Promise<boolean> | boolean, message: string) {
+  for (let attempt = 0; attempt < 200; attempt++) {
+    if (await check()) return;
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  }
+  throw new Error(`Timed out waiting for: ${message}`);
+}
+
 afterEach(() => {
   vi.useRealTimers();
+  vi.restoreAllMocks();
 });
 
 it("keeps the server responses the iOS app decodes in sync with the committed contract fixtures", async () => {
   await requireSecondLoopback();
   vi.useFakeTimers({ toFake: ["Date"], now: new Date(now) });
+  const defaultDateTimeOptions = new Intl.DateTimeFormat("en-US", {
+    timeZone: "America/Chicago",
+  }).resolvedOptions();
+  vi.spyOn(Intl.DateTimeFormat.prototype, "resolvedOptions").mockReturnValue(
+    defaultDateTimeOptions,
+  );
+
   const config = loadConfig({
     LOCAL_DEV_AUTH: "true",
     APP_DATABASE: ":memory:",
@@ -928,7 +708,134 @@ it("keeps the server responses the iOS app decodes in sync with the committed co
   };
   config.nativeApp = { latestBuild: 12, updateUrl: "https://testflight.apple.com/join/CONTRACT" };
   const tlsDirectory = mkdtempSync(join(tmpdir(), "contract-direct-"));
+  const workspaceDir = mkdtempSync(join(tmpdir(), "contract-harness-"));
   config.directRoutes = { kinds: ["lan", "tailnet"], port: 0, stateDirectory: tlsDirectory };
+
+  const store = new Store(":memory:");
+  const files = fileSigner(store.files.fileKeys());
+
+  const claudeRaw = new FakeDriver("claude-code", "Claude Code", false, [
+    {
+      id: "anthropic",
+      name: "Anthropic",
+      aliases: ["claude"],
+      authenticated: true,
+      warning: "Usage is billed to the household account.",
+      models: [
+        {
+          id: "claude-sonnet",
+          name: "Claude Sonnet",
+          available: true,
+          reasoning: { levels: ["none", "low", "medium", "high"], default: "medium" },
+        },
+        { id: "claude-opus", name: "Claude Opus", available: false },
+      ],
+    },
+  ]);
+  const codexRaw = new FakeDriver("codex", "Codex", true, [
+    {
+      id: "openai",
+      name: "OpenAI",
+      aliases: ["codex"],
+      authenticated: true,
+      models: [
+        {
+          id: "gpt-mini",
+          name: "GPT Mini",
+          available: true,
+          reasoning: { levels: ["none", "low", "medium", "high"], default: "medium" },
+          speeds: { tiers: ["normal", "fast"], default: "normal" },
+        },
+      ],
+    },
+  ]);
+
+  // Out-of-process external voice provider (OpenAI Realtime / Whisper / TTS).
+  const voice: HarnessVoiceDelegate = {
+    liveVoice: async () => ({ supported: true }),
+    realtimeSession: async (input) => ({
+      clientSecret: "ek_contract_fixture",
+      expiresAt: 1790856600,
+      model: "gpt-realtime",
+      voice: input.voice,
+      provider: "openai",
+    }),
+    transcribeVoice: async () => voiceTranscript,
+    synthesizeVoice: async () => ({
+      data: Buffer.from("fixture-spoken-audio"),
+      mime: "audio/mpeg",
+    }),
+  };
+
+  // Out-of-process external desktop display service (Xtigervnc / Chrome CDP).
+  const computer = createFakeComputerService();
+
+  const harnessRuntime = createHarnessRuntime({
+    store,
+    drivers: {
+      "claude-code": strictFakeDriver(claudeRaw),
+      codex: strictFakeDriver(codexRaw),
+    },
+    workspaceRoot: join(workspaceDir, "workspaces"),
+    files,
+    defaultMcpServers: (bot) =>
+      bot.id === "household" ? [{ name: "calendar", transport: "stdio", command: "true" }] : [],
+    now: () => Date.now(),
+    autoStart: false,
+    startScheduler: false,
+    backgroundMaintenance: false,
+    voice,
+    computer,
+  });
+
+  // Dedicated degraded-bot state only for `archive` during multi-bot overview/search/automations
+  // reads, plus external OAuth/MCP integration provider stub (no live network/host-env probes).
+  let simulateArchiveOffline = false;
+  const archiveOffline = () =>
+    Object.assign(new Error("The Archive assistant runtime is unavailable."), { statusCode: 503 });
+
+  const runtime: Runtime = new Proxy(harnessRuntime, {
+    get(target, prop, receiver) {
+      if (prop === "conversation") {
+        return async (botId: string, options?: Parameters<Runtime["conversation"]>[1]) => {
+          if (simulateArchiveOffline && botId === "archive") throw archiveOffline();
+          return target.conversation(botId, options);
+        };
+      }
+      if (prop === "experienceRequest") {
+        return async (input: Parameters<NonNullable<Runtime["experienceRequest"]>>[0]) => {
+          if (
+            simulateArchiveOffline &&
+            input.profile === "archive" &&
+            (input.operation === "search" || input.operation === "usage")
+          ) {
+            throw archiveOffline();
+          }
+          return target.experienceRequest(input);
+        };
+      }
+      if (prop === "integrationRequest") {
+        return async (input: Parameters<NonNullable<Runtime["integrationRequest"]>>[0]) => {
+          switch (input.operation) {
+            case "list":
+              return integrationsCatalog;
+            case "check":
+            case "add_mcp":
+              return integrationConnection;
+            case "disconnect":
+              return { ...integrationConnection, status: "not_connected" as const };
+            case "cancel":
+              return { ...integrationFlow, status: "cancelled" as const };
+            default:
+              return integrationFlow;
+          }
+        };
+      }
+      const value = Reflect.get(target, prop, receiver);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+
   const providerOverview = {
     canManageHousehold: true,
     accounts: [
@@ -1014,7 +921,9 @@ it("keeps the server responses the iOS app decodes in sync with the committed co
       },
     },
   ) as unknown as ProviderAccountsService;
-  const { app, store, directRoutes } = await createApp(config, runtime, {
+
+  const { app, directRoutes } = await createApp(config, runtime, {
+    store,
     background: false,
     sendApns: async () => {},
     providerAccounts,
@@ -1025,10 +934,12 @@ it("keeps the server responses the iOS app decodes in sync with the committed co
   });
   await directRoutes!.start(3_600_000);
   const fixtures = new Map<string, { request: string; response: unknown }>();
+  const pendingSecureAborts: AbortController[] = [];
+
   try {
     const signIn = async (member: "one" | "two") => {
-      const state = randomBytes(32).toString("base64url"),
-        codeVerifier = randomBytes(32).toString("base64url");
+      const state = randomBytes(32).toString("base64url");
+      const codeVerifier = randomBytes(32).toString("base64url");
       const query = new URLSearchParams({
         state,
         code_challenge: createHash("sha256").update(codeVerifier).digest("base64url"),
@@ -1051,6 +962,7 @@ it("keeps the server responses the iOS app decodes in sync with the committed co
     const exchange = await signIn("one");
     await signIn("two");
     const authorization = `Bearer ${exchange.json().token}`;
+
     const record = async (
       name: string,
       method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE",
@@ -1069,6 +981,7 @@ it("keeps the server responses the iOS app decodes in sync with the committed co
       fixtures.set(name, { request: `${method} ${url}`, response: response.json() });
       return response.json();
     };
+
     const auth = await app.inject("/api/auth/config");
     fixtures.set("auth-config", { request: "GET /api/auth/config", response: auth.json() });
     fixtures.set("auth-native-exchange", {
@@ -1082,8 +995,99 @@ it("keeps the server responses the iOS app decodes in sync with the committed co
       picture: "https://lh3.googleusercontent.com/a/contract-fixture",
     });
 
+    // Provision native harness credentials and bots through the real harness runtime.
+    store.managedBots.upsertCredential({
+      id: "cred-claude",
+      label: "Household Claude",
+      kind: "subscription",
+      source: "cli_login",
+      vendor: "anthropic",
+      ownerId: "local-one",
+      osUser: currentOsUser,
+      allowedHarnesses: ["claude-code"],
+      accountLabel: "one@localhost.invalid",
+    });
+    store.managedBots.upsertCredential({
+      id: "cred-codex",
+      label: "Household Codex",
+      kind: "subscription",
+      source: "cli_login",
+      vendor: "openai",
+      ownerId: "local-one",
+      osUser: currentOsUser,
+      allowedHarnesses: ["codex"],
+      accountLabel: "one@localhost.invalid",
+    });
+
+    await harnessRuntime.saveBot({
+      name: "Household",
+      description: "Plans meals and errands",
+      instructions: "Be concise.",
+      harness: "claude-code",
+      model: "claude-sonnet",
+      provider: "anthropic",
+      credentialId: "cred-claude",
+      enabledMcpServers: ["calendar"],
+      enabledTools: ["terminal", "web"],
+      shared: true,
+    });
+    await harnessRuntime.saveBot({
+      name: "Garden",
+      description: "Tracks planting and watering.",
+      instructions: "Be practical.",
+      harness: "codex",
+      model: "gpt-mini",
+      provider: "openai",
+      ownerId: "local-one",
+      credentialId: "cred-codex",
+      shared: false,
+    });
+    await harnessRuntime.saveBot({
+      name: "Archive",
+      description: "Stores seasonal household notes.",
+      instructions: "Keep brief notes.",
+      harness: "claude-code",
+      model: "claude-haiku",
+      provider: "anthropic",
+      credentialId: "cred-claude",
+      shared: true,
+    });
+    store.presentations.savePresentation("garden", {
+      shared: false,
+      ownerId: "local-one",
+      avatar: gardenAvatar,
+    });
+    store.presentations.savePresentation("archive", {
+      shared: true,
+      avatar: archiveAvatar,
+    });
+
+    // Seed an active skill so `bot-skills`, `bot-detail`, and `learning` see real native skills.
+    const initialSkill = store.memory.proposeSkillEdit(
+      "household",
+      {
+        op: "create",
+        slug: "meal-planning",
+        title: "Meal planning",
+        description: "Plan balanced meals.",
+        body: "# Meal planning\nPlan five vegetarian dinners.",
+      },
+      { reason: "Seed meal planning skill", origin: "bot" },
+    );
+    if (initialSkill.status !== "pending") throw new Error("Expected pending initial skill");
+    store.memory.approve("household", initialSkill.revision.id, "user:local-one");
+
+    // Seed a completed historical turn in SQLite transcripts so conversation/history/files/deliverables
+    // exercise every message role, card, attachment, progress line, and steered user message.
+    store.transcripts.appendMessages("household", seededMessages, "harness");
+    store.transcripts.markCanonicalLocal("household");
+
     await record("preferences", "PATCH", "/api/preferences", preferences);
-    await record("bot-avatar", "PUT", "/api/bots/household/avatar", bots[0].avatar);
+    await record("preferences-models", "PUT", "/api/preferences/models", {
+      modelFavorites: preferences.modelFavorites,
+    });
+    await record("bot-avatar", "PUT", "/api/bots/household/avatar", householdAvatar);
+    await record("bot-voice", "PUT", "/api/bots/household/voice", { voice: "sage" });
     await record("bot-update", "PATCH", "/api/bots/household", {
       confirmModel: true,
       name: "Household",
@@ -1094,25 +1098,94 @@ it("keeps the server responses the iOS app decodes in sync with the committed co
       enabledMcpServers: ["calendar"],
       shared: true,
     });
+    await record("bot-detail", "GET", "/api/bots/household");
     const upload = multipart("file", "pantry.txt", "text/plain", "Rice, beans, basil");
-    await record(
+    const uploadedFile = (await record(
       "bot-upload",
       "POST",
       "/api/bots/household/uploads",
       upload.payload,
       upload.headers,
-    );
+    )) as FileRef;
     await record("connection-retry", "POST", "/api/connection/retry", {});
-    await record("bootstrap", "GET", "/api/bootstrap?roster=lean");
     await record("models", "GET", "/api/models?botId=household");
+    await record("bot-inference", "GET", "/api/bots/household/inference");
+    await record("bot-inference-save", "PATCH", "/api/bots/household/inference", {
+      reasoning: "high",
+    });
     await record("bot-skills", "GET", "/api/bots/household/skills");
 
-    await record("message-submit", "POST", "/api/bots/household/messages", {
+    // Start real active turns on `household` (working) and `garden` (waiting) via FakeDriver.
+    const submitted = (await record("message-submit", "POST", "/api/bots/household/messages", {
       requestId: ids.submission,
       text: "Plan five dinners",
-      attachments: [attached],
+      attachments: [uploadedFile],
+    })) as { runId: string };
+    const householdSession = await claudeRaw.waitForTurn(submitted.runId);
+    householdSession.emit({
+      type: "tool.started",
+      turnId: submitted.runId,
+      callId: "call-search",
+      name: "web_search",
+      arguments: '{"query":"easy dinners"}',
+    });
+    householdSession.emit({
+      type: "tool.completed",
+      turnId: submitted.runId,
+      callId: "call-search",
+      name: "web_search",
+      output: '{"ok":true,"url":"https://recipes.example.test"}',
+    });
+    householdSession.emit({
+      type: "tool.started",
+      turnId: submitted.runId,
+      callId: "call-calendar",
+      name: "calendar_read",
+      arguments: "{}",
+    });
+    householdSession.emit({
+      type: "tool.completed",
+      turnId: submitted.runId,
+      callId: "call-calendar",
+      name: "calendar_read",
+      error: "Calendar access expired.",
     });
     await record("submission", "GET", `/api/submissions/${ids.submission}`);
+
+    const gardenSubmitted = await harnessRuntime.submit({
+      botId: "garden",
+      requestId: ids.gardenSubmission,
+      text: "Check the garden beds",
+      attachments: [],
+      senderId: "local-one",
+    });
+    const gardenSession = await codexRaw.waitForTurn(gardenSubmitted.runId);
+    gardenSession.emit({
+      type: "question.asked",
+      turnId: gardenSubmitted.runId!,
+      requestId: "clarify-beds",
+      title: "Which beds?",
+      prompt: "Which raised beds should I check?",
+      questions: [{ id: "beds", question: "Choose beds", options: ["North", "South"] }],
+    });
+
+    await record("bootstrap", "GET", "/api/bootstrap?roster=lean");
+    await record("message-steer", "POST", "/api/bots/garden/steer", {
+      requestId: ids.steer,
+      text: "Also check the herbs",
+    });
+
+    // Live Activity shows Garden waiting (needs user) and Household working.
+    store.personalState.savePreferences("local-one", { ...preferences, followBots: ["garden"] });
+    await record("live-activity-register", "PUT", "/api/native/live-activity", {
+      deviceId: "8F0C2F6E-1D7A-4D35-9B53-3C1E6E2F9A10",
+      token: "ab".repeat(32),
+      botIds: ["household"],
+    });
+    await record("live-activity", "GET", "/api/native/live-activity");
+    store.personalState.savePreferences("local-one", preferences);
+
+    // Drafts, read position, presence, and device activity.
     await record("bot-draft-save", "PUT", "/api/bots/household/draft", {
       text: "Add basil",
       attachments: [attached],
@@ -1138,11 +1211,163 @@ it("keeps the server responses the iOS app decodes in sync with the committed co
       client: "8F0C2F6E-1D7A-4D35-9B53-3C1E6E2F9A10",
       state: "active",
     });
-    await record("conversation", "GET", "/api/bots/household/conversation");
+    await record("device-activity", "PUT", "/api/devices/activity", {
+      deviceId: "8F0C2F6E-1D7A-4D35-9B53-3C1E6E2F9A10",
+      state: "active",
+      idleMs: 0,
+    });
+
+    // Queue management while `household` is actively running a turn.
+    const queuedFirst = store.queue.enqueue({
+      botId: "household",
+      requestId: ids.queueItem,
+      senderId: "local-one",
+      senderName: "Local member one",
+      text: "Also pick up olive oil",
+      files: [attached],
+      priority: "normal",
+    });
+    await record("queue", "GET", "/api/bots/household/queue");
+    const queuedSecond = store.queue.enqueue({
+      botId: "household",
+      requestId: ids.queueItemSecond,
+      senderId: "local-one",
+      senderName: "Local member one",
+      text: "Grab sparkling water",
+      files: [],
+      priority: "normal",
+    });
+    await record("queue-edit", "PATCH", `/api/bots/household/queue/${queuedFirst.id}`, {
+      text: "Also pick up extra-virgin olive oil",
+    });
+    await record("queue-reorder", "POST", `/api/bots/household/queue/${queuedSecond.id}/reorder`, {
+      beforeItemId: queuedFirst.id,
+    });
+    await record(
+      "queue-send-now",
+      "POST",
+      `/api/bots/household/queue/${queuedSecond.id}/send-now`,
+      {},
+    );
+    await record("queue-cancel", "DELETE", `/api/bots/household/queue/${queuedSecond.id}`);
+    store.queue.cancel("household", queuedFirst.id);
+
+    // Attach real clarify question + real nativeVault pending secure requests to `household`,
+    // capture `conversation`, and answer the pending code request through the real HTTP route.
+    householdSession.emit({
+      type: "question.asked",
+      turnId: submitted.runId,
+      requestId: "clarify-store",
+      title: "Which store?",
+      prompt: "Choose where to shop this week.",
+      questions: [
+        { id: "store", question: "Which store should I use?", options: ["Market", "Co-op"] },
+        {
+          id: "extras",
+          question: "Anything else?",
+          options: ["Basil (Recommended)", "Bread"],
+          multiple: true,
+        },
+      ],
+    });
+    const loginAbort = new AbortController();
+    const codeAbort = new AbortController();
+    const secretAbort = new AbortController();
+    pendingSecureAborts.push(loginAbort, codeAbort, secretAbort);
+    const pendingLogin = harnessRuntime.requestLogin(
+      {
+        botId: "household",
+        origin: "https://grocer.example.test",
+        label: "Grocer",
+        purpose: "Save the grocery login",
+      },
+      loginAbort.signal,
+    );
+    const pendingCode = harnessRuntime.requestCode(
+      {
+        botId: "household",
+        site: "Grocer",
+        hint: "Sent to the family phone",
+      },
+      codeAbort.signal,
+    );
+    const pendingSecret = harnessRuntime.requestSecret(
+      {
+        botId: "household",
+        name: "GROCER_API_KEY",
+        prompt: "Grocer API key",
+      },
+      secretAbort.signal,
+    );
+
+    const conversationData = (await record(
+      "conversation",
+      "GET",
+      "/api/bots/household/conversation",
+    )) as {
+      attention?: {
+        id: string;
+        kind: string;
+        secure?: { epoch: string; sessionId: string; method: string };
+      }[];
+    };
+    const codeAttention = conversationData.attention?.find(
+      (item) => item.kind === "secure" && item.secure?.method === "vault.code",
+    );
+    expect(codeAttention?.secure).toBeDefined();
+    await record(
+      "vault-secure-answer",
+      "POST",
+      `/api/bots/household/secure-requests/${codeAttention!.id}`,
+      {
+        epoch: codeAttention!.secure!.epoch,
+        sessionId: codeAttention!.secure!.sessionId,
+        method: "vault.code",
+        value: "123456",
+      },
+    );
+    expect(await pendingCode).toEqual({ status: "submitted", code: "123456" });
+    loginAbort.abort();
+    secretAbort.abort();
+    await Promise.all([pendingLogin, pendingSecret]);
+
+    // Answer the pending clarify questions so both active turns can settle cleanly.
+    await harnessRuntime.answerRequest("household", `${submitted.runId}:clarify-store`, {
+      store: "Market",
+      extras: '["Basil (Recommended)"]',
+    });
+    await harnessRuntime.answerRequest("garden", `${gardenSubmitted.runId!}:clarify-beds`, {
+      beds: "North",
+    });
+
+    // Finish both active turns with real metered token usage on `household`.
+    householdSession.emit({
+      type: "usage.reported",
+      turnId: submitted.runId,
+      inputTokens: 48000,
+      outputTokens: 9100,
+    });
+    householdSession.emit({
+      type: "turn.completed",
+      turnId: submitted.runId,
+      text: "Updated the five dinners for this week.",
+    });
+    gardenSession.emit({
+      type: "turn.completed",
+      turnId: gardenSubmitted.runId!,
+      text: "Checked the raised beds.",
+    });
+    await waitUntil(async () => {
+      const bots = await harnessRuntime.listBots();
+      return bots.every((bot) => bot.activity === "idle");
+    }, "bots to return to idle");
+
     await record("bot-files", "GET", "/api/bots/household/files?before=message-assistant");
     const card = "/api/bots/household/messages/message-assistant/cards/groceries/state";
     await record("card-state-save", "PUT", card, { checkedIds: ["milk"], notes: {} });
     await record("card-state", "GET", card);
+
+    // Voice transcription, spoken playback, live Talk session, and live Talk ask.
     const audio = multipart("audio", "voice.m4a", "audio/mp4", "fixture audio");
     await record(
       "voice-transcript",
@@ -1151,8 +1376,131 @@ it("keeps the server responses the iOS app decodes in sync with the committed co
       audio.payload,
       audio.headers,
     );
+    await record("voice-speak", "POST", "/api/bots/household/voice/speak", {
+      messageId: "message-assistant",
+    });
+    await record("talk-session", "POST", "/api/bots/household/talk/session", {});
+    claudeRaw.onTurn = (_spec, session, input) => {
+      queueMicrotask(() => {
+        session.emit({
+          type: "text.delta",
+          turnId: input.turnId,
+          delta: "We have basil and tomatoes ready.",
+        });
+        session.emit({
+          type: "turn.completed",
+          turnId: input.turnId,
+          text: "We have basil and tomatoes ready.",
+        });
+      });
+    };
+    await record("talk-ask", "POST", "/api/bots/household/talk/ask", {
+      requestId: ids.talkAsk,
+      request: "What is in the pantry?",
+    });
+    claudeRaw.onTurn = undefined;
 
-    await record("routine-save", "PUT", "/api/routines/routine-morning", {
+    // Native groups: real SQLite room + coordinator + live running turn + stop + context + update.
+    store.nativeGroups.createRoom(
+      {
+        id: "room-dinner",
+        name: "Dinner team",
+        leadBotId: "garden",
+        memberBotIds: ["household", "garden"],
+        description: "Plan the week's dinners.",
+        maxRounds: 3,
+        createdBy: "local-one",
+      },
+      Date.parse(at("10:00")),
+    );
+    store.nativeGroups.setRoomContextExtras("room-dinner", {
+      notes: "No mushrooms.\nBudget is $120.",
+      routing: "lead",
+    });
+    await record("groups", "GET", "/api/groups");
+    await record("group-create", "POST", "/api/groups", {
+      requestId: ids.group,
+      name: "Weekend crew",
+      botIds: ["household", "garden"],
+    });
+    await record("group-update", "PATCH", "/api/groups/room-dinner", {
+      requestId: ids.groupUpdate,
+      name: "Dinner team",
+      botIds: ["household", "garden"],
+      maxRounds: 3,
+    });
+    await record("group-message", "POST", "/api/groups/room-dinner/messages", {
+      requestId: ids.groupMessage,
+      threadId: "thread-1",
+      text: "Plan dinners together",
+    });
+    await waitUntil(async () => {
+      const state = await app.inject({
+        method: "GET",
+        url: "/api/groups/room-dinner",
+        headers: { authorization },
+      });
+      return state.json().driver_status?.working === true;
+    }, "group room turn to start");
+    await record("group-state", "GET", "/api/groups/room-dinner");
+    await record("group-log", "GET", "/api/groups/room-dinner/log?since=0");
+    await record("group-log-state", "GET", "/api/groups/room-dinner/log?since=0&state=1");
+    await record("group-stop", "POST", "/api/groups/room-dinner/stop", {
+      requestId: ids.groupStop,
+    });
+    await record("group-context", "POST", "/api/groups/room-dinner/context", {
+      requestId: ids.groupContext,
+      purpose: "Plan the week's dinners.",
+      notes: "No mushrooms.",
+      leadMemberId: "garden",
+    });
+
+    // Native routines: real SQLite routines, schedule preview, live trial run on FakeDriver,
+    // real run results, output, routine-runs page, and stop.
+    claudeRaw.onTurn = (spec, session, input) => {
+      if (!spec.sessionKey.startsWith("routine-")) return;
+      queueMicrotask(() => {
+        session.emit({
+          type: "text.delta",
+          turnId: input.turnId,
+          delta: "Five dinners and a grocery list.",
+        });
+        session.emit({
+          type: "turn.completed",
+          turnId: input.turnId,
+          text: "Five dinners and a grocery list.",
+        });
+      });
+    };
+    const createdMorning = (await record("routine-create", "POST", "/api/routines", {
+      botId: "household",
+      name: "Morning brief",
+      prompt: "Prepare a morning brief.",
+      schedule: "0 7 * * *",
+      enabled: true,
+      recipientIds: ["local-one", "local-two"],
+      roomIds: ["room-dinner"],
+      timezone: "America/Chicago",
+      quietHours: { start: "22:00", end: "07:00" },
+      missedPolicy: "skip",
+    })) as { id: string };
+    const morningId = createdMorning.id;
+    const gardenRoutineRes = await app.inject({
+      method: "POST",
+      url: "/api/routines",
+      headers: { authorization },
+      payload: {
+        botId: "garden",
+        name: "Watering reminder",
+        prompt: "Remind me to water.",
+        schedule: "0 18 * * *",
+        enabled: false,
+        recipientIds: ["local-one"],
+        timezone: "America/Chicago",
+      },
+    });
+    expect(gardenRoutineRes.statusCode, gardenRoutineRes.body).toBe(200);
+    await record("routine-save", "PUT", `/api/routines/${morningId}`, {
       botId: "household",
       name: "Morning brief",
       prompt: "Prepare a morning brief.",
@@ -1170,42 +1518,99 @@ it("keeps the server responses the iOS app decodes in sync with the committed co
       botId: "household",
       schedule: "0 7 * * *",
     });
-    await record("routine-run", "POST", "/api/routines/routine-morning/run", {
+    await record("routine-run", "POST", `/api/routines/${morningId}/run`, {
       requestId: ids.run,
     });
-    await record("routine-run-receipt", "GET", `/api/routines/routine-morning/runs/${ids.run}`);
-    await record("routine-results", "GET", "/api/bots/household/routines/routine-morning/results");
+    await waitUntil(async () => {
+      const check = await app.inject({
+        method: "GET",
+        url: `/api/routines/${morningId}/runs/${ids.run}`,
+        headers: { authorization },
+      });
+      return check.json().status === "completed";
+    }, "routine trial to complete");
+    await record("routine-run-receipt", "GET", `/api/routines/${morningId}/runs/${ids.run}`);
+    const results = (await record(
+      "routine-results",
+      "GET",
+      `/api/bots/household/routines/${morningId}/results`,
+    )) as { id: string }[];
+    expect(results.length).toBeGreaterThan(0);
+    const resultId = results[0]!.id;
     await record(
       "routine-output",
       "GET",
-      "/api/bots/household/routines/routine-morning/results/result-1",
+      `/api/bots/household/routines/${morningId}/results/${resultId}`,
     );
+    await record("routine-runs", "GET", "/api/bots/household/routine-runs");
+    await record("routine-stop", "POST", `/api/routines/${morningId}/stop`, {});
+    claudeRaw.onTurn = undefined;
 
+    // Multi-bot Today, Search, and Automations with `archive` simulating an unavailable bot.
+    const event = {
+      id: "event-dinner",
+      botId: "household",
+      runId: "run-dinner",
+      routineId: morningId,
+      kind: "completed",
+      title: "Dinner plan ready",
+      body: "Five dinners and a grocery list.",
+      occurredAt: at("11:05"),
+      files: [generated],
+    } satisfies RuntimeEvent;
     store.events.recordEvents([event], "cursor-1");
-    const today = await record("today", "GET", "/api/today");
+    simulateArchiveOffline = true;
+    const today = (await record("today", "GET", "/api/today")) as {
+      generatedAt: string;
+      frontier: string;
+    };
     await record("today-seen", "PUT", "/api/today/seen", {
       seenAt: today.generatedAt,
       frontier: today.frontier,
     });
-    await record("memory", "GET", "/api/bots/household/memory");
-    await record("memory-save", "PATCH", "/api/bots/household/memory/memory", {
-      revision: "a".repeat(64),
-      entries: [{ id: "b".repeat(64), text: "The household prefers vegetarian dinners." }],
+    await record("search", "GET", "/api/search?q=dinners");
+    await record("automations", "GET", "/api/automations");
+    simulateArchiveOffline = false;
+
+    // Native profile memory (WildBots SQLite store).
+    const emptyMemory = await app.inject({
+      method: "GET",
+      url: "/api/bots/household/memory",
+      headers: { authorization },
+    });
+    expect(emptyMemory.statusCode).toBe(200);
+    const seedMemory = await app.inject({
+      method: "PATCH",
+      url: "/api/bots/household/memory/memory",
+      headers: { authorization },
+      payload: {
+        revision: emptyMemory.json().documents[0].revision,
+        entries: [{ text: "The household prefers vegetarian dinners." }],
+      },
+    });
+    expect(seedMemory.statusCode, seedMemory.body).toBe(200);
+    const currentMemory = (await record("memory", "GET", "/api/bots/household/memory")) as {
+      documents: { target: string; revision: string; entries: { id: string; text: string }[] }[];
+    };
+    const savedMemory = (await record("memory-save", "PATCH", "/api/bots/household/memory/memory", {
+      revision: currentMemory.documents[0]!.revision,
+      entries: [
+        currentMemory.documents[0]!.entries[0]!,
+        { text: "Prefer local seasonal produce." },
+      ],
+    })) as {
+      documents: { target: string; revision: string; entries: { id: string; text: string }[] }[];
+    };
+    const secondEntry = savedMemory.documents[0]!.entries.find(
+      (entry) => entry.text === "Prefer local seasonal produce.",
+    );
+    expect(secondEntry).toBeDefined();
+    await record("memory-delete", "DELETE", "/api/bots/household/memory/memory", {
+      revision: savedMemory.documents[0]!.revision,
+      entryId: secondEntry!.id,
     });
 
-    const initialSkill = store.memory.proposeSkillEdit(
-      "household",
-      {
-        op: "create",
-        slug: "meal-planning",
-        title: "Meal planning",
-        description: "Weekly dinner rotation.",
-        body: "# Meal planning\nPlan five vegetarian dinners.",
-      },
-      { reason: "Seed meal planning skill", origin: "bot" },
-    );
-    if (initialSkill.status !== "pending") throw new Error("Expected pending initial skill");
-    store.memory.approve("household", initialSkill.revision.id, "user:local-one");
+    // Learning proposals: overview, settings, approve, reject, revisions, undo.
     const pendingSkill = store.memory.proposeSkillEdit(
       "household",
       {
@@ -1229,6 +1634,24 @@ it("keeps the server responses the iOS app decodes in sync with the committed co
     );
     fixtures.get("learning-approve")!.request =
       "POST /api/bots/household/learning/proposals/normalized-revision/approve";
+    const pendingReject = store.memory.proposeSkillEdit(
+      "household",
+      {
+        op: "update",
+        slug: "meal-planning",
+        body: "# Meal planning\nOrder takeout every night.",
+      },
+      { reason: "Alternative dinner shortcut", origin: "learning" },
+    );
+    if (pendingReject.status !== "pending") throw new Error("Expected pending reject skill update");
+    await record(
+      "learning-reject",
+      "POST",
+      `/api/bots/household/learning/proposals/${pendingReject.revision.id}/reject`,
+      {},
+    );
+    fixtures.get("learning-reject")!.request =
+      "POST /api/bots/household/learning/proposals/normalized-revision/reject";
     await record("learning-revisions", "GET", "/api/bots/household/learning/revisions");
     await record(
       "learning-undo",
@@ -1239,12 +1662,11 @@ it("keeps the server responses the iOS app decodes in sync with the committed co
     fixtures.get("learning-undo")!.request =
       "POST /api/bots/household/learning/revisions/normalized-revision/undo";
 
-    await record("search", "GET", "/api/search?q=dinner");
-    await record("history", "GET", "/api/bots/household/history/session-household?offset=0");
+    await record("history", "GET", "/api/bots/household/history/household?offset=0");
     await record("saved-session", "POST", "/api/saved", {
       botId: "household",
       kind: "session",
-      sessionId: "session-household",
+      sessionId: "household",
       messageId: "message-assistant",
       offset: 0,
       title: "Five dinners",
@@ -1252,56 +1674,52 @@ it("keeps the server responses the iOS app decodes in sync with the committed co
     await record("saved-routine", "POST", "/api/saved", {
       botId: "household",
       kind: "routine",
-      routineId: "routine-morning",
-      resultId: "result-1",
+      routineId: morningId,
+      resultId,
       title: "Dinner ideas",
     });
     await record("saved", "GET", "/api/saved");
-    await record("automations", "GET", "/api/automations");
     await record("usage-accounts", "GET", "/api/usage/accounts");
     await record("provider-accounts", "GET", "/api/provider-accounts");
     await record("provider-update", "POST", "/api/provider-accounts/providers/codex/update", {});
 
-    await record("groups", "GET", "/api/groups");
-    await record("group-create", "POST", "/api/groups", {
-      requestId: ids.group,
-      name: "Dinner team",
-      botIds: ["household", "garden"],
+    // Native encrypted vault: add login, add secret, overview, update login, remove login & secret.
+    const addedLogin = (await record(
+      "vault-login-add",
+      "POST",
+      "/api/bots/household/vault/logins",
+      {
+        label: "Grocer",
+        origin: "https://grocer.example.test",
+        identifierType: "email",
+        identifier: "one@example.test",
+        password: "fixture-password",
+        otpSecret: "JBSWY3DPEHPK3PXP",
+      },
+    )) as { id: string };
+    await record("vault-secret-add", "POST", "/api/bots/household/vault/secrets", {
+      name: "GROCER_API_KEY",
+      value: "fixture-secret-value",
     });
-    await record("group-state", "GET", "/api/groups/room-dinner");
-    await record("group-log", "GET", "/api/groups/room-dinner/log?since=0");
-    await record("group-log-state", "GET", "/api/groups/room-dinner/log?since=0&state=1");
-    await record("group-message", "POST", "/api/groups/room-dinner/messages", {
-      requestId: ids.groupMessage,
-      threadId: "thread-1",
-      text: "Plan dinners together",
-    });
-    await record("group-stop", "POST", "/api/groups/room-dinner/stop", {
-      requestId: ids.groupStop,
-    });
-    await record("group-context", "POST", "/api/groups/room-dinner/context", {
-      requestId: ids.groupContext,
-      purpose: "Plan the week's dinners.",
-      notes: "No mushrooms.",
-      leadMemberId: "garden",
-    });
-
     await record("vault", "GET", "/api/bots/household/vault");
-    await record("vault-login-add", "POST", "/api/bots/household/vault/logins", {
-      label: "Grocer",
-      origin: "https://grocer.example.test",
-      identifierType: "email",
-      identifier: "one@example.test",
-      password: "fixture-password",
-    });
-    await record("vault-login-remove", "DELETE", "/api/bots/household/vault/logins/login-grocer");
-    await record("vault-secure-answer", "POST", "/api/bots/household/secure-requests/secure-code", {
-      epoch: "epoch-1",
-      sessionId: "session-household",
-      method: "vault.code",
-      value: "123456",
-    });
+    await record(
+      "vault-login-update",
+      "PATCH",
+      `/api/bots/household/vault/logins/${addedLogin.id}`,
+      { label: "Grocer Co-op" },
+    );
+    await record(
+      "vault-login-remove",
+      "DELETE",
+      `/api/bots/household/vault/logins/${addedLogin.id}`,
+    );
+    await record(
+      "vault-secret-remove",
+      "DELETE",
+      "/api/bots/household/vault/secrets/GROCER_API_KEY",
+    );
 
+    // External integrations (OAuth / third-party MCP provider contract).
     await record("integrations", "GET", "/api/integrations?profile=household");
     await record("integration-connect", "POST", "/api/integrations/google-calendar/connect", {
       profile: "household",
@@ -1310,15 +1728,18 @@ it("keeps the server responses the iOS app decodes in sync with the committed co
     await record("integration-check", "POST", "/api/integrations/google-calendar/check", {
       profile: "household",
     });
+    await record("integration-disconnect", "POST", "/api/integrations/google-calendar/disconnect", {
+      profile: "household",
+    });
     await record(
       "integration-flow",
       "GET",
-      `/api/integrations/flows/${flow.flowId}?profile=household`,
+      `/api/integrations/flows/${integrationFlow.flowId}?profile=household`,
     );
     await record(
       "integration-callback",
       "POST",
-      `/api/integrations/flows/${flow.flowId}/callback`,
+      `/api/integrations/flows/${integrationFlow.flowId}/callback`,
       {
         profile: "household",
         callbackUrl:
@@ -1328,7 +1749,7 @@ it("keeps the server responses the iOS app decodes in sync with the committed co
     await record(
       "integration-flow-cancel",
       "DELETE",
-      `/api/integrations/flows/${flow.flowId}?profile=household`,
+      `/api/integrations/flows/${integrationFlow.flowId}?profile=household`,
     );
     await record("integration-mcp", "POST", "/api/integrations/mcp", {
       profile: "household",
@@ -1338,7 +1759,20 @@ it("keeps the server responses the iOS app decodes in sync with the committed co
       token: "fixture-token",
     });
 
+    // Native push config, push test, direct routes, and computer control.
     await record("push-config", "GET", "/api/native/push/config");
+    const regPush = await app.inject({
+      method: "PUT",
+      url: "/api/native/push/device",
+      headers: { authorization },
+      payload: {
+        deviceId: "8F0C2F6E-1D7A-4D35-9B53-3C1E6E2F9A10",
+        token: "cd".repeat(32),
+      },
+    });
+    expect(regPush.statusCode, regPush.body).toBe(200);
+    await record("push-test", "POST", "/api/native/push/test", { botId: "household" });
+
     // Listeners take any free port and make a new key each run, so both are normalized.
     await record("native-routes", "GET", "/api/native/routes");
     for (const route of (
@@ -1349,32 +1783,29 @@ it("keeps the server responses the iOS app decodes in sync with the committed co
       route.url = route.url.replace(/:\d+$/, route.url.includes("127.0.0.1") ? ":3443" : ":3444");
       route.certificateSha256 = "q1Ue7mHzv1bS0n9yKXGJmWjv2sQxRZbL0dYc3Hc8V2E";
     }
+
     await record("computer", "GET", "/api/computer");
     // The terminal names this host's account and machine, which differ wherever the test runs.
-    const computer = fixtures.get("computer")!.response as { terminal: { target: string } };
-    if (computer.terminal.target) computer.terminal.target = "normalized-target";
-    // The aggregate shows a run this person sent to and an assistant they follow, waiting first.
-    store.submissions.participate("run-dinner", "local-one");
-    store.personalState.savePreferences("local-one", { ...preferences, followBots: ["garden"] });
-    await record("live-activity-register", "PUT", "/api/native/live-activity", {
-      deviceId: "8F0C2F6E-1D7A-4D35-9B53-3C1E6E2F9A10",
-      token: "ab".repeat(32),
-      botIds: ["household"],
+    const computerResponse = fixtures.get("computer")!.response as { terminal: { target: string } };
+    if (computerResponse.terminal.target) computerResponse.terminal.target = "normalized-target";
+    await record("computer-desktop", "POST", "/api/computer/desktop", {
+      viewerId: "viewer_contractFixture01",
     });
-    await record("live-activity", "GET", "/api/native/live-activity");
-
-    // Seed additional contract endpoints after earlier snapshots so prior fixtures stay stable.
-    store.queue.enqueue({
-      botId: "household",
-      requestId: ids.queueItem,
-      senderId: "local-one",
-      senderName: "Local member one",
-      text: "Also pick up olive oil",
-      files: [attached],
-      priority: "normal",
+    await record("computer-control", "POST", "/api/computer/control", {
+      action: "take",
+      viewerId: "viewer_contractFixture01",
     });
-    await record("queue", "GET", "/api/bots/household/queue");
+    const computerControl = fixtures.get("computer-control")!.response as {
+      terminal: { target: string };
+    };
+    if (computerControl.terminal.target) computerControl.terminal.target = "normalized-target";
+    await record("computer-handoff", "POST", "/api/bots/household/computer-handoffs/handoff-1", {
+      decision: "decline",
+      epoch: "epoch-1",
+      sessionId: "household",
+    });
 
+    // Mac Link, tasks, confirmations, deliverables, main assistant preferences, channels, bot create.
     const enrolledMac = store.macs.enroll("local-one", {
       name: "Household MacBook",
       model: "Mac16,7",
@@ -1402,8 +1833,9 @@ it("keeps the server responses the iOS app decodes in sync with the committed co
       { id: "bot:household", allowComplete: false },
     );
     await record("tasks", "GET", "/api/tasks");
+    await record("task-update", "PATCH", `/api/tasks/${seededTask.id}`, { status: "done" });
 
-    store.confirmations.createPending({
+    const seededConfirmation = store.confirmations.createPending({
       botId: "household",
       kind: "send_email",
       title: "Send grocery order email",
@@ -1415,17 +1847,21 @@ it("keeps the server responses the iOS app decodes in sync with the committed co
       ],
     });
     await record("confirmations", "GET", "/api/confirmations");
+    await record(
+      "confirmation-decide",
+      "POST",
+      `/api/bots/household/confirmations/${seededConfirmation.id}`,
+      { decision: "approved", note: "Go ahead" },
+    );
 
     await record("deliverables", "GET", "/api/deliverables");
 
-    store.presentations.savePresentation("garden", { shared: false, ownerId: "local-one" });
-    const setMain = await app.inject({
-      method: "PUT",
-      url: "/api/preferences/main",
-      payload: { botId: "garden" },
-      headers: { authorization },
+    await record("preferences-main", "PUT", "/api/preferences/main", { botId: "garden" });
+    await record("preferences-check-ins", "PUT", "/api/preferences/check-ins", {
+      enabled: true,
+      everyHours: 2,
+      timezone: "America/Chicago",
     });
-    expect(setMain.statusCode, setMain.body).toBe(200);
     await record("preferences-morning-brief", "PUT", "/api/preferences/morning-brief", {
       enabled: true,
       timeOfDay: "07:30",
@@ -1439,12 +1875,24 @@ it("keeps the server responses the iOS app decodes in sync with the committed co
       topic: "meals",
     });
     await record("channels", "GET", "/api/channels");
+
+    await record("bot-create", "POST", "/api/bots", {
+      name: "Pantry",
+      description: "Tracks pantry staples.",
+      instructions: "Keep an updated list of staples.",
+      harness: "claude-code",
+      model: "claude-sonnet",
+      provider: "anthropic",
+      shared: false,
+    });
   } finally {
+    for (const controller of pendingSecureAborts) controller.abort();
     await app.close();
     rmSync(tlsDirectory, { recursive: true, force: true });
+    rmSync(workspaceDir, { recursive: true, force: true });
   }
 
-  const files = new Map(
+  const filesOut = new Map(
     [...fixtures].map(([name, fixture]) => [
       `${name}.json`,
       JSON.stringify(normalize(fixture), null, 2) + "\n",
@@ -1455,9 +1903,10 @@ it("keeps the server responses the iOS app decodes in sync with the committed co
     : [];
   if (process.env.UPDATE_CONTRACT === "1") {
     mkdirSync(directory, { recursive: true });
-    for (const file of committed.filter((file) => !files.has(file))) rmSync(join(directory, file));
+    for (const file of committed.filter((file) => !filesOut.has(file)))
+      rmSync(join(directory, file));
     const written: string[] = [];
-    for (const [file, text] of files) {
+    for (const [file, text] of filesOut) {
       const dest = join(directory, file);
       if (existsSync(dest)) {
         try {
@@ -1478,12 +1927,14 @@ it("keeps the server responses the iOS app decodes in sync with the committed co
     return;
   }
   const problems = [
-    ...committed.filter((file) => !files.has(file)).map((file) => `${file} is no longer generated`),
-    ...[...files.keys()]
+    ...committed
+      .filter((file) => !filesOut.has(file))
+      .map((file) => `${file} is no longer generated`),
+    ...[...filesOut.keys()]
       .filter((file) => !committed.includes(file))
       .map((file) => `${file} is missing`),
   ];
-  for (const [file, text] of files) {
+  for (const [file, text] of filesOut) {
     if (!committed.includes(file)) continue;
     const expected = JSON.parse(readFileSync(join(directory, file), "utf8"));
     if (isDeepStrictEqual(expected, JSON.parse(text))) continue;
@@ -1491,6 +1942,46 @@ it("keeps the server responses the iOS app decodes in sync with the committed co
     expect.soft(JSON.parse(text), `${file} changed. ${instruction}`).toEqual(expected);
   }
   expect(problems, `The iOS contract fixtures are out of date. ${instruction}`).toEqual([]);
+});
+
+function matchesApiRoute(requestLine: string, route: ApiRoute): boolean {
+  const { method, path: routePath } = routeParts(route);
+  const space = requestLine.indexOf(" ");
+  if (space < 0) return false;
+  const reqMethod = requestLine.slice(0, space);
+  const rawPath = requestLine.slice(space + 1).split("?", 1)[0] ?? "";
+  if (reqMethod !== method || !rawPath.startsWith("/api/")) return false;
+  const reqSegments = rawPath.slice("/api".length).split("/");
+  const routeSegments = routePath.split("/");
+  if (reqSegments.length !== routeSegments.length) return false;
+  return routeSegments.every(
+    (segment, index) => segment.startsWith(":") || segment === reqSegments[index],
+  );
+}
+
+it("maps every ApiRoute in the coverage manifest to a matching committed fixture or explicit exemption", () => {
+  const committed = new Set(
+    readdirSync(directory)
+      .filter((file) => file.endsWith(".json"))
+      .map((file) => file.slice(0, -".json".length)),
+  );
+  for (const [route, entry] of Object.entries(apiRouteManifest) as [
+    ApiRoute,
+    ApiRouteContractEntry,
+  ][]) {
+    if (!("fixture" in entry)) continue;
+    expect(
+      committed.has(entry.fixture),
+      `Manifest route "${route}" references missing fixture "${entry.fixture}.json"`,
+    ).toBe(true);
+    const fixtureData = JSON.parse(
+      readFileSync(join(directory, `${entry.fixture}.json`), "utf8"),
+    ) as { request: string };
+    expect(
+      matchesApiRoute(fixtureData.request, route),
+      `Manifest route "${route}" mapped to "${entry.fixture}.json", whose request is "${fixtureData.request}"`,
+    ).toBe(true);
+  }
 });
 
 function parseSwiftContractCheckNames(swiftSource: string): string[] {

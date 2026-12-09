@@ -1,0 +1,69 @@
+{
+  "request": "POST /api/bots/household/queue/00000000-0000-4000-8000-000000000001/send-now",
+  "response": {
+    "id": "00000000-0000-4000-8000-000000000001",
+    "botId": "household",
+    "requestId": "5e4d3c2b-8a7f-4e6d-9c0b-1a2f3e4d5c6b",
+    "senderId": "local-one",
+    "senderName": "Local member one",
+    "text": "Grab sparkling water",
+    "position": 2,
+    "status": "queued",
+    "conversationVersion": 11,
+    "createdAt": "2026-10-01T12:00:00.000Z",
+    "updatedAt": 1790856000000,
+    "files": [],
+    "priority": "send_now",
+    "attachments": [],
+    "items": [
+      {
+        "id": "00000000-0000-4000-8000-000000000001",
+        "botId": "household",
+        "requestId": "5e4d3c2b-8a7f-4e6d-9c0b-1a2f3e4d5c6b",
+        "senderId": "local-one",
+        "senderName": "Local member one",
+        "text": "Grab sparkling water",
+        "position": 2,
+        "status": "queued",
+        "conversationVersion": 8,
+        "createdAt": "2026-10-01T12:00:00.000Z",
+        "updatedAt": 1790856000000,
+        "files": [],
+        "priority": "send_now",
+        "attachments": []
+      },
+      {
+        "id": "00000000-0000-4000-8000-000000000002",
+        "botId": "household",
+        "requestId": "4d3c2b1a-7f6e-4d5c-8b9a-0f1e2d3c4b5a",
+        "senderId": "local-one",
+        "senderName": "Local member one",
+        "text": "Also pick up extra-virgin olive oil",
+        "position": 3,
+        "status": "queued",
+        "conversationVersion": 7,
+        "createdAt": "2026-10-01T12:00:00.000Z",
+        "updatedAt": 1790856000000,
+        "files": [
+          {
+            "id": "pantry.signature",
+            "name": "pantry.txt",
+            "mime": "text/plain",
+            "size": 120,
+            "url": "/api/files/pantry.signature"
+          }
+        ],
+        "priority": "normal",
+        "attachments": [
+          {
+            "id": "pantry.signature",
+            "name": "pantry.txt",
+            "mime": "text/plain",
+            "size": 120,
+            "url": "/api/files/pantry.signature"
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -1,0 +1,27 @@
+{
+  "request": "POST /api/bots",
+  "response": {
+    "id": "pantry",
+    "name": "Pantry",
+    "harness": "claude-code",
+    "description": "Tracks pantry staples.",
+    "instructions": "Keep an updated list of staples.",
+    "model": "claude-sonnet",
+    "modelName": "Claude Sonnet",
+    "provider": "anthropic",
+    "shared": false,
+    "ownerId": "local-one",
+    "activity": "idle",
+    "sessionId": "pantry",
+    "enabledMcpServers": [],
+    "enabledSkills": [],
+    "enabledTools": [],
+    "availableMcpServers": [],
+    "credential": {
+      "id": "cred-claude",
+      "label": "Household Claude",
+      "source": "cli_login",
+      "state": "connected"
+    }
+  }
+}

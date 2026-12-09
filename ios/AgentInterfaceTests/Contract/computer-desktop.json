@@ -1,0 +1,8 @@
+{
+  "request": "POST /api/computer/desktop",
+  "response": {
+    "path": "/api/computer/desktop/ws?ticket=normalized-ticket",
+    "expiresAt": "2026-10-01T12:00:30.000Z",
+    "viewerId": "viewer_contractFixture01"
+  }
+}

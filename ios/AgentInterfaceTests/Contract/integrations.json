@@ -8,7 +8,7 @@
         "id": "google-calendar",
         "name": "Google Calendar",
         "category": "productivity",
-        "owner": "Hermes",
+        "owner": "WildBots",
         "profile": "household",
         "account": "one@example.test",
         "status": "connected",

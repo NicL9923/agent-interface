@@ -4,32 +4,42 @@
     "botId": "household",
     "profile": "household",
     "scope": "profile",
-    "owner": "Hermes",
-    "notice": "Hermes owns this memory.",
+    "owner": "WildBots",
     "documents": [
       {
         "target": "memory",
         "label": "Assistant memory",
-        "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "revision": "0000000000000000000000000000000000000000000000000000000000000001",
         "enabled": true,
         "entries": [
           {
-            "id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "id": "0000000000000000000000000000000000000000000000000000000000000002",
+            "text": "Prefer local seasonal produce."
+          },
+          {
+            "id": "0000000000000000000000000000000000000000000000000000000000000003",
             "text": "The household prefers vegetarian dinners."
           }
         ],
-        "charLimit": 2200,
-        "charCount": 41
+        "charLimit": 12000,
+        "charCount": 71
       },
       {
         "target": "user",
-        "label": "About you",
-        "revision": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
-        "enabled": false,
+        "label": "About the people",
+        "revision": "0000000000000000000000000000000000000000000000000000000000000004",
+        "enabled": true,
         "entries": [],
-        "charLimit": 1375,
+        "charLimit": 12000,
         "charCount": 0
       }
-    ]
+    ],
+    "notice": "Saved in WildBots for this assistant. Changes apply at the next turn without resetting chat history.",
+    "refresh": {
+      "revision": "0000000000000000000000000000000000000000000000000000000000000001",
+      "state": "next_turn",
+      "busy": false,
+      "message": "Saved. The next turn will use this updated memory."
+    }
   }
 }

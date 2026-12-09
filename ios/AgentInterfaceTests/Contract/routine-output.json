@@ -1,12 +1,12 @@
 {
-  "request": "GET /api/bots/household/routines/routine-morning/results/result-1",
+  "request": "GET /api/bots/household/routines/00000000-0000-4000-8000-000000000001/results/00000000-0000-4000-8000-000000000002",
   "response": {
     "messages": [
       {
-        "id": "result-message",
+        "id": "routine-output-00000000-0000-4000-8000-000000000002",
         "role": "assistant",
         "text": "Five dinners and a grocery list.",
-        "createdAt": "2026-10-01T07:02:00.000Z"
+        "createdAt": "2026-10-01T12:00:00.000Z"
       }
     ],
     "previewOnly": false

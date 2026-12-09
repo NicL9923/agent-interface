@@ -1,0 +1,41 @@
+{
+  "request": "GET /api/bots/household",
+  "response": {
+    "id": "household",
+    "name": "Household",
+    "harness": "claude-code",
+    "description": "Plans meals and errands",
+    "instructions": "Be concise.",
+    "model": "claude-sonnet",
+    "modelName": "claude-sonnet",
+    "provider": "anthropic",
+    "shared": true,
+    "activity": "idle",
+    "sessionId": "household",
+    "lastMessage": {
+      "text": "Keep it vegetarian",
+      "at": "2026-10-01T11:06:00.000Z"
+    },
+    "enabledMcpServers": ["calendar"],
+    "enabledSkills": ["meal-planning"],
+    "enabledTools": ["terminal", "web"],
+    "availableMcpServers": ["calendar"],
+    "credential": {
+      "id": "cred-claude",
+      "label": "Household Claude",
+      "source": "cli_login",
+      "state": "connected"
+    },
+    "avatar": {
+      "mode": "geometric",
+      "shape": "pebble",
+      "color": "#00BCA6",
+      "eyes": "oval",
+      "accessory": "glasses",
+      "eyeWidth": 1.1,
+      "eyeHeight": 0.9,
+      "eyeSpacing": 1.2
+    },
+    "voice": "sage"
+  }
+}

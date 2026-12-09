@@ -1,5 +1,5 @@
 {
-  "request": "POST /api/bots/household/secure-requests/secure-code",
+  "request": "POST /api/bots/household/secure-requests/sr_0000000000000001",
   "response": {
     "status": "ok"
   }

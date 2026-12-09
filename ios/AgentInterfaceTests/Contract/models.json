@@ -1,8 +1,6 @@
 {
   "request": "GET /api/models?botId=household",
   "response": {
-    "provider": "anthropic",
-    "model": "claude-sonnet",
     "providers": [
       {
         "id": "anthropic",
@@ -14,15 +12,29 @@
           {
             "id": "claude-sonnet",
             "name": "Claude Sonnet",
-            "available": true
+            "available": true,
+            "reasoning": {
+              "levels": ["none", "low", "medium", "high"],
+              "default": "medium"
+            }
           },
           {
             "id": "claude-opus",
             "name": "Claude Opus",
             "available": false
           }
-        ]
+        ],
+        "harness": "claude-code",
+        "connection": {
+          "state": "connected",
+          "accountId": "cred-claude",
+          "accountLabel": "one@localhost.invalid"
+        }
       }
-    ]
+    ],
+    "provider": "anthropic",
+    "model": "claude-sonnet",
+    "harness": "claude-code",
+    "credentialId": "cred-claude"
   }
 }

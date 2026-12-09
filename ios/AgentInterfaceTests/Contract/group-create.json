@@ -3,7 +3,7 @@
   "response": {
     "room": {
       "room_id": "c0ffee00-1234-4abc-8def-0123456789ab",
-      "name": "Dinner team",
+      "name": "Weekend crew",
       "members": [
         {
           "member_id": "household",

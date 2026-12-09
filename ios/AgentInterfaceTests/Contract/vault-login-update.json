@@ -1,0 +1,6 @@
+{
+  "request": "PATCH /api/bots/household/vault/logins/vault_000000000001",
+  "response": {
+    "id": "vault_000000000001"
+  }
+}

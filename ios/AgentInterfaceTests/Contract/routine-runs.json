@@ -1,0 +1,18 @@
+{
+  "request": "GET /api/bots/household/routine-runs",
+  "response": {
+    "unavailable": [],
+    "runs": [
+      {
+        "id": "00000000-0000-4000-8000-000000000001",
+        "routineId": "00000000-0000-4000-8000-000000000002",
+        "routineName": "Morning brief",
+        "startedAt": "2026-10-01T12:00:00.000Z",
+        "finishedAt": "2026-10-01T12:00:00.000Z",
+        "status": "succeeded",
+        "preview": "Five dinners and a grocery list.",
+        "previewOnly": false
+      }
+    ]
+  }
+}

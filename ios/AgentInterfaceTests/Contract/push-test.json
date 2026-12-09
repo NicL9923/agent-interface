@@ -1,0 +1,7 @@
+{
+  "request": "POST /api/native/push/test",
+  "response": {
+    "ok": true,
+    "detail": "Queued for this person. Confirm delivery on the signed-in physical device."
+  }
+}

@@ -1,10 +1,10 @@
 {
   "request": "POST /api/bots/household/uploads",
   "response": {
-    "id": "upload.signature",
+    "id": "v2.normalized.upload.1",
     "name": "pantry.txt",
     "mime": "text/plain",
-    "size": 18,
-    "url": "/api/files/upload.signature"
+    "url": "/api/files/v2.normalized.upload.1",
+    "size": 18
   }
 }
