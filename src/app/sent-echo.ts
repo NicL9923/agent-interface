@@ -593,15 +593,20 @@ export function useSentEchoes(
       }),
     [submissions, pending, receipt, sending, conversation, sender],
   );
+  const hasWork =
+    echoes.length > 0 ||
+    sends.length > 0 ||
+    (submissions ? Object.keys(submissions).length > 0 : Boolean(pending || receipt || sending));
   useEffect(() => {
-    let active = true;
+    if (!hasWork) return;
+    const controller = new AbortController();
     queueMicrotask(() => {
-      if (active) step();
+      if (!controller.signal.aborted) step();
     });
     return () => {
-      active = false;
+      controller.abort();
     };
-  }, [step]);
+  }, [hasWork, step]);
   const waiting = echoes.some((echo) => echo.status === "accepted" && !echo.ran);
   // An accepted message that never shows is checked again once its patience runs out.
   useEffect(() => {

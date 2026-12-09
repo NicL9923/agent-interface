@@ -117,11 +117,12 @@ export function App() {
   const pending = changes !== shown.changes;
   useEffect(() => {
     if (!pending) return;
-    let active = true;
+    const controller = new AbortController();
     const start = accountStart();
     const next = { changes, start, generation: accountGeneration() };
     const settle = () => {
-      if (active) setShown((held) => (held.changes > next.changes ? held : next));
+      if (!controller.signal.aborted)
+        setShown((held) => (held.changes > next.changes ? held : next));
     };
     if (
       start.leftAccount &&
@@ -132,7 +133,7 @@ export function App() {
       queueMicrotask(settle);
     }
     return () => {
-      active = false;
+      controller.abort();
     };
   }, [pending, changes]);
   if (pending) return <Connecting />;

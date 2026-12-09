@@ -78,16 +78,20 @@ export function LearningPanel({ botId }: { botId: string }) {
 
   useEffect(() => {
     if (!historyOpen || revisions !== null) return;
-    let live = true;
-    void request("GET /bots/:id/learning/revisions", { params: { id: botId } })
+    const controller = new AbortController();
+    void request("GET /bots/:id/learning/revisions", {
+      params: { id: botId },
+      signal: controller.signal,
+    })
       .then((result) => {
-        if (live && result && Array.isArray(result.revisions)) setRevisions(result.revisions);
+        if (!controller.signal.aborted && result && Array.isArray(result.revisions))
+          setRevisions(result.revisions);
       })
       .catch((cause) => {
-        if (live) action.setError((cause as Error).message);
+        if (!controller.signal.aborted) action.setError((cause as Error).message);
       });
     return () => {
-      live = false;
+      controller.abort();
     };
   }, [historyOpen, revisions, botId, action]);
 

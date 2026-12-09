@@ -55,16 +55,16 @@ export function FindBar({
   // Loaded matches follow what is on screen, including replies still arriving. A new query brings
   // its newest loaded match into view, without loading anything.
   useEffect(() => {
-    let active = true;
+    const controller = new AbortController();
     queueMicrotask(() => {
-      if (!active) return;
+      if (controller.signal.aborted) return;
       setLocal({
         needle,
         matches: scroll.current ? localMatches(shownMessages(scroll.current), query) : [],
       });
     });
     return () => {
-      active = false;
+      controller.abort();
     };
   }, [query, needle, conversation, scroll]);
   // Only the latest query's response counts; an older one that lands late is dropped.

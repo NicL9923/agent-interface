@@ -30,7 +30,10 @@ export function useReadThrough(
   // Another account's reads never apply.
   const base = state.userId === userId ? state.map : {};
   const needsAdvance =
-    !!shownBotId && !!latest && (time(base[shownBotId]) ?? -Infinity) < (time(latest) ?? -Infinity);
+    !!shownBotId &&
+    !!latest &&
+    base[shownBotId] !== latest &&
+    (time(base[shownBotId]) ?? -Infinity) < (time(latest) ?? -Infinity);
   if (state.userId !== userId || needsAdvance) {
     setState({
       userId,

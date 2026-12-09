@@ -77,16 +77,16 @@ export function MacSettings() {
     [fetchMacs],
   );
   useEffect(() => {
-    let active = true;
-    void request("GET /mac/devices")
+    const controller = new AbortController();
+    void request("GET /mac/devices", { signal: controller.signal })
       .then((listed) => {
-        if (active) setMacs(listed.available ? listed.devices : null);
+        if (!controller.signal.aborted) setMacs(listed.available ? listed.devices : null);
       })
       .catch(() => {
         /* Initial probe fails quietly when Mac linking is unavailable. */
       });
     return () => {
-      active = false;
+      controller.abort();
     };
   }, []);
   if (!macs) return null;

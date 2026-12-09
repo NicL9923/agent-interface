@@ -1176,9 +1176,8 @@ export function runOnce(
       child.stdout.destroy();
       child.stderr.destroy();
       child.kill("SIGKILL");
-      const error = Object.assign(new Error(`${stream} exceeded ${maxBytes} bytes`), {
-        code: "ERR_CHILD_PROCESS_STDIO_MAXBUFFER",
-      }) as NodeJS.ErrnoException;
+      const error: NodeJS.ErrnoException = new Error(`${stream} exceeded ${maxBytes} bytes`);
+      error.code = "ERR_CHILD_PROCESS_STDIO_MAXBUFFER";
       finish({ kind: "error", error });
     };
 

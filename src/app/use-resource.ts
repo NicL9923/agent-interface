@@ -81,6 +81,9 @@ export function useResource<T>(path: string | null, options: ResourceOptions<T> 
     setData(null);
     setError("");
     setLoading(active);
+  } else if (depsChanged && active && !loading) {
+    setLoading(true);
+    setError("");
   } else if (!active && loading) {
     setLoading(false);
   }
@@ -100,7 +103,7 @@ export function useResource<T>(path: string | null, options: ResourceOptions<T> 
     setLoading(false);
   }, []);
   const load = useCallback(
-    async (quiet: boolean) => {
+    async (quiet: boolean, markLoading = !quiet) => {
       if (
         path === null ||
         path !== shownPath.current ||
@@ -111,13 +114,15 @@ export function useResource<T>(path: string | null, options: ResourceOptions<T> 
       const skipped = latest.current.skip?.();
       // A skipped load settles at once, unless a load already running still owns `loading`.
       if (skipped) {
+        if (!markLoading) await Promise.resolve();
+        if (!mounted.current || path !== shownPath.current) return;
         setError(skipped);
         if (!inflight.current) setLoading(false);
         return;
       }
       inflight.current?.abort();
       const controller = (inflight.current = new AbortController());
-      if (!quiet) {
+      if (markLoading) {
         setLoading(true);
         setError("");
       }
@@ -143,7 +148,7 @@ export function useResource<T>(path: string | null, options: ResourceOptions<T> 
     },
     [path],
   );
-  const reload = useCallback(() => load(false), [load]);
+  const reload = useCallback(() => load(false, true), [load]);
   const replace: Dispatch<SetStateAction<T | null>> = useCallback(
     (value) => {
       invalidate();
@@ -162,11 +167,8 @@ export function useResource<T>(path: string | null, options: ResourceOptions<T> 
   useEffect(() => {
     shownPath.current = path;
     if (!active) return;
-    let cancelled = false;
-    void Promise.resolve().then(() => {
-      if (!cancelled) void load(false);
-    });
-    const quiet = () => void load(true);
+    void load(false, false);
+    const quiet = () => void load(true, false);
     const stops: (() => void)[] = [];
     if (wake) {
       const woken = () => {
@@ -182,7 +184,6 @@ export function useResource<T>(path: string | null, options: ResourceOptions<T> 
       });
     }
     return () => {
-      cancelled = true;
       inflight.current?.abort();
       inflight.current = undefined;
       for (const stop of stops) stop();

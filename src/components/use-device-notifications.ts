@@ -170,9 +170,9 @@ export function useDeviceNotifications(userId?: string, vapid?: string) {
   }, []);
   useEffect(() => {
     registration.current = undefined;
-    let active = true;
+    const controller = new AbortController();
     void Promise.resolve().then(() => {
-      if (active) void probe(false);
+      if (!controller.signal.aborted) void probe(false);
     });
     const visible = () => {
       if (document.visibilityState !== "hidden") void probe(true);
@@ -181,7 +181,7 @@ export function useDeviceNotifications(userId?: string, vapid?: string) {
     document.addEventListener("visibilitychange", visible);
     navigator.serviceWorker?.addEventListener("controllerchange", visible);
     return () => {
-      active = false;
+      controller.abort();
       invalidateReads();
       window.removeEventListener("focus", visible);
       document.removeEventListener("visibilitychange", visible);
