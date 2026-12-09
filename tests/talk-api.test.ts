@@ -70,7 +70,6 @@ async function setup(
         runId: "run-talk",
       },
   );
-  const setVoice = vi.fn(async () => {});
   let conversation = options.conversation ?? (() => conversationFixture({ botId: "ranch" }));
   const listeners = new Set<(kind?: "inflight") => void>();
   const runtime = fakeRuntime({
@@ -81,7 +80,7 @@ async function setup(
         steering: on,
         idempotency: on,
         liveVoice: on,
-        avatarMetadata: { supported: options.native ?? true },
+        avatarMetadata: { supported: false },
       }),
     listBots: async () => bots,
     canonicalSubmit: async () => true,
@@ -90,7 +89,6 @@ async function setup(
     steer: submit,
     lookupSubmission: async (requestId) => options.lookup?.(requestId) ?? null,
     realtimeSession,
-    setVoice,
     watch: (_botId, listener) => {
       listeners.add(listener);
       return () => listeners.delete(listener);
@@ -114,7 +112,6 @@ async function setup(
     two,
     realtimeSession,
     submit,
-    setVoice,
     setConversation(next: (options?: ConversationOptions) => Conversation) {
       conversation = next;
       for (const listener of listeners) listener();
@@ -153,37 +150,30 @@ describe("talk session", () => {
     ]);
   });
 
-  it("speaks with the saved voice, kept in Hermes or in the app's store", async () => {
-    for (const native of [true, false]) {
-      const s = await setup({ native });
-      const saved = await s.app.inject({
-        method: "PUT",
-        url: "/api/bots/ranch/voice",
-        headers: s.one,
-        payload: { voice: "cedar" },
-      });
-      expect(saved.json()).toEqual({ voice: "cedar" });
-      if (native) {
-        expect(s.setVoice).toHaveBeenCalledWith("ranch", "cedar");
-        // Hermes now reports it with the profile.
-        s.bots[0] = { ...ranch, voice: "cedar" };
-      } else expect(s.setVoice).not.toHaveBeenCalled();
-      expect(
-        (await s.app.inject({ method: "GET", url: "/api/bots", headers: s.one })).json()[0].voice,
-      ).toBe("cedar");
-      await s.app.inject({ method: "POST", url: "/api/bots/ranch/talk/session", headers: s.one });
-      expect(s.realtimeSession.mock.calls[0]![0].voice).toBe("cedar");
-      expect(
-        (
-          await s.app.inject({
-            method: "PUT",
-            url: "/api/bots/ranch/voice",
-            headers: s.one,
-            payload: { voice: "nova" },
-          })
-        ).statusCode,
-      ).toBe(400);
-    }
+  it("speaks with the saved voice kept in the app's presentation store", async () => {
+    const s = await setup();
+    const saved = await s.app.inject({
+      method: "PUT",
+      url: "/api/bots/ranch/voice",
+      headers: s.one,
+      payload: { voice: "cedar" },
+    });
+    expect(saved.json()).toEqual({ voice: "cedar" });
+    expect(
+      (await s.app.inject({ method: "GET", url: "/api/bots", headers: s.one })).json()[0].voice,
+    ).toBe("cedar");
+    await s.app.inject({ method: "POST", url: "/api/bots/ranch/talk/session", headers: s.one });
+    expect(s.realtimeSession.mock.calls[0]![0].voice).toBe("cedar");
+    expect(
+      (
+        await s.app.inject({
+          method: "PUT",
+          url: "/api/bots/ranch/voice",
+          headers: s.one,
+          payload: { voice: "nova" },
+        })
+      ).statusCode,
+    ).toBe(400);
   });
 
   it("refuses another member's personal assistant as if it did not exist", async () => {

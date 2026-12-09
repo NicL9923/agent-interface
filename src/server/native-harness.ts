@@ -14,6 +14,8 @@ import {
   type HarnessVoiceDelegate,
 } from "./harness/index.js";
 import { createNativeComputerService } from "./harness/native-computer.js";
+import { createStageLogger } from "./harness/runtime-log.js";
+import { quietLog, type Log } from "./logging.js";
 import { createProviderAccounts, type ProviderAccountsService } from "./provider-accounts.js";
 import { createProviderUpdater } from "./provider-updates.js";
 import { createArtifactMcpTools } from "./mcp/artifact-tools.js";
@@ -41,6 +43,8 @@ export interface ServerRuntime {
   probeHarnesses: () => Promise<HarnessOption[]>;
   /** Hands the app's Mac link broker to the Mac tools, which the MCP server needed before the app existed. */
   attachMacs(relay: MacLinkRelay): void;
+  /** Wires the app's structured Pino logger into the runtime after Fastify initializes. */
+  attachLog(log: Log): void;
   /** Running queue rows nothing recovered at startup, for the start-up log. */
   sweptQueueItems: number;
   /** Model provider sign-ins and keys, for `/api/provider-accounts`. */
@@ -142,14 +146,23 @@ export async function composeServerRuntime({
   store,
   files,
   drivers,
+  log,
 }: {
   config: Pick<Config, "nativeHarness" | "computerDesktop">;
   store: Store;
   files: FileSigner;
   drivers?: Partial<Record<HarnessDriverId, HarnessDriver>>;
+  log?: Log;
 }): Promise<ServerRuntime> {
   if (!config.nativeHarness)
     throw new Error("WILDBOTS_WORKSPACE_ROOT is required when running with an in-memory database.");
+  let activeLog: Log = log ?? quietLog;
+  const delegatingLog: Log = {
+    info: (...args: Parameters<Log["info"]>) => activeLog.info(...args),
+    warn: (...args: Parameters<Log["warn"]>) => activeLog.warn(...args),
+    error: (...args: Parameters<Log["error"]>) => activeLog.error(...args),
+  };
+  const logStage = createStageLogger(delegatingLog);
   const activeDrivers =
     drivers ?? createDefaultHarnessDrivers({ allowUserSwitch: config.nativeHarness.userIsolation });
   let macs: MacLinkRelay | undefined;
@@ -199,6 +212,7 @@ export async function composeServerRuntime({
       }),
     sharedOsUser: config.nativeHarness.sharedOsUser,
     imageGenerationAvailable: Boolean(openAiImageKey),
+    log: delegatingLog,
   });
   const computer = harnessRuntime.computer!;
   runtimeScope.addFinalizer(() => computer.close());
@@ -286,7 +300,13 @@ export async function composeServerRuntime({
       workspaceRoot: config.nativeHarness.workspaceRoot,
       updater: createProviderUpdater(),
       onChanged: (credential) =>
-        void harnessRuntime.retireCredentialSessions(credential.id).catch(() => undefined),
+        void harnessRuntime.retireCredentialSessions(credential.id).catch((error: unknown) => {
+          logStage(
+            "warn",
+            { stage: "provider.retire_sessions", error },
+            "Failed to retire sessions after provider credential update",
+          );
+        }),
     });
     return {
       runtime: harnessRuntime,
@@ -294,15 +314,36 @@ export async function composeServerRuntime({
       attachMacs: (broker) => {
         macs = broker;
       },
+      attachLog: (nextLog) => {
+        activeLog = nextLog;
+      },
       sweptQueueItems,
       providerAccounts,
       close: async () => {
-        await runtimeScope.close().catch(() => undefined);
+        await runtimeScope.close().catch((error: unknown) => {
+          logStage(
+            "error",
+            { stage: "shutdown.close", error },
+            "Failed to close native runtime services",
+          );
+        });
       },
     };
   } catch (error) {
-    await harnessRuntime.close().catch(() => undefined);
-    await runtimeScope.close().catch(() => undefined);
+    await harnessRuntime.close().catch((closeError: unknown) => {
+      logStage(
+        "error",
+        { stage: "startup.rollback_runtime", error: closeError },
+        "Failed to close harness runtime during startup rollback",
+      );
+    });
+    await runtimeScope.close().catch((closeError: unknown) => {
+      logStage(
+        "error",
+        { stage: "startup.rollback_services", error: closeError },
+        "Failed to close native services during startup rollback",
+      );
+    });
     throw error;
   }
 }

@@ -156,17 +156,9 @@ export function createNativeExperienceHandler({
   function buildUsage(botId: string, days: number): UsageSummary {
     const cutoff = now() - days * 86_400_000;
     const sessions = store.transcripts.countAssistantTurns([botId], cutoff);
-    const row = store.db
-      .prepare(
-        `SELECT
-           COUNT(DISTINCT CASE WHEN t.run_id IS NOT NULL AND u.run_id IS NULL THEN t.run_id END) AS unmetered
-         FROM transcript_messages t
-         LEFT JOIN turn_usage u ON u.bot_id = t.bot_id AND u.run_id = t.run_id
-         WHERE t.bot_id=? AND t.role='assistant' AND t.interim IS NOT 1 AND t.updated_at>=?`,
-      )
-      .get(botId, cutoff) as { unmetered: number };
+    const unmetered = store.usage.countUnmeteredRuns(botId, cutoff);
     const metered = store.usage.summarize(botId, cutoff);
-    const partial = row.unmetered > 0;
+    const partial = unmetered > 0;
     const notice =
       metered.turns === 0
         ? "No token usage recorded in this window. Turn counts come from local history, and subscription and CLI providers do not report dollar costs."

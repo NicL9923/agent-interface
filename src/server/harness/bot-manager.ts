@@ -1,0 +1,404 @@
+import { Conflict, InvalidInput, assistantNameMessage } from "../../shared/errors.js";
+import {
+  credentialSourceOf,
+  type ManagedBotRecord,
+  type NativeHarnessKind,
+} from "../../shared/harness.js";
+import {
+  type Activity,
+  type Bot,
+  type BotInput,
+  type Skill,
+  botIdFor,
+  validBotId,
+} from "../../shared/types.js";
+import { assertCredentialPolicy } from "../credential-policy.js";
+import type { Store } from "../store.js";
+import {
+  normalizeHarnessId,
+  type HarnessDriver,
+  type HarnessDriverId,
+  type HarnessMcpServerSpec,
+} from "./driver.js";
+import type { createLaunchPolicy } from "./launch-policy.js";
+import type { MaintenanceScheduler } from "./maintenance.js";
+import type { createModelCatalog } from "./model-catalog.js";
+import type { NativeVaultService } from "./native-vault.js";
+import type { StageLogger } from "./runtime-log.js";
+import type { HarnessSessionCoordinator } from "./session-coordinator.js";
+import type { ActiveTurn, GroupTurn, Outcome } from "./turn-engine.js";
+import type { createWorkspaceFileStore } from "./workspace-files.js";
+
+type LaunchPolicy = ReturnType<typeof createLaunchPolicy>;
+type ModelCatalogService = ReturnType<typeof createModelCatalog>;
+type WorkspaceFileStore = ReturnType<typeof createWorkspaceFileStore>;
+
+export type ManagedBotInput = BotInput & {
+  /** Server-owned provisioning fields. The public HTTP bot payload does not supply them. */
+  credentialId?: string;
+  ownerId?: string;
+  ownerOsUser?: string;
+};
+
+export interface BotManagerOptions {
+  store: Store;
+  drivers: Partial<Record<HarnessDriverId, HarnessDriver>>;
+  registered: HarnessDriver[];
+  launchPolicy: LaunchPolicy;
+  modelCatalog: ModelCatalogService;
+  coordinator: HarnessSessionCoordinator<ActiveTurn>;
+  groupCoordinator: HarnessSessionCoordinator<GroupTurn>;
+  workspaceFiles: WorkspaceFileStore;
+  nativeVault: NativeVaultService;
+  maintenance: MaintenanceScheduler;
+  mcpServersFor: (bot: ManagedBotRecord) => HarnessMcpServerSpec[];
+  getBot: (botId: string) => ManagedBotRecord | undefined;
+  requireBot: (botId: string) => ManagedBotRecord;
+  assertOpen: () => void;
+  activity: (bot: ManagedBotRecord) => Activity;
+  active: (botId: string) => ActiveTurn | undefined;
+  finish: (turn: ActiveTurn, kind: Outcome, reason?: string, crashed?: boolean) => void;
+  deleting: Set<string>;
+  preparations: Map<string, Set<Promise<void>>>;
+  rosterChanged: () => void;
+  sharedOsUser?: string;
+  logStage: StageLogger;
+}
+
+export function createBotManager({
+  store,
+  drivers,
+  registered,
+  launchPolicy,
+  modelCatalog,
+  coordinator,
+  groupCoordinator,
+  workspaceFiles,
+  nativeVault,
+  maintenance,
+  mcpServersFor,
+  getBot,
+  requireBot,
+  assertOpen,
+  activity,
+  active,
+  finish,
+  deleting,
+  preparations,
+  rosterChanged,
+  sharedOsUser,
+  logStage,
+}: BotManagerOptions) {
+  function credentialSummary(bot: ManagedBotRecord): Pick<Bot, "credential"> {
+    const credential = bot.credentialId && store.managedBots.getCredential(bot.credentialId);
+    if (!credential) return {};
+    return {
+      credential: {
+        id: credential.id,
+        label: credential.label,
+        source: credentialSourceOf(credential),
+        state: credential.lastState ?? "connected",
+      },
+    };
+  }
+
+  function toBot(bot: ManagedBotRecord, detail = false): Bot {
+    const preview = store.transcripts.latestPreview(bot.id);
+    const activeSkills = store.memory.listSkills(bot.id, "active").map((skill) => skill.slug);
+    return {
+      id: bot.id,
+      name: bot.name,
+      harness: normalizeHarnessId(bot.harness),
+      description: bot.description,
+      instructions: bot.instructions,
+      model: bot.model,
+      modelName: modelCatalog.modelNameFor(bot),
+      provider: bot.provider || undefined,
+      shared: bot.shared,
+      ownerId: bot.ownerId || undefined,
+      activity: activity(bot).state,
+      sessionId: bot.id,
+      lastMessage: preview && { text: preview.text, at: preview.at },
+      enabledMcpServers: bot.enabledMcpServers,
+      enabledSkills: activeSkills,
+      enabledTools: bot.enabledTools,
+      ...(detail && { availableMcpServers: mcpServersFor(bot).map(({ name }) => name) }),
+      ...(detail && credentialSummary(bot)),
+    };
+  }
+
+  async function listBots(): Promise<Bot[]> {
+    return store.managedBots
+      .listManagedBots()
+      .filter(({ id }) => getBot(id))
+      .map((bot) => toBot(bot));
+  }
+
+  async function botDetail(botId: string): Promise<Bot> {
+    return toBot(requireBot(botId), true);
+  }
+
+  async function saveBot(input: ManagedBotInput, id?: string): Promise<Bot> {
+    assertOpen();
+    const botId = id ?? botIdFor(input.name);
+    if (!validBotId(botId)) throw new InvalidInput(assistantNameMessage, "assistant_name_invalid");
+    const previous = id === undefined ? undefined : requireBot(id);
+    if (id === undefined && store.managedBots.getManagedBot(botId))
+      throw new Conflict("An assistant with this name already exists. Choose another name.");
+    const driverId = normalizeHarnessId(input.harness ?? previous?.harness ?? registered[0]?.id);
+    if (!driverId || !drivers[driverId])
+      throw new InvalidInput("Choose a registered native harness.");
+    const harness: NativeHarnessKind = driverId;
+    const ownerId = input.shared
+      ? ""
+      : (input.ownerId ??
+        store.presentations.presentation(botId).ownerId ??
+        previous?.ownerId ??
+        "");
+    if (!input.shared && !ownerId)
+      throw new InvalidInput("Choose an owner for this personal assistant.");
+    // An existing assistant keeps its account while that account still serves the harness and
+    // policy, so a save never moves its billing silently. Otherwise the best usable account is picked.
+    const previousCredential = previous?.credentialId
+      ? store.managedBots.getCredential(previous.credentialId)
+      : undefined;
+    const canKeepPreviousCredential = (() => {
+      if (!previousCredential) return false;
+      try {
+        assertCredentialPolicy(
+          {
+            harness,
+            ownerId,
+            ownerOsUser: previousCredential.osUser ?? "",
+            shared: input.shared,
+          },
+          previousCredential,
+          { kind: "configure" },
+        );
+        return true;
+      } catch {
+        return false;
+      }
+    })();
+    const keptCredentialId = canKeepPreviousCredential ? previousCredential!.id : undefined;
+    const credentialId =
+      input.credentialId ??
+      keptCredentialId ??
+      launchPolicy.pickCredential({ harness, ownerId, shared: input.shared })?.id;
+    const credential =
+      credentialId === undefined ? undefined : store.managedBots.getCredential(credentialId);
+    if (!credential)
+      throw input.credentialId === undefined
+        ? new Conflict(
+            `Connect a ${drivers[driverId]!.displayName} account to use this harness.`,
+            "credential_required",
+          )
+        : new InvalidInput("Choose a provider account that still exists.");
+    const modelChanged = previous?.harness !== harness || previous?.model !== input.model;
+    const inference = modelCatalog.clampInference(
+      { harness, model: input.model },
+      {
+        reasoning: previous?.reasoning ?? "none",
+        speed: previous?.speed ?? "normal",
+      },
+      modelChanged,
+    );
+    const allCredentials = store.managedBots.listCredentials();
+    const sharingOrOwnerChanged =
+      previous !== undefined && (input.shared !== previous.shared || ownerId !== previous.ownerId);
+    const uniqueOwnerOsUsers = ownerId
+      ? [
+          ...new Set(
+            allCredentials
+              .filter((entry) => entry.ownerId === ownerId && entry.osUser)
+              .map((entry) => entry.osUser!),
+          ),
+        ]
+      : [];
+    const inferredOwnerOsUser =
+      !input.shared && uniqueOwnerOsUsers.length === 1 ? uniqueOwnerOsUsers[0] : "";
+    const carryPreviousOsUser =
+      !sharingOrOwnerChanged &&
+      (credential.source === undefined || Boolean(sharedOsUser)) &&
+      previous?.ownerOsUser &&
+      (input.shared || !sharedOsUser || previous.ownerOsUser !== sharedOsUser)
+        ? previous.ownerOsUser
+        : "";
+    const explicitOsUser = input.ownerOsUser?.trim() || "";
+    const resolvedOwnerOsUser = input.shared
+      ? explicitOsUser || credential.osUser || carryPreviousOsUser || sharedOsUser || ""
+      : explicitOsUser ||
+        credential.osUser ||
+        carryPreviousOsUser ||
+        (credential.source === undefined || Boolean(sharedOsUser) ? inferredOwnerOsUser : "") ||
+        "";
+    if (!input.shared && sharedOsUser) {
+      if (resolvedOwnerOsUser === sharedOsUser) {
+        throw new InvalidInput(
+          "Personal assistants cannot run under the shared household Unix account.",
+        );
+      }
+      if (!resolvedOwnerOsUser) {
+        throw new InvalidInput(
+          "Set the owner's Unix account before saving a personal assistant while Unix user isolation is enabled.",
+        );
+      }
+    }
+    const next: ManagedBotRecord = {
+      id: botId,
+      name: input.name,
+      description: input.description ?? "",
+      instructions: input.instructions,
+      harness,
+      model: input.model,
+      provider:
+        input.provider ??
+        (harness !== previous?.harness ? credential.vendor : previous?.provider) ??
+        credential.vendor ??
+        "",
+      reasoning: inference.reasoning,
+      speed: inference.speed,
+      ownerId,
+      ownerOsUser: resolvedOwnerOsUser,
+      shared: input.shared,
+      credentialId: credential.id,
+      enabledTools: input.enabledTools ?? previous?.enabledTools ?? [],
+      enabledSkills: store.memory.listSkills(botId, "active").map((skill) => skill.slug),
+      enabledMcpServers: input.enabledMcpServers ?? previous?.enabledMcpServers ?? [],
+      createdAt: previous?.createdAt ?? Date.now(),
+      updatedAt: Date.now(),
+    };
+    if (!previous && input.enabledMcpServers === undefined)
+      next.enabledMcpServers = mcpServersFor(next).map(({ name }) => name);
+    launchPolicy.credentialFor(next);
+    if (
+      active(botId) &&
+      previous &&
+      (next.ownerId !== previous.ownerId ||
+        next.ownerOsUser !== previous.ownerOsUser ||
+        next.shared !== previous.shared)
+    )
+      throw new Conflict(
+        "Wait for the current reply to finish before changing its owner or sharing.",
+      );
+    const saved = store.transaction(() => {
+      const persisted = store.managedBots.upsertManagedBot(next);
+      if (input.enabledSkills !== undefined) {
+        store.memory.setActiveSkills(persisted.id, input.enabledSkills, "human");
+      }
+      return store.managedBots.getManagedBot(persisted.id) ?? persisted;
+    });
+    if (
+      previous &&
+      (next.ownerId !== previous.ownerId ||
+        next.ownerOsUser !== previous.ownerOsUser ||
+        next.shared !== previous.shared)
+    ) {
+      await coordinator.retireSession(botId).catch((error: unknown) => {
+        logStage(
+          "warn",
+          { botId, stage: "session.retire", error },
+          "Failed to retire session after sharing or owner change",
+        );
+      });
+    } else if (
+      previous &&
+      !active(botId) &&
+      (previous.credentialId !== saved.credentialId ||
+        previous.harness !== saved.harness ||
+        previous.model !== saved.model)
+    ) {
+      // A warm idle session still runs the old account or model. Retire it now rather than hold
+      // the old process until the next turn notices its fingerprint changed.
+      void coordinator.retireSession(botId).catch((error: unknown) => {
+        logStage(
+          "warn",
+          { botId, stage: "session.retire", error },
+          "Failed to retire idle session after assistant config change",
+        );
+      });
+    }
+    rosterChanged();
+    return toBot(saved, true);
+  }
+
+  async function deleteBot(id: string): Promise<void> {
+    assertOpen();
+    requireBot(id);
+    deleting.add(id);
+    try {
+      nativeVault.cancelPending(id);
+      const current = active(id);
+      if (current) {
+        current.stopping = true;
+        finish(current, "interrupted");
+      }
+      // Maintenance writes memory and checkpoint rows. Stop it before those rows are deleted.
+      await Promise.all([
+        coordinator.closeBot(id),
+        groupCoordinator.closeMatching((key) => key.endsWith(`:${id}`)),
+        maintenance.cancelBot(id),
+      ]);
+      const pending = preparations.get(id);
+      if (pending) await Promise.all([...pending]);
+      await workspaceFiles.removeBotFiles(id);
+      store.forgetBot(id);
+      store.managedBots.deleteManagedBot(id);
+      rosterChanged();
+    } finally {
+      deleting.delete(id);
+    }
+  }
+
+  async function skills(botId: string): Promise<Skill[]> {
+    const bot = requireBot(botId);
+    return store.memory
+      .listSkills(bot.id)
+      .filter((skill) => skill.status !== "pending_review")
+      .map((skill) => ({
+        id: skill.slug,
+        name: skill.title || skill.slug,
+        description: skill.description,
+        enabled: skill.status === "active",
+      }));
+  }
+
+  async function setSkills(botId: string, ids: string[]): Promise<void> {
+    assertOpen();
+    const bot = requireBot(botId);
+    store.memory.setActiveSkills(bot.id, ids, "human");
+    rosterChanged();
+  }
+
+  /**
+   * After a provider account signs out, changes key, or is deleted: retires the idle warm direct
+   * and group sessions that still run on it, and bumps its revision so active sessions rotate on
+   * their next turn instead of reusing pre-revocation auth.
+   */
+  async function retireCredentialSessions(credentialId: string): Promise<void> {
+    launchPolicy.bumpCredentialRevision(credentialId);
+    const bots = store.managedBots.botsUsingCredential(credentialId);
+    const botIds = new Set(bots.map((bot) => bot.id));
+    await Promise.allSettled([
+      ...bots.filter((bot) => !active(bot.id)).map((bot) => coordinator.retireSession(bot.id)),
+      ...(botIds.size
+        ? [
+            groupCoordinator.retireIdleMatching((key) => {
+              const suffix = key.slice(key.lastIndexOf(":") + 1);
+              return botIds.has(suffix);
+            }),
+          ]
+        : []),
+    ]);
+  }
+
+  return {
+    listBots,
+    botDetail,
+    saveBot,
+    deleteBot,
+    skills,
+    setSkills,
+    retireCredentialSessions,
+  };
+}

@@ -74,7 +74,7 @@ export class EventRepository {
         .run(now - 30 * 86400000);
     });
   }
-  /** How Hermes last reported a run ending, from discovered events, or undefined before it has. */
+  /** How the runtime last reported a run ending, from discovered events, or undefined before it has. */
   runOutcome(botId: string, runId: string): "completed" | "failed" | "interrupted" | undefined {
     const row = this.db
       .prepare(`SELECT json_extract(e.value,'$.kind') AS kind FROM run_settlements s JOIN notification_ingestion i ON i.id=s.ingestion_id
@@ -83,6 +83,20 @@ export class EventRepository {
     return row && ["completed", "failed", "interrupted"].includes(row.kind)
       ? (row.kind as "completed" | "failed" | "interrupted")
       : undefined;
+  }
+  /** Reads ingested events after `afterSeq` whose event ID starts with `idPrefix`, oldest first. */
+  listIngestedByPrefix(
+    afterSeq: number,
+    idPrefix: string,
+    limit = 100,
+  ): { seq: number; event: RuntimeEvent }[] {
+    const rows = this.db
+      .prepare(
+        `SELECT i.id AS seq,e.value FROM notification_ingestion i JOIN notification_events e ON e.id=i.event_id
+         WHERE i.id>? AND e.id GLOB ? ORDER BY i.id LIMIT ?`,
+      )
+      .all(afterSeq, `${idPrefix}*`, limit) as { seq: number; value: string }[];
+    return rows.map(({ seq, value }) => ({ seq, event: JSON.parse(value) as RuntimeEvent }));
   }
   latestEventFrontier(): number {
     return (

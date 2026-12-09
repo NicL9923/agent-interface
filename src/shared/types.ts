@@ -21,7 +21,7 @@ import type {
 import type { SecureRequest, VaultRequest, VaultResponse } from "./vault.js";
 import type { GroupRequest, GroupResponse, RoutineOutput, RoutineResult } from "./collaboration.js";
 import type { TalkSession, TalkVoice } from "./voice.js";
-/** What the app chooses in a Realtime session. The Hermes add-on fixes the model's other settings. */
+/** What the app chooses in a Realtime session. The voice service fixes the model's other settings. */
 export interface RealtimeSessionInput {
   voice: TalkVoice;
   instructions: string;
@@ -152,7 +152,6 @@ export interface Preferences {
   };
   /** Routines whose runs this person keeps out of their assistant's chat. Runs show by default. */
   hiddenRoutineRuns?: { botId: string; routineId: string }[];
-  // --- Main assistant and check-ins (src/shared/main-assistant.ts) ---
   /**
    * This person's main assistant: one of their own personal assistants. The server owns it: a
    * preferences save never changes it, only PUT /preferences/main, so an older client keeps it.
@@ -164,7 +163,6 @@ export interface Preferences {
   morningBrief?: MorningBriefSettings;
   /** This person dismissed the suggestion to choose a main assistant. */
   mainSuggestionDismissed?: boolean;
-  // --- End main assistant ---
 }
 /** Preferences fields only their own routes change. A partial save ignores them. */
 export type RoutedPreference = "modelFavorites" | "mainBotId" | "checkIns" | "morningBrief";
@@ -196,7 +194,6 @@ export type PreferencesPatch = {
       ? Preferences[K] | null
       : Preferences[K];
 };
-// --- Main assistant and check-ins ---
 export interface CheckInSettings {
   enabled: boolean;
   /** Whole hours between check-ins, 1 to 4. */
@@ -211,7 +208,6 @@ export interface MorningBriefSettings {
   /** The IANA timezone the daily schedule runs in. */
   timezone: string;
 }
-// --- End main assistant ---
 export const reasoningLevels = [
   "none",
   "minimal",
@@ -328,8 +324,7 @@ export interface Bot {
   id: string;
   name: string;
   /**
-   * The agent harness this bot runs on, such as "codex" or "hermes". Absent from a server from
-   * before harnesses, where every bot runs on Hermes.
+   * The native agent harness this bot runs on, such as "codex" or "claude-code".
    */
   harness?: string;
   /** Capabilities that differ from the bootstrap's for this bot's harness. Absent means the bootstrap's apply. */
@@ -359,7 +354,7 @@ export interface Bot {
   enabledSkills?: string[];
   sessionId?: string;
   activity: ActivityState;
-  /** Latest canonical message preview from Hermes's roster, for the home list. */
+  /** Latest canonical message preview from the runtime's roster, for the home list. */
   lastMessage?: { text: string; at?: string };
   /**
    * The latest message arrived after this person last read a chat they have opened before.
@@ -619,9 +614,8 @@ export interface Submission {
   /** The user message this one retries. A retry never reads, merges or clears the sender's draft. */
   retryOf?: string;
   /**
-   * Spoken in live Talk. A new turn runs on Hermes's voice route (`auxiliary.voice_chat`), which
-   * sets its own reasoning effort; a steer joins the running turn unchanged. Only the server sets it,
-   * on the send to Hermes, never in the recorded request.
+   * Spoken in live Talk. A new turn marks the submission as spoken; a steer joins the running turn
+   * unchanged. Only the server sets it on runtime dispatch, never in the recorded request.
    */
   voice?: boolean;
 }
@@ -667,7 +661,6 @@ export interface RuntimeStatus {
     | "reconnecting"
     | "closed";
   version?: string;
-  revisionDate?: string;
   detail?: string;
   address?: string;
   retryAt?: string;
@@ -722,9 +715,6 @@ export interface Runtime {
    * with `runId`, when the open run is another one.
    */
   stop: (botId: string, runId?: string) => Promise<void>;
-  setAvatar?: (botId: string, avatar: Avatar) => Promise<void>;
-  /** Saves the Talk voice with the profile, beside its avatar. */
-  setVoice?: (botId: string, voice: TalkVoice) => Promise<void>;
   /** A Realtime client secret for live Talk. */
   realtimeSession?: (input: RealtimeSessionInput) => Promise<TalkSession>;
   conversation: (botId: string, options?: ConversationOptions) => Promise<Conversation>;

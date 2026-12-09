@@ -13,7 +13,7 @@ export const MAX_INLINE_UI_DRAFT = 4_000;
  */
 export function sanitizeInlineDraft(value: unknown): string | null {
   if (typeof value !== "string") return null;
-  // eslint-disable-next-line no-control-regex
+  // oxlint-disable-next-line no-control-regex
   const cleaned = value.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, "").trim();
   if (!cleaned) return null;
   return cleaned.length > MAX_INLINE_UI_DRAFT ? cleaned.slice(0, MAX_INLINE_UI_DRAFT) : cleaned;

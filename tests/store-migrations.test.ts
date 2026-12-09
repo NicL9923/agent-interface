@@ -522,3 +522,174 @@ describe("canonical saved_items migration", () => {
     expect(reopened.personalState.savedItems("two")).toEqual(twoItems);
   });
 });
+
+describe("legacy Hermes managed_bots and transcript_sync migration", () => {
+  it("opens and migrates an existing DB with legacy 'hermes' rows and shadow-sync columns cleanly", () => {
+    const directory = mkdtempSync(join(tmpdir(), "agent-hermes-migration-"));
+    directories.push(directory);
+    const path = join(directory, "app.sqlite");
+    // Seed a database with the previous schema's managed_bots and transcript_sync definitions.
+    const base = new DatabaseSync(path);
+    base.exec(legacySchema);
+    base.exec("PRAGMA user_version=2;");
+    base.exec(`
+      CREATE TABLE session_confirmations(session_hash TEXT PRIMARY KEY REFERENCES sessions(hash) ON DELETE CASCADE,confirmed_at INTEGER NOT NULL);
+      ALTER TABLE outbox ADD COLUMN created_at INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE outbox ADD COLUMN last_error TEXT;
+      CREATE TABLE bot_credentials(
+        id TEXT PRIMARY KEY NOT NULL,
+        label TEXT NOT NULL,
+        vendor TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        owner_id TEXT,
+        allowed_harnesses TEXT NOT NULL,
+        env_var TEXT,
+        os_user TEXT,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE TABLE managed_bots(
+        id TEXT PRIMARY KEY NOT NULL,
+        name TEXT NOT NULL,
+        description TEXT NOT NULL,
+        instructions TEXT NOT NULL,
+        harness TEXT NOT NULL,
+        model TEXT NOT NULL,
+        provider TEXT NOT NULL,
+        reasoning TEXT NOT NULL,
+        speed TEXT NOT NULL,
+        owner_id TEXT NOT NULL,
+        owner_os_user TEXT NOT NULL,
+        shared INTEGER NOT NULL CHECK(shared IN (0,1)),
+        credential_id TEXT REFERENCES bot_credentials(id) ON DELETE SET NULL,
+        enabled_tools TEXT NOT NULL,
+        enabled_skills TEXT NOT NULL,
+        enabled_mcp_servers TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        archived_at INTEGER,
+        CHECK(archived_at IS NOT NULL OR harness = 'hermes' OR credential_id IS NOT NULL)
+      );
+      CREATE TABLE transcript_sync(
+        bot_id TEXT PRIMARY KEY,
+        source_runtime TEXT NOT NULL,
+        canonical_source TEXT NOT NULL DEFAULT 'hermes' CHECK(canonical_source IN ('hermes','local')),
+        last_synced_at INTEGER,
+        last_message_id TEXT,
+        message_count INTEGER NOT NULL DEFAULT 0,
+        last_allocated_seq INTEGER NOT NULL DEFAULT 0,
+        shadow_mismatch_count INTEGER NOT NULL DEFAULT 0,
+        last_mismatch_at INTEGER
+      );
+    `);
+    base
+      .prepare(
+        `INSERT INTO bot_credentials(id,label,vendor,kind,owner_id,allowed_harnesses,env_var,os_user,created_at,updated_at)
+         VALUES('cred-1','OpenAI','openai','api_key',NULL,'["codex"]','OPENAI_API_KEY',NULL,100,100)`,
+      )
+      .run();
+    // 1. Legacy unarchived Hermes bot with NULL credential.
+    base
+      .prepare(
+        `INSERT INTO managed_bots VALUES(
+          'legacy-hermes','Legacy Hermes','','','hermes','gpt-4o','openai','none','normal',
+          '','',1,NULL,'[]','[]','[]',100,200,NULL
+        )`,
+      )
+      .run();
+    // 2. Active native bot with valid credential.
+    base
+      .prepare(
+        `INSERT INTO managed_bots VALUES(
+          'scout','Scout','','','codex','gpt-5','openai','none','normal',
+          '','',1,'cred-1','[]','[]','[]',100,200,NULL
+        )`,
+      )
+      .run();
+    // 3. Legacy transcript_sync rows: one hermes-sourced, one harness-sourced.
+    base
+      .prepare(
+        `INSERT INTO transcript_sync(bot_id,source_runtime,canonical_source,last_synced_at,last_message_id,message_count,last_allocated_seq,shadow_mismatch_count,last_mismatch_at)
+         VALUES('legacy-hermes','hermes','hermes',150,'m-1',3,3,4,140)`,
+      )
+      .run();
+    base
+      .prepare(
+        `INSERT INTO transcript_sync(bot_id,source_runtime,canonical_source,last_synced_at,last_message_id,message_count,last_allocated_seq,shadow_mismatch_count,last_mismatch_at)
+         VALUES('scout','harness','local',250,'m-2',5,5,0,NULL)`,
+      )
+      .run();
+    base.close();
+
+    const migrated = open(path);
+    // Legacy unarchived null-credential Hermes bot is preserved and archived so the new CHECK holds.
+    const legacyBot = migrated.managedBots.getManagedBot("legacy-hermes");
+    expect(legacyBot).toMatchObject({
+      id: "legacy-hermes",
+      credentialId: null,
+      archivedAt: 200,
+    });
+    // Active native bot stays active and untouched.
+    const activeBot = migrated.managedBots.getManagedBot("scout");
+    expect(activeBot).toMatchObject({
+      id: "scout",
+      credentialId: "cred-1",
+    });
+    expect(activeBot?.archivedAt).toBeUndefined();
+
+    // New CHECK rejects unarchived rows with NULL credential even if harness='hermes'.
+    expect(() =>
+      migrated.db
+        .prepare(
+          `INSERT INTO managed_bots VALUES(
+            'illegal','Illegal','','','hermes','gpt-4o','openai','none','normal',
+            '','',1,NULL,'[]','[]','[]',100,200,NULL
+          )`,
+        )
+        .run(),
+    ).toThrow(/CHECK constraint failed/);
+
+    // transcript_sync rows migrated to canonical_source='local' without shadow-diff columns.
+    expect(columns(migrated.db, "transcript_sync")).toEqual([
+      "bot_id",
+      "source_runtime",
+      "canonical_source",
+      "last_synced_at",
+      "last_message_id",
+      "message_count",
+      "last_allocated_seq",
+    ]);
+    expect(migrated.transcripts.syncState("legacy-hermes")).toEqual({
+      botId: "legacy-hermes",
+      sourceRuntime: "local",
+      canonicalSource: "local",
+      lastSyncedAt: 150,
+      lastMessageId: "m-1",
+      messageCount: 3,
+    });
+    expect(migrated.transcripts.syncState("scout")).toEqual({
+      botId: "scout",
+      sourceRuntime: "harness",
+      canonicalSource: "local",
+      lastSyncedAt: 250,
+      lastMessageId: "m-2",
+      messageCount: 5,
+    });
+    // New CHECK rejects canonical_source='hermes'.
+    expect(() =>
+      migrated.db
+        .prepare(
+          "INSERT INTO transcript_sync(bot_id,source_runtime,canonical_source) VALUES('bad','local','hermes')",
+        )
+        .run(),
+    ).toThrow(/CHECK constraint failed/);
+
+    migrated.close();
+    stores.pop();
+
+    // Reopening is idempotent.
+    const reopened = open(path);
+    expect(reopened.managedBots.getManagedBot("legacy-hermes")?.archivedAt).toBe(200);
+    expect(reopened.transcripts.syncState("legacy-hermes")?.canonicalSource).toBe("local");
+  });
+});

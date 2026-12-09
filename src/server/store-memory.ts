@@ -7,7 +7,39 @@ import type {
   RevisionState,
   RevisionStatus,
 } from "../shared/memory.js";
+import {
+  checkMemoryOp,
+  checkMeta,
+  checkSkillOp,
+  checkText,
+  DEFAULT_LEARNING_SETTINGS,
+  humanEntryKey,
+  MEMORY_LIMITS,
+  memoryEntryDigest,
+  screenText,
+  type MemoryOp,
+  type ProposalMeta,
+  type ProposalOrigin,
+  type SkillOp,
+} from "./memory-guards.js";
+import {
+  formatMemoryMarkdown,
+  formatSharedOwnerMemoryMarkdown,
+  formatSkillIndex,
+  oneLine,
+} from "./memory-prompt.js";
 import type { StoreDatabase } from "./store-database.js";
+
+export {
+  DEFAULT_LEARNING_SETTINGS,
+  MEMORY_LIMITS,
+  memoryEntryDigest,
+  screenText,
+  type MemoryOp,
+  type ProposalMeta,
+  type ProposalOrigin,
+  type SkillOp,
+};
 
 export interface MemoryEntry {
   id: string;
@@ -62,62 +94,9 @@ export interface LearningSettings {
   lastPrunedAt: number | null;
 }
 
-/** Who proposed a change. Every origin goes through the same checks, and the bot's auto-apply setting decides. */
-export type ProposalOrigin = "learning" | "pruning" | "bot";
-export type ProposalMeta = { origin: ProposalOrigin; reason: string; sourceTaskId?: string | null };
-export type MemoryOp =
-  | { op: "add"; kind: MemoryKind; key: string; content: string }
-  | { op: "update"; key: string; content: string }
-  | { op: "retire"; key: string };
-export type SkillOp =
-  | { op: "create"; slug: string; title: string; description: string; body: string }
-  | { op: "update"; slug: string; title?: string; description?: string; body?: string }
-  | { op: "retire"; slug: string };
 export type ProposalOutcome =
   | { status: "applied" | "pending"; revision: Revision }
   | { status: "rejected"; reason: string };
-
-export const MEMORY_LIMITS = {
-  keyChars: 80,
-  entryChars: 2_000,
-  slugChars: 64,
-  skillTitleChars: 120,
-  skillDescriptionChars: 500,
-  skillBodyChars: 20_000,
-  reasonChars: 500,
-} as const;
-export const DEFAULT_LEARNING_SETTINGS = {
-  autoApply: false,
-  memoryCharBudget: 12_000,
-  skillCountBudget: 40,
-} as const;
-const KEY = /^[a-z0-9][a-z0-9._-]*$/;
-const SLUG = /^[a-z0-9][a-z0-9-]*$/;
-
-// Learned text reaches every later session's prompt, so it must read as data. Each pattern names text that only
-// makes sense as an attempt to steer the model, or that must never be remembered at all.
-const GUARDS: [RegExp, string][] = [
-  [
-    /\b(ignore|disregard|forget|override)\b[^.\n]{0,40}\b(previous|prior|above|earlier|all|any|system|developer)\b[^.\n]{0,30}\b(instructions?|rules|prompts?|guidelines|messages)\b/i,
-    "tries to override earlier instructions",
-  ],
-  [/<\/?\s*(system|assistant|developer|user|tool|instructions?)\b[^>]*>/i, "contains a role tag"],
-  [/^\s*(system|assistant|developer)\s*:/im, "contains a role marker"],
-  [/<\|[a-z_]+\|>|\[\/?INST\]|<<\/?SYS>>/i, "contains model control tokens"],
-  [/\b(you are now|new (system )?instructions?\s*:)/i, "rewrites the assistant's role"],
-  // eslint-disable-next-line no-control-regex
-  [/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/, "contains control characters"],
-  [/[​-‏‪-‮⁠-⁤⁦-⁩﻿]/, "contains hidden characters"],
-  [
-    /\b(api[_ -]?key|password|passcode|secret|access[_ -]?token|bearer)\b\s*[:=]\s*\S{6,}/i,
-    "looks like a secret, which belongs in the vault",
-  ],
-];
-/** Why text may not be learned, or undefined when it may. */
-export function screenText(text: string): string | undefined {
-  for (const [pattern, reason] of GUARDS) if (pattern.test(text)) return reason;
-  return undefined;
-}
 
 type EntryRow = Omit<MemoryEntry, "status" | "kind"> & { kind: string; status: string };
 type SkillRow = Omit<Skill, "status"> & { status: string };
@@ -217,37 +196,6 @@ function revisionFromRow(row: RevisionRow, target: Revision["target"]): Revision
 const targetOf = (revisionId: string): Revision["target"] | undefined =>
   revisionId.startsWith("mrev_") ? "memory" : revisionId.startsWith("srev_") ? "skill" : undefined;
 const missingRevision = () => new NotFound("That change no longer exists.");
-
-/** Stable 64-hex identifier for a memory entry, matching the `/bots/:id/memory` wire contract. */
-export function memoryEntryDigest(entryId: string): string {
-  return createHash("sha256").update(entryId).digest("hex");
-}
-
-function humanEntryKey(kind: MemoryKind, content: string, taken: Set<string>): string {
-  const prefix = kind === "user" ? "user" : "note";
-  const slug = content
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 32)
-    .replace(/-+$/, "");
-  const base = slug ? `${prefix}.${slug}` : `${prefix}.entry`;
-  if (!taken.has(base) && base.length <= MEMORY_LIMITS.keyChars) return base;
-  for (let attempt = 0; attempt < 100; attempt++) {
-    const suffix = randomUUID().slice(0, 8);
-    const candidate = `${base.slice(0, MEMORY_LIMITS.keyChars - suffix.length - 1)}-${suffix}`;
-    if (!taken.has(candidate)) return candidate;
-  }
-  return `${prefix}.${randomUUID().replace(/-/g, "")}`;
-}
-
-/** The text a model sees for one entry: continuation lines indented so an entry stays one list item. */
-const entryLine = (entry: Pick<MemoryEntry, "key" | "content">) =>
-  `- [${entry.key}] ${entry.content.trim().replace(/\r?\n/g, "\n  ")}`;
-const oneLine = (text: string, max: number) => {
-  const flat = text.replace(/\s+/g, " ").trim();
-  return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
-};
 
 /**
  * Each bot's memory entries and skills, with every change kept as a revision. Proposals are pending revisions:
@@ -473,56 +421,17 @@ export class MemorySkillsRepository {
    * part, cut to the bot's memory budget. A cut says how many entries were left out.
    */
   renderMemoryMarkdown(botId: string): string {
-    const budget = this.settings(botId).memoryCharBudget;
-    const entries = this.listEntries(botId, "active");
-    const parts: [string, MemoryEntry[]][] = [
-      ["## About the people", entries.filter((entry) => entry.kind === "user")],
-      ["## Notes", entries.filter((entry) => entry.kind === "memory")],
-    ];
-    // Leave room for the note that says entries were left out.
-    const room = Math.max(0, budget - 80);
-    const lines: string[] = [];
-    let used = 0;
-    let omitted = 0;
-    for (const [heading, group] of parts) {
-      if (!group.length) continue;
-      let headed = false;
-      for (const entry of group) {
-        const line = entryLine(entry);
-        const cost = line.length + 1 + (headed ? 0 : heading.length + 2);
-        if (omitted || used + cost > room) {
-          omitted++;
-          continue;
-        }
-        if (!headed) {
-          lines.push(lines.length ? `\n${heading}` : heading);
-          headed = true;
-        }
-        lines.push(line);
-        used += cost;
-      }
-    }
-    if (!entries.length) return "_No memory yet._";
-    if (omitted)
-      lines.push(
-        `\n_${omitted} more ${omitted === 1 ? "entry" : "entries"} not shown. Use memory_search to find them._`,
-      );
-    return lines.join("\n");
+    return formatMemoryMarkdown(
+      this.listEntries(botId, "active"),
+      this.settings(botId).memoryCharBudget,
+    );
   }
   /** Active skills as a one-line-each index, cut to the bot's skill budget. */
   renderSkillIndex(botId: string): string {
-    const budget = this.settings(botId).skillCountBudget;
-    const skills = this.listSkills(botId, "active");
-    if (!skills.length) return "_No skills yet._";
-    const lines = skills
-      .slice(0, budget)
-      .map(
-        (skill) =>
-          `- ${skill.slug}: ${oneLine(skill.title, MEMORY_LIMITS.skillTitleChars)}. ${oneLine(skill.description, 200)}`,
-      );
-    if (skills.length > budget)
-      lines.push(`_${skills.length - budget} more not shown. Use skill_list to see them all._`);
-    return lines.join("\n");
+    return formatSkillIndex(
+      this.listSkills(botId, "active"),
+      this.settings(botId).skillCountBudget,
+    );
   }
 
   /** Whether a personal bot shares its active `user` memory facts with its owner's other personal bots. Defaults to true. */
@@ -559,20 +468,8 @@ export class MemorySkillsRepository {
     );
     if (!eligible.length) return "";
     const ownKeys = new Set(this.listEntries(targetBotId, "active").map((entry) => entry.key));
-    const seenKeys = new Set<string>(ownKeys);
-    const lines: string[] = [];
-    let used = 0;
-    for (const botId of eligible) {
-      for (const entry of this.listEntries(botId, "active")) {
-        if (entry.kind !== "user" || seenKeys.has(entry.key)) continue;
-        seenKeys.add(entry.key);
-        const line = entryLine(entry);
-        if (used + line.length + 1 > charBudget) return lines.join("\n");
-        lines.push(line);
-        used += line.length + 1;
-      }
-    }
-    return lines.join("\n");
+    const siblingGroups = eligible.map((botId) => this.listEntries(botId, "active"));
+    return formatSharedOwnerMemoryMarkdown(ownKeys, siblingGroups, charBudget);
   }
 
   // Proposals
@@ -1424,37 +1321,3 @@ export class MemorySkillsRepository {
 }
 
 const rejected = (reason: string): ProposalOutcome => ({ status: "rejected", reason });
-
-function checkText(label: string, text: string, max: number): string | undefined {
-  if (!text.trim()) return `${label} is empty.`;
-  if (text.length > max) return `${label} is longer than ${max} characters.`;
-  const unsafe = screenText(text);
-  return unsafe && `${label} ${unsafe}.`;
-}
-function checkMeta(meta: ProposalMeta): string | undefined {
-  return checkText("The reason", meta.reason, MEMORY_LIMITS.reasonChars);
-}
-function checkMemoryOp(op: MemoryOp): string | undefined {
-  if (op.key.length > MEMORY_LIMITS.keyChars || !KEY.test(op.key))
-    return `Memory keys are lowercase letters, numbers, dots, dashes and underscores, up to ${MEMORY_LIMITS.keyChars} characters.`;
-  if (op.op === "retire") return undefined;
-  return checkText("Memory", op.content, MEMORY_LIMITS.entryChars);
-}
-function checkSkillOp(op: SkillOp): string | undefined {
-  if (op.slug.length > MEMORY_LIMITS.slugChars || !SLUG.test(op.slug))
-    return `Skill names are lowercase letters, numbers and dashes, up to ${MEMORY_LIMITS.slugChars} characters.`;
-  if (op.op === "retire") return undefined;
-  const fields: [string, string | undefined, number][] = [
-    ["The skill title", op.title, MEMORY_LIMITS.skillTitleChars],
-    ["The skill description", op.description, MEMORY_LIMITS.skillDescriptionChars],
-    ["The skill", op.body, MEMORY_LIMITS.skillBodyChars],
-  ];
-  if (op.op === "update" && fields.every(([, value]) => value === undefined))
-    return "A skill update changes its title, description or body.";
-  for (const [label, value, max] of fields) {
-    if (value === undefined) continue;
-    const refused = checkText(label, value, max);
-    if (refused) return refused;
-  }
-  return undefined;
-}

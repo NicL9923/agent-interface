@@ -30,6 +30,7 @@ const { app, directRoutes, macs } = await createApp(
   },
 );
 server.attachMacs(macs);
+server.attachLog?.(app.log);
 if (server.sweptQueueItems)
   app.log.warn(
     { sweptQueueItems: server.sweptQueueItems },

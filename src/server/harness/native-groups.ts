@@ -23,8 +23,6 @@ import {
 import type { Store } from "../store.js";
 
 const LOG_PAGE_LIMIT = 200;
-const CONTEXT_PREFIX = "group_context:";
-const SEND_PREFIX = "group_send:";
 
 interface StoredRoomExtras {
   notes: string;
@@ -84,34 +82,15 @@ export function createNativeGroupAdapter({
   }
 
   function readExtras(roomId: string): StoredRoomExtras {
-    const row = store.db
-      .prepare("SELECT value FROM metadata WHERE key=?")
-      .get(`${CONTEXT_PREFIX}${roomId}`) as { value: string } | undefined;
-    if (!row) return { notes: "", routing: "lead" };
-    try {
-      const parsed = JSON.parse(row.value) as Partial<StoredRoomExtras>;
-      return {
-        notes: typeof parsed.notes === "string" ? parsed.notes : "",
-        routing: parsed.routing === "everyone" ? "everyone" : "lead",
-      };
-    } catch {
-      return { notes: "", routing: "lead" };
-    }
+    return repository.getRoomContextExtras(roomId);
   }
 
   function writeExtras(roomId: string, extras: StoredRoomExtras) {
-    store.db
-      .prepare(
-        "INSERT INTO metadata(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-      )
-      .run(`${CONTEXT_PREFIX}${roomId}`, JSON.stringify(extras));
+    repository.setRoomContextExtras(roomId, extras);
   }
 
   function latestSeq(roomId: string): number {
-    const row = store.db
-      .prepare("SELECT coalesce(max(seq), 0) AS seq FROM native_group_messages WHERE room_id=?")
-      .get(roomId) as { seq: number } | undefined;
-    return row?.seq ?? 0;
+    return repository.latestSeq(roomId);
   }
 
   function toMember(botId: string): GroupMember {
@@ -294,12 +273,9 @@ export function createNativeGroupAdapter({
       }
       case "send": {
         const room = repository.openRoom(input.roomId);
-        const sendKey = `${SEND_PREFIX}${room.id}:${input.requestId}`;
-        const recorded = store.db.prepare("SELECT value FROM metadata WHERE key=?").get(sendKey) as
-          | { value: string }
-          | undefined;
+        const recorded = repository.getRecordedSend(room.id, input.requestId);
         if (recorded) {
-          const previous = repository.getMessage(room.id, recorded.value);
+          const previous = repository.getMessage(room.id, recorded);
           if (previous) return { accepted: true, event: toEvent(previous) };
         }
         const actorId = input.actorId?.trim() || room.createdBy;
@@ -315,11 +291,7 @@ export function createNativeGroupAdapter({
           text: input.text,
           threadId: resolvedThreadId,
         });
-        store.db
-          .prepare(
-            "INSERT INTO metadata(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-          )
-          .run(sendKey, message.id);
+        repository.recordSend(room.id, input.requestId, message.id);
         return { accepted: true, event: toEvent(message) };
       }
       case "stop": {

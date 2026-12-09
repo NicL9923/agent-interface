@@ -23,7 +23,7 @@ import { assistantNotFoundError, visible, type Roster } from "./bot-access.js";
 import { assertRoutinesStayPrivate, serialDelivery } from "./collaboration.js";
 import { httpError } from "./http-error.js";
 import { avatar, botSaveRequest, id } from "./schemas.js";
-import { ALL_TALK_VOICES, isGrokTalkVoice } from "../shared/voice.js";
+import { ALL_TALK_VOICES } from "../shared/voice.js";
 import type { Store } from "./store.js";
 import { withBotCapabilities } from "./runtime-snapshot.js";
 import { endCheckInsBeforeSharing } from "./main-assistant.js";
@@ -56,19 +56,17 @@ export class BotDirectory {
     const { credential: _, ...rest } = bot;
     return rest;
   }
-  /** nativeAvatar means the runtime keeps profile metadata, the avatar and the Talk voice; otherwise this app's store does. */
-  decorate(bot: Bot, nativeAvatar = false, viewerId?: string): Bot {
-    const useNativeAvatar =
-      bot.capabilities?.avatarMetadata?.supported ??
-      (asksForNativeHarness(bot.harness) ? false : nativeAvatar);
-    const voice = useNativeAvatar
-      ? (bot.voice ?? this.store.presentations.voice(bot.id))
-      : (this.store.presentations.voice(bot.id) ?? bot.voice);
+  /** Applies household sharing, avatar, and Talk voice presentation stored in WildBots. */
+  decorate(bot: Bot, viewerId?: string): Bot {
+    const presentation = this.store.presentations.presentation(bot.id);
+    const voice = this.store.presentations.voice(bot.id) ?? bot.voice;
     const { voice: _, ...rest } = this.redactCredential(bot, viewerId);
     return {
       ...rest,
-      ...this.store.presentations.presentation(bot.id),
-      ...(useNativeAvatar ? { avatar: bot.avatar } : {}),
+      ...presentation,
+      ...(presentation.avatar === undefined && bot.avatar !== undefined
+        ? { avatar: bot.avatar }
+        : {}),
       ...(voice ? { voice } : {}),
     };
   }
@@ -86,12 +84,12 @@ export class BotDirectory {
     );
   }
   /** The roster this person may see, lean or with each assistant's writable configuration. */
-  async rosterFor(userId: string, bots: Bot[], nativeAvatar: boolean, lean: boolean) {
+  async rosterFor(userId: string, bots: Bot[], lean: boolean) {
     const ids = new Set(bots.map((bot) => bot.id));
     for (const id of this.details.keys()) if (!ids.has(id)) this.details.delete(id);
     const reads = this.store.notifications.chatReads(userId);
     const rows = bots
-      .map((bot) => this.decorate(bot, nativeAvatar, userId))
+      .map((bot) => this.decorate(bot, userId))
       .filter((bot) => visible(bot, userId))
       .map((bot) => withUnread(bot, reads.get(bot.id)));
     if (lean) return this.lean(rows);
@@ -101,11 +99,7 @@ export class BotDirectory {
       rows.map(async (bot) => {
         if (!this.runtime.botDetail) return bot;
         try {
-          const detail = this.decorate(
-            this.remember(await this.runtime.botDetail(bot.id)),
-            nativeAvatar,
-            userId,
-          );
+          const detail = this.decorate(this.remember(await this.runtime.botDetail(bot.id)), userId);
           // The runtime's detail does not name itself; the roster row does.
           const { harness, capabilities } = bot;
           return withUnread(
@@ -135,8 +129,7 @@ export class BotDirectory {
 }
 
 /**
- * A native harness records its personal assistant's owner itself, so it is told who that is. Hermes keeps
- * ownership only in this app's presentation record and gets the input unchanged.
+ * A native harness records its personal assistant's owner itself, so it is told who that is.
  */
 function withOwner(input: BotInput, ownerId: string | undefined): BotInput & { ownerId?: string } {
   return ownerId && asksForNativeHarness(input.harness) ? { ...input, ownerId } : input;
@@ -154,8 +147,6 @@ export function installBotRoutes(
   },
 ) {
   const { runtime, store, roster, directory, requireCapability } = collaborators;
-  const nativeAvatar = async (botId: string) =>
-    (await runtime.capabilities(botId)).avatarMetadata.supported;
   const listed = async (botId: string) => {
     const bots = await runtime.listBots();
     const bot = bots.find((row) => row.id === botId);
@@ -187,14 +178,10 @@ export function installBotRoutes(
     },
   );
   apiRoute(app, "GET /bots", {}, async (req) => {
-    const [bots, capabilities] = await Promise.all([
-      runtime.listBots().then((listed) => withBotCapabilities(runtime, listed)),
-      runtime.capabilities(),
-    ]);
+    const bots = await runtime.listBots().then((listed) => withBotCapabilities(runtime, listed));
     return directory.rosterFor(
       signedIn(req).id,
       bots,
-      capabilities.avatarMetadata.supported,
       (req.query as { roster?: string }).roster === "lean",
     );
   });
@@ -203,8 +190,8 @@ export function installBotRoutes(
     app,
     "POST /bots",
     {
-      // The default runtime configures its own new assistants. One on a native harness is the harness runtime's to
-      // refuse, so it can be created while Hermes is down.
+      // The default runtime configures its own new assistants. One on a native harness is validated
+      // by the harness runtime itself.
       before: async (req) => {
         if (!asksForNativeHarness((req.body as { harness?: unknown } | undefined)?.harness))
           await requireCapability("botConfiguration", undefined);
@@ -214,10 +201,10 @@ export function installBotRoutes(
     async (req, body) => {
       const { confirmPrivate: _, confirmMainCleared: __, ...input } = body;
       const next = { shared: input.shared, ownerId: input.shared ? undefined : signedIn(req).id };
-      // Its sharing is recorded before Hermes creates it, so a personal one is never briefly
+      // Its sharing is recorded before the runtime creates it, so a personal one is never briefly
       // public and a recreated ID never inherits an old record. An existing assistant's is never touched.
       const id = botIdFor(input.name);
-      // A name of only emoji or punctuation makes no ID, so Hermes would get no profile name.
+      // A name of only emoji or punctuation makes no ID, so the runtime would get no valid assistant ID.
       if (!id) throw new InvalidInput(assistantNameMessage, "assistant_name_invalid");
       if (await roster.has(id))
         throw httpError(409, "An assistant with this name already exists. Choose another name.");
@@ -256,11 +243,7 @@ export function installBotRoutes(
         return bot;
       });
       roster.forget();
-      return directory.decorate(
-        directory.remember(bot),
-        await nativeAvatar(bot.id),
-        signedIn(req).id,
-      );
+      return directory.decorate(directory.remember(bot), signedIn(req).id);
     },
   );
   apiRoute(app, "GET /bots/:id", {}, async (req) => {
@@ -269,11 +252,7 @@ export function installBotRoutes(
       ? await runtime.botDetail(botId)
       : (await runtime.listBots()).find((bot) => bot.id === botId);
     if (!value) throw assistantNotFoundError();
-    return directory.decorate(
-      directory.remember(value),
-      await nativeAvatar(botId),
-      signedIn(req).id,
-    );
+    return directory.decorate(directory.remember(value), signedIn(req).id);
   });
   apiRoute(app, "PATCH /bots/:id", { ...configurable, body: botSaveRequest }, async (req, body) => {
     const { confirmPrivate, confirmMainCleared, ...input } = body;
@@ -317,7 +296,7 @@ export function installBotRoutes(
     } finally {
       roster.forget();
     }
-    return directory.decorate(directory.remember(bot), await nativeAvatar(bot.id), userId);
+    return directory.decorate(directory.remember(bot), userId);
   });
   apiRoute(app, "DELETE /bots/:id", {}, async (req) => {
     await requireCapability("botConfiguration", req.params.id);
@@ -334,8 +313,6 @@ export function installBotRoutes(
   });
   apiRoute(app, "PUT /bots/:id/avatar", { body: avatar }, async (req, value) => {
     const bot = await listed(req.params.id);
-    if ((await runtime.capabilities(bot.id)).avatarMetadata?.supported && runtime.setAvatar)
-      await runtime.setAvatar(bot.id, value);
     store.presentations.saveAvatar(bot.id, value, bot.shared);
     return value;
   });
@@ -346,9 +323,7 @@ export function installBotRoutes(
     { body: z.object({ voice: z.enum(ALL_TALK_VOICES) }).strict() },
     async (req, { voice }) => {
       const bot = await listed(req.params.id);
-      if (!isGrokTalkVoice(voice) && (await nativeAvatar(bot.id)) && runtime.setVoice)
-        await runtime.setVoice(bot.id, voice);
-      else store.presentations.saveVoice(bot.id, voice);
+      store.presentations.saveVoice(bot.id, voice);
       return { voice };
     },
   );

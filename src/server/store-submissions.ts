@@ -4,8 +4,8 @@ import { httpError } from "./http-error.js";
 import type { DraftRepository } from "./store-drafts.js";
 import type { StoreDatabase } from "./store-database.js";
 
-/** Why this server rejected a submission itself, recorded so a retry is judged by it rather than by its text. */
-export type RejectionReason = Extract<ErrorCode, "interruption_pending">;
+/** Why this server or runtime rejected a submission, recorded so retries and audits know the reason code. */
+export type RejectionReason = ErrorCode;
 type StoredReceipt = SubmissionReceipt & { reason?: RejectionReason };
 // Releases before reasons were recorded stored only this exact sentence. It stays frozen even if
 // the message clients see is reworded, and is checked only for rows that carry no reason.
@@ -18,9 +18,9 @@ const legacyReason = (receipt: SubmissionReceipt): RejectionReason | undefined =
 type Intent = { created: boolean; receipt: SubmissionReceipt; input: Submission };
 
 /**
- * A looked-up receipt with what this server recorded of Hermes's admission answer, while both say the message was
- * accepted. The lookup carries the turn the add-on saved, which wins; a lookup without one, from an add-on that saved
- * the answer before the field existed, takes the recorded turn. Only the recorded receipt has the admitted version.
+ * A looked-up receipt merged with what this server recorded of the runtime's admission answer, while both
+ * say the message was accepted. The lookup's turn wins when present; otherwise the recorded turn is kept.
+ * Only the recorded receipt carries the admitted version.
  */
 export function withAdmission(
   looked: SubmissionReceipt,
@@ -158,8 +158,8 @@ export class SubmissionRepository {
         .prepare("UPDATE submissions SET receipt=? WHERE request_id=?")
         .run(JSON.stringify(stored), receipt.requestId);
       const row = this.submission(receipt.requestId);
-      // A retry resends an earlier message, never the draft, which stays the person's own. A typed stop phrase that
-      // ended Hermes's voice chat (`turn: "none"`) sent nothing to the assistant, so its words and files stay too.
+      // A retry resends an earlier message, never the draft, which stays the person's own. A typed stop phrase
+      // (`turn: "none"`) sent nothing to the assistant, so its words and files stay too.
       if (
         row &&
         receipt.status === "accepted" &&

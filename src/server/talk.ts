@@ -36,9 +36,9 @@ const MINTS_PER_HOUR = 20;
 // How long one ask waits for the reply before answering "working"; the client asks again.
 const ASK_WAIT_MS = 20_000;
 const RECHECK_MS = 2_000;
-// A request Hermes admitted but no read shows for this long is gone from the chat, as after a reset.
+// A request the runtime admitted but no read shows for this long is gone from the chat, as after a reset.
 const MISSING_MS = 30_000;
-// Discovery reads Hermes's run endings every five seconds, but can stall behind another long run.
+// Discovery reads the runtime's run endings every five seconds, but can stall behind another long run.
 // A steered run with no reported ending keeps working this long, then is reported as unconfirmed,
 // never as finished: its replies may be partial work.
 const SETTLE_MS = 180_000;
@@ -203,8 +203,8 @@ export type RunOutcome = "completed" | "failed" | "interrupted";
 /**
  * Where a submitted request stands in a conversation read anchored at its message, with the turn
  * before it: undefined while it runs or is not yet visible, "missing" when the read shows neither it
- * nor its run, and "settling" when a steered request's run ended but Hermes has not yet said how.
- * `outcome` is how Hermes reported the request's run ending, once discovered. `reply` turns a
+ * nor its run, and "settling" when a steered request's run ended but the runtime has not yet said how.
+ * `outcome` is how the runtime reported the request's run ending, once discovered. `reply` turns a
  * message into what this person may read.
  */
 export function talkAnswer(
@@ -217,7 +217,7 @@ export function talkAnswer(
     return { state: "refused", text: withoutDraftClause(receipt.message ?? "") || undefined };
   if (receipt.status === "interrupted") return { state: "interrupted" };
   if (receipt.status !== "accepted") return undefined;
-  // A typed stop phrase ended Hermes's voice chat and sent nothing to the assistant, so no turn will ever show.
+  // A typed stop phrase ended voice chat and sent nothing to the assistant, so no turn will ever show.
   if (receipt.turn === "none")
     return {
       state: "refused",
@@ -311,13 +311,10 @@ export function installTalkRoutes(
       if (!runtime.realtimeSession)
         throw httpError(409, "Live voice is unavailable on this server.");
       limit.take(signedIn(req).id);
-      const [bots, capabilities] = await Promise.all([
-        runtime.listBots(),
-        runtime.capabilities(req.params.id),
-      ]);
+      const bots = await runtime.listBots();
       const row = bots.find((bot) => bot.id === req.params.id);
       if (!row) throw assistantNotFoundError();
-      const bot = directory.decorate(row, capabilities.avatarMetadata.supported, signedIn(req).id);
+      const bot = directory.decorate(row, signedIn(req).id);
       const session = await runtime.realtimeSession({
         voice: bot.voice ?? DEFAULT_TALK_VOICE,
         instructions: talkPersona(bot),
@@ -355,7 +352,7 @@ export function installTalkRoutes(
       // The same ID returns the recorded request instead of sending it twice.
       let receipt = await send(botId, userId, requestId, request);
       const idempotent = (await runtime.capabilities(botId)).idempotency.supported;
-      // Hermes settles an admitted request's receipt, as when its work is interrupted; the recorded one stays as admitted.
+      // The runtime settles an admitted request's receipt, as when its work is interrupted; the recorded one stays as admitted.
       // A lookup never carries the admission's turn, so an accepted one keeps the turn this request was admitted with.
       const refresh = async () => {
         if (!idempotent || !["accepted", "uncertain"].includes(receipt.status)) return;

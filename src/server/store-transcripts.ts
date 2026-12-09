@@ -27,12 +27,10 @@ export type TranscriptSearchHit = {
 export type TranscriptSyncState = {
   botId: string;
   sourceRuntime: string;
-  canonicalSource: "hermes" | "local";
+  canonicalSource: "local";
   lastSyncedAt: number | null;
   lastMessageId: string | null;
   messageCount: number;
-  shadowMismatchCount: number;
-  lastMismatchAt: number | null;
 };
 
 type MessageRow = {
@@ -80,7 +78,6 @@ function messageFromRow(row: MessageRow): TranscriptMessage {
 
 /** One canonical ordering per bot. Append and snapshot inputs are oldest first. */
 export class TranscriptRepository {
-  private readonly backfills = new Map<string, Promise<TranscriptSyncState | undefined>>();
   private readonly previewCache = new Map<
     string,
     { messageId: string; text: string; at?: string } | undefined
@@ -133,7 +130,6 @@ export class TranscriptRepository {
       );
     });
     this.previewCache.delete(botId);
-    this.backfills.delete(botId);
     return state;
   }
 
@@ -179,33 +175,7 @@ export class TranscriptRepository {
       );
     });
     this.previewCache.delete(botId);
-    this.backfills.delete(botId);
     return state;
-  }
-
-  /** Share a remote read and drop its result if a newer write or removal wins while it is pending. */
-  backfill(
-    botId: string,
-    sourceRuntime: string,
-    read: () => Promise<readonly TranscriptMessageInput[]>,
-  ): Promise<TranscriptSyncState | undefined> {
-    const state = this.syncState(botId);
-    if (state?.canonicalSource === "local") return Promise.resolve(state);
-    const existing = this.backfills.get(botId);
-    if (existing) return existing;
-
-    const pending: Promise<TranscriptSyncState | undefined> = Promise.resolve()
-      .then(read)
-      .then((messages) =>
-        this.backfills.get(botId) === pending
-          ? this.replaceFromSnapshot(botId, messages, sourceRuntime)
-          : this.syncState(botId),
-      )
-      .finally(() => {
-        if (this.backfills.get(botId) === pending) this.backfills.delete(botId);
-      });
-    this.backfills.set(botId, pending);
-    return pending;
   }
 
   /** Pages contain the newest eligible rows in conversation order, oldest first. */
@@ -241,6 +211,62 @@ export class TranscriptRepository {
       .prepare("SELECT seq FROM transcript_messages WHERE bot_id=? AND message_id=?")
       .get(botId, messageId) as { seq: number } | undefined;
     return row?.seq;
+  }
+
+  /** Counts messages for `botId` with `seq >= minSeq` and `seq < beforeSeq`. */
+  countInRange(botId: string, minSeq: number, beforeSeq: number): number {
+    const row = this.db
+      .prepare(
+        "SELECT count(*) AS count FROM transcript_messages WHERE bot_id=? AND seq>=? AND seq<?",
+      )
+      .get(botId, minSeq, beforeSeq) as { count: number };
+    return row.count;
+  }
+
+  /** Counts messages for `botId` strictly before `beforeSeq`. */
+  countBeforeSeq(botId: string, beforeSeq: number): number {
+    const row = this.db
+      .prepare("SELECT count(*) AS count FROM transcript_messages WHERE bot_id=? AND seq<?")
+      .get(botId, beforeSeq) as { count: number };
+    return row.count;
+  }
+
+  /** Reads every earlier message carrying attached files strictly before `beforeSeq`, oldest first. */
+  listFilesBeforeSeq(botId: string, beforeSeq: number): TranscriptMessage[] {
+    const rows = this.db
+      .prepare(
+        "SELECT * FROM transcript_messages WHERE bot_id=? AND seq<? AND files_json IS NOT NULL ORDER BY seq",
+      )
+      .all(botId, beforeSeq) as MessageRow[];
+    return rows.map(messageFromRow).filter((message) => Boolean(message.files?.length));
+  }
+
+  /** Finds the earliest sequence strictly between `afterSeq` and `beforeSeq` written outside `runId`. */
+  firstOutOfBandSeq(
+    botId: string,
+    afterSeq: number,
+    beforeSeq: number,
+    runId: string,
+  ): number | null {
+    const row = this.db
+      .prepare(
+        `SELECT MIN(seq) AS seq FROM transcript_messages
+         WHERE bot_id=? AND seq>? AND seq<? AND (run_id IS NULL OR run_id!=?)`,
+      )
+      .get(botId, afterSeq, beforeSeq, runId) as { seq: number | null };
+    return row.seq;
+  }
+
+  /** Returns which `candidateRunIds` still own rows strictly after `afterSeq` for `botId`. */
+  runIdsAfterSeq(botId: string, afterSeq: number, candidateRunIds: readonly string[]): string[] {
+    if (!candidateRunIds.length) return [];
+    const rows = this.db
+      .prepare(
+        `SELECT DISTINCT run_id FROM transcript_messages
+         WHERE bot_id=? AND seq>? AND run_id IN (SELECT value FROM json_each(?))`,
+      )
+      .all(botId, afterSeq, JSON.stringify(candidateRunIds)) as { run_id: string }[];
+    return rows.map((row) => row.run_id);
   }
 
   /** Reads a bounded chronological window around `aroundSeq` for one assistant's transcript. */
@@ -348,8 +374,7 @@ export class TranscriptRepository {
     return this.db
       .prepare(
         `SELECT bot_id AS botId, source_runtime AS sourceRuntime, canonical_source AS canonicalSource,
-          last_synced_at AS lastSyncedAt, last_message_id AS lastMessageId, message_count AS messageCount,
-          shadow_mismatch_count AS shadowMismatchCount, last_mismatch_at AS lastMismatchAt
+          last_synced_at AS lastSyncedAt, last_message_id AS lastMessageId, message_count AS messageCount
         FROM transcript_sync WHERE bot_id=?`,
       )
       .get(botId) as TranscriptSyncState | undefined;
@@ -362,21 +387,6 @@ export class TranscriptRepository {
         ON CONFLICT(bot_id) DO UPDATE SET canonical_source='local'`,
       )
       .run(botId);
-    this.backfills.delete(botId);
-  }
-
-  recordShadowDiff(botId: string, diffCount: number) {
-    if (!Number.isSafeInteger(diffCount) || diffCount < 0)
-      throw new RangeError("Invalid shadow mismatch count.");
-    if (diffCount === 0) return;
-    this.db
-      .prepare(
-        `INSERT INTO transcript_sync(bot_id,source_runtime,shadow_mismatch_count,last_mismatch_at)
-        VALUES(?,'hermes',?,?) ON CONFLICT(bot_id) DO UPDATE SET
-          shadow_mismatch_count=shadow_mismatch_count+excluded.shadow_mismatch_count,
-          last_mismatch_at=excluded.last_mismatch_at`,
-      )
-      .run(botId, diffCount, Date.now());
   }
 
   /** Called by the bot-retention transaction. The delete trigger removes the indexed text. */
@@ -384,7 +394,6 @@ export class TranscriptRepository {
     this.db.prepare("DELETE FROM transcript_messages WHERE bot_id=?").run(botId);
     this.db.prepare("DELETE FROM transcript_sync WHERE bot_id=?").run(botId);
     this.previewCache.delete(botId);
-    this.backfills.delete(botId);
   }
 
   /** Removes a single persisted message (e.g. when promoting a trailing interim progress line into the final reply). */
@@ -410,7 +419,6 @@ export class TranscriptRepository {
     });
     if (deleted) {
       this.previewCache.delete(botId);
-      this.backfills.delete(botId);
     }
     return deleted;
   }

@@ -93,7 +93,6 @@ function runtimeDouble() {
     discoverEvents: async (cursor) => ({ cursor, events: [] }),
     close: async () => {},
     stop: async () => {},
-    setAvatar: async () => {},
   };
   return {
     runtime,
@@ -235,15 +234,8 @@ describe("default roster detail fallback", () => {
   }
 });
 describe("authentication and household state", () => {
-  it("saves an avatar through native metadata and round-trips it through household presentation", async () => {
+  it("saves an avatar in household presentation and upgrades legacy mascot payloads", async () => {
     const fake = runtimeDouble();
-    let nativeAvatar: Avatar | undefined;
-    const originalList = fake.runtime.listBots;
-    fake.runtime.listBots = async () =>
-      (await originalList()).map((bot) => ({ ...bot, avatar: nativeAvatar }));
-    fake.runtime.setAvatar = async (_id, value) => {
-      nativeAvatar = value;
-    };
     const { app } = await createApp(config(), fake.runtime, { background: false });
     try {
       const headers = await login(app);
@@ -262,11 +254,7 @@ describe("authentication and household state", () => {
       const saved = await put(value);
       expect(saved.statusCode).toBe(200);
       expect(saved.json()).toEqual(value);
-      expect(nativeAvatar).toEqual(value);
       expect(await shown()).toEqual(value);
-      fake.capabilities.avatarMetadata.supported = false;
-      expect(await shown()).toEqual(value);
-      fake.capabilities.avatarMetadata.supported = true;
 
       // An iOS build from before mascots were retired still saves one. It is kept as its shape,
       // and a Santa's retired skin color becomes the hat's red.
@@ -275,7 +263,6 @@ describe("authentication and household state", () => {
       const upgraded = await put({ ...mascot, family: "santa" });
       expect(upgraded.statusCode).toBe(200);
       expect(upgraded.json()).toEqual(hat);
-      expect(nativeAvatar).toEqual(hat);
       expect(await shown()).toEqual(hat);
 
       // Reading a mascot as its shape must not let a bad one past the avatar's own checks.
@@ -296,7 +283,7 @@ describe("authentication and household state", () => {
       await refused({ ...mascot, family: 7 }, "family");
       await refused({ ...mascot, family: "constructor" }, "family");
       await refused({ mode: "hologram" }, "mode");
-      expect(nativeAvatar).toEqual(hat);
+      expect(await shown()).toEqual(hat);
     } finally {
       await app.close();
     }

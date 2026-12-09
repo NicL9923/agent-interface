@@ -83,6 +83,21 @@ export class UsageRepository {
     };
   }
 
+  /** Counts distinct non-interim assistant runs since `sinceMs` that have no `turn_usage` row. */
+  countUnmeteredRuns(botId: string, sinceMs: number): number {
+    if (Number.isNaN(sinceMs)) return 0;
+    const row = this.db
+      .prepare(
+        `SELECT
+           COUNT(DISTINCT CASE WHEN t.run_id IS NOT NULL AND u.run_id IS NULL THEN t.run_id END) AS unmetered
+         FROM transcript_messages t
+         LEFT JOIN turn_usage u ON u.bot_id = t.bot_id AND u.run_id = t.run_id
+         WHERE t.bot_id=? AND t.role='assistant' AND t.interim IS NOT 1 AND t.updated_at>=?`,
+      )
+      .get(botId, sinceMs) as { unmetered: number };
+    return row.unmetered;
+  }
+
   deleteBot(botId: string): void {
     this.db.prepare("DELETE FROM turn_usage WHERE bot_id=?").run(botId);
   }
