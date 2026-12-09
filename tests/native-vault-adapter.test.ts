@@ -236,8 +236,12 @@ describe("native vault adapter", () => {
       },
     });
     const overview = (await vault({ operation: "overview", profile: "alpha" })) as ProfileVault;
+    const storedSecretRow = store.db
+      .prepare("SELECT id FROM bot_secrets WHERE scope_kind='bot' AND scope_id='alpha' AND name=?")
+      .get("GITHUB_TOKEN") as { id: string };
     expect(overview.secrets).toEqual([
       {
+        id: storedSecretRow.id,
         name: "GITHUB_TOKEN",
         createdAt: expect.any(String),
         updatedAt: expect.any(String),
@@ -614,5 +618,214 @@ describe("native vault adapter", () => {
     })) as ProfileVault;
     expect(stillThere.items.some((i) => i.id === hhLoginId)).toBe(true);
     expect(stillThere.secrets?.some((s) => s.name === "HH_API_KEY")).toBe(true);
+  });
+
+  it("uses canonical secret IDs and strict bot-scope default so double-delete never cascades to owner or household secrets", async () => {
+    const { store, vault } = setup();
+    store.managedBots.upsertManagedBot({
+      ...store.managedBots.getManagedBot("alpha")!,
+      id: "personal-one",
+      name: "Personal One",
+      shared: false,
+      ownerId: "one",
+    });
+
+    // Save the same secret name across all three scopes plus another bot.
+    const botMeta = store.secrets.setSecret(
+      { kind: "bot", id: "personal-one" },
+      "API_TOKEN",
+      "bot-value-1",
+      "one",
+    );
+    const ownerMeta = store.secrets.setSecret(
+      { kind: "owner", id: "one" },
+      "API_TOKEN",
+      "owner-value-1",
+      "one",
+    );
+    const hhMeta = store.secrets.setSecret(
+      { kind: "household", id: "" },
+      "API_TOKEN",
+      "hh-value-1",
+      "one",
+    );
+    const otherBotMeta = store.secrets.setSecret(
+      { kind: "bot", id: "beta" },
+      "API_TOKEN",
+      "beta-value-1",
+      "one",
+    );
+    const { id: loginId } = (await vault({
+      operation: "add_login",
+      profile: "personal-one",
+      login: {
+        label: "Portal",
+        origin: "https://portal.example.test",
+        identifierType: "email",
+        identifier: "one@example.test",
+        password: "secret-password",
+      },
+    })) as { id: string };
+    const loginRow = store.db
+      .prepare("SELECT id FROM bot_secrets WHERE name=?")
+      .get(`login:${loginId}`) as { id: string };
+
+    // Overview returns the canonical SQLite row ID for the visible secret.
+    const initial = (await vault({
+      operation: "overview",
+      profile: "personal-one",
+    })) as ProfileVault;
+    expect(initial.secrets?.find((s) => s.name === "API_TOKEN")).toMatchObject({
+      id: botMeta.id,
+      scope: "bot",
+    });
+
+    // Double-deleting by canonical ID removes ONLY the bot secret; second call returns false and leaves owner & household intact.
+    expect(
+      await vault({
+        operation: "remove_secret",
+        profile: "personal-one",
+        name: "API_TOKEN",
+        id: botMeta.id,
+        scope: "bot",
+      }),
+    ).toEqual({ removed: true });
+    expect(
+      await vault({
+        operation: "remove_secret",
+        profile: "personal-one",
+        name: "API_TOKEN",
+        id: botMeta.id,
+        scope: "bot",
+      }),
+    ).toEqual({ removed: false });
+    expect(store.secrets.listScopeSecrets({ kind: "owner", id: "one" })).toHaveLength(1);
+    expect(store.secrets.listScopeSecrets({ kind: "household", id: "" })).toHaveLength(1);
+
+    // Re-add bot secret and double-delete with legacy unscoped request (no id, no scope): never cascades to owner or household.
+    store.secrets.setSecret({ kind: "bot", id: "personal-one" }, "API_TOKEN", "bot-value-2", "one");
+    expect(
+      await vault({ operation: "remove_secret", profile: "personal-one", name: "API_TOKEN" }),
+    ).toEqual({ removed: true });
+    expect(
+      await vault({ operation: "remove_secret", profile: "personal-one", name: "API_TOKEN" }),
+    ).toEqual({ removed: false });
+    expect(store.secrets.listScopeSecrets({ kind: "owner", id: "one" })).toHaveLength(1);
+    expect(store.secrets.listScopeSecrets({ kind: "household", id: "" })).toHaveLength(1);
+
+    // Scope mismatch between id and scope refuses deletion.
+    expect(
+      await vault({
+        operation: "remove_secret",
+        profile: "personal-one",
+        name: "API_TOKEN",
+        id: ownerMeta.id,
+        scope: "bot",
+      }),
+    ).toEqual({ removed: false });
+    expect(store.secrets.listScopeSecrets({ kind: "owner", id: "one" })).toHaveLength(1);
+
+    // Deleting another bot's secret by ID returns removed:false and never touches beta's secret.
+    expect(
+      await vault({
+        operation: "remove_secret",
+        profile: "personal-one",
+        name: "API_TOKEN",
+        id: otherBotMeta.id,
+      }),
+    ).toEqual({ removed: false });
+    expect(store.secrets.listScopeSecrets({ kind: "bot", id: "beta" })).toHaveLength(1);
+
+    // Passing a login row's ID to remove_secret never deletes the login.
+    expect(
+      await vault({
+        operation: "remove_secret",
+        profile: "personal-one",
+        name: "API_TOKEN",
+        id: loginRow.id,
+      }),
+    ).toEqual({ removed: false });
+    expect(
+      ((await vault({ operation: "overview", profile: "personal-one" })) as ProfileVault).items,
+    ).toHaveLength(1);
+
+    // Non-admin attempting to delete a household secret by its canonical ID (even without scope param) gets 403.
+    await expect(
+      vault({
+        operation: "remove_secret",
+        profile: "personal-one",
+        name: "API_TOKEN",
+        id: hhMeta.id,
+        canManageHousehold: false,
+      }),
+    ).rejects.toMatchObject({ statusCode: 403 });
+    expect(store.secrets.listScopeSecrets({ kind: "household", id: "" })).toHaveLength(1);
+
+    // Admin deleting the household secret by canonical ID removes ONLY the household secret, leaving owner intact.
+    expect(
+      await vault({
+        operation: "remove_secret",
+        profile: "personal-one",
+        name: "API_TOKEN",
+        id: hhMeta.id,
+        scope: "household",
+        canManageHousehold: true,
+      }),
+    ).toEqual({ removed: true });
+    expect(store.secrets.listScopeSecrets({ kind: "household", id: "" })).toEqual([]);
+    expect(store.secrets.listScopeSecrets({ kind: "owner", id: "one" })).toHaveLength(1);
+  });
+
+  it("populates deterministic headnet:${scope}:${name} IDs for Headnet Vault secrets in overview", async () => {
+    const store = new Store(":memory:", {
+      headnetVault: {
+        getSecret: async () => undefined,
+        listSecrets: async (scope) => (scope.kind === "household" ? ["HEADNET_TOKEN"] : []),
+      },
+    });
+    cleanups.push(() => store.close());
+    store.managedBots.upsertCredential({
+      id: "cred-1",
+      label: "Test key",
+      kind: "api_key",
+      vendor: "openai",
+      envVar: "TEST_API_KEY",
+      allowedHarnesses: ["codex"],
+    });
+    store.managedBots.upsertManagedBot({
+      id: "alpha",
+      name: "Alpha",
+      description: "",
+      instructions: "",
+      harness: "codex",
+      model: "m",
+      provider: "openai",
+      reasoning: "",
+      speed: "",
+      ownerId: "",
+      ownerOsUser: "",
+      shared: true,
+      credentialId: "cred-1",
+      enabledTools: [],
+      enabledSkills: [],
+      enabledMcpServers: [],
+      createdAt: 1,
+      updatedAt: 1,
+    });
+    const vault = createNativeVaultHandler(store, (id) => {
+      const bot = store.managedBots.getManagedBot(id);
+      if (!bot) throw new NotFound("Assistant not found.");
+      return bot;
+    });
+    const overview = (await vault({ operation: "overview", profile: "alpha" })) as ProfileVault;
+    expect(overview.secrets).toEqual([
+      expect.objectContaining({
+        id: "headnet:household:HEADNET_TOKEN",
+        name: "HEADNET_TOKEN",
+        scope: "household",
+        backend: "headnet",
+        canRemove: false,
+      }),
+    ]);
   });
 });

@@ -110,6 +110,35 @@ import SwiftUI
     XCTAssertEqual(server.lastRequest?.url?.path, "/api/bots/bot/vault/logins"); XCTAssertEqual(try body()["identifierType"] as? String, "email")
     try await client.removeVaultLogin(botId: "bot", itemId: "login/1"); XCTAssertEqual(server.lastRequest?.httpMethod, "DELETE"); XCTAssertTrue(server.lastRequest?.url?.absoluteString.hasSuffix("login%2F1") == true)
   }
+  func testVaultSecretDecodesCanonicalIdAndAlwaysSendsExplicitScopeAndIdOnDelete() async throws {
+    let withId = try JSONDecoder().decode(
+      VaultSecret.self,
+      from: Data(#"{"id":"550e8400-e29b-41d4-a716-446655440000","name":"API_TOKEN","createdAt":"2026-11-27T12:00:00Z","updatedAt":"2026-11-27T12:00:00Z","scope":"bot","canRemove":true}"#.utf8)
+    )
+    XCTAssertEqual(withId.serverId, "550e8400-e29b-41d4-a716-446655440000")
+    XCTAssertEqual(withId.id, "550e8400-e29b-41d4-a716-446655440000")
+
+    let legacy = try JSONDecoder().decode(
+      VaultSecret.self,
+      from: Data(#"{"name":"LEGACY_TOKEN","createdAt":"2026-11-27T12:00:00Z","updatedAt":"2026-11-27T12:00:00Z","canRemove":true}"#.utf8)
+    )
+    XCTAssertNil(legacy.serverId)
+    XCTAssertEqual(legacy.id, "local:bot:LEGACY_TOKEN")
+
+    let client = api()
+    try await client.removeVaultSecret(botId: "bot", name: "API_TOKEN", scope: "bot", id: withId.serverId)
+    XCTAssertEqual(server.lastRequest?.httpMethod, "DELETE")
+    XCTAssertEqual(
+      server.lastRequest?.url?.absoluteString,
+      server.origin.absoluteString + "/api/bots/bot/vault/secrets/API_TOKEN?scope=bot&id=550e8400-e29b-41d4-a716-446655440000"
+    )
+
+    try await client.removeVaultSecret(botId: "bot", name: "LEGACY_TOKEN")
+    XCTAssertEqual(
+      server.lastRequest?.url?.absoluteString,
+      server.origin.absoluteString + "/api/bots/bot/vault/secrets/LEGACY_TOKEN?scope=bot"
+    )
+  }
   func testUpstreamCredentialEchoIsSanitizedAndUncertain() async {
     server.reply = .init(status: 502, body: #"{"error":"fixture-password echoed by upstream"}"#)
     do { _ = try await api().answerSecureRequest(botId: "bot", requestId: "request", answer: SecureRequestAnswer(request: request(), identifier: "fixture-parent", value: "fixture-password", cancel: false)); XCTFail("Expected upstream failure") }

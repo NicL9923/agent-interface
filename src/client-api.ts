@@ -662,6 +662,117 @@ export function changeStream(
   };
   return { open, suspend, close, reconnect, probe };
 }
+
+export interface ManagedStreamConfig {
+  path: string;
+  onChange: () => void;
+  onInflight?: (value: Inflight) => void;
+  named?: Record<string, (data: string) => void>;
+  onInflightDelta?: (value: InflightDelta) => boolean;
+  options?: StreamOptions;
+  /** Runs immediately before suspending the stream when the page hides or goes offline. */
+  onBeforeSuspend?: () => void;
+  /** Runs after reviving the stream on `online` or `agent-interface:reconnect` when visible and online. */
+  onRevive?: () => void;
+  /** Periodic wake timer interval in ms. Defaults to 45_000; pass 0 to disable. */
+  wakeIntervalMs?: number;
+}
+
+export interface ManagedStream {
+  /** Suspends and reopens (when visible and online) while keeping the outage retry budget. */
+  rebind(): void;
+  /** Closes the underlying stream, clears any wake timer, and unregisters all browser listeners. */
+  close(): void;
+}
+
+const DEFAULT_MANAGED_STREAM_WAKE_MS = 45_000;
+
+/**
+ * Opens an SSE change stream and binds it to the browser's visibility, focus, online/offline,
+ * and `agent-interface:reconnect` lifecycle events so every owner shares one suspension,
+ * speculative probe, and revival policy.
+ */
+export function openManagedStream(config: ManagedStreamConfig): ManagedStream {
+  const stream = changeStream(
+    config.path,
+    config.onChange,
+    config.onInflight,
+    config.named,
+    config.onInflightDelta,
+    config.options,
+  );
+  let closed = false;
+  const active = () => document.visibilityState !== "hidden" && navigator.onLine !== false;
+
+  const pause = () => {
+    if (closed) return;
+    config.onBeforeSuspend?.();
+    stream.suspend();
+  };
+
+  const wake = () => {
+    if (closed) return;
+    if (active()) {
+      stream.open();
+      stream.probe();
+    } else {
+      pause();
+    }
+  };
+
+  const focusWake = () => {
+    if (closed || !active()) return;
+    stream.open();
+    stream.probe();
+  };
+
+  const revive = () => {
+    if (closed) return;
+    stream.reconnect();
+    stream.probe(true);
+    if (active()) config.onRevive?.();
+  };
+
+  if (active()) stream.open();
+  const intervalMs = config.wakeIntervalMs ?? DEFAULT_MANAGED_STREAM_WAKE_MS;
+  const timer =
+    intervalMs > 0
+      ? setInterval(() => {
+          if (closed) return;
+          if (active()) {
+            stream.open();
+            stream.probe();
+          } else {
+            stream.suspend();
+          }
+        }, intervalMs)
+      : undefined;
+
+  window.addEventListener("online", revive);
+  window.addEventListener("offline", pause);
+  window.addEventListener("focus", focusWake);
+  window.addEventListener("agent-interface:reconnect", revive);
+  document.addEventListener("visibilitychange", wake);
+
+  return {
+    rebind() {
+      if (closed) return;
+      stream.suspend();
+      if (active()) stream.open();
+    },
+    close() {
+      if (closed) return;
+      closed = true;
+      clearInterval(timer);
+      stream.close();
+      window.removeEventListener("online", revive);
+      window.removeEventListener("offline", pause);
+      window.removeEventListener("focus", focusWake);
+      window.removeEventListener("agent-interface:reconnect", revive);
+      document.removeEventListener("visibilitychange", wake);
+    },
+  };
+}
 // Fetch cannot report request progress, so attachments use XHR. A stall, not a slow link, times out.
 export function uploadFile<T>(
   path: string,

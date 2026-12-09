@@ -71,6 +71,44 @@ import XCTest
     XCTAssertEqual(delivered, ["run:brief:tuesday", "run:job-7:by-id"])
   }
 
+  func testCanonicalRunAndRoutineIdsMatchRenamedAndDuplicateNamedRoutines() {
+    let runs = [
+      run("run-renamed-1", "2026-10-06T07:00:00Z", routine: "routine-a", name: "Renamed morning check", finishedAt: "2026-10-06T07:01:00Z"),
+      run("run-msg-id-2", "2026-10-06T07:05:00Z", routine: "routine-b", name: "Different Name", finishedAt: "2026-10-06T07:06:00Z"),
+      run("run-routine-id-3", "2026-10-06T08:00:00Z", routine: "routine-c", name: "After Rename", finishedAt: "2026-10-06T08:01:00Z"),
+      run("dup-run-1", "2026-10-06T09:00:00Z", routine: "routine-dup-1", name: "Daily check", finishedAt: "2026-10-06T09:00:30Z"),
+      run("dup-run-2", "2026-10-06T09:00:00Z", routine: "routine-dup-2", name: "Daily check", finishedAt: "2026-10-06T09:00:30Z"),
+    ]
+    let delivered = RoutineRunRules.delivered(runs, messages: [
+      Message(
+        id: "msg-custom-1", role: "assistant", text: "[Cron delivery: Old Name]\nDone", createdAt: nil,
+        origin: MessageOrigin(kind: "scheduled", visibility: "conversation", name: "Old Name", routineId: "routine-a", runId: "run-renamed-1")
+      ),
+      Message(
+        id: "routine-run-run-msg-id-2", role: "assistant", text: "[Cron delivery: Old Name 2]\nDone", createdAt: "2026-10-06T07:06:05Z"
+      ),
+      Message(
+        id: "msg-routine-id-only", role: "assistant", text: "[Cron delivery: Before Rename]\nDone", createdAt: "2026-10-06T08:01:20Z",
+        origin: MessageOrigin(kind: "scheduled", visibility: "conversation", name: "Before Rename", routineId: "routine-c")
+      ),
+      Message(
+        id: "routine-run-dup-run-2", role: "assistant", text: "[Cron delivery: Daily check]\nCheck 2", createdAt: "2026-10-06T09:00:35Z",
+        origin: MessageOrigin(kind: "scheduled", visibility: "conversation", name: "Daily check", routineId: "routine-dup-2", runId: "dup-run-2")
+      ),
+      // Unmatched canonical message must not fall through to legacy name matching and steal dup-run-1.
+      Message(
+        id: "routine-run-missing-run", role: "assistant", text: "[Cron delivery: Daily check]\nMissing", createdAt: "2026-10-06T09:00:40Z",
+        origin: MessageOrigin(kind: "scheduled", visibility: "conversation", name: "Daily check", routineId: "routine-dup-2", runId: "missing-run")
+      ),
+    ])
+    XCTAssertEqual(delivered, [
+      "run:routine-a:run-renamed-1",
+      "run:routine-b:run-msg-id-2",
+      "run:routine-c:run-routine-id-3",
+      "run:routine-dup-2:dup-run-2",
+    ])
+  }
+
   func testRunsGoBeforeTheFirstTurnThatStartedAfterThem() {
     let slots = RoutineRunRules.place(turnTimes: ["2026-10-02T09:00:00Z", nil, "2026-10-02T12:00:00Z"], runs: [
       run("late", "2026-10-02T13:00:00Z"), run("early", "2026-10-02T08:00:00Z"), run("between", "2026-10-02T10:00:00Z"),

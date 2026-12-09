@@ -44,12 +44,20 @@ struct VaultSecret: Codable, Identifiable {
   var scope: String? = nil
   var backend: String? = nil
   var canRemove: Bool
-  var id: String { "\(backend ?? "local"):\(scope ?? "bot"):\(name)" }
+  var serverId: String? = nil
+  var id: String {
+    if let serverId, !serverId.isEmpty { return serverId }
+    return "\(backend ?? "local"):\(scope ?? "bot"):\(name)"
+  }
   var sourceLabel: String {
     let base = backend == "headnet" ? "Headnet vault" : "WildBots vault"
     if scope == "household" { return "\(base) · Household" }
     if scope == "owner" { return "\(base) · Personal" }
     return base
+  }
+  private enum CodingKeys: String, CodingKey {
+    case name, createdAt, updatedAt, scope, backend, canRemove
+    case serverId = "id"
   }
 }
 struct ProfileVault: Codable {
@@ -203,8 +211,10 @@ extension APIClient {
     do { let _: AddedVaultSecret = try await write("/bots/\(Self.component(botId))/vault/secrets", secret) }
     catch { throw VaultSafety.error(error) }
   }
-  func removeVaultSecret(botId: String, name: String, scope: String? = nil) async throws {
-    let query = (scope != nil && scope != "bot") ? "?scope=\(Self.component(scope!))" : ""
+  func removeVaultSecret(botId: String, name: String, scope: String? = nil, id: String? = nil) async throws {
+    var queryItems = ["scope=\(Self.component(scope ?? "bot"))"]
+    if let id, !id.isEmpty { queryItems.append("id=\(Self.component(id))") }
+    let query = "?" + queryItems.joined(separator: "&")
     do { let _: RemovedVaultLogin = try decodeVault(await data(path: "/api/bots/\(Self.component(botId))/vault/secrets/\(Self.component(name))\(query)", method: "DELETE")) }
     catch { throw VaultSafety.error(error) }
   }
@@ -304,7 +314,7 @@ struct VaultView: View {
               Text(secret.sourceLabel).font(.caption).foregroundStyle(.secondary)
               if secret.canRemove {
                 Button("Remove secret", role: .destructive) { removingSecret = secret; showRemoveSecret = true }
-                  .accessibilityIdentifier("vault.removeSecret.\(secret.name)")
+                  .accessibilityIdentifier("vault.removeSecret.\(secret.id)")
               }
             }.padding(.vertical, 5).buttonStyle(.borderless)
           }
@@ -334,7 +344,7 @@ struct VaultView: View {
         Button("Remove login", role: .destructive) { if let item = removing { run(success: "Login removed from WildBots.") { api, id in try await api.removeVaultLogin(botId: id, itemId: item.id, scope: item.scope) } } }
       }
       .confirmationDialog("Remove secret \(removingSecret?.name ?? "this secret") from WildBots? This assistant will lose access to it.", isPresented: $showRemoveSecret, titleVisibility: .visible) {
-        Button("Remove secret", role: .destructive) { if let secret = removingSecret { run(success: "Secret removed from WildBots.") { api, id in try await api.removeVaultSecret(botId: id, name: secret.name, scope: secret.scope) } } }
+        Button("Remove secret", role: .destructive) { if let secret = removingSecret { run(success: "Secret removed from WildBots.") { api, id in try await api.removeVaultSecret(botId: id, name: secret.name, scope: secret.scope ?? "bot", id: secret.serverId) } } }
       }
       .sheet(item: $editingLogin, onDismiss: { Task { await refresh() } }) { login in
         if let api = store.api {

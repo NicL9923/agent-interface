@@ -679,5 +679,19 @@ describe("native delegation policy, main assistant check-ins, and routine group 
       actor: { id: "alice-side" },
       payload: { text: "Reviewed the checklist!" },
     });
+
+    // The scheduled delivery written to the bot's transcript carries canonical routineId and runId on origin.
+    const runs = store.nativeRoutines.listRuns(saved.id);
+    expect(runs.length).toBeGreaterThanOrEqual(1);
+    const transcript = store.transcripts.listPage("shared-ops", { limit: 20 }).messages;
+    const delivered = transcript.find((msg) => msg.id === `routine-run-${runs[0].id}`);
+    expect(delivered?.origin).toEqual({
+      kind: "scheduled",
+      visibility: "conversation",
+      name: "Morning Digest",
+      title: "Morning Digest",
+      routineId: saved.id,
+      runId: runs[0].id,
+    });
   });
 });

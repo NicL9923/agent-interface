@@ -13,7 +13,7 @@ vi.mock("../src/client-api", async (original) =>
       ...(await original<typeof import("../src/client-api")>()),
       api: vi.fn(),
       write: vi.fn(),
-      changeStream: () => ({ open() {}, close() {}, reconnect() {} }),
+      openManagedStream: () => ({ rebind() {}, close() {} }),
     }))(original),
   ),
 );

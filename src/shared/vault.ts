@@ -31,9 +31,13 @@ export function validSecretName(value: string): boolean {
   return SECRET_NAME.test(value.trim());
 }
 
-/** Secrets share names across assistants' scopes and backends, so identity is all three. */
-export const secretKey = (secret: { backend?: string; scope?: string; name: string }) =>
-  `${secret.backend ?? "local"}:${secret.scope ?? "bot"}:${secret.name}`;
+/** Secrets share names across assistants' scopes and backends; prefer canonical server ID when present. */
+export const secretKey = (secret: {
+  id?: string;
+  backend?: string;
+  scope?: string;
+  name: string;
+}) => secret.id || `${secret.backend ?? "local"}:${secret.scope ?? "bot"}:${secret.name}`;
 
 /** Statuses where a vault write may have taken effect and requires reloading before retrying. */
 export function isUncertainVaultStatus(status: number): boolean {
@@ -68,6 +72,7 @@ export interface VaultSource {
   detail?: string;
 }
 export interface VaultSecret {
+  id?: string;
   name: string;
   createdAt: string;
   updatedAt: string;
@@ -171,6 +176,7 @@ export type VaultRequest =
       operation: "remove_secret";
       profile: string;
       name: string;
+      id?: string;
       scope?: VaultItemScope;
       canManageHousehold?: boolean;
     }

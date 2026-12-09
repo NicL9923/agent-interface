@@ -326,6 +326,8 @@ struct MessageOrigin: Codable, Equatable {
   var title: String?
   var name: String?
   var handle: String?
+  var routineId: String? = nil
+  var runId: String? = nil
 }
 struct Message: Codable, Identifiable, Equatable {
   var id: String

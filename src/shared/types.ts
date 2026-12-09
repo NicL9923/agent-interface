@@ -428,6 +428,8 @@ export interface MessageOrigin {
   title?: string;
   name?: string;
   handle?: string;
+  routineId?: string;
+  runId?: string;
 }
 export interface ToolCall {
   id: string;

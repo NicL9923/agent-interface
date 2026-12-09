@@ -329,3 +329,191 @@ describe("rollback to the previous release", () => {
     });
   });
 });
+
+describe("canonical saved_items migration", () => {
+  it("normalizes managed-bot session rows to botId, deduplicates colliding rows deterministically, preserves non-conflicting ids, and stays idempotent", () => {
+    const directory = mkdtempSync(join(tmpdir(), "agent-saved-migration-"));
+    directories.push(directory);
+    const path = join(directory, "app.sqlite");
+    const first = open(path);
+    first.accounts.user({ id: "one", name: "One", email: "one@example.test" });
+    first.accounts.user({ id: "two", name: "Two", email: "two@example.test" });
+    first.managedBots.upsertCredential({
+      id: "cred-1",
+      label: "Key",
+      kind: "api_key",
+      vendor: "openai",
+      envVar: "KEY",
+      allowedHarnesses: ["codex"],
+    });
+    first.managedBots.upsertManagedBot({
+      id: "sage",
+      name: "Sage",
+      description: "",
+      instructions: "",
+      harness: "codex",
+      model: "m",
+      provider: "openai",
+      reasoning: "",
+      speed: "",
+      ownerId: "one",
+      ownerOsUser: "",
+      shared: false,
+      credentialId: "cred-1",
+      enabledTools: [],
+      enabledSkills: [],
+      enabledMcpServers: [],
+      createdAt: 1,
+      updatedAt: 1,
+    });
+
+    const insertRaw = (
+      id: string,
+      userId: string,
+      item: {
+        kind: "session" | "routine";
+        botId: string;
+        sessionId?: string;
+        messageId?: string;
+        routineId?: string;
+        resultId?: string;
+        title: string;
+        createdAt: string;
+      },
+    ) => {
+      const key = JSON.stringify([
+        item.kind,
+        item.botId,
+        item.sessionId,
+        item.messageId,
+        item.routineId,
+        item.resultId,
+      ]);
+      first.db
+        .prepare("INSERT INTO saved_items(id,user_id,pointer_key,value) VALUES(?,?,?,?)")
+        .run(id, userId, key, JSON.stringify({ id, ...item }));
+    };
+
+    // Single non-conflicting legacy row for managed bot: keeps its id and normalizes sessionId.
+    insertRaw("keep-single", "one", {
+      kind: "session",
+      botId: "sage",
+      sessionId: "legacy-uuid-single",
+      messageId: "m-single",
+      title: "Single reply",
+      createdAt: "2026-10-01T00:00:00.000Z",
+    });
+    // Duplicate colliding rows for the same (user, bot, messageId) including an already-canonical later row.
+    insertRaw("dup-earliest", "one", {
+      kind: "session",
+      botId: "sage",
+      sessionId: "legacy-uuid-a",
+      messageId: "m-dup",
+      title: "Earliest save",
+      createdAt: "2026-10-01T01:00:00.000Z",
+    });
+    insertRaw("dup-canonical-later", "one", {
+      kind: "session",
+      botId: "sage",
+      sessionId: "sage",
+      messageId: "m-dup",
+      title: "Canonical save",
+      createdAt: "2026-10-01T02:00:00.000Z",
+    });
+    insertRaw("dup-legacy-latest", "one", {
+      kind: "session",
+      botId: "sage",
+      sessionId: "legacy-uuid-b",
+      messageId: "m-dup",
+      title: "Third save",
+      createdAt: "2026-10-01T03:00:00.000Z",
+    });
+    // Whole-conversation duplicates (messageId omitted).
+    insertRaw("conv-earliest", "one", {
+      kind: "session",
+      botId: "sage",
+      sessionId: "legacy-conv-1",
+      title: "Conv 1",
+      createdAt: "2026-10-01T04:00:00.000Z",
+    });
+    insertRaw("conv-later", "one", {
+      kind: "session",
+      botId: "sage",
+      sessionId: "legacy-conv-2",
+      title: "Conv 2",
+      createdAt: "2026-10-01T05:00:00.000Z",
+    });
+    // Different user saving the same bot+message stays separate and is normalized.
+    insertRaw("user-two-save", "two", {
+      kind: "session",
+      botId: "sage",
+      sessionId: "legacy-uuid-two",
+      messageId: "m-dup",
+      title: "User two save",
+      createdAt: "2026-10-01T06:00:00.000Z",
+    });
+    // Routine saved item for managed bot stays untouched.
+    insertRaw("routine-save", "one", {
+      kind: "routine",
+      botId: "sage",
+      routineId: "r-1",
+      resultId: "res-1",
+      title: "Routine output",
+      createdAt: "2026-10-01T07:00:00.000Z",
+    });
+    // Non-managed bot session saved item stays untouched.
+    insertRaw("hermes-save", "one", {
+      kind: "session",
+      botId: "legacy-hermes",
+      sessionId: "hermes-session-9",
+      messageId: "m-hermes",
+      title: "Hermes reply",
+      createdAt: "2026-10-01T08:00:00.000Z",
+    });
+    first.close();
+    stores.pop();
+
+    const migrated = open(path);
+    const oneItems = migrated.personalState.savedItems("one");
+    expect(oneItems.map((i) => [i.id, i.botId, i.sessionId, i.messageId])).toEqual([
+      ["hermes-save", "legacy-hermes", "hermes-session-9", "m-hermes"],
+      ["routine-save", "sage", undefined, undefined],
+      ["conv-earliest", "sage", "sage", undefined],
+      ["dup-earliest", "sage", "sage", "m-dup"],
+      ["keep-single", "sage", "sage", "m-single"],
+    ]);
+    const twoItems = migrated.personalState.savedItems("two");
+    expect(twoItems).toEqual([
+      expect.objectContaining({
+        id: "user-two-save",
+        botId: "sage",
+        sessionId: "sage",
+        messageId: "m-dup",
+      }),
+    ]);
+
+    // Verify canonical pointer_key in SQLite so future saveItem calls deduplicate cleanly.
+    const dupRow = migrated.db
+      .prepare("SELECT pointer_key FROM saved_items WHERE id=?")
+      .get("dup-earliest") as { pointer_key: string };
+    expect(dupRow.pointer_key).toBe(
+      JSON.stringify(["session", "sage", "sage", "m-dup", null, null]),
+    );
+    expect(
+      migrated.personalState.saveItem("one", {
+        kind: "session",
+        botId: "sage",
+        sessionId: "sage",
+        messageId: "m-dup",
+        title: "Re-save",
+      }).id,
+    ).toBe("dup-earliest");
+    migrated.close();
+    stores.pop();
+
+    // Second reopen is a no-op and preserves exact rows and IDs.
+    const reopened = open(path);
+    expect(reopened.personalState.savedItems("one")).toEqual(oneItems);
+    expect(reopened.personalState.savedItems("two")).toEqual(twoItems);
+  });
+});

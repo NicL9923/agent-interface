@@ -327,6 +327,45 @@ describe("documentation budget and Markdown link guard", () => {
     );
   });
 
+  it("checks backticked paths under mac, e2e, .agents, and .github while ignoring home-directory ~/.agents paths", () => {
+    const validRepo = makeTempRepo({
+      "README.md": [
+        "# Main",
+        "",
+        "Global tool `~/.agents/tools/mac-heavy-lock.sh` is outside the repo.",
+        "Repo files `.agents/tools/publish-ios.mjs`, `.github/workflows/checks.yml`, `mac/Helper.swift`, and `e2e/smoke.spec.ts` exist.",
+      ].join("\n"),
+      ".agents/tools/publish-ios.mjs": "export {};\n",
+      ".github/workflows/checks.yml": "name: Checks\n",
+      "mac/Helper.swift": "struct Helper {}\n",
+      "e2e/smoke.spec.ts": "export {};\n",
+    });
+
+    expect(() =>
+      checkDocBudget({
+        rootDir: validRepo,
+        config: { budgets: { "README.md": 200 }, excluded: [] },
+      }),
+    ).not.toThrow();
+
+    const missingDotPathsRepo = makeTempRepo({
+      "README.md": [
+        "# Main",
+        "",
+        "Home path `~/.agents/tools/mac-heavy-lock.sh` is ignored, but `.agents/tools/removed.mjs` and `.github/workflows/missing.yml` must exist.",
+      ].join("\n"),
+    });
+
+    expect(() =>
+      checkDocBudget({
+        rootDir: missingDotPathsRepo,
+        config: { budgets: { "README.md": 200 }, excluded: [] },
+      }),
+    ).toThrow(
+      /README\.md:3: dead backticked path "\.agents\/tools\/removed\.mjs"[\s\S]*README\.md:3: dead backticked path "\.github\/workflows\/missing\.yml"/,
+    );
+  });
+
   it("refuses CLI flags such as --write so budget changes stay deliberate hand edits", () => {
     const scriptPath = fileURLToPath(new URL("../scripts/check-doc-budget.mjs", import.meta.url));
     let failed = false;

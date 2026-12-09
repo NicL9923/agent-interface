@@ -515,6 +515,97 @@ describe("Card-emitting check-ins, Morning Brief & inline Today triage", () => {
     expect(disabled.statusCode).toBe(200);
     expect([...routines.values()].filter((r) => r.name === "Morning brief")).toHaveLength(0);
   });
+
+  it("matches Today's morningBrief via morning_brief_jobs routineId so custom routines named 'Morning brief follow-up' cannot hijack it", async () => {
+    const { app, store, routines, one } = await setupApp();
+    await app.inject({
+      method: "PUT",
+      url: "/api/preferences/main",
+      headers: one,
+      payload: { botId: "sage" },
+    });
+    await app.inject({
+      method: "PUT",
+      url: "/api/preferences/morning-brief",
+      headers: one,
+      payload: { enabled: true, timeOfDay: "07:15", timezone: "America/Chicago" },
+    });
+    const briefRoutine = [...routines.values()].find((r) => r.name === "Morning brief");
+    expect(briefRoutine).toBeDefined();
+
+    // Before the managed brief runs, a custom routine named "Morning brief follow-up" (canonical or legacy) must NOT hijack the card.
+    store.transcripts.appendMessages(
+      "sage",
+      [
+        {
+          id: "custom-followup-canonical",
+          role: "assistant",
+          text: "[Cron delivery: Morning brief follow-up]\n\nCustom follow-up notes.",
+          origin: {
+            kind: "scheduled",
+            visibility: "conversation",
+            name: "Morning brief follow-up",
+            title: "Morning brief follow-up",
+            routineId: "custom-routine-99",
+            runId: "custom-run-99",
+          },
+          createdAt: "2026-11-26T13:20:00.000Z",
+        },
+        {
+          id: "custom-followup-legacy",
+          role: "assistant",
+          text: "[Cron delivery: Morning brief follow-up]\n\nLegacy follow-up notes.",
+          createdAt: "2026-11-26T13:21:00.000Z",
+        },
+      ],
+      "harness",
+    );
+    const beforeManaged = await app.inject({ method: "GET", url: "/api/today", headers: one });
+    expect(beforeManaged.statusCode).toBe(200);
+    expect(beforeManaged.json().morningBrief).toBeUndefined();
+
+    // Once the managed Morning Brief runs with its canonical routineId, a newer custom routine named "Morning brief" with a different routineId still cannot hijack it.
+    store.transcripts.appendMessages(
+      "sage",
+      [
+        {
+          id: "managed-brief-msg",
+          role: "assistant",
+          text: "[Cron delivery: Morning brief]\n\nReal managed brief.",
+          origin: {
+            kind: "scheduled",
+            visibility: "conversation",
+            name: "Morning brief",
+            title: "Morning brief",
+            routineId: briefRoutine!.id,
+            runId: "managed-run-1",
+          },
+          createdAt: "2026-11-26T13:15:00.000Z",
+        },
+        {
+          id: "custom-same-name-msg",
+          role: "assistant",
+          text: "[Cron delivery: Morning brief]\n\nImpostor routine.",
+          origin: {
+            kind: "scheduled",
+            visibility: "conversation",
+            name: "Morning brief",
+            title: "Morning brief",
+            routineId: "impostor-routine-42",
+            runId: "impostor-run-42",
+          },
+          createdAt: "2026-11-26T13:30:00.000Z",
+        },
+      ],
+      "harness",
+    );
+    const afterManaged = await app.inject({ method: "GET", url: "/api/today", headers: one });
+    expect(afterManaged.statusCode).toBe(200);
+    expect(afterManaged.json().morningBrief).toMatchObject({
+      messageId: "managed-brief-msg",
+      text: "Real managed brief.",
+    });
+  });
 });
 
 describe("Cross-assistant Deliverables library", () => {

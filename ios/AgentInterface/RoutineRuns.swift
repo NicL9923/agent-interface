@@ -110,11 +110,54 @@ enum RoutineRunRules {
   }
   static let deliveryBefore: TimeInterval = 60
   static let deliveryAfter: TimeInterval = 30 * 60
-  /// Each delivery claims the closest finished run of the routine it names, inside the delivery window.
+  private static let routineRunMessagePrefix = "routine-run-"
+  private static func canonicalRunId(for message: Message) -> String? {
+    if let originRunId = message.origin?.runId?.trimmingCharacters(in: .whitespacesAndNewlines), !originRunId.isEmpty {
+      return originRunId
+    }
+    if message.id.hasPrefix(routineRunMessagePrefix) {
+      let suffix = String(message.id.dropFirst(routineRunMessagePrefix.count))
+      if !suffix.isEmpty { return suffix }
+    }
+    return nil
+  }
+  private static func canonicalRoutineId(for message: Message) -> String? {
+    guard let originRoutineId = message.origin?.routineId?.trimmingCharacters(in: .whitespacesAndNewlines),
+      !originRoutineId.isEmpty else { return nil }
+    return originRoutineId
+  }
+  /// Each delivery claims its run in priority order: canonical run ID, canonical routine ID inside the
+  /// delivery window, and finally the legacy name-prefix heuristic when no canonical identity is present.
   static func delivered(_ runs: [RoutineRun], messages: [Message]) -> Set<String> {
     var claimed = Set<String>()
+    // 1. Canonical run ID match.
     for message in messages {
-      guard let name = deliveredName(message.text), let at = message.createdAt.flatMap(ServerDate.parse) else { continue }
+      guard let runId = canonicalRunId(for: message) else { continue }
+      let routineId = canonicalRoutineId(for: message)
+      if let matched = runs.first(where: { run in
+        !claimed.contains(run.key) && run.id == runId && (routineId == nil || run.routineId == routineId)
+      }) {
+        claimed.insert(matched.key)
+      }
+    }
+    // 2. Canonical routine ID match within the delivery window (only when canonical run ID is absent).
+    for message in messages {
+      guard canonicalRunId(for: message) == nil, let routineId = canonicalRoutineId(for: message),
+        let at = message.createdAt.flatMap(ServerDate.parse) else { continue }
+      var best: (key: String, gap: TimeInterval)?
+      for run in runs where !claimed.contains(run.key) && run.routineId == routineId {
+        guard let start = time(run) else { continue }
+        let end = run.finishedAt.flatMap(ServerDate.parse) ?? start
+        guard at >= start - deliveryBefore, at <= end + deliveryAfter else { continue }
+        let gap = abs(at.timeIntervalSince(end))
+        if best == nil || gap < best!.gap { best = (run.key, gap) }
+      }
+      if let best { claimed.insert(best.key) }
+    }
+    // 3. Legacy name-prefix + timestamp heuristic only when no canonical run/routine identity is present.
+    for message in messages {
+      guard canonicalRunId(for: message) == nil, canonicalRoutineId(for: message) == nil,
+        let name = deliveredName(message.text), let at = message.createdAt.flatMap(ServerDate.parse) else { continue }
       var best: (key: String, gap: TimeInterval)?
       for run in runs where !claimed.contains(run.key) && (plain(run.routineName) == name || run.routineId.lowercased() == name) {
         guard let start = time(run) else { continue }

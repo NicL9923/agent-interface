@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { SavedItem } from "../shared/discovery.js";
 import type { ReplyCardState } from "../shared/reply-cards.js";
 import { defaultPreferences, type Preferences } from "../shared/types.js";
-import type { StoreDatabase } from "./store-database.js";
+import { savedItemPointerKey, type StoreDatabase } from "./store-database.js";
 
 /** Each person's own settings and keepsakes: preferences, read positions, reply card state and saved items. */
 export class PersonalRepository {
@@ -66,19 +66,17 @@ export class PersonalRepository {
     ).map((row) => JSON.parse(row.value));
   }
   saveItem(userId: string, pointer: Omit<SavedItem, "id" | "createdAt">): SavedItem {
-    const key = JSON.stringify([
-      pointer.kind,
-      pointer.botId,
-      pointer.sessionId,
-      pointer.messageId,
-      pointer.routineId,
-      pointer.resultId,
-    ]);
+    const normalized =
+      pointer.kind === "session" &&
+      this.db.prepare("SELECT 1 FROM managed_bots WHERE id=?").get(pointer.botId)
+        ? { ...pointer, sessionId: pointer.botId }
+        : pointer;
+    const key = savedItemPointerKey(normalized);
     const previous = this.db
       .prepare("SELECT value FROM saved_items WHERE user_id=? AND pointer_key=?")
       .get(userId, key) as { value: string } | undefined;
     if (previous) return JSON.parse(previous.value);
-    const item = { ...pointer, id: randomUUID(), createdAt: new Date().toISOString() };
+    const item = { ...normalized, id: randomUUID(), createdAt: new Date().toISOString() };
     this.db
       .prepare("INSERT INTO saved_items VALUES(?,?,?,?)")
       .run(item.id, userId, key, JSON.stringify(item));

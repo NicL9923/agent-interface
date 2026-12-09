@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { TranscriptRepository } from "../store-transcripts.js";
+import { mcpInputSchema } from "./schema.js";
 import type { McpToolDefinition, McpToolProvider } from "./wildbots-mcp.js";
 
 const MAX_MESSAGE_CHARS = 2_000;
@@ -41,23 +42,18 @@ const readArgs = z
   })
   .strict();
 
-const jsonSchema = (schema: z.ZodType) => {
-  const { $schema: _, ...rest } = z.toJSONSchema(schema) as Record<string, unknown>;
-  return rest;
-};
-
 const definitions: McpToolDefinition[] = [
   {
     name: "conversation_search",
     description:
       "Search your own past conversation transcript by keyword (full-text search). Returns matching message snippets with their `seq` numbers so you can recall details from older sessions.",
-    inputSchema: jsonSchema(searchArgs),
+    inputSchema: mcpInputSchema(searchArgs, "conversation_search"),
   },
   {
     name: "conversation_read",
     description:
       "Read a window of messages around a specific `seq` number returned by `conversation_search` to inspect the surrounding context from past conversations.",
-    inputSchema: jsonSchema(readArgs),
+    inputSchema: mcpInputSchema(readArgs, "conversation_read"),
   },
 ];
 

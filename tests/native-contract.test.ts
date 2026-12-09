@@ -1,4 +1,5 @@
 import { experienceRequester } from "./helpers/runtime-fixtures.js";
+import { execFileSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import {
   existsSync,
@@ -600,6 +601,17 @@ const vault = {
       identifier: "o***@example.test",
       identifierType: "email",
       hasOtp: true,
+      backend: "local",
+      canRemove: true,
+    },
+  ],
+  secrets: [
+    {
+      id: "sec-grocer",
+      name: "GROCER_API_KEY",
+      createdAt: at("09:00"),
+      updatedAt: at("09:00"),
+      scope: "bot",
       backend: "local",
       canRemove: true,
     },
@@ -1445,7 +1457,25 @@ it("keeps the server responses the iOS app decodes in sync with the committed co
   if (process.env.UPDATE_CONTRACT === "1") {
     mkdirSync(directory, { recursive: true });
     for (const file of committed.filter((file) => !files.has(file))) rmSync(join(directory, file));
-    for (const [file, text] of files) writeFileSync(join(directory, file), text);
+    const written: string[] = [];
+    for (const [file, text] of files) {
+      const dest = join(directory, file);
+      if (existsSync(dest)) {
+        try {
+          if (isDeepStrictEqual(JSON.parse(readFileSync(dest, "utf8")), JSON.parse(text))) {
+            continue;
+          }
+        } catch {
+          // Overwrite malformed existing fixture.
+        }
+      }
+      writeFileSync(dest, text);
+      written.push(dest);
+    }
+    if (written.length > 0) {
+      const oxfmt = fileURLToPath(new URL("../node_modules/.bin/oxfmt", import.meta.url));
+      execFileSync(oxfmt, ["--write", ...written], { stdio: "pipe" });
+    }
     return;
   }
   const problems = [
@@ -1462,4 +1492,53 @@ it("keeps the server responses the iOS app decodes in sync with the committed co
     expect.soft(JSON.parse(text), `${file} changed. ${instruction}`).toEqual(expected);
   }
   expect(problems, `The iOS contract fixtures are out of date. ${instruction}`).toEqual([]);
+});
+
+function parseSwiftContractCheckNames(swiftSource: string): string[] {
+  const names: string[] = [];
+  for (const match of swiftSource.matchAll(/^\s*"([a-z0-9-]+)"\s*:\s*check\(/gm)) {
+    const name = match[1];
+    if (name) names.push(name);
+  }
+  return names;
+}
+
+function diffSwiftContractCoverage(fixtureNames: readonly string[], swiftSource: string) {
+  const expected = new Set(fixtureNames);
+  const checked = new Set(parseSwiftContractCheckNames(swiftSource));
+  return {
+    missing: [...expected].filter((name) => !checked.has(name)).sort(),
+    stale: [...checked].filter((name) => !expected.has(name)).sort(),
+  };
+}
+
+it("covers every committed iOS contract fixture in ContractFixtureTests.swift", () => {
+  const swiftPath = fileURLToPath(
+    new URL("../ios/AgentInterfaceTests/ContractFixtureTests.swift", import.meta.url),
+  );
+  const swiftSource = readFileSync(swiftPath, "utf8");
+  const fixtureNames = readdirSync(directory)
+    .filter((file) => file.endsWith(".json"))
+    .map((file) => file.slice(0, -".json".length));
+  expect(fixtureNames.length).toBeGreaterThan(0);
+  const { missing, stale } = diffSwiftContractCoverage(fixtureNames, swiftSource);
+  expect(
+    missing,
+    "Add decoding checks to ios/AgentInterfaceTests/ContractFixtureTests.swift",
+  ).toEqual([]);
+  expect(
+    stale,
+    "Remove stale checks from ios/AgentInterfaceTests/ContractFixtureTests.swift",
+  ).toEqual([]);
+});
+
+it("detects missing and stale Swift contract fixture checks", () => {
+  const sample = `
+    "bootstrap": check(Bootstrap.self) { _ in },
+    "removed-fixture": check(Ok.self) { _ in },
+  `;
+  expect(diffSwiftContractCoverage(["bootstrap", "vault"], sample)).toEqual({
+    missing: ["vault"],
+    stale: ["removed-fixture"],
+  });
 });

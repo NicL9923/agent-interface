@@ -14,17 +14,28 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { z } from "zod";
 import { assertBotHandoffAllowed } from "../src/server/credential-policy.js";
 import { fileSigner } from "../src/server/file-signer.js";
+import type { BrowserPageBridge } from "../src/server/harness/native-computer.js";
 import { createWorkspaceFileStore } from "../src/server/harness/workspace-files.js";
+import { createArtifactMcpTools } from "../src/server/mcp/artifact-tools.js";
+import { createComputerMcpTools } from "../src/server/mcp/computer-tools.js";
+import { createConfirmationMcpTools } from "../src/server/mcp/confirmation-tools.js";
+import { createMacMcpTools } from "../src/server/mcp/mac-tools.js";
+import { assertRe2SafeJsonSchema, mcpInputSchema } from "../src/server/mcp/schema.js";
+import { createTaskMcpTools } from "../src/server/mcp/task-tools.js";
+import { createTranscriptMcpTools } from "../src/server/mcp/transcript-tools.js";
+import { createVaultMcpTools } from "../src/server/mcp/vault-tools.js";
 import {
   createWildbotsMcpServer,
+  type McpToolDefinition,
   type McpToolResult,
   type SecretInputOutcome,
   type SecretInputRequest,
   type WildbotsMcpOptions,
 } from "../src/server/mcp/wildbots-mcp.js";
-import { wildbotsServer } from "../src/server/native-harness.js";
+import { memoryToolProvider, wildbotsServer } from "../src/server/native-harness.js";
 import { redactSecrets, SecretRepository, type SecretScope } from "../src/server/store-secrets.js";
 import { Store } from "../src/server/store.js";
 import type { ManagedBotRecord } from "../src/shared/harness.js";
@@ -923,5 +934,210 @@ describe("WildBots MCP callbacks", () => {
     } finally {
       await new Promise<void>((resolve) => provider.close(() => resolve()));
     }
+  });
+});
+
+describe("MCP tool schema registry and RE2 safety guard", () => {
+  it("advertises RE2-safe object schemas without $schema across all 9 MCP providers for personal and shared contexts", async () => {
+    store.presentations.savePresentation(personal.botId, {
+      shared: false,
+      ownerId: personal.ownerId,
+    });
+    store.presentations.savePresentation(shared.botId, { shared: true, ownerId: undefined });
+
+    const files = fileSigner(store.files.fileKeys());
+    const artifactsDir = join(directory, "artifacts");
+    const unusedBrowserBridge: BrowserPageBridge = {
+      async currentOrigin() {
+        throw new Error("Unexpected currentOrigin call");
+      },
+      async fillLoginFields() {
+        throw new Error("Unexpected fillLoginFields call");
+      },
+      async fillTotpField() {
+        throw new Error("Unexpected fillTotpField call");
+      },
+    };
+
+    const mcp = await listen({
+      onSecretRequest: async () => {
+        throw new Error("Unexpected onSecretRequest call");
+      },
+      onMessageBot: async () => {
+        throw new Error("Unexpected onMessageBot call");
+      },
+      imageGeneration: {
+        apiKey: "synthetic-image-key",
+        outputDir: artifactsDir,
+        files,
+      },
+      extraToolProviders: [
+        createArtifactMcpTools({
+          outputDir: artifactsDir,
+          files,
+          resolveWorkspaceDir: () => directory,
+        }),
+        memoryToolProvider(store.memory),
+        createTranscriptMcpTools({
+          transcripts: store.transcripts,
+          redact: (botId, value) => secrets.redactForBot(botId, value),
+        }),
+        createTaskMcpTools(store.tasks),
+        createConfirmationMcpTools(store.confirmations),
+        createMacMcpTools({
+          store,
+          relay: {
+            invoke: async () => {
+              throw new Error("Unexpected relay.invoke call");
+            },
+          },
+        }),
+        createVaultMcpTools({
+          secrets,
+          browserBridge: unusedBrowserBridge,
+          onRequestLogin: async () => {
+            throw new Error("Unexpected onRequestLogin call");
+          },
+          onRequestCode: async () => {
+            throw new Error("Unexpected onRequestCode call");
+          },
+        }),
+        createComputerMcpTools({
+          backend: {
+            execute: async () => {
+              throw new Error("Unexpected backend.execute call");
+            },
+          },
+          onHandoffRequest: async () => {
+            throw new Error("Unexpected onHandoffRequest call");
+          },
+        }),
+      ],
+    });
+
+    const listFor = async (ctx: typeof personal | typeof shared) => {
+      const session = await connect(mcp.createSessionSpec(ctx));
+      const response = await send(session, rpc("tools/list"));
+      expect(response.status).toBe(200);
+      const { result } = (await response.json()) as RpcReply<{ tools: McpToolDefinition[] }>;
+      return result.tools;
+    };
+
+    const personalTools = await listFor(personal);
+    const sharedTools = await listFor(shared);
+
+    const personalNames = new Set(personalTools.map((tool) => tool.name));
+    const sharedNames = new Set(sharedTools.map((tool) => tool.name));
+
+    // Confirm every one of the 9 providers contributed its tools.
+    for (const expected of [
+      "secret_list",
+      "secret_request",
+      "message_bot",
+      "image_generate",
+      "file_share",
+      "memory_read",
+      "skill_list",
+      "conversation_search",
+      "task_list",
+      "action_confirm",
+      "vault_list_logins",
+      "vault_login_fill",
+      "vault_request_code",
+      "computer_status",
+      "browser_navigate",
+      "computer_request_handoff",
+    ]) {
+      expect(personalNames.has(expected), `personal missing ${expected}`).toBe(true);
+      expect(sharedNames.has(expected), `shared missing ${expected}`).toBe(true);
+    }
+    expect(personalNames.has("mac_list")).toBe(true);
+    expect(personalNames.has("mac_run")).toBe(true);
+    expect(sharedNames.has("mac_list")).toBe(false);
+
+    for (const [label, tools] of [
+      ["personal", personalTools],
+      ["shared", sharedTools],
+    ] as const) {
+      for (const tool of tools) {
+        expect(tool.inputSchema.type, `${label}:${tool.name}`).toBe("object");
+        expect("$schema" in tool.inputSchema, `${label}:${tool.name} has $schema`).toBe(false);
+        expect(
+          () => assertRe2SafeJsonSchema(tool.inputSchema, tool.name),
+          `${label}:${tool.name}`,
+        ).not.toThrow();
+      }
+    }
+  });
+
+  it("rejects RE2-incompatible regexes immediately at mcpInputSchema construction time", () => {
+    const cases: Array<{ label: string; regex: RegExp; expectedReason: RegExp }> = [
+      {
+        label: "unicode escape \\u0000",
+        // oxlint-disable-next-line no-control-regex -- intentionally testing RE2 rejection of \u0000
+        regex: /^[^\u0000]+$/,
+        expectedReason: /Unicode escape/,
+      },
+      {
+        label: "hex escape \\x1f",
+        // oxlint-disable-next-line no-control-regex -- intentionally testing RE2 rejection of \x1f
+        regex: /^[^\x1f]+$/,
+        expectedReason: /hex escape/,
+      },
+      {
+        label: "positive lookbehind",
+        regex: /(?<=a)b/,
+        expectedReason: /lookbehind/,
+      },
+      {
+        label: "negative lookbehind",
+        regex: /(?<!a)b/,
+        expectedReason: /negative lookbehind/,
+      },
+      {
+        label: "positive lookahead",
+        regex: /(?=a)b/,
+        expectedReason: /lookahead/,
+      },
+      {
+        label: "negative lookahead",
+        regex: /(?!a)b/,
+        expectedReason: /negative lookahead/,
+      },
+      {
+        label: "backreference",
+        regex: /(\w+)\1/,
+        expectedReason: /backreference/,
+      },
+    ];
+
+    for (const { label, regex, expectedReason } of cases) {
+      expect(
+        () => mcpInputSchema(z.strictObject({ value: z.string().regex(regex) }), "bad_tool"),
+        label,
+      ).toThrow(expectedReason);
+    }
+
+    // Also validates nested patternProperties directly.
+    expect(() =>
+      assertRe2SafeJsonSchema(
+        {
+          type: "object",
+          patternProperties: { "(?=bad)key": { type: "string" } },
+        },
+        "nested_tool",
+      ),
+    ).toThrow(/nested_tool[\s\S]*lookahead/);
+
+    // Escaped literal backslashes and character classes containing ?= remain valid.
+    const safe = mcpInputSchema(
+      z.strictObject({
+        literal: z.string().regex(/^\\u0000$/),
+        chars: z.string().regex(/^[?=A-Za-z0-9_-]{1,64}$/),
+      }),
+      "safe_tool",
+    );
+    expect(safe.type).toBe("object");
+    expect("$schema" in safe).toBe(false);
   });
 });

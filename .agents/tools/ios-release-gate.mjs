@@ -3,6 +3,7 @@
 import { readFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
+import { checkProjectSync } from "../../ios/tools/generate-project.mjs";
 
 export const validateCommand =
   "bash .agents/tools/validate-ios.sh SIMULATOR_UUID test --allow-full-suite";
@@ -26,7 +27,7 @@ export function repositoryRelease(repo, read = readFileSync) {
 }
 
 // The typed VERSION and BUILD confirm which release the operator means; the repository decides what ships.
-export function requireRepositoryRelease(repo, version, build, read) {
+export function requireRepositoryRelease(repo, version, build, read, checkSync = checkProjectSync) {
   const expected = repositoryRelease(repo, read);
   fail(
     build === expected.build,
@@ -35,6 +36,11 @@ export function requireRepositoryRelease(repo, version, build, read) {
   fail(
     version === expected.version,
     `VERSION ${version} does not match MARKETING_VERSION ${expected.version} in ios/tools/generate-project.mjs. Change it there, regenerate the project, commit, and run a full iOS validation before archiving.`,
+  );
+  const sync = checkSync(join(repo, "ios"));
+  fail(
+    sync.ok,
+    `Xcode project files are out of sync with ios/tools/generate-project.mjs (${sync.staleFiles.join(", ")}). Run: node ios/tools/generate-project.mjs, commit, and run a full iOS validation before archiving.`,
   );
   return expected;
 }

@@ -554,7 +554,7 @@ export interface ApiRoutes {
   };
   "POST /bots/:id/vault/secrets": { body: AddVaultSecret; response: VaultResponse };
   "DELETE /bots/:id/vault/secrets/:name": {
-    query: { scope?: VaultItemScope };
+    query: { scope?: VaultItemScope; id?: string };
     response: VaultResponse;
   };
   "POST /bots/:id/secure-requests/:requestId": {

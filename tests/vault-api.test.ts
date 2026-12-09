@@ -277,4 +277,32 @@ it("validates and forwards named secret add/remove routes without echoing secret
     profile: "shared",
     name: "API_TOKEN",
   });
+
+  // Forwards explicit scope and canonical id query params, and rejects malformed id values.
+  s.vaultRequest.mockResolvedValueOnce({ removed: true } as never);
+  const removedById = await s.app.inject({
+    method: "DELETE",
+    url: "/api/bots/shared/vault/secrets/API_TOKEN?scope=bot&id=550e8400-e29b-41d4-a716-446655440000",
+    headers: s.headers,
+  });
+  expect(removedById.statusCode).toBe(200);
+  expect(s.vaultRequest).toHaveBeenLastCalledWith({
+    operation: "remove_secret",
+    profile: "shared",
+    name: "API_TOKEN",
+    scope: "bot",
+    id: "550e8400-e29b-41d4-a716-446655440000",
+  });
+
+  for (const badId of ["", "../escape", "bad%20id"]) {
+    expect(
+      (
+        await s.app.inject({
+          method: "DELETE",
+          url: `/api/bots/shared/vault/secrets/API_TOKEN?scope=bot&id=${badId}`,
+          headers: s.headers,
+        })
+      ).statusCode,
+    ).toBe(400);
+  }
 });

@@ -1,6 +1,12 @@
 import { matchRanges } from "./find-ranges";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ApiError, cachedResponse, changeStream, pollWhileVisible, request } from "../client-api";
+import {
+  ApiError,
+  cachedResponse,
+  openManagedStream,
+  pollWhileVisible,
+  request,
+} from "../client-api";
 import { isActivityMessage } from "../shared/message-origin";
 import { HISTORY_PAGE_TURNS } from "../shared/history";
 import { applyInflightDelta, compareVersions, versionBoot, withTurn } from "../shared/inflight";
@@ -540,15 +546,15 @@ export function useConversation(
     };
     // A turn stream: the server sends each whole live reply with its turn's saved messages, versioned, so a
     // change notice's read no longer gates the reply. A server that predates it sends change notices only.
-    const stream = changeStream(
-      `/bots/${encodeURIComponent(botId)}/events?inflight=3&drafts=1&queue=1`,
-      () => void load(),
-      (value) => {
+    const stream = openManagedStream({
+      path: `/bots/${encodeURIComponent(botId)}/events?inflight=3&drafts=1&queue=1`,
+      onChange: () => void load(),
+      onInflight: (value) => {
         if (!live || value.botId !== botId) return;
         cancelDelta();
         showInflight(value);
       },
-      {
+      named: {
         // The person's own draft for this assistant has a new revision, from this or another device.
         draft: (data) =>
           window.dispatchEvent(
@@ -570,7 +576,7 @@ export function useConversation(
           if (turn.botId === botId) showTurn(turn);
         },
       },
-      (delta) => {
+      onInflightDelta: (delta) => {
         if (!live || delta.botId !== botId) return true;
         // Growth that does not continue the held reply is dropped for a reload, never guessed at.
         const value = applyInflightDelta(latestInflight, delta);
@@ -597,7 +603,7 @@ export function useConversation(
         }
         return true;
       },
-      {
+      options: {
         onHealth: (up) => reportStream(chatStream(botId), up),
         onOpen: () => {
           // Skip queuing a duplicate read when a fresh read is already in flight right alongside
@@ -607,62 +613,24 @@ export function useConversation(
           void load();
         },
       },
-    );
-    if (document.visibilityState !== "hidden") stream.open();
-    const wake = () => {
-      if (navigator.onLine === false || document.visibilityState === "hidden") return;
-      stream.open();
-      stream.probe?.();
-      void load();
-    };
-    // Focus after laptop sleep without a visibility transition races a speculative challenger if
-    // the open stream has already been silent for at least a ping interval.
-    const focusWake = () => {
-      if (navigator.onLine === false || document.visibilityState === "hidden") return;
-      stream.open();
-      stream.probe?.();
-    };
-    // The network returning, or a manual retry that reached the server, makes the stream's earlier failures
-    // stale. The stream holds a signal that arrives while the page is hidden until it is shown.
-    const revive = () => {
-      stream.reconnect();
-      stream.probe?.(true);
-      if (navigator.onLine === false || document.visibilityState === "hidden") return;
-      void load();
-    };
+      onBeforeSuspend: flushDelta,
+      onRevive: () => void load(),
+      wakeIntervalMs: 0,
+    });
     // Change notices drive updates, and this poll is their safety net: every 30 seconds while the stream is
     // down, as from a cut until its watchdog reconnects it, and every LIVE_POLL_MS while it is live. Showing
     // the page reads too: a hidden page suspended the stream, so it is not up then.
     const stopPolling = pollWhileVisible(() => {
-      if (!streamUp(chatStream(botId)) || Date.now() - lastRead >= LIVE_POLL_MS) wake();
+      if (navigator.onLine === false || document.visibilityState === "hidden") return;
+      if (!streamUp(chatStream(botId)) || Date.now() - lastRead >= LIVE_POLL_MS) void load();
     }, CHAT_POLL_MS);
     // A new canonical session: the server's stream state for this chat followed the old one. The stream is
     // suspended, not closed, so it keeps its retry budget: the bootstrap read that named the session says
     // nothing about whether this stream's endpoint recovered. A stream that never failed reopens at once.
     rebind.current = () => {
-      stream.suspend();
-      if (document.visibilityState !== "hidden") stream.open();
+      stream.rebind();
       void load();
     };
-    // A hidden page holds no stream; showing it again reloads and reopens one when its retry budget allows.
-    const hide = () => {
-      if (document.visibilityState === "hidden") {
-        flushDelta();
-        stream.suspend();
-      } else {
-        stream.probe?.();
-      }
-    };
-    // An offline device holds no stream, so no zombie socket waits out its watchdog.
-    const offline = () => {
-      flushDelta();
-      stream.suspend();
-    };
-    window.addEventListener("online", revive);
-    window.addEventListener("offline", offline);
-    window.addEventListener("focus", focusWake);
-    window.addEventListener("agent-interface:reconnect", revive);
-    document.addEventListener("visibilitychange", hide);
     return () => {
       live = false;
       cancelDelta();
@@ -673,11 +641,6 @@ export function useConversation(
       rebind.current = () => {};
       stopPolling();
       stream.close();
-      window.removeEventListener("online", revive);
-      window.removeEventListener("offline", offline);
-      window.removeEventListener("focus", focusWake);
-      window.removeEventListener("agent-interface:reconnect", revive);
-      document.removeEventListener("visibilitychange", hide);
     };
   }, [botId, userId]);
   // Only a change from one known session to another rebinds: a first value, or none, is not a new session.

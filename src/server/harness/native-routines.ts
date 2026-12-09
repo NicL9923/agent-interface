@@ -214,6 +214,8 @@ export function createNativeRoutinesService({
               visibility: "conversation",
               name: routine.name,
               title: routine.name,
+              routineId: routine.id,
+              runId: run.id,
             },
           },
         ],

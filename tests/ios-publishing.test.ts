@@ -24,6 +24,12 @@ import {
   validateCommand,
   // @ts-expect-error Plain JavaScript operator module.
 } from "../.agents/tools/ios-release-gate.mjs";
+import {
+  checkProjectSync,
+  renderProject,
+  writeProject,
+  // @ts-expect-error Plain JavaScript generator module.
+} from "../ios/tools/generate-project.mjs";
 
 const root = resolve(__dirname, "..");
 const ready = () => ({
@@ -266,6 +272,137 @@ describe("iOS archive gate: the repository decides the release", () => {
       );
     }
   });
+
+  it("refuses archiving when Xcode project files are out of sync with generate-project.mjs", () => {
+    expect(() =>
+      requireRepositoryRelease(root, "1.0", 27, repoFiles(), () => ({
+        ok: false,
+        staleFiles: ["ios/AgentInterface.xcodeproj/project.pbxproj"],
+      })),
+    ).toThrow(
+      /out of sync[\s\S]*ios\/AgentInterface\.xcodeproj\/project\.pbxproj[\s\S]*Run: node ios\/tools\/generate-project\.mjs/,
+    );
+  });
+});
+
+describe("Xcode project sync guard", () => {
+  it("matches the checked-in ios/AgentInterface.xcodeproj and shared schemes byte-for-byte", () => {
+    const iosRoot = join(root, "ios");
+    const rendered = renderProject(iosRoot);
+    expect(readFileSync(join(iosRoot, "AgentInterface.xcodeproj/project.pbxproj"), "utf8")).toBe(
+      rendered.pbxproj,
+    );
+    expect(
+      readFileSync(
+        join(iosRoot, "AgentInterface.xcodeproj/xcshareddata/xcschemes/AgentInterface.xcscheme"),
+        "utf8",
+      ),
+    ).toBe(rendered.appScheme);
+    expect(
+      readFileSync(
+        join(
+          iosRoot,
+          "AgentInterface.xcodeproj/xcshareddata/xcschemes/AgentInterfaceWatch.xcscheme",
+        ),
+        "utf8",
+      ),
+    ).toBe(rendered.watchScheme);
+    expect(checkProjectSync(iosRoot)).toEqual({ ok: true, staleFiles: [] });
+  });
+
+  it("fails loudly when Swift files, project.pbxproj, or schemes drift from generate-project.mjs", () => {
+    const directory = mkdtempSync(join(tmpdir(), "wildbots-xcodeproj-sync-"));
+    try {
+      const iosRoot = join(directory, "ios");
+      mkdirSync(join(iosRoot, "AgentInterface"), { recursive: true });
+      writeFileSync(join(iosRoot, "AgentInterface/App.swift"), "struct App {}\n");
+      writeProject(iosRoot);
+      expect(checkProjectSync(iosRoot)).toEqual({ ok: true, staleFiles: [] });
+
+      // Adding an unregistered Swift file makes project.pbxproj stale.
+      const extraSwift = join(iosRoot, "AgentInterface/UnregisteredFeature.swift");
+      writeFileSync(extraSwift, "struct UnregisteredFeature {}\n");
+      expect(checkProjectSync(iosRoot)).toEqual({
+        ok: false,
+        staleFiles: ["ios/AgentInterface.xcodeproj/project.pbxproj"],
+      });
+
+      // Regenerating brings it back in sync, then mutating CURRENT_PROJECT_VERSION breaks it again.
+      writeProject(iosRoot);
+      expect(checkProjectSync(iosRoot)).toEqual({ ok: true, staleFiles: [] });
+      const pbxprojPath = join(iosRoot, "AgentInterface.xcodeproj/project.pbxproj");
+      const originalPbxproj = readFileSync(pbxprojPath, "utf8");
+      const mutatedPbxproj = originalPbxproj.replace(
+        /CURRENT_PROJECT_VERSION = "\d+";/,
+        'CURRENT_PROJECT_VERSION = "999";',
+      );
+      expect(mutatedPbxproj).not.toBe(originalPbxproj);
+      writeFileSync(pbxprojPath, mutatedPbxproj);
+      expect(checkProjectSync(iosRoot)).toEqual({
+        ok: false,
+        staleFiles: ["ios/AgentInterface.xcodeproj/project.pbxproj"],
+      });
+
+      // Mutating a shared scheme flags that exact scheme file.
+      writeProject(iosRoot);
+      const watchSchemePath = join(
+        iosRoot,
+        "AgentInterface.xcodeproj/xcshareddata/xcschemes/AgentInterfaceWatch.xcscheme",
+      );
+      writeFileSync(watchSchemePath, `${readFileSync(watchSchemePath, "utf8")}<!-- drift -->\n`);
+      expect(checkProjectSync(iosRoot)).toEqual({
+        ok: false,
+        staleFiles: [
+          "ios/AgentInterface.xcodeproj/xcshareddata/xcschemes/AgentInterfaceWatch.xcscheme",
+        ],
+      });
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("exits 1 with stale file names and remediation command on generate-project.mjs --check", () => {
+    const directory = mkdtempSync(join(tmpdir(), "wildbots-xcodeproj-cli-"));
+    try {
+      const iosRoot = join(directory, "ios");
+      mkdirSync(join(iosRoot, "tools"), { recursive: true });
+      mkdirSync(join(iosRoot, "AgentInterface"), { recursive: true });
+      const generatorScript = join(iosRoot, "tools/generate-project.mjs");
+      copyFileSync(join(root, "ios/tools/generate-project.mjs"), generatorScript);
+      writeFileSync(join(iosRoot, "AgentInterface/App.swift"), "struct App {}\n");
+
+      const generated = spawnSync(process.execPath, [generatorScript], {
+        cwd: directory,
+        encoding: "utf8",
+      });
+      expect(generated.status).toBe(0);
+
+      const okCheck = spawnSync(process.execPath, [generatorScript, "--check"], {
+        cwd: directory,
+        encoding: "utf8",
+      });
+      expect(okCheck.status).toBe(0);
+
+      const pbxprojPath = join(iosRoot, "AgentInterface.xcodeproj/project.pbxproj");
+      writeFileSync(
+        pbxprojPath,
+        readFileSync(pbxprojPath, "utf8").replace(
+          /CURRENT_PROJECT_VERSION = "\d+";/,
+          'CURRENT_PROJECT_VERSION = "999";',
+        ),
+      );
+
+      const staleCheck = spawnSync(process.execPath, [generatorScript, "--check"], {
+        cwd: directory,
+        encoding: "utf8",
+      });
+      expect(staleCheck.status).toBe(1);
+      expect(staleCheck.stderr).toContain("ios/AgentInterface.xcodeproj/project.pbxproj");
+      expect(staleCheck.stderr).toContain("Run: node ios/tools/generate-project.mjs");
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("iOS archive gate: a full passing run for these iOS inputs", () => {
@@ -345,7 +482,13 @@ describe("iOS archive gate: a full passing run for these iOS inputs", () => {
 describe("publish-ios archive refuses before it touches the host, credentials or Apple", () => {
   // A copy of the tool in a throwaway repository with no validation records, so no outcome here can
   // reach a signing or App Store Connect step. The copy resolves its repository from its own location.
-  const archive = (version: string, build: string, held = "27") => {
+  const archive = (
+    version: string,
+    build: string,
+    held = "27",
+    options: { generate?: boolean; mutatePbxproj?: boolean } = {},
+  ) => {
+    const { generate = true, mutatePbxproj = false } = options;
     const directory = mkdtempSync(join(tmpdir(), "wildbots-archive-gate-"));
     try {
       mkdirSync(join(directory, ".agents/tools"), { recursive: true });
@@ -357,8 +500,33 @@ describe("publish-ios archive refuses before it touches the host, credentials or
         "ios-validation-state.mjs",
       ])
         copyFileSync(join(root, ".agents/tools", name), join(directory, ".agents/tools", name));
-      writeFileSync(join(directory, "ios/tools/generate-project.mjs"), generator("1.0", held));
+      const patchedGenerator = readFileSync(join(root, "ios/tools/generate-project.mjs"), "utf8")
+        .replace(/const MARKETING_VERSION = "[^"]+";/, 'const MARKETING_VERSION = "1.0";')
+        .replace(
+          /const CURRENT_PROJECT_VERSION = "[^"]+";/,
+          `const CURRENT_PROJECT_VERSION = "${held}";`,
+        );
+      const generatorScript = join(directory, "ios/tools/generate-project.mjs");
+      writeFileSync(generatorScript, patchedGenerator);
       writeFileSync(join(directory, "ios/Input.swift"), "source");
+      if (generate) {
+        const genResult = spawnSync(process.execPath, [generatorScript], {
+          cwd: directory,
+          encoding: "utf8",
+          timeout: 20000,
+        });
+        expect(genResult.status).toBe(0);
+      }
+      if (mutatePbxproj) {
+        const pbxprojPath = join(directory, "ios/AgentInterface.xcodeproj/project.pbxproj");
+        writeFileSync(
+          pbxprojPath,
+          readFileSync(pbxprojPath, "utf8").replace(
+            `CURRENT_PROJECT_VERSION = "${held}";`,
+            'CURRENT_PROJECT_VERSION = "999";',
+          ),
+        );
+      }
       spawnSync("git", ["init", "-q", directory]);
       const result = spawnSync(
         process.execPath,
@@ -375,6 +543,14 @@ describe("publish-ios archive refuses before it touches the host, credentials or
     const result = archive("1.0", "28");
     expect(result.status).toBe(1);
     expect(result.stderr).toContain("BUILD 28 does not match CURRENT_PROJECT_VERSION 27");
+  });
+
+  it("refuses an out-of-sync Xcode project before checking validation or Apple", () => {
+    const result = archive("1.0", "27", "27", { mutatePbxproj: true });
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("ios/AgentInterface.xcodeproj/project.pbxproj");
+    expect(result.stderr).toContain("Run: node ios/tools/generate-project.mjs");
+    expect(result.stderr).not.toContain("No passing iOS validation exists");
   });
 
   it("refuses when no full validation passed for the iOS inputs, naming the command to run one", () => {

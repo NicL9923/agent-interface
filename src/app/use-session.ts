@@ -3,7 +3,7 @@ import type { Bootstrap, Preferences, PreferencesPatch } from "../shared/types";
 import {
   AccountChanged,
   ApiError,
-  changeStream,
+  openManagedStream,
   request as apiRequest,
   setCsrf,
 } from "../client-api";
@@ -265,19 +265,17 @@ export function useSession(events: SessionEvents, start: "bootstrap" | "signed-o
 
   useEffect(() => {
     if (!boot?.user.id || auth) return;
-    const stream = changeStream(
-      "/events",
-      () => {
+    const stream = openManagedStream({
+      path: "/events",
+      onChange: () => {
         void refresh();
       },
-      undefined,
-      {
+      named: {
         groups: () => {
           groupsChanged();
         },
       },
-      undefined,
-      {
+      options: {
         onHealth: (up) => reportStream("household", up),
         onOpen: (reconnected) => {
           if (
@@ -287,34 +285,8 @@ export function useSession(events: SessionEvents, start: "bootstrap" | "signed-o
             void refresh();
         },
       },
-    );
-    const wake = () => {
-      if (document.visibilityState !== "hidden" && navigator.onLine !== false) {
-        stream.open();
-        stream.probe?.();
-      } else stream.suspend();
-    };
-    const revive = () => {
-      stream.reconnect();
-      stream.probe?.(true);
-    };
-    wake();
-    const retry = setInterval(wake, 45_000);
-    const offline = () => stream.suspend();
-    window.addEventListener("online", revive);
-    window.addEventListener("offline", offline);
-    window.addEventListener("focus", wake);
-    window.addEventListener("agent-interface:reconnect", revive);
-    document.addEventListener("visibilitychange", wake);
-    return () => {
-      clearInterval(retry);
-      stream.close();
-      window.removeEventListener("online", revive);
-      window.removeEventListener("offline", offline);
-      window.removeEventListener("focus", wake);
-      window.removeEventListener("agent-interface:reconnect", revive);
-      document.removeEventListener("visibilitychange", wake);
-    };
+    });
+    return () => stream.close();
   }, [boot?.user.id, auth, refresh]);
 
   const preferences = useRef<ReturnType<typeof preferenceQueue> | null>(null);
