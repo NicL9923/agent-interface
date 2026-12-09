@@ -1,13 +1,16 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { EventEmitter } from "node:events";
 import { existsSync, mkdirSync } from "node:fs";
-import { createConnection, type Socket } from "node:net";
+import { createConnection } from "node:net";
 import { join } from "node:path";
 import { Deferred, Effect, Exit, Fiber, Option, Scope } from "effect";
-import WebSocket, { type RawData } from "ws";
 import { Conflict, InvalidInput } from "../../shared/errors.js";
-import type { ComputerAttachment, ComputerRequest, ComputerStatus } from "../../shared/computer.js";
+import type {
+  ComputerAttachment,
+  ComputerHandoffResult,
+  ComputerRequest,
+  ComputerStatus,
+} from "../../shared/computer.js";
 import type { AttentionRequest } from "../../shared/types.js";
 import type { ComputerDesktopConfig } from "../config.js";
 import {
@@ -24,13 +27,28 @@ import type {
   ComputerHandoffOutcome,
 } from "../mcp/computer-tools.js";
 import type { McpToolContext } from "../mcp/mac-tools.js";
-import { rawDataText } from "../raw-data-text.js";
 import {
   assertHostResolvesSafely,
   isBlockedOrPrivateHost,
   type DnsLookup,
 } from "../net/safe-http.js";
+import {
+  buildBrowserSnapshotExpression,
+  buildFillLoginExpression,
+  buildFillTotpExpression,
+  MAX_SNAPSHOT_TEXT,
+} from "./browser-eval.js";
+import { CdpClient, type CdpEventSubscribe, type CdpSend } from "./cdp-client.js";
 import { acquireProcess } from "./process-spawn.js";
+import { TcpRfbBridge } from "./rfb-bridge.js";
+
+export {
+  buildBrowserSnapshotExpression,
+  buildFillLoginExpression,
+  buildFillTotpExpression,
+} from "./browser-eval.js";
+export { CdpClient, type CdpEventSubscribe, type CdpSend } from "./cdp-client.js";
+export { TcpRfbBridge } from "./rfb-bridge.js";
 
 const DEFAULT_CHROME_BINS = [
   "/usr/bin/google-chrome",
@@ -39,7 +57,6 @@ const DEFAULT_CHROME_BINS = [
   "/usr/bin/chromium-browser",
 ];
 const DEFAULT_VNC_BIN = "/usr/bin/Xtigervnc";
-const MAX_SNAPSHOT_TEXT = 12_000;
 const BLOCKED_BROWSER_HOST_MESSAGE =
   "The shared browser cannot navigate to local or private network addresses.";
 
@@ -71,282 +88,6 @@ export async function assertSafeBrowserUrlAsync(
     lookupFn,
   });
   return href;
-}
-
-interface CdpTarget {
-  id: string;
-  type: string;
-  url: string;
-  title?: string;
-  webSocketDebuggerUrl?: string;
-}
-
-interface CdpMessage {
-  id?: number;
-  method?: string;
-  params?: Record<string, unknown>;
-  result?: Record<string, unknown>;
-  error?: { code?: number; message?: string };
-}
-
-export type CdpSend = (
-  method: string,
-  params?: Record<string, unknown>,
-) => Promise<Record<string, unknown>>;
-
-export type CdpEventSubscribe = (
-  method: string,
-  handler: (params: Record<string, unknown>) => void,
-) => () => void;
-
-/**
- * Lightweight single-command Chrome DevTools Protocol client over a loopback WebSocket.
- */
-export class CdpClient {
-  constructor(private readonly port: number) {}
-
-  async isReady(): Promise<boolean> {
-    try {
-      const response = await fetch(`http://127.0.0.1:${this.port}/json/version`, {
-        signal: AbortSignal.timeout(1500),
-      });
-      return response.ok;
-    } catch {
-      return false;
-    }
-  }
-
-  private async pageTargetUrl(signal?: AbortSignal): Promise<string> {
-    const response = await fetch(`http://127.0.0.1:${this.port}/json/list`, {
-      signal: signal
-        ? AbortSignal.any([signal, AbortSignal.timeout(5000)])
-        : AbortSignal.timeout(5000),
-    });
-    if (!response.ok) throw new Error("Browser debugging endpoint is unavailable.");
-    const targets = (await response.json()) as CdpTarget[];
-    const page = targets.find(
-      (target) =>
-        target.type === "page" &&
-        typeof target.webSocketDebuggerUrl === "string" &&
-        !target.url.startsWith("devtools://"),
-    );
-    if (page?.webSocketDebuggerUrl) return page.webSocketDebuggerUrl;
-    const created = await fetch(`http://127.0.0.1:${this.port}/json/new?about:blank`, {
-      method: "PUT",
-      signal: signal
-        ? AbortSignal.any([signal, AbortSignal.timeout(5000)])
-        : AbortSignal.timeout(5000),
-    });
-    if (!created.ok) throw new Error("No browser tab is open on the shared desktop.");
-    const next = (await created.json()) as CdpTarget;
-    if (!next.webSocketDebuggerUrl) throw new Error("No browser debugging socket is available.");
-    return next.webSocketDebuggerUrl;
-  }
-
-  async withPage<T>(
-    fn: (send: CdpSend, onEvent: CdpEventSubscribe) => Promise<T>,
-    signal?: AbortSignal,
-  ): Promise<T> {
-    if (signal?.aborted) throw new Error("The browser action was cancelled.");
-    const wsUrl = await this.pageTargetUrl(signal);
-    if (signal?.aborted) throw new Error("The browser action was cancelled.");
-    // A bounded handshake keeps a wedged DevTools endpoint from holding the computer lease forever.
-    const socket = new WebSocket(wsUrl, { handshakeTimeout: 10_000 });
-    // Keep a no-op error listener attached for the socket's entire lifetime so ws.terminate()
-    // during CONNECTING can never raise an uncaught 'error' event on the Node event loop.
-    socket.on("error", () => {});
-    let nextId = 1;
-    const pending = new Map<
-      number,
-      { resolve: (value: Record<string, unknown>) => void; reject: (error: Error) => void }
-    >();
-    const eventListeners = new Map<string, Set<(params: Record<string, unknown>) => void>>();
-    let cleanedUp = false;
-
-    const cleanup = () => {
-      if (cleanedUp) return;
-      cleanedUp = true;
-      for (const entry of pending.values()) entry.reject(new Error("Browser connection closed."));
-      pending.clear();
-      eventListeners.clear();
-      if (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING)
-        socket.terminate();
-    };
-
-    const onAbort = () => cleanup();
-
-    try {
-      await new Promise<void>((resolve, reject) => {
-        let settled = false;
-        const done = (finish: () => void) => {
-          if (settled) return;
-          settled = true;
-          socket.off("open", onOpen);
-          socket.off("error", onError);
-          socket.off("close", onClose);
-          signal?.removeEventListener("abort", onHandshakeAbort);
-          finish();
-        };
-        const onOpen = () => done(resolve);
-        const onError = (err: Error) => done(() => reject(err));
-        const onClose = () => done(() => reject(new Error("Browser connection closed.")));
-        const onHandshakeAbort = () => {
-          done(() => reject(new Error("The browser action was cancelled.")));
-          cleanup();
-        };
-        if (signal?.aborted) {
-          onHandshakeAbort();
-          return;
-        }
-        socket.once("open", onOpen);
-        socket.once("error", onError);
-        socket.once("close", onClose);
-        signal?.addEventListener("abort", onHandshakeAbort, { once: true });
-      });
-      if (signal?.aborted) throw new Error("The browser action was cancelled.");
-      signal?.addEventListener("abort", onAbort, { once: true });
-      socket.on("error", cleanup);
-      socket.on("message", (raw) => {
-        try {
-          const message = JSON.parse(rawDataText(raw)) as CdpMessage;
-          if (typeof message.id === "number") {
-            const entry = pending.get(message.id);
-            if (!entry) return;
-            pending.delete(message.id);
-            if (message.error)
-              entry.reject(new Error(message.error.message || "CDP command failed."));
-            else entry.resolve(message.result ?? {});
-          } else if (typeof message.method === "string") {
-            const handlers = eventListeners.get(message.method);
-            if (!handlers) return;
-            const params = message.params ?? {};
-            for (const handler of [...handlers]) handler(params);
-          }
-        } catch {
-          /* Ignore malformed CDP frames. */
-        }
-      });
-      socket.on("close", cleanup);
-
-      const onEvent: CdpEventSubscribe = (method, handler) => {
-        let handlers = eventListeners.get(method);
-        if (!handlers) {
-          handlers = new Set();
-          eventListeners.set(method, handlers);
-        }
-        handlers.add(handler);
-        return () => {
-          handlers?.delete(handler);
-          if (handlers?.size === 0) eventListeners.delete(method);
-        };
-      };
-
-      const send: CdpSend = (method, params = {}) =>
-        new Promise<Record<string, unknown>>((resolve, reject) => {
-          if (signal?.aborted) {
-            reject(new Error("The browser action was cancelled."));
-            return;
-          }
-          if (socket.readyState !== WebSocket.OPEN) {
-            reject(new Error("Browser socket is not open."));
-            return;
-          }
-          const id = nextId++;
-          pending.set(id, { resolve, reject });
-          socket.send(JSON.stringify({ id, method, params }), (error) => {
-            if (error) {
-              pending.delete(id);
-              reject(error);
-            }
-          });
-        });
-
-      return await fn(send, onEvent);
-    } finally {
-      signal?.removeEventListener("abort", onAbort);
-      cleanup();
-    }
-  }
-}
-
-/**
- * Bridges raw RFB bytes from a loopback TCP VNC server (`Xtigervnc`) to the `WebSocket` interface
- * expected by `src/server/computer.ts` (`/api/computer/desktop/ws`) — no `websockify` binary needed.
- */
-export class TcpRfbBridge extends EventEmitter {
-  readyState: number = WebSocket.CONNECTING;
-  private socket: Socket;
-  private closeCode = 1000;
-  private destroyTimer?: ReturnType<typeof setTimeout>;
-
-  constructor(host: string, port: number) {
-    super();
-    this.socket = createConnection({ host, port });
-    this.socket.setNoDelay(true);
-    this.socket.on("connect", () => {
-      if (this.readyState !== WebSocket.CONNECTING) return;
-      this.readyState = WebSocket.OPEN;
-      this.emit("open");
-    });
-    this.socket.on("data", (chunk: Buffer) => {
-      if (this.readyState !== WebSocket.OPEN) return;
-      this.emit("message", chunk, true);
-    });
-    this.socket.on("error", (error: Error) => {
-      this.emit("error", error);
-    });
-    this.socket.on("close", () => {
-      if (this.destroyTimer) {
-        clearTimeout(this.destroyTimer);
-        this.destroyTimer = undefined;
-      }
-      const wasClosed = this.readyState === WebSocket.CLOSED;
-      this.readyState = WebSocket.CLOSED;
-      if (!wasClosed) this.emit("close", this.closeCode, Buffer.alloc(0));
-    });
-  }
-
-  get bufferedAmount(): number {
-    return this.socket.writableLength;
-  }
-
-  pause() {
-    if (this.readyState !== WebSocket.CLOSED && !this.socket.destroyed) this.socket.pause();
-  }
-
-  resume() {
-    if (this.readyState !== WebSocket.CLOSED && !this.socket.destroyed) this.socket.resume();
-  }
-
-  send(data: RawData, _options?: { binary?: boolean }) {
-    if (this.readyState !== WebSocket.OPEN) return;
-    if (Buffer.isBuffer(data)) this.socket.write(data);
-    else if (Array.isArray(data)) this.socket.write(Buffer.concat(data));
-    else if (data instanceof ArrayBuffer) this.socket.write(Buffer.from(data));
-    else this.socket.write(Buffer.from(data as Uint8Array));
-  }
-
-  close(code = 1000) {
-    if (this.readyState === WebSocket.CLOSED || this.readyState === WebSocket.CLOSING) return;
-    this.closeCode = code;
-    this.readyState = WebSocket.CLOSING;
-    this.socket.end();
-    this.destroyTimer = setTimeout(() => {
-      this.destroyTimer = undefined;
-      if (!this.socket.destroyed) this.socket.destroy();
-    }, 500);
-    this.destroyTimer.unref?.();
-  }
-
-  terminate() {
-    if (this.destroyTimer) {
-      clearTimeout(this.destroyTimer);
-      this.destroyTimer = undefined;
-    }
-    if (this.readyState === WebSocket.CLOSED) return;
-    this.readyState = WebSocket.CLOSED;
-    this.socket.destroy();
-  }
 }
 
 function isTcpPortOpen(port: number, host = "127.0.0.1"): Promise<boolean> {
@@ -479,8 +220,10 @@ export interface BrowserPageBridge {
 
 export interface NativeComputerService {
   readonly enabled: boolean;
-  computerRequest(input: ComputerRequest): Promise<ComputerStatus | ComputerAttachment>;
-  connectComputerDisplay(attachment: ComputerAttachment): WebSocket;
+  computerRequest(
+    input: ComputerRequest,
+  ): Promise<ComputerStatus | ComputerAttachment | ComputerHandoffResult>;
+  connectComputerDisplay(attachment: ComputerAttachment): TcpRfbBridge;
   requestHandoff(
     input: { botId: string; sessionId: string; reason: string; whatToDo: string },
     signal: AbortSignal,
@@ -507,276 +250,6 @@ type HandoffState =
  * bridges raw RFB directly into `/api/computer/desktop/ws`, enforces human vs. bot control,
  * and powers the `wildbots` MCP computer & vault browser tools.
  */
-const SHADOW_DOM_HELPERS = `
-  const MAX_SHADOW_DEPTH = 16;
-  const MAX_SHADOW_NODES = 2000;
-  const deepQueryAll = (root, selector) => {
-    const results = [];
-    const seenRoots = new Set();
-    const seenEls = new Set();
-    const stack = [{ node: root, depth: 0 }];
-    let visitedNodes = 0;
-    while (stack.length > 0 && visitedNodes < MAX_SHADOW_NODES) {
-      const item = stack.pop();
-      const node = item.node;
-      if (!node || seenRoots.has(node) || item.depth > MAX_SHADOW_DEPTH) continue;
-      seenRoots.add(node);
-      if (typeof node.querySelectorAll !== "function") continue;
-      for (const match of node.querySelectorAll(selector)) {
-        if (!seenEls.has(match)) { seenEls.add(match); results.push(match); }
-      }
-      const descendants = node.querySelectorAll("*");
-      const childRoots = [];
-      for (let i = 0; i < descendants.length && visitedNodes < MAX_SHADOW_NODES; i++) {
-        visitedNodes++;
-        const el = descendants[i];
-        if (el.shadowRoot && !seenRoots.has(el.shadowRoot)) {
-          childRoots.push(el.shadowRoot);
-        }
-      }
-      for (let i = childRoots.length - 1; i >= 0; i--) {
-        stack.push({ node: childRoots[i], depth: item.depth + 1 });
-      }
-    }
-    return results;
-  };
-  const deepActiveElement = (root) => {
-    let active = root && root.activeElement ? root.activeElement : null;
-    const seen = new Set();
-    let depth = 0;
-    while (
-      active &&
-      active.shadowRoot &&
-      active.shadowRoot.activeElement &&
-      !seen.has(active) &&
-      depth < MAX_SHADOW_DEPTH
-    ) {
-      seen.add(active);
-      active = active.shadowRoot.activeElement;
-      depth++;
-    }
-    return active;
-  };
-  const deepVisibleText = (root, maxLen) => {
-    const parts = [];
-    let total = 0;
-    let visited = 0;
-    const seen = new Set();
-    const stack = [{ node: root, depth: 0 }];
-    while (stack.length > 0 && total < maxLen && visited < MAX_SHADOW_NODES) {
-      const item = stack.pop();
-      const node = item.node;
-      if (!node || seen.has(node) || item.depth > MAX_SHADOW_DEPTH) continue;
-      seen.add(node);
-      visited++;
-      if (node.nodeType === 3) {
-        const text = (node.textContent || "").trim();
-        if (text) { parts.push(text); total += text.length + 1; }
-        continue;
-      }
-      if (node.nodeType === 1) {
-        const tag = node.tagName;
-        if (tag === "SCRIPT" || tag === "STYLE" || tag === "NOSCRIPT") continue;
-      }
-      const children = node.childNodes || [];
-      for (let i = children.length - 1; i >= 0; i--) {
-        stack.push({ node: children[i], depth: item.depth });
-      }
-      if (node.nodeType === 1 && node.shadowRoot) {
-        stack.push({ node: node.shadowRoot, depth: item.depth + 1 });
-      }
-    }
-    return parts.join(" ").slice(0, maxLen);
-  };
-  const isUsableInput = (el) => {
-    if (!el || el.disabled) return false;
-    const type = (el.getAttribute && el.getAttribute("type") || "").toLowerCase();
-    if (type === "hidden") return false;
-    const style = typeof getComputedStyle === "function" ? getComputedStyle(el) : null;
-    if (style && (style.display === "none" || style.visibility === "hidden")) return false;
-    return true;
-  };
-  const hasLayoutBox = (el) => {
-    if (!isUsableInput(el)) return false;
-    const r = el.getBoundingClientRect ? el.getBoundingClientRect() : { width: 0, height: 0 };
-    return r.width > 0 && r.height > 0;
-  };
-  const pickBest = (elements) => {
-    const usable = elements.filter(isUsableInput);
-    return usable.find(hasLayoutBox) || usable[0] || null;
-  };
-  const setInputValue = (el, value) => {
-    if (typeof el.focus === "function") el.focus();
-    const proto = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value");
-    if (proto && proto.set) proto.set.call(el, value);
-    else el.value = value;
-    el.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
-    el.dispatchEvent(new Event("change", { bubbles: true, composed: true }));
-  };
-  const enclosingSubmitScopes = (target) => {
-    const scopes = [];
-    if (!target) return scopes;
-    if (target.form) scopes.push(target.form);
-    let root = typeof target.getRootNode === "function" ? target.getRootNode() : null;
-    for (let level = 0; level < 4 && root && root !== document; level++) {
-      scopes.push(root);
-      const host = root.host;
-      if (!host) break;
-      root = typeof host.getRootNode === "function" ? host.getRootNode() : null;
-    }
-    return scopes;
-  };
-  const clickSubmitControl = (target) => {
-    const form = target && target.form ? target.form : null;
-    if (form) {
-      const formBtn = deepQueryAll(form, 'button[type="submit"],input[type="submit"]').find(isUsableInput);
-      if (formBtn) { formBtn.click(); return true; }
-      if (typeof form.requestSubmit === "function") { form.requestSubmit(); return true; }
-      if (typeof form.submit === "function") { form.submit(); return true; }
-    }
-    const submitLabel = /^(log\\s*in|sign\\s*in|submit|continue|next|verify|confirm)$/i;
-    for (const scope of enclosingSubmitScopes(target)) {
-      const directSubmit = deepQueryAll(scope, 'button[type="submit"],input[type="submit"]').find(isUsableInput);
-      if (directSubmit) { directSubmit.click(); return true; }
-      const buttons = deepQueryAll(scope, 'button,[role="button"],mwc-button,ha-button,input[type="button"]');
-      const matched = buttons.find((btn) => {
-        if (!isUsableInput(btn)) return false;
-        const label = (btn.textContent || btn.getAttribute("value") || btn.getAttribute("aria-label") || "").trim();
-        return submitLabel.test(label);
-      });
-      if (matched) {
-        const innerBtn = matched.shadowRoot ? deepQueryAll(matched.shadowRoot, "button")[0] : null;
-        (innerBtn || matched).click();
-        return true;
-      }
-    }
-    return false;
-  };
-`;
-
-/** Builds the CDP page-evaluation script for `browser_snapshot` (traversing open shadow roots). */
-export function buildBrowserSnapshotExpression(maxText = MAX_SNAPSHOT_TEXT): string {
-  return `(() => {
-    ${SHADOW_DOM_HELPERS}
-    const bodyText = (document.body?.innerText || "").trim();
-    const shadowText = deepVisibleText(document.body || document.documentElement, ${maxText});
-    const text = (bodyText.length >= shadowText.length ? bodyText : shadowText).slice(0, ${maxText});
-    const links = deepQueryAll(document, "a[href]").slice(0, 40).map((a) => ({
-      text: (a.textContent || "").trim().slice(0, 120),
-      href: a.href,
-    }));
-    const inputs = deepQueryAll(document, "input,textarea,select").slice(0, 40).map((el) => {
-      const rect = el.getBoundingClientRect();
-      return {
-        tag: el.tagName.toLowerCase(),
-        type: el.getAttribute("type") || "",
-        name: el.getAttribute("name") || "",
-        placeholder: el.getAttribute("placeholder") || "",
-        ariaLabel: el.getAttribute("aria-label") || "",
-        x: Math.round(rect.x + rect.width / 2),
-        y: Math.round(rect.y + rect.height / 2),
-      };
-    });
-    const buttons = deepQueryAll(document, "button,[role=button],input[type=submit],mwc-button,ha-button").slice(0, 40).map((el) => {
-      const rect = el.getBoundingClientRect();
-      return {
-        text: (el.textContent || el.getAttribute("value") || el.getAttribute("aria-label") || "").trim().slice(0, 120),
-        x: Math.round(rect.x + rect.width / 2),
-        y: Math.round(rect.y + rect.height / 2),
-      };
-    });
-    return JSON.stringify({ url: location.href, title: document.title, text, links, inputs, buttons });
-  })()`;
-}
-
-/** Builds the CDP page-evaluation script for `vault_login_fill` (origin-verified, Shadow DOM aware). */
-export function buildFillLoginExpression(input: {
-  expectedOrigins: readonly string[];
-  identifier: string;
-  password: string;
-  submit: boolean;
-}): string {
-  return `((allowed, idVal, pwVal, doSubmit) => {
-    const origin = window.location.origin;
-    if (!allowed.includes(origin)) {
-      return JSON.stringify({ error: "origin_mismatch", origin });
-    }
-    ${SHADOW_DOM_HELPERS}
-    const pwInput = pickBest(deepQueryAll(document, 'input[type="password"]'));
-    const userSelectors = [
-      'input[autocomplete="username"]',
-      'input[autocomplete="email"]',
-      'input[type="email"]',
-      'input[type="tel"]',
-      'input[name*="user" i]',
-      'input[name*="email" i]',
-      'input[name*="login" i]',
-      'input[type="text"]',
-      'input:not([type])',
-    ];
-    let userInput = null;
-    const searchScopes = pwInput && pwInput.form ? [pwInput.form, document] : [document];
-    for (const scope of searchScopes) {
-      for (const sel of userSelectors) {
-        const candidates = deepQueryAll(scope, sel).filter((el) => el !== pwInput);
-        const picked = pickBest(candidates);
-        if (picked) { userInput = picked; break; }
-      }
-      if (userInput) break;
-    }
-    let filledUsername = false;
-    let filledPassword = false;
-    if (userInput) { setInputValue(userInput, idVal); filledUsername = true; }
-    if (pwInput) { setInputValue(pwInput, pwVal); filledPassword = true; }
-    let submitted = false;
-    if (doSubmit && (pwInput || userInput)) {
-      submitted = clickSubmitControl(pwInput || userInput);
-    }
-    return JSON.stringify({ origin, filledUsername, filledPassword, submitted });
-  })(${JSON.stringify(input.expectedOrigins)}, ${JSON.stringify(input.identifier)}, ${JSON.stringify(input.password)}, ${JSON.stringify(input.submit)})`;
-}
-
-/** Builds the CDP page-evaluation script for `vault_totp_fill` (origin-verified, Shadow DOM aware). */
-export function buildFillTotpExpression(input: {
-  expectedOrigins: readonly string[];
-  code: string;
-  submit: boolean;
-}): string {
-  return `((allowed, codeVal, doSubmit) => {
-    const origin = window.location.origin;
-    if (!allowed.includes(origin)) {
-      return JSON.stringify({ error: "origin_mismatch", origin });
-    }
-    ${SHADOW_DOM_HELPERS}
-    const selectors = [
-      'input[autocomplete="one-time-code"]',
-      'input[name*="otp" i]',
-      'input[name*="totp" i]',
-      'input[name*="code" i]',
-      'input[name*="token" i]',
-      'input[inputmode="numeric"]',
-    ];
-    let target = null;
-    for (const sel of selectors) {
-      const picked = pickBest(deepQueryAll(document, sel));
-      if (picked) { target = picked; break; }
-    }
-    if (!target) {
-      const active = deepActiveElement(document);
-      if (active && active.tagName === "INPUT" && isUsableInput(active)) {
-        target = active;
-      }
-    }
-    let filledCode = false;
-    if (target) { setInputValue(target, codeVal); filledCode = true; }
-    let submitted = false;
-    if (doSubmit && target) {
-      submitted = clickSubmitControl(target);
-    }
-    return JSON.stringify({ origin, filledCode, submitted });
-  })(${JSON.stringify(input.expectedOrigins)}, ${JSON.stringify(input.code)}, ${JSON.stringify(input.submit)})`;
-}
-
 export function createNativeComputerService(
   config: ComputerDesktopConfig | undefined,
   options: {
@@ -1123,7 +596,7 @@ export function createNativeComputerService(
 
   async function computerRequest(
     input: ComputerRequest,
-  ): Promise<ComputerStatus | ComputerAttachment> {
+  ): Promise<ComputerStatus | ComputerAttachment | ComputerHandoffResult> {
     switch (input.action) {
       case "status":
         return statusFor(input.actorId);
@@ -1179,15 +652,15 @@ export function createNativeComputerService(
           entry.epoch !== input.epoch ||
           entry.sessionId !== input.sessionId
         ) {
-          return { status: "expired" } as unknown as ComputerStatus;
+          return { status: "expired" };
         }
         entry.settle("declined");
-        return { status: "ok" } as unknown as ComputerStatus;
+        return { status: "ok" };
       }
     }
   }
 
-  function connectComputerDisplay(attachment: ComputerAttachment): WebSocket {
+  function connectComputerDisplay(attachment: ComputerAttachment): TcpRfbBridge {
     if (!config || !configured)
       throw new Conflict("The shared desktop is not configured on this host.");
     const bridge = new TcpRfbBridge("127.0.0.1", config.vncPort);
@@ -1201,6 +674,7 @@ export function createNativeComputerService(
       }
       bridges.add(bridge);
       bridge.once("close", (code: number) => {
+        if (closed) return;
         const current = activeDisplayBridges.get(viewerId);
         current?.delete(bridge);
         if (current && current.size === 0) activeDisplayBridges.delete(viewerId);
@@ -1221,7 +695,7 @@ export function createNativeComputerService(
         disconnectReleaseTimers.set(viewerId, timer);
       });
     }
-    return bridge as unknown as WebSocket;
+    return bridge;
   }
 
   function assertBotControlAllowed() {
@@ -1578,6 +1052,9 @@ export function createNativeComputerService(
     vncReady = false;
     for (const timer of disconnectReleaseTimers.values()) clearTimeout(timer);
     disconnectReleaseTimers.clear();
+    for (const bridges of [...activeDisplayBridges.values()]) {
+      for (const bridge of [...bridges]) bridge.terminate();
+    }
     activeDisplayBridges.clear();
     for (const entry of [...handoffs.values()]) entry.settle("cancelled");
     await serviceScope.close();

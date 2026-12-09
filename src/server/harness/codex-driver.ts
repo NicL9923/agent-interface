@@ -52,10 +52,10 @@ import {
   type JsonRpcRequest,
   type JsonRpcRespond,
 } from "./json-rpc-stdio.js";
+import { createModelCache } from "./model-cache.js";
 import { otherHarnessUser } from "./process-spawn.js";
 
 const execFileAsync = promisify(execFile);
-const DEFAULT_MODEL_CACHE_TTL_MS = 5 * 60_000;
 /** ChatGPT device codes stay valid for 15 minutes. */
 const DEVICE_LOGIN_TTL_MS = 15 * 60_000;
 const API_KEY_PROVIDER = "openai-api";
@@ -305,10 +305,11 @@ export function createCodexDriver(options: CodexDriverOptions = {}): HarnessDriv
     args: withConfigArgs(args, usesApiKey(env) ? API_KEY_PROVIDER_ARGS : []),
     requestTimeoutMs,
   });
-  const modelCacheTtlMs = options.modelCacheTtlMs ?? DEFAULT_MODEL_CACHE_TTL_MS;
   const clock = options.now ?? Date.now;
-  const cachedModels = new Map<string, { at: number; providers: CodexModelProvider[] }>();
-  const pendingModels = new Map<string, Promise<CodexModelProvider[]>>();
+  const modelCache = createModelCache<CodexModelProvider[]>({
+    ttlMs: options.modelCacheTtlMs,
+    now: clock,
+  });
   const keyOf = (ctx?: HarnessAuthContext) => ctx?.cacheKey ?? "";
 
   /** A short-lived app-server for one account, for catalog and auth calls. */
@@ -329,8 +330,8 @@ export function createCodexDriver(options: CodexDriverOptions = {}): HarnessDriv
   }
 
   function knownModel(modelId: string): CodexModel | undefined {
-    for (const entry of cachedModels.values())
-      for (const provider of entry.providers) {
+    for (const providers of modelCache.values())
+      for (const provider of providers) {
         const model = provider.models.find((candidate) => candidate.id === modelId);
         if (model) return model;
       }
@@ -373,54 +374,41 @@ export function createCodexDriver(options: CodexDriverOptions = {}): HarnessDriv
       }
     },
     listModels(ctx) {
-      const key = keyOf(ctx);
-      const cached = cachedModels.get(key);
-      if (modelCacheTtlMs > 0 && cached && clock() - cached.at < modelCacheTtlMs) {
-        return Promise.resolve(cached.providers);
-      }
-      const pending = pendingModels.get(key);
-      if (pending) return pending;
-      const listing = withRpc(ctx, async (rpc): Promise<CodexModelProvider[]> => {
-        const account = object(await rpc.request("account/read", { refreshToken: false }));
-        const authenticated = account.requiresOpenaiAuth === false || account.account != null;
-        const models = new Map<string, CodexModel>();
-        const seenCursors = new Set<string>();
-        let cursor: string | undefined;
-        do {
-          const page = object(await rpc.request("model/list", { cursor, includeHidden: false }));
-          if (!Array.isArray(page.data)) throw new Error("Codex returned an invalid model list");
-          for (const model of objects(page.data).flatMap((model) =>
-            mapModel(model, authenticated),
-          )) {
-            models.set(model.id, model);
-          }
-          cursor = string(page.nextCursor);
-          if (cursor && seenCursors.has(cursor))
-            throw new Error("Codex repeated a model list cursor");
-          if (cursor) seenCursors.add(cursor);
-        } while (cursor);
-        const providers: CodexModelProvider[] = [
-          {
-            id: "codex",
-            name: "Codex",
-            authenticated,
-            ...(authenticated ? {} : { warning: SIGNED_OUT_WARNING }),
-            models: [...models.values()],
-          },
-        ];
-        if (authenticated && modelCacheTtlMs > 0) {
-          cachedModels.set(key, { at: clock(), providers });
-        }
-        return providers;
-      }).finally(() => {
-        pendingModels.delete(key);
-      });
-      pendingModels.set(key, listing);
-      return listing;
+      return modelCache.get(keyOf(ctx), () =>
+        withRpc(ctx, async (rpc) => {
+          const account = object(await rpc.request("account/read", { refreshToken: false }));
+          const authenticated = account.requiresOpenaiAuth === false || account.account != null;
+          const models = new Map<string, CodexModel>();
+          const seenCursors = new Set<string>();
+          let cursor: string | undefined;
+          do {
+            const page = object(await rpc.request("model/list", { cursor, includeHidden: false }));
+            if (!Array.isArray(page.data)) throw new Error("Codex returned an invalid model list");
+            for (const model of objects(page.data).flatMap((model) =>
+              mapModel(model, authenticated),
+            )) {
+              models.set(model.id, model);
+            }
+            cursor = string(page.nextCursor);
+            if (cursor && seenCursors.has(cursor))
+              throw new Error("Codex repeated a model list cursor");
+            if (cursor) seenCursors.add(cursor);
+          } while (cursor);
+          const providers: CodexModelProvider[] = [
+            {
+              id: "codex",
+              name: "Codex",
+              authenticated,
+              ...(authenticated ? {} : { warning: SIGNED_OUT_WARNING }),
+              models: [...models.values()],
+            },
+          ];
+          return { value: providers, cacheable: authenticated };
+        }),
+      );
     },
     invalidateModels(cacheKey) {
-      if (cacheKey === undefined) cachedModels.clear();
-      else cachedModels.delete(cacheKey);
+      modelCache.invalidate(cacheKey);
     },
     auth: {
       status: (ctx) =>
@@ -514,7 +502,7 @@ export function createCodexDriver(options: CodexDriverOptions = {}): HarnessDriv
       },
       async logout(ctx) {
         await withRpc(ctx, (rpc) => rpc.request("account/logout"));
-        cachedModels.delete(keyOf(ctx));
+        modelCache.invalidate(keyOf(ctx));
       },
       validateKey: (key, signal) => checkVendorKey("openai", key, signal),
     },
@@ -660,6 +648,7 @@ class CodexSession implements HarnessSession {
         throw new Error("Codex did not return the active turn");
       // The reply can precede the moment a steer or interrupt can reach the turn.
       readyTimer = setTimeout(() => turn.resolveReady(false), this.#requestTimeoutMs);
+      readyTimer.unref?.();
       if (!(await turn.ready)) throw new Error("Codex did not report that the turn started");
     } catch (error) {
       if (this.#turn === turn) this.#clearTurn(turn);

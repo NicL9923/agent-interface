@@ -7,6 +7,7 @@ import type {
   ComputerAttachment,
   ComputerHandoffResult,
   ComputerStatus,
+  DisplayBridge,
 } from "../shared/computer.js";
 import { apiRoute } from "./api-route.js";
 import { hash, signedIn } from "./auth.js";
@@ -300,7 +301,7 @@ export async function installComputerRoutes(
       const params = handoffParams.parse(req.params);
       if (!visibleTo(store, params.id, signedIn(req).id)) throw assistantNotFoundError();
       requireDesktop();
-      const result = (await runtime.computerRequest!({
+      const result = await runtime.computerRequest!({
         action: "handoff",
         decision: body.decision,
         profile: params.id,
@@ -308,8 +309,12 @@ export async function installComputerRoutes(
         epoch: body.epoch,
         sessionId: body.sessionId,
         ...actor(req),
-      })) as unknown as Partial<ComputerHandoffResult>;
-      if (result?.status !== "ok" && result?.status !== "expired")
+      });
+      if (
+        !result ||
+        !("status" in result) ||
+        (result.status !== "ok" && result.status !== "expired")
+      )
         throw httpError(502, "The desktop service returned an invalid answer for this request");
       return { status: result.status };
     },
@@ -388,7 +393,7 @@ export async function installComputerRoutes(
     (socket, req) => {
       const ticket = req.computerAttachment!,
         check = monitor(socket, ticket.session);
-      let upstream: WebSocket;
+      let upstream: DisplayBridge;
       try {
         upstream = runtime.connectComputerDisplay!(ticket.native!);
       } catch {
@@ -401,7 +406,6 @@ export async function installComputerRoutes(
         bytes = 0;
       let upstreamPaused = false;
       let drainTimer: ReturnType<typeof setInterval> | undefined;
-      const pauseable = upstream as WebSocket & { pause?: () => void; resume?: () => void };
       const clearDrain = () => {
         if (drainTimer) {
           clearInterval(drainTimer);
@@ -409,7 +413,7 @@ export async function installComputerRoutes(
         }
         if (upstreamPaused) {
           upstreamPaused = false;
-          pauseable.resume?.();
+          upstream.resume();
         }
       };
       function stop(code = 1011, reason = "Desktop disconnected") {
@@ -459,9 +463,9 @@ export async function installComputerRoutes(
           return;
         }
         socket.send(data, { binary });
-        if (socket.bufferedAmount > desktopHighWater && !upstreamPaused && pauseable.pause) {
+        if (socket.bufferedAmount > desktopHighWater && !upstreamPaused) {
           upstreamPaused = true;
-          pauseable.pause();
+          upstream.pause();
           drainTimer ??= setInterval(() => {
             if (socket.readyState !== WebSocket.OPEN) {
               clearDrain();
