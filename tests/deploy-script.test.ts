@@ -97,10 +97,14 @@ const { spawnSync } = require("node:child_process");
 const fs = require("node:fs");
 const rest = process.argv.slice(3);
 const env = { ...process.env, PATH: ${JSON.stringify(binDir)} + ${JSON.stringify(delimiter)} + process.env.PATH };
+delete env.SSH_CONNECTION;
+delete env.SSH_CLIENT;
+delete env.SSH2_CLIENT;
+delete env.BASH_ENV;
 const command = rest.join(" ");
 const proc = command.endsWith("bash -s")
-  ? spawnSync("bash", ["-c", command], { input: fs.readFileSync(0, "utf8"), encoding: "utf8", env, stdio: ["pipe", "inherit", "inherit"] })
-  : spawnSync("bash", ["-c", command], { encoding: "utf8", env, stdio: "inherit" });
+  ? spawnSync("bash", ["--norc", "-c", command], { input: fs.readFileSync(0, "utf8"), encoding: "utf8", env, stdio: ["pipe", "inherit", "inherit"] })
+  : spawnSync("bash", ["--norc", "-c", command], { encoding: "utf8", env, stdio: "inherit" });
 process.exit(proc.status ?? 1);
 `,
     );
