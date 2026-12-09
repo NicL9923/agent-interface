@@ -1079,12 +1079,6 @@ describe("MCP tool schema registry and RE2 safety guard", () => {
         expectedReason: /Unicode escape/,
       },
       {
-        label: "hex escape \\x1f",
-        // oxlint-disable-next-line no-control-regex -- intentionally testing RE2 rejection of \x1f
-        regex: /^[^\x1f]+$/,
-        expectedReason: /hex escape/,
-      },
-      {
         label: "positive lookbehind",
         regex: /(?<=a)b/,
         expectedReason: /lookbehind/,
@@ -1129,10 +1123,12 @@ describe("MCP tool schema registry and RE2 safety guard", () => {
       ),
     ).toThrow(/nested_tool[\s\S]*lookahead/);
 
-    // Escaped literal backslashes and character classes containing ?= remain valid.
+    // Escaped literal backslashes, RE2-supported \x hex escapes, and character classes containing ?= remain valid.
     const safe = mcpInputSchema(
       z.strictObject({
         literal: z.string().regex(/^\\u0000$/),
+        // oxlint-disable-next-line no-control-regex -- RE2 supports \x hex escapes
+        hex: z.string().regex(/^[^\x1f]+$/),
         chars: z.string().regex(/^[?=A-Za-z0-9_-]{1,64}$/),
       }),
       "safe_tool",

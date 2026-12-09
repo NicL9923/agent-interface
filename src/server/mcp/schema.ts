@@ -8,7 +8,6 @@ function findRe2IncompatibleConstruct(pattern: string): string | undefined {
     if (ch === "\\") {
       const next = pattern[i + 1];
       if (next === "u") return "JS-only Unicode escape (\\u)";
-      if (next === "x") return "JS-only hex escape (\\x)";
       if (!inCharClass && next !== undefined && next >= "1" && next <= "9") {
         return `backreference (\\${next})`;
       }
@@ -46,7 +45,7 @@ function checkPattern(pattern: string, path: string, toolName?: string): void {
 
 /**
  * Recursively asserts that every regex pattern in a JSON Schema is compatible with RE2 / Go JSON
- * Schema 2020-12 validators (rejecting JS-only `\u`, `\x`, lookarounds, and backreferences).
+ * Schema 2020-12 validators (rejecting JS-only `\u`, lookarounds, and backreferences).
  */
 export function assertRe2SafeJsonSchema(schema: unknown, toolName?: string): void {
   const seen = new WeakSet<object>();

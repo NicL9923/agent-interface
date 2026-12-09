@@ -463,17 +463,13 @@ export function createLaunchPolicy({
    * Resolves the launch target for an interactive turn: honors an explicit override, routes
    * straight to fallback during primary cooldown, or builds the primary target.
    */
-  function resolveInteractiveTarget(
-    bot: ManagedBotRecord,
-    override?: LaunchTarget,
-    primaryDriver?: HarnessDriver,
-  ): LaunchTarget {
+  function resolveInteractiveTarget(bot: ManagedBotRecord, override?: LaunchTarget): LaunchTarget {
     if (override) return override;
     if (isPrimaryInCooldown(bot)) {
       const cooledFallback = resolveFallback(bot);
       if (cooledFallback) return cooledFallback;
     }
-    return resolvePrimary(bot, primaryDriver ? { driver: primaryDriver } : undefined);
+    return resolvePrimary(bot);
   }
 
   /**

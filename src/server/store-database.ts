@@ -667,7 +667,7 @@ export class StoreDatabase {
     if (!managedBotIds.size) return;
     const rows = this.db
       .prepare(
-        "SELECT rowid, id, user_id AS userId, pointer_key AS pointerKey, value FROM saved_items WHERE json_extract(value,'$.kind')='session' ORDER BY rowid ASC",
+        "SELECT rowid, id, user_id AS userId, pointer_key AS pointerKey, value FROM saved_items WHERE json_valid(value) AND json_extract(value,'$.kind')='session' ORDER BY rowid ASC",
       )
       .all() as {
       rowid: number;

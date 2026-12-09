@@ -306,7 +306,7 @@ private typealias Check = @MainActor (Data) throws -> Void
     "vault": check(ProfileVault.self) {
       XCTAssertEqual($0.items.first?.hasOtp, true)
       XCTAssertEqual($0.sources.map(\.name), ["local"])
-      if let secret = $0.secrets?.first { XCTAssertFalse(secret.id.isEmpty) }
+      XCTAssertEqual($0.secrets?.first?.serverId, "sec-grocer")
     },
     "vault-login-add": check(AddedVaultLogin.self) { XCTAssertEqual($0.id, "login-new") },
     "vault-login-remove": check(RemovedVaultLogin.self) { XCTAssertTrue($0.removed) },

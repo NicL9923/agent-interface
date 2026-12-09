@@ -470,6 +470,11 @@ describe("canonical saved_items migration", () => {
       title: "Hermes reply",
       createdAt: "2026-10-01T08:00:00.000Z",
     });
+    // Malformed JSON row must not crash startup normalization.
+    first.accounts.user({ id: "corrupt-user", name: "Corrupt", email: "corrupt@example.test" });
+    first.db
+      .prepare("INSERT INTO saved_items(id,user_id,pointer_key,value) VALUES(?,?,?,?)")
+      .run("corrupt-row", "corrupt-user", "corrupt-key", "{not-valid-json");
     first.close();
     stores.pop();
 
