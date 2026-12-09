@@ -44,6 +44,10 @@ import {
   otherHarnessUser,
   spawnHarnessProcess,
 } from "./process-spawn.js";
+import { createJsonlFramer } from "./jsonl-framer.js";
+import { createModelCache } from "./model-cache.js";
+
+export { createJsonlFramer as createClaudeJsonlFramer } from "./jsonl-framer.js";
 
 /** One entry of the bundled Claude catalog. `minVersion` is the oldest CLI that serves it. */
 export interface ClaudeCatalogModel {
@@ -126,42 +130,6 @@ const STREAM_ARGS = [
 /** Linux caps one argv string at 128 KiB; longer prompts go through a file. */
 const INLINE_SYSTEM_PROMPT_LIMIT = 64 * 1024;
 const STDERR_TAIL_LIMIT = 4096;
-const DEFAULT_MODEL_CACHE_TTL_MS = 5 * 60_000;
-/** Claude tool outputs can carry base64 images; bound one record so a runaway line cannot exhaust memory. */
-const MAX_RECORD_CHARS = 64 * 1024 * 1024;
-
-/**
- * Splits stream-json records strictly on LF (stripping optional CR), never on U+2028/U+2029 which
- * are valid unescaped characters inside JSON strings and would be split by `node:readline`.
- */
-export function createClaudeJsonlFramer(maxRecordChars = MAX_RECORD_CHARS) {
-  let buffer = "";
-  let dropping = false;
-  return (chunk: string): string[] => {
-    const lines: string[] = [];
-    let start = 0;
-    while (start < chunk.length) {
-      const newline = chunk.indexOf("\n", start);
-      const end = newline < 0 ? chunk.length : newline;
-      if (!dropping) {
-        if (buffer.length + end - start > maxRecordChars) {
-          buffer = "";
-          dropping = true;
-        } else {
-          buffer += chunk.slice(start, end);
-        }
-      }
-      if (newline < 0) break;
-      if (!dropping && buffer.length > 0) {
-        lines.push(buffer.endsWith("\r") ? buffer.slice(0, -1) : buffer);
-      }
-      buffer = "";
-      dropping = false;
-      start = newline + 1;
-    }
-    return lines;
-  };
-}
 
 /** WildBots reasoning levels mapped onto `claude --effort` (low, medium, high, xhigh, max). */
 const EFFORT_BY_REASONING: Record<string, string> = {
@@ -193,12 +161,12 @@ export function createClaudeDriver(options: ClaudeDriverOptions = {}): HarnessDr
   const prefixArgs = options.args ?? [];
   const catalog = options.models ?? CLAUDE_MODEL_CATALOG;
   const getuid = options.getuid ?? (() => process.getuid?.());
-  const modelCacheTtlMs = options.modelCacheTtlMs ?? DEFAULT_MODEL_CACHE_TTL_MS;
   const probeTimeoutMs = options.probeTimeoutMs ?? 10_000;
-  const clock = options.now ?? Date.now;
   let probed: Promise<HarnessProbeResult> | undefined;
-  const cachedModels = new Map<string, { at: number; providers: ModelProvider[] }>();
-  const pendingModels = new Map<string, Promise<ModelProvider[]>>();
+  const modelCache = createModelCache<ModelProvider[]>({
+    ttlMs: options.modelCacheTtlMs,
+    now: options.now,
+  });
 
   const baseEnv = (ctx?: Pick<HarnessAuthContext, "env" | "unsetEnv">): NodeJS.ProcessEnv =>
     launchEnvironment({ ...process.env, ...options.env }, ctx?.env, ctx?.unsetEnv);
@@ -284,14 +252,7 @@ export function createClaudeDriver(options: ClaudeDriverOptions = {}): HarnessDr
     capabilities: CAPABILITIES,
     probe: () => runProbe(true),
     listModels(ctx): Promise<ModelProvider[]> {
-      const key = ctx?.cacheKey ?? "";
-      const cached = cachedModels.get(key);
-      if (modelCacheTtlMs > 0 && cached && clock() - cached.at < modelCacheTtlMs) {
-        return Promise.resolve(cached.providers);
-      }
-      const pending = pendingModels.get(key);
-      if (pending) return pending;
-      const listing = (async () => {
+      return modelCache.get(ctx?.cacheKey ?? "", async () => {
         const [status, auth] = await Promise.all([runProbe(false), authStatus(ctx)]);
         const authenticated = auth.state === "connected";
         const warnings: string[] = [];
@@ -320,19 +281,11 @@ export function createClaudeDriver(options: ClaudeDriverOptions = {}): HarnessDr
             models,
           },
         ];
-        if (status.available && authenticated && modelCacheTtlMs > 0) {
-          cachedModels.set(key, { at: clock(), providers });
-        }
-        return providers;
-      })().finally(() => {
-        pendingModels.delete(key);
+        return { value: providers, cacheable: status.available && authenticated };
       });
-      pendingModels.set(key, listing);
-      return listing;
     },
     invalidateModels(cacheKey) {
-      if (cacheKey === undefined) cachedModels.clear();
-      else cachedModels.delete(cacheKey);
+      modelCache.invalidate(cacheKey);
     },
     auth: {
       status: authStatus,
@@ -356,7 +309,7 @@ export function createClaudeDriver(options: ClaudeDriverOptions = {}): HarnessDr
           baseEnv(ctx),
           probeTimeoutMs,
         );
-        cachedModels.delete(ctx.cacheKey ?? "");
+        modelCache.invalidate(ctx.cacheKey ?? "");
         if (result.error) throw new Error(result.error);
       },
       validateKey: (key, signal) => checkVendorKey("anthropic", key, signal),
@@ -610,7 +563,7 @@ class ClaudeSession implements HarnessSession {
     });
     if (child.stdout) {
       const decoder = new StringDecoder("utf8");
-      const frame = createClaudeJsonlFramer();
+      const frame = createJsonlFramer();
       const handleText = (text: string) => {
         for (const line of frame(text)) this.onLine(line);
       };
@@ -622,10 +575,12 @@ class ClaudeSession implements HarnessSession {
 
     // The SDK's initialize handshake proves the CLI is alive and speaking stream-json.
     try {
-      await withTimeout(
-        this.request({ subtype: "initialize" }),
-        this.ctx.startupTimeoutMs,
-        "Claude Code did not answer the initialize request",
+      await this.request(
+        { subtype: "initialize" },
+        {
+          ms: this.ctx.startupTimeoutMs,
+          message: "Claude Code did not answer the initialize request",
+        },
       );
     } catch (error) {
       await this.terminate();
@@ -690,15 +645,22 @@ class ClaudeSession implements HarnessSession {
     });
   }
 
+  /** Number of in-flight control requests awaiting a CLI response (for diagnostics and tests). */
+  get pendingControlCount(): number {
+    return this.pendingControls.size;
+  }
+
   async interrupt(turnId?: string): Promise<void> {
     const turn = this.turn;
     if (!turn || (turnId && turnId !== turn.id) || this.exited) return;
     turn.interrupted = true;
     try {
-      await withTimeout(
-        this.request({ subtype: "interrupt" }),
-        this.ctx.interruptTimeoutMs,
-        "Claude Code did not acknowledge the interrupt",
+      await this.request(
+        { subtype: "interrupt" },
+        {
+          ms: this.ctx.interruptTimeoutMs,
+          message: "Claude Code did not acknowledge the interrupt",
+        },
       );
     } catch {
       if (!this.exited) this.child.kill("SIGINT");
@@ -752,6 +714,7 @@ class ClaudeSession implements HarnessSession {
     let timer: NodeJS.Timeout | undefined;
     const timedOut = new Promise<false>((resolve) => {
       timer = setTimeout(() => resolve(false), ms);
+      timer.unref?.();
     });
     const result = await Promise.race([this.exitPromise.then(() => true as const), timedOut]);
     clearTimeout(timer);
@@ -1039,14 +1002,25 @@ class ClaudeSession implements HarnessSession {
     return windows.size > 0 ? Math.max(...windows.values()) : undefined;
   }
 
-  private request(request: Record<string, unknown>): Promise<unknown> {
+  private request(
+    request: Record<string, unknown>,
+    timeout?: { ms: number; message: string },
+  ): Promise<unknown> {
     if (this.exited) return Promise.reject(new Error("Claude Code session is closed."));
     const requestId = randomUUID();
     const response = new Promise<unknown>((resolve, reject) => {
       this.pendingControls.set(requestId, { resolve, reject });
     });
-    this.write({ type: "control_request", request_id: requestId, request });
-    return response;
+    try {
+      this.write({ type: "control_request", request_id: requestId, request });
+    } catch (error) {
+      this.pendingControls.delete(requestId);
+      return Promise.reject(error instanceof Error ? error : new Error(String(error)));
+    }
+    if (!timeout) return response;
+    return withTimeout(response, timeout.ms, timeout.message, () => {
+      this.pendingControls.delete(requestId);
+    });
   }
 
   private respond(requestId: string, response: Record<string, unknown>): void {
@@ -1259,10 +1233,19 @@ function toolResultText(content: unknown): string {
     .join("\n");
 }
 
-function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
+function withTimeout<T>(
+  promise: Promise<T>,
+  ms: number,
+  message: string,
+  onTimeout?: () => void,
+): Promise<T> {
   let timer: NodeJS.Timeout | undefined;
   const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error(`${message} within ${ms} ms`)), ms);
+    timer = setTimeout(() => {
+      onTimeout?.();
+      reject(new Error(`${message} within ${ms} ms`));
+    }, ms);
+    timer.unref?.();
   });
   return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
 }

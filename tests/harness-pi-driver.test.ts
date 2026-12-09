@@ -12,9 +12,11 @@ import type {
 } from "../src/server/harness/driver.js";
 import {
   createPiDriver,
+  DEFAULT_RUN_ONCE_MAX_BYTES,
   PI_BRIDGE_EXTENSION_SOURCE,
   PI_MCP_CONFIG_ENV,
   piThinkingLevel,
+  runOnce,
   type PiDriverOptions,
 } from "../src/server/harness/pi-driver.js";
 import { createWildbotsMcpServer } from "../src/server/mcp/wildbots-mcp.js";
@@ -700,5 +702,98 @@ describe("close", () => {
     expect(a.events.at(-1)).toMatchObject({ type: "session.closed", unexpected: false });
     expect(b.events.at(-1)).toMatchObject({ type: "session.closed", unexpected: false });
     expect(await bridgeDirs()).toEqual([]);
+  });
+});
+
+describe("listModels caching and runOnce bounds", () => {
+  it("caches listModels for modelCacheTtlMs, dedupes concurrent calls, isolates cacheKey, and skips caching fallbacks", async () => {
+    let clock = 1_000;
+    const d = driver({}, { modelCacheTtlMs: 60_000, now: () => clock });
+    const [first, concurrent] = await Promise.all([d.listModels(), d.listModels()]);
+    expect(concurrent).toBe(first);
+    expect(await commands("get_available_models")).toHaveLength(1);
+
+    clock += 59_999;
+    expect(await d.listModels()).toBe(first);
+    expect(await commands("get_available_models")).toHaveLength(1);
+
+    // Distinct cacheKey does not share cache with the default entry; invalidating it leaves default warm.
+    await d.listModels({ cacheKey: "acct-2" });
+    expect(await commands("get_available_models")).toHaveLength(2);
+    d.invalidateModels?.("acct-2");
+    expect(await d.listModels()).toBe(first);
+    expect(await commands("get_available_models")).toHaveLength(2);
+
+    // Advancing past TTL triggers a fresh RPC call.
+    clock += 1;
+    const refreshed = await d.listModels();
+    expect(refreshed).toEqual(first);
+    expect(await commands("get_available_models")).toHaveLength(3);
+
+    // Failed RPC fallback responses must not be cached.
+    const failing = driver(
+      { PI_MOCK_MODELS: "fail" },
+      { modelCacheTtlMs: 60_000, now: () => clock },
+    );
+    const failA = await failing.listModels();
+    const failB = await failing.listModels();
+    expect(failA[0]?.authenticated).toBe(false);
+    expect(failB[0]?.authenticated).toBe(false);
+    expect(await commands("get_available_models")).toHaveLength(5);
+  });
+
+  it("caps runOnce stdout and stderr byte output and rejects oversized --version output", async () => {
+    // Within-limit output preserves multi-byte UTF-8 cleanly.
+    const ok = await runOnce(
+      process.execPath,
+      ["-e", 'process.stdout.write("héllo 🤠"); process.stderr.write("warn");'],
+      process.env,
+      2_000,
+      64,
+    );
+    expect(ok).toEqual({ kind: "exit", code: 0, stdout: "héllo 🤠", stderr: "warn" });
+
+    // Oversized stdout trips ERR_CHILD_PROCESS_STDIO_MAXBUFFER and kills the child.
+    const stdoutOverflow = await runOnce(
+      process.execPath,
+      ["-e", 'process.stdout.write("a".repeat(200));'],
+      process.env,
+      2_000,
+      64,
+    );
+    expect(stdoutOverflow.kind).toBe("error");
+    if (stdoutOverflow.kind === "error") {
+      expect(stdoutOverflow.error.code).toBe("ERR_CHILD_PROCESS_STDIO_MAXBUFFER");
+      expect(stdoutOverflow.error.message).toContain("stdout exceeded 64 bytes");
+    }
+
+    // Oversized stderr also trips ERR_CHILD_PROCESS_STDIO_MAXBUFFER.
+    const stderrOverflow = await runOnce(
+      process.execPath,
+      ["-e", 'process.stderr.write("e".repeat(200));'],
+      process.env,
+      2_000,
+      64,
+    );
+    expect(stderrOverflow.kind).toBe("error");
+    if (stderrOverflow.kind === "error") {
+      expect(stderrOverflow.error.code).toBe("ERR_CHILD_PROCESS_STDIO_MAXBUFFER");
+      expect(stderrOverflow.error.message).toContain("stderr exceeded 64 bytes");
+    }
+
+    // End-to-end probe() fails cleanly when --version floods beyond DEFAULT_RUN_ONCE_MAX_BYTES.
+    const noisyScript = path.join(dir, "noisy-pi.mjs");
+    await writeFile(
+      noisyScript,
+      `process.stdout.write("x".repeat(${DEFAULT_RUN_ONCE_MAX_BYTES + 1024}));\n`,
+    );
+    const noisyDriver = createPiDriver({
+      command: process.execPath,
+      args: [noisyScript],
+      probeTimeoutMs: 2_000,
+    });
+    const probed = await noisyDriver.probe();
+    expect(probed.available).toBe(false);
+    expect(probed.reason).toContain("exceeded the size limit");
   });
 });

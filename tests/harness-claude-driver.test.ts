@@ -693,4 +693,71 @@ describe("MCP config and shutdown", () => {
       { type: "session.closed", reason: "closed", unexpected: false },
     ]);
   });
+
+  it("clears pendingControls when control_request write throws or times out", async () => {
+    // 1) Write throw path: close() ends stdin while the child is still waiting on a turn,
+    //    so a concurrent interrupt() hits stdin.writableEnded inside this.write(...) before exit.
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => unhandled.push(reason);
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      const writeSession = await driver(
+        { CLAUDE_MOCK_IGNORE_SIGTERM: "1" },
+        { closeGraceMs: 150, killGraceMs: 100, interruptTimeoutMs: 500 },
+      ).openSession(spec());
+      const writeEvents: HarnessEvent[] = [];
+      writeSession.events((event) => writeEvents.push(event));
+      await writeSession.startTurn({ turnId: "t-write", text: "wait" });
+      await until(writeEvents, "text.delta");
+
+      const closing = writeSession.close();
+      await writeSession.interrupt("t-write");
+      expect((writeSession as unknown as { pendingControlCount: number }).pendingControlCount).toBe(
+        0,
+      );
+      await closing;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+    }
+
+    // 2) Timeout path: a CLI that answers initialize but ignores interrupt control requests and
+    //    SIGINT causes withTimeout to expire while the session remains alive.
+    const silentInterruptPath = join(dir, "silent-interrupt.cjs");
+    writeFileSync(
+      silentInterruptPath,
+      `
+      const { createInterface } = require("node:readline");
+      process.on("SIGINT", () => {});
+      const keepAlive = setInterval(() => {}, 1000);
+      const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+      rl.on("line", (line) => {
+        if (!line.trim()) return;
+        const frame = JSON.parse(line);
+        if (frame.type === "control_request" && frame.request?.subtype === "initialize") {
+          process.stdout.write(JSON.stringify({
+            type: "control_response",
+            response: { subtype: "success", request_id: frame.request_id, response: {} },
+          }) + "\\n");
+        }
+      });
+      rl.on("close", () => { clearInterval(keepAlive); process.exit(0); });
+    `,
+    );
+    const timeoutSession = await createClaudeDriver({
+      command: process.execPath,
+      args: [silentInterruptPath],
+      interruptTimeoutMs: 50,
+      closeGraceMs: 200,
+      killGraceMs: 200,
+    }).openSession(spec());
+    open.push(timeoutSession);
+    await timeoutSession.startTurn({ turnId: "t-timeout", text: "hang" });
+    await timeoutSession.interrupt("t-timeout");
+    expect((timeoutSession as unknown as { pendingControlCount: number }).pendingControlCount).toBe(
+      0,
+    );
+    await timeoutSession.close();
+  });
 });

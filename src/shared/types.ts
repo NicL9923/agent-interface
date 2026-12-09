@@ -17,6 +17,8 @@ import type {
   ComputerStatus,
   ComputerAttachment,
   ComputerHandoff,
+  ComputerHandoffResult,
+  DisplayBridge,
 } from "./computer.js";
 import type { SecureRequest, VaultRequest, VaultResponse } from "./vault.js";
 import type { GroupRequest, GroupResponse, RoutineOutput, RoutineResult } from "./collaboration.js";
@@ -694,8 +696,10 @@ export interface Runtime {
   ) => Promise<{ data: Buffer; mime: string; provider?: string }>;
   experienceRequest?: ExperienceRequester;
   vaultRequest?: (input: VaultRequest) => Promise<VaultResponse>;
-  computerRequest?: (input: ComputerRequest) => Promise<ComputerStatus | ComputerAttachment>;
-  connectComputerDisplay?: (attachment: ComputerAttachment) => import("ws").WebSocket;
+  computerRequest?: (
+    input: ComputerRequest,
+  ) => Promise<ComputerStatus | ComputerAttachment | ComputerHandoffResult>;
+  connectComputerDisplay?: (attachment: ComputerAttachment) => DisplayBridge;
   inferenceSettings?: (
     botId: string,
     update?: InferenceSettingsUpdate,

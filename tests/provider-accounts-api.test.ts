@@ -607,3 +607,55 @@ it("lets only admins point at a server key variable that looks like a key and is
   const missing = await create(s, s.admin, { ...payload, envVar: "ABSENT_OPENAI_API_KEY" });
   expect(missing.json().account).toMatchObject({ state: "unavailable" });
 });
+
+it("does not evict a newer in-flight probe when a superseded probe rejects late", async () => {
+  const workspaceRoot = mkdtempSync(join(tmpdir(), "provider-accounts-race-"));
+  cleanups.push(() => rmSync(workspaceRoot, { recursive: true, force: true }));
+  const store = new Store(":memory:");
+  cleanups.push(() => store.close());
+
+  const probes: Array<{
+    resolve: (result: { available: boolean; version?: string }) => void;
+    reject: (error: Error) => void;
+  }> = [];
+  const codex = fakeCodex();
+  codex.driver.probe = vi.fn(
+    () =>
+      new Promise<{ available: boolean; version?: string }>((resolve, reject) => {
+        probes.push({ resolve, reject });
+      }),
+  );
+
+  const service = createProviderAccounts({
+    store,
+    drivers: { codex: codex.driver },
+    workspaceRoot,
+    now: () => 1_000_000,
+    probeTtlMs: 60_000,
+    probeTimeoutMs: 5_000,
+  });
+  const actor = { userId: "one", canManageHousehold: false };
+
+  // First overview starts probe #1.
+  const firstOverview = service.listOverview(actor);
+  await vi.waitFor(() => expect(probes).toHaveLength(1));
+
+  // An explicit refresh supersedes probe #1 with probe #2 while probe #1 is still in flight.
+  const secondOverview = service.listOverview(actor, { refresh: true });
+  await vi.waitFor(() => expect(probes).toHaveLength(2));
+
+  // Probe #1 rejects late; it must not evict probe #2 from the cache.
+  probes[0]!.reject(new Error("stale probe failed"));
+  await firstOverview;
+
+  // A third overview must coalesce onto in-flight probe #2 instead of starting probe #3.
+  const thirdOverview = service.listOverview(actor);
+  await Promise.resolve();
+  expect(probes).toHaveLength(2);
+
+  probes[1]!.resolve({ available: true, version: "0.172.0" });
+  const [second, third] = await Promise.all([secondOverview, thirdOverview]);
+  expect(second.methods[0]).toMatchObject({ cliAvailable: true, cliVersion: "0.172.0" });
+  expect(third.methods[0]).toMatchObject({ cliAvailable: true, cliVersion: "0.172.0" });
+  expect(probes).toHaveLength(2);
+});
