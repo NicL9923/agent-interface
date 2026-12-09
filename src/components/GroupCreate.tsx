@@ -43,6 +43,7 @@ export function GroupCreate({
   // A saved request is already kept, so only a form being filled in holds something to lose.
   const unsaved = !saved && (name.trim() !== "" || members.length > 0);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
+  const showingConfirmDiscard = confirmDiscard && unsaved;
   const keepEditing = useRef<HTMLButtonElement>(null);
   const dialog = useRef<HTMLDialogElement>(null);
   const requestClose = () => (unsaved ? setConfirmDiscard(true) : onClose());
@@ -54,17 +55,14 @@ export function GroupCreate({
     setConfirmDiscard(true);
   });
   useEffect(() => {
-    if (confirmDiscard) {
+    if (showingConfirmDiscard) {
       keepEditing.current?.focus();
       return;
     }
     const kept = stay.current;
     stay.current = null;
     kept?.();
-  }, [confirmDiscard]);
-  useEffect(() => {
-    if (!unsaved) setConfirmDiscard(false);
-  }, [unsaved]);
+  }, [showingConfirmDiscard]);
   const create = () => {
     const input = saved || { requestId: crypto.randomUUID(), name: name.trim(), botIds: members };
     return action.run(
@@ -117,7 +115,7 @@ export function GroupCreate({
         }}
       >
         {error && <FormMessage tone="error">{error}</FormMessage>}
-        {confirmDiscard && (
+        {showingConfirmDiscard && (
           <div className="capability-note" role="alert">
             <p>Discard your unsaved changes?</p>
             <div className="actions">

@@ -50,15 +50,14 @@ const subscribe = (listener: () => void) => {
 export function useStreamsDown(names: readonly string[], afterMs: number) {
   useSyncExternalStore(subscribe, () => version);
   const since = downSince(names);
-  const [, wake] = useState(0);
+  const [elapsedFor, setElapsedFor] = useState<number | null>(null);
   useEffect(() => {
     if (since === undefined) return;
-    const wait = since + afterMs - Date.now();
-    if (wait <= 0) return;
-    const timer = setTimeout(() => wake((count) => count + 1), wait);
+    const wait = Math.max(0, since + afterMs - Date.now());
+    const timer = setTimeout(() => setElapsedFor(since), wait);
     return () => clearTimeout(timer);
   }, [since, afterMs]);
-  return since !== undefined && Date.now() - since >= afterMs;
+  return since !== undefined && (afterMs <= 0 || elapsedFor === since);
 }
 
 /** Forgets every stream, as a test's fresh page would. */

@@ -51,8 +51,7 @@ export function OutputsPanel({
   const [refreshTick, setRefreshTick] = useState(0);
   const [items, setItems] = useState<DeliverableItem[]>([]);
   const [selectedId, setSelectedId] = useState<string>("");
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState("");
+  const [settled, setSettled] = useState<{ key: string; error: string } | null>(null);
 
   useEffect(() => {
     const url = new URL(location.href);
@@ -63,23 +62,24 @@ export function OutputsPanel({
   }, [kind]);
 
   useEffect(() => {
-    if (!query.trim()) {
-      setDebouncedQuery("");
-      return;
-    }
-    const timer = setTimeout(() => setDebouncedQuery(query.trim()), 300);
+    const trimmed = query.trim();
+    if (!trimmed) return;
+    const timer = setTimeout(() => setDebouncedQuery(trimmed), 300);
     return () => clearTimeout(timer);
   }, [query]);
 
+  const effectiveQuery = query.trim() ? debouncedQuery : "";
+  const requestKey = `${kind}\0${botId}\0${effectiveQuery}\0${refreshTick}`;
+  const loading = settled?.key !== requestKey;
+  const error = settled?.key === requestKey ? settled.error : "";
+
   useEffect(() => {
     const controller = new AbortController();
-    setLoading(true);
-    setError("");
     void request("GET /deliverables", {
       query: {
         kind,
         ...(botId ? { botId } : {}),
-        ...(debouncedQuery ? { q: debouncedQuery } : {}),
+        ...(effectiveQuery ? { q: effectiveQuery } : {}),
       },
       signal: controller.signal,
     })
@@ -88,16 +88,17 @@ export function OutputsPanel({
         setSelectedId((current) =>
           res.items.some((item) => item.id === current) ? current : (res.items[0]?.id ?? ""),
         );
+        setSettled({ key: requestKey, error: "" });
       })
       .catch((err: unknown) => {
         if (controller.signal.aborted) return;
-        setError(err instanceof Error ? err.message : "Could not load outputs.");
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) setLoading(false);
+        setSettled({
+          key: requestKey,
+          error: err instanceof Error ? err.message : "Could not load outputs.",
+        });
       });
     return () => controller.abort();
-  }, [kind, botId, debouncedQuery, refreshTick]);
+  }, [kind, botId, effectiveQuery, refreshTick, requestKey]);
 
   const selected = items.find((item) => item.id === selectedId) ?? items[0];
   const filtered = kind !== "all" || Boolean(botId) || Boolean(query.trim());

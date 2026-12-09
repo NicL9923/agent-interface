@@ -645,22 +645,25 @@ function TextPreview({ file, url }: { file: FileRef; url: string }) {
   const markdown = isMarkdownArtifact(file);
   const language = artifactLanguage(file);
   const [mode, setMode] = useState<"preview" | "source">(markdown ? "preview" : "source");
-  const [html, setHtml] = useState<string | null>(null);
+  const [highlighted, setHighlighted] = useState<{ key: string; html: string | null } | null>(null);
   const [copied, setCopied] = useState(false);
   const [copyStatus, setCopyStatus] = useState("");
   const copyTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const text = preview.data?.text ?? "";
+  const canHighlight = Boolean(
+    preview.data && language && text && !(markdown && mode === "preview"),
+  );
+  const highlightKey = canHighlight ? `${language}\0${text}` : "";
+  const html = canHighlight && highlighted?.key === highlightKey ? highlighted.html : null;
 
   useEffect(() => () => clearTimeout(copyTimer.current), []);
   useEffect(() => {
-    if (!preview.data || !language || !text || (markdown && mode === "preview")) {
-      setHtml(null);
-      return;
-    }
+    if (!canHighlight || !language) return;
     const controller = new AbortController();
     loadCodeHighlighter().then(
       (module) => {
-        if (!controller.signal.aborted) setHtml(module.highlight(text, language));
+        if (!controller.signal.aborted)
+          setHighlighted({ key: highlightKey, html: module.highlight(text, language) });
       },
       () => {
         /* Plain text still reads fine. */
@@ -669,7 +672,7 @@ function TextPreview({ file, url }: { file: FileRef; url: string }) {
     return () => {
       controller.abort();
     };
-  }, [preview.data, text, language, markdown, mode]);
+  }, [canHighlight, highlightKey, text, language]);
 
   async function copy() {
     try {

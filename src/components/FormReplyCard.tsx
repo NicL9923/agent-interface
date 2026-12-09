@@ -1,4 +1,4 @@
-import { useContext, useEffect, useId, useRef, useState } from "react";
+import { useContext, useEffect, useId, useInsertionEffect, useRef, useState } from "react";
 import { ApiError, request } from "../client-api";
 import { MAX_MESSAGE_TEXT } from "../shared/api";
 import { fieldEntry, formAnswerText, formProblems, formStart } from "../shared/reply-cards";
@@ -200,7 +200,9 @@ export function FormReplyCard({
   const inFlight = useRef(false);
   const formId = useId();
   const cardRef = useRef(card);
-  cardRef.current = card;
+  useInsertionEffect(() => {
+    cardRef.current = card;
+  });
   const cardId = card.id;
   const save = useStableCallback((next: Saved, change: Change = {}) => {
     const record = nextRecord(readSaved(key), next, change);

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import type { RuntimeStatus } from "../shared/types";
 import { Avatar } from "./Avatar";
 import { Icon } from "./Icon";
@@ -263,24 +263,28 @@ export function ConnectionAnnouncer({
   recoveries?: number;
 }) {
   const news = shown ? spoken(connectionCopy({ ...state, hasDraft: false })) : "";
-  const said = useRef({ news: "", text: "" });
-  if (said.current.news !== news)
-    said.current = { news, text: shown ? spoken(connectionCopy(state)) : "" };
+  const [said, setSaid] = useState(() => ({
+    news,
+    text: shown ? spoken(connectionCopy(state)) : "",
+  }));
+  if (said.news !== news) {
+    setSaid({ news, text: shown ? spoken(connectionCopy(state)) : "" });
+  }
   const [restored, setRestored] = useState("");
-  const clear = useRef<ReturnType<typeof setTimeout>>(undefined);
-  const counted = useRef(recoveries);
+  const [counted, setCounted] = useState(recoveries);
+  if (recoveries !== counted) {
+    setCounted(recoveries);
+    if (recoveries > counted && !shown) setRestored("Connected again.");
+  }
+  if (shown && restored) setRestored("");
   useEffect(() => {
-    const recovered = recoveries > counted.current;
-    counted.current = recoveries;
-    if (!recovered && !shown) return;
-    clearTimeout(clear.current);
-    setRestored(shown ? "" : "Connected again.");
-    if (!shown) clear.current = setTimeout(() => setRestored(""), RESTORED_MS);
-  }, [shown, recoveries]);
-  useEffect(() => () => clearTimeout(clear.current), []);
+    if (!restored) return;
+    const timer = setTimeout(() => setRestored(""), RESTORED_MS);
+    return () => clearTimeout(timer);
+  }, [restored]);
   return (
     <p className="sr-only" role="status" data-connection-announcer="">
-      {shown ? said.current.text : restored}
+      {shown ? said.text : restored}
     </p>
   );
 }

@@ -13,6 +13,8 @@ export type Outage = {
 
 type State = {
   scope: string;
+  down: boolean;
+  definite: boolean;
   shown: boolean;
   lasting: boolean;
   recoveries: number;
@@ -26,38 +28,48 @@ type State = {
 export function useOutage(down: boolean, definite = false, scope = ""): Outage {
   const [state, setState] = useState<State>({
     scope,
+    down,
+    definite,
     shown: down && definite,
     lasting: down && definite,
     recoveries: 0,
   });
 
-  useEffect(() => {
+  if (state.scope !== scope || state.down !== down || state.definite !== definite) {
+    const sameScope = state.scope === scope;
     if (!down) {
-      setState((prev) => {
-        const recovered = prev.scope === scope && prev.shown;
-        if (!prev.shown && !prev.lasting && prev.scope === scope) return prev;
-        return {
-          scope,
-          shown: false,
-          lasting: false,
-          recoveries: recovered ? prev.recoveries + 1 : prev.recoveries,
-        };
+      const recovered = sameScope && state.shown;
+      setState({
+        scope,
+        down,
+        definite,
+        shown: false,
+        lasting: false,
+        recoveries: recovered ? state.recoveries + 1 : state.recoveries,
       });
-      return;
+    } else if (definite) {
+      setState({
+        ...state,
+        scope,
+        down,
+        definite,
+        shown: true,
+        lasting: true,
+      });
+    } else {
+      setState({
+        ...state,
+        scope,
+        down,
+        definite,
+        shown: sameScope ? state.shown : false,
+        lasting: sameScope ? state.lasting : false,
+      });
     }
+  }
 
-    if (definite) {
-      setState((prev) =>
-        prev.scope === scope && prev.shown && prev.lasting
-          ? prev
-          : { ...prev, scope, shown: true, lasting: true },
-      );
-      return;
-    }
-
-    setState((prev) =>
-      prev.scope === scope ? prev : { ...prev, scope, shown: false, lasting: false },
-    );
+  useEffect(() => {
+    if (!down || definite) return;
 
     const showTimer = setTimeout(() => {
       setState((prev) => ({ ...prev, scope, shown: true }));

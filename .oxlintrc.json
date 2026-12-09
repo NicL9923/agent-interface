@@ -22,6 +22,7 @@
         "allowShortCircuit": true
       }
     ],
+    "no-empty": ["error", { "allowEmptyCatch": false }],
     "unicorn/no-useless-spread": "off",
     "unicorn/no-new-array": "off",
     "typescript/no-floating-promises": "error",
@@ -37,12 +38,22 @@
     "react/use-memo": "error",
     "react/error-boundaries": "error",
     "react/static-components": "error",
-    "react/refs": "off",
-    "react/set-state-in-effect": "off",
-    "react/immutability": "off",
-    "react/purity": "off"
+    "react/refs": "error",
+    "react/set-state-in-effect": "error",
+    "react/immutability": "error",
+    "react/purity": "error"
   },
   "overrides": [
+    {
+      "files": [
+        "src/app/render-cache.ts",
+        "src/app/transcript-window.ts",
+        "src/app/use-saved-messages.ts"
+      ],
+      "rules": {
+        "react/refs": "off"
+      }
+    },
     {
       "files": ["tests/**"],
       "rules": {

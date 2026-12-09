@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useInsertionEffect, useRef, useState } from "react";
 import type { Bootstrap, Preferences, PreferencesPatch } from "../shared/types";
 import {
   AccountChanged,
@@ -11,6 +11,7 @@ import { preferenceQueue, type PreferenceField } from "./preference-queue";
 import { prefetchLinkedChat, settleLinkedChat } from "./linked-chat";
 import { accountEpoch, accountNamed, accountRefused, rememberChats } from "./account-epoch";
 import { reportStream, streamUp } from "./stream-health";
+import { useStableCallback } from "./use-stable-callback";
 
 function savePreferencePatch(patch: PreferencesPatch): Promise<Preferences> {
   return apiRequest("PATCH /preferences", { body: patch });
@@ -82,7 +83,6 @@ export const BOOTSTRAP_RETRY_MS = [1_000, 2_000, 4_000, 8_000, 16_000] as const;
  */
 export function useSession(events: SessionEvents, start: "bootstrap" | "signed-out" = "bootstrap") {
   const handlers = useRef(events);
-  handlers.current = events;
   const initialDestination = useRef(false);
   const [boot, setBoot] = useState<Bootstrap | null>(null);
   const [auth, setAuth] = useState(start === "signed-out");
@@ -101,20 +101,35 @@ export function useSession(events: SessionEvents, start: "bootstrap" | "signed-o
   const staleSince = useRef<number | undefined>(undefined);
   const carried = useRef(true);
   const bootRef = useRef(boot);
-  bootRef.current = boot;
   const botIdRef = useRef(botId);
-  botIdRef.current = botId;
   const authRef = useRef(auth);
-  authRef.current = auth;
   const misses = useRef(0);
   const retryTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const retryLater = useRef(() => {});
   const mounted = useRef(true);
+  const reportPreferencesRefusal = useStableCallback((error: Error) =>
+    events.onPreferencesRefused(refusalMessage(error)),
+  );
+  const [preferencesQueue] = useState(() =>
+    preferenceQueue({
+      send: savePreferencePatch,
+      apply: (saved) =>
+        setBoot((previous) => (previous ? { ...previous, preferences: saved } : previous)),
+      failed: reportPreferencesRefusal,
+      account: () => accountEpoch.current,
+    }),
+  );
+  useInsertionEffect(() => {
+    handlers.current = events;
+    bootRef.current = boot;
+    botIdRef.current = botId;
+    authRef.current = auth;
+  });
 
   const refresh = useCallback((): Promise<Bootstrap | null> => {
     if (bootstrapRequest.current) return bootstrapRequest.current;
     const epoch = accountEpoch.current;
-    const marked = preferences.current?.mark() ?? -1;
+    const marked = preferencesQueue.mark();
     const request = (async () => {
       try {
         const next = await apiRequest("GET /bootstrap", { query: { roster: "lean" } });
@@ -137,7 +152,7 @@ export function useSession(events: SessionEvents, start: "bootstrap" | "signed-o
             next.user.id,
             next.bots.map((bot) => bot.id),
           );
-        const stalePreferences = !preferences.current?.fresh(marked);
+        const stalePreferences = !preferencesQueue.fresh(marked);
         const unchanged = lastBootstrap.current === next && carried.current === carry;
         lastBootstrap.current = stalePreferences ? null : next;
         carried.current = carry;
@@ -195,19 +210,21 @@ export function useSession(events: SessionEvents, start: "bootstrap" | "signed-o
       if (bootstrapRequest.current === request) bootstrapRequest.current = null;
     });
     return request;
-  }, []);
+  }, [preferencesQueue]);
 
-  retryLater.current = () => {
-    clearTimeout(retryTimer.current);
-    if (!mounted.current) return;
-    const wait = BOOTSTRAP_RETRY_MS[misses.current++];
-    if (wait === undefined) return;
-    retryTimer.current = setTimeout(() => {
-      if (authRef.current || document.visibilityState === "hidden" || navigator.onLine === false)
-        return;
-      void refresh();
-    }, wait);
-  };
+  useInsertionEffect(() => {
+    retryLater.current = () => {
+      clearTimeout(retryTimer.current);
+      if (!mounted.current) return;
+      const wait = BOOTSTRAP_RETRY_MS[misses.current++];
+      if (wait === undefined) return;
+      retryTimer.current = setTimeout(() => {
+        if (authRef.current || document.visibilityState === "hidden" || navigator.onLine === false)
+          return;
+        void refresh();
+      }, wait);
+    };
+  });
 
   const reconnect = useCallback(async () => {
     if (checkingConnection) return;
@@ -289,26 +306,15 @@ export function useSession(events: SessionEvents, start: "bootstrap" | "signed-o
     return () => stream.close();
   }, [boot?.user.id, auth, refresh]);
 
-  const preferences = useRef<ReturnType<typeof preferenceQueue> | null>(null);
-  preferences.current ??= preferenceQueue({
-    send: savePreferencePatch,
-    apply: (saved) =>
-      setBoot((previous) => (previous ? { ...previous, preferences: saved } : previous)),
-    failed: (error) => handlers.current.onPreferencesRefused(refusalMessage(error)),
-    account: () => accountEpoch.current,
-  });
-
-  const applyPreferences = (value: Preferences) => preferences.current!.confirm(value);
+  const applyPreferences = (value: Preferences) => preferencesQueue.confirm(value);
   const editPreferences = (
     edit: (value: Preferences) => Preferences,
     chosen: readonly PreferenceField[],
-  ) => preferences.current!.edit(edit, bootRef.current?.preferences, chosen);
+  ) => preferencesQueue.edit(edit, bootRef.current?.preferences, chosen);
 
   return {
     boot,
-    confirmedPreferences: boot
-      ? (preferences.current.confirmedCopy() ?? boot.preferences)
-      : undefined,
+    confirmedPreferences: boot ? (preferencesQueue.confirmedCopy() ?? boot.preferences) : undefined,
     auth,
     botId,
     setBotId,

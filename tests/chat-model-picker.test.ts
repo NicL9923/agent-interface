@@ -571,3 +571,98 @@ it("prefetches models and inference on mount, opens instantly from cache, silent
   );
   expect(document.body.textContent).toContain("Silent refreshed model");
 });
+
+it("resets settingsError and catalog when switching bot.id", async () => {
+  vi.mocked(api).mockImplementation(async <T>(path: string) => {
+    if (path === "/bots/ranch/inference") throw new Error("Ranch inference error");
+    if (path === "/bots/kitchen/inference") return { reasoning: "medium", speed: "fast" } as T;
+    if (path.includes("botId=kitchen")) {
+      return {
+        provider: "house",
+        model: "kitchen-model",
+        providers: [
+          {
+            id: "house",
+            name: "House provider",
+            authenticated: true,
+            models: [{ id: "kitchen-model", name: "Kitchen model", available: true }],
+          },
+        ],
+      } as T;
+    }
+    return (path === "/bots/ranch" ? bot : catalog) as T;
+  });
+
+  await render();
+  await openPicker();
+  expect(document.body.textContent).toContain("Ranch inference error");
+
+  await render({ ...bot, id: "kitchen", name: "Kitchen", model: "kitchen-model" });
+  await openPicker();
+  expect(document.body.textContent).not.toContain("Ranch inference error");
+  expect(document.body.textContent).toContain("Kitchen model");
+});
+
+it("guards rapid double-click changeSettings and save synchronously via busyRef", async () => {
+  let resolvePatch!: (value: unknown) => void;
+  vi.mocked(write).mockImplementation(
+    () =>
+      new Promise((resolve) => {
+        resolvePatch = resolve;
+      }),
+  );
+
+  await render();
+  await openPicker();
+  const ultra = segment("Reasoning", "Ultra");
+  const max = segment("Reasoning", "Max");
+  await act(async () => {
+    // Fire two clicks synchronously in one tick before React commits settingsBusy
+    ultra.click();
+    max.click();
+  });
+  expect(
+    vi.mocked(write).mock.calls.filter(([path]) => path === "/bots/ranch/inference"),
+  ).toHaveLength(1);
+  await act(async () => resolvePatch({ reasoning: "ultra", speed: "normal" }));
+
+  // Now verify synchronous guard on save()
+  let resolveDetail!: (value: unknown) => void;
+  vi.mocked(api).mockImplementation(<T>(path: string) => {
+    if (path === "/bots/ranch") {
+      return new Promise<T>((resolve) => {
+        resolveDetail = resolve as (value: unknown) => void;
+      });
+    }
+    return Promise.resolve(
+      (path.endsWith("/inference") ? { reasoning: "ultra", speed: "normal" } : catalog) as T,
+    );
+  });
+  vi.mocked(write).mockResolvedValue({});
+  const choice = [...document.body.querySelectorAll<HTMLButtonElement>(".model-choice")].find(
+    (button) => button.textContent === "New model",
+  )!;
+  await act(async () => {
+    choice.click();
+    choice.click();
+  });
+  expect(vi.mocked(api).mock.calls.filter(([path]) => path === "/bots/ranch")).toHaveLength(1);
+  await act(async () => resolveDetail(bot));
+});
+
+it("routes the Close button through the confirm/connectHarness guard", async () => {
+  vi.mocked(write).mockRejectedValueOnce(
+    new ApiError("This model is expensive.", 409, "MODEL_CONFIRMATION_REQUIRED", true),
+  );
+  await render();
+  await openPicker();
+  await press("New model");
+  expect(document.body.querySelector('[role="alertdialog"]')).not.toBeNull();
+
+  // Clicking Close while confirmation dialog is open must NOT close the popover
+  await act(async () => {
+    document.body.querySelector<HTMLButtonElement>('[aria-label="Close model picker"]')!.click();
+  });
+  expect(document.body.querySelector(".model-popover")).not.toBeNull();
+  expect(document.body.querySelector('[role="alertdialog"]')).not.toBeNull();
+});

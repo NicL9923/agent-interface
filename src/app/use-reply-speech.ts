@@ -24,6 +24,15 @@ const failure = (error: unknown) =>
 export function useReplySpeech(botId: string, disabled: boolean): ReplySpeech {
   const [current, setCurrent] = useState<ReplySpeech["current"]>(null);
   const [error, setError] = useState<ReplySpeech["error"]>(null);
+  const [scope, setScope] = useState({ botId, disabled });
+  if (scope.botId !== botId) {
+    setScope({ botId, disabled });
+    setCurrent(null);
+    setError(null);
+  } else if (scope.disabled !== disabled) {
+    setScope({ botId, disabled });
+    if (disabled) setCurrent(null);
+  }
   const generation = useRef(0);
   const request = useRef<AbortController | null>(null);
   const player = useRef<HTMLAudioElement | null>(null);
@@ -44,20 +53,21 @@ export function useReplySpeech(botId: string, disabled: boolean): ReplySpeech {
     if (url.current) URL.revokeObjectURL(url.current);
     url.current = null;
   };
-  const stop = useCallback(() => {
+  const haltResources = useCallback(() => {
     generation.current++;
     request.current?.abort();
     request.current = null;
     release();
-    show(null);
+    live.current = null;
   }, []);
+  const stop = useCallback(() => {
+    haltResources();
+    setCurrent(null);
+  }, [haltResources]);
+  useEffect(() => haltResources, [botId, haltResources]);
   useEffect(() => {
-    setError(null);
-    return stop;
-  }, [botId, stop]);
-  useEffect(() => {
-    if (disabled) stop();
-  }, [disabled, stop]);
+    if (disabled) haltResources();
+  }, [disabled, haltResources]);
   useEffect(() => {
     window.addEventListener(STOP_SPEECH, stop);
     return () => window.removeEventListener(STOP_SPEECH, stop);

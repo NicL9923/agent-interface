@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useInsertionEffect, useRef, useState } from "react";
 import { ApiError, request as apiRequest } from "../client-api";
 import type { ExplicitLoginRequest, SecureRequest, SecureRequestAnswer } from "../shared/vault";
 import { cn } from "../lib/utils";
@@ -15,15 +15,7 @@ const MASK = "\u2022".repeat(10);
 // an uncertain submission into a fresh attempt. Never persist entered values.
 const uncertainRequests = new Set<string>();
 
-export function SecureRequestCard({
-  request,
-  requestId,
-  botId,
-  ownerId,
-  title,
-  detail,
-  assistantName,
-}: {
+type SecureRequestCardProps = {
   request: SecureRequest;
   requestId: string;
   botId: string;
@@ -31,8 +23,28 @@ export function SecureRequestCard({
   title: string;
   detail: string;
   assistantName?: string;
-}) {
-  const scope = JSON.stringify({ request, requestId, botId, ownerId });
+};
+
+export function SecureRequestCard(props: SecureRequestCardProps) {
+  const scope = JSON.stringify({
+    request: props.request,
+    requestId: props.requestId,
+    botId: props.botId,
+    ownerId: props.ownerId,
+  });
+  return <SecureRequestCardInner key={scope} {...props} scope={scope} />;
+}
+
+function SecureRequestCardInner({
+  request,
+  requestId,
+  botId,
+  ownerId,
+  title,
+  detail,
+  assistantName,
+  scope,
+}: SecureRequestCardProps & { scope: string }) {
   const [identifier, setIdentifier] = useState("");
   const [secret, setSecret] = useState("");
   const [busy, setBusy] = useState(false);
@@ -45,7 +57,9 @@ export function SecureRequestCard({
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
   const current = useRef(scope);
-  current.current = scope;
+  useInsertionEffect(() => {
+    current.current = scope;
+  });
   const mounted = useRef(true);
   useEffect(() => {
     mounted.current = true;
@@ -53,18 +67,6 @@ export function SecureRequestCard({
       mounted.current = false;
     };
   }, []);
-  useEffect(() => {
-    setIdentifier("");
-    setSecret("");
-    setUncertain(uncertainRequests.has(scope));
-    setSettled(false);
-    setBusy(false);
-    setError("");
-    setNotice("");
-    setSending(null);
-    setAccepted(null);
-    setCollapsed(false);
-  }, [scope]);
   useEffect(() => {
     if (!accepted) return;
     const timer = setTimeout(() => setCollapsed(true), COLLAPSE_MS);

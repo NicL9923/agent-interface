@@ -1,4 +1,4 @@
-import { useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
 import type { AttentionRequest } from "../shared/types";
 import { request as apiRequest } from "../client-api";
@@ -36,8 +36,23 @@ export function AttentionCard({
   disconnected?: boolean;
 }) {
   const [drafts, setDrafts] = useState<Record<string, Draft>>({});
-  const [busy, setBusy] = useState(false);
-  const [settled, setSettled] = useState(false);
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [settledId, setSettledId] = useState<string | null>(null);
+  const busy = busyId === request.id;
+  const settled = settledId === request.id;
+  const inFlightRef = useRef(false);
+  const mountedRef = useRef(true);
+  const activeRequestIdRef = useRef(request.id);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  useEffect(() => {
+    activeRequestIdRef.current = request.id;
+    inFlightRef.current = false;
+  }, [request.id]);
   const guidance = useId();
   const questions = request.questions ?? [];
   const answers = Object.fromEntries(
@@ -119,19 +134,29 @@ export function AttentionCard({
           aria-busy={busy || undefined}
           onSubmit={(event) => {
             event.preventDefault();
-            if (disconnected || busy || settled) return;
-            setBusy(true);
+            if (disconnected || inFlightRef.current || busy || settled) return;
+            inFlightRef.current = true;
+            const targetId = request.id;
+            setBusyId(targetId);
             report("");
             void apiRequest("POST /bots/:id/requests/:approvalId", {
-              params: { id: botId, approvalId: request.id },
+              params: { id: botId, approvalId: targetId },
               body: { answers, answerFormat: "json" },
             })
               .then(() => {
-                setSettled(true);
+                if (!mountedRef.current || activeRequestIdRef.current !== targetId) return;
+                setSettledId(targetId);
                 onDone?.();
               })
-              .catch((error) => report(error.message))
-              .finally(() => setBusy(false));
+              .catch((error) => {
+                if (!mountedRef.current || activeRequestIdRef.current !== targetId) return;
+                inFlightRef.current = false;
+                report(error.message);
+              })
+              .finally(() => {
+                if (mountedRef.current && activeRequestIdRef.current === targetId)
+                  setBusyId((current) => (current === targetId ? null : current));
+              });
           }}
         >
           {questions.map((question, index) => {

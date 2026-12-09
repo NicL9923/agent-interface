@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { request } from "../client-api";
 import { attentionAnchor } from "../app/transcript-logic";
 import { rememberSettled } from "../app/waiting-input";
@@ -22,30 +22,60 @@ export function ActionConfirmationCard({
   onDone?: () => void;
   onError?: (message: string) => void;
 }) {
-  const [busy, setBusy] = useState(false);
-  const [note, setNote] = useState("");
-  const [settled, setSettled] = useState<"approved" | "declined" | null>(null);
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [noteState, setNoteState] = useState<{ id: string; text: string }>({
+    id: item.id,
+    text: "",
+  });
+  const [settledState, setSettledState] = useState<{
+    id: string;
+    decision: "approved" | "declined";
+  } | null>(null);
+  const busy = busyId === item.id;
+  const note = noteState.id === item.id ? noteState.text : "";
+  const settled = settledState?.id === item.id ? settledState.decision : null;
+  const inFlightRef = useRef(false);
+  const mountedRef = useRef(true);
+  const activeItemIdRef = useRef(item.id);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    activeItemIdRef.current = item.id;
+    inFlightRef.current = false;
+  }, [item.id]);
 
   async function decide(decision: "approved" | "declined") {
-    if (busy || disabled || settled) return;
-    setBusy(true);
+    if (inFlightRef.current || busy || disabled || settled) return;
+    inFlightRef.current = true;
+    const targetId = item.id;
+    setBusyId(targetId);
     onError?.("");
     try {
       await request("POST /bots/:id/confirmations/:confirmationId", {
-        params: { id: item.botId, confirmationId: item.id },
+        params: { id: item.botId, confirmationId: targetId },
         body: { decision, ...(note.trim() ? { note: note.trim() } : {}) },
       });
-      setSettled(decision);
+      if (!mountedRef.current || activeItemIdRef.current !== targetId) return;
+      setSettledState({ id: targetId, decision });
       rememberSettled(
         item.botId,
-        `confirm:${item.id}`,
+        `confirm:${targetId}`,
         decision === "approved" ? `Approved: ${item.title}` : `Declined: ${item.title}`,
       );
       onDone?.();
     } catch (err) {
+      if (!mountedRef.current || activeItemIdRef.current !== targetId) return;
+      inFlightRef.current = false;
       onError?.(err instanceof Error ? err.message : "Could not save decision.");
     } finally {
-      setBusy(false);
+      if (mountedRef.current && activeItemIdRef.current === targetId)
+        setBusyId((current) => (current === targetId ? null : current));
     }
   }
 
@@ -105,7 +135,7 @@ export function ActionConfirmationCard({
             value={note}
             placeholder="Optional note…"
             disabled={busy || disabled}
-            onChange={(event) => setNote(event.target.value)}
+            onChange={(event) => setNoteState({ id: item.id, text: event.target.value })}
             onKeyDown={(event) => {
               if (event.key !== "Enter" || imeKey(event.nativeEvent)) return;
               event.preventDefault();

@@ -2,7 +2,7 @@ import { Button } from "./ui/button";
 import { Dialog } from "./ui/dialog";
 import { Input } from "./ui/input";
 import { NativeSelect } from "./ui/native-select";
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useInsertionEffect, useRef, useState } from "react";
 import { ApiError, request } from "../client-api";
 import { routeUrl } from "../shared/api";
 import { useAction } from "../app/use-action";
@@ -57,21 +57,45 @@ function authorizationUrl(value?: string) {
  * shows it; `onCatalog` sees each catalog read and `onApproved` hears which connection a finished
  * sign-in or setup was for, when known. A restored sign-in can belong to another connection.
  */
-export function IntegrationList({
-  profile,
-  bots,
-  accountScope = "",
-  only,
-  onCatalog,
-  onApproved,
-}: {
+function readSavedIntegrationFlow(flowKey: string): IntegrationFlow | undefined {
+  let saved: string | null = null;
+  try {
+    saved = sessionStorage.getItem(flowKey);
+  } catch {
+    /* Private browsing can disable storage. */
+  }
+  return saved
+    ? {
+        flowId: saved,
+        kind: "instructions",
+        status: "pending",
+        message: "Restoring the sign-in status…",
+      }
+    : undefined;
+}
+
+type IntegrationListProps = {
   profile: string;
   bots: Bot[];
   accountScope?: string;
   only?: string;
   onCatalog?: (catalog: IntegrationCatalog) => void;
   onApproved?: (connectionId?: string) => void;
-}) {
+};
+
+export function IntegrationList(props: IntegrationListProps) {
+  const flowKey = integrationFlowKey(props.accountScope ?? "", props.profile);
+  return <IntegrationListInner key={flowKey} {...props} flowKey={flowKey} />;
+}
+
+function IntegrationListInner({
+  profile,
+  bots,
+  only,
+  onCatalog,
+  onApproved,
+  flowKey,
+}: IntegrationListProps & { flowKey: string }) {
   const disconnectButtons = useRef(new Map<string, HTMLButtonElement>());
   const keepConnected = useRef<HTMLButtonElement>(null);
   const refreshButton = useRef<HTMLButtonElement>(null);
@@ -83,7 +107,9 @@ export function IntegrationList({
   const [editingScope, setEditingScope] = useState<IntegrationScope>("bot");
   const [fields, setFields] = useState<Record<string, string>>({});
   const [disconnect, setDisconnect] = useState("");
-  const [flow, setFlow] = useState<IntegrationFlow>();
+  const [flow, setFlow] = useState<IntegrationFlow | undefined>(() =>
+    readSavedIntegrationFlow(flowKey),
+  );
   const [callback, setCallback] = useState("");
   const [custom, setCustom] = useState(false);
   const [mcp, setMcp] = useState<{
@@ -96,7 +122,6 @@ export function IntegrationList({
   }>({ name: "", url: "", auth: "none", token: "", scope: "bot", oauthScopes: "" });
   const selectedBot = bots.find((bot) => bot.id === profile);
   const allowOwnerScope = selectedBot?.shared === false;
-  const flowKey = integrationFlowKey(accountScope, profile);
   // A chat card has no Refresh button: it rereads on return to the tab and every 15 seconds, so a
   // connection someone finishes on another device still continues the assistant.
   const connections = useResource<IntegrationCatalog>(
@@ -114,7 +139,9 @@ export function IntegrationList({
       ? { ...everything, connections: everything.connections.filter((item) => item.id === only) }
       : everything;
   const onCatalogRef = useRef(onCatalog);
-  onCatalogRef.current = onCatalog;
+  useInsertionEffect(() => {
+    onCatalogRef.current = onCatalog;
+  });
   useEffect(() => {
     if (everything) onCatalogRef.current?.(everything);
   }, [everything]);
@@ -165,7 +192,9 @@ export function IntegrationList({
         if (next.status !== "pending") {
           try {
             sessionStorage.removeItem(flowKey);
-          } catch {}
+          } catch {
+            /* Private browsing can disable storage. */
+          }
           void refresh();
         }
       },
@@ -181,21 +210,6 @@ export function IntegrationList({
       .catch((cause) => action.setError((cause as Error).message))
       .finally(() => setRefreshing(false));
   };
-  useEffect(() => {
-    let saved: string | null = null;
-    try {
-      saved = sessionStorage.getItem(flowKey);
-    } catch {
-      /* Private browsing can disable storage. */
-    }
-    if (saved)
-      setFlow({
-        flowId: saved,
-        kind: "instructions",
-        status: "pending",
-        message: "Restoring the sign-in status…",
-      });
-  }, [flowKey]);
   const acceptFlow = (next: IntegrationFlow, service = "", connectionId?: string) => {
     setFlowService(service);
     setFlow(next);
@@ -203,7 +217,9 @@ export function IntegrationList({
     if (next.flowId && next.status === "pending")
       try {
         sessionStorage.setItem(flowKey, next.flowId);
-      } catch {}
+      } catch {
+        /* Private browsing can disable storage. */
+      }
     const url = authorizationUrl(next.url);
     if (url && next.status === "pending") window.open(url, "_blank", "noopener,noreferrer");
   };
@@ -269,7 +285,9 @@ export function IntegrationList({
       if (next.status !== "pending")
         try {
           sessionStorage.removeItem(flowKey);
-        } catch {}
+        } catch {
+          /* Private browsing can disable storage. */
+        }
     });
   };
   const categories = [...new Set(catalog?.connections.map((item) => item.category))];

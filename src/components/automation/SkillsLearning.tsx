@@ -8,29 +8,42 @@ import { When } from "../When";
 /** Review learned memory and skill updates via `/api/bots/:id/learning*`. */
 export function LearningPanel({ botId }: { botId: string }) {
   const [overview, setOverview] = useState<MemoryOverview | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [loadedBotId, setLoadedBotId] = useState<string | null>(null);
   const [loadError, setLoadError] = useState("");
   const [revisions, setRevisions] = useState<WireRevision[] | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [expandedProposal, setExpandedProposal] = useState<string | null>(null);
   const action = useAction();
+  const loading = loadedBotId !== botId;
 
-  const loadOverview = useCallback(
+  const fetchOverview = useCallback(
     async (signal?: AbortSignal) => {
-      setLoading(true);
-      setLoadError("");
       try {
         const result = await request("GET /bots/:id/learning", { params: { id: botId }, signal });
-        if (!signal?.aborted && result && typeof result === "object" && "settings" in result) {
-          setOverview(result);
+        if (!signal?.aborted) {
+          if (result && typeof result === "object" && "settings" in result) {
+            setOverview(result);
+          }
+          setLoadError("");
+          setLoadedBotId(botId);
         }
       } catch (cause) {
-        if (!signal?.aborted) setLoadError((cause as Error).message);
-      } finally {
-        if (!signal?.aborted) setLoading(false);
+        if (!signal?.aborted) {
+          setLoadError((cause as Error).message);
+          setLoadedBotId(botId);
+        }
       }
     },
     [botId],
+  );
+
+  const loadOverview = useCallback(
+    async (signal?: AbortSignal) => {
+      setLoadedBotId(null);
+      setLoadError("");
+      await fetchOverview(signal);
+    },
+    [fetchOverview],
   );
 
   const loadRevisions = useCallback(async () => {
@@ -44,13 +57,39 @@ export function LearningPanel({ botId }: { botId: string }) {
 
   useEffect(() => {
     const controller = new AbortController();
-    void loadOverview(controller.signal);
+    void request("GET /bots/:id/learning", { params: { id: botId }, signal: controller.signal })
+      .then((result) => {
+        if (!controller.signal.aborted) {
+          if (result && typeof result === "object" && "settings" in result) {
+            setOverview(result);
+          }
+          setLoadError("");
+          setLoadedBotId(botId);
+        }
+      })
+      .catch((cause) => {
+        if (!controller.signal.aborted) {
+          setLoadError((cause as Error).message);
+          setLoadedBotId(botId);
+        }
+      });
     return () => controller.abort();
-  }, [loadOverview]);
+  }, [botId]);
 
   useEffect(() => {
-    if (historyOpen && revisions === null) void loadRevisions();
-  }, [historyOpen, revisions, loadRevisions]);
+    if (!historyOpen || revisions !== null) return;
+    let live = true;
+    void request("GET /bots/:id/learning/revisions", { params: { id: botId } })
+      .then((result) => {
+        if (live && result && Array.isArray(result.revisions)) setRevisions(result.revisions);
+      })
+      .catch((cause) => {
+        if (live) action.setError((cause as Error).message);
+      });
+    return () => {
+      live = false;
+    };
+  }, [historyOpen, revisions, botId, action]);
 
   const updateSettings = (patch: { autoApply?: boolean; sharePersonalMemory?: boolean }) => {
     if (!overview) return;

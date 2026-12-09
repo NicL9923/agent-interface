@@ -205,7 +205,7 @@ export function PreferencesDialog({
         <SaveRefusal refusal={saveRefusal} />
         {shown.kind === "accounts" ? (
           <Loading>
-            <ProviderAccountsPanel />
+            <ProviderAccountsPanel userId={boot.user.id} />
           </Loading>
         ) : shown.kind === "following" ? (
           <FollowingPage preferences={prefs} bots={bots} commit={commit} />
@@ -787,7 +787,7 @@ function SectionPage({
   bots,
   section,
   commit,
-  beforeLeave,
+  beforeLeave: beforeLeaveRef,
   onDeleted,
 }: {
   preferences: Preferences;
@@ -822,9 +822,9 @@ function SectionPage({
     return true;
   };
   useEffect(() => {
-    beforeLeave.current = saveName;
+    beforeLeaveRef.current = saveName;
     return () => {
-      beforeLeave.current = null;
+      beforeLeaveRef.current = null;
     };
   });
   return (

@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useInsertionEffect,
   useRef,
   useState,
   type Dispatch,
@@ -55,27 +56,43 @@ const EMPTY_DEPS: readonly unknown[] = [];
 
 export function useResource<T>(path: string | null, options: ResourceOptions<T> = {}): Resource<T> {
   const { deps = EMPTY_DEPS, enabled = true, pollMs, wake } = options;
-  const depsTracker = useRef<{ deps: readonly unknown[]; version: number }>({
-    deps,
-    version: 0,
-  });
-  if (
-    deps.length !== depsTracker.current.deps.length ||
-    deps.some((value, index) => !Object.is(value, depsTracker.current.deps[index]))
-  ) {
-    depsTracker.current = { deps, version: depsTracker.current.version + 1 };
+  const [depsTracker, setDepsTracker] = useState<{ deps: readonly unknown[]; version: number }>(
+    () => ({
+      deps,
+      version: 0,
+    }),
+  );
+  const depsChanged =
+    deps.length !== depsTracker.deps.length ||
+    deps.some((value, index) => !Object.is(value, depsTracker.deps[index]));
+  const depsVersion = depsChanged ? depsTracker.version + 1 : depsTracker.version;
+  if (depsChanged) {
+    setDepsTracker({ deps, version: depsVersion });
   }
-  const depsVersion = depsTracker.current.version;
+  const [shownPathState, setShownPathState] = useState(path);
   const [data, setData] = useState<T | null>(null);
-  const active = path !== null && (typeof enabled === "function" ? enabled(data) : enabled);
+  const effectiveData = shownPathState === path ? data : null;
+  const active =
+    path !== null && (typeof enabled === "function" ? enabled(effectiveData) : enabled);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(active);
+  if (shownPathState !== path) {
+    setShownPathState(path);
+    setData(null);
+    setError("");
+    setLoading(active);
+  } else if (!active && loading) {
+    setLoading(false);
+  }
   const latest = useRef(options);
-  latest.current = options;
   const inflight = useRef<AbortController | undefined>(undefined);
   const mounted = useRef(true);
   // The path whose data this hook holds. A reload kept from a render for another path does nothing.
   const shownPath = useRef(path);
+  useInsertionEffect(() => {
+    latest.current = options;
+    shownPath.current = path;
+  });
 
   const invalidate = useCallback(() => {
     inflight.current?.abort();
@@ -143,16 +160,12 @@ export function useResource<T>(path: string | null, options: ResourceOptions<T> 
     };
   }, []);
   useEffect(() => {
-    if (shownPath.current !== path) {
-      shownPath.current = path;
-      setData(null);
-      setError("");
-    }
-    if (!active) {
-      setLoading(false);
-      return;
-    }
-    void load(false);
+    shownPath.current = path;
+    if (!active) return;
+    let cancelled = false;
+    void Promise.resolve().then(() => {
+      if (!cancelled) void load(false);
+    });
     const quiet = () => void load(true);
     const stops: (() => void)[] = [];
     if (wake) {
@@ -169,6 +182,7 @@ export function useResource<T>(path: string | null, options: ResourceOptions<T> 
       });
     }
     return () => {
+      cancelled = true;
       inflight.current?.abort();
       inflight.current = undefined;
       for (const stop of stops) stop();

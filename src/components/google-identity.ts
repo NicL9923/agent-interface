@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type RefObject } from "react";
+import { useEffect, useInsertionEffect, useRef, useState, type RefObject } from "react";
 
 export type GoogleIdentity = {
   accounts: {
@@ -67,33 +67,34 @@ export function useGoogleButton(
   attempt: number,
   onCredential: (credential: string) => void,
 ) {
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState("");
+  const requestKey = clientId ? `${clientId}:${attempt}` : "";
+  const [settled, setSettled] = useState<{ key: string; error: string } | null>(null);
+  const loading = Boolean(requestKey && settled?.key !== requestKey);
+  const error = settled?.key === requestKey ? settled.error : "";
   const latest = useRef(onCredential);
-  latest.current = onCredential;
+  useInsertionEffect(() => {
+    latest.current = onCredential;
+  });
   useEffect(() => {
-    if (!clientId) return;
+    if (!clientId || !requestKey) return;
     let live = true;
-    setLoading(true);
-    setError("");
     loadGoogleIdentity().then(
       (client) => {
         if (!live || !element.current) return;
         renderGoogleButton(client, element.current, clientId, (credential) => {
           if (live) latest.current(credential);
         });
-        setLoading(false);
+        setSettled({ key: requestKey, error: "" });
       },
       (cause: Error) => {
         if (live) {
-          setLoading(false);
-          setError(cause.message);
+          setSettled({ key: requestKey, error: cause.message });
         }
       },
     );
     return () => {
       live = false;
     };
-  }, [clientId, attempt, element]);
+  }, [clientId, attempt, element, requestKey]);
   return { loading, error };
 }

@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useInsertionEffect, useRef, useState } from "react";
 import type { Message, SubmissionReceipt } from "../shared/types";
 import type { MessageRequest } from "../shared/api";
 import { retryRequestId } from "../shared/retry-id";
@@ -61,9 +61,11 @@ export function useTurnRetry({
     });
   // Messages about a turn no longer on screen, such as another assistant's, aren't shown.
   const turnRef = useRef(turn);
-  turnRef.current = turn;
   const reportRef = useRef(report);
-  reportRef.current = report;
+  useInsertionEffect(() => {
+    turnRef.current = turn;
+    reportRef.current = report;
+  });
   const sending = useRef(new Set<string>());
   const local = turn ? attempts.get(turn) : undefined;
   // Anyone's retry of this failure, as the server recorded it.
