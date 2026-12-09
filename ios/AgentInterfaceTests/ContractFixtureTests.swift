@@ -366,7 +366,7 @@ private typealias Check = @MainActor (Data) throws -> Void
     "routine-output": check(RoutineOutput.self) { XCTAssertEqual($0.messages.first?.role, "assistant"); XCTAssertFalse($0.previewOnly) },
     "routine-preview": check(SchedulePreview.self) { XCTAssertEqual($0.timezone, "America/Chicago"); XCTAssertEqual($0.nextRuns.count, 5) },
     "routine-results": check([RoutineResultRow].self) { XCTAssertEqual($0.first?.preview, "Five dinners and a grocery list.") },
-    "routine-run": check(RoutineRunReceipt.self) { XCTAssertEqual($0.status, "accepted"); XCTAssertNotNil($0.executionId) },
+    "routine-run": check(RoutineRunReceipt.self) { XCTAssertEqual($0.status, "accepted"); XCTAssertEqual($0.botId, "household"); XCTAssertFalse($0.requestId.isEmpty) },
     "routine-run-receipt": check(RoutineRunReceipt.self) { XCTAssertEqual($0.status, "completed"); XCTAssertNotNil($0.finishedAt); XCTAssertEqual($0.botId, "household") },
     "routine-runs": check(RoutineRunPage.self) {
       XCTAssertEqual($0.unavailable, [])
