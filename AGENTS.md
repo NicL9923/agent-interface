@@ -16,7 +16,7 @@
   contract fixtures (`tests/native-contract.test.ts` and `ios/AgentInterfaceTests/Contract/*.json`)
   and native unit/UI tests, unless explicitly scoped to one platform.
 - When an iOS change is meant to ship, bump `CURRENT_PROJECT_VERSION` in
-  `ios/tools/generate-project.mjs`, regenerate `ios/AgentInterface.xcodeproj`, and run the Mac
+  `ios/version.json`, regenerate `ios/AgentInterface.xcodeproj`, and run the Mac
   mini validation suite before archiving/publishing to TestFlight.
 
 # Repo-specific testing rules

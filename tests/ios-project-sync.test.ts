@@ -22,12 +22,20 @@ function makeTempIosRoot(): string {
     "AgentInterfaceTests",
     "AgentInterfaceUITests",
     "Shared",
+    "Shared/Core",
+    "Shared/Share",
+    "Shared/Snapshots",
     "Shared/Widgets",
     "Shared/Watch",
     "Shared/Notifications",
   ]) {
     mkdirSync(join(dir, sub), { recursive: true });
   }
+  writeFileSync(
+    join(dir, "version.json"),
+    JSON.stringify({ MARKETING_VERSION: "1.0", CURRENT_PROJECT_VERSION: "48" }, null, 2) + "\n",
+    "utf8",
+  );
   writeFileSync(join(dir, "AgentInterface", "App.swift"), "struct App {}\n", "utf8");
   writeFileSync(join(dir, "Shared", "Model.swift"), "struct Model {}\n", "utf8");
   return dir;

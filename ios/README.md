@@ -174,7 +174,7 @@ One-time Apple setup:
   Connect ID `6823644380`), then run `prepare` to create/verify all 6 App Store profiles.
 
 To ship a build, bump `CURRENT_PROJECT_VERSION` (and `MARKETING_VERSION` if needed) in
-`ios/tools/generate-project.mjs`, run `node ios/tools/generate-project.mjs`, commit, run the
+`ios/version.json`, run `node ios/tools/generate-project.mjs`, commit, run the
 unfiltered full suite on the Mac mini, and publish:
 
 ```sh
@@ -184,7 +184,7 @@ node .agents/tools/publish-ios.mjs upload VERSION BUILD
 node .agents/tools/publish-ios.mjs distribute VERSION BUILD
 ```
 
-`archive` refuses unless `VERSION`/`BUILD` match `generate-project.mjs` and a passing unfiltered
+`archive` refuses unless `VERSION`/`BUILD` match `ios/version.json` and a passing unfiltered
 full-suite receipt exists for the current inputs (recorded in `release.json`; no override).
 Artifacts stay under `/Volumes/DevSSD/scratch/wildbots-testflight`. Never auto-retry an uncertain
 upload. `distribute` polls Apple processing for up to 45 minutes (`--no-wait` for one attempt),

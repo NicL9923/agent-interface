@@ -83,7 +83,7 @@
       "oxfmt --write --no-error-on-unmatched-pattern",
       "sh -c 'node scripts/check-doc-budget.mjs' --"
     ],
-    "{ios/**/*.swift,ios/tools/generate-project.mjs}": [
+    "{ios/**/*.swift,ios/tools/generate-project.mjs,ios/version.json}": [
       "sh -c 'node ios/tools/generate-project.mjs --check' --"
     ]
   },
