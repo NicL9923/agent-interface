@@ -317,6 +317,7 @@ import Foundation
     value.ensureDraftSaved("bot")
     try await until { !value.draftRetryTasks.isEmpty }
     value.suspend()
+    await value.draftTask?.value
     try await until { value.draftSavesInFlight.isEmpty }
     XCTAssertTrue(value.draftRetryTasks.isEmpty, "Failed background flush while suspended must not schedule a retry")
     let putsWhileSuspended = server.draftSaves("bot").count

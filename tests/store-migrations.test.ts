@@ -649,7 +649,8 @@ describe("legacy Hermes managed_bots and transcript_sync migration", () => {
         .run(),
     ).toThrow(/CHECK constraint failed/);
 
-    // transcript_sync rows migrated to canonical_source='local' without shadow-diff columns.
+    // transcript_sync rows migrated to canonical_source='local' while retaining unused legacy
+    // shadow-diff columns so rolling back to the previous release keeps working.
     expect(columns(migrated.db, "transcript_sync")).toEqual([
       "bot_id",
       "source_runtime",
@@ -658,7 +659,26 @@ describe("legacy Hermes managed_bots and transcript_sync migration", () => {
       "last_message_id",
       "message_count",
       "last_allocated_seq",
+      "shadow_mismatch_count",
+      "last_mismatch_at",
     ]);
+    // Previous release's syncState SELECT continues to succeed after migration (rollback safety).
+    expect(
+      migrated.db
+        .prepare(
+          "SELECT bot_id,source_runtime,canonical_source,last_synced_at,last_message_id,message_count,shadow_mismatch_count,last_mismatch_at FROM transcript_sync WHERE bot_id=?",
+        )
+        .get("scout"),
+    ).toEqual({
+      bot_id: "scout",
+      source_runtime: "harness",
+      canonical_source: "local",
+      last_synced_at: 250,
+      last_message_id: "m-2",
+      message_count: 5,
+      shadow_mismatch_count: 0,
+      last_mismatch_at: null,
+    });
     expect(migrated.transcripts.syncState("legacy-hermes")).toEqual({
       botId: "legacy-hermes",
       sourceRuntime: "local",

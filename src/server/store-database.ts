@@ -265,7 +265,10 @@ const additions = `
     last_synced_at INTEGER,
     last_message_id TEXT,
     message_count INTEGER NOT NULL DEFAULT 0,
-    last_allocated_seq INTEGER NOT NULL DEFAULT 0
+    last_allocated_seq INTEGER NOT NULL DEFAULT 0,
+    -- Unused legacy columns kept with defaults so rolling back to the previous release still reads transcript_sync.
+    shadow_mismatch_count INTEGER NOT NULL DEFAULT 0,
+    last_mismatch_at INTEGER
   );
   -- END transcripts
   -- BEGIN native_groups
@@ -712,18 +715,15 @@ export class StoreDatabase {
     });
   }
   /**
-   * Rebuilds legacy `transcript_sync` tables that allowed `canonical_source='hermes'` or kept
-   * shadow-diff columns, normalizing legacy `'hermes'` rows to `'local'`.
+   * Rebuilds legacy `transcript_sync` tables that allowed `canonical_source='hermes'`,
+   * normalizing legacy `'hermes'` rows to `'local'` while keeping the legacy shadow-diff columns
+   * defaulted so rolling back to the previous release remains safe.
    */
   private migrateTranscriptSyncTable() {
     const schema = this.db
       .prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='transcript_sync'")
       .get() as { sql: string | null } | undefined;
-    if (
-      !schema?.sql ||
-      (!/'hermes'/i.test(schema.sql) && !/shadow_mismatch_count/i.test(schema.sql))
-    )
-      return;
+    if (!schema?.sql || !/'hermes'/i.test(schema.sql)) return;
     this.transaction(() => {
       this.db.exec(`
         CREATE TABLE transcript_sync_new(
@@ -733,10 +733,12 @@ export class StoreDatabase {
           last_synced_at INTEGER,
           last_message_id TEXT,
           message_count INTEGER NOT NULL DEFAULT 0,
-          last_allocated_seq INTEGER NOT NULL DEFAULT 0
+          last_allocated_seq INTEGER NOT NULL DEFAULT 0,
+          shadow_mismatch_count INTEGER NOT NULL DEFAULT 0,
+          last_mismatch_at INTEGER
         );
         INSERT INTO transcript_sync_new(
-          bot_id,source_runtime,canonical_source,last_synced_at,last_message_id,message_count,last_allocated_seq
+          bot_id,source_runtime,canonical_source,last_synced_at,last_message_id,message_count,last_allocated_seq,shadow_mismatch_count,last_mismatch_at
         )
         SELECT
           bot_id,
@@ -745,7 +747,9 @@ export class StoreDatabase {
           last_synced_at,
           last_message_id,
           message_count,
-          last_allocated_seq
+          last_allocated_seq,
+          0,
+          NULL
         FROM transcript_sync;
         DROP TABLE transcript_sync;
         ALTER TABLE transcript_sync_new RENAME TO transcript_sync;
