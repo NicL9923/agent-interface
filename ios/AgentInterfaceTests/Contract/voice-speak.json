@@ -1,0 +1,8 @@
+{
+  "request": "POST /api/bots/household/voice/speak",
+  "response": {
+    "url": "/api/voice/audio/00000000-0000-4000-8000-000000000001",
+    "mime": "audio/mpeg",
+    "expiresAt": "2026-10-01T12:05:00.000Z"
+  }
+}

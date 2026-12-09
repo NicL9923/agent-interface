@@ -1,0 +1,6 @@
+{
+  "request": "PUT /api/devices/activity",
+  "response": {
+    "ok": true
+  }
+}

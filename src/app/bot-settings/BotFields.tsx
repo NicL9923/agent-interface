@@ -152,10 +152,7 @@ export function BehaviorFields({
     Boolean(bootstrap.harnesses?.some((entry) => entry.id === form.harness && entry.available));
 
   useEffect(() => {
-    if (!nativeAccountsAvailable) {
-      setAccounts([]);
-      return;
-    }
+    if (!nativeAccountsAvailable) return;
     const controller = new AbortController();
     void request("GET /provider-accounts", { signal: controller.signal })
       .then((overview) => {
@@ -169,7 +166,7 @@ export function BehaviorFields({
     return () => controller.abort();
   }, [nativeAccountsAvailable, refreshToken, externalRefreshToken]);
 
-  const matchingAccounts = isNative
+  const matchingAccounts = nativeAccountsAvailable
     ? accounts.filter((account) => account.harnesses.includes(form.harness as NativeHarnessKind))
     : [];
   const selectedAccount =
@@ -321,6 +318,7 @@ export function BehaviorFields({
       {connectHarness && (
         <Suspense fallback={null}>
           <ProviderConnectDialog
+            userId={bootstrap.user?.id}
             harness={connectHarness}
             onClose={() => setConnectHarness(null)}
             onConnected={(account) => {

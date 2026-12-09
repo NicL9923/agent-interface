@@ -1,6 +1,25 @@
 {
   "request": "POST /api/groups/room-dinner/messages",
   "response": {
-    "accepted": true
+    "accepted": true,
+    "event": {
+      "event_id": "00000000-0000-4000-8000-000000000001",
+      "seq": 2,
+      "kind": "message.user",
+      "created_at": 1790856000,
+      "actor": {
+        "kind": "user",
+        "id": "local-one",
+        "display_name": "Local member one"
+      },
+      "payload": {
+        "text": "Plan dinners together",
+        "thread_id": "00000000-0000-4000-8000-000000000001"
+      },
+      "sender": {
+        "id": "local-one",
+        "name": "Local member one"
+      }
+    }
   }
 }

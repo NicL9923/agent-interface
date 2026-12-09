@@ -1,0 +1,11 @@
+{
+  "request": "POST /api/bots/garden/steer",
+  "response": {
+    "requestId": "6b4d2f0e-9c8a-4d7b-9e6f-1a2b3c4d5e67",
+    "status": "accepted",
+    "runId": "00000000-0000-4000-8000-000000000001",
+    "messageId": "harness-steer-00000000-0000-4000-8000-000000000002",
+    "steered": true,
+    "admittedVersion": "00000000-0000-4000-8000-000000000003:0:4"
+  }
+}

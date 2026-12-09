@@ -240,6 +240,53 @@ describe("native shared computer service and vault browser tools", () => {
     });
   });
 
+  it("terminates active display bridges on close() so the TCP server observes disconnect", async () => {
+    let resolveServerDisconnect!: () => void;
+    const serverDisconnected = new Promise<void>((resolve) => {
+      resolveServerDisconnect = resolve;
+    });
+    const tcp = createTcpServer((socket) => {
+      socket.on("error", () => {});
+      socket.once("close", () => resolveServerDisconnect());
+      socket.write(Buffer.from("RFB 003.008\n"));
+    });
+    tcp.listen(0, "127.0.0.1");
+    await once(tcp, "listening");
+    const vncPort = (tcp.address() as AddressInfo).port;
+    cleanups.push(() => new Promise<void>((resolve) => tcp.close(() => resolve())));
+
+    const computer = createNativeComputerService(
+      {
+        stateDirectory: "/tmp/fake-computer-close",
+        vncPort,
+        cdpPort: 1,
+        display: ":98",
+        geometry: "1280x800",
+      },
+      { externalProcesses: true },
+    );
+
+    const attachment = (await computer.computerRequest({
+      action: "observe",
+      actorId: "one",
+      actorName: "Alice",
+    })) as ComputerAttachment;
+    const bridge = computer.connectComputerDisplay(attachment);
+    cleanups.push(() => bridge.terminate());
+    await once(bridge, "open");
+
+    await computer.close();
+
+    // Bridge must be terminated (CLOSED = 3) and the TCP peer must observe disconnect.
+    expect(bridge.readyState).toBe(3);
+    await Promise.race([
+      serverDisconnected,
+      new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error("TCP server did not observe disconnect")), 1_000),
+      ),
+    ]);
+  });
+
   it("fills saved vault logins and TOTP codes only on matching origins and never exposes secrets to the model", async () => {
     const store = new Store(":memory:");
     cleanups.push(() => store.close());

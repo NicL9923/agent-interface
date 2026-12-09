@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useInsertionEffect, useRef } from "react";
 import type { SubmissionReceipt } from "../shared/types";
 import { request as apiRequest } from "../client-api";
 
@@ -17,7 +17,9 @@ export function useReceiptCheck(
   scope?: string,
 ) {
   const settleRef = useRef(settle);
-  settleRef.current = settle;
+  useInsertionEffect(() => {
+    settleRef.current = settle;
+  });
   useEffect(() => {
     if (!requestId) return;
     let live = true,

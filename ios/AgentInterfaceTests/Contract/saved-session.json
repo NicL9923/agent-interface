@@ -3,7 +3,7 @@
   "response": {
     "kind": "session",
     "botId": "household",
-    "sessionId": "session-household",
+    "sessionId": "household",
     "messageId": "message-assistant",
     "offset": 0,
     "title": "Five dinners",

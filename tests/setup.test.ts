@@ -2,16 +2,27 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { fileURLToPath } from "node:url";
 import { parseEnv } from "node:util";
+import { CONFIG_ENV_KEYS, CONFIG_ENV_SPECS } from "../src/server/config.js";
+import { NATIVE_HARNESS_KINDS } from "../src/shared/harness.js";
 import {
+  HARNESS_BINARIES,
+  checkDatabasePath,
+  checkHarnessBinaries,
   checkSetup,
   effectiveEnv,
+  formatDoctorReport,
   readPrivateEnv,
-  savePrivateEnv,
   resolveSetupOrigin,
+  runDoctor,
+  savePrivateEnv,
   updateEnv,
   verifyAndSave,
 } from "../scripts/setup.js";
+
+const REPO_ROOT = fileURLToPath(new URL("../", import.meta.url));
 
 const directories: string[] = [];
 async function file() {
@@ -162,5 +173,129 @@ describe("host-local connection setup", () => {
     const next = updateEnv("", configured);
     await verifyAndSave(filename, undefined, next, {});
     expect(await fs.readFile(filename, "utf8")).toBe(next);
+  });
+
+  it("keeps CONFIG_ENV_KEYS in sync with every env.* key in src/server/config.ts and .env.example", async () => {
+    // No duplicate keys in CONFIG_ENV_SPECS
+    expect(new Set(CONFIG_ENV_KEYS).size).toBe(CONFIG_ENV_SPECS.length);
+
+    const configSource = await fs.readFile(path.join(REPO_ROOT, "src/server/config.ts"), "utf8");
+    const loadConfigStart = configSource.indexOf("export function loadConfig");
+    const loadConfigSource = configSource.slice(loadConfigStart);
+    const configKeys = [
+      ...new Set([...loadConfigSource.matchAll(/\benv\.([A-Z][A-Z0-9_]*)\b/g)].map((m) => m[1])),
+    ].sort();
+
+    const canonicalSet = new Set<string>(CONFIG_ENV_KEYS);
+    const missingFromCanonical = configKeys.filter((key) => !canonicalSet.has(key));
+    expect(missingFromCanonical).toEqual([]);
+
+    const envExample = await fs.readFile(path.join(REPO_ROOT, ".env.example"), "utf8");
+    const exampleKeys = [
+      ...new Set([...envExample.matchAll(/^([A-Z][A-Z0-9_]*)=/gm)].map((m) => m[1])),
+    ].sort();
+    expect(exampleKeys.filter((key) => !canonicalSet.has(key))).toEqual([]);
+
+    // effectiveEnv uses canonical config keys rather than only the legacy 11 keys.
+    const shadowed = effectiveEnv(
+      "MAC_LINK_KEY=from-file\nHEADNET_VAULT_ENABLED=false\nWILDBOTS_VAULT_KEY=file-key\nAPNS_TEAM_ID=ABCDE12345\nUNRELATED_KEY=1\n",
+      {
+        MAC_LINK_KEY: "from-env",
+        HEADNET_VAULT_ENABLED: "true",
+        WILDBOTS_VAULT_KEY: "env-key",
+        APNS_TEAM_ID: "ZZZZZ99999",
+        UNRELATED_KEY: "2",
+      },
+    ).shadowed;
+    expect(shadowed).toEqual([
+      "APNS_TEAM_ID",
+      "WILDBOTS_VAULT_KEY",
+      "HEADNET_VAULT_ENABLED",
+      "MAC_LINK_KEY",
+    ]);
+  });
+
+  it("runs non-mutating doctor checks for config, SQLite database path, and harness binaries", async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "agent-interface-doctor-"));
+    directories.push(dir);
+
+    const dbPath = path.join(dir, "app.sqlite");
+    const db = new DatabaseSync(dbPath);
+    db.exec("PRAGMA user_version = 12; CREATE TABLE ping (id INTEGER PRIMARY KEY);");
+    db.close();
+
+    const binDir = path.join(dir, "bin");
+    await fs.mkdir(binDir, { recursive: true });
+    for (const bin of ["claude", "codex"]) {
+      const binPath = path.join(binDir, bin);
+      await fs.writeFile(binPath, "#!/usr/bin/env sh\necho 1.0.0\n", { mode: 0o700 });
+    }
+
+    // All pass with valid config, valid existing SQLite DB, and available harness binaries.
+    const healthy = await runDoctor(
+      { ...configured, APP_DATABASE: dbPath },
+      { cwd: dir, pathEnv: binDir },
+    );
+    expect(healthy.ok).toBe(true);
+    expect(healthy.checks.map((c) => [c.id, c.status])).toEqual([
+      ["config", "pass"],
+      ["database", "pass"],
+      ["harnesses", "pass"],
+    ]);
+    expect(healthy.checks[1].detail).toContain("schema v12");
+    expect(healthy.checks[2].detail).toContain("codex (codex)");
+    expect(healthy.checks[2].detail).toContain("claude-code (claude)");
+    expect(healthy.checks[2].detail).toContain("not found:");
+    expect(formatDoctorReport(healthy)).toContain("WildBots doctor: ready.");
+
+    // Missing DB file under writable directory warns without creating the file or parent directory.
+    const nestedDb = path.join(dir, "uncreated-subdir", "wildbots.sqlite");
+    const missingDbCheck = await checkDatabasePath(nestedDb, dir);
+    expect(missingDbCheck.status).toBe("warn");
+    expect(missingDbCheck.detail).toContain("does not exist yet");
+    await expect(fs.stat(path.join(dir, "uncreated-subdir"))).rejects.toThrow();
+
+    // :memory: DB warns cleanly.
+    const memoryCheck = await checkDatabasePath(":memory:", dir);
+    expect(memoryCheck.status).toBe("warn");
+    expect(memoryCheck.detail).toContain(":memory:");
+
+    // Corrupt non-SQLite file fails without mutating it.
+    const corruptDb = path.join(dir, "corrupt.sqlite");
+    await fs.writeFile(corruptDb, "definitely not sqlite", "utf8");
+    const corruptCheck = await checkDatabasePath(corruptDb, dir);
+    expect(corruptCheck.status).toBe("fail");
+    expect(corruptCheck.detail).toContain("SQLite validation failed");
+    expect(await fs.readFile(corruptDb, "utf8")).toBe("definitely not sqlite");
+
+    // Directory at DB path and regular file as DB parent both fail.
+    const dirAtDbPath = await checkDatabasePath(dir, dir);
+    expect(dirAtDbPath.status).toBe("fail");
+    expect(dirAtDbPath.detail).toContain("not a regular file");
+
+    const fileAsParent = await checkDatabasePath(path.join(corruptDb, "child.sqlite"), dir);
+    expect(fileAsParent.status).toBe("fail");
+    expect(fileAsParent.detail).toContain("not a directory");
+
+    // Harness binary diagnostics cover every native harness kind, warn when none found or fallback missing.
+    expect(Object.keys(HARNESS_BINARIES).sort()).toEqual([...NATIVE_HARNESS_KINDS].sort());
+    const emptyBinDir = path.join(dir, "empty-bin");
+    await fs.mkdir(emptyBinDir, { recursive: true });
+    const noHarnesses = await checkHarnessBinaries(emptyBinDir);
+    expect(noHarnesses.status).toBe("warn");
+    expect(noHarnesses.detail).toContain("No native harness binaries found");
+
+    const missingFallback = await checkHarnessBinaries(binDir, "pi");
+    expect(missingFallback.status).toBe("warn");
+    expect(missingFallback.detail).toContain("Configured fallback harness pi (pi) not found");
+
+    // Invalid config produces ok: false and structured fail report.
+    const broken = await runDoctor(
+      { LOCAL_DEV_AUTH: "false", APP_DATABASE: dbPath },
+      { cwd: dir, pathEnv: binDir },
+    );
+    expect(broken.ok).toBe(false);
+    expect(broken.checks[0]).toMatchObject({ id: "config", status: "fail" });
+    expect(formatDoctorReport(broken)).toContain("1 failed");
   });
 });

@@ -1,4 +1,4 @@
-import { useContext, useId, useLayoutEffect, useRef, useState } from "react";
+import { useContext, useId, useInsertionEffect, useLayoutEffect, useRef, useState } from "react";
 import { sanitizeInlineDraft, type InlineDocument } from "../shared/inline-ui";
 import { TranscriptTools } from "../app/ReplyActions";
 import { Button } from "./ui/button";
@@ -19,12 +19,15 @@ function InlineUiFrame({
   onDraft?: (text: string) => void;
 }) {
   const frame = useRef<HTMLIFrameElement>(null);
-  const [height, setHeight] = useState(240);
+  const frameKey = `${generation}\0${document.html}`;
+  const [measured, setMeasured] = useState<{ key: string; height: number } | null>(null);
+  const height = measured?.key === frameKey ? measured.height : 240;
   const callbacks = useRef({ onStateChange, onDraft });
-  callbacks.current = { onStateChange, onDraft };
+  useInsertionEffect(() => {
+    callbacks.current = { onStateChange, onDraft };
+  });
   useLayoutEffect(() => {
     callbacks.current.onStateChange?.("loading");
-    setHeight(240);
     const send = (data: unknown) => frame.current?.contentWindow?.postMessage(data, "*");
     const theme = () => {
       const style = getComputedStyle(window.document.documentElement);
@@ -67,7 +70,10 @@ function InlineUiFrame({
         typeof event.data.height === "number" &&
         Number.isFinite(event.data.height)
       )
-        setHeight(Math.max(80, Math.min(1600, Math.ceil(event.data.height))));
+        setMeasured({
+          key: frameKey,
+          height: Math.max(80, Math.min(1600, Math.ceil(event.data.height))),
+        });
       if (event.data?.type === "wildbots-draft") {
         const text = sanitizeInlineDraft(event.data.text);
         if (text) callbacks.current.onDraft?.(text);
@@ -87,7 +93,7 @@ function InlineUiFrame({
       observer.disconnect();
       media.removeEventListener("change", theme);
     };
-  }, [document.html, generation, fullscreen]);
+  }, [document.html, generation, fullscreen, frameKey]);
   return (
     <iframe
       key={generation}

@@ -33,7 +33,7 @@ export function loggerOptions(level: LogLevel, stream?: { write(line: string): v
   };
 }
 
-/** Logs only fields this app sets. Upstream errors can carry raw Hermes text in other properties or causes. */
+/** Logs only fields this app sets. Upstream errors can carry raw harness or provider text in other properties or causes. */
 export function safeError(error: unknown) {
   if (!(error instanceof Error)) return { message: String(error).slice(0, 300) };
   const { statusCode, code } = error as Error & { statusCode?: unknown; code?: unknown };

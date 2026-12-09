@@ -465,6 +465,7 @@ extension AppStore {
     suspended = true
     cancelPrefetch()
     stopPolling()
+    cancelDraftRetries()
     // The next poll loop starts with a fresh bootstrap and conversation read.
     bootstrapRefreshedAt = nil
     conversationRefreshedAt = nil

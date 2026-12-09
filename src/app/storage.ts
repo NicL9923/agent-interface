@@ -26,7 +26,18 @@ export type Draft = {
    */
   sentSeq?: number;
 };
-// A file still on its way to Hermes. It joins the draft's attachments once uploaded.
+export type AttachState = "waiting_draft" | "attaching" | "attach_failed";
+
+export type UploadPhase =
+  | { kind: "queued" }
+  | { kind: "preparing" }
+  | { kind: "uploading"; progress: number }
+  | { kind: "processing" }
+  | { kind: "uploaded"; fileRef: FileRef; attachState: AttachState; error?: string }
+  | { kind: "failed"; error: string }
+  | { kind: "done" };
+
+// A file still on its way to the assistant. It joins the draft's attachments once uploaded.
 export type LocalUpload = {
   id: string;
   botId: string;
@@ -38,7 +49,12 @@ export type LocalUpload = {
   /** True once the file has been through `optimizeImage`, so a retry uploads it as it is instead of shrinking it again. */
   prepared?: boolean;
   progress: number;
-  status: "queued" | "preparing" | "uploading" | "processing" | "failed";
+  status: "queued" | "preparing" | "uploading" | "processing" | "uploaded" | "failed";
+  /** Explicit upload and attach lifecycle state. */
+  phase?: UploadPhase;
+  /** Uploaded server file reference preserved across attach retries so the file is never uploaded twice. */
+  fileRef?: FileRef;
+  attachState?: AttachState;
   error?: string;
 };
 export type Pending = {
@@ -53,6 +69,8 @@ export type Pending = {
 // Every key this app keeps in browser storage. The names are persisted: renaming one orphans what a
 // browser already saved, such as a request whose outcome is uncertain and must be retried, not resent.
 export const draftKey = (user: string, bot: string) => `agent-interface:draft:${user}:${bot}`;
+export const pendingDraftAdditionKey = (user: string, bot: string) =>
+  `agent-interface:pending-draft:${user}:${bot}`;
 export const submissionKey = (user: string, bot: string) =>
   `agent-interface:submission:${user}:${bot}`;
 /** In sessionStorage: a sign-in flow belongs to this tab. */
@@ -80,6 +98,7 @@ export const notificationPromptKey = (user: string) =>
  */
 const contentPrefixes = (user: string) => [
   `agent-interface:draft:${user}:`,
+  `agent-interface:pending-draft:${user}:`,
   `agent-interface:submission:${user}:`,
   `agent-interface:group-send:${user}:`,
   `agent-interface:form-reply:${user}:`,
@@ -109,7 +128,9 @@ export function localRead<T>(key: string): T | null {
 export function localRemove(key: string) {
   try {
     localStorage.removeItem(key);
-  } catch {}
+  } catch {
+    /* Storage removal is best effort when browser storage is unavailable. */
+  }
 }
 export function localSave(key: string, value: unknown) {
   try {

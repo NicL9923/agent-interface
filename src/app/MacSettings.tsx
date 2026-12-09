@@ -49,28 +49,46 @@ export function MacSettings() {
   const [busy, setBusy] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState("");
-  const load = useCallback(async (explicit = false) => {
-    if (explicit) {
-      setRefreshing(true);
-      setError("");
-    }
-    try {
-      const listed = await request("GET /mac/devices");
-      setMacs(listed.available ? listed.devices : null);
-    } catch (failure) {
-      setMacs((current) => current);
-      if (explicit) {
-        setError(
-          failure instanceof Error ? failure.message : "Could not refresh linked Macs. Try again.",
-        );
-      }
-    } finally {
-      if (explicit) setRefreshing(false);
-    }
+  const fetchMacs = useCallback(async () => {
+    const listed = await request("GET /mac/devices");
+    setMacs(listed.available ? listed.devices : null);
   }, []);
+  const load = useCallback(
+    async (explicit = false) => {
+      if (explicit) {
+        setRefreshing(true);
+        setError("");
+      }
+      try {
+        await fetchMacs();
+      } catch (failure) {
+        setMacs((current) => current);
+        if (explicit) {
+          setError(
+            failure instanceof Error
+              ? failure.message
+              : "Could not refresh linked Macs. Try again.",
+          );
+        }
+      } finally {
+        if (explicit) setRefreshing(false);
+      }
+    },
+    [fetchMacs],
+  );
   useEffect(() => {
-    void load(false);
-  }, [load]);
+    const controller = new AbortController();
+    void request("GET /mac/devices", { signal: controller.signal })
+      .then((listed) => {
+        if (!controller.signal.aborted) setMacs(listed.available ? listed.devices : null);
+      })
+      .catch(() => {
+        /* Initial probe fails quietly when Mac linking is unavailable. */
+      });
+    return () => {
+      controller.abort();
+    };
+  }, []);
   if (!macs) return null;
   const revoke = async (mac: LinkedMac) => {
     setBusy(true);

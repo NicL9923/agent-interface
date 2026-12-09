@@ -1,5 +1,5 @@
 import { reasoningLevels, serviceTiers } from "../shared/types";
-import { Suspense, useEffect, useRef, useState } from "react";
+import { Suspense, useEffect, useInsertionEffect, useRef, useState } from "react";
 import { ApiError, request } from "../client-api";
 import type { NativeHarnessKind } from "../shared/harness";
 import { formatModelSlugName } from "../shared/model-name";
@@ -66,18 +66,21 @@ type PendingConfirm = {
   confirmLabel: string;
 };
 
-/** Advanced mode's model chip in the chat header. Saves through the same assistant update as settings. */
-export function ChatModelPicker({
-  bot,
-  bootstrap,
-  disabled,
-  onSaved,
-}: {
+type ChatModelPickerProps = {
   bot: Bot;
   bootstrap: Bootstrap;
   disabled: boolean;
   onSaved: () => void;
-}) {
+};
+
+/** Advanced mode's model chip in the chat header. Saves through the same assistant update as settings. */
+export function ChatModelPicker(props: ChatModelPickerProps) {
+  // Keying by bot.id and blocked resets open, errors, settingsError, catalog, confirm, and busyRef cleanly.
+  const blocked = props.disabled || !props.bootstrap.capabilities.botConfiguration.supported;
+  return <ChatModelPickerInner key={`${props.bot.id}:${blocked ? "1" : "0"}`} {...props} />;
+}
+
+function ChatModelPickerInner({ bot, bootstrap, disabled, onSaved }: ChatModelPickerProps) {
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -97,9 +100,19 @@ export function ChatModelPicker({
   const confirmationDone = useRef(false);
   const modelError = useRef<HTMLParagraphElement>(null);
   const inferenceError = useRef<HTMLParagraphElement>(null);
-  // Answers for a previous assistant must not land on the one now shown.
+  const busyRef = useRef(false);
+  const liveRef = useRef(true);
+  // Answers for a previous assistant or unmounted picker must not land on the one now shown.
   const current = useRef(bot.id);
-  current.current = bot.id;
+  useInsertionEffect(() => {
+    current.current = bot.id;
+  });
+  useEffect(() => {
+    liveRef.current = true;
+    return () => {
+      liveRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (error) {
@@ -118,23 +131,23 @@ export function ChatModelPicker({
   // A model-only save resends the assistant's other fields, so it needs the real instructions.
   const unavailable = !bootstrap.capabilities.botConfiguration.supported;
   const blocked = disabled || unavailable;
+  const shownOpen = open && !blocked;
+  const shownConfirm = blocked ? null : confirm;
   const turnActive = ["thinking", "working", "waiting", "blocked"].includes(bot.activity);
 
-  useEffect(() => {
-    setOpen(false);
-    setBusy(false);
+  const handleOpenChange = (next: boolean) => {
+    if (shownConfirm || connectHarness) return;
     setError("");
-    setConfirm(null);
-    setConnectHarness(null);
-    setSettingsBusy(false);
-    setSettings(getCachedInferenceSettings(bot.id));
-  }, [bot.id]);
-  useEffect(() => {
-    if (blocked) {
-      setOpen(false);
-      setConfirm(null);
-      return;
+    if (next) {
+      const cached = getCachedInferenceSettings(bot.id);
+      if (cached) setSettings(cached);
+      setSettingsError("");
     }
+    setOpen(next);
+  };
+
+  useEffect(() => {
+    if (blocked) return;
     // Warm both catalogs immediately on load so opening the picker renders instantly.
     const controller = new AbortController();
     void prefetchModelCatalog({ botId: bot.id, scope: "all" })
@@ -150,12 +163,9 @@ export function ChatModelPicker({
     return () => controller.abort();
   }, [blocked, bot.id]);
   useEffect(() => {
-    setError("");
-    if (!open) return;
+    if (!shownOpen) return;
     const controller = new AbortController();
     const cached = getCachedInferenceSettings(bot.id);
-    if (cached) setSettings(cached);
-    setSettingsError("");
     void request("GET /bots/:id/inference", { params: { id: bot.id }, signal: controller.signal })
       .then((value) => {
         if (!controller.signal.aborted) {
@@ -167,10 +177,11 @@ export function ChatModelPicker({
         if (!controller.signal.aborted && !cached) setSettingsError((cause as Error).message);
       });
     return () => controller.abort();
-  }, [open, bot.id]);
+  }, [shownOpen, bot.id]);
 
   async function changeSettings(update: Partial<Pick<InferenceSettings, "reasoning" | "speed">>) {
-    if (blocked || settingsBusy || busy) return;
+    if (blocked || busyRef.current || settingsBusy || busy) return;
+    busyRef.current = true;
     const target = bot.id;
     setSettingsBusy(true);
     setSettingsError("");
@@ -181,11 +192,12 @@ export function ChatModelPicker({
         body: update,
       });
       setCachedInferenceSettings(target, value);
-      if (current.current === target) setSettings(value);
+      if (liveRef.current && current.current === target) setSettings(value);
     } catch (cause) {
-      if (current.current === target) setSettingsError((cause as Error).message);
+      if (liveRef.current && current.current === target) setSettingsError((cause as Error).message);
     } finally {
-      if (current.current === target) setSettingsBusy(false);
+      busyRef.current = false;
+      if (liveRef.current && current.current === target) setSettingsBusy(false);
     }
   }
 
@@ -198,7 +210,7 @@ export function ChatModelPicker({
   }
 
   async function save(choice: ModelChoice, confirmed = false, harnessConfirmed = false) {
-    if (blocked || busy || settingsBusy) return;
+    if (blocked || busyRef.current || busy || settingsBusy) return;
     const switchingHarness = Boolean(
       choice.harness && bot.harness && choice.harness !== bot.harness,
     );
@@ -221,12 +233,13 @@ export function ChatModelPicker({
       if (document.activeElement instanceof HTMLElement)
         confirmationTrigger.current = document.activeElement;
     }
+    busyRef.current = true;
     const target = bot.id;
     setBusy(true);
     setError("");
     try {
       const detail = await request("GET /bots/:id", { params: { id: target } });
-      if (current.current !== target) return;
+      if (!liveRef.current || current.current !== target) return;
       if (typeof detail.instructions !== "string")
         throw new Error(
           "Assistant settings could not be loaded. Try again before changing the model.",
@@ -248,12 +261,12 @@ export function ChatModelPicker({
       };
       await request("PATCH /bots/:id", { params: { id: target }, body: input });
       onSaved();
-      if (current.current !== target) return;
+      if (!liveRef.current || current.current !== target) return;
       confirmationDone.current = true;
       setConfirm(null);
       setOpen(false);
     } catch (e) {
-      if (current.current !== target) return;
+      if (!liveRef.current || current.current !== target) return;
       if (e instanceof ApiError && e.code === "credential_required" && choice.harness) {
         setError("");
         setConfirm(null);
@@ -273,7 +286,8 @@ export function ChatModelPicker({
         setConfirm(null);
       }
     } finally {
-      if (current.current === target) setBusy(false);
+      busyRef.current = false;
+      if (liveRef.current && current.current === target) setBusy(false);
     }
   }
 
@@ -291,12 +305,7 @@ export function ChatModelPicker({
   const showInferenceBody = !settings || showReasoning || showSpeed;
 
   return (
-    <Popover
-      open={open}
-      onOpenChange={(next) => {
-        if (!confirm && !connectHarness) setOpen(next);
-      }}
-    >
+    <Popover open={shownOpen} onOpenChange={handleOpenChange}>
       <div className="chat-model min-w-0">
         <PopoverTrigger
           render={
@@ -335,7 +344,7 @@ export function ChatModelPicker({
             <Button
               className="icon-button h-[44px] min-h-[44px] w-[44px] min-w-[44px] shrink-0"
               aria-label="Close model picker"
-              onClick={() => setOpen(false)}
+              onClick={() => handleOpenChange(false)}
             >
               <Icon name="close" size={20} />
             </Button>
@@ -482,11 +491,11 @@ export function ChatModelPicker({
             </FormMessage>
           )}
         </PopoverContent>
-        {confirm && (
+        {shownConfirm && (
           <SettingsConfirmation
-            title={confirm.title}
-            detail={confirm.message}
-            confirmLabel={confirm.confirmLabel}
+            title={shownConfirm.title}
+            detail={shownConfirm.message}
+            confirmLabel={shownConfirm.confirmLabel}
             cancelLabel="Cancel"
             busy={busy || settingsBusy}
             fallbackFocus={() =>
@@ -498,9 +507,9 @@ export function ChatModelPicker({
             }}
             onConfirm={() =>
               void save(
-                confirm.choice,
-                confirm.kind === "model",
-                confirm.kind === "harness" || Boolean(confirm.harnessConfirmed),
+                shownConfirm.choice,
+                shownConfirm.kind === "model",
+                shownConfirm.kind === "harness" || Boolean(shownConfirm.harnessConfirmed),
               )
             }
           />
@@ -508,6 +517,7 @@ export function ChatModelPicker({
         {connectHarness && (
           <Suspense fallback={null}>
             <ProviderConnectDialog
+              userId={bootstrap.user?.id}
               harness={connectHarness}
               onClose={() => setConnectHarness(null)}
               onConnected={() => {

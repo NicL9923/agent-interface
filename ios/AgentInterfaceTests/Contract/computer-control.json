@@ -1,0 +1,19 @@
+{
+  "request": "POST /api/computer/control",
+  "response": {
+    "available": true,
+    "running": true,
+    "browserReady": true,
+    "label": "Household computer",
+    "control": {
+      "kind": "human",
+      "name": "Local member one",
+      "mine": true
+    },
+    "terminal": {
+      "available": false,
+      "target": "",
+      "reason": "The system terminal is turned off for this household."
+    }
+  }
+}

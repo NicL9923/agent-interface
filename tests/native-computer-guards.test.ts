@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { once } from "node:events";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer as createHttpServer } from "node:http";
 import { createServer as createTcpServer, type AddressInfo, type Socket } from "node:net";
 import { tmpdir } from "node:os";
@@ -493,10 +493,16 @@ process.on("SIGTERM", () => server.close(() => process.exit(0)));
     expect(timeoutIdx).toBeGreaterThan(-1);
     expect(argv[timeoutIdx + 1]).toBe("0");
 
-    const hitsAfterStart = readFileSync(countFile, "utf8")
-      .trim()
-      .split("\n")
-      .filter(Boolean).length;
+    const readHits = () =>
+      existsSync(countFile)
+        ? readFileSync(countFile, "utf8").trim().split("\n").filter(Boolean).length
+        : 0;
+    // The mock VNC child process writes hits.txt in its asynchronous accept handler,
+    // which can lag behind the parent's TCP connect completion under CI CPU load.
+    await vi.waitFor(() => {
+      expect(readHits()).toBeGreaterThanOrEqual(1);
+    });
+    const hitsAfterStart = readHits();
     for (let i = 0; i < 8; i++) {
       const status = (await svc.computerRequest({
         action: "status",
@@ -506,10 +512,7 @@ process.on("SIGTERM", () => server.close(() => process.exit(0)));
       expect(status.running).toBe(true);
     }
     await svc.computerRequest({ action: "observe", actorId: "one", actorName: "Alice" });
-    const hitsAfterPolls = readFileSync(countFile, "utf8")
-      .trim()
-      .split("\n")
-      .filter(Boolean).length;
+    const hitsAfterPolls = readHits();
     expect(hitsAfterPolls).toBe(hitsAfterStart);
   });
 

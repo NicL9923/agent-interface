@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useInsertionEffect, useRef, useState } from "react";
 import { Icon } from "../components/Icon";
 import { formatCombo, shortcuts } from "./shortcuts";
 
@@ -15,16 +15,18 @@ export function useToast(owner: string | undefined) {
   const [toast, setToast] = useState<(ToastValue & { owner: string }) | null>(null);
   const next = useRef(0);
   const ownerRef = useRef(owner);
-  ownerRef.current = owner;
+  useInsertionEffect(() => {
+    ownerRef.current = owner;
+  });
   const show = useCallback((message: string, undo?: () => void) => {
     const shownFor = ownerRef.current;
     if (shownFor) setToast({ id: ++next.current, message, undo, owner: shownFor });
   }, []);
   const dismiss = useCallback(() => setToast(null), []);
   // A change of person drops the toast outright, so it cannot come back if they return.
-  useEffect(() => {
-    setToast((current) => (current && current.owner !== owner ? null : current));
-  }, [owner]);
+  if (toast && toast.owner !== owner) {
+    setToast(null);
+  }
   const shown = toast && toast.owner === owner ? toast : null;
   /** Runs the shown toast's undo once. False when nothing can be undone. */
   const undo = useCallback(() => {
@@ -45,10 +47,11 @@ export function Toast({
   onDismiss: () => void;
   onUndo: () => void;
 }) {
-  const [paused, setPaused] = useState(false);
+  const [pausedId, setPausedId] = useState<number | null>(null);
+  const paused = toast !== null && pausedId === toast.id;
   const hovered = useRef(false),
     focused = useRef(false);
-  const settle = () => setPaused(hovered.current || focused.current);
+  const settle = () => setPausedId(toast && (hovered.current || focused.current) ? toast.id : null);
   useEffect(() => {
     if (!toast || paused) return;
     const timer = setTimeout(onDismiss, TOAST_MS);
@@ -56,7 +59,6 @@ export function Toast({
   }, [toast, paused, onDismiss]);
   useEffect(() => {
     hovered.current = focused.current = false;
-    setPaused(false);
   }, [toast?.id]);
   // The region stays mounted, so screen readers already watch it when a message arrives.
   return (

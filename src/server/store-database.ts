@@ -84,25 +84,25 @@ const additions = `
   -- when the sign-in carried no proof time.
   CREATE TABLE IF NOT EXISTS native_session_confirmations(hash TEXT PRIMARY KEY REFERENCES native_sessions(hash) ON DELETE CASCADE,confirmed_at INTEGER NOT NULL);
   CREATE TABLE IF NOT EXISTS native_code_confirmations(hash TEXT PRIMARY KEY REFERENCES native_codes(hash) ON DELETE CASCADE,confirmed_at INTEGER NOT NULL);
-  -- Which household member sent each group chat message through this app, by Hermes event ID.
+  -- Which household member sent each group chat message through this app, by group event ID.
   CREATE TABLE IF NOT EXISTS group_senders(room_id TEXT NOT NULL,event_id TEXT NOT NULL,user_id TEXT NOT NULL REFERENCES users(id),created_at INTEGER NOT NULL,PRIMARY KEY(room_id,event_id));
   -- Single-use web push notification actions, by token hash, each bound to one person, approval and decision.
   CREATE TABLE IF NOT EXISTS push_action_tokens(hash TEXT PRIMARY KEY,user_id TEXT NOT NULL REFERENCES users(id),bot_id TEXT NOT NULL,approval_id TEXT NOT NULL,decision TEXT NOT NULL,expires INTEGER NOT NULL);
-  -- Approvals Hermes's open requests no longer held when this server read them, resolved outside the app.
+  -- Approvals open requests no longer held when this server read them, resolved outside the app.
   CREATE TABLE IF NOT EXISTS approval_resolutions(approval_id TEXT PRIMARY KEY,bot_id TEXT NOT NULL,resolved_at INTEGER NOT NULL);
   -- Each run's finishes, failures and interruptions by ingestion order, which settle that run's approvals.
   CREATE TABLE IF NOT EXISTS run_settlements(bot_id TEXT NOT NULL,run_id TEXT NOT NULL,ingestion_id INTEGER NOT NULL REFERENCES notification_ingestion(id) ON DELETE CASCADE,PRIMARY KEY(bot_id,run_id,ingestion_id));
   -- The first request that retried each failed turn, by assistant, retried message and failed run
   -- ('' without one). Every later retry of that turn follows this request instead of running again.
   CREATE TABLE IF NOT EXISTS retry_claims(bot_id TEXT NOT NULL,retry_of TEXT NOT NULL,run_id TEXT NOT NULL,request_id TEXT NOT NULL,created_at INTEGER NOT NULL,PRIMARY KEY(bot_id,retry_of,run_id));
-  -- Who receives each routine's results, by assistant and routine ID: Hermes lets two assistants hold
-  -- jobs with one ID. A set row means that routine has its own list, even an empty one; an adopted row
+  -- Who receives each routine's results, by assistant and routine ID: two assistants may hold
+  -- jobs with the same ID. A set row means that routine has its own list, even an empty one; an adopted row
   -- means routine_recipients, the earlier record by routine ID alone, was moved over for that ID, once:
   -- edits the previous release makes to it after a rollback are not moved again when rolling forward.
   CREATE TABLE IF NOT EXISTS routine_profile_recipients(bot_id TEXT NOT NULL,routine_id TEXT NOT NULL,user_id TEXT NOT NULL REFERENCES users(id),PRIMARY KEY(bot_id,routine_id,user_id));
   CREATE TABLE IF NOT EXISTS routine_recipient_sets(bot_id TEXT NOT NULL,routine_id TEXT NOT NULL,PRIMARY KEY(bot_id,routine_id));
   CREATE TABLE IF NOT EXISTS routine_recipients_adopted(routine_id TEXT PRIMARY KEY);
-  -- Each assistant's live Talk voice, for a Hermes without profile metadata. Hermes keeps it otherwise.
+  -- Each assistant's live Talk voice.
   CREATE TABLE IF NOT EXISTS bot_voices(bot_id TEXT PRIMARY KEY,voice TEXT NOT NULL);
   -- BEGIN device activity (notify only the device in use)
   -- Each installation a person is using now, by its stable device ID: a browser profile or an iOS
@@ -113,7 +113,7 @@ const additions = `
   -- came from a client that sends no device ID and is never on an active device.
   CREATE TABLE IF NOT EXISTS push_subscription_devices(endpoint TEXT PRIMARY KEY,device_id TEXT NOT NULL);
   -- END device activity
-  -- Each member's managed check-in routine, by assistant and Hermes job ID. removed_at is set once the
+  -- Each member's managed check-in routine, by assistant and routine ID. removed_at is set once the
   -- job is gone; the row stays so a run that settles later is still known as a check-in.
   CREATE TABLE IF NOT EXISTS check_in_jobs(bot_id TEXT NOT NULL,job_id TEXT NOT NULL,user_id TEXT NOT NULL REFERENCES users(id),created_at INTEGER NOT NULL,removed_at INTEGER,PRIMARY KEY(bot_id,job_id));
   CREATE TABLE IF NOT EXISTS draft_revisions(user_id TEXT NOT NULL REFERENCES users(id),bot_id TEXT NOT NULL,revision INTEGER NOT NULL,reason TEXT NOT NULL,sent_revision INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(user_id,bot_id));
@@ -153,7 +153,7 @@ const additions = `
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL,
     archived_at INTEGER,
-    CHECK(archived_at IS NOT NULL OR harness = 'hermes' OR credential_id IS NOT NULL)
+    CHECK(archived_at IS NOT NULL OR credential_id IS NOT NULL)
   );
   CREATE INDEX IF NOT EXISTS managed_bots_credential ON managed_bots(credential_id,archived_at);
   CREATE INDEX IF NOT EXISTS managed_bots_created ON managed_bots(created_at,id);
@@ -261,17 +261,18 @@ const additions = `
   CREATE TABLE IF NOT EXISTS transcript_sync(
     bot_id TEXT PRIMARY KEY,
     source_runtime TEXT NOT NULL,
-    canonical_source TEXT NOT NULL DEFAULT 'hermes' CHECK(canonical_source IN ('hermes','local')),
+    canonical_source TEXT NOT NULL DEFAULT 'local' CHECK(canonical_source IN ('local')),
     last_synced_at INTEGER,
     last_message_id TEXT,
     message_count INTEGER NOT NULL DEFAULT 0,
     last_allocated_seq INTEGER NOT NULL DEFAULT 0,
+    -- Unused legacy columns kept with defaults so rolling back to the previous release still reads transcript_sync.
     shadow_mismatch_count INTEGER NOT NULL DEFAULT 0,
     last_mismatch_at INTEGER
   );
   -- END transcripts
   -- BEGIN native_groups
-  -- Group chats among native assistants that WildBots runs itself, without Hermes. Member IDs are
+  -- Group chats among native assistants that WildBots runs directly. Member IDs are
   -- a JSON array of managed bot IDs; a message's round is the bot turn that wrote it (0 for people).
   CREATE TABLE IF NOT EXISTS native_group_rooms(
     id TEXT PRIMARY KEY NOT NULL,
@@ -645,12 +646,115 @@ export class StoreDatabase {
     // Rollback-safe: older releases neither read nor write it.
     addColumn(this.db, "bot_harness_sessions", "seen_run_ids", "TEXT NOT NULL DEFAULT '[]'");
     addColumn(this.db, "native_group_messages", "files_json", "TEXT");
+    this.migrateManagedBotsTable();
+    this.migrateTranscriptSyncTable();
     this.db.exec("UPDATE managed_bots SET owner_id='' WHERE shared=1 AND owner_id<>''");
     this.db.exec(
       "INSERT INTO notification_ingestion(event_id) SELECT id FROM notification_events e WHERE NOT EXISTS(SELECT 1 FROM notification_ingestion i WHERE i.event_id=e.id) ORDER BY e.rowid",
     );
     this.backfillSettlements();
     this.normalizeNativeSavedItems();
+  }
+  /**
+   * Rebuilds legacy `managed_bots` tables whose CHECK constraint exempted `harness = 'hermes'`
+   * from requiring a credential. Unarchived legacy rows with a NULL credential are archived
+   * in place so existing databases open and satisfy the stricter native-only constraint.
+   */
+  private migrateManagedBotsTable() {
+    const schema = this.db
+      .prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='managed_bots'")
+      .get() as { sql: string | null } | undefined;
+    if (!schema?.sql || !/harness\s*=\s*'hermes'/i.test(schema.sql)) return;
+    const now = Date.now();
+    this.transaction(() => {
+      this.db.exec(`
+        CREATE TABLE managed_bots_new(
+          id TEXT PRIMARY KEY NOT NULL,
+          name TEXT NOT NULL,
+          description TEXT NOT NULL,
+          instructions TEXT NOT NULL,
+          harness TEXT NOT NULL,
+          model TEXT NOT NULL,
+          provider TEXT NOT NULL,
+          reasoning TEXT NOT NULL,
+          speed TEXT NOT NULL,
+          owner_id TEXT NOT NULL,
+          owner_os_user TEXT NOT NULL,
+          shared INTEGER NOT NULL CHECK(shared IN (0,1)),
+          credential_id TEXT REFERENCES bot_credentials(id) ON DELETE SET NULL,
+          enabled_tools TEXT NOT NULL,
+          enabled_skills TEXT NOT NULL,
+          enabled_mcp_servers TEXT NOT NULL,
+          created_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL,
+          archived_at INTEGER,
+          CHECK(archived_at IS NOT NULL OR credential_id IS NOT NULL)
+        );
+      `);
+      this.db
+        .prepare(
+          `INSERT INTO managed_bots_new(
+            id,name,description,instructions,harness,model,provider,reasoning,speed,owner_id,
+            owner_os_user,shared,credential_id,enabled_tools,enabled_skills,enabled_mcp_servers,
+            created_at,updated_at,archived_at
+          )
+          SELECT
+            id,name,description,instructions,harness,model,provider,reasoning,speed,owner_id,
+            owner_os_user,shared,credential_id,enabled_tools,enabled_skills,enabled_mcp_servers,
+            created_at,updated_at,
+            CASE WHEN archived_at IS NULL AND credential_id IS NULL THEN COALESCE(updated_at,created_at,?) ELSE archived_at END
+          FROM managed_bots`,
+        )
+        .run(now);
+      this.db.exec(`
+        DROP TABLE managed_bots;
+        ALTER TABLE managed_bots_new RENAME TO managed_bots;
+        CREATE INDEX IF NOT EXISTS managed_bots_credential ON managed_bots(credential_id,archived_at);
+        CREATE INDEX IF NOT EXISTS managed_bots_created ON managed_bots(created_at,id);
+      `);
+    });
+  }
+  /**
+   * Rebuilds legacy `transcript_sync` tables that allowed `canonical_source='hermes'`,
+   * normalizing legacy `'hermes'` rows to `'local'` while keeping the legacy shadow-diff columns
+   * defaulted so rolling back to the previous release remains safe.
+   */
+  private migrateTranscriptSyncTable() {
+    const schema = this.db
+      .prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='transcript_sync'")
+      .get() as { sql: string | null } | undefined;
+    if (!schema?.sql || !/'hermes'/i.test(schema.sql)) return;
+    this.transaction(() => {
+      this.db.exec(`
+        CREATE TABLE transcript_sync_new(
+          bot_id TEXT PRIMARY KEY,
+          source_runtime TEXT NOT NULL,
+          canonical_source TEXT NOT NULL DEFAULT 'local' CHECK(canonical_source IN ('local')),
+          last_synced_at INTEGER,
+          last_message_id TEXT,
+          message_count INTEGER NOT NULL DEFAULT 0,
+          last_allocated_seq INTEGER NOT NULL DEFAULT 0,
+          shadow_mismatch_count INTEGER NOT NULL DEFAULT 0,
+          last_mismatch_at INTEGER
+        );
+        INSERT INTO transcript_sync_new(
+          bot_id,source_runtime,canonical_source,last_synced_at,last_message_id,message_count,last_allocated_seq,shadow_mismatch_count,last_mismatch_at
+        )
+        SELECT
+          bot_id,
+          CASE WHEN source_runtime='hermes' THEN 'local' ELSE source_runtime END,
+          'local',
+          last_synced_at,
+          last_message_id,
+          message_count,
+          last_allocated_seq,
+          0,
+          NULL
+        FROM transcript_sync;
+        DROP TABLE transcript_sync;
+        ALTER TABLE transcript_sync_new RENAME TO transcript_sync;
+      `);
+    });
   }
   /**
    * Normalizes `saved_items` session rows for managed bots so `sessionId` equals `botId` and

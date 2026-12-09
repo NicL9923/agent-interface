@@ -217,9 +217,11 @@ export function GroupRoomView({
     // Notices that arrive while the room loads share one more load after it, instead of each
     // restarting it. This room's own reload does nothing once another room is open.
     const reload = reloadRoom.current;
+    const controller = new AbortController();
     let loading = false,
       again = false;
     const refresh = () => {
+      if (controller.signal.aborted) return;
       if (loading) {
         again = true;
         return;
@@ -227,7 +229,7 @@ export function GroupRoomView({
       loading = true;
       void reload().finally(() => {
         loading = false;
-        if (again) {
+        if (!controller.signal.aborted && again) {
           again = false;
           refresh();
         }
@@ -252,6 +254,7 @@ export function GroupRoomView({
     // this stream without a notice of its own.
     window.addEventListener(GROUPS_EVENT, refresh);
     return () => {
+      controller.abort();
       stream.close();
       window.removeEventListener(GROUPS_EVENT, refresh);
     };

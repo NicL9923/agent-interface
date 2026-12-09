@@ -262,7 +262,9 @@ export function createProviderAccounts({
     if (hit && now() - hit.at < probeTtlMs) return hit.value;
     const value = load();
     map.set(key, { at: now(), value });
-    void value.catch(() => map.delete(key));
+    void value.catch(() => {
+      if (map.get(key)?.value === value) map.delete(key);
+    });
     return value;
   }
 

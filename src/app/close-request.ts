@@ -11,16 +11,16 @@ export type SheetClose = { close: CloseRequest; sheet: object };
 
 /** Offers this panel's close on `closer` while the panel is mounted. Panels without one close at once. */
 export function useCloseRequest(
-  closer: RefObject<SheetClose | null> | undefined,
+  closerRef: RefObject<SheetClose | null> | undefined,
   close: CloseRequest,
 ) {
   // One per mount: a sheet opened again is another sheet.
   const [sheet] = useState(() => ({}));
   useEffect(() => {
-    if (!closer) return;
-    closer.current = { close, sheet };
+    if (!closerRef) return;
+    closerRef.current = { close, sheet };
     return () => {
-      if (closer.current?.sheet === sheet) closer.current = null;
+      if (closerRef.current?.sheet === sheet) closerRef.current = null;
     };
   });
 }

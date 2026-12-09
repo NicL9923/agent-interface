@@ -18,6 +18,8 @@
 import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import {
+  accessSync,
+  constants as fsConstants,
   existsSync,
   linkSync,
   lstatSync,
@@ -31,7 +33,7 @@ import {
 } from "node:fs";
 import { createServer } from "node:net";
 import { homedir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { FAST_CHECKS } from "../../scripts/check-parallel.mjs";
@@ -45,7 +47,8 @@ export const FAST_CHECK_NAMES = {
   test: "test",
   "build:client": "build",
 };
-export const CHECKS = ["typecheck", "lint", "format", "docs", "test", "build", "e2e"];
+export const FAST_PARALLEL = new Set(["typecheck", "lint", "format", "docs", "build"]);
+export const CHECKS = ["typecheck", "lint", "format", "docs", "build", "bun", "test", "e2e"];
 for (const script of FAST_CHECKS) {
   const mapped = FAST_CHECK_NAMES[script];
   if (!mapped || !CHECKS.includes(mapped)) {
@@ -486,6 +489,34 @@ export function findPodman(env = process.env) {
   return res.status === 0 && res.stdout.trim() ? res.stdout.trim() : null;
 }
 
+function isExecutableFile(candidate) {
+  try {
+    if (!statSync(candidate).isFile()) return false;
+    accessSync(candidate, fsConstants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function findBun(env = process.env, home = env.HOME || homedir()) {
+  const rawPath = env.PATH ?? "";
+  for (const dir of rawPath.split(delimiter).filter(Boolean)) {
+    const candidate = join(dir, "bun");
+    if (isExecutableFile(candidate)) {
+      return { bin: candidate, dir, fromHomeFallback: false };
+    }
+  }
+  if (home) {
+    const fallbackDir = join(home, ".bun", "bin");
+    const fallbackBin = join(fallbackDir, "bun");
+    if (isExecutableFile(fallbackBin)) {
+      return { bin: fallbackBin, dir: fallbackDir, fromHomeFallback: true };
+    }
+  }
+  return null;
+}
+
 export function containerCommand(podman, root, image, name, timeoutSec, argv) {
   return [
     podman,
@@ -553,6 +584,7 @@ export function parseCounts(check, output) {
         const total = match[1].match(/\((\d+)\)/);
         counts[key] = total ? Number(total[1]) : Object.values(parts).reduce((a, b) => a + b, 0);
         counts[`${key}_failed`] = parts.failed ?? 0;
+        counts[`${key}_skipped`] = parts.skipped ?? 0;
       }
     }
   } else if (check === "build") {
@@ -583,6 +615,8 @@ export function formatCounts(check, counts) {
     if ("files" in counts) parts.push(`${counts.files} files`);
     if ("tests" in counts) parts.push(`${counts.tests} tests`);
     if (counts.tests_failed) parts.push(`${counts.tests_failed} failed`);
+    if (counts.tests_skipped) parts.push(`${counts.tests_skipped} skipped`);
+    else if (counts.files_skipped) parts.push(`${counts.files_skipped} files skipped`);
     return parts.join(", ");
   }
   if (check === "build") return `${counts.modules} modules`;
@@ -812,6 +846,10 @@ export async function runBattery(
       [{ name, check: name, argv, container: null }],
     ]),
   );
+  stepMap.bun = [
+    { name: "bun:build", check: "bun", argv: ["pnpm", "run", "build:server:bun"], container: null },
+    { name: "bun:smoke", check: "bun", argv: ["pnpm", "run", "smoke:bun"], container: null },
+  ];
   stepMap.e2e = e2eSteps;
 
   const stamp = new Date()
@@ -826,8 +864,93 @@ export async function runBattery(
   const results = [];
   const failed = new Set();
 
-  for (let idx = 0; idx < names.length; idx++) {
-    const check = names[idx];
+  const executeStep = async (check, step, stepEnv, queuedSec) => {
+    const safeName = step.name.replace(/[^a-z0-9-]+/gi, "-").replace(/-+$/, "");
+    const logFile = join(logsDir, `${safeName}.log`);
+    const started = Date.now();
+    let outcome;
+    try {
+      outcome = await runProcess(
+        step.argv,
+        root,
+        stepEnv,
+        logFile,
+        options.checkTimeout,
+        options.verbose,
+      );
+    } finally {
+      if (step.container) {
+        const [podmanBin, containerName] = /** @type {[string, string]} */ (step.container);
+        const rmErr = removeContainer(podmanBin, containerName);
+        if (rmErr) {
+          warnings.push(
+            `could not remove the container ${containerName} (${rmErr}). Remove it with: ${podmanBin} rm --force ${containerName}`,
+          );
+        }
+      }
+    }
+    const seconds = (Date.now() - started) / 1000;
+    const status = outcome.interrupted
+      ? "interrupted"
+      : outcome.timedOut
+        ? "timeout"
+        : outcome.code === 0
+          ? "pass"
+          : "fail";
+    const counts = parseCounts(step.name, outcome.output);
+    const tailLines = stripAnsi(outcome.output).trim().split(/\r?\n/).slice(-25).join("\n");
+    log(`${step.name}: ${status} in ${formatSeconds(seconds)}`);
+    return {
+      result: {
+        name: step.name,
+        check,
+        status,
+        queued: queuedSec,
+        seconds,
+        counts,
+        log: logFile,
+        detail: status === "pass" ? "" : tailLines,
+      },
+      tailLines,
+      logFile,
+    };
+  };
+
+  const fastNames = names.filter((check) => FAST_PARALLEL.has(check));
+  const sequentialNames = names.filter((check) => !FAST_PARALLEL.has(check));
+  let completedCount = 0;
+
+  if (fastNames.length > 0) {
+    const rangeLabel =
+      fastNames.length === 1
+        ? `[1/${names.length}] ${fastNames[0]}`
+        : `[1-${fastNames.length}/${names.length}] parallel: ${fastNames.join(", ")}`;
+    log(rangeLabel);
+    const fastOutcomes = await Promise.all(
+      fastNames.map((check) => executeStep(check, stepMap[check][0], { ...childEnv }, 0)),
+    );
+    completedCount = fastNames.length;
+    let interruptedFast = false;
+    for (const { result, tailLines, logFile } of fastOutcomes) {
+      results.push(result);
+      if (result.status !== "pass") {
+        failed.add(result.check);
+        if (tailLines) {
+          console.error(
+            `\n--- ${result.name}: last lines (full output: ${logFile}) ---\n${tailLines}\n`,
+          );
+        }
+        if (result.status === "interrupted") interruptedFast = true;
+      }
+    }
+    if (interruptedFast) return { results, warnings, interrupted: true };
+    if (failed.size > 0 && !options.keepGoing) {
+      return { results, warnings, interrupted: false };
+    }
+  }
+
+  for (let idx = 0; idx < sequentialNames.length; idx++) {
+    const check = sequentialNames[idx];
     const dep = NEEDS[check];
     if (dep && failed.has(dep)) {
       results.push({
@@ -842,7 +965,53 @@ export async function runBattery(
       continue;
     }
 
-    log(`[${idx + 1}/${names.length}] ${check}`);
+    log(`[${completedCount + idx + 1}/${names.length}] ${check}`);
+
+    if (check === "bun") {
+      const bunInfo = findBun(env);
+      if (!bunInfo) {
+        const pinPath = join(root, ".bun-version");
+        const bunPin = existsSync(pinPath) ? readFileSync(pinPath, "utf8").trim() : "";
+        const detail = "bun not found on PATH or ~/.bun/bin";
+        warnings.push(
+          `bun is not on PATH or ~/.bun/bin; skipped bun validation (build:server:bun, smoke:bun).${bunPin ? ` Install Bun ${bunPin} to enable it.` : ""}`,
+        );
+        results.push({
+          name: "bun",
+          check: "bun",
+          status: "skipped",
+          queued: 0,
+          seconds: 0,
+          counts: {},
+          detail,
+        });
+        log(`bun: skipped (${detail})`);
+        continue;
+      }
+      const bunEnv = { ...childEnv };
+      if (bunInfo.fromHomeFallback) {
+        bunEnv.PATH = bunEnv.PATH ? `${bunInfo.dir}${delimiter}${bunEnv.PATH}` : bunInfo.dir;
+        log(`bun: found ${bunInfo.bin} (from ~/.bun/bin)`);
+      }
+      for (const step of stepMap.bun) {
+        log(`${step.name}: started`);
+        const { result, tailLines, logFile } = await executeStep("bun", step, bunEnv, 0);
+        results.push(result);
+        if (result.status !== "pass") {
+          failed.add("bun");
+          if (tailLines) {
+            console.error(
+              `\n--- ${result.name}: last lines (full output: ${logFile}) ---\n${tailLines}\n`,
+            );
+          }
+          if (result.status === "interrupted") return { results, warnings, interrupted: true };
+          if (!options.keepGoing) break;
+        }
+      }
+      if (failed.has("bun") && !options.keepGoing) break;
+      continue;
+    }
+
     let slotLease = null;
     let portLease = null;
     let queuedSec = 0;
@@ -869,60 +1038,17 @@ export async function runBattery(
 
       for (const step of stepMap[check]) {
         if (stepMap[check].length > 1) log(`${step.name}: started`);
-        const safeName = step.name.replace(/[^a-z0-9-]+/gi, "-").replace(/-+$/, "");
-        const logFile = join(logsDir, `${safeName}.log`);
-        const started = Date.now();
-        let outcome;
-        try {
-          outcome = await runProcess(
-            step.argv,
-            root,
-            stepEnv,
-            logFile,
-            options.checkTimeout,
-            options.verbose,
-          );
-        } finally {
-          if (step.container) {
-            const [podmanBin, containerName] = /** @type {[string, string]} */ (step.container);
-            const rmErr = removeContainer(podmanBin, containerName);
-            if (rmErr) {
-              warnings.push(
-                `could not remove the container ${containerName} (${rmErr}). Remove it with: ${podmanBin} rm --force ${containerName}`,
-              );
-            }
-          }
-        }
-        const seconds = (Date.now() - started) / 1000;
-        const status = outcome.interrupted
-          ? "interrupted"
-          : outcome.timedOut
-            ? "timeout"
-            : outcome.code === 0
-              ? "pass"
-              : "fail";
-        const counts = parseCounts(step.name, outcome.output);
-        const tailLines = stripAnsi(outcome.output).trim().split(/\r?\n/).slice(-25).join("\n");
-        results.push({
-          name: step.name,
-          check,
-          status,
-          queued: queuedSec,
-          seconds,
-          counts,
-          log: logFile,
-          detail: status === "pass" ? "" : tailLines,
-        });
+        const { result, tailLines, logFile } = await executeStep(check, step, stepEnv, queuedSec);
+        results.push(result);
         queuedSec = 0;
-        log(`${step.name}: ${status} in ${formatSeconds(seconds)}`);
-        if (status !== "pass") {
+        if (result.status !== "pass") {
           failed.add(check);
           if (tailLines) {
             console.error(
-              `\n--- ${step.name}: last lines (full output: ${logFile}) ---\n${tailLines}\n`,
+              `\n--- ${result.name}: last lines (full output: ${logFile}) ---\n${tailLines}\n`,
             );
           }
-          if (status === "interrupted") return { results, warnings, interrupted: true };
+          if (result.status === "interrupted") return { results, warnings, interrupted: true };
         }
       }
       if (failed.has(check) && !options.keepGoing) break;
@@ -956,12 +1082,19 @@ export function renderSummary(results, warnings) {
   lines.push("");
   const totalSec = results.reduce((acc, r) => acc + r.seconds, 0);
   const totalQueued = results.reduce((acc, r) => acc + r.queued, 0);
-  const failed = results.filter((r) => r.status !== "pass");
-  if (!failed.length) {
+  const hardFailed = results.filter((r) => r.status !== "pass" && r.status !== "skipped");
+  const skipped = results.filter((r) => r.status === "skipped");
+  if (!hardFailed.length && !skipped.length) {
     lines.push(
       `All ${results.length} checks passed (${formatSeconds(totalSec)} total, ${formatSeconds(totalQueued)} of it queued for heavy slots)`,
     );
+  } else if (!hardFailed.length) {
+    const passedCount = results.length - skipped.length;
+    lines.push(
+      `All ${passedCount} run checks passed, ${skipped.length} skipped (${formatSeconds(totalSec)} total, ${formatSeconds(totalQueued)} of it queued for heavy slots)`,
+    );
   } else {
+    const failed = results.filter((r) => r.status !== "pass");
     lines.push(
       `FAILED: ${failed.map((r) => r.name).join(", ")} (${formatSeconds(totalSec)} total)`,
     );
@@ -1007,7 +1140,7 @@ export async function main(argv = process.argv.slice(2), { root = ROOT, cache = 
     );
     console.log("\n" + renderSummary(results, warnings));
     if (interrupted) return 130;
-    return results.every((r) => r.status === "pass") ? 0 : 1;
+    return results.every((r) => r.status === "pass" || r.status === "skipped") ? 0 : 1;
   } catch (error) {
     if (error instanceof LockTimeout) {
       console.error(`check-all: ${error.message}`);

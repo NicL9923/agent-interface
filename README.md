@@ -4,89 +4,51 @@ WildBots is a self-hosted web client and native iOS app for a household's AI ass
 repository and internal identifiers keep the original `agent-interface` name). Each assistant has
 a persistent SQLite-backed conversation, configurable instructions, memory, skills, routines,
 custom MCP connections, encrypted website logins, live voice, and an expressive avatar. Each
-household member has separate preferences, personal assistants, drafts, and notification
+household member keeps separate preferences, personal assistants, drafts, and notification
 subscriptions.
 
 Household installation: [agentui.wildflowersranch.com](https://agentui.wildflowersranch.com).
 
-## Household experience
+## Overview & documentation map
 
-Home lists every visible assistant with its latest message and unread indicator across devices,
-with pinned assistants as large live avatars at the top. Each assistant is either **shared** with
-the household or **personal** to its owner; nobody else sees a personal assistant in lists,
-Today, search, notifications, routines, or group chats.
-
-Each member can designate one of their own personal assistants as their **main assistant** on web
-and iOS. It leads home with a **Main** mark, sits first in the command palette (whose Ask entry
-sends typed text to its draft), and hands specialist work to other assistants via `message_bot`
-(asking first before sending to a shared assistant). **Check in with me** runs a quiet routine
-every 1 to 4 hours that stays silent overnight in the member's timezone (`[SILENT]` suppresses
-delivery). A main assistant's routines post only in its own chat, and every assistant is enforced
-against its own delegation roster so another member's personal assistant is never listed or
-messaged. See [main assistant](docs/HouseholdExperience.md#main-assistant).
-
-### Harnesses, models, and memory
-
-- **Harnesses:** Assistants run natively on Antigravity (ACP), Codex, Claude Code, Grok, or Pi,
-  with optional OpenRouter/Pi fallback when a primary harness fails before streaming a reply.
-- **Models & inference:** Assistant settings and the chat header model chip (Advanced
-  presentation) select models, reasoning effort, and speed tier where supported.
-- **Memory & skills:** Each assistant keeps editable SQLite memory and skills (`Memory &
-  learning`), injected into its system prompt and managed through the localhost `wildbots` MCP
-  server (`src/server/mcp/wildbots-mcp.ts`).
-- **Message queue & steering:** Harnesses with native steering accept mid-turn guidance; others
-  queue waiting messages above the composer for editing, reordering, immediate send, or cancel.
-
-### Group chats and routines
-
-- **Group chats:** 2–6 assistants collaborate in one persistent room with `@handle` addressing,
-  thread replies, shared purpose/notes, and optional lead routing.
-- **Routines:** Scheduled on cron, interval, or one-shot triggers via `NativeScheduler`
-  (`src/server/scheduler.ts`), supporting prompts, scripts, or script-assisted prompts.
-- **Routine → Group delivery:** Routines can target group chats (enforcing household privacy so a
-  personal assistant never leaks into a room others can open). Routine posts render with a
-  `Routine` tag and wake assistants only when `@mentioned`.
-
-### Shared computer, vault, and integrations
-
-- **Shared computer:** Enable with `COMPUTER_DESKTOP_ENABLED=true`. Supervises a loopback
-  `Xtigervnc` display and persistent Chrome/Chromium profile over CDP, streamed via
-  `/api/computer/desktop/ws` with human **Take over** / **Hand back** and touch gestures on
-  phones. Terminal administrators also get a fresh-auth-gated host shell
-  (`/api/computer/terminal/ws`). See [docs/SharedComputer.md](docs/SharedComputer.md).
-- **Encrypted login vault:** Assistant settings > **Access** stores per-assistant website logins
-  and optional TOTP secrets encrypted at rest with AES-256-GCM (`WILDBOTS_VAULT_KEY`). Assistants
-  use `vault_list_logins`, `vault_login_fill`, and `vault_totp_fill` only when the active page
-  origin matches the saved origin; raw secrets never appear in `secret_get`, chat, or logs. See
+- **Household experience:** Shared and personal assistants, main assistant with check-ins,
+  morning brief, and `message_bot` hand-offs, Today overview, Search & saved, Live Talk & voice,
+  memory/skills, tracked tasks, interactive cards, and inline `wildbots-html` views. See
+  [docs/HouseholdExperience.md](docs/HouseholdExperience.md).
+- **Harnesses, models & queues:** Native Antigravity (ACP), Codex, Claude Code, Grok, and Pi
+  harnesses (with optional OpenRouter/Pi fallback), model/reasoning/speed controls, SQLite memory
+  and skills via the localhost `wildbots` MCP server (`src/server/mcp/wildbots-mcp.ts`), and
+  mid-turn steering or editable message queues.
+- **Group chats & routines:** 2–6 assistant group rooms with `@handle` addressing, thread
+  replies, and optional lead routing, plus cron/interval/one-shot routines via `NativeScheduler`
+  (`src/server/scheduler.ts`) with privacy-enforced group delivery.
+- **Shared computer & terminal:** Opt-in supervised `Xtigervnc` desktop and persistent Chrome/CDP
+  browser (`COMPUTER_DESKTOP_ENABLED=true`) with human **Take over** / **Hand back**, plus a
+  fresh-auth-gated host shell for terminal administrators. See
+  [docs/SharedComputer.md](docs/SharedComputer.md).
+- **Encrypted login vault:** Per-assistant website logins and TOTP secrets encrypted at rest
+  (`WILDBOTS_VAULT_KEY`) and filled via origin-checked, model-blind MCP tools. See
   [docs/PasswordsAndLogins.md](docs/PasswordsAndLogins.md).
-- **Integrations & custom MCP:** Settings > **Integrations** manages per-assistant API keys and
-  custom HTTP MCP servers (`none` or encrypted `bearer` auth) attached automatically to harness
-  sessions. See [docs/Integrations.md](docs/Integrations.md).
-
-### Live voice, Today, Search, and interactive replies
-
-- **Live voice & Talk:** Direct OpenAI Realtime and xAI Grok Voice power live spoken **Talk**
-  sessions, plus OpenAI transcription and spoken replies on web and iOS.
-- **Today & Search:** **Today** gathers pending decisions, scheduled work, recent results, and
-  generated files with cross-device **Mark caught up**. **Search & saved** runs SQLite FTS over
-  transcripts, attachments, and routine previews.
-- **Interactive replies:** Assistants can emit inline HTML views, checklists, itineraries, forms,
-  T3 Code thread cards, and email drafts (revised drafts highlight added/removed words with
-  **Hide changes**). Turn-produced files not shown as attachments appear as chips under the reply
-  (up to four, then **+N more**).
-
-### Notifications & multi-account browsers
-
-Notifications route to the device in use: while a browser window is focused and touched in the
-last five minutes, or the iOS app is open and touched in the last five minutes, only active
-devices receive alerts; other iOS devices update their badge silently, and other browsers update
-on next open. With no eligible active device, every device receives the alert; security alerts
-always reach every device. See [Device activity](docs/native-api.md#device-activity).
-
-Web Push switches an open window directly to the chat without reloading. Shared browser profiles
-coordinate account switches with `agent-interface:auth-epoch` and Web Locks so switching accounts
-unmounts prior state and clears cached rosters, themes, and badges across tabs and bfcache
-restores.
+- **Integrations & custom MCP:** Per-assistant API keys and custom HTTP MCP servers (`none`,
+  encrypted `bearer`, or `oauth` auth) attached automatically to harness sessions. See
+  [docs/Integrations.md](docs/Integrations.md).
+- **Notifications & multi-account browsers:** Alerts route to active devices (within five minutes
+  of input), with silent iOS badge updates elsewhere and security alerts delivered everywhere;
+  shared browser profiles coordinate account switches via `agent-interface:auth-epoch` and Web
+  Locks. See [Device activity](docs/native-api.md#device-activity).
+- **WildBots for Mac:** Outbound-connected menu bar app (`mac/`) letting personal assistants run
+  sandboxed commands, read/write chosen folders, and take screenshots (`MAC_LINK_KEY`). See
+  [docs/MacLink.md](docs/MacLink.md) and [mac/Sandbox/README.md](mac/Sandbox/README.md).
+- **Native iOS:** SwiftUI app (`ios/`) with full API parity, Widgets, Live Activities, Siri &
+  Shortcuts, direct LAN/tailnet pinned routes (`DIRECT_ROUTES`, `DIRECT_PORT`), and TestFlight
+  update banners (`IOS_APP_LATEST_BUILD`, `IOS_APP_UPDATE_URL`). See
+  [ios/README.md](ios/README.md) and [docs/native-api.md](docs/native-api.md).
+- **Web UI, avatars & offline shell:** `src/components/ui` uses unprefixed Tailwind CSS 4
+  utilities via `src/ui.css` with shadcn tokens and lazily loaded Base UI menus; 54 flat-silhouette
+  drawn avatars are shared across web and iOS ([docs/AvatarShapes.md](docs/AvatarShapes.md));
+  `public/boot.js` and `scripts/service-worker.js` provide fast boot, offline caching, and
+  cross-deploy asset continuity; web and iOS MetricKit crashes report to `POST /api/client-errors`.
+  See [docs/Dependencies.md](docs/Dependencies.md).
 
 ## Run locally
 
@@ -126,37 +88,6 @@ Pass `--dry-run` to preview the commit and release name without touching the rem
 [docs/Hosting.md](docs/Hosting.md) for systemd setup, backups, environment variables, and
 operations.
 
-## WildBots for Mac
-
-[`mac/`](mac/) holds WildBots for Mac, a menu bar app that lets personal assistants run commands,
-read/write chosen folders, and take screenshots on your Mac over an outbound connection (no open
-port). Enable on the server with `MAC_LINK_KEY`; see [docs/MacLink.md](docs/MacLink.md).
-
-## Native iOS
-
-The SwiftUI app lives in [`ios/`](ios/) and shares the same authenticated API, bot settings,
-group chats, shared computer viewer, Siri/Shortcuts/Spotlight integration, Widgets, Share
-Extension, and APNs/Live Activities. See [ios/README.md](ios/README.md),
-[ios/Parity.md](ios/Parity.md), and [docs/native-api.md](docs/native-api.md).
-
-- **Direct LAN & tailnet routes:** Set `DIRECT_ROUTES=lan`, `tailnet`, or `lan,tailnet` (with
-  `DIRECT_PORT`, default `3443`) for direct pinned-certificate iOS connections while keeping
-  sign-in on the HTTPS origin.
-- **Update banner:** Set `IOS_APP_LATEST_BUILD` and `IOS_APP_UPDATE_URL` to notify iOS users of
-  new TestFlight builds.
-
-## Web UI architecture & offline cache
-
-- **Shared controls:** `src/components/ui` (Tailwind 4 `tw:` prefix + shadcn tokens mapped to
-  WildBots CSS variables; Base UI menus stay lazily loaded outside the initial bundle).
-- **Drawn avatars:** 54 flat-silhouette shapes across Classic, Objects, Creatures, and Seasonal,
-  shared across web and iOS ([docs/AvatarShapes.md](docs/AvatarShapes.md)).
-- **Service worker & fast boot:** `public/boot.js` starts `/api/bootstrap` and applies the saved
-  theme before app JS loads; `scripts/service-worker.js` caches the app shell, warms lazy chunks,
-  serves retired assets from `dist/previous-release.json` across deploys, and offers **Refresh**
-  when a new release installs.
-- **Crash reports:** Web errors and iOS MetricKit crashes/hangs report to `POST /api/client-errors`.
-
 ## Validate
 
 ```sh
@@ -172,4 +103,5 @@ pnpm run test:e2e           # Playwright Chromium + WebKit smoke suite
   `pnpm test --sequence.shuffle.files --sequence.seed=731 --maxWorkers=1`.
 - Direct-route tests listen on `127.0.0.2` (built-in on Linux; on macOS add
   `sudo ifconfig lo0 alias 127.0.0.2 up`).
-- See [docs/Dependencies.md](docs/Dependencies.md) for runtime and tooling notes.
+- See [docs/Dependencies.md](docs/Dependencies.md) for runtime and tooling notes and
+  [.agents/tools/README.md](.agents/tools/README.md) for repository helper scripts.

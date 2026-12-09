@@ -1,34 +1,44 @@
 {
   "request": "GET /api/groups/room-dinner/log?since=0",
   "response": {
-    "cursor": 1,
-    "latest_seq": 2,
-    "has_more": false,
     "events": [
       {
-        "event_id": "group-event-1",
+        "event_id": "00000000-0000-4000-8000-000000000001",
         "seq": 1,
-        "kind": "message",
-        "created_at": 1790852400.5,
+        "kind": "room.notice",
+        "created_at": 1790856000,
         "actor": {
-          "kind": "human",
-          "id": "local-one"
+          "kind": "system",
+          "id": "room-dinner",
+          "display_name": "Dinner team"
+        },
+        "payload": {
+          "text": "Group updated members.",
+          "thread_id": "00000000-0000-4000-8000-000000000001"
+        }
+      },
+      {
+        "event_id": "00000000-0000-4000-8000-000000000002",
+        "seq": 2,
+        "kind": "message.user",
+        "created_at": 1790856000,
+        "actor": {
+          "kind": "user",
+          "id": "local-one",
+          "display_name": "Local member one"
         },
         "payload": {
           "text": "Plan dinners together",
-          "thread_id": "thread-1",
-          "member_id": "household",
-          "files": [
-            {
-              "id": "plan.signature",
-              "name": "dinner-plan.pdf",
-              "mime": "application/pdf",
-              "size": 18432,
-              "url": "/api/files/plan.signature"
-            }
-          ]
+          "thread_id": "00000000-0000-4000-8000-000000000002"
+        },
+        "sender": {
+          "id": "local-one",
+          "name": "Local member one"
         }
       }
-    ]
+    ],
+    "cursor": 2,
+    "latest_seq": 2,
+    "has_more": false
   }
 }

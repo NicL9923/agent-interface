@@ -18,7 +18,7 @@
         "botIds": ["household", "garden"]
       }
     ],
-    "followBots": ["garden"],
+    "followBots": ["household"],
     "startPage": "today",
     "chatStyle": "classic",
     "ownBubble": "solid",
@@ -29,6 +29,11 @@
       "batchMinutes": 15
     },
     "mainBotId": "garden",
+    "checkIns": {
+      "enabled": true,
+      "everyHours": 2,
+      "timezone": "America/Chicago"
+    },
     "morningBrief": {
       "enabled": true,
       "timeOfDay": "07:30",

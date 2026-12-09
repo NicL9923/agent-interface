@@ -1,0 +1,10 @@
+{
+  "request": "POST /api/bots/household/talk/session",
+  "response": {
+    "clientSecret": "ek_contract_fixture",
+    "expiresAt": 1790856600,
+    "model": "gpt-realtime",
+    "voice": "sage",
+    "provider": "openai"
+  }
+}

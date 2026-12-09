@@ -21,25 +21,34 @@
  */
 
 import { execFile } from "node:child_process";
-import { readFile } from "node:fs/promises";
-import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import type { ModelProvider } from "../../shared/types.js";
-import { AcpRpcError, AcpStdio, acpRecord, deferred } from "./json-rpc-stdio.js";
 import {
-  checkVendorKey,
-  launchEnvironment,
-  normalizeModelImageMime,
-  sanitizeUsage,
-} from "./driver.js";
+  ACP_CANCELLED,
+  ACP_PROMPT_TIMEOUT_MS,
+  acpAdvertisedValues,
+  acpAttachmentBlock,
+  acpContentTexts,
+  acpErrorMessage,
+  acpFindConfig,
+  acpFormatValue,
+  acpMcpServer,
+  acpPermissionOutcome,
+  acpRecords,
+  acpString,
+  acpUsageEvent,
+  isUnsupportedAcpOption,
+  type AcpObject,
+} from "./acp-protocol.js";
+import { AcpRpcError, AcpStdio, acpRecord, deferred } from "./json-rpc-stdio.js";
+import { createModelCache } from "./model-cache.js";
+import { checkVendorKey, launchEnvironment } from "./driver.js";
 import { otherHarnessUser } from "./process-spawn.js";
 import type {
-  HarnessAttachment,
   HarnessAuthContext,
   HarnessAuthStatus,
   HarnessDriver,
   HarnessEvent,
-  HarnessMcpServerSpec,
   HarnessQuestion,
   HarnessSession,
   HarnessSessionSpec,
@@ -48,9 +57,6 @@ import type {
 
 const exec = promisify(execFile);
 const DEFAULT_MODEL = "grok-build";
-const CANCELLED = { outcome: "cancelled" };
-const PROMPT_TIMEOUT_MS = 60 * 60 * 1000;
-const DEFAULT_MODEL_CACHE_TTL_MS = 5 * 60_000;
 const XAI_SESSION_UPDATES = new Set([
   "x.ai/session_notification",
   "_x.ai/session_notification",
@@ -61,7 +67,6 @@ const XAI_PROMPT_COMPLETE = new Set([
   "_x.ai/session/prompt_complete",
 ]);
 const XAI_QUESTIONS = new Set(["x.ai/ask_user_question", "_x.ai/ask_user_question"]);
-type AcpObject = Record<string, unknown>;
 
 export interface GrokDriverOptions {
   command?: string;
@@ -77,44 +82,6 @@ export interface GrokDriverOptions {
   modelCacheTtlMs?: number;
   /** Clock for model cache expiry. Defaults to `Date.now`. */
   now?: () => number;
-}
-
-function records(value: unknown): AcpObject[] {
-  return Array.isArray(value) ? value.map(acpRecord).filter((item) => item !== undefined) : [];
-}
-
-function asString(value: unknown): string | undefined {
-  return typeof value === "string" ? value : undefined;
-}
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
-
-function formatValue(value: unknown): string | undefined {
-  if (value == null) return undefined;
-  return asString(value) ?? JSON.stringify(value);
-}
-
-function tokenCount(value: unknown): number | undefined {
-  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
-}
-
-function mcpServer(server: HarnessMcpServerSpec): AcpObject {
-  const pairs = (values?: Record<string, string>) =>
-    Object.entries(values ?? {}).map(([name, value]) => ({ name, value }));
-
-  if (server.transport === "http") {
-    if (!server.url) throw new Error(`Grok MCP server "${server.name}" requires a URL`);
-    return { type: "http", name: server.name, url: server.url, headers: pairs(server.headers) };
-  }
-  if (!server.command) throw new Error(`Grok MCP server "${server.name}" requires a command`);
-  return {
-    name: server.name,
-    command: server.command,
-    args: server.args ?? [],
-    env: pairs(server.env),
-  };
 }
 
 async function initialize(client: AcpStdio) {
@@ -152,31 +119,12 @@ async function setupSession(
   } catch (error) {
     if (!(error instanceof AcpRpcError) || error.code !== -32000) throw error;
     const methodId = env.XAI_API_KEY?.trim() ? "xai.api_key" : "cached_token";
-    const advertised = records(initialized.authMethods).find((method) => method.id === methodId);
+    const advertised = acpRecords(initialized.authMethods).find((method) => method.id === methodId);
     // An unconfigured login can require a browser. Only retry headless methods.
     if (!advertised || (advertised.type != null && advertised.type !== "agent")) throw error;
     await client.request("authenticate", { methodId });
     return acpRecord(await setup()) ?? {};
   }
-}
-
-function advertisedValues(values: unknown): AcpObject[] {
-  return records(values).flatMap((option) =>
-    Array.isArray(option.options) ? records(option.options) : [option],
-  );
-}
-
-function findConfig(options: AcpObject[], category: string, ids: string[]) {
-  return options.find(
-    (option) =>
-      typeof option.id === "string" &&
-      (option.type === undefined || option.type === "select") &&
-      (option.category === category || ids.includes(option.id)),
-  );
-}
-
-function unsupportedOption(error: unknown) {
-  return error instanceof AcpRpcError && (error.code === -32601 || error.code === -32602);
 }
 
 async function configureSession(
@@ -186,12 +134,12 @@ async function configureSession(
   initialized: AcpObject,
   spec: HarnessSessionSpec,
 ) {
-  let options = records(setup.configOptions);
-  const modelOption = findConfig(options, "model", ["model"]);
+  let options = acpRecords(setup.configOptions);
+  const modelOption = acpFindConfig(options, "model", ["model"]);
   const effortIds = ["thought_level", "reasoning_effort", "reasoningEffort"];
   const models = acpRecord(setup.models) ?? acpRecord(acpRecord(initialized._meta)?.modelState);
   const selected = spec.model.trim();
-  const currentModel = asString(modelOption?.currentValue ?? models?.currentModelId);
+  const currentModel = acpString(modelOption?.currentValue ?? models?.currentModelId);
   const model = selected && selected !== DEFAULT_MODEL ? selected : currentModel;
   const effort = spec.reasoning?.trim();
 
@@ -203,15 +151,15 @@ async function configureSession(
         value: model,
       }),
     );
-    if (Array.isArray(response?.configOptions)) options = records(response.configOptions);
+    if (Array.isArray(response?.configOptions)) options = acpRecords(response.configOptions);
   }
 
-  const effortOption = findConfig(options, "thought_level", effortIds);
+  const effortOption = acpFindConfig(options, "thought_level", effortIds);
   if (
     effortOption &&
     effort &&
     effort !== effortOption.currentValue &&
-    advertisedValues(effortOption.options).some((option) => option.value === effort)
+    acpAdvertisedValues(effortOption.options).some((option) => option.value === effort)
   ) {
     try {
       await client.request("session/set_config_option", {
@@ -220,14 +168,14 @@ async function configureSession(
         value: effort,
       });
     } catch (error) {
-      if (!unsupportedOption(error)) throw error;
+      if (!isUnsupportedAcpOption(error)) throw error;
     }
   }
 
   if (modelOption || !model) return;
-  const modelData = records(models?.availableModels).find((entry) => entry.modelId === model);
+  const modelData = acpRecords(models?.availableModels).find((entry) => entry.modelId === model);
   const meta = acpRecord(modelData?._meta);
-  const allowed = records(meta?.reasoningEfforts);
+  const allowed = acpRecords(meta?.reasoningEfforts);
   const legacyEffort =
     !effortOption &&
     effort &&
@@ -246,24 +194,10 @@ async function configureSession(
       });
       return;
     } catch (error) {
-      if (!unsupportedOption(error)) throw error;
+      if (!isUnsupportedAcpOption(error)) throw error;
     }
   }
   if (currentModel !== model) await client.request("session/set_model", params);
-}
-
-async function attachmentBlock(attachment: HarnessAttachment): Promise<AcpObject> {
-  const imageMime = normalizeModelImageMime(attachment.mime);
-  if (imageMime) {
-    const data = await readFile(attachment.path, "base64");
-    return { type: "image", mimeType: imageMime, data };
-  }
-  return {
-    type: "resource_link",
-    uri: pathToFileURL(attachment.path).href,
-    name: attachment.name,
-    mimeType: attachment.mime,
-  };
 }
 
 interface ActiveTurn {
@@ -280,19 +214,19 @@ interface ActiveTurn {
 type ReplyToQuestion = (answers?: Record<string, string>) => void;
 
 function questionsFrom(params: AcpObject): HarnessQuestion[] {
-  const items = Array.isArray(params.questions) ? records(params.questions) : [params];
+  const items = Array.isArray(params.questions) ? acpRecords(params.questions) : [params];
   return items.flatMap((item) => {
-    const question = asString(item.question ?? item.prompt);
+    const question = acpString(item.question ?? item.prompt);
     if (!question?.trim()) return [];
     const options = Array.isArray(item.options)
       ? item.options.flatMap(
-          (option: unknown) => asString(option) ?? asString(acpRecord(option)?.label) ?? [],
+          (option: unknown) => acpString(option) ?? acpString(acpRecord(option)?.label) ?? [],
         )
       : [];
     return [
       {
-        id: asString(item.id) ?? question,
-        header: asString(item.header),
+        id: acpString(item.id) ?? question,
+        header: acpString(item.header),
         question,
         options: options.length > 0 ? options : undefined,
         multiple: item.multiSelect === true || item.multiple === true,
@@ -306,7 +240,7 @@ function xaiAnswer(questions: HarnessQuestion[], answers: Record<string, string>
   const annotations: [string, { notes: string }][] = [];
   for (const question of questions) {
     const answer = Object.hasOwn(answers, question.id)
-      ? asString(answers[question.id])?.trim()
+      ? acpString(answers[question.id])?.trim()
       : undefined;
     if (!answer) continue;
     const isOption = question.options?.includes(answer);
@@ -374,7 +308,7 @@ class GrokSession implements HarnessSession {
     this.emit({ type: "turn.started", turnId: turn.id });
     let attachments: AcpObject[];
     try {
-      attachments = await Promise.all((input.attachments ?? []).map(attachmentBlock));
+      attachments = await Promise.all((input.attachments ?? []).map(acpAttachmentBlock));
     } catch (error) {
       this.failTurn(turn, error, true);
       return;
@@ -434,21 +368,12 @@ class GrokSession implements HarnessSession {
     const turn = this.turn;
     const current = turn?.sent && !turn.cancelling && params?.sessionId === this.providerSessionId;
     if (method === "session/request_permission") {
-      if (!current) return { outcome: CANCELLED };
-      const options = records(params?.options);
-      const kinds = this.fullPermissions ? ["allow_once", "allow_always"] : ["reject_once"];
-      const selected = kinds
-        .map((kind) =>
-          options.find((option) => option.kind === kind && typeof option.optionId === "string"),
-        )
-        .find(Boolean);
-      return {
-        outcome: selected ? { outcome: "selected", optionId: selected.optionId } : CANCELLED,
-      };
+      if (!current) return { outcome: ACP_CANCELLED };
+      return acpPermissionOutcome(acpRecords(params?.options), this.fullPermissions);
     }
     const xai = XAI_QUESTIONS.has(method);
     if (!xai && method !== "session/request_user_input") return undefined;
-    if (!current || !turn || !params) return CANCELLED;
+    if (!current || !turn || !params) return ACP_CANCELLED;
     const questions = questionsFrom(params);
     if (questions.length === 0)
       throw new AcpRpcError(-32602, "Grok question request has no questions");
@@ -456,15 +381,15 @@ class GrokSession implements HarnessSession {
     const pending = deferred<unknown>();
     this.questions.set(requestId, (answers) => {
       pending.resolve(
-        answers === undefined ? CANCELLED : xai ? xaiAnswer(questions, answers) : { answers },
+        answers === undefined ? ACP_CANCELLED : xai ? xaiAnswer(questions, answers) : { answers },
       );
     });
     this.emit({
       type: "question.asked",
       turnId: turn.id,
       requestId,
-      title: asString(params.title),
-      prompt: asString(params.prompt) ?? questions.map((question) => question.question).join("\n"),
+      title: acpString(params.title),
+      prompt: acpString(params.prompt) ?? questions.map((question) => question.question).join("\n"),
       questions,
     });
     return pending.promise;
@@ -475,7 +400,7 @@ class GrokSession implements HarnessSession {
     const turn = this.turn;
     if (!turn?.sent || params?.sessionId !== this.providerSessionId) return;
     const update = acpRecord(params.update);
-    const promptId = asString(
+    const promptId = acpString(
       params.promptId ?? acpRecord(params._meta)?.promptId ?? update?.prompt_id ?? update?.promptId,
     );
     if (promptId && promptId !== turn.promptId) return;
@@ -494,7 +419,7 @@ class GrokSession implements HarnessSession {
     }
     if (method !== "session/update" || !update) return;
     const content = acpRecord(update.content);
-    const delta = content?.type === "text" ? asString(content.text) : undefined;
+    const delta = content?.type === "text" ? acpString(content.text) : undefined;
     switch (update.sessionUpdate) {
       case "agent_message_chunk":
         if (!delta) return;
@@ -515,64 +440,49 @@ class GrokSession implements HarnessSession {
   }
 
   private toolUpdate(turn: ActiveTurn, update: AcpObject) {
-    const callId = asString(update.toolCallId);
+    const callId = acpString(update.toolCallId);
     if (!callId) return;
     const previous = turn.tools.get(callId);
     if (previous?.status === "completed" || previous?.status === "failed") return;
     const state = { ...previous, ...update };
     turn.tools.set(callId, state);
-    const name = asString(state.title ?? state.kind) ?? "Tool";
+    const name = acpString(state.title ?? state.kind) ?? "Tool";
     if (!previous) {
       this.emit({
         type: "tool.started",
         turnId: turn.id,
         callId,
         name,
-        arguments: formatValue(state.rawInput),
+        arguments: acpFormatValue(state.rawInput),
       });
     }
     if (state.status !== "completed" && state.status !== "failed") return;
     const raw = acpRecord(state.rawOutput);
     const result = acpRecord(raw?.Result ?? raw?.result);
-    const content = records(state.content).flatMap(
-      (entry) => asString(acpRecord(entry.content)?.text) ?? [],
-    );
+    const content = acpContentTexts(state.content);
     this.emit({
       type: "tool.completed",
       turnId: turn.id,
       callId,
       name,
       output:
-        asString(raw?.text ?? raw?.output_for_prompt ?? raw?.output ?? result?.output) ??
-        (content.length ? content.join("\n") : formatValue(state.rawOutput)),
+        acpString(raw?.text ?? raw?.output_for_prompt ?? raw?.output ?? result?.output) ??
+        (content.length ? content.join("\n") : acpFormatValue(state.rawOutput)),
       error:
         state.status === "failed"
-          ? (asString(state.error ?? raw?.error) ?? "Grok tool failed")
+          ? (acpString(state.error ?? raw?.error) ?? "Grok tool failed")
           : undefined,
     });
   }
 
   private emitUsage(turnId: string, value: unknown) {
-    const usage = acpRecord(value);
-    if (!usage) return;
-    const counts = sanitizeUsage({
-      inputTokens: tokenCount(usage.inputTokens),
-      outputTokens: tokenCount(usage.outputTokens),
-      contextTokens: tokenCount(usage.used ?? usage.contextTokens),
-      contextWindow: tokenCount(usage.size ?? usage.contextWindow),
-    });
-    if (Object.keys(counts).length > 0) {
-      this.emit({
-        type: "usage.reported",
-        turnId,
-        ...counts,
-      });
-    }
+    const event = acpUsageEvent(turnId, value);
+    if (event) this.emit(event);
   }
 
   private completeTurn(turn: ActiveTurn, result?: AcpObject) {
     if (this.turn !== turn) return;
-    const reason = asString(result?.stopReason);
+    const reason = acpString(result?.stopReason);
     this.emitUsage(turn.id, result?.usage ?? acpRecord(result?._meta)?.usage);
     switch (reason) {
       case "cancelled":
@@ -590,7 +500,7 @@ class GrokSession implements HarnessSession {
       default:
         this.failTurn(
           turn,
-          asString(result?.message) ?? `Grok stopped the turn: ${reason ?? "missing stop reason"}`,
+          acpString(result?.message) ?? `Grok stopped the turn: ${reason ?? "missing stop reason"}`,
           true,
         );
     }
@@ -599,7 +509,12 @@ class GrokSession implements HarnessSession {
   private failTurn(turn: ActiveTurn, error: unknown, recoverable: boolean) {
     if (this.turn !== turn) return;
     this.clearTurn(turn);
-    this.emit({ type: "turn.failed", turnId: turn.id, message: errorMessage(error), recoverable });
+    this.emit({
+      type: "turn.failed",
+      turnId: turn.id,
+      message: acpErrorMessage(error),
+      recoverable,
+    });
   }
 
   private clearTurn(turn: ActiveTurn) {
@@ -618,7 +533,7 @@ class GrokSession implements HarnessSession {
       try {
         listener(event);
       } catch (error) {
-        process.emitWarning(errorMessage(error));
+        process.emitWarning(acpErrorMessage(error));
       }
     }
   }
@@ -626,10 +541,10 @@ class GrokSession implements HarnessSession {
 
 export function createGrokDriver(options: GrokDriverOptions = {}): HarnessDriver {
   const command = options.command ?? "grok";
-  const modelCacheTtlMs = options.modelCacheTtlMs ?? DEFAULT_MODEL_CACHE_TTL_MS;
-  const clock = options.now ?? Date.now;
-  const cachedModels = new Map<string, { at: number; providers: ModelProvider[] }>();
-  const pendingModels = new Map<string, Promise<ModelProvider[]>>();
+  const modelCache = createModelCache<ModelProvider[]>({
+    ttlMs: options.modelCacheTtlMs,
+    now: options.now,
+  });
   const args = (tail: string[]) => [...(options.args ?? []), "--no-auto-update", ...tail];
   const environment = (
     sessionEnv?: Record<string, string>,
@@ -649,12 +564,12 @@ export function createGrokDriver(options: GrokDriverOptions = {}): HarnessDriver
     });
     try {
       const response = await initialize(client);
-      const method = asString(acpRecord(response._meta)?.defaultAuthMethodId);
+      const method = acpString(acpRecord(response._meta)?.defaultAuthMethodId);
       return method
         ? { state: "connected", accountLabel: method }
         : { state: "signed_out", detail: "Grok is not signed in." };
     } catch (error) {
-      return { state: "unavailable", detail: errorMessage(error) };
+      return { state: "unavailable", detail: acpErrorMessage(error) };
     } finally {
       await client.close();
     }
@@ -693,19 +608,12 @@ export function createGrokDriver(options: GrokDriverOptions = {}): HarnessDriver
             ? "Grok CLI is missing or not on PATH"
             : failure.killed
               ? "Grok version probe timed out"
-              : errorMessage(error);
+              : acpErrorMessage(error);
         return { available: false, reason };
       }
     },
     listModels(ctx?: HarnessAuthContext): Promise<ModelProvider[]> {
-      const key = ctx?.cacheKey ?? "";
-      const cached = cachedModels.get(key);
-      if (modelCacheTtlMs > 0 && cached && clock() - cached.at < modelCacheTtlMs) {
-        return Promise.resolve(cached.providers);
-      }
-      const pending = pendingModels.get(key);
-      if (pending) return pending;
-      const listing = (async (): Promise<ModelProvider[]> => {
+      return modelCache.get(ctx?.cacheKey ?? "", async () => {
         const client = new AcpStdio({
           command,
           args: sessionArgs(false),
@@ -719,14 +627,14 @@ export function createGrokDriver(options: GrokDriverOptions = {}): HarnessDriver
           const response = await initialize(client);
           const meta = acpRecord(response._meta);
           authenticated =
-            Boolean(ctx?.env?.XAI_API_KEY) || Boolean(asString(meta?.defaultAuthMethodId));
+            Boolean(ctx?.env?.XAI_API_KEY) || Boolean(acpString(meta?.defaultAuthMethodId));
           const modelState = acpRecord(response.models ?? meta?.modelState);
-          for (const model of records(modelState?.availableModels)) {
-            const id = asString(model.modelId);
-            if (id) models.push({ id, name: asString(model.name) ?? id, available: true });
+          for (const model of acpRecords(modelState?.availableModels)) {
+            const id = acpString(model.modelId);
+            if (id) models.push({ id, name: acpString(model.name) ?? id, available: true });
           }
         } catch (error) {
-          warning = errorMessage(error);
+          warning = acpErrorMessage(error);
         } finally {
           await client.close();
         }
@@ -735,19 +643,11 @@ export function createGrokDriver(options: GrokDriverOptions = {}): HarnessDriver
         const providers: ModelProvider[] = [
           { id: "grok", name: "Grok", authenticated, models, warning },
         ];
-        if (authenticated && !warning && modelCacheTtlMs > 0) {
-          cachedModels.set(key, { at: clock(), providers });
-        }
-        return providers;
-      })().finally(() => {
-        pendingModels.delete(key);
+        return { value: providers, cacheable: authenticated && !warning };
       });
-      pendingModels.set(key, listing);
-      return listing;
     },
     invalidateModels(cacheKey) {
-      if (cacheKey === undefined) cachedModels.clear();
-      else cachedModels.delete(cacheKey);
+      modelCache.invalidate(cacheKey);
     },
     auth: {
       status: authStatus,
@@ -758,7 +658,7 @@ export function createGrokDriver(options: GrokDriverOptions = {}): HarnessDriver
       if (otherUser && !options.allowUserSwitch) {
         throw new Error(`Grok must be launched by the session's OS user: ${spec.osUser}`);
       }
-      const mcpServers = (spec.mcpServers ?? []).map(mcpServer);
+      const mcpServers = (spec.mcpServers ?? []).map((server) => acpMcpServer(server, "Grok"));
       // Cross-user spawns must never inherit ambient server environment variables.
       const env: NodeJS.ProcessEnv = otherUser
         ? { ...spec.env, GROK_DISABLE_AUTOUPDATER: "1" }
@@ -776,13 +676,13 @@ export function createGrokDriver(options: GrokDriverOptions = {}): HarnessDriver
           session
             ? session.onRequest(method, params)
             : method === "session/request_permission"
-              ? { outcome: CANCELLED }
+              ? { outcome: ACP_CANCELLED }
               : undefined,
       });
       try {
         const initialized = await initialize(client);
         const setup = await setupSession(client, initialized, spec, mcpServers, env);
-        const providerSessionId = spec.resumeSessionId ?? asString(setup.sessionId);
+        const providerSessionId = spec.resumeSessionId ?? acpString(setup.sessionId);
         if (!providerSessionId) throw new Error("Grok did not return an ACP session ID");
         await configureSession(client, providerSessionId, setup, initialized, spec);
         session = new GrokSession(
@@ -791,7 +691,7 @@ export function createGrokDriver(options: GrokDriverOptions = {}): HarnessDriver
           providerSessionId,
           spec.fullPermissions,
           spec.systemPrompt,
-          options.promptTimeoutMs ?? PROMPT_TIMEOUT_MS,
+          options.promptTimeoutMs ?? ACP_PROMPT_TIMEOUT_MS,
         );
         return session;
       } catch (error) {

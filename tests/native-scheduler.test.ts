@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Conflict, InvalidInput } from "../src/shared/errors.js";
+import { assertRoutineGroupDeliveryAllowed } from "../src/server/credential-policy.js";
 import {
   isHeartbeatQuiet,
   isInQuietHours,
@@ -647,10 +648,17 @@ describe("durable native scheduler", () => {
       bots.upsertManagedBot({ ...record, archivedAt: start });
       expect(() => create("archived", group)).toThrow("Routine assistant not found.");
       bots.upsertManagedBot({ ...record, archivedAt: undefined });
-      database.db
-        .prepare("UPDATE managed_bots SET harness = 'hermes', credential_id = NULL WHERE id = ?")
-        .run(record.id);
-      expect(() => create("no-credential", group)).toThrow(
+      expect(() =>
+        database.db
+          .prepare("UPDATE managed_bots SET credential_id = NULL WHERE id = ?")
+          .run(record.id),
+      ).toThrow(/CHECK constraint failed/);
+      expect(() =>
+        database.db
+          .prepare("UPDATE managed_bots SET credential_id = 'deleted-credential' WHERE id = ?")
+          .run(record.id),
+      ).toThrow(/FOREIGN KEY constraint failed/);
+      expect(() => assertRoutineGroupDeliveryAllowed(record, undefined)).toThrow(
         "Choose a credential for this routine assistant.",
       );
     });

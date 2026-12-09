@@ -231,13 +231,14 @@ export function extractMarkdownLinks(markdown) {
 const REPO_PATH_RE =
   /^(?:src|scripts|ios|tests|docs|mac|e2e|\.agents|\.github)\/[A-Za-z0-9_./-]+\.[A-Za-z0-9]+$/;
 
+const NON_CONFIG_ENV_ALLOWLIST = new Set(["APP_BASE", "SSH_CONNECTION"]);
+
 /**
- * Extracts backticked repository file paths outside fenced code blocks, skipping placeholders
- * containing `*`, `<`, `>`, `:`, or `..`.
+ * Extracts inline backtick code spans and 1-based line numbers outside fenced code blocks.
  */
-export function extractBacktickedRepoPaths(markdown) {
+function extractInlineCodeSpans(markdown) {
   const lines = markdown.split(/\r?\n/);
-  const refs = [];
+  const spans = [];
   let fenceChar = null;
   let fenceLen = 0;
 
@@ -273,28 +274,173 @@ export function extractBacktickedRepoPaths(markdown) {
         i += ticks;
         continue;
       }
-      const code = line.slice(i + ticks, close);
-      for (const rawToken of code.split(/[\s"'(),;=]+/)) {
-        const token = rawToken.replace(/\.+$/, "");
-        if (!token) continue;
-        if (
-          token.includes("*") ||
-          token.includes("<") ||
-          token.includes(">") ||
-          token.includes(":") ||
-          token.includes("..")
-        ) {
-          continue;
-        }
-        if (REPO_PATH_RE.test(token)) {
-          refs.push({ line: idx + 1, path: token });
-        }
-      }
+      spans.push({ line: idx + 1, code: line.slice(i + ticks, close) });
       i = close + ticks;
     }
   }
 
+  return spans;
+}
+
+/**
+ * Extracts backticked repository file paths outside fenced code blocks, skipping placeholders
+ * containing `*`, `<`, `>`, `:`, or `..`.
+ */
+export function extractBacktickedRepoPaths(markdown) {
+  const refs = [];
+  for (const { line, code } of extractInlineCodeSpans(markdown)) {
+    for (const rawToken of code.split(/[\s"'(),;=]+/)) {
+      const token = rawToken.replace(/\.+$/, "");
+      if (!token) continue;
+      if (
+        token.includes("*") ||
+        token.includes("<") ||
+        token.includes(">") ||
+        token.includes(":") ||
+        token.includes("..")
+      ) {
+        continue;
+      }
+      if (REPO_PATH_RE.test(token)) {
+        refs.push({ line, path: token });
+      }
+    }
+  }
   return refs;
+}
+
+/**
+ * Normalizes an `/api/...` route path by dropping query/hash, stripping trailing slashes,
+ * and collapsing named path parameters (`:id`, `:roomId`, etc.) to `:param`.
+ */
+export function normalizeApiRoutePath(routePath) {
+  const withoutQuery = routePath.split(/[?#]/, 1)[0];
+  const trimmed = withoutQuery.length > 1 ? withoutQuery.replace(/\/+$/, "") : withoutQuery;
+  return trimmed.replace(/:[A-Za-z0-9_]+/g, ":param");
+}
+
+/**
+ * Extracts defined `/api/...` routes from `src/shared/api.ts` (`ApiRoutes`) and optional
+ * Fastify `app.<method>("/api/...")` server route source files.
+ */
+export function extractDefinedApiRoutes(apiTsSource, serverSources = []) {
+  const routes = new Set();
+  const paths = new Set();
+
+  if (apiTsSource) {
+    const start = apiTsSource.indexOf("export interface ApiRoutes");
+    const end =
+      start !== -1 ? apiTsSource.indexOf("export type ApiRoute", start) : apiTsSource.length;
+    const block =
+      start !== -1 ? apiTsSource.slice(start, end === -1 ? apiTsSource.length : end) : apiTsSource;
+    for (const match of block.matchAll(/"(GET|POST|PUT|PATCH|DELETE)\s+(\/[^"]+)":/g)) {
+      const normalized = normalizeApiRoutePath(`/api${match[2]}`);
+      routes.add(`${match[1]} ${normalized}`);
+      paths.add(normalized);
+    }
+  }
+
+  for (const source of serverSources) {
+    for (const match of source.matchAll(
+      /\bapp\.(get|post|put|patch|delete)\(\s*"(\/api\/[^"]+)"/g,
+    )) {
+      const normalized = normalizeApiRoutePath(match[2]);
+      routes.add(`${match[1].toUpperCase()} ${normalized}`);
+      paths.add(normalized);
+    }
+  }
+
+  return { routes, paths };
+}
+
+/**
+ * Extracts backticked `/api/...` route references outside fenced code blocks, ignoring bare
+ * prefix references ending in `/` (e.g. `/api/`, `/api/auth/`) and placeholders.
+ */
+export function extractBacktickedApiRoutes(markdown) {
+  const refs = [];
+  for (const { line, code } of extractInlineCodeSpans(markdown)) {
+    for (const match of code.matchAll(
+      /(?:(GET|POST|PUT|PATCH|DELETE)\s+)?(\/api\/[A-Za-z0-9_:/-]*)/g,
+    )) {
+      const rawPath = match[2];
+      if (rawPath.endsWith("/")) continue;
+      if (rawPath.includes("<") || rawPath.includes(">") || rawPath.includes("*")) continue;
+      refs.push({ line, method: match[1] ?? null, path: rawPath });
+    }
+  }
+  return refs;
+}
+
+/**
+ * Validates backticked `/api/...` route references in a Markdown document against defined routes.
+ */
+export function validateDocApiRoutes(markdown, definedRoutes, file = "docs/native-api.md") {
+  const failures = [];
+  for (const { line, method, path: rawPath } of extractBacktickedApiRoutes(markdown)) {
+    const normalized = normalizeApiRoutePath(rawPath);
+    const matched = method
+      ? definedRoutes.routes.has(`${method} ${normalized}`)
+      : definedRoutes.paths.has(normalized);
+    if (!matched) {
+      const display = method ? `${method} ${rawPath}` : rawPath;
+      failures.push(`${file}:${line}: unknown API route "${display}" not defined in API routes.`);
+    }
+  }
+  return failures;
+}
+
+/**
+ * Extracts canonical application environment variable names from `src/server/config.ts`.
+ */
+export function extractCanonicalEnvKeys(configTsSource) {
+  const keys = new Set();
+  const specsStart = configTsSource.indexOf("export const CONFIG_ENV_SPECS");
+  if (specsStart !== -1) {
+    const specsEnd = configTsSource.indexOf("] as const", specsStart);
+    const block =
+      specsEnd !== -1
+        ? configTsSource.slice(specsStart, specsEnd)
+        : configTsSource.slice(specsStart);
+    for (const match of block.matchAll(/\bkey:\s*"([A-Z][A-Z0-9_]+)"/g)) {
+      keys.add(match[1]);
+    }
+  }
+  for (const match of configTsSource.matchAll(/\benv\.([A-Z][A-Z0-9_]+)\b/g)) {
+    keys.add(match[1]);
+  }
+  return keys;
+}
+
+/**
+ * Extracts backticked uppercase env-var identifiers (`FOO_BAR`) outside fenced code blocks,
+ * excluding documented non-config host/shell placeholders (`APP_BASE`, `SSH_CONNECTION`).
+ */
+export function extractBacktickedEnvVars(markdown) {
+  const refs = [];
+  for (const { line, code } of extractInlineCodeSpans(markdown)) {
+    for (const match of code.matchAll(/\b([A-Z][A-Z0-9]*_[A-Z0-9_]+)\b/g)) {
+      const name = match[1];
+      if (NON_CONFIG_ENV_ALLOWLIST.has(name)) continue;
+      refs.push({ line, name });
+    }
+  }
+  return refs;
+}
+
+/**
+ * Validates backticked env var references in a Markdown document against canonical config env keys.
+ */
+export function validateDocEnvVars(markdown, canonicalKeys, file = "docs/Hosting.md") {
+  const failures = [];
+  for (const { line, name } of extractBacktickedEnvVars(markdown)) {
+    if (!canonicalKeys.has(name)) {
+      failures.push(
+        `${file}:${line}: unknown env var "${name}" is not defined in src/server/config.ts.`,
+      );
+    }
+  }
+  return failures;
 }
 
 function isExternalTarget(target) {
@@ -595,6 +741,49 @@ export function checkDocBudget({ rootDir, config }) {
       } catch {
         failures.push(`${file}:${line}: dead backticked path "${refPath}" does not exist.`);
       }
+    }
+  }
+
+  // Verify backticked /api/... routes in docs/native-api.md against src/shared/api.ts (+ src/server/*.ts).
+  if (budgetSet.has("docs/native-api.md") && discoveredSet.has("docs/native-api.md")) {
+    const apiTsPath = join(resolvedRoot, "src/shared/api.ts");
+    let apiTsSource = null;
+    try {
+      apiTsSource = readFileSync(apiTsPath, "utf8");
+    } catch {
+      apiTsSource = null;
+    }
+    if (apiTsSource !== null) {
+      const serverSources = [];
+      const serverDir = join(resolvedRoot, "src/server");
+      try {
+        for (const name of readdirSync(serverDir).sort(cmp)) {
+          if (!name.endsWith(".ts")) continue;
+          const full = join(serverDir, name);
+          if (lstatSync(full).isFile()) {
+            serverSources.push(readFileSync(full, "utf8"));
+          }
+        }
+      } catch {
+        // Optional when testing against minimal fixture repos containing only src/shared/api.ts.
+      }
+      const definedRoutes = extractDefinedApiRoutes(apiTsSource, serverSources);
+      failures.push(...validateDocApiRoutes(readDoc("docs/native-api.md"), definedRoutes));
+    }
+  }
+
+  // Verify backticked env vars in docs/Hosting.md against canonical keys in src/server/config.ts.
+  if (budgetSet.has("docs/Hosting.md") && discoveredSet.has("docs/Hosting.md")) {
+    const configTsPath = join(resolvedRoot, "src/server/config.ts");
+    let configTsSource = null;
+    try {
+      configTsSource = readFileSync(configTsPath, "utf8");
+    } catch {
+      configTsSource = null;
+    }
+    if (configTsSource !== null) {
+      const canonicalKeys = extractCanonicalEnvKeys(configTsSource);
+      failures.push(...validateDocEnvVars(readDoc("docs/Hosting.md"), canonicalKeys));
     }
   }
 

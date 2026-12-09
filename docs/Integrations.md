@@ -7,18 +7,19 @@ enabled and attached automatically to that assistant's harness sessions.
 Each assistant owns its own connections. Connecting a service or API key for one
 assistant does not grant another assistant access. Household members share
 access to shared assistants; marking an assistant personal hides it from other
-members in WildBots. Connecting, reconnecting, disconnecting and adding MCP
-servers require an integration administrator. Stored credentials are encrypted
-at rest in SQLite and are never returned in catalog responses. Disconnecting
-removes this assistant's local connection; it does not revoke an account-wide
-grant at the vendor.
+members in WildBots. Any household member can manage `bot`- and `owner`-scoped
+integrations and custom MCP servers on their own personal assistants; `household`
+scope and shared assistants require an integration administrator. Stored
+credentials are encrypted at rest in SQLite and are never returned in catalog
+responses. Disconnecting removes this assistant's local connection; it does not
+revoke an account-wide grant at the vendor.
 
 ## Available connections
 
 | Connection                   | Setup and use                                                                                                                                                                                                    |
 | ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Provider & search API keys   | Per-assistant encrypted API keys (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `XAI_API_KEY`, `OPENROUTER_API_KEY`, `GEMINI_API_KEY`, `BRAVE_API_KEY`, `GITHUB_TOKEN`) injected into the assistant's harness sessions. |
-| Custom HTTP MCP              | Add an HTTPS MCP server with `none` or encrypted `bearer` authentication. WildBots attaches enabled servers to the assistant's harness sessions. Local command installation is not exposed.                      |
+| Custom HTTP MCP              | Add an HTTPS MCP server with `none`, encrypted `bearer`, or `oauth` authentication. WildBots attaches enabled servers to the assistant's harness sessions. Local command installation is not exposed.            |
 | GitHub                       | Use the official remote MCP server with a repository-scoped personal access token (`https://api.githubcopilot.com/mcp/`).                                                                                        |
 | Supabase                     | Connect the official remote MCP service (`https://mcp.supabase.com/mcp`). Prefer a selected project and read-only access for monitoring.                                                                         |
 | Cloudflare                   | Connect an official remote MCP service (`https://observability.mcp.cloudflare.com/mcp` or `https://mcp.cloudflare.com/mcp`).                                                                                     |

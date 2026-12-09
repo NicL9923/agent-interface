@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useInsertionEffect, useMemo, useRef, useState } from "react";
 import type { SavedItem } from "../shared/discovery";
 import type { Message } from "../shared/types";
 import { request as apiRequest } from "../client-api";
@@ -33,10 +33,13 @@ export function useSavedItems(
     load: (_, signal) => apiRequest("GET /saved", { signal }),
   });
 
-  const [busy, setBusy] = useState<ReadonlySet<string>>(EMPTY_BUSY);
+  const [busyState, setBusyState] = useState<{
+    scope: string | null;
+    ids: ReadonlySet<string>;
+  }>({ scope, ids: EMPTY_BUSY });
+  const busy = busyState.scope === scope ? busyState.ids : EMPTY_BUSY;
   const inFlight = useRef(new Set<string>());
   const scopeRef = useRef(scope);
-  scopeRef.current = scope;
   const mounted = useRef(true);
   useEffect(() => {
     mounted.current = true;
@@ -46,7 +49,6 @@ export function useSavedItems(
   }, []);
   useEffect(() => {
     inFlight.current.clear();
-    setBusy(EMPTY_BUSY);
   }, [scope]);
 
   const items = useMemo<ReadonlyMap<string, string>>(() => {
@@ -66,14 +68,17 @@ export function useSavedItems(
   }, [resource.data, botId, sessionId]);
 
   const itemsRef = useRef(items);
-  itemsRef.current = items;
+  useInsertionEffect(() => {
+    scopeRef.current = scope;
+    itemsRef.current = items;
+  });
 
   const toggle = useStableCallback((message: Pick<Message, "id" | "text">) => {
     if (!sessionId || !scope || disabled || inFlight.current.has(message.id)) return;
     const runScope = scope;
     const existingId = itemsRef.current.get(message.id);
     inFlight.current.add(message.id);
-    setBusy(new Set(inFlight.current));
+    setBusyState({ scope: runScope, ids: new Set(inFlight.current) });
 
     void (async () => {
       try {
@@ -133,7 +138,10 @@ export function useSavedItems(
       } finally {
         inFlight.current.delete(message.id);
         if (mounted.current && scopeRef.current === runScope) {
-          setBusy(inFlight.current.size ? new Set(inFlight.current) : EMPTY_BUSY);
+          setBusyState({
+            scope: runScope,
+            ids: inFlight.current.size ? new Set(inFlight.current) : EMPTY_BUSY,
+          });
         }
       }
     })();

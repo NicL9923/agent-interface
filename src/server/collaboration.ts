@@ -245,8 +245,8 @@ export function roomAccessible(room: GroupRoom, visible: (profile: string) => bo
 }
 
 /**
- * The group chats one person can open, by ID, and whether routines can post in them on this Hermes. `all`
- * is every room Hermes lists and `assistants` every current assistant, for checking rooms they cannot see.
+ * The group chats one person can open, by ID, and whether routines can post in them on this runtime. `all`
+ * is every room the runtime lists and `assistants` every current assistant, for checking rooms they cannot see.
  */
 export async function openableRooms(
   runtime: Pick<Runtime, "groupRequest" | "listBots">,
@@ -302,7 +302,7 @@ async function errorRedactor(
 
 /**
  * A routine as one person sees it: only the group chats it posts in that they can open, and errors that
- * name no room they cannot open and no assistant they cannot see. Hermes is asked only when a routine posts
+ * name no room they cannot open and no assistant they cannot see. The runtime is asked only when a routine posts
  * in a room or an error names one. If it cannot answer, those routines leave `roomIds` out, which clients
  * read as unknown: they neither show nor send rooms for it, so a save cannot drop one. Errors that name a
  * room are then replaced.
@@ -426,7 +426,7 @@ async function runErrorsFor<T extends { error?: string }>(
 
 /**
  * The group chats a saved routine will post in: those this person chose, which they must be able to open,
- * plus any it already posts in that they cannot see. `current` is the routine's rooms as Hermes has them
+ * plus any it already posts in that they cannot see. `current` is the routine's rooms as the runtime has them
  * now, read in this turn of `serialDelivery`, so an earlier save or sharing change in the queue is never
  * undone. Every room in the result is checked against the current sharing, including the ones kept
  * unseen, by `assertDeliveryPrivate` before the save. Undefined when nothing changes.
@@ -499,7 +499,7 @@ export async function installCollaborationRoutes(
       await runtime.routineResults(p.botId, p.routineId),
     );
   });
-  // Every run of one assistant's routines, for its conversation. Hermes reads one routine at a
+  // Every run of one assistant's routines, for its conversation. The runtime reads one routine at a
   // time, so a read is shared for a few seconds across viewers and polls; access and redaction
   // stay per request.
   const runReads = new Map<string, { at: number; value: Promise<RoutineRunPage> }>();
@@ -741,7 +741,7 @@ export async function installCollaborationRoutes(
       })
       .strict()
       .parse(req.query);
-    // The access check already reads the room, so `state=1` returns it too: one poll, one Hermes state call.
+    // The access check already reads the room, so `state=1` returns it too: one poll, one runtime state call.
     const current = await room(signedIn(req).id, roomId);
     const log = attributed(
       roomId,
@@ -785,7 +785,7 @@ export async function installCollaborationRoutes(
         accepted?: boolean;
         event?: GroupEvent;
       };
-      // Hermes names the event it appended; a lost or older response leaves the message unattributed.
+      // The runtime names the event it appended; a lost or older response leaves the message unattributed.
       if (typeof sent.event?.event_id === "string" && sent.event.kind === "message.user")
         store.submissions.attributeGroupMessage(roomId, sent.event.event_id, userId);
       return sent;
@@ -810,7 +810,7 @@ export async function installCollaborationRoutes(
         .object({
           requestId: uuid,
           purpose: z.string().max(GROUP_PURPOSE_MAX),
-          // Hermes counts the trimmed notes in UTF-8 bytes.
+          // Shared room notes are bounded by trimmed UTF-8 bytes.
           notes: z
             .string()
             .max(GROUP_NOTES_MAX_BYTES * 4)

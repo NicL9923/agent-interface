@@ -1,0 +1,12 @@
+{
+  "request": "PATCH /api/bots/household/inference",
+  "response": {
+    "reasoning": "high",
+    "speed": "normal",
+    "options": {
+      "reasoning": ["none", "low", "medium", "high"],
+      "speed": ["normal"],
+      "defaultReasoning": "medium"
+    }
+  }
+}

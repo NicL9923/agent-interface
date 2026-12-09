@@ -153,12 +153,17 @@ export function openJsonRpcStdio(options: StdioOptions) {
           .catch(() => undefined)
           .finally(() => finish());
       }, EXIT_GRACE_MS);
+      terminateTimer.unref?.();
       finishTimer = setTimeout(finish, CLOSE_PROCESS_TIMEOUT_MS);
+      finishTimer.unref?.();
       return;
     }
     terminateTimer = setTimeout(() => signalProcess("SIGTERM"), EXIT_GRACE_MS);
+    terminateTimer.unref?.();
     killTimer = setTimeout(() => signalProcess("SIGKILL"), 2 * EXIT_GRACE_MS);
+    killTimer.unref?.();
     finishTimer = setTimeout(finish, 3 * EXIT_GRACE_MS);
+    finishTimer.unref?.();
   }
 
   function finish() {
@@ -232,6 +237,7 @@ export function openJsonRpcStdio(options: StdioOptions) {
         fail(timeoutError);
         if (options.stopOnTimeout) shutdown(timeoutError);
       }, timeoutMs);
+      timer.unref?.();
       pending.set(id, {
         method,
         resolve(value) {
@@ -385,7 +391,10 @@ export function openJsonRpcStdio(options: StdioOptions) {
 
   function scheduleExit() {
     // Drain stdout/stderr before reporting exit. Descendants can inherit the pipes.
-    exitGrace ??= setTimeout(() => shutdown(exitReason()), EXIT_GRACE_MS);
+    if (!exitGrace) {
+      exitGrace = setTimeout(() => shutdown(exitReason()), EXIT_GRACE_MS);
+      exitGrace.unref?.();
+    }
   }
 
   child.once("error", (error: NodeJS.ErrnoException) => {

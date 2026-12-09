@@ -1,6 +1,13 @@
 import { Avatar } from "./Avatar";
 import type { Avatar as AvatarConfig } from "../shared/types";
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useInsertionEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { api } from "../client-api.js";
 import { Icon } from "./Icon.js";
 import { talkLive } from "../app/talk-live.js";
@@ -43,11 +50,15 @@ export function VoiceControls({
 }: VoiceControlsProps) {
   const [state, setState] = useState<VoiceState>("idle");
   const [error, setError] = useState("");
-  const [notice, setNotice] = useState("");
+  const [noticeState, setNoticeState] = useState<{ text: string; draftKey?: string }>({ text: "" });
+  const notice = noticeState.text && noticeState.draftKey === draftKey ? noticeState.text : "";
+  const setNotice = useCallback((text: string) => setNoticeState({ text, draftKey }), [draftKey]);
   const [recording, setRecording] = useState<Blob | null>(null);
   const [elapsed, setElapsed] = useState(0);
   const callbacks = useRef({ onTranscript, onStateChange });
-  callbacks.current = { onTranscript, onStateChange };
+  useInsertionEffect(() => {
+    callbacks.current = { onTranscript, onStateChange };
+  });
   const media = useRef<MediaRecorder | null>(null);
   const stream = useRef<MediaStream | null>(null);
   const timer = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -91,16 +102,9 @@ export function VoiceControls({
   // Auto-clear the dictation notice after a few seconds or when the draft changes.
   useEffect(() => {
     if (!notice) return;
-    const timerId = setTimeout(() => setNotice(""), 6000);
+    const timerId = setTimeout(() => setNoticeState({ text: "" }), 6000);
     return () => clearTimeout(timerId);
   }, [notice]);
-  const lastDraftKey = useRef(draftKey);
-  useEffect(() => {
-    if (lastDraftKey.current !== draftKey) {
-      lastDraftKey.current = draftKey;
-      if (notice) setNotice("");
-    }
-  }, [draftKey, notice]);
 
   async function transcribe(blob: Blob) {
     if (connectionLost) {

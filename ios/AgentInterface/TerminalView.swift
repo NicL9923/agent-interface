@@ -81,7 +81,8 @@ enum TerminalLink {
     guard let status else { return .checking }
     guard let terminal = status.terminal else { return .unavailable(unavailableReason) }
     guard terminal.available else {
-      return .unavailable(terminal.reason?.isEmpty == false ? terminal.reason! : unavailableReason)
+      if let reason = terminal.reason, !reason.isEmpty { return .unavailable(reason) }
+      return .unavailable(unavailableReason)
     }
     if reauthenticate || (terminal.confirmationRequired == true && !confirmedHere) { return .confirm }
     return .shell
@@ -227,13 +228,9 @@ struct TerminalView: View {
   }
   @Environment(AppStore.self) private var store
   @Environment(\.colorScheme) private var scheme
-  enum Phase: Equatable { case opening, connected, reconnecting, ended, failed(String) }
   @State private var ticket: TerminalTicket?
   @State private var sessionId: String?
-  @State private var phase: Phase = .opening
-  @State private var attempt = 0
-  /// Bumped for each attachment, so a late answer for an earlier one changes nothing.
-  @State private var epoch = 0
+  @State private var retry = ConnectionRetryMachine()
   @State private var reauthenticate = false
   @State private var confirmedHere = false
   @State private var confirming = false
@@ -246,6 +243,7 @@ struct TerminalView: View {
   /// The assistant's command until the person pastes or dismisses it. It never arrives on its own:
   /// the persistent shell may be running a program that waits for one key, which pasted text could answer.
   @State private var offered: String?
+  private var phase: ConnectionRetryPhase { retry.phase }
   private var step: TerminalLink.Step {
     // A shell already on screen stays put when the status later asks for a new confirmation.
     if ticket != nil, !reauthenticate, phase != .ended { return .shell }
@@ -265,11 +263,21 @@ struct TerminalView: View {
       .background { DesktopKeyboard(shown: keyboard && phase == .connected, typing: typing) { keyboard = false }.frame(width: 0, height: 0).accessibilityHidden(true) }
       .navigationTitle("Terminal").navigationBarTitleDisplayMode(.inline)
       .task { await watchStatus() }
+      .onChange(of: store.scope) { _, _ in
+        ticket = nil
+        sessionId = nil
+        reauthenticate = false
+        confirmedHere = false
+        error = nil
+        info = nil
+        keyboard = false
+        retry.cancel(resetPhase: true)
+      }
       .task(id: Key(step: step, scope: store.scope)) { if step == .shell, ticket == nil { await attach(fresh: true) } }
       .onChange(of: phase) { _, phase in if phase != .connected { keyboard = false } }
       .onDisappear {
         // A reconnect still waiting must not fetch tickets for a screen that is gone.
-        epoch += 1
+        retry.cancel()
         keyboard = false
       }
       .confirmationDialog("End your shell?", isPresented: $endAsked, titleVisibility: .visible) {
@@ -387,7 +395,7 @@ struct TerminalView: View {
   private var phaseLabel: String {
     switch phase {
     case .opening: "Opening your shell"
-    case .reconnecting: "Reconnecting terminal"
+    case .reconnecting, .waitingRetry: "Reconnecting terminal"
     case .ended: "Your shell has ended"
     case .failed: "Terminal connection unavailable"
     case .connected: ""
@@ -421,53 +429,47 @@ struct TerminalView: View {
 
   /// Gets a ticket for the terminal page.
   private func attach(fresh: Bool = false) async {
-    epoch += 1
-    let current = epoch
-    if fresh { attempt = 0; error = nil }
-    phase = attempt == 0 ? .opening : .reconnecting
-    switch await store.attempt(current: { epoch == current }, { context -> TerminalTicket in
+    let current = retry.beginAttach(fresh: fresh)
+    if fresh { error = nil }
+    switch await store.attempt(current: { retry.epoch == current }, { context -> TerminalTicket in
       try await context.api.write("/computer/terminal", [String: String]())
     }) {
     case .success(let value)?:
       guard TerminalLink.validPath(value.path) else {
-        phase = .failed("The server sent a terminal address this app will not open.")
+        retry.markFatalFailure("The server sent a terminal address this app will not open.")
         return
       }
       error = nil
       if let id = value.sessionId { sessionId = id }
       ticket = value
-      await connectDeadline(value, epoch: current)
+      if let wait = DesktopLink.connectWait(expiresAt: value.expiresAt, now: Date()) {
+        retry.armDeadline(
+          wait: wait,
+          epoch: current,
+          reason: "The terminal did not connect in time.",
+          failedSuffix: "Reconnect to try again."
+        ) {
+          await attach()
+        }
+      }
     case .failure(let failure)?:
       if TerminalLink.needsConfirmation(failure) {
         // The window closed since the status was read: ask again before another ticket.
         ticket = nil; reauthenticate = true; confirmedHere = false
+        retry.cancel(resetPhase: true)
         await store.refreshComputer()
-      } else if TerminalLink.retryable(failure) { dropped(failure.localizedDescription, epoch: current) }
-      else { phase = .failed(failure.localizedDescription) }
+      } else if TerminalLink.retryable(failure) {
+        retry.handleDrop(
+          .failed(failure.localizedDescription),
+          epoch: current,
+          failedSuffix: "Reconnect to try again."
+        ) {
+          await attach()
+        }
+      } else {
+        retry.markFatalFailure(failure.localizedDescription)
+      }
     case nil: break
-    }
-  }
-  /// A ticket the page has not used before it expires is spent; get another.
-  private func connectDeadline(_ value: TerminalTicket, epoch current: Int) async {
-    guard let wait = DesktopLink.connectWait(expiresAt: value.expiresAt, now: Date()) else { return }
-    // Timer: waits out the ticket's 30-second life before checking it connected.
-    try? await Task.sleep(for: wait)
-    guard !Task.isCancelled, epoch == current, phase != .connected, phase != .ended else { return }
-    dropped("The terminal did not connect in time.", epoch: current)
-  }
-  private func dropped(_ reason: String, epoch current: Int) {
-    guard epoch == current else { return }
-    guard let delay = DesktopLink.retryDelay(attempt: attempt) else {
-      phase = .failed(reason + " Reconnect to try again.")
-      return
-    }
-    attempt += 1
-    phase = .reconnecting
-    Task {
-      // Timer: the reconnect backoff.
-      try? await Task.sleep(for: delay)
-      guard epoch == current else { return }
-      await attach()
     }
   }
   private func received(_ event: TerminalWebView.Event) {
@@ -475,13 +477,27 @@ struct TerminalView: View {
     if phase == .ended || ending { return }
     switch event {
     case .connected:
-      phase = .connected; attempt = 0; error = nil
-    case .disconnected(let reason), .failed(let reason):
-      guard phase == .connected || phase == .opening || phase == .reconnecting else { return }
-      dropped(Self.dropMessage(reason), epoch: epoch)
+      retry.markConnected()
+      error = nil
+    case .disconnected(let reason):
+      retry.handleDrop(
+        .disconnected(Self.dropMessage(reason)),
+        epoch: retry.epoch,
+        failedSuffix: "Reconnect to try again."
+      ) {
+        await attach()
+      }
+    case .failed(let reason):
+      retry.handleDrop(
+        .failed(Self.dropMessage(reason)),
+        epoch: retry.epoch,
+        failedSuffix: "Reconnect to try again."
+      ) {
+        await attach()
+      }
     case .ended:
-      epoch += 1
-      phase = .ended; keyboard = false
+      retry.markEnded()
+      keyboard = false
     case .error(let message): error = message
     case .focus: if phase == .connected { keyboard = true }
     }
@@ -517,18 +533,17 @@ struct TerminalView: View {
   private func endShell() async {
     guard let sessionId, !ending else { return }
     ending = true; error = nil
-    epoch += 1
-    let current = epoch
+    retry.cancel()
+    let current = retry.epoch
     defer { ending = false }
     switch await store.attempt({ context -> EmptyResponse in
       try await context.api.write("/computer/terminal/end", ["sessionId": sessionId])
     }) {
     case .success?:
-      epoch += 1
-      ticket = nil; phase = .ended; keyboard = false
+      ticket = nil; retry.markEnded(); keyboard = false
     case .failure(let failure)?:
       error = "Couldn't confirm whether your shell ended. \(failure.localizedDescription)"
-      if epoch == current { await attach(fresh: true) }
+      if retry.epoch == current { await attach(fresh: true) }
     case nil: break
     }
   }

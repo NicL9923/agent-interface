@@ -19,41 +19,59 @@ export function AdvancedRoutineFields({
   editing: string | null;
 }) {
   const [open, setOpen] = useState(false);
-  const [skills, setSkills] = useState<Skill[]>();
-  const [catalog, setCatalog] = useState<ModelCatalog>();
-  const [errors, setErrors] = useState<string[]>([]);
+  const [loaded, setLoaded] = useState<{
+    key: string;
+    skills?: Skill[];
+    catalog?: ModelCatalog;
+    errors: string[];
+  }>({ key: "", errors: [] });
   const [retry, setRetry] = useState(0);
+  const loadKey = open ? `${value.botId}:${retry}` : "";
   useEffect(() => {
-    if (!open) return;
+    if (!open || !loadKey) return;
     const controller = new AbortController();
-    setErrors([]);
-    setSkills(undefined);
-    setCatalog(undefined);
     const params = { id: value.botId },
       signal = controller.signal;
     void Promise.allSettled([
       request("GET /bots/:id/skills", { params, signal }).then((rows) => {
         if (!Array.isArray(rows)) throw new Error("Unreadable skills catalog");
-        if (!controller.signal.aborted) setSkills(rows);
+        if (!controller.signal.aborted)
+          setLoaded((prev) =>
+            prev.key === loadKey
+              ? { ...prev, skills: rows }
+              : { key: loadKey, skills: rows, errors: [] },
+          );
       }),
       request("GET /models", { query: { botId: value.botId }, signal }).then((rows) => {
         if (!Array.isArray(rows.providers)) throw new Error("Unreadable model catalog");
-        if (!controller.signal.aborted) setCatalog(rows);
+        if (!controller.signal.aborted)
+          setLoaded((prev) =>
+            prev.key === loadKey
+              ? { ...prev, catalog: rows }
+              : { key: loadKey, catalog: rows, errors: [] },
+          );
       }),
     ]).then((results) => {
-      if (!controller.signal.aborted)
-        setErrors(
-          results.flatMap((result, index) =>
-            result.status === "rejected"
-              ? [
-                  `Could not load ${["skills", "models"][index]}. ${result.reason instanceof Error ? result.reason.message : "Try again."}`,
-                ]
-              : [],
-          ),
+      if (!controller.signal.aborted) {
+        const nextErrors = results.flatMap((result, index) =>
+          result.status === "rejected"
+            ? [
+                `Could not load ${["skills", "models"][index]}. ${result.reason instanceof Error ? result.reason.message : "Try again."}`,
+              ]
+            : [],
         );
+        setLoaded((prev) =>
+          prev.key === loadKey
+            ? { ...prev, errors: nextErrors }
+            : { key: loadKey, errors: nextErrors },
+        );
+      }
     });
     return () => controller.abort();
-  }, [open, value.botId, retry]);
+  }, [open, loadKey, value.botId]);
+  const skills = loaded.key === loadKey ? loaded.skills : undefined;
+  const catalog = loaded.key === loadKey ? loaded.catalog : undefined;
+  const errors = loaded.key === loadKey ? loaded.errors : [];
   const set = (patch: Partial<Draft>) => onChange({ ...value, ...patch });
   const toggle = (items: string[], id: string, checked: boolean) =>
     checked ? [...items, id] : items.filter((item) => item !== id);

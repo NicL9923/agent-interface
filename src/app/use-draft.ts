@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useInsertionEffect, useMemo, useRef, useState } from "react";
 import { chatStream, LIVE_POLL_MS, streamUp } from "./stream-health";
 import type { RefObject } from "react";
 import type { FileRef, SavedDraft } from "../shared/types";
@@ -7,7 +7,8 @@ import { ApiError, pollWhileVisible, request, uploadFile, write } from "../clien
 import { contentHash, mergeDraft, nextSeq, savedDraft } from "./draft-merge";
 import { needsPreparation, optimizeImage } from "../image-upload";
 import { draftKey, isSentCopy, localRead, localSave, sameDraft } from "./storage";
-import type { Draft, LocalUpload, Pending } from "./storage";
+import type { AttachState, Draft, LocalUpload, Pending, UploadPhase } from "./storage";
+
 type Epoch = RefObject<number>;
 /** Dispatched on window by the open chat's event stream when the person's draft gets a new revision. */
 export const DRAFT_EVENT = "agent-interface:draft";
@@ -15,6 +16,147 @@ export const DRAFT_EVENT = "agent-interface:draft";
 export type DraftNotice = { botId: string; revision: number; draft?: SavedDraft | null };
 /** How often the draft is read while the chat's stream is down. While it is live, every LIVE_POLL_MS. */
 export const DRAFT_POLL_MS = 30_000;
+/** Maximum time an uploaded file waits for the open bot's draft to finish loading before entering `attach_failed`. */
+export const DRAFT_READY_TIMEOUT_MS = 10_000;
+const DRAFT_READY_POLL_MS = 100;
+
+export type UploadPhaseEvent =
+  | { type: "prepare" }
+  | { type: "prepared" }
+  | { type: "start_upload" }
+  | { type: "progress"; progress: number }
+  | { type: "uploaded"; fileRef: FileRef }
+  | { type: "attaching" }
+  | { type: "attach_failed"; error: string }
+  | { type: "attached" }
+  | { type: "upload_failed"; error: string }
+  | { type: "retry" };
+
+/** Pure state-machine transition for a single upload item's lifecycle. */
+export function transitionUploadPhase(phase: UploadPhase, event: UploadPhaseEvent): UploadPhase {
+  switch (event.type) {
+    case "prepare":
+      return phase.kind === "queued" ? { kind: "preparing" } : phase;
+    case "prepared":
+      return phase.kind === "preparing" ? { kind: "queued" } : phase;
+    case "start_upload":
+      return phase.kind === "queued" || phase.kind === "preparing"
+        ? { kind: "uploading", progress: 0 }
+        : phase;
+    case "progress":
+      if (phase.kind !== "uploading") return phase;
+      return event.progress >= 1
+        ? { kind: "processing" }
+        : { kind: "uploading", progress: Math.max(0, event.progress) };
+    case "uploaded":
+      return phase.kind === "uploading" || phase.kind === "processing"
+        ? { kind: "uploaded", fileRef: event.fileRef, attachState: "waiting_draft" }
+        : phase;
+    case "attaching":
+      return phase.kind === "uploaded"
+        ? { kind: "uploaded", fileRef: phase.fileRef, attachState: "attaching" }
+        : phase;
+    case "attach_failed":
+      return phase.kind === "uploaded"
+        ? {
+            kind: "uploaded",
+            fileRef: phase.fileRef,
+            attachState: "attach_failed",
+            error: event.error,
+          }
+        : phase;
+    case "attached":
+      return phase.kind === "uploaded" ? { kind: "done" } : phase;
+    case "upload_failed":
+      return phase.kind === "uploading" || phase.kind === "processing" || phase.kind === "queued"
+        ? { kind: "failed", error: event.error }
+        : phase;
+    case "retry":
+      if (phase.kind === "failed") return { kind: "queued" };
+      if (phase.kind === "uploaded" && phase.attachState === "attach_failed") {
+        return { kind: "uploaded", fileRef: phase.fileRef, attachState: "waiting_draft" };
+      }
+      return phase;
+  }
+}
+
+function applyPhase(item: LocalUpload, phase: UploadPhase): LocalUpload {
+  switch (phase.kind) {
+    case "queued":
+      return {
+        ...item,
+        phase,
+        status: "queued",
+        progress: 0,
+        error: undefined,
+        attachState: undefined,
+      };
+    case "preparing":
+      return { ...item, phase, status: "preparing", error: undefined };
+    case "uploading":
+      return { ...item, phase, status: "uploading", progress: phase.progress, error: undefined };
+    case "processing":
+      return { ...item, phase, status: "processing", progress: 1, error: undefined };
+    case "uploaded":
+      return {
+        ...item,
+        phase,
+        status: "uploaded",
+        progress: 1,
+        fileRef: phase.fileRef,
+        attachState: phase.attachState,
+        error: phase.error,
+      };
+    case "failed":
+      return { ...item, phase, status: "failed", error: phase.error, attachState: undefined };
+    case "done":
+      return { ...item, phase, status: "uploaded", progress: 1, error: undefined };
+  }
+}
+
+function waitForDraftReady({
+  signal,
+  live,
+  shown,
+  isReady,
+  timeoutMs,
+}: {
+  signal: AbortSignal;
+  live: () => boolean;
+  shown: () => boolean;
+  isReady: () => boolean;
+  timeoutMs: number;
+}): Promise<"ready" | "unshown" | "aborted" | "timed_out"> {
+  if (!live()) return Promise.resolve("aborted");
+  if (!shown()) return Promise.resolve("unshown");
+  if (isReady()) return Promise.resolve("ready");
+
+  return new Promise((resolve) => {
+    let finished = false;
+    const done = (outcome: "ready" | "unshown" | "aborted" | "timed_out") => {
+      if (finished) return;
+      finished = true;
+      clearInterval(poll);
+      clearTimeout(timer);
+      signal.removeEventListener("abort", onAbort);
+      resolve(outcome);
+    };
+    const onAbort = () => done("aborted");
+    signal.addEventListener("abort", onAbort, { once: true });
+    const poll = setInterval(() => {
+      if (!live()) done("aborted");
+      else if (!shown()) done("unshown");
+      else if (isReady()) done("ready");
+    }, DRAFT_READY_POLL_MS);
+    const timer = setTimeout(() => {
+      if (!live()) done("aborted");
+      else if (!shown()) done("unshown");
+      else if (isReady()) done("ready");
+      else done("timed_out");
+    }, timeoutMs);
+  });
+}
+
 type SetDraft = (update: (current: Draft) => Draft) => void;
 // Keepalive requests in flight share a 64 KiB budget, and the browser rejects one over it. A
 // save that does not fit is sent as an ordinary request instead.
@@ -135,36 +277,77 @@ async function saveDraft(
   if (next?.dirty && !inFlight.has(key) && retries > 0 && !shown())
     await saveDraft({ ...options, draft: next }, retries - 1);
 }
+
+const seedDraft = (userId: string | undefined, botId: string): Draft => {
+  if (!userId || !botId) return { text: "", attachments: [] };
+  const cached = localRead<Draft>(draftKey(userId, botId));
+  return { ...(cached || { text: "", attachments: [] }), botId, userId };
+};
+
 export function useDraft({
   botId,
   userId,
   identityEpoch,
   setError,
+  attachReadyTimeoutMs = DRAFT_READY_TIMEOUT_MS,
 }: {
   botId: string;
   userId?: string;
   identityEpoch: Epoch;
   setError: (update: string | ((previous: string) => string)) => void;
+  attachReadyTimeoutMs?: number;
 }) {
-  const [draft, setDraftState] = useState<Draft>({ text: "", attachments: [] });
-  // A change that leaves the copy unsaved with new content is a local edit and gets a new sequence.
-  const setDraft = useCallback(
-    (update: Draft | ((current: Draft) => Draft)) =>
-      setDraftState((current) => {
-        const next = typeof update === "function" ? update(current) : update;
-        return next !== current && next.dirty && !sameDraft(next, current)
-          ? { ...next, seq: nextSeq() }
-          : next;
-      }),
-    [],
+  const scopeKey = botId && userId ? `${userId}:${botId}` : "";
+  const cachedDraft = useMemo(
+    () => (scopeKey ? localRead<Draft>(draftKey(userId!, botId)) : null),
+    [scopeKey, userId, botId],
   );
+  const [draftState, setDraftState] = useState<Draft>(() => seedDraft(userId, botId));
+  const [readyFor, setReadyFor] = useState<string>("");
+
+  // Derive the active bot's draft immediately on bot/user switches without a render-then-effect reset.
+  const draft = useMemo<Draft>(() => {
+    if (!scopeKey) return { text: "", attachments: [] };
+    if (draftState.botId === botId && draftState.userId === userId) return draftState;
+    // Restoring the cached copy is not an edit: it keeps its own sequence, so a copy that was sent
+    // is still the sent copy after a reload or a switch back.
+    return { ...(cachedDraft || { text: "", attachments: [] }), botId, userId };
+  }, [scopeKey, draftState, cachedDraft, botId, userId]);
+
+  const draftReady = Boolean(scopeKey && (readyFor === scopeKey || cachedDraft));
+
+  const scopeRef = useRef({ botId, userId });
   const setErrorRef = useRef(setError);
-  setErrorRef.current = setError;
-  const [draftReady, setDraftReady] = useState(false);
+  const latestDraftRef = useRef(draft);
+  const readyRef = useRef(draftReady);
+  const attachTimeoutRef = useRef(attachReadyTimeoutMs);
+  useInsertionEffect(() => {
+    scopeRef.current = { botId, userId };
+    setErrorRef.current = setError;
+    latestDraftRef.current = draft;
+    readyRef.current = draftReady;
+    attachTimeoutRef.current = attachReadyTimeoutMs;
+  });
+
+  // A change that leaves the copy unsaved with new content is a local edit and gets a new sequence.
+  const setDraft = useCallback((update: Draft | ((current: Draft) => Draft)) => {
+    setDraftState((current) => {
+      const { botId: activeBot, userId: activeUser } = scopeRef.current;
+      const base =
+        activeBot && activeUser && (current.botId !== activeBot || current.userId !== activeUser)
+          ? seedDraft(activeUser, activeBot)
+          : current;
+      const next = typeof update === "function" ? update(base) : update;
+      return next !== base && next.dirty && !sameDraft(next, base)
+        ? { ...next, seq: nextSeq() }
+        : next;
+    });
+  }, []);
+
   useEffect(() => {
     if (!botId || !userId) return;
     let live = true;
-    setDraftReady(false);
+    const currentScope = `${userId}:${botId}`;
     const cached = localRead<Draft>(draftKey(userId, botId));
     // A cached copy is shown at once, but the server's copy is still read, and read again while
     // the page is shown: it may have been edited or sent from another device since.
@@ -172,10 +355,6 @@ export function useDraft({
     let loadingDraft = false;
     // A notice or poll during a read may announce a newer revision than that read returns.
     let loadAgain = false;
-    // Restoring the cached copy is not an edit: it keeps its own sequence, so a copy that was sent
-    // is still the sent copy after a reload or a switch back.
-    setDraftState({ ...(cached || { text: "", attachments: [] }), botId, userId });
-    if (cached) setDraftReady(true);
     let lastRead = 0;
     /** Reconciles the copy with the server's draft, from a draft read or a conversation read. Older ones change nothing. */
     const apply = (saved: SavedDraft) => {
@@ -184,7 +363,7 @@ export function useDraft({
         (current) =>
           mergeDraft(current, saved, { settled: !inFlight.has(draftKey(userId, botId)) }).draft,
       );
-      setDraftReady(true);
+      setReadyFor(currentScope);
       setErrorRef.current((previous) =>
         previous.startsWith("Your saved draft could not be loaded.") ? "" : previous,
       );
@@ -228,7 +407,7 @@ export function useDraft({
         revision,
         draft: carried,
       } = (event as CustomEvent<DraftNotice>).detail;
-      const shown = latestDraft.current;
+      const shown = latestDraftRef.current;
       if (changed !== botId || shown.botId !== botId || shown.userId !== userId) return;
       if (carried !== undefined) {
         apply(savedDraft(carried));
@@ -256,77 +435,170 @@ export function useDraft({
       window.removeEventListener("agent-interface:reconnect", wake);
     };
   }, [botId, userId, setDraft]);
-  const latestDraft = useRef(draft);
-  latestDraft.current = draft;
-  const ready = useRef(draftReady);
-  ready.current = draftReady;
+
   const [uploads, setUploads] = useState<LocalUpload[]>([]);
   // Object URLs for attachments uploaded from this device, so chips show the image without a download.
   const [previews, setPreviews] = useState<Record<string, { url: string; botId: string }>>({});
+  const revokedUrlsRef = useRef(new Set<string>());
   // Why a photo could not be attached, by the assistant whose draft it was meant for. Like a failed upload's chip, a
   // refusal belongs to that draft: it waits there while the person is in another chat, and shows again on return.
   const [refusals, setRefusals] = useState<{ botId: string; userId: string; problem: string }[]>(
     [],
   );
   const controllers = useRef(new Map<string, AbortController>());
-  const queue = useRef(Promise.resolve());
+  // Per-bot upload queues so an unready draft or slow upload for Bot A never blocks Bot B.
+  const queues = useRef(new Map<string, Promise<void>>());
+  const preparing = useRef(Promise.resolve());
+  const latestRef = useRef({ uploads, previews });
+  useInsertionEffect(() => {
+    latestRef.current = { uploads, previews };
+  });
+
+  const enqueueForBot = (targetBotId: string, work: () => Promise<void>) => {
+    const previous = queues.current.get(targetBotId) ?? Promise.resolve();
+    const next = previous.then(work, work);
+    queues.current.set(targetBotId, next);
+    void next.finally(() => {
+      if (queues.current.get(targetBotId) === next) queues.current.delete(targetBotId);
+    });
+  };
+
   const patch = (id: string, change: Partial<LocalUpload>) =>
     setUploads((current) =>
       current.map((item) => (item.id === id ? { ...item, ...change } : item)),
     );
-  // Returns false when the upload was canceled or the account changed meanwhile, so nothing was written.
-  const attach = async (
-    uploadUser: string,
-    uploadBot: string,
-    result: FileRef,
-    live: () => boolean,
+
+  const stepPhase = (id: string, event: UploadPhaseEvent) =>
+    setUploads((current) =>
+      current.map((item) => {
+        if (item.id !== id) return item;
+        const currentPhase: UploadPhase = item.phase ?? { kind: "queued" };
+        const nextPhase = transitionUploadPhase(currentPhase, event);
+        return applyPhase(item, nextPhase);
+      }),
+    );
+
+  // Attaches an already-uploaded FileRef to its bot's draft. Bounded wait for `readyRef.current`
+  // transitions to `attach_failed` instead of spinning forever or starving other bots.
+  const attachUploaded = async (
+    item: LocalUpload,
+    fileRef: FileRef,
+    controller: AbortController,
+    epoch: number,
   ) => {
+    const live = () => !controller.signal.aborted && epoch === identityEpoch.current;
     const shown = () =>
-      latestDraft.current.botId === uploadBot && latestDraft.current.userId === uploadUser;
-    // A draft still loading from the server would replace a file added to it now.
-    const settle = async () => {
-      while (live() && shown() && !ready.current)
-        await new Promise((resolve) => setTimeout(resolve, 250));
-    };
-    const visible = () => {
-      if (!live() || !shown() || !ready.current) return false;
+      latestDraftRef.current.botId === item.botId && latestDraftRef.current.userId === item.userId;
+
+    const attachVisible = () => {
+      if (!live() || !shown() || !readyRef.current) return false;
       setDraft((previous) =>
-        previous.botId === uploadBot && previous.userId === uploadUser
-          ? { ...previous, attachments: [...previous.attachments, result], dirty: true }
+        previous.botId === item.botId && previous.userId === item.userId
+          ? {
+              ...previous,
+              attachments: previous.attachments.some((existing) => existing.id === fileRef.id)
+                ? previous.attachments
+                : [...previous.attachments, fileRef],
+              dirty: true,
+            }
           : previous,
       );
       return true;
     };
-    await settle();
-    if (!live()) return false;
-    if (visible()) return true;
-    // The person moved to another assistant; add the file to the draft it was meant for.
-    const key = draftKey(uploadUser, uploadBot);
-    let saved = localRead<Draft>(key);
-    if (!saved) {
-      const loaded = savedDraft(
-        await request("GET /bots/:id/draft", { params: { id: uploadBot } }),
-      );
-      // They may have come back while the saved draft loaded.
-      await settle();
-      if (!live()) return false;
-      if (visible()) return true;
-      saved = localRead<Draft>(key) ?? {
-        text: loaded.text,
-        attachments: loaded.attachments,
-        baseRevision: loaded.revision,
-        baseHash: contentHash(loaded),
-      };
+
+    try {
+      const waitOutcome = await waitForDraftReady({
+        signal: controller.signal,
+        live,
+        shown,
+        isReady: () => readyRef.current,
+        timeoutMs: attachTimeoutRef.current,
+      });
+      if (!live() || waitOutcome === "aborted") return;
+      if (waitOutcome === "timed_out") {
+        stepPhase(item.id, {
+          type: "attach_failed",
+          error: "Draft is still loading. Retry to attach this file.",
+        });
+        return;
+      }
+
+      stepPhase(item.id, { type: "attaching" });
+      if (!attachVisible()) {
+        // The person moved to another assistant; add the file to the draft it was meant for.
+        const key = draftKey(item.userId, item.botId);
+        let saved = localRead<Draft>(key);
+        if (!saved) {
+          const loaded = savedDraft(
+            await request("GET /bots/:id/draft", {
+              params: { id: item.botId },
+              signal: controller.signal,
+            }),
+          );
+          // They may have come back while the saved draft loaded.
+          const postLoadWait = await waitForDraftReady({
+            signal: controller.signal,
+            live,
+            shown,
+            isReady: () => readyRef.current,
+            timeoutMs: attachTimeoutRef.current,
+          });
+          if (!live() || postLoadWait === "aborted") return;
+          if (postLoadWait === "timed_out") {
+            stepPhase(item.id, {
+              type: "attach_failed",
+              error: "Draft is still loading. Retry to attach this file.",
+            });
+            return;
+          }
+          if (attachVisible()) {
+            finishAttached(item, fileRef);
+            return;
+          }
+          saved = localRead<Draft>(key) ?? {
+            text: loaded.text,
+            attachments: loaded.attachments,
+            baseRevision: loaded.revision,
+            baseHash: contentHash(loaded),
+          };
+        }
+        const target = {
+          ...saved,
+          attachments: saved.attachments.some((existing) => existing.id === fileRef.id)
+            ? saved.attachments
+            : [...saved.attachments, fileRef],
+          dirty: true,
+        };
+        if (!live()) return;
+        localSave(key, target);
+        void saveDraft({
+          userId: item.userId,
+          botId: item.botId,
+          draft: target,
+          setDraft,
+          live,
+          shown,
+        });
+      }
+      finishAttached(item, fileRef);
+    } catch (e) {
+      if (!live()) return;
+      stepPhase(item.id, { type: "attach_failed", error: (e as Error).message });
     }
-    const target = { ...saved, attachments: [...saved.attachments, result], dirty: true };
-    if (!live()) return false;
-    localSave(key, target);
-    void saveDraft({ userId: uploadUser, botId: uploadBot, draft: target, setDraft, live, shown });
-    return true;
   };
-  const run = async (item: LocalUpload, controller: AbortController, epoch: number) => {
+
+  const finishAttached = (item: LocalUpload, fileRef: FileRef) => {
+    if (item.preview)
+      setPreviews((current) => ({
+        ...current,
+        [fileRef.id]: { url: item.preview!, botId: item.botId },
+      }));
+    setUploads((current) => current.filter((entry) => entry.id !== item.id));
+  };
+
+  const runUpload = async (item: LocalUpload, controller: AbortController, epoch: number) => {
     if (controller.signal.aborted || epoch !== identityEpoch.current) return;
-    patch(item.id, { status: "uploading", progress: 0, error: undefined });
+    stepPhase(item.id, { type: "start_upload" });
     try {
       // Multipart, so the mapped route is posted through uploadFile.
       const result = await uploadFile<ApiResponse<"POST /bots/:id/uploads">>(
@@ -334,40 +606,39 @@ export function useDraft({
         item.file,
         {
           signal: controller.signal,
-          onProgress: (sent) =>
-            patch(item.id, sent >= 1 ? { progress: 1, status: "processing" } : { progress: sent }),
+          onProgress: (sent) => stepPhase(item.id, { type: "progress", progress: sent }),
         },
       );
       if (controller.signal.aborted || epoch !== identityEpoch.current) return;
-      const live = () => !controller.signal.aborted && epoch === identityEpoch.current;
-      if (
-        !(await attach(
-          item.userId,
-          item.botId,
-          { ...result, size: result.size ?? item.file.size },
-          live,
-        ))
-      )
-        return;
-      if (item.preview)
-        setPreviews((current) => ({
-          ...current,
-          [result.id]: { url: item.preview!, botId: item.botId },
-        }));
-      setUploads((current) => current.filter((entry) => entry.id !== item.id));
+      const fileRef: FileRef = { ...result, size: result.size ?? item.file.size };
+      stepPhase(item.id, { type: "uploaded", fileRef });
+      await attachUploaded(item, fileRef, controller, epoch);
     } catch (e) {
       if (controller.signal.aborted || epoch !== identityEpoch.current) return;
-      patch(item.id, { status: "failed", error: (e as Error).message });
+      stepPhase(item.id, { type: "upload_failed", error: (e as Error).message });
     } finally {
-      controllers.current.delete(item.id);
+      if (controllers.current.get(item.id) === controller) controllers.current.delete(item.id);
     }
   };
-  const preparing = useRef(Promise.resolve());
+
+  const runAttachOnly = async (
+    item: LocalUpload,
+    fileRef: FileRef,
+    controller: AbortController,
+    epoch: number,
+  ) => {
+    try {
+      await attachUploaded(item, fileRef, controller, epoch);
+    } finally {
+      if (controllers.current.get(item.id) === controller) controllers.current.delete(item.id);
+    }
+  };
+
   // Shrinks a photo before it uploads, and returns the item as it should upload. Returns nothing when the upload was
   // canceled, or when the photo can't be used: its chip leaves and a refusal says why.
   const prepare = async (item: LocalUpload, controller: AbortController, epoch: number) => {
     if (controller.signal.aborted || epoch !== identityEpoch.current) return;
-    patch(item.id, { status: "preparing" });
+    stepPhase(item.id, { type: "prepare" });
     const result = await optimizeImage(item.file);
     if (controller.signal.aborted || epoch !== identityEpoch.current) return;
     if ("error" in result) {
@@ -391,6 +662,7 @@ export function useDraft({
       dimensions: result.size,
       prepared: true,
       status: "queued",
+      phase: { kind: "queued" },
       preview: URL.createObjectURL(result.file),
     };
     patch(item.id, {
@@ -398,10 +670,12 @@ export function useDraft({
       dimensions: prepared.dimensions,
       prepared: true,
       status: "queued",
+      phase: { kind: "queued" },
       preview: prepared.preview,
     });
     return prepared;
   };
+
   const start = (item: LocalUpload) => {
     const controller = new AbortController();
     controllers.current.set(item.id, controller);
@@ -412,13 +686,14 @@ export function useDraft({
         ? preparing.current.then(() => prepare(item, controller, epoch))
         : undefined;
     if (shrunk) preparing.current = shrunk.then(() => {});
-    // One at a time keeps a batch in the order it was added. A retried file joins after those already uploaded.
-    queue.current = queue.current.then(async () => {
+    // Per-bot queue keeps a bot's batch ordered without blocking uploads for other bots.
+    enqueueForBot(item.botId, async () => {
       const next = shrunk ? await shrunk : item;
-      if (next) await run(next, controller, epoch);
-      else controllers.current.delete(item.id);
+      if (next) await runUpload(next, controller, epoch);
+      else if (controllers.current.get(item.id) === controller) controllers.current.delete(item.id);
     });
   };
+
   const upload = (files: File[], target: string) => {
     if (!userId || !files.length) return;
     const added = files.map((file): LocalUpload => ({
@@ -427,6 +702,7 @@ export function useDraft({
       userId,
       file,
       status: "queued",
+      phase: { kind: "queued" },
       progress: 0,
       // A photo to shrink shows its preview once it is shrunk, which also spares a HEIC the browser can't draw.
       preview:
@@ -437,49 +713,79 @@ export function useDraft({
     setUploads((current) => [...current, ...added]);
     added.forEach(start);
   };
+
   const retryUpload = (id: string) => {
-    const item = uploads.find((entry) => entry.id === id);
-    if (!item || item.status !== "failed") return;
-    patch(id, { status: "queued", progress: 0, error: undefined });
+    // Synchronous guard prevents rapid double-click Retry from issuing two concurrent uploads/attaches.
+    if (controllers.current.has(id)) return;
+    const item = latestRef.current.uploads.find((entry) => entry.id === id);
+    if (!item) return;
+    if (item.phase?.kind === "uploaded" && item.phase.attachState === "attach_failed") {
+      const fileRef = item.phase.fileRef;
+      const controller = new AbortController();
+      controllers.current.set(item.id, controller);
+      const epoch = identityEpoch.current;
+      stepPhase(id, { type: "retry" });
+      enqueueForBot(item.botId, () => runAttachOnly(item, fileRef, controller, epoch));
+      return;
+    }
+    if (item.status !== "failed") return;
+    stepPhase(id, { type: "retry" });
     start(item);
   };
+
   const cancelUpload = (id: string) => {
     controllers.current.get(id)?.abort();
+    controllers.current.delete(id);
     setUploads((current) => {
       const item = current.find((entry) => entry.id === id);
       if (item?.preview) URL.revokeObjectURL(item.preview);
       return current.filter((entry) => entry.id !== id);
     });
   };
+
   const dismissRefusals = () =>
     setRefusals((current) =>
       current.filter((entry) => entry.botId !== botId || entry.userId !== userId),
     );
-  const latest = useRef({ uploads, previews });
-  latest.current = { uploads, previews };
+
   useEffect(
     () => () => {
       controllers.current.forEach((controller) => controller.abort());
-      latest.current.uploads.forEach((item) => item.preview && URL.revokeObjectURL(item.preview));
-      Object.values(latest.current.previews).forEach((item) => URL.revokeObjectURL(item.url));
+      controllers.current.clear();
+      latestRef.current.uploads.forEach(
+        (item) => item.preview && URL.revokeObjectURL(item.preview),
+      );
+      Object.values(latestRef.current.previews).forEach((item) => {
+        if (!revokedUrlsRef.current.has(item.url)) {
+          revokedUrlsRef.current.add(item.url);
+          URL.revokeObjectURL(item.url);
+        }
+      });
     },
     [],
   );
+
   // Release previews once their attachment leaves this assistant's draft, by removal or by sending.
+  const shownPreviews = useMemo(() => {
+    if (!draft.botId) return previews;
+    const kept = new Set(draft.attachments.map((file) => file.id));
+    const entries = Object.entries(previews).filter(
+      ([id, item]) => item.botId !== draft.botId || kept.has(id),
+    );
+    return entries.length === Object.keys(previews).length ? previews : Object.fromEntries(entries);
+  }, [draft, previews]);
+
   useEffect(() => {
     if (!draft.botId) return;
     const kept = new Set(draft.attachments.map((file) => file.id));
-    const stale = Object.entries(previews).filter(
-      ([id, item]) => item.botId === draft.botId && !kept.has(id),
-    );
-    if (!stale.length) return;
-    stale.forEach(([, item]) => URL.revokeObjectURL(item.url));
-    setPreviews((current) =>
-      Object.fromEntries(
-        Object.entries(current).filter(([id]) => !stale.some(([staleId]) => staleId === id)),
-      ),
-    );
+    for (const [id, item] of Object.entries(previews)) {
+      if (item.botId === draft.botId && !kept.has(id) && !revokedUrlsRef.current.has(item.url)) {
+        revokedUrlsRef.current.add(item.url);
+        URL.revokeObjectURL(item.url);
+      }
+    }
   }, [draft, previews]);
+
   // A failed file still blocks sending, so a message never goes out quietly missing it.
   const uploading = uploads.some((item) => item.botId === botId);
   // One array per change, so the composer is not handed a new list every render.
@@ -501,13 +807,16 @@ export function useDraft({
     uploads: shownUploads,
     refusals: shownRefusals,
     dismissRefusals,
-    previews,
+    previews: shownPreviews,
     uploading,
     upload,
     retryUpload,
     cancelUpload,
   };
 }
+
+export type { AttachState, UploadPhase };
+
 export function useDraftPersistence({
   draft,
   setDraft,
@@ -529,9 +838,11 @@ export function useDraftPersistence({
   appUnavailable: boolean;
   pending: Pending | null;
 }) {
-  // Assigned during render, so an effect cleanup sees where the person is going.
+  // Updated in insertion effect so useEffect cleanups always see where the person is going.
   const open = useRef({ botId, userId });
-  open.current = { botId, userId };
+  useInsertionEffect(() => {
+    open.current = { botId, userId };
+  });
   // Advanced after every save response, so the effect checks again whether the draft needs one.
   const [settled, setSettled] = useState(0);
   useEffect(() => {

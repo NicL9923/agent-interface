@@ -233,7 +233,10 @@ describe("sent message echo", () => {
     };
     const guidance: Pending = { ...request, requestId: "guide", text: "Also check the gate" };
     const accept = (requestId: string): SubmissionReceipt => ({ requestId, status: "accepted" });
-    const steps = (echoes: SentEcho[], input: Partial<Parameters<typeof nextEchoes>[1]>) =>
+    const steps = (
+      echoes: SentEcho[],
+      input: Partial<Extract<Parameters<typeof nextEchoes>[1], { pending: unknown }>>,
+    ) =>
       nextEchoes(echoes, {
         pending: null,
         receipt: null,

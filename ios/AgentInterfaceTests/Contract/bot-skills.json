@@ -5,8 +5,7 @@
       "id": "meal-planning",
       "name": "Meal planning",
       "description": "Plan balanced meals.",
-      "enabled": true,
-      "required": true
+      "enabled": true
     }
   ]
 }

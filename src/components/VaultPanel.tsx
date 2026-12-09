@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useInsertionEffect, useRef, useState } from "react";
 import { ApiError, request } from "../client-api";
 import { routeUrl } from "../shared/api";
 import { useAction } from "../app/use-action";
@@ -105,7 +105,9 @@ export function VaultPanel({ botId, isPersonal = false }: { botId: string; isPer
   // panel starts the 5 minutes over, so an edit in progress is not wiped under their hands.
   const autoLock = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const lockLatest = useRef(lock);
-  lockLatest.current = lock;
+  useInsertionEffect(() => {
+    lockLatest.current = lock;
+  });
   const armAutoLock = useCallback(() => {
     clearTimeout(autoLock.current);
     autoLock.current = setTimeout(() => lockLatest.current(), AUTO_LOCK_MS);

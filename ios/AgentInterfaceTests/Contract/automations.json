@@ -3,58 +3,70 @@
   "response": {
     "routines": [
       {
-        "id": "routine-morning",
+        "id": "00000000-0000-4000-8000-000000000001",
+        "botId": "garden",
+        "name": "Watering reminder",
+        "prompt": "Remind me to water.",
+        "schedule": "0 18 * * *",
+        "enabled": false,
+        "model": null,
+        "provider": null,
+        "timezone": "America/Chicago",
+        "quietHours": null,
+        "missedPolicy": "skip",
+        "script": null,
+        "noAgent": false,
+        "roomIds": [],
+        "running": false,
+        "recipientIds": ["local-one"]
+      },
+      {
+        "id": "00000000-0000-4000-8000-000000000002",
         "botId": "household",
         "name": "Morning brief",
         "prompt": "Prepare a morning brief.",
         "schedule": "0 7 * * *",
         "enabled": true,
-        "recipientIds": ["local-one", "local-two"],
+        "model": null,
+        "provider": null,
         "timezone": "America/Chicago",
         "quietHours": {
           "start": "22:00",
           "end": "07:00"
         },
         "missedPolicy": "skip",
-        "nextRunAt": "2026-10-02T07:00:00.000Z",
-        "lastRunAt": "2026-10-01T07:00:00.000Z",
-        "lastStatus": "ok",
-        "lastError": "The weather source timed out.",
-        "lastDeliveryError": "One device was offline.",
+        "script": null,
+        "noAgent": false,
+        "running": false,
+        "nextRunAt": "2026-10-02T12:00:00.000Z",
+        "lastRunAt": "2026-10-01T12:00:00.000Z",
+        "lastStatus": "succeeded",
+        "recipientIds": ["local-one", "local-two"],
         "roomIds": ["room-dinner"]
-      },
-      {
-        "id": "routine-garden",
-        "botId": "garden",
-        "name": "Watering reminder",
-        "prompt": "Remind me to water.",
-        "schedule": "0 18 * * *",
-        "enabled": false,
-        "recipientIds": []
       }
     ],
     "usage": [
       {
-        "botId": "household",
-        "days": 30,
-        "sessions": 12,
-        "inputTokens": 48000,
-        "outputTokens": 9100,
-        "actualCost": 1.25,
-        "estimatedCost": 1.4,
-        "partial": false,
-        "notice": "Costs come from provider billing."
-      },
-      {
         "botId": "garden",
         "days": 30,
-        "sessions": 0,
+        "sessions": 1,
         "inputTokens": 0,
         "outputTokens": 0,
         "actualCost": null,
         "estimatedCost": null,
         "partial": true,
-        "notice": "Costs come from provider billing."
+        "notice": "No token usage recorded in this window. Turn counts come from local history, and subscription and CLI providers do not report dollar costs."
+      },
+      {
+        "botId": "household",
+        "days": 30,
+        "sessions": 4,
+        "inputTokens": 48000,
+        "outputTokens": 9100,
+        "actualCost": null,
+        "estimatedCost": null,
+        "partial": true,
+        "notice": "Token totals come from metered native harness turns. Earlier unmetered turns are omitted, and subscription and CLI providers do not report dollar costs."
       }
     ],
     "unavailableBots": ["archive"]

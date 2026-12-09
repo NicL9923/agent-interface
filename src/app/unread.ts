@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import type { Bot, Message } from "../shared/types";
 import { latestMessageAt, type ReadThrough } from "../shared/unread";
 import { useSavedMessages } from "./use-saved-messages";
@@ -23,18 +23,24 @@ export function useReadThrough(
   shownBotId: string | undefined,
   latest: string | undefined,
 ) {
-  const [readThrough, setReadThrough] = useState<ReadThrough>({});
+  const [state, setState] = useState<{ userId: string | undefined; map: ReadThrough }>({
+    userId,
+    map: {},
+  });
   // Another account's reads never apply.
-  useEffect(() => setReadThrough({}), [userId]);
-  useEffect(() => {
-    if (!shownBotId || !latest) return;
-    setReadThrough((previous) =>
-      (time(previous[shownBotId]) ?? -Infinity) >= (time(latest) ?? -Infinity)
-        ? previous
-        : { ...previous, [shownBotId]: latest },
-    );
-  }, [shownBotId, latest]);
-  return readThrough;
+  const base = state.userId === userId ? state.map : {};
+  const needsAdvance =
+    !!shownBotId &&
+    !!latest &&
+    base[shownBotId] !== latest &&
+    (time(base[shownBotId]) ?? -Infinity) < (time(latest) ?? -Infinity);
+  if (state.userId !== userId || needsAdvance) {
+    setState({
+      userId,
+      map: needsAdvance ? { ...base, [shownBotId]: latest } : base,
+    });
+  }
+  return state.userId === userId ? state.map : {};
 }
 
 /**

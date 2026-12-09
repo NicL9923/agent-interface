@@ -50,6 +50,7 @@ describe("antigravity ACP driver", () => {
   });
 
   it("discovers Gemini 4 Neon via ACP listModels and caches results", async () => {
+    let clock = 10_000;
     const dir = makeTempDir();
     const logPath = join(dir, "models.ndjson");
     const driver = createAntigravityDriver({
@@ -58,7 +59,14 @@ describe("antigravity ACP driver", () => {
       geminiDir: join(dir, "gemini"),
       env: { AGY_FIXTURE_LOG: logPath },
       modelCacheTtlMs: 60_000,
+      now: () => clock,
     });
+    const launches = () =>
+      readFileSync(logPath, "utf8")
+        .trim()
+        .split("\n")
+        .filter((line) => line.includes('"argv"')).length;
+
     const first = await driver.listModels();
     const reasoning = { levels: ["low", "medium", "high"] };
     expect(first).toEqual([
@@ -74,30 +82,25 @@ describe("antigravity ACP driver", () => {
         ],
       },
     ]);
-    const launchesAfterFirst = readFileSync(logPath, "utf8")
-      .trim()
-      .split("\n")
-      .filter((line) => line.includes('"argv"')).length;
-    expect(launchesAfterFirst).toBe(1);
+    expect(launches()).toBe(1);
 
+    clock += 59_999;
     const second = await driver.listModels();
-    expect(second).toEqual(first);
-    const launchesAfterSecond = readFileSync(logPath, "utf8")
-      .trim()
-      .split("\n")
-      .filter((line) => line.includes('"argv"')).length;
-    expect(launchesAfterSecond).toBe(1);
+    expect(second).toBe(first);
+    expect(launches()).toBe(1);
+
+    // Advancing past modelCacheTtlMs via the injectable clock forces a fresh ACP discovery.
+    clock += 1;
+    const refreshed = await driver.listModels();
+    expect(refreshed).toEqual(first);
+    expect(launches()).toBe(2);
+
     // Another account has its own cache entry, and invalidating it leaves the host catalog cached.
     await driver.listModels({ cacheKey: "acct-1" });
     driver.invalidateModels?.("acct-1");
     await driver.listModels({ cacheKey: "acct-1" });
     await driver.listModels();
-    expect(
-      readFileSync(logPath, "utf8")
-        .trim()
-        .split("\n")
-        .filter((line) => line.includes('"argv"')),
-    ).toHaveLength(3);
+    expect(launches()).toBe(4);
   });
 
   it("passes systemPrompt via _meta, configures gemini-4-neon and thought_level, and streams replies", async () => {

@@ -300,7 +300,6 @@ describe("transcript repository", () => {
     expect(() => transcripts.search([bot], "hay", { limit: 1, offset: -1 })).toThrow(
       "Invalid search offset",
     );
-    expect(() => transcripts.recordShadowDiff(bot, -1)).toThrow("Invalid shadow mismatch count");
   });
 
   it("previews the last visible finished message as plain text, skipping progress, tools and activity", () => {
@@ -364,19 +363,13 @@ describe("transcript repository", () => {
     expect(transcripts.latestPreview(bot)).toBeUndefined();
   });
 
-  it("tracks diffs and authority independently of the latest successful sync", () => {
+  it("tracks local canonical sync state across appends and markCanonicalLocal", () => {
     const { transcripts } = open();
-    const clock = vi.spyOn(Date, "now").mockReturnValue(100);
+    const clock = vi.spyOn(Date, "now").mockReturnValue(200);
     expect(transcripts.syncState(bot)).toBeUndefined();
-    transcripts.recordShadowDiff(bot, 0);
-    expect(transcripts.syncState(bot)).toBeUndefined();
-    transcripts.recordShadowDiff(bot, 2);
-    clock.mockReturnValue(200);
-    transcripts.appendMessages(bot, [message("first")], hermes);
-    transcripts.recordShadowDiff(bot, 1);
+    transcripts.appendMessages(bot, [message("first")], "harness");
     transcripts.markCanonicalLocal(bot);
     clock.mockReturnValue(300);
-    transcripts.recordShadowDiff(bot, 0);
     expect(transcripts.appendMessages(bot, [message("next")], "codex")).toEqual({
       botId: bot,
       sourceRuntime: "codex",
@@ -384,8 +377,6 @@ describe("transcript repository", () => {
       lastSyncedAt: 300,
       lastMessageId: "next",
       messageCount: 2,
-      shadowMismatchCount: 3,
-      lastMismatchAt: 200,
     });
     transcripts.markCanonicalLocal(otherBot);
     expect(transcripts.syncState(otherBot)).toMatchObject({
@@ -395,19 +386,19 @@ describe("transcript repository", () => {
     });
   });
 
-  it("forgets a bot's rows, index and authority before reusing its ID", () => {
+  it("forgets a bot's rows, index and sync state before reusing its ID", () => {
     const store = open();
     const { transcripts } = store;
-    transcripts.appendMessages(bot, [message("same", { text: "forgotten" })], hermes);
-    transcripts.appendMessages(otherBot, [message("same", { text: "retained" })], hermes);
+    transcripts.appendMessages(bot, [message("same", { text: "forgotten" })], "harness");
+    transcripts.appendMessages(otherBot, [message("same", { text: "retained" })], "harness");
     transcripts.markCanonicalLocal(bot);
     store.forgetBot(bot);
     expect(transcripts.syncState(bot)).toBeUndefined();
     expect(transcripts.listPage(bot, { limit: 10 }).messages).toEqual([]);
     expect(transcripts.search([bot, otherBot], "forgotten", { limit: 10 })).toEqual([]);
     expect(transcripts.search([bot, otherBot], "retained", { limit: 10 })[0]?.botId).toBe(otherBot);
-    expect(transcripts.appendMessages(bot, [message("same")], hermes)).toMatchObject({
-      canonicalSource: "hermes",
+    expect(transcripts.appendMessages(bot, [message("same")], "harness")).toMatchObject({
+      canonicalSource: "local",
       messageCount: 1,
     });
     checkIndex(store);

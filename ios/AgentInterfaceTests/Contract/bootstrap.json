@@ -52,12 +52,199 @@
     },
     "bots": [
       {
-        "id": "household",
-        "name": "Household",
-        "description": "Plans meals and errands",
-        "model": "claude-sonnet",
+        "id": "archive",
+        "name": "Archive",
+        "harness": "claude-code",
+        "description": "Stores seasonal household notes.",
+        "model": "claude-haiku",
+        "modelName": "claude-haiku",
         "provider": "anthropic",
         "shared": true,
+        "activity": "idle",
+        "sessionId": "archive",
+        "capabilities": {
+          "chat": {
+            "supported": true
+          },
+          "steering": {
+            "supported": false
+          },
+          "queueManagement": {
+            "supported": true
+          },
+          "uploads": {
+            "supported": true
+          },
+          "generatedFiles": {
+            "supported": true
+          },
+          "botConfiguration": {
+            "supported": true
+          },
+          "skills": {
+            "supported": true
+          },
+          "routines": {
+            "supported": true
+          },
+          "durableEvents": {
+            "supported": true
+          },
+          "idempotency": {
+            "supported": true
+          },
+          "imageGeneration": {
+            "supported": false,
+            "reason": "Configure OPENAI_API_KEY to enable image generation."
+          },
+          "stop": {
+            "supported": true
+          },
+          "avatarMetadata": {
+            "supported": false
+          },
+          "liveVoice": {
+            "supported": true
+          }
+        },
+        "avatar": {
+          "mode": "portrait",
+          "src": "/api/files/portrait.signature",
+          "origin": "generated"
+        }
+      },
+      {
+        "id": "garden",
+        "name": "Garden",
+        "harness": "codex",
+        "description": "Tracks planting and watering.",
+        "model": "gpt-mini",
+        "modelName": "gpt-mini",
+        "provider": "openai",
+        "shared": false,
+        "ownerId": "local-one",
+        "activity": "waiting",
+        "sessionId": "garden",
+        "lastMessage": {
+          "text": "Check the garden beds",
+          "at": "2026-10-01T12:00:00.000Z"
+        },
+        "capabilities": {
+          "chat": {
+            "supported": true
+          },
+          "steering": {
+            "supported": true
+          },
+          "queueManagement": {
+            "supported": true
+          },
+          "uploads": {
+            "supported": true
+          },
+          "generatedFiles": {
+            "supported": true
+          },
+          "botConfiguration": {
+            "supported": true
+          },
+          "skills": {
+            "supported": true
+          },
+          "routines": {
+            "supported": true
+          },
+          "durableEvents": {
+            "supported": true
+          },
+          "idempotency": {
+            "supported": true
+          },
+          "imageGeneration": {
+            "supported": false,
+            "reason": "Configure OPENAI_API_KEY to enable image generation."
+          },
+          "stop": {
+            "supported": true
+          },
+          "avatarMetadata": {
+            "supported": false
+          },
+          "liveVoice": {
+            "supported": true
+          }
+        },
+        "avatar": {
+          "mode": "geometric",
+          "shape": "fox",
+          "color": "#FF9800",
+          "eyes": "round",
+          "accessory": "hat",
+          "eyeWidth": 1,
+          "eyeHeight": 1,
+          "eyeSpacing": 1
+        }
+      },
+      {
+        "id": "household",
+        "name": "Household",
+        "harness": "claude-code",
+        "description": "Plans meals and errands",
+        "model": "claude-sonnet",
+        "modelName": "Claude Sonnet",
+        "provider": "anthropic",
+        "shared": true,
+        "activity": "working",
+        "sessionId": "household",
+        "lastMessage": {
+          "text": "Plan five dinners",
+          "at": "2026-10-01T12:00:00.000Z"
+        },
+        "capabilities": {
+          "chat": {
+            "supported": true
+          },
+          "steering": {
+            "supported": false
+          },
+          "queueManagement": {
+            "supported": true
+          },
+          "uploads": {
+            "supported": true
+          },
+          "generatedFiles": {
+            "supported": true
+          },
+          "botConfiguration": {
+            "supported": true
+          },
+          "skills": {
+            "supported": true
+          },
+          "routines": {
+            "supported": true
+          },
+          "durableEvents": {
+            "supported": true
+          },
+          "idempotency": {
+            "supported": true
+          },
+          "imageGeneration": {
+            "supported": false,
+            "reason": "Configure OPENAI_API_KEY to enable image generation."
+          },
+          "stop": {
+            "supported": true
+          },
+          "avatarMetadata": {
+            "supported": false
+          },
+          "liveVoice": {
+            "supported": true
+          }
+        },
         "avatar": {
           "mode": "geometric",
           "shape": "pebble",
@@ -68,39 +255,7 @@
           "eyeHeight": 0.9,
           "eyeSpacing": 1.2
         },
-        "sessionId": "session-household",
-        "activity": "working"
-      },
-      {
-        "id": "garden",
-        "name": "Garden",
-        "model": "gpt-mini",
-        "provider": "openai",
-        "shared": false,
-        "ownerId": "local-one",
-        "avatar": {
-          "mode": "geometric",
-          "shape": "fox",
-          "color": "#FF9800",
-          "eyes": "round",
-          "accessory": "hat",
-          "eyeWidth": 1,
-          "eyeHeight": 1,
-          "eyeSpacing": 1
-        },
-        "activity": "waiting"
-      },
-      {
-        "id": "archive",
-        "name": "Archive",
-        "model": "claude-haiku",
-        "shared": true,
-        "avatar": {
-          "mode": "portrait",
-          "src": "/api/files/portrait.signature",
-          "origin": "generated"
-        },
-        "activity": "done"
+        "voice": "sage"
       }
     ],
     "capabilities": {
@@ -108,6 +263,9 @@
         "supported": true
       },
       "steering": {
+        "supported": true
+      },
+      "queueManagement": {
         "supported": true
       },
       "uploads": {
@@ -131,32 +289,23 @@
       "idempotency": {
         "supported": true
       },
+      "imageGeneration": {
+        "supported": false,
+        "reason": "Configure OPENAI_API_KEY to enable image generation."
+      },
       "stop": {
         "supported": true
       },
       "avatarMetadata": {
-        "supported": true
+        "supported": false
       },
       "liveVoice": {
-        "supported": false,
-        "reason": "Voice is not configured."
-      },
-      "queueManagement": {
         "supported": true
-      },
-      "imageGeneration": {
-        "supported": false,
-        "reason": "No image provider configured."
       }
     },
     "connection": {
       "connected": true,
-      "code": "ready",
-      "version": "0.9.4",
-      "detail": "Connected to Hermes on the household VPS.",
-      "address": "wss://hermes.example.test/agent-ui",
-      "retryAt": "2026-10-01T12:05:00.000Z",
-      "lastConnectedAt": "2026-10-01T11:58:00.000Z"
+      "code": "ready"
     },
     "csrfToken": null,
     "formKey": "normalized-formKey",

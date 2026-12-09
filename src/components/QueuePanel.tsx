@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type FormEvent } from "react";
+import { useEffect, useId, useInsertionEffect, useRef, useState, type FormEvent } from "react";
 import { ApiError, queueApi } from "../client-api";
 import { MAX_MESSAGE_TEXT, routeUrl } from "../shared/api";
 import type { BotQueue, QueuedMessage } from "../shared/queue";
@@ -56,8 +56,8 @@ export function QueuePanel({
   bot: Bot;
   active: boolean;
   disabled?: boolean;
-  /** Called after cancelling a queued item to restore its text and attachments into the draft. */
-  onMoveToDraft?: (item: QueuedMessage) => void;
+  /** Called after cancelling a queued item to restore its text and attachments into the target bot's draft. */
+  onMoveToDraft?: (item: QueuedMessage, botId: string) => void;
   /** False while the composer cannot accept restored draft content (e.g. a send is in flight). */
   canMoveToDraft?: boolean;
 }) {
@@ -85,7 +85,7 @@ function LiveQueue({
   bot: Bot;
   active: boolean;
   disabled: boolean;
-  onMoveToDraft?: (item: QueuedMessage) => void;
+  onMoveToDraft?: (item: QueuedMessage, botId: string) => void;
   canMoveToDraft: boolean;
 }) {
   const [waiting, setWaiting] = useState(false);
@@ -114,7 +114,17 @@ function LiveQueue({
   const [announcement, setAnnouncement] = useState("");
   const controls = useRef(new Map<string, HTMLElement>());
   const focusNext = useRef<Focus | null>(null);
+  const latestBotId = useRef(bot.id);
+  useInsertionEffect(() => {
+    latestBotId.current = bot.id;
+  });
   const headingId = useId();
+  // An item that left the queue, because it started or another device removed it, ends its edit.
+  const activeEditing =
+    editing && (!queue.data || queue.data.items.some((item) => item.id === editing.id))
+      ? editing
+      : null;
+  const showingConfirmClearAll = confirmClearAll && items.length > 1;
   // Moving an item moves its row, which can drop focus; it lands back on the same control,
   // or the other move button once that one stops applying.
   useEffect(() => {
@@ -131,40 +141,41 @@ function LiveQueue({
         ? fallback
         : target
     )?.focus();
-  }, [queue.data, editing]);
-  // An item that left the queue, because it started or another device removed it, ends its edit.
-  useEffect(() => {
-    if (editing && queue.data && !queue.data.items.some((item) => item.id === editing.id))
-      setEditing(null);
-  }, [queue.data, editing]);
-  useEffect(() => {
-    if (items.length <= 1 && confirmClearAll) setConfirmClearAll(false);
-  }, [items.length, confirmClearAll]);
+  }, [queue.data, activeEditing]);
   if (!items.length) return null;
 
   const change = (
     work: () => Promise<BotQueue>,
     done: string,
-    then?: { focus?: Focus; finishEdit?: boolean; onSuccess?: () => void },
-  ) =>
+    then?: {
+      focus?: Focus;
+      finishEdit?: boolean;
+      /** Runs unconditionally as soon as `work()` succeeds, even if this panel unmounted or switched bots. */
+      onDurableSuccess?: () => void;
+    },
+  ) => {
+    const targetBotId = bot.id;
     void action.run(
-      async () => {
+      async ({ current }) => {
         const next = await work();
+        then?.onDurableSuccess?.();
+        if (!current() || latestBotId.current !== targetBotId) return;
         setWaiting(next.items.length > 0);
         queue.setData(next);
         if (then?.finishEdit) setEditing(null);
         if (then?.focus) focusNext.current = then.focus;
-        then?.onSuccess?.();
         setAnnouncement(done);
       },
       {
         onError: (cause) => {
+          if (latestBotId.current !== targetBotId) return null;
           if (!(cause instanceof ApiError) || cause.status !== 409) return;
           void queue.reload();
           return STARTED;
         },
       },
     );
+  };
   const move = (item: QueuedMessage, index: number, direction: "up" | "down") =>
     change(
       () =>
@@ -178,8 +189,8 @@ function LiveQueue({
     );
   const save = (event: FormEvent) => {
     event.preventDefault();
-    if (!editing) return;
-    const { id, text } = editing;
+    if (!activeEditing) return;
+    const { id, text } = activeEditing;
     change(() => queueApi.edit(bot.id, id, text), "Saved the queued message.", {
       finishEdit: true,
       focus: { id, control: "edit" },
@@ -194,37 +205,41 @@ function LiveQueue({
     });
   const clearAll = () => {
     // Cancel from back to front so later messages do not race ahead while earlier ones are cleared.
+    const targetBotId = bot.id;
     const ids = [...items].reverse().map((entry) => entry.id);
     setConfirmClearAll(false);
-    void action.run(async () => {
+    void action.run(async ({ current }) => {
       let latest: BotQueue | null = null;
       let cancelled = 0;
       let skippedStarted = 0;
       for (const id of ids) {
         try {
-          latest = await queueApi.cancel(bot.id, id);
+          latest = await queueApi.cancel(targetBotId, id);
           cancelled++;
         } catch (cause) {
           if (cause instanceof ApiError && cause.status === 409) {
             skippedStarted++;
             continue;
           }
-          if (latest) {
-            setWaiting(latest.items.length > 0);
-            queue.setData(latest);
-          } else {
-            void queue.reload();
+          if (current() && latestBotId.current === targetBotId) {
+            if (latest) {
+              setWaiting(latest.items.length > 0);
+              queue.setData(latest);
+            } else {
+              void queue.reload();
+            }
           }
           throw cause;
         }
       }
+      if (!current() || latestBotId.current !== targetBotId) return;
       if (latest) {
         setWaiting(latest.items.length > 0);
         queue.setData(latest);
       } else {
         void queue.reload();
       }
-      if (editing && latest && !latest.items.some((entry) => entry.id === editing.id)) {
+      if (activeEditing && latest && !latest.items.some((entry) => entry.id === activeEditing.id)) {
         setEditing(null);
       }
       setAnnouncement(
@@ -256,7 +271,7 @@ function LiveQueue({
         </h2>
         {items.length > 1 && (
           <div className="queue-header-actions flex shrink-0 items-center gap-1">
-            {confirmClearAll ? (
+            {showingConfirmClearAll ? (
               <>
                 <button
                   type="button"
@@ -291,7 +306,7 @@ function LiveQueue({
       <ol className="queue-list m-0 max-h-[13.5rem] list-none overflow-y-auto p-0">
         {items.map((item, index) => {
           const original = item.text;
-          const draft = editing?.id === item.id ? editing.text : null;
+          const draft = activeEditing?.id === item.id ? activeEditing.text : null;
           const attachments = item.attachments ?? [];
           const attachmentCount = attachments.length;
           const preview = original.trim() || (attachmentCount ? "Attachments only" : "");
@@ -464,13 +479,14 @@ function LiveQueue({
                         aria-label={`Move queued message ${index + 1} to draft`}
                         title="Move to draft"
                         disabled={itemControlsDisabled || !canMoveToDraft}
-                        onClick={() =>
+                        onClick={() => {
+                          const targetBotId = bot.id;
                           change(
-                            () => queueApi.cancel(bot.id, item.id),
+                            () => queueApi.cancel(targetBotId, item.id),
                             "Moved the queued message to your draft.",
-                            { onSuccess: () => onMoveToDraft(item) },
-                          )
-                        }
+                            { onDurableSuccess: () => onMoveToDraft(item, targetBotId) },
+                          );
+                        }}
                       >
                         <Icon name="undo" size={16} />
                       </button>

@@ -4,37 +4,38 @@
     "botId": "household",
     "profile": "household",
     "scope": "profile",
-    "owner": "Hermes",
-    "notice": "Hermes stores these logins for this profile.",
+    "owner": "WildBots",
+    "notice": "Logins and secrets are encrypted in this assistant's WildBots vault and never printed in chat.",
+    "canManageHousehold": true,
     "items": [
       {
-        "id": "login-grocer",
+        "id": "vault_000000000001",
         "kind": "login",
         "label": "Grocer",
         "origin": "https://grocer.example.test",
-        "createdAt": "2026-10-01T09:00:00.000Z",
-        "identifier": "o***@example.test",
+        "createdAt": "2026-10-01T12:00:00.000Z",
+        "identifier": "one@example.test",
         "identifierType": "email",
         "hasOtp": true,
         "backend": "local",
+        "scope": "bot",
         "canRemove": true
       }
     ],
     "secrets": [
       {
-        "id": "sec-grocer",
+        "id": "00000000-0000-4000-8000-000000000001",
         "name": "GROCER_API_KEY",
-        "createdAt": "2026-10-01T09:00:00.000Z",
-        "updatedAt": "2026-10-01T09:00:00.000Z",
+        "createdAt": "2026-10-01T12:00:00.000Z",
+        "updatedAt": "2026-10-01T12:00:00.000Z",
         "scope": "bot",
-        "backend": "local",
         "canRemove": true
       }
     ],
     "sources": [
       {
         "name": "local",
-        "displayName": "This profile",
+        "displayName": "WildBots vault",
         "enabled": true,
         "needsUnlock": false,
         "unlocked": true,

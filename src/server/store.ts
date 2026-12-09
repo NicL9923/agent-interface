@@ -136,6 +136,10 @@ export class Store {
   close() {
     this.database.close();
   }
+  /** Lightweight liveness check for health probes. */
+  ping() {
+    this.database.db.prepare("SELECT 1").get();
+  }
   transaction<T>(fn: () => T): T {
     return this.database.transaction(fn);
   }

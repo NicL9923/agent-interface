@@ -106,7 +106,7 @@ export interface ManagedBotRecord {
   ownerId: string;
   ownerOsUser: string;
   shared: boolean;
-  /** Hermes has no registry credential. An archived bot can also have its credential removed. */
+  /** Required for active bots; an archived bot can have its credential removed. */
   credentialId: string | null;
   enabledTools: string[];
   enabledSkills: string[];

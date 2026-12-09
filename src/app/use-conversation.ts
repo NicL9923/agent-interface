@@ -1,5 +1,13 @@
 import { matchRanges } from "./find-ranges";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useInsertionEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import {
   ApiError,
   cachedResponse,
@@ -8,21 +16,28 @@ import {
   request,
 } from "../client-api";
 import { isActivityMessage } from "../shared/message-origin";
-import { HISTORY_PAGE_TURNS } from "../shared/history";
-import { applyInflightDelta, compareVersions, versionBoot, withTurn } from "../shared/inflight";
+import { applyInflightDelta, versionBoot, withTurn } from "../shared/inflight";
 import type { Inflight, Message, TurnEvent } from "../shared/types";
 import { replySnippet, watchReplies } from "./reply-announcement";
 import type { ReplyWatch } from "./reply-announcement";
 import type { SavedConversation } from "./storage";
 import { DRAFT_EVENT, type DraftNotice } from "./use-draft";
 import { chatStream, LIVE_POLL_MS, reportStream, streamUp } from "./stream-health";
+import { firstPage, firstQuery, prefetchedFirstPage, prependPage } from "./conversation-page";
 import {
-  firstPage,
-  firstQuery,
-  prefetchedFirstPage,
-  prependPage,
-  type PageQuery,
-} from "./conversation-page";
+  earlierState,
+  initialFetchState,
+  transitionFetch,
+  type FetchEvent,
+} from "./conversation-fetch";
+import {
+  countsAsNew,
+  grownTurn,
+  inflightOf,
+  patchConversation,
+  reconcileRead,
+  type ReconcileState,
+} from "./conversation-reconcile";
 import {
   ANCHOR_GAP,
   afterIntent,
@@ -41,6 +56,7 @@ export const QUEUE_EVENT = "wildbots:queue";
 const LATEST_DISTANCE = 100;
 /** How long a message opened from find or a link stays highlighted. */
 const FOUND_MS = 2400;
+
 /**
  * The first transcript message whose bottom is below `y`. Messages are laid out in document
  * order, so a binary search measures a handful of them instead of every one on each scroll.
@@ -72,6 +88,7 @@ const placeRows = "[data-message-id], [data-place-id]";
 const placeId = (item: HTMLElement) => item.dataset.messageId ?? `place:${item.dataset.placeId}`;
 const placeElement = (container: HTMLElement, id: string) =>
   [...container.querySelectorAll<HTMLElement>(placeRows)].find((item) => placeId(item) === id);
+
 /**
  * How long after each failed read in a row the chat reads again: the read that failed was asked for a
  * reason, such as a new message, and with the stream live the poll would not ask again for two minutes.
@@ -79,6 +96,7 @@ const placeElement = (container: HTMLElement, id: string) =>
  * shown or back online reads anyway.
  */
 export const READ_RETRY_MS = [1_000, 2_000, 4_000, 8_000, 16_000, 30_000] as const;
+
 /**
  * Why an action that needs the connection is refused. While a loss may still be a blip the chat looks
  * connected (see `useOutage`), so the refused control says it here; once the chat shows the loss, the
@@ -90,17 +108,11 @@ export const WAITING_FOR_CONNECTION = "Waiting for the connection.";
 export const WAITING_WITH_DRAFT = `${WAITING_FOR_CONNECTION} Your draft is kept.`;
 /** The composer's status line after a send it refused while the loss was not yet shown. */
 export const NOT_SENT_CHECKING = `Not sent. ${CHECKING_CONNECTION}`;
-// A progress line arrives mid-task and is not something to catch up on, so it never counts.
-const countsAsNew = (message: Message) =>
-  !isActivityMessage(message) &&
-  message.interim !== true &&
-  (message.role === "user" ||
-    (message.role === "assistant" && (!!message.text.trim() || !!message.files?.length)));
-/** onMissing hears that this person may no longer see the assistant, so polling stops. */
 /** How often the open chat is read while its stream is down, as `main` always did. */
 export const CHAT_POLL_MS = 30_000;
+
 /**
- * `sessionId` is the open assistant's canonical session as bootstrap names it. Hermes announces a new
+ * `sessionId` is the open assistant's canonical session as bootstrap names it. The server announces a new
  * one on the household roster only, so a change reloads the chat and reconnects its stream.
  */
 export function useConversation(
@@ -110,15 +122,25 @@ export function useConversation(
   sessionId?: string,
 ) {
   const missing = useRef(onMissing);
-  missing.current = onMissing;
+  useInsertionEffect(() => {
+    missing.current = onMissing;
+  });
+
   const [conversation, setConversation] = useState<SavedConversation | null>(null);
   // The chat whose latest read failed: a fact at once, so actions that need the connection are refused.
   // It belongs to the chat it was read for, so a failure gates nothing once its chat closes or leaves
   // the roster, where no read would ever clear it. When the chat shows it is `useOutage`'s business.
   const [readFailedFor, setReadFailedFor] = useState("");
   const readFailed = !!botId && readFailedFor === botId;
-  const [reviewed, setReviewed] = useState(false);
-  useEffect(() => setReviewed(false), [conversation?.activity.state, conversation?.activity.runId]);
+
+  const reviewScope = `${botId}:${conversation?.activity.state ?? ""}:${conversation?.activity.runId ?? ""}`;
+  const [reviewedScope, setReviewedScope] = useState<string | null>(null);
+  const reviewed = reviewedScope === reviewScope;
+  const setReviewed = useCallback(
+    (value: boolean) => setReviewedScope(value ? reviewScope : null),
+    [reviewScope],
+  );
+
   const [atLatest, setAtLatest] = useState(true);
   const [atAttention, setAtAttention] = useState<string | null>(null);
   const [unseen, setUnseen] = useState(0);
@@ -139,7 +161,7 @@ export function useConversation(
   const mode = useRef<ScrollMode>("follow");
   /**
    * The message a send anchored, null when none is. It is followed from its echo, named by the
-   * request ID, to Hermes's copy: by that ID or the ID its receipt names, which `id` then holds, so
+   * request ID, to the server's saved copy: by that ID or the ID its receipt names, which `id` then holds, so
    * later rows, such as another member's guidance, never take its place. Until a receipt names one,
    * this person's first message after those `known` when they sent stands in as `guess`, which a
    * named copy replaces. Once a receipt names the copy, nothing else stands in for it.
@@ -174,21 +196,40 @@ export function useConversation(
   const found = useRef<{ element: HTMLElement; timer: ReturnType<typeof setTimeout> } | null>(null);
   const seen = useRef(new Set<string>());
   const current = useRef(conversation);
-  current.current = conversation;
+  useInsertionEffect(() => {
+    current.current = conversation;
+  });
   const requestEarlier = useRef<() => void>(() => {});
   const requestStart = useRef<(messageId: string) => void>(() => {});
   const requestRefresh = useRef<() => void>(() => {});
   const rebind = useRef<() => void>(() => {});
   const botIdRef = useRef(botId);
-  botIdRef.current = botId;
+  useInsertionEffect(() => {
+    botIdRef.current = botId;
+  });
+
+  const holdPlace = useCallback(() => {
+    const element = scroll.current;
+    anchor.current = null;
+    if (!element || mode.current !== "free") return;
+    const top = element.getBoundingClientRect().top;
+    const item = firstMessageBelow(element, top, placeRows);
+    if (item)
+      anchor.current = { id: placeId(item), offset: item.getBoundingClientRect().top - top };
+  }, []);
+
   useEffect(() => {
     if (!botId || !userId) return;
     let live = true;
-    // Each request to open a message starts a new navigation. A load begun before it cannot place
-    // the window or consume the target.
-    let navigation = 0;
     const opening = target.current?.botId === botId ? target.current.messageId : undefined;
-    target.current = opening ? { botId, messageId: opening, generation: ++navigation } : null;
+    // A conversation opened before shows at once while it is checked again, unless it opens at a message.
+    const cached = opening ? undefined : cachedResponse<SavedConversation>(firstPage(botId));
+    const cachedStart = cached?.botId === botId ? cached.messages[0]?.id : undefined;
+    let fetchState = initialFetchState({ opening, cachedStart });
+
+    target.current = opening
+      ? { botId, messageId: opening, generation: fetchState.navigation }
+      : null;
     clearMessageParam();
     restored.current = false;
     mode.current = opening ? "free" : "follow";
@@ -202,84 +243,23 @@ export function useConversation(
     setUnseen(0);
     setEarlier({ loading: false, failed: false });
     setReply(null);
-    // A conversation opened before shows at once while it is checked again, unless it opens at a message.
-    const cached = opening ? undefined : cachedResponse<SavedConversation>(firstPage(botId));
     setConversation(cached?.botId === botId ? cached : null);
     setReadFailedFor("");
-    setReviewed(false);
-    // The window starts at its oldest loaded message so new turns never push it along.
-    // A reader already scrolling the cached page keeps it; otherwise the latest page refreshes it.
-    let start: string | undefined = opening;
-    const cachedStart = cached?.botId === botId ? cached.messages[0]?.id : undefined;
-    // The live reply growth applies to, and, from a turn event, the read it leaves saved text to.
-    let latestInflight: (Inflight & { version?: string }) | undefined;
-    // The latest turn event, until a conversation read as new as it arrives. A read that is older, as one
-    // that set out before the turn changed, gets the turn's saved messages put back on top of it.
-    let heldTurn: TurnEvent | undefined;
-    const patch = (
-      value: SavedConversation,
-      live?: Inflight & { version?: string },
-    ): SavedConversation => {
-      if (
-        !live ||
-        live.botId !== value.botId ||
-        !["thinking", "working", "waiting", "blocked"].includes(value.activity.state) ||
-        value.activity.runId !== live.activity.runId ||
-        // A live reply leaves out exactly what its own read saved, so it shows only beside that read's messages.
-        (live.version !== undefined && compareVersions(live.version, value.version) !== 0)
-      )
-        return value;
-      const messages = value.messages.filter((message) => !message.id.endsWith("-inflight"));
-      if (live.message.text || live.message.reasoning) messages.push(live.message);
-      return { ...value, messages, activity: live.activity, toolCalls: live.toolCalls };
+
+    const syncEarlier = () => {
+      const next = earlierState(fetchState);
+      setEarlier((prev) =>
+        prev.loading === next.loading && prev.failed === next.failed ? prev : next,
+      );
     };
-    // Which server process's state the view shows. Versions from two processes never compare, so the view shows one at a
-    // time, and only a read the view asked for decides which: the newest read asked wins, whichever process answers it.
-    // - A read answered after a newer one was asked, by another process than the current one, is dropped. The newer read
-    //   is already asked, so dropping it asks nothing. Before any read is taken there is no current process, so the first
-    //   answer shows at once and the newer read follows it. Opening a chat attaches Hermes's socket to its session, whose
-    //   frames ask that newer read on every open, so dropping the first answer made each open wait for two reads in a row.
-    // - A turn event from another process never decides it. It waits as `pending` and asks one read, which any later
-    //   such turns share. The first read taken that set out after it settles it: the turn goes on top only when that read
-    //   is from the turn's process and older than the turn, and is dropped otherwise. A turn already held from the read's
-    //   process stays when it is as new. A read that fails leaves it waiting. A read older than the turn that cannot place
-    //   it, as one joined to a prefetch that set out before, asks one more read.
-    // Reads are bounded: a response never asks for a read because of the process that answered it, so two processes that
-    // disagree cost one read per change. Every read answers an input, such as the opening, a change notice, a reconnect, a
-    // wake or poll, the retry a failed read sets, the person's navigation, growth that does not continue the reply held, a turn that cannot be placed, or
-    // a pending turn, and once more when the read that settles it cannot place it. Asks made while a read is on its way become one read. A response asks for another read itself only
-    // when the latest page slid past the cached message a reader is on, once, since that read starts from the message.
-    let boot: string | undefined,
-      asks = 0;
-    const inflightOf = (turn: TurnEvent): Inflight & { version?: string } => ({
-      botId: turn.botId,
-      message: turn.message,
-      activity: turn.activity,
-      toolCalls: turn.toolCalls,
-      version: turn.version,
-    });
-    let pending: { turn: TurnEvent; ask: number } | undefined;
-    // Growth continues the turn whose live reply it extends, wherever that turn is kept, held or waiting, so a turn
-    // settling or restored later brings back the grown reply, not the one its event first carried. The live reply held
-    // is that turn's own message object (`inflightOf`), so identity names the turn growth extends.
-    const grown = (
-      turn: TurnEvent | undefined,
-      before: Message,
-      after: Inflight,
-    ): TurnEvent | undefined =>
-      turn?.message === before
-        ? { ...turn, message: after.message, activity: after.activity, toolCalls: after.toolCalls }
-        : turn;
-    const compose = (value: SavedConversation): SavedConversation => {
-      let shown = value;
-      if (
-        heldTurn?.botId === value.botId &&
-        (compareVersions(heldTurn.version, value.version) ?? 0) > 0
-      )
-        shown = withTurn(value, heldTurn) ?? value;
-      else heldTurn = undefined;
-      return patch(shown, latestInflight);
+
+    const dispatchFetch = (event: FetchEvent) => {
+      fetchState = transitionFetch(fetchState, event);
+      syncEarlier();
+      return fetchState;
     };
+
+    let reconcile: ReconcileState = {};
     // Failed reads in a row, and the read the latest failure set for later.
     let failures = 0,
       retry: ReturnType<typeof setTimeout> | undefined;
@@ -287,7 +267,6 @@ export function useConversation(
       clearTimeout(retry);
       retry = undefined;
     };
-    // The read that succeeded dropped the pending retry when it set out, as every read does.
     const readOk = () => {
       failures = 0;
       setReadFailedFor("");
@@ -300,189 +279,19 @@ export function useConversation(
         () => {
           retry = undefined;
           if (!live || document.visibilityState === "hidden" || navigator.onLine === false) return;
-          void load();
+          enqueue({ type: "request_latest" });
         },
         READ_RETRY_MS[Math.min(failures, READ_RETRY_MS.length) - 1],
       );
     };
-    let loading = false,
-      again = false,
-      more = false,
-      gone = false,
-      lastRead = 0,
+
+    let lastRead = 0,
       loadStartedAt = 0;
-    // An earlier page that could not go in front of what the view holds is read again with everything after it.
-    let wholeEarlier = false;
     let firstConversation = true;
     let watch: ReplyWatch = {};
     let announced = 0;
     let secureRequestIds = new Set<string>();
-    const load = async () => {
-      if (gone) return;
-      asks++;
-      if (loading) {
-        again = true;
-        return;
-      }
-      loading = true;
-      loadStartedAt = Date.now();
-      // This read is the retry a failed one was waiting for: its own outcome sets the next, if any.
-      stopRetrying();
-      const generation = navigation,
-        asked = asks;
-      const earlierPage = more,
-        whole = wholeEarlier;
-      more = false;
-      wholeEarlier = false;
-      if (!start && mode.current !== "follow") start = cachedStart;
-      const fromStart = !!start;
-      // An earlier page reads only the turns before the oldest message held, which go in front of it.
-      const query: PageQuery = start
-        ? earlierPage && !whole
-          ? { before: start, turns: HISTORY_PAGE_TURNS }
-          : { start, turns: earlierPage ? HISTORY_PAGE_TURNS : undefined }
-        : earlierPage
-          ? { turns: HISTORY_PAGE_TURNS * 2 }
-          : firstQuery;
-      try {
-        // Every load asks, even for another window, so the first one uses up a link's startup read.
-        // Only the latest page can take what it answers; if that read fails, read again.
-        const prefetched = prefetchedFirstPage(botId);
-        const joined = query === firstQuery ? prefetched : undefined;
-        const result =
-          (await joined?.catch(() => undefined)) ??
-          (await request("GET /bots/:id/conversation", { params: { id: botId }, query }));
-        if (!live) return;
-        const from = versionBoot(result.version);
-        // Another process than the one shown answered, and a newer read is already asked: that one decides.
-        if (from && boot !== undefined && from !== boot && asked < asks) {
-          if (earlierPage) more = true;
-          return;
-        }
-        // A message was asked for meanwhile: this page is from before, and the load for it follows.
-        if (generation !== navigation) {
-          again = true;
-          if (earlierPage) more = true;
-          return;
-        }
-        if (query.before !== undefined && result.before === query.before) {
-          const before = query.before;
-          const prepend = (held: SavedConversation | null) =>
-            held?.botId === botId ? prependPage(held, result, before) : undefined;
-          // What the view holds no longer starts at that message, as after a turn that replaced everything: read the page whole.
-          if (!prepend(current.current)) {
-            wholeEarlier = more = again = true;
-            return;
-          }
-          start = result.messages[0]?.id ?? start;
-          holdPlace();
-          setConversation((previous) => prepend(previous) ?? previous);
-          readOk();
-          setEarlier({ loading: false, failed: false });
-          return;
-        }
-        // The latest page can slide past the cached message a reader scrolled to meanwhile.
-        if (
-          !fromStart &&
-          mode.current !== "follow" &&
-          cachedStart &&
-          !result.messages.some((message) => message.id === cachedStart)
-        ) {
-          start = cachedStart;
-          again = true;
-          return;
-        }
-        start = result.messages[0]?.id;
-        const secureRequests = (result.attention ?? []).filter(
-          (request) => request.kind === "secure",
-        );
-        const newSecureRequest = secureRequests.find(
-          (request) => !secureRequestIds.has(request.id),
-        );
-        secureRequestIds = new Set(secureRequests.map((request) => request.id));
-        if (newSecureRequest && (firstConversation || mode.current === "follow"))
-          reveal.current = newSecureRequest.id;
-        const heard = watchReplies(watch, result, firstConversation);
-        watch = heard.watch;
-        // An unsaved reply keeps one ID across turns, so each announcement is numbered instead.
-        if (heard.reply)
-          setReply({ botId, id: String(++announced), text: replySnippet(heard.reply.text) });
-        firstConversation = false;
-        if (result !== current.current) holdPlace();
-        if (target.current?.botId === botId && target.current.generation === generation)
-          target.current.ready = true;
-        if (from) boot = from;
-        if (pending && asked >= pending.ask) {
-          const waiting = pending.turn;
-          pending = undefined;
-          // From another process than this read's, the waiting turn is dropped. From this read's, it is held unless a turn
-          // already held from this process is as new; `compose` then puts the held turn on top only when it is newer.
-          const order = compareVersions(heldTurn?.version, waiting.version);
-          if (versionBoot(waiting.version) === from && (order === undefined || order < 0)) {
-            heldTurn = waiting;
-            // Newer than this read, which holds neither its first message nor `after`: one more read, asked after it, is as new.
-            if (
-              (compareVersions(waiting.version, result.version) ?? 0) > 0 &&
-              !withTurn(result, waiting)
-            )
-              again = true;
-          }
-          // The live reply is the last turn heard, which can be from the other process. Growth continues the held turn's.
-          if (
-            heldTurn &&
-            versionBoot(heldTurn.version) === from &&
-            versionBoot(latestInflight?.version) !== from
-          )
-            latestInflight = inflightOf(heldTurn);
-        }
-        cancelDelta();
-        setConversation(compose(result));
-        lastRead = Date.now();
-        // Every read carries this person's draft. A reconnect's read is how a draft changed while the
-        // stream was down shows at once; the draft hook applies it only if it is newer than its copy.
-        if ("draft" in result)
-          window.dispatchEvent(
-            new CustomEvent<DraftNotice>(DRAFT_EVENT, {
-              detail: { botId, revision: result.draft?.revision ?? 0, draft: result.draft },
-            }),
-          );
-        readOk();
-        if (earlierPage) setEarlier({ loading: false, failed: false });
-      } catch (error) {
-        if (live && error instanceof ApiError && error.code === "assistant_not_found") {
-          gone = true;
-          missing.current?.(botId);
-        } else if (live) {
-          readFailedNow();
-          if (earlierPage) setEarlier({ loading: false, failed: true });
-        }
-      } finally {
-        loading = false;
-        if (again && live) {
-          again = false;
-          void load();
-        }
-      }
-    };
-    requestEarlier.current = () => {
-      if (!live || more) return;
-      more = true;
-      setEarlier({ loading: true, failed: false });
-      void load();
-    };
-    // Opens the window at a message that is not loaded, such as an older find match.
-    requestStart.current = (messageId) => {
-      if (!live) return;
-      target.current = { botId, messageId, generation: ++navigation };
-      mode.current = "free";
-      start = messageId;
-      void load();
-    };
-    requestRefresh.current = () => {
-      if (!live) return;
-      void load();
-    };
-    void load();
+
     // Rapid inflight-delta events in one animation frame coalesce into a single commit: the first
     // delta when no frame is pending commits immediately (0ms latency), and any subsequent deltas
     // arriving in the same frame flush together on the next frame (or synchronously on hide/turn/load).
@@ -495,6 +304,13 @@ export function useConversation(
       }
       pendingDelta = undefined;
     };
+    const showInflight = (value: Inflight) => {
+      reconcile = { ...reconcile, latestInflight: value };
+      holdPlace();
+      setConversation((previous) =>
+        previous?.botId === botId ? patchConversation(previous, value) : previous,
+      );
+    };
     const flushDelta = () => {
       if (deltaFrame) {
         cancelAnimationFrame(deltaFrame);
@@ -504,51 +320,179 @@ export function useConversation(
       pendingDelta = undefined;
       if (queued && live) showInflight(queued);
     };
-    const showInflight = (value: Inflight) => {
-      latestInflight = value;
-      holdPlace();
-      setConversation((previous) =>
-        previous?.botId === botId ? patch(previous, value) : previous,
-      );
+
+    const drain = async () => {
+      if (!live || fetchState.gone || fetchState.active || !fetchState.queued) return;
+      const active = dispatchFetch({ type: "begin", scrollMode: mode.current }).active;
+      if (!active) return;
+
+      loadStartedAt = Date.now();
+      // This read is the retry a failed one was waiting for: its own outcome sets the next, if any.
+      stopRetrying();
+
+      const { query, ask: asked, navigation: generation, fromStart } = active;
+      try {
+        // Every load asks, even for another window, so the first one uses up a link's startup read.
+        // Only the latest page can take what it answers; if that read fails, read again.
+        const prefetched = prefetchedFirstPage(botId);
+        const joined = query === firstQuery ? prefetched : undefined;
+        const result =
+          (await joined?.catch(() => undefined)) ??
+          (await request("GET /bots/:id/conversation", { params: { id: botId }, query }));
+        if (!live) return;
+
+        const from = versionBoot(result.version);
+        // Another process than the one shown answered, and a newer read is already asked: that one decides.
+        if (
+          from &&
+          reconcile.boot !== undefined &&
+          from !== reconcile.boot &&
+          asked < fetchState.asks
+        ) {
+          dispatchFetch({ type: "complete_dropped_boot" });
+          return;
+        }
+        // A message was asked for meanwhile: this page is from before, and the anchor load follows.
+        if (generation !== fetchState.navigation) {
+          dispatchFetch({ type: "complete_superseded" });
+          return;
+        }
+        if (query.before !== undefined && result.before === query.before) {
+          const before = query.before;
+          const prepend = (held: SavedConversation | null) =>
+            held?.botId === botId ? prependPage(held, result, before) : undefined;
+          // What the view holds no longer starts at that message, as after a turn that replaced everything: read the page whole.
+          if (!prepend(current.current)) {
+            dispatchFetch({ type: "complete_prepend_missed" });
+            return;
+          }
+          holdPlace();
+          setConversation((previous) => prepend(previous) ?? previous);
+          readOk();
+          dispatchFetch({ type: "complete_prepend_ok", firstMessageId: result.messages[0]?.id });
+          return;
+        }
+        // The latest page can slide past the cached message a reader scrolled to meanwhile.
+        if (
+          !fromStart &&
+          mode.current !== "follow" &&
+          fetchState.cachedStart &&
+          !result.messages.some((message) => message.id === fetchState.cachedStart)
+        ) {
+          dispatchFetch({ type: "complete_cached_slid" });
+          return;
+        }
+
+        const secureRequests = (result.attention ?? []).filter(
+          (attention) => attention.kind === "secure",
+        );
+        const newSecureRequest = secureRequests.find(
+          (attention) => !secureRequestIds.has(attention.id),
+        );
+        secureRequestIds = new Set(secureRequests.map((attention) => attention.id));
+        if (newSecureRequest && (firstConversation || mode.current === "follow"))
+          reveal.current = newSecureRequest.id;
+        const heard = watchReplies(watch, result, firstConversation);
+        watch = heard.watch;
+        // An unsaved reply keeps one ID across turns, so each announcement is numbered instead.
+        if (heard.reply)
+          setReply({ botId, id: String(++announced), text: replySnippet(heard.reply.text) });
+        firstConversation = false;
+        if (result !== current.current) holdPlace();
+        if (target.current?.botId === botId && target.current.generation === generation)
+          target.current.ready = true;
+
+        const reconciled = reconcileRead(reconcile, result, asked);
+        reconcile = reconciled.state;
+        cancelDelta();
+        setConversation(reconciled.conversation);
+        lastRead = Date.now();
+        // Every read carries this person's draft. A reconnect's read is how a draft changed while the
+        // stream was down shows at once; the draft hook applies it only if it is newer than its copy.
+        if ("draft" in result)
+          window.dispatchEvent(
+            new CustomEvent<DraftNotice>(DRAFT_EVENT, {
+              detail: { botId, revision: result.draft?.revision ?? 0, draft: result.draft },
+            }),
+          );
+        readOk();
+        dispatchFetch({
+          type: "complete_full_ok",
+          firstMessageId: result.messages[0]?.id,
+          needsReload: reconciled.needsReload,
+        });
+      } catch (error) {
+        if (live && error instanceof ApiError && error.code === "assistant_not_found") {
+          dispatchFetch({ type: "complete_gone" });
+          missing.current?.(botId);
+        } else if (live) {
+          readFailedNow();
+          dispatchFetch({ type: "complete_failed" });
+        }
+      } finally {
+        if (live && !fetchState.gone && !fetchState.active && fetchState.queued) {
+          void drain();
+        }
+      }
     };
+
+    const enqueue = (event: FetchEvent) => {
+      if (!live) return;
+      dispatchFetch(event);
+      if (!fetchState.active && fetchState.queued) void drain();
+    };
+
+    requestEarlier.current = () => enqueue({ type: "request_earlier" });
+    // Opens the window at a message that is not loaded, such as an older find match.
+    requestStart.current = (messageId) => {
+      if (!live) return;
+      mode.current = "free";
+      enqueue({ type: "request_anchor", messageId });
+      target.current = { botId, messageId, generation: fetchState.navigation };
+    };
+    requestRefresh.current = () => enqueue({ type: "request_latest" });
+    void drain();
+
     const showTurn = (turn: TurnEvent) => {
       cancelDelta();
       const from = versionBoot(turn.version);
-      // Growth on the stream continues this reply. It shows only beside a read of its own version (`patch`).
-      latestInflight = inflightOf(turn);
-      // From another process than the view's, or before any read: it waits for a read asked after it. See `boot`.
-      if (from && from !== boot) {
-        if (pending) {
-          pending.turn = turn;
+      // Growth on the stream continues this reply. It shows only beside a read of its own version (`patchConversation`).
+      reconcile = { ...reconcile, latestInflight: inflightOf(turn) };
+      // From another process than the view's, or before any read: it waits for a read asked after it.
+      if (from && from !== reconcile.boot) {
+        if (reconcile.pending) {
+          reconcile = { ...reconcile, pending: { ...reconcile.pending, turn } };
           return;
         }
-        void load();
-        pending = { turn, ask: asks };
+        enqueue({ type: "request_latest" });
+        reconcile = { ...reconcile, pending: { turn, ask: fetchState.asks } };
         return;
       }
       const held = current.current?.botId === botId ? current.current : null;
       if (!held) {
-        heldTurn = turn;
+        reconcile = { ...reconcile, heldTurn: turn };
         return;
       }
       if (!withTurn(held, turn)) {
-        heldTurn = undefined;
-        void load();
+        reconcile = { ...reconcile, heldTurn: undefined };
+        enqueue({ type: "request_latest" });
         return;
       }
-      heldTurn = turn;
+      reconcile = { ...reconcile, heldTurn: turn };
       holdPlace();
+      const liveInflight = reconcile.latestInflight;
       setConversation((previous) => {
         if (previous?.botId !== botId) return previous;
         const placed = withTurn(previous, turn);
-        return placed ? patch(placed, latestInflight) : previous;
+        return placed ? patchConversation(placed, liveInflight) : previous;
       });
     };
+
     // A turn stream: the server sends each whole live reply with its turn's saved messages, versioned, so a
     // change notice's read no longer gates the reply. A server that predates it sends change notices only.
     const stream = openManagedStream({
       path: `/bots/${encodeURIComponent(botId)}/events?inflight=3&drafts=1&queue=1`,
-      onChange: () => void load(),
+      onChange: () => enqueue({ type: "request_latest" }),
       onInflight: (value) => {
         if (!live || value.botId !== botId) return;
         cancelDelta();
@@ -570,7 +514,7 @@ export function useConversation(
           try {
             turn = JSON.parse(data) as TurnEvent;
           } catch {
-            void load();
+            enqueue({ type: "request_latest" });
             return;
           }
           if (turn.botId === botId) showTurn(turn);
@@ -579,15 +523,20 @@ export function useConversation(
       onInflightDelta: (delta) => {
         if (!live || delta.botId !== botId) return true;
         // Growth that does not continue the held reply is dropped for a reload, never guessed at.
-        const value = applyInflightDelta(latestInflight, delta);
+        const value = applyInflightDelta(reconcile.latestInflight, delta);
         if (!value) {
           cancelDelta();
           return false;
         }
-        const before = latestInflight!.message;
-        latestInflight = value;
-        heldTurn = grown(heldTurn, before, value);
-        if (pending) pending.turn = grown(pending.turn, before, value)!;
+        const before = reconcile.latestInflight!.message;
+        reconcile = {
+          ...reconcile,
+          latestInflight: value,
+          heldTurn: grownTurn(reconcile.heldTurn, before, value),
+          pending: reconcile.pending
+            ? { ...reconcile.pending, turn: grownTurn(reconcile.pending.turn, before, value)! }
+            : undefined,
+        };
         if (!deltaFrame) {
           showInflight(value);
           if (typeof requestAnimationFrame === "function") {
@@ -609,12 +558,12 @@ export function useConversation(
           // Skip queuing a duplicate read when a fresh read is already in flight right alongside
           // this connect; if an earlier/prefetched read already finished before subscribing, still
           // read fresh so changes before the subscription are never missed.
-          if (loading && Date.now() - loadStartedAt < 1_500) return;
-          void load();
+          if (fetchState.active && Date.now() - loadStartedAt < 1_500) return;
+          enqueue({ type: "request_latest" });
         },
       },
       onBeforeSuspend: flushDelta,
-      onRevive: () => void load(),
+      onRevive: () => enqueue({ type: "request_latest" }),
       wakeIntervalMs: 0,
     });
     // Change notices drive updates, and this poll is their safety net: every 30 seconds while the stream is
@@ -622,14 +571,15 @@ export function useConversation(
     // the page reads too: a hidden page suspended the stream, so it is not up then.
     const stopPolling = pollWhileVisible(() => {
       if (navigator.onLine === false || document.visibilityState === "hidden") return;
-      if (!streamUp(chatStream(botId)) || Date.now() - lastRead >= LIVE_POLL_MS) void load();
+      if (!streamUp(chatStream(botId)) || Date.now() - lastRead >= LIVE_POLL_MS)
+        enqueue({ type: "request_latest" });
     }, CHAT_POLL_MS);
     // A new canonical session: the server's stream state for this chat followed the old one. The stream is
     // suspended, not closed, so it keeps its retry budget: the bootstrap read that named the session says
     // nothing about whether this stream's endpoint recovered. A stream that never failed reopens at once.
     rebind.current = () => {
       stream.rebind();
-      void load();
+      enqueue({ type: "request_latest" });
     };
     return () => {
       live = false;
@@ -642,7 +592,8 @@ export function useConversation(
       stopPolling();
       stream.close();
     };
-  }, [botId, userId]);
+  }, [botId, userId, holdPlace]);
+
   // Only a change from one known session to another rebinds: a first value, or none, is not a new session.
   const bound = useRef<{ botId: string; sessionId?: string }>(undefined);
   useEffect(() => {
@@ -656,6 +607,7 @@ export function useConversation(
     )
       rebind.current();
   }, [botId, sessionId]);
+
   // Only messages with something to read count as seen, so a reply that was still
   // reasoning when the reader looked away is new once its text arrives.
   const markSeen = (messages: Message[]) => {
@@ -664,20 +616,11 @@ export function useConversation(
   const returnToPlace = () => {
     const element = scroll.current,
       held = anchor.current;
-    const target = held && element ? placeElement(element, held.id) : undefined;
-    if (!element || !held || !target) return;
+    const item = held && element ? placeElement(element, held.id) : undefined;
+    if (!element || !held || !item) return;
     const shift =
-      target.getBoundingClientRect().top - element.getBoundingClientRect().top - held.offset;
+      item.getBoundingClientRect().top - element.getBoundingClientRect().top - held.offset;
     if (shift) element.scrollTop += shift;
-  };
-  const holdPlace = () => {
-    const element = scroll.current;
-    anchor.current = null;
-    if (!element || mode.current !== "free") return;
-    const top = element.getBoundingClientRect().top;
-    const target = firstMessageBelow(element, top, placeRows);
-    if (target)
-      anchor.current = { id: placeId(target), offset: target.getBoundingClientRect().top - top };
   };
   // The person's message a send anchored. See sendAnchor for how it is followed.
   const sentMessage = () => {
@@ -693,7 +636,7 @@ export function useConversation(
     const own = current.current?.botId === botId ? current.current.messages : [];
     const canonical = own.find((message) => named.includes(message.id));
     if (canonical) return lock(canonical.id);
-    // The echo stands in, named by the request ID, until Hermes's copy replaces it.
+    // The echo stands in, named by the request ID, until the server's saved copy replaces it.
     const echo = sent.requestId ? messageElement(element, sent.requestId) : undefined;
     if (echo) return echo;
     // A named copy that has not arrived yet is waited for, even when another of this person's
@@ -724,14 +667,14 @@ export function useConversation(
     const element = scroll.current,
       space = endSpace.current,
       sent = sentMessage(),
-      anchor = sendAnchor.current;
+      heldAnchor = sendAnchor.current;
     if (!element || !space) return;
     // What sits above the space is the content. The padding below it is not: on a phone it grows with the
     // floating composer (styles.css), and a draft growing there must not count as the reply filling the space.
     const reserve = space.offsetHeight,
-      content = space.offsetTop;
+      contentTop = space.offsetTop;
     const next =
-      sent && anchor?.filled !== sent
+      sent && heldAnchor?.filled !== sent
         ? endReserve({
             offset:
               sent.getBoundingClientRect().top -
@@ -742,59 +685,57 @@ export function useConversation(
             reserve,
           })
         : 0;
-    if (sent && anchor && next === 0 && content > (anchor.content ?? Infinity))
-      anchor.filled = sent;
-    if (anchor) anchor.content = content;
+    if (sent && heldAnchor && next === 0 && contentTop > (heldAnchor.content ?? Infinity))
+      heldAnchor.filled = sent;
+    if (heldAnchor) heldAnchor.content = contentTop;
     if (next !== reserve) space.style.height = next ? `${next}px` : "";
   };
   // Brings the opened message into view, a little below the top, and marks it briefly. The message
   // rail asks for a send's gap instead, and a glide when the trip is short.
-  const showFound = (
-    item: HTMLElement,
-    mark = true,
-    needle?: string,
-    spot?: { gap: number; glide: boolean },
-  ) => {
-    const element = scroll.current!;
-    // Search and saved links can point inside a collapsed run of bot messages.
-    for (
-      let parent = item.parentElement;
-      parent && parent !== element;
-      parent = parent.parentElement
-    ) {
-      if (parent instanceof HTMLDetailsElement) parent.open = true;
-    }
-    const range = needle ? matchRanges(item, needle)[0] : undefined;
-    const top = range?.getBoundingClientRect?.().top ?? item.getBoundingClientRect().top;
-    const shift =
-      top -
-      element.getBoundingClientRect().top -
-      (spot?.gap ?? Math.min(120, element.clientHeight / 4));
-    // As with the jump to the latest message, a long trip jumps rather than scrolling through pages.
-    const glide =
-      !!spot?.glide &&
-      Math.abs(shift) < element.clientHeight * 3 &&
-      !matchMedia("(prefers-reduced-motion: reduce)").matches;
-    if (glide) element.scrollTo({ top: element.scrollTop + shift, behavior: "smooth" });
-    else element.scrollTop += shift;
-    mode.current = "free";
-    holdPlace();
-    // Until the glide's first scroll event, a layout pass holds the destination, not the starting place.
-    if (glide && spot) anchor.current = { id: placeId(item), offset: spot.gap };
-    if (!mark) return;
-    if (found.current) {
-      clearTimeout(found.current.timer);
-      delete found.current.element.dataset.found;
-    }
-    item.dataset.found = "";
-    found.current = {
-      element: item,
-      timer: setTimeout(() => {
-        delete item.dataset.found;
-        found.current = null;
-      }, FOUND_MS),
-    };
-  };
+  const showFound = useCallback(
+    (item: HTMLElement, mark = true, needle?: string, spot?: { gap: number; glide: boolean }) => {
+      const element = scroll.current!;
+      // Search and saved links can point inside a collapsed run of bot messages.
+      for (
+        let parent = item.parentElement;
+        parent && parent !== element;
+        parent = parent.parentElement
+      ) {
+        if (parent instanceof HTMLDetailsElement) parent.open = true;
+      }
+      const range = needle ? matchRanges(item, needle)[0] : undefined;
+      const top = range?.getBoundingClientRect?.().top ?? item.getBoundingClientRect().top;
+      const shift =
+        top -
+        element.getBoundingClientRect().top -
+        (spot?.gap ?? Math.min(120, element.clientHeight / 4));
+      // As with the jump to the latest message, a long trip jumps rather than scrolling through pages.
+      const glide =
+        !!spot?.glide &&
+        Math.abs(shift) < element.clientHeight * 3 &&
+        !matchMedia("(prefers-reduced-motion: reduce)").matches;
+      if (glide) element.scrollTo({ top: element.scrollTop + shift, behavior: "smooth" });
+      else element.scrollTop += shift;
+      mode.current = "free";
+      holdPlace();
+      // Until the glide's first scroll event, a layout pass holds the destination, not the starting place.
+      if (glide && spot) anchor.current = { id: placeId(item), offset: spot.gap };
+      if (!mark) return;
+      if (found.current) {
+        clearTimeout(found.current.timer);
+        delete found.current.element.dataset.found;
+      }
+      item.dataset.found = "";
+      found.current = {
+        element: item,
+        timer: setTimeout(() => {
+          delete item.dataset.found;
+          found.current = null;
+        }, FOUND_MS),
+      };
+    },
+    [holdPlace],
+  );
   useEffect(
     () => () => {
       if (found.current) clearTimeout(found.current.timer);
@@ -817,9 +758,12 @@ export function useConversation(
     } else returnToPlace();
   };
   const placeLatest = useRef(place);
-  placeLatest.current = place;
   const atAttentionRef = useRef(atAttention);
-  atAttentionRef.current = atAttention;
+  useInsertionEffect(() => {
+    placeLatest.current = place;
+    atAttentionRef.current = atAttention;
+  });
+
   // Placement runs before paint, so an opened, grown or extended transcript never flickers.
   useLayoutEffect(() => {
     const element = scroll.current;
@@ -835,11 +779,11 @@ export function useConversation(
       setAtAttention(null);
       mode.current = "follow";
     }
-    const request = reveal.current;
+    const pendingReveal = reveal.current;
     reveal.current = null;
-    const card = request
+    const card = pendingReveal
       ? [...element.querySelectorAll<HTMLElement>(".secure-request")].find(
-          (item) => item.dataset.requestId === request,
+          (item) => item.dataset.requestId === pendingReveal,
         )
       : !restored.current && !target.current
         ? element.querySelector<HTMLElement>(
@@ -878,7 +822,8 @@ export function useConversation(
       const last = conversation.messages.findLastIndex((message) => seen.current.has(message.id));
       setUnseen(last < 0 ? 0 : conversation.messages.slice(last + 1).filter(countsAsNew).length);
     }
-  }, [conversation, botId]);
+  }, [conversation, botId, holdPlace, showFound]);
+
   // A reader's own input ends following or an anchor at once. Scroll events alone cannot tell the
   // reader from growth, so wheel, touch, keys and the scroll bar are heard directly.
   const intend = (intent: Intent) => {
@@ -927,7 +872,10 @@ export function useConversation(
     };
   };
   const listenLatest = useRef(listen);
-  listenLatest.current = listen;
+  useInsertionEffect(() => {
+    listenLatest.current = listen;
+  });
+
   // The transcript body, observed so late images and cards keep a follower at the end.
   // A freshly shown transcript, such as on return from Today, opens at the latest message.
   const content = useCallback((node: HTMLDivElement | null) => {
@@ -987,35 +935,41 @@ export function useConversation(
     if (current.current) markSeen(current.current.messages);
     placeLatest.current();
   }, []);
-  /** The ID Hermes gave an anchored send, from its receipt, so the anchor follows its echo there. */
+  /** The ID the server gave an anchored send, from its receipt, so the anchor follows its echo there. */
   const sentAs = useCallback((requestId: string, messageId: string) => {
     if (sendAnchor.current?.requestId === requestId && !sendAnchor.current.id)
       sendAnchor.current.messageId = messageId;
   }, []);
   /** Shows a message of this conversation, loading the history window from it when it is not loaded. */
-  const openMessage = useCallback((messageId: string, mark = true, needle?: string) => {
-    setAtAttention(null);
-    const element = scroll.current;
-    const item = element ? messageElement(element, messageId) : undefined;
-    if (item) {
-      showFound(item, mark, needle);
-      setAtLatest(distanceToEnd(element!) < LATEST_DISTANCE);
-    } else requestStart.current(messageId);
-  }, []);
+  const openMessage = useCallback(
+    (messageId: string, mark = true, needle?: string) => {
+      setAtAttention(null);
+      const element = scroll.current;
+      const item = element ? messageElement(element, messageId) : undefined;
+      if (item) {
+        showFound(item, mark, needle);
+        setAtLatest(distanceToEnd(element!) < LATEST_DISTANCE);
+      } else requestStart.current(messageId);
+    },
+    [showFound],
+  );
   /**
    * Brings a loaded message to the top of the view, with the gap a send leaves, and marks it briefly,
    * as the message rail does. The reader is left there, free of the end. False when it is not on the page.
    */
-  const jumpTo = useCallback((messageId: string) => {
-    const element = scroll.current;
-    const item = element ? messageElement(element, messageId) : undefined;
-    if (!element || !item) return false;
-    setAtAttention(null);
-    jumping.current = 0;
-    showFound(item, true, undefined, { gap: ANCHOR_GAP, glide: true });
-    setAtLatest(distanceToEnd(element) < LATEST_DISTANCE);
-    return true;
-  }, []);
+  const jumpTo = useCallback(
+    (messageId: string) => {
+      const element = scroll.current;
+      const item = element ? messageElement(element, messageId) : undefined;
+      if (!element || !item) return false;
+      setAtAttention(null);
+      jumping.current = 0;
+      showFound(item, true, undefined, { gap: ANCHOR_GAP, glide: true });
+      setAtLatest(distanceToEnd(element) < LATEST_DISTANCE);
+      return true;
+    },
+    [showFound],
+  );
   /**
    * Opens an assistant's live conversation at a message, as a search result does. Call it with
    * the selection change; a different assistant opens there once it loads.
@@ -1077,7 +1031,9 @@ export function useConversation(
   // Scrolling reports many events per frame. Placement is measured once per frame, with the
   // latest render's state, and at once before switching assistants.
   const measure = useRef(measurePosition);
-  measure.current = measurePosition;
+  useInsertionEffect(() => {
+    measure.current = measurePosition;
+  });
   const frame = useRef(0);
   useEffect(() => () => cancelAnimationFrame(frame.current), []);
   const persistPosition = useCallback((immediately = false) => {

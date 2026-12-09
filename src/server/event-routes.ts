@@ -33,7 +33,7 @@ export function installEventRoutes(
     /** Reads one group chat this person may open, or answers 404. */
     room: (userId: string, roomId: string) => Promise<GroupState>;
     groups: GroupWatch;
-    /** Watches the group catalog for open streams; absent when Hermes cannot host group chats. */
+    /** Watches the group catalog for open streams; absent when the runtime cannot host group chats. */
     catalogs?: GroupCatalogWatch;
     /** Open event streams, which the app ends on shutdown. */
     streams: Set<() => void>;
@@ -41,23 +41,19 @@ export function installEventRoutes(
 ) {
   const { config, runtime, store, roster, directory, snapshot, room, groups, catalogs, streams } =
     collaborators;
-  // Gateway frames are hints, not roster changes. Compare each viewer's visible
+  // Runtime notices are hints, not roster changes. Compare each viewer's visible
   // projection after one shared, cheap evaluation, at most once per second.
-  const rosterListeners = new Set<
-    (bots: Bot[], nativeAvatar: boolean, projected: Map<string, string>) => void
-  >();
+  const rosterListeners = new Set<(bots: Bot[], projected: Map<string, string>) => void>();
   let rosterPending: ReturnType<typeof setTimeout> | undefined;
   let rosterEvaluating = false,
     rosterAgain = false,
     rosterLast = 0;
   let unwatchRoster: (() => void) | undefined;
-  const rosterProjection = (bots: Bot[], userId: string, nativeAvatar: boolean) =>
+  const rosterProjection = (bots: Bot[], userId: string) =>
     JSON.stringify(
       directory
         .lean(
-          bots
-            .map((bot) => directory.decorate(bot, nativeAvatar, userId))
-            .filter((bot) => visible(bot, userId)),
+          bots.map((bot) => directory.decorate(bot, userId)).filter((bot) => visible(bot, userId)),
         )
         .sort((a, b) => a.id.localeCompare(b.id)),
     );
@@ -84,8 +80,7 @@ export function installEventRoutes(
             if (status) snapshot.keep({ bots, capabilities, connection: status }, began);
             // Memoize per userId so multiple tabs for one household member serialize the roster once.
             const projected = new Map<string, string>();
-            for (const changed of rosterListeners)
-              changed(bots, capabilities.avatarMetadata.supported, projected);
+            for (const changed of rosterListeners) changed(bots, projected);
           })
           .catch(() => {
             /* The fallback bootstrap retries unavailable runtime reads. */
@@ -125,14 +120,10 @@ export function installEventRoutes(
     if (connection.closed) return connection.abandon();
     const initial = await snapshot.read();
     if (connection.closed) return connection.abandon();
-    let projection = rosterProjection(
-      initial.bots,
-      signedIn(req).id,
-      initial.capabilities.avatarMetadata.supported,
-    );
+    let projection = rosterProjection(initial.bots, signedIn(req).id);
     let stream: EventStream | undefined;
     let unwatchGroup: (() => void) | undefined;
-    const changed = (bots: Bot[], nativeAvatar: boolean, projected: Map<string, string>) => {
+    const changed = (bots: Bot[], projected: Map<string, string>) => {
       if (!stillSignedIn(store, config, req)) {
         stream?.end();
         return;
@@ -140,7 +131,7 @@ export function installEventRoutes(
       const viewerId = signedIn(req).id;
       let next = projected.get(viewerId);
       if (next === undefined) {
-        next = rosterProjection(bots, viewerId, nativeAvatar);
+        next = rosterProjection(bots, viewerId);
         projected.set(viewerId, next);
       }
       if (next === projection) return;

@@ -1,0 +1,7 @@
+{
+  "request": "POST /api/bots/household/talk/ask",
+  "response": {
+    "state": "done",
+    "text": "We have basil and tomatoes ready."
+  }
+}

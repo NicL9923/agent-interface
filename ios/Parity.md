@@ -1,5 +1,10 @@
 # Native parity and acceptance
 
+> **Frozen historical ledger (October–November 2026).** This file is an archived validation record
+> from the initial iOS parity rollout and is no longer updated. For current iOS capabilities, build
+> steps, and API contracts, see [ios/README.md](README.md) and
+> [docs/native-api.md](../docs/native-api.md).
+
 The native implementation shares the web client's scope and server endpoints.
 "Implemented" means the native control and authenticated request path exist.
 

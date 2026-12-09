@@ -1,15 +1,12 @@
 # Stack
 
-- Node and pnpm versions follow `.node-version` and `package.json`.
-- React uses Vite for the web build. The Fastify server runs TypeScript through `tsx` in
-  development and runs as a Bun server bundle in production (`pnpm run build:server:bun`). The Bun version
-  is pinned once in `.bun-version`, read by CI, deploy, and `scripts/bun-service-check.mjs`.
-- `pnpm run typecheck` uses the pinned Oxc `tsrs` with `tsconfig.json`; `pnpm run build` runs
-  the same no-emit check before Vite and the service-worker build.
-- Keep TypeScript 7.0.2 available for compiler comparisons and rollback, and keep all
-  optional `tsrs` macOS arm64 and Linux x64/arm64 GNU/musl packages in `pnpm-lock.yaml`
-  (macOS-only lockfile regeneration must not drop Linux binaries).
-- See `docs/Dependencies.md` for tool choices and `README.md` for validation.
+- Versions and tooling choices live in `.node-version`, `.bun-version`, `package.json`, and
+  [docs/Dependencies.md](docs/Dependencies.md); validation commands live in [README.md](README.md).
+- Production runs as a Bun server bundle (`pnpm run build:server:bun`) on the exact `.bun-version`
+  pin checked by CI, deploy, and `scripts/bun-service-check.mjs`.
+- `pnpm run typecheck` and `pnpm run build` run pinned Oxc `tsrs --noEmit`. Keep `typescript`
+  installed for rollback and keep all optional `tsrs` macOS arm64 and Linux x64/arm64 GNU/musl
+  packages in `pnpm-lock.yaml` (macOS-only lockfile regeneration must not drop Linux binaries).
 
 # Web and iOS parity
 
@@ -19,7 +16,7 @@
   contract fixtures (`tests/native-contract.test.ts` and `ios/AgentInterfaceTests/Contract/*.json`)
   and native unit/UI tests, unless explicitly scoped to one platform.
 - When an iOS change is meant to ship, bump `CURRENT_PROJECT_VERSION` in
-  `ios/tools/generate-project.mjs`, regenerate `ios/AgentInterface.xcodeproj`, and run the Mac
+  `ios/version.json`, regenerate `ios/AgentInterface.xcodeproj`, and run the Mac
   mini validation suite before archiving/publishing to TestFlight.
 
 # Repo-specific testing rules

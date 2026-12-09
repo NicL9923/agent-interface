@@ -57,9 +57,9 @@ Every assistant is enforced against its own `delegationPolicy` roster: a persona
 its owner's personal assistants plus shared assistants; a shared or unowned assistant sees only
 shared assistants. Another member's personal assistant is never listed or reachable.
 
-A main assistant's routines post only in its own chat; routines targeting another chat, a group
-chat, or an external destination are refused, and an assistant cannot be made main while any
-routine posts elsewhere or is running.
+A main assistant's routines post only in its own chat (`ownChatOnly`); routines
+targeting a group chat or another destination are refused, and an assistant
+cannot be made main while any routine posts outside its own chat.
 
 The main assistant delegates specialist work with `message_bot`. Hand-offs to a shared assistant
 prompt the member first ("Send this to Ranch Hand? Everyone in the household can read its chat")
@@ -203,8 +203,9 @@ plain-text summary outside the fence for notifications.
 
 Web renders in an opaque sandbox inside `/inline-ui` allowing only `about:` child frames; iOS
 uses a nonpersistent `WKWebView` with the same nested sandbox and cancels external navigations.
-Only size, loading, and theme messages cross the boundary; no credentials are passed. This
-isolates the app account, not all browser network channels (e.g., WebRTC/DNS hints; see the
+Only size, loading, theme, and opt-in `wildbots-draft` composer-prefill messages (sanitized and
+capped at 4,000 characters by `src/shared/inline-ui.ts`, never auto-sent) cross the boundary; no
+credentials are passed. This isolates the app account, not all browser network channels (e.g., WebRTC/DNS hints; see the
 [CSP WebRTC directive](https://www.w3.org/TR/CSP/#directive-webrtc) and
 [Firefox bug 1783489](https://bugzilla.mozilla.org/show_bug.cgi?id=1783489)); never put
 credentials in generated views. Format instructions are injected automatically on app turns

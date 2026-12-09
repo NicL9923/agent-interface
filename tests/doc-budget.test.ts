@@ -8,8 +8,15 @@ import {
   AUTHORING_GUIDANCE,
   checkDocBudget,
   countWords,
+  extractBacktickedApiRoutes,
+  extractBacktickedEnvVars,
+  extractCanonicalEnvKeys,
+  extractDefinedApiRoutes,
   extractHeadingSlugs,
+  normalizeApiRoutePath,
   slugifyHeading,
+  validateDocApiRoutes,
+  validateDocEnvVars,
   type DocBudgetConfig,
 } from "../scripts/check-doc-budget.mjs";
 
@@ -381,6 +388,136 @@ describe("documentation budget and Markdown link guard", () => {
       expect(err.stderr).toMatch(/no --write or auto-update flag/i);
     }
     expect(failed).toBe(true);
+  });
+
+  it("validates backticked /api/... routes against ApiRoutes and server routes while skipping prefixes and fences", () => {
+    expect(normalizeApiRoutePath("/api/bots/:botId/messages?turns=10")).toBe(
+      "/api/bots/:param/messages",
+    );
+    expect(normalizeApiRoutePath("/api/groups/:roomId/")).toBe("/api/groups/:param");
+
+    const apiTs = [
+      "export interface ApiRoutes {",
+      '  "GET /bots/:id": { response: unknown };',
+      '  "POST /bots/:id/messages": { body: unknown; response: unknown };',
+      '  "GET /groups/:roomId/log": { response: unknown };',
+      "}",
+      "export type ApiRoute = keyof ApiRoutes;",
+    ].join("\n");
+    const serverTs = [
+      'app.get("/api/events", async () => {});',
+      'app.post("/api/auth/logout", async () => {});',
+    ].join("\n");
+
+    const defined = extractDefinedApiRoutes(apiTs, [serverTs]);
+    const validDoc = [
+      "# Native API",
+      "",
+      "Call `GET /api/bots/:id`, `POST /api/bots/:id/messages`, and `/api/groups/:id/log?since=1`.",
+      "SSE stream `GET /api/events?ping=10` and `POST /api/auth/logout` are registered directly.",
+      "Route prefixes `/api/` and `/api/auth/` are skipped.",
+      "",
+      "```http",
+      "DELETE /api/fenced/nonexistent",
+      "```",
+    ].join("\n");
+
+    expect(extractBacktickedApiRoutes(validDoc).map((r) => [r.method, r.path])).toEqual([
+      ["GET", "/api/bots/:id"],
+      ["POST", "/api/bots/:id/messages"],
+      [null, "/api/groups/:id/log"],
+      ["GET", "/api/events"],
+      ["POST", "/api/auth/logout"],
+    ]);
+    expect(validateDocApiRoutes(validDoc, defined)).toEqual([]);
+
+    const driftedDoc = [
+      "# Native API",
+      "",
+      "Dead route `POST /api/bots/:id/legacy-hook`.",
+      "Wrong method `DELETE /api/bots/:id`.",
+      "Dead untyped path `/api/removed/endpoint`.",
+    ].join("\n");
+
+    expect(validateDocApiRoutes(driftedDoc, defined)).toEqual([
+      'docs/native-api.md:3: unknown API route "POST /api/bots/:id/legacy-hook" not defined in API routes.',
+      'docs/native-api.md:4: unknown API route "DELETE /api/bots/:id" not defined in API routes.',
+      'docs/native-api.md:5: unknown API route "/api/removed/endpoint" not defined in API routes.',
+    ]);
+
+    // End-to-end inside checkDocBudget
+    const driftedRepo = makeTempRepo({
+      "docs/native-api.md": driftedDoc,
+      "src/shared/api.ts": apiTs,
+    });
+    expect(() =>
+      checkDocBudget({
+        rootDir: driftedRepo,
+        config: { budgets: { "docs/native-api.md": 200 }, excluded: [] },
+      }),
+    ).toThrow(/docs\/native-api\.md:3: unknown API route "POST \/api\/bots\/:id\/legacy-hook"/);
+  });
+
+  it("validates backticked env vars in docs/Hosting.md against canonical keys in src/server/config.ts", () => {
+    const configTs = [
+      "export const CONFIG_ENV_SPECS = [",
+      '  { key: "APP_ORIGIN", section: "core" },',
+      '  { key: "APP_DATABASE", section: "core" },',
+      '  { key: "WILDBOTS_VAULT_KEY", section: "vault", secret: true },',
+      "] as const;",
+      "export function loadConfig(env: NodeJS.ProcessEnv) {",
+      "  return { backup: env.APP_BACKUP_DIR };",
+      "}",
+    ].join("\n");
+
+    const keys = extractCanonicalEnvKeys(configTs);
+    expect([...keys].sort()).toEqual([
+      "APP_BACKUP_DIR",
+      "APP_DATABASE",
+      "APP_ORIGIN",
+      "WILDBOTS_VAULT_KEY",
+    ]);
+
+    const validHosting = [
+      "# Hosting",
+      "",
+      "Everything lives under `APP_BASE` (`APP_BASE/backups/`) and uses `SSH_CONNECTION`.",
+      "Configure `APP_ORIGIN`, `APP_DATABASE`, `APP_BACKUP_DIR`, and `WILDBOTS_VAULT_KEY=secret`.",
+      "",
+      "```sh",
+      "`FENCED_ONLY_VAR=1`",
+      "```",
+    ].join("\n");
+
+    expect(extractBacktickedEnvVars(validHosting).map((r) => r.name)).toEqual([
+      "APP_ORIGIN",
+      "APP_DATABASE",
+      "APP_BACKUP_DIR",
+      "WILDBOTS_VAULT_KEY",
+    ]);
+    expect(validateDocEnvVars(validHosting, keys)).toEqual([]);
+
+    const driftedHosting = [
+      "# Hosting",
+      "",
+      "Legacy `HERMES_GATEWAY_URL` and `REMOVED_APP_FLAG=true` are no longer supported.",
+    ].join("\n");
+    expect(validateDocEnvVars(driftedHosting, keys)).toEqual([
+      'docs/Hosting.md:3: unknown env var "HERMES_GATEWAY_URL" is not defined in src/server/config.ts.',
+      'docs/Hosting.md:3: unknown env var "REMOVED_APP_FLAG" is not defined in src/server/config.ts.',
+    ]);
+
+    // End-to-end inside checkDocBudget
+    const driftedRepo = makeTempRepo({
+      "docs/Hosting.md": driftedHosting,
+      "src/server/config.ts": configTs,
+    });
+    expect(() =>
+      checkDocBudget({
+        rootDir: driftedRepo,
+        config: { budgets: { "docs/Hosting.md": 200 }, excluded: [] },
+      }),
+    ).toThrow(/docs\/Hosting\.md:3: unknown env var "HERMES_GATEWAY_URL"/);
   });
 
   it("passes on the real repository with scripts/doc-budget.json", () => {

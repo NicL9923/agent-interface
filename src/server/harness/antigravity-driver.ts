@@ -22,33 +22,42 @@
 
 import { execFile } from "node:child_process";
 import { constants as fsConstants, mkdirSync } from "node:fs";
-import { mkdtemp, open, readFile, rm } from "node:fs/promises";
+import { mkdtemp, open, rm } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { reasoningLevels, type ModelProvider } from "../../shared/types.js";
+import {
+  ACP_CANCELLED,
+  ACP_PROMPT_TIMEOUT_MS,
+  acpAdvertisedValues,
+  acpAttachmentBlock,
+  acpContentTexts,
+  acpErrorMessage,
+  acpFindConfig,
+  acpFormatValue,
+  acpMcpServer,
+  acpPermissionOutcome,
+  acpRecords,
+  acpString,
+  acpUsageEvent,
+  isUnsupportedAcpOption,
+  type AcpObject,
+} from "./acp-protocol.js";
 import { createCrossUserStagingDir, otherHarnessUser } from "./process-spawn.js";
 import { AcpRpcError, AcpStdio, acpRecord, deferred } from "./json-rpc-stdio.js";
+import { createModelCache } from "./model-cache.js";
 import {
   parseAntigravityResetAt,
   recordAntigravityQuotaHit,
   watchAntigravityPromptOutcome,
   type AntigravityTurnFailure,
 } from "./antigravity-outcome.js";
-import {
-  checkVendorKey,
-  isQuotaOrRateLimitMessage,
-  normalizeModelImageMime,
-  reasoningInfo,
-  sanitizeUsage,
-} from "./driver.js";
+import { checkVendorKey, isQuotaOrRateLimitMessage, reasoningInfo } from "./driver.js";
 import type {
-  HarnessAttachment,
   HarnessAuthContext,
   HarnessDriver,
   HarnessEvent,
-  HarnessMcpServerSpec,
   HarnessQuestion,
   HarnessSession,
   HarnessSessionSpec,
@@ -58,9 +67,6 @@ import type {
 const exec = promisify(execFile);
 const DEFAULT_MODEL = "gemini-4-neon";
 const DEFAULT_MODEL_NAME = "Gemini 4 Neon";
-const CANCELLED = { outcome: "cancelled" };
-const PROMPT_TIMEOUT_MS = 60 * 60 * 1000;
-const DEFAULT_MODEL_CACHE_TTL_MS = 5 * 60_000;
 const DEFAULT_MAX_RATE_LIMIT_RETRIES = 2;
 const DEFAULT_LOG_POLL_INTERVAL_MS = 500;
 const MAX_LOG_CHUNK_BYTES = 64 * 1024;
@@ -87,8 +93,6 @@ const REMOVED_ENV_KEYS = new Set([
   "WAYLAND_DISPLAY",
 ]);
 
-type AcpObject = Record<string, unknown>;
-
 export interface AntigravityDriverOptions {
   command?: string;
   /** Prefix arguments for a launcher (such as `node mock-acp.mjs`). Antigravity args follow. */
@@ -103,6 +107,8 @@ export interface AntigravityDriverOptions {
   promptTimeoutMs?: number;
   /** How long a discovered model catalog stays cached. Default 5 minutes. */
   modelCacheTtlMs?: number;
+  /** Clock for model cache expiry. Defaults to `Date.now`. */
+  now?: () => number;
   /** Fail fast after this many HTTP 429 / RESOURCE_EXHAUSTED retry attempts logged by `agy acp` before any output. Default 2 (0 disables). */
   maxRateLimitRetries?: number;
   /** Poll interval (ms) for checking the per-session ACP log during silent turns. Default 500ms. */
@@ -134,27 +140,6 @@ export function extractAntigravityInlineError(text: string): string | undefined 
   return detail;
 }
 
-function records(value: unknown): AcpObject[] {
-  return Array.isArray(value) ? value.map(acpRecord).filter((item) => item !== undefined) : [];
-}
-
-function asString(value: unknown): string | undefined {
-  return typeof value === "string" ? value : undefined;
-}
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
-
-function formatValue(value: unknown): string | undefined {
-  if (value == null) return undefined;
-  return asString(value) ?? JSON.stringify(value);
-}
-
-function tokenCount(value: unknown): number | undefined {
-  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
-}
-
 function parseVersion(version: string | undefined): [number, number, number] | undefined {
   const match = /\b(\d+)\.(\d+)\.(\d+)/.exec(version?.trim() ?? "");
   return match ? [Number(match[1]), Number(match[2]), Number(match[3])] : undefined;
@@ -171,49 +156,12 @@ function compareVersions(
   return 0;
 }
 
-function mcpServer(server: HarnessMcpServerSpec): AcpObject {
-  const pairs = (values?: Record<string, string>) =>
-    Object.entries(values ?? {}).map(([name, value]) => ({ name, value }));
-
-  if (server.transport === "http") {
-    if (!server.url) throw new Error(`Antigravity MCP server "${server.name}" requires a URL`);
-    return { type: "http", name: server.name, url: server.url, headers: pairs(server.headers) };
-  }
-  if (!server.command)
-    throw new Error(`Antigravity MCP server "${server.name}" requires a command`);
-  return {
-    name: server.name,
-    command: server.command,
-    args: server.args ?? [],
-    env: pairs(server.env),
-  };
-}
-
 function supportsSystemPromptAppend(initialized: AcpObject): boolean {
   const capabilities = acpRecord(initialized.agentCapabilities);
   const meta = acpRecord(capabilities?._meta);
   const antigravity = acpRecord(meta?.antigravity);
   const systemPrompt = acpRecord(antigravity?.systemPrompt);
   return systemPrompt?.append === true;
-}
-
-function advertisedValues(values: unknown): AcpObject[] {
-  return records(values).flatMap((option) =>
-    Array.isArray(option.options) ? records(option.options) : [option],
-  );
-}
-
-function findConfig(options: AcpObject[], category: string, ids: string[]) {
-  return options.find(
-    (option) =>
-      typeof option.id === "string" &&
-      (option.type === undefined || option.type === "select") &&
-      (option.category === category || ids.includes(option.id)),
-  );
-}
-
-function unsupportedOption(error: unknown) {
-  return error instanceof AcpRpcError && (error.code === -32601 || error.code === -32602);
 }
 
 async function initialize(client: AcpStdio, version?: string) {
@@ -246,7 +194,7 @@ async function authenticate(
   apiKey: string | undefined,
 ): Promise<void> {
   const methodId = apiKey ? "gemini-api-key" : "oauth-personal";
-  const methods = records(initialized.authMethods);
+  const methods = acpRecords(initialized.authMethods);
   if (methods.length > 0 && !methods.some((entry) => entry.id === methodId)) return;
   await client.request("authenticate", { methodId });
 }
@@ -274,7 +222,7 @@ async function setupSession(
         sessionId: spec.resumeSessionId,
       });
     } catch (error) {
-      if (!unsupportedOption(error)) throw error;
+      if (!isUnsupportedAcpOption(error)) throw error;
       result = await client.request("session/load", {
         ...baseParams,
         sessionId: spec.resumeSessionId,
@@ -292,17 +240,17 @@ async function configureSession(
   setup: AcpObject,
   spec: HarnessSessionSpec,
 ) {
-  let options = records(setup.configOptions);
-  const modelOption = findConfig(options, "model", ["model"]);
+  let options = acpRecords(setup.configOptions);
+  const modelOption = acpFindConfig(options, "model", ["model"]);
   const models = acpRecord(setup.models);
   const selected = spec.model.trim();
-  const currentModel = asString(modelOption?.currentValue ?? models?.currentModelId);
+  const currentModel = acpString(modelOption?.currentValue ?? models?.currentModelId);
   const model = selected || currentModel;
   const effort = spec.reasoning?.trim();
 
   if (model && model !== currentModel) {
-    const listedModels = advertisedValues(modelOption?.options)
-      .map((option) => asString(option.value))
+    const listedModels = acpAdvertisedValues(modelOption?.options)
+      .map((option) => acpString(option.value))
       .filter((value): value is string => Boolean(value));
     const isLegacyFamily =
       !listedModels.includes(model) &&
@@ -316,15 +264,15 @@ async function configureSession(
             value: model,
           }),
         );
-        if (Array.isArray(response?.configOptions)) options = records(response.configOptions);
+        if (Array.isArray(response?.configOptions)) options = acpRecords(response.configOptions);
       } catch (error) {
-        if (!unsupportedOption(error)) throw error;
+        if (!isUnsupportedAcpOption(error)) throw error;
       }
     } else {
       try {
         await client.request("session/set_model", { sessionId, modelId: model });
       } catch (error) {
-        if (!modelOption || !unsupportedOption(error)) throw error;
+        if (!modelOption || !isUnsupportedAcpOption(error)) throw error;
         const response = acpRecord(
           await client.request("session/set_config_option", {
             sessionId,
@@ -332,18 +280,21 @@ async function configureSession(
             value: model,
           }),
         );
-        if (Array.isArray(response?.configOptions)) options = records(response.configOptions);
+        if (Array.isArray(response?.configOptions)) options = acpRecords(response.configOptions);
       }
     }
   }
 
-  const effortOption = findConfig(options, "thought_level", ["thought_level", "reasoning_effort"]);
+  const effortOption = acpFindConfig(options, "thought_level", [
+    "thought_level",
+    "reasoning_effort",
+  ]);
   if (
     effortOption &&
     effort &&
     effort !== "none" &&
     effort !== effortOption.currentValue &&
-    advertisedValues(effortOption.options).some((option) => option.value === effort)
+    acpAdvertisedValues(effortOption.options).some((option) => option.value === effort)
   ) {
     try {
       await client.request("session/set_config_option", {
@@ -352,23 +303,9 @@ async function configureSession(
         value: effort,
       });
     } catch (error) {
-      if (!unsupportedOption(error)) throw error;
+      if (!isUnsupportedAcpOption(error)) throw error;
     }
   }
-}
-
-async function attachmentBlock(attachment: HarnessAttachment): Promise<AcpObject> {
-  const imageMime = normalizeModelImageMime(attachment.mime);
-  if (imageMime) {
-    const data = await readFile(attachment.path, "base64");
-    return { type: "image", mimeType: imageMime, data };
-  }
-  return {
-    type: "resource_link",
-    uri: pathToFileURL(attachment.path).href,
-    name: attachment.name,
-    mimeType: attachment.mime,
-  };
 }
 
 interface ActiveTurn {
@@ -391,7 +328,7 @@ type ReplyToQuestion = (answers?: Record<string, string>) => void;
 
 function isInteractionRequest(params: AcpObject | undefined): boolean {
   const toolCall = acpRecord(params?.toolCall);
-  const id = asString(toolCall?.toolCallId);
+  const id = acpString(toolCall?.toolCallId);
   return id !== undefined && id.startsWith("interaction_");
 }
 
@@ -400,18 +337,18 @@ function questionFromPermission(params: AcpObject): {
   options: AcpObject[];
 } | null {
   const toolCall = acpRecord(params.toolCall);
-  const id = asString(toolCall?.toolCallId);
-  const options = records(params.options).filter(
+  const id = acpString(toolCall?.toolCallId);
+  const options = acpRecords(params.options).filter(
     (option) => typeof option.optionId === "string" && option.optionId.trim().length > 0,
   );
   if (!id || options.length === 0) return null;
-  const prompt = asString(toolCall?.title)?.trim() || "Choose an option.";
+  const prompt = acpString(toolCall?.title)?.trim() || "Choose an option.";
   return {
     question: {
       id,
       header: "Question",
       question: prompt,
-      options: options.map((option) => asString(option.name)?.trim() || String(option.optionId)),
+      options: options.map((option) => acpString(option.name)?.trim() || String(option.optionId)),
       multiple: false,
     },
     options,
@@ -424,30 +361,33 @@ function matchPermissionOption(
   answers: Record<string, string>,
 ): AcpObject {
   const raw = Object.hasOwn(answers, questionId)
-    ? asString(answers[questionId])?.trim()
+    ? acpString(answers[questionId])?.trim()
     : Object.values(answers)
-        .map((value) => asString(value)?.trim())
+        .map((value) => acpString(value)?.trim())
         .find(Boolean);
-  if (!raw) return { outcome: CANCELLED };
+  if (!raw) return { outcome: ACP_CANCELLED };
   const exactId = options.find((option) => option.optionId === raw);
   if (exactId) return { outcome: { outcome: "selected", optionId: exactId.optionId } };
   const byLabel = options.find(
-    (option) => (asString(option.name)?.trim() || String(option.optionId)) === raw,
+    (option) => (acpString(option.name)?.trim() || String(option.optionId)) === raw,
   );
   if (byLabel) return { outcome: { outcome: "selected", optionId: byLabel.optionId } };
-  return { outcome: CANCELLED };
+  return { outcome: ACP_CANCELLED };
 }
 
 function modelsFromSetup(setup: AcpObject): ModelProvider["models"] {
   const seen = new Set<string>();
   const models: ModelProvider["models"] = [];
-  const options = records(setup.configOptions);
-  const modelOption = findConfig(options, "model", ["model"]);
+  const options = acpRecords(setup.configOptions);
+  const modelOption = acpFindConfig(options, "model", ["model"]);
   // The session advertises one thought level list for whichever model it runs.
-  const effortOption = findConfig(options, "thought_level", ["thought_level", "reasoning_effort"]);
+  const effortOption = acpFindConfig(options, "thought_level", [
+    "thought_level",
+    "reasoning_effort",
+  ]);
   const reasoning = reasoningInfo(
-    advertisedValues(effortOption?.options).flatMap(
-      (option) => reasoningLevels.find((level) => level === asString(option.value)) ?? [],
+    acpAdvertisedValues(effortOption?.options).flatMap(
+      (option) => reasoningLevels.find((level) => level === acpString(option.value)) ?? [],
     ),
   );
   const info = (id: string, name: string) => ({
@@ -456,18 +396,18 @@ function modelsFromSetup(setup: AcpObject): ModelProvider["models"] {
     available: true,
     ...(reasoning ? { reasoning } : {}),
   });
-  for (const option of advertisedValues(modelOption?.options)) {
-    const id = asString(option.value);
+  for (const option of acpAdvertisedValues(modelOption?.options)) {
+    const id = acpString(option.value);
     if (!id || seen.has(id)) continue;
     seen.add(id);
-    models.push(info(id, asString(option.name) ?? id));
+    models.push(info(id, acpString(option.name) ?? id));
   }
   const modelState = acpRecord(setup.models);
-  for (const entry of records(modelState?.availableModels)) {
-    const id = asString(entry.modelId);
+  for (const entry of acpRecords(modelState?.availableModels)) {
+    const id = acpString(entry.modelId);
     if (!id || seen.has(id)) continue;
     seen.add(id);
-    models.push(info(id, asString(entry.name) ?? id));
+    models.push(info(id, acpString(entry.name) ?? id));
   }
   return models;
 }
@@ -540,7 +480,7 @@ class AntigravitySession implements HarnessSession {
       | undefined;
     try {
       [attachments, initialLogOffset, checkOutcome] = await Promise.all([
-        Promise.all((input.attachments ?? []).map(attachmentBlock)),
+        Promise.all((input.attachments ?? []).map(acpAttachmentBlock)),
         this.logFile
           ? open(
               this.logFile,
@@ -616,16 +556,16 @@ class AntigravitySession implements HarnessSession {
     const turn = this.turn;
     const current = turn?.sent && !turn.cancelling && params?.sessionId === this.providerSessionId;
     if (method !== "session/request_permission") return undefined;
-    if (!current || !turn || !params) return { outcome: CANCELLED };
+    if (!current || !turn || !params) return { outcome: ACP_CANCELLED };
     if (isInteractionRequest(params)) {
       const parsed = questionFromPermission(params);
-      if (!parsed) return { outcome: CANCELLED };
+      if (!parsed) return { outcome: ACP_CANCELLED };
       const requestId = `question-${++this.nextQuestion}`;
       const pending = deferred<unknown>();
       this.questions.set(requestId, (answers) => {
         pending.resolve(
           answers === undefined
-            ? { outcome: CANCELLED }
+            ? { outcome: ACP_CANCELLED }
             : matchPermissionOption(parsed.options, parsed.question.id, answers),
         );
       });
@@ -639,16 +579,7 @@ class AntigravitySession implements HarnessSession {
       });
       return pending.promise;
     }
-    const options = records(params.options);
-    const kinds = this.fullPermissions ? ["allow_once", "allow_always"] : ["reject_once"];
-    const selected = kinds
-      .map((kind) =>
-        options.find((option) => option.kind === kind && typeof option.optionId === "string"),
-      )
-      .find(Boolean);
-    return {
-      outcome: selected ? { outcome: "selected", optionId: selected.optionId } : CANCELLED,
-    };
+    return acpPermissionOutcome(acpRecords(params.options), this.fullPermissions);
   }
 
   onNotification(method: string, value: unknown) {
@@ -659,7 +590,7 @@ class AntigravitySession implements HarnessSession {
     const update = acpRecord(params.update);
     if (!update) return;
     const content = acpRecord(update.content);
-    const delta = content?.type === "text" ? asString(content.text) : undefined;
+    const delta = content?.type === "text" ? acpString(content.text) : undefined;
     switch (update.sessionUpdate) {
       case "agent_message_chunk":
         if (!delta) return;
@@ -793,68 +724,53 @@ class AntigravitySession implements HarnessSession {
   }
 
   private toolUpdate(turn: ActiveTurn, update: AcpObject) {
-    const callId = asString(update.toolCallId);
+    const callId = acpString(update.toolCallId);
     if (!callId) return;
     const previous = turn.tools.get(callId);
     if (previous?.status === "completed" || previous?.status === "failed") return;
     const state = { ...previous, ...update };
     turn.tools.set(callId, state);
-    const name = asString(state.title ?? state.kind) ?? "Tool";
+    const name = acpString(state.title ?? state.kind) ?? "Tool";
     if (!previous) {
       this.emit({
         type: "tool.started",
         turnId: turn.id,
         callId,
         name,
-        arguments: formatValue(state.rawInput),
+        arguments: acpFormatValue(state.rawInput),
       });
     }
     if (state.status !== "completed" && state.status !== "failed") return;
     const raw = acpRecord(state.rawOutput);
-    const content = records(state.content).flatMap(
-      (entry) => asString(acpRecord(entry.content)?.text) ?? [],
-    );
+    const content = acpContentTexts(state.content);
     this.emit({
       type: "tool.completed",
       turnId: turn.id,
       callId,
       name,
       output:
-        asString(
+        acpString(
           raw?.combinedOutput ??
             raw?.combined_output ??
             raw?.text ??
             raw?.output ??
             state.rawOutput,
-        ) ?? (content.length ? content.join("\n") : formatValue(state.rawOutput)),
+        ) ?? (content.length ? content.join("\n") : acpFormatValue(state.rawOutput)),
       error:
         state.status === "failed"
-          ? (asString(state.error ?? raw?.error) ?? "Antigravity tool failed")
+          ? (acpString(state.error ?? raw?.error) ?? "Antigravity tool failed")
           : undefined,
     });
   }
 
   private emitUsage(turnId: string, value: unknown) {
-    const usage = acpRecord(value);
-    if (!usage) return;
-    const counts = sanitizeUsage({
-      inputTokens: tokenCount(usage.inputTokens),
-      outputTokens: tokenCount(usage.outputTokens),
-      contextTokens: tokenCount(usage.used ?? usage.contextTokens),
-      contextWindow: tokenCount(usage.size ?? usage.contextWindow),
-    });
-    if (Object.keys(counts).length > 0) {
-      this.emit({
-        type: "usage.reported",
-        turnId,
-        ...counts,
-      });
-    }
+    const event = acpUsageEvent(turnId, value);
+    if (event) this.emit(event);
   }
 
   private async completeTurn(turn: ActiveTurn, result?: AcpObject) {
     if (this.turn !== turn) return;
-    const reason = asString(result?.stopReason);
+    const reason = acpString(result?.stopReason);
     this.emitUsage(turn.id, result?.usage ?? acpRecord(result?._meta)?.usage);
     switch (reason) {
       case "cancelled":
@@ -925,7 +841,7 @@ class AntigravitySession implements HarnessSession {
       default:
         this.failTurn(
           turn,
-          asString(result?.message) ??
+          acpString(result?.message) ??
             `Antigravity stopped the turn: ${reason ?? "missing stop reason"}`,
           true,
         );
@@ -935,7 +851,12 @@ class AntigravitySession implements HarnessSession {
   private failTurn(turn: ActiveTurn, error: unknown, recoverable: boolean) {
     if (this.turn !== turn) return;
     this.clearTurn(turn);
-    this.emit({ type: "turn.failed", turnId: turn.id, message: errorMessage(error), recoverable });
+    this.emit({
+      type: "turn.failed",
+      turnId: turn.id,
+      message: acpErrorMessage(error),
+      recoverable,
+    });
   }
 
   private clearTurn(turn: ActiveTurn) {
@@ -955,7 +876,7 @@ class AntigravitySession implements HarnessSession {
       try {
         listener(event);
       } catch (error) {
-        process.emitWarning(errorMessage(error));
+        process.emitWarning(acpErrorMessage(error));
       }
     }
   }
@@ -966,9 +887,10 @@ export function createAntigravityDriver(options: AntigravityDriverOptions = {}):
   const prefixArgs = [...(options.args ?? [])];
   const geminiDir =
     options.geminiDir ?? defaultAntigravityProfileDir({ ...process.env, ...options.env });
-  const modelCacheTtlMs = options.modelCacheTtlMs ?? DEFAULT_MODEL_CACHE_TTL_MS;
-  const cachedModels = new Map<string, { at: number; providers: ModelProvider[] }>();
-  const pendingModels = new Map<string, Promise<ModelProvider[]>>();
+  const modelCache = createModelCache<ModelProvider[]>({
+    ttlMs: options.modelCacheTtlMs,
+    now: options.now,
+  });
   let discoveredVersion: string | undefined;
 
   const buildEnv = (
@@ -1058,19 +980,12 @@ export function createAntigravityDriver(options: AntigravityDriverOptions = {}):
             ? "Antigravity CLI (agy) is missing or not on PATH"
             : failure.killed
               ? "Antigravity version probe timed out"
-              : errorMessage(error);
+              : acpErrorMessage(error);
         return { available: false, reason };
       }
     },
     listModels(ctx?: HarnessAuthContext): Promise<ModelProvider[]> {
-      const key = ctx?.cacheKey ?? "";
-      const cached = cachedModels.get(key);
-      if (modelCacheTtlMs > 0 && cached && Date.now() - cached.at < modelCacheTtlMs) {
-        return Promise.resolve(cached.providers);
-      }
-      const pending = pendingModels.get(key);
-      if (pending) return pending;
-      const listing = (async (): Promise<ModelProvider[]> => {
+      return modelCache.get(ctx?.cacheKey ?? "", async () => {
         const scratch = await mkdtemp(join(tmpdir(), "wildbots-agy-models-"));
         const { env, apiKey, profileDir } = buildEnv(ctx?.env, ctx?.unsetEnv);
         ensureProfileDir(profileDir);
@@ -1102,7 +1017,7 @@ export function createAntigravityDriver(options: AntigravityDriverOptions = {}):
           authenticated = true;
           models = modelsFromSetup(setup);
         } catch (error) {
-          warning = errorMessage(error);
+          warning = acpErrorMessage(error);
         } finally {
           await client.close().catch(() => undefined);
           await rm(scratch, { recursive: true, force: true }).catch(() => undefined);
@@ -1120,19 +1035,11 @@ export function createAntigravityDriver(options: AntigravityDriverOptions = {}):
             ...(warning ? { warning } : {}),
           },
         ];
-        if (authenticated && modelCacheTtlMs > 0) {
-          cachedModels.set(key, { at: Date.now(), providers });
-        }
-        return providers;
-      })().finally(() => {
-        pendingModels.delete(key);
+        return { value: providers, cacheable: authenticated };
       });
-      pendingModels.set(key, listing);
-      return listing;
     },
     invalidateModels(cacheKey) {
-      if (cacheKey === undefined) cachedModels.clear();
-      else cachedModels.delete(cacheKey);
+      modelCache.invalidate(cacheKey);
     },
     auth: {
       validateKey: (key, signal) => checkVendorKey("google", key, signal),
@@ -1142,7 +1049,9 @@ export function createAntigravityDriver(options: AntigravityDriverOptions = {}):
       if (otherUser && !options.allowUserSwitch) {
         throw new Error(`Antigravity must be launched by the session's OS user: ${spec.osUser}`);
       }
-      const mcpServers = (spec.mcpServers ?? []).map(mcpServer);
+      const mcpServers = (spec.mcpServers ?? []).map((server) =>
+        acpMcpServer(server, "Antigravity"),
+      );
       let env: NodeJS.ProcessEnv;
       let apiKey: string | undefined;
       let profileDir: string | undefined;
@@ -1180,7 +1089,7 @@ export function createAntigravityDriver(options: AntigravityDriverOptions = {}):
           session
             ? session.onRequest(method, params)
             : method === "session/request_permission"
-              ? { outcome: CANCELLED }
+              ? { outcome: ACP_CANCELLED }
               : undefined,
       });
       try {
@@ -1192,7 +1101,7 @@ export function createAntigravityDriver(options: AntigravityDriverOptions = {}):
           mcpServers,
           apiKey,
         );
-        const providerSessionId = spec.resumeSessionId ?? asString(setup.sessionId);
+        const providerSessionId = spec.resumeSessionId ?? acpString(setup.sessionId);
         if (!providerSessionId) throw new Error("Antigravity did not return an ACP session ID");
         await configureSession(client, providerSessionId, setup, spec);
         session = new AntigravitySession(
@@ -1201,7 +1110,7 @@ export function createAntigravityDriver(options: AntigravityDriverOptions = {}):
           providerSessionId,
           spec.fullPermissions,
           systemPromptApplied ? undefined : spec.systemPrompt,
-          options.promptTimeoutMs ?? PROMPT_TIMEOUT_MS,
+          options.promptTimeoutMs ?? ACP_PROMPT_TIMEOUT_MS,
           sessionTempDir,
           logFile,
           options.maxRateLimitRetries ?? DEFAULT_MAX_RATE_LIMIT_RETRIES,

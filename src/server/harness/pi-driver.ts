@@ -35,6 +35,10 @@ import {
   otherHarnessUser,
   spawnHarnessProcess,
 } from "./process-spawn.js";
+import { createJsonlFramer } from "./jsonl-framer.js";
+import { createModelCache } from "./model-cache.js";
+
+export { createJsonlFramer } from "./jsonl-framer.js";
 
 export interface PiDriverOptions {
   /** Executable to run. Defaults to `pi` on PATH. */
@@ -51,13 +55,16 @@ export interface PiDriverOptions {
   terminationGraceMs?: number;
   /** Directory for per-session temp files. Defaults to `os.tmpdir()`. */
   tempDir?: string;
+  /** How long a discovered model catalog stays cached. Default 5 minutes. */
+  modelCacheTtlMs?: number;
+  /** Clock for model cache expiry. Defaults to `Date.now`. */
+  now?: () => number;
 }
 
 const DEFAULT_PROBE_TIMEOUT_MS = 10_000;
 const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
 const DEFAULT_TERMINATION_GRACE_MS = 1_000;
-/** Pi tool output can carry base64 images; bound one record so a runaway line cannot exhaust memory. */
-const MAX_RECORD_CHARS = 64 * 1024 * 1024;
+export const DEFAULT_RUN_ONCE_MAX_BYTES = 64 * 1024;
 const STDOUT_DRAIN_AFTER_EXIT_MS = 250;
 
 export const PI_THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh"] as const;
@@ -238,40 +245,6 @@ export class PiRpcError extends Error {
     super(`Pi RPC ${operation} failed${detail === undefined ? "" : `: ${detail}`}.`);
     this.name = "PiRpcError";
   }
-}
-
-// ---------------------------------------------------------------------------------------------
-// JSONL framing. Pi splits records on LF only; U+2028/U+2029 are valid inside JSON strings, so
-// node:readline must not be used. StringDecoder keeps multi-byte UTF-8 sequences split across
-// chunks intact.
-
-export function createJsonlFramer(maxRecordChars = MAX_RECORD_CHARS) {
-  let buffer = "";
-  let dropping = false;
-  return (chunk: string): string[] => {
-    const lines: string[] = [];
-    let start = 0;
-    while (start < chunk.length) {
-      const newline = chunk.indexOf("\n", start);
-      const end = newline < 0 ? chunk.length : newline;
-      if (!dropping) {
-        if (buffer.length + end - start > maxRecordChars) {
-          buffer = "";
-          dropping = true;
-        } else {
-          buffer += chunk.slice(start, end);
-        }
-      }
-      if (newline < 0) break;
-      if (!dropping && buffer.length > 0) {
-        lines.push(buffer.endsWith("\r") ? buffer.slice(0, -1) : buffer);
-      }
-      buffer = "";
-      dropping = false;
-      start = newline + 1;
-    }
-    return lines;
-  };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -467,6 +440,7 @@ class PiRpcProcess {
         this.exitPromise.then(() => false),
         new Promise<boolean>((resolve) => {
           timer = setTimeout(() => resolve(true), graceMs);
+          timer.unref?.();
         }),
       ]);
       clearTimeout(timer);
@@ -1171,33 +1145,77 @@ const CAPABILITIES: HarnessDriverCapabilities = {
   supportsSpeed: false,
 };
 
-function runOnce(
+export type RunOnceResult =
+  | { kind: "exit"; code: number | null; stdout: string; stderr: string }
+  | { kind: "error"; error: NodeJS.ErrnoException }
+  | { kind: "timeout" };
+
+export function runOnce(
   command: string,
   args: string[],
   env: NodeJS.ProcessEnv,
   timeoutMs: number,
-): Promise<
-  | { kind: "exit"; code: number | null; stdout: string; stderr: string }
-  | { kind: "error"; error: NodeJS.ErrnoException }
-  | { kind: "timeout" }
-> {
+  maxBytes = DEFAULT_RUN_ONCE_MAX_BYTES,
+): Promise<RunOnceResult> {
   return new Promise((resolve) => {
     const child = spawn(command, args, { env, stdio: ["ignore", "pipe", "pipe"] });
-    let stdout = "";
-    let stderr = "";
-    child.stdout.setEncoding("utf8").on("data", (chunk: string) => (stdout += chunk));
-    child.stderr.setEncoding("utf8").on("data", (chunk: string) => (stderr += chunk));
+    const stdoutChunks: Buffer[] = [];
+    const stderrChunks: Buffer[] = [];
+    let stdoutBytes = 0;
+    let stderrBytes = 0;
+    let settled = false;
+
+    const finish = (result: RunOnceResult) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(result);
+    };
+
+    const failOverflow = (stream: "stdout" | "stderr") => {
+      child.stdout.destroy();
+      child.stderr.destroy();
+      child.kill("SIGKILL");
+      const error: NodeJS.ErrnoException = new Error(`${stream} exceeded ${maxBytes} bytes`);
+      error.code = "ERR_CHILD_PROCESS_STDIO_MAXBUFFER";
+      finish({ kind: "error", error });
+    };
+
+    child.stdout.on("data", (chunk: Buffer) => {
+      if (settled) return;
+      stdoutBytes += chunk.length;
+      if (stdoutBytes > maxBytes) {
+        failOverflow("stdout");
+        return;
+      }
+      stdoutChunks.push(chunk);
+    });
+    child.stderr.on("data", (chunk: Buffer) => {
+      if (settled) return;
+      stderrBytes += chunk.length;
+      if (stderrBytes > maxBytes) {
+        failOverflow("stderr");
+        return;
+      }
+      stderrChunks.push(chunk);
+    });
+    child.stdout.on("error", () => undefined);
+    child.stderr.on("error", () => undefined);
     const timer = setTimeout(() => {
       child.kill("SIGKILL");
-      resolve({ kind: "timeout" });
+      finish({ kind: "timeout" });
     }, timeoutMs);
+    timer.unref?.();
     child.once("error", (error: NodeJS.ErrnoException) => {
-      clearTimeout(timer);
-      resolve({ kind: "error", error });
+      finish({ kind: "error", error });
     });
     child.once("close", (code) => {
-      clearTimeout(timer);
-      resolve({ kind: "exit", code, stdout, stderr });
+      finish({
+        kind: "exit",
+        code,
+        stdout: Buffer.concat(stdoutChunks, stdoutBytes).toString("utf8"),
+        stderr: Buffer.concat(stderrChunks, stderrBytes).toString("utf8"),
+      });
     });
   });
 }
@@ -1210,6 +1228,10 @@ export function createPiDriver(options: PiDriverOptions = {}): HarnessDriver {
   const terminationGraceMs = options.terminationGraceMs ?? DEFAULT_TERMINATION_GRACE_MS;
   const baseEnv = (): NodeJS.ProcessEnv => ({ ...process.env, ...options.env });
   const sessions = new Set<PiHarnessSession>();
+  const modelCache = createModelCache<ModelProvider[]>({
+    ttlMs: options.modelCacheTtlMs,
+    now: options.now,
+  });
 
   async function probe(): Promise<HarnessProbeResult> {
     const result = await runOnce(command, [...prefixArgs, "--version"], baseEnv(), probeTimeoutMs);
@@ -1219,7 +1241,9 @@ export function createPiDriver(options: PiDriverOptions = {}): HarnessDriver {
         reason:
           result.error.code === "ENOENT"
             ? `Pi CLI (${command}) was not found. Install it with npm install -g @earendil-works/pi-coding-agent.`
-            : `Pi CLI could not start: ${result.error.message}`,
+            : result.error.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER"
+              ? `Pi CLI --version output exceeded the size limit: ${result.error.message}.`
+              : `Pi CLI could not start: ${result.error.message}`,
       };
     }
     if (result.kind === "timeout") {
@@ -1242,26 +1266,36 @@ export function createPiDriver(options: PiDriverOptions = {}): HarnessDriver {
     return { available: true, version };
   }
 
-  async function listModels(ctx?: HarnessAuthContext): Promise<ModelProvider[]> {
-    // A short-lived, side-effect-free process: no session file, no extensions, no network refresh.
-    const rpc = new PiRpcProcess({
-      command,
-      args: [...prefixArgs, "--mode", "rpc", "--no-session", "--no-extensions", "--offline"],
-      cwd: os.homedir(),
-      env: launchEnvironment(baseEnv(), ctx?.env, ctx?.unsetEnv),
-      requestTimeoutMs,
-      onRecord: () => undefined,
-      onExit: () => undefined,
+  function listModels(ctx?: HarnessAuthContext): Promise<ModelProvider[]> {
+    return modelCache.get(ctx?.cacheKey ?? "", async () => {
+      // A short-lived, side-effect-free process: no session file, no extensions, no network refresh.
+      const rpc = new PiRpcProcess({
+        command,
+        args: [...prefixArgs, "--mode", "rpc", "--no-session", "--no-extensions", "--offline"],
+        cwd: os.homedir(),
+        env: launchEnvironment(baseEnv(), ctx?.env, ctx?.unsetEnv),
+        requestTimeoutMs,
+        onRecord: () => undefined,
+        onExit: () => undefined,
+      });
+      try {
+        const data = await rpc.request({ type: "get_available_models" });
+        const providers = piModelProviders(recordField(data, "models"));
+        return { value: providers, cacheable: providers.length > 0 };
+      } catch (error) {
+        const detail = error instanceof Error ? error.message : String(error);
+        return {
+          value: fallbackModelProviders(`Pi did not report its configured models: ${detail}`),
+          cacheable: false,
+        };
+      } finally {
+        await rpc.terminate(terminationGraceMs);
+      }
     });
-    try {
-      const data = await rpc.request({ type: "get_available_models" });
-      return piModelProviders(recordField(data, "models"));
-    } catch (error) {
-      const detail = error instanceof Error ? error.message : String(error);
-      return fallbackModelProviders(`Pi did not report its configured models: ${detail}`);
-    } finally {
-      await rpc.terminate(terminationGraceMs);
-    }
+  }
+
+  function invalidateModels(cacheKey?: string): void {
+    modelCache.invalidate(cacheKey);
   }
 
   async function openSession(spec: HarnessSessionSpec): Promise<HarnessSession> {
@@ -1355,6 +1389,7 @@ export function createPiDriver(options: PiDriverOptions = {}): HarnessDriver {
     capabilities: CAPABILITIES,
     probe,
     listModels,
+    invalidateModels,
     auth: {
       validateKey: (key, signal, vendor = "openrouter") => checkVendorKey(vendor, key, signal),
     },

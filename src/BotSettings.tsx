@@ -2,7 +2,6 @@ import { preparePortrait } from "./portrait-upload";
 import { savedPreferences } from "./app/main-assistant";
 import { Dialog, SETTINGS_ROWS_CLASS } from "./components/ui/dialog";
 import { Button } from "./components/ui/button";
-import { Input } from "./components/ui/input";
 import { Suspense, useEffect, useRef, useState, type FormEvent, type RefObject } from "react";
 import { stayAlso, useCloseRequest, type SheetClose } from "./app/close-request";
 import type { NativeHarnessKind } from "./shared/harness";
@@ -16,27 +15,27 @@ import { routeUrl, type ApiResponse } from "./shared/api";
 import { useAction } from "./app/use-action";
 import { useCatalogDraft } from "./app/use-catalog-draft";
 import { useResource } from "./app/use-resource";
-import { CatalogEditor } from "./components/CatalogEditor";
-import { SettingsConfirmation } from "./components/SettingsConfirmation";
 import { FormMessage } from "./components/ui/form-message";
 import { SaveRefusal, type Refusal } from "./app/SaveRefusal";
 import { Icon } from "./components/Icon";
 import { defaultAvatar } from "./components/Avatar";
-import { AvatarEditor } from "./components/AvatarEditor";
-import { MemoryPanel } from "./components/MemoryPanel";
-import { LearningPanel, SkillReader } from "./components/automation/SkillsLearning";
-import { VaultPanel } from "./components/VaultPanel";
-import { VoicePicker } from "./components/VoicePicker";
 import type { EditPreferences } from "./app/use-preference-edits";
+import { SaveProgress } from "./app/bot-settings/BotFields";
+import { CreateBotLookStep, CreateBotRoleStep } from "./app/bot-settings/CreateBotSteps";
+import { ProfileSection } from "./app/bot-settings/ProfileSection";
+import { BehaviorSection } from "./app/bot-settings/BehaviorSection";
+import { AccessSection } from "./app/bot-settings/AccessSection";
 import {
-  BehaviorFields,
-  DeleteBot,
-  DescriptionField,
-  SaveProgress,
-  SharingField,
-} from "./app/bot-settings/BotFields";
-import { RoutineManager } from "./app/bot-settings/RoutineManager";
+  AutomationSection,
+  MemoryLearningSection,
+} from "./app/bot-settings/AutomationMemorySections";
+import {
+  SettingsConfirmations,
+  type SettingsConfirmationState,
+  type SettingsPlace,
+} from "./app/bot-settings/SettingsConfirmations";
 import type { SettingsTab } from "./app/view";
+
 const settingsSections: readonly { id: SettingsTab; label: string }[] = [
   { id: "profile", label: "Profile" },
   { id: "behavior", label: "Behavior" },
@@ -44,10 +43,9 @@ const settingsSections: readonly { id: SettingsTab; label: string }[] = [
   { id: "automation", label: "Automation" },
   { id: "memory", label: "Memory & learning" },
 ];
-/** A phone shows the section list first; this is where Back returns. */
-type SettingsPlace = SettingsTab | "index";
 const sectionLabel = (id: SettingsTab) =>
   settingsSections.find((section) => section.id === id)!.label;
+
 /**
  * A lean roster row lacks some fields, so each one has a safe default. A missing bot takes the first
  * one's model and the first harness the server offers.
@@ -66,6 +64,7 @@ function formFromBot(bot: Bot | null, boot: Bootstrap): BotForm {
     ...(bot?.enabledMcpServers !== undefined ? { enabledMcpServers: bot.enabledMcpServers } : {}),
   };
 }
+
 function useCompactSettings() {
   const query = "(max-width: 620px)";
   const [compact, setCompact] = useState(
@@ -81,7 +80,9 @@ function useCompactSettings() {
   }, []);
   return compact;
 }
+
 const same = (left: unknown, right: unknown) => JSON.stringify(left) === JSON.stringify(right);
+
 function LoadedBotSettings({
   bot,
   bootstrap,
@@ -132,20 +133,9 @@ function LoadedBotSettings({
   const section: SettingsTab | null = existing && !showingIndex ? tab : null;
   const [memoryDirty, setMemoryDirty] = useState(false);
   const [memorySaving, setMemorySaving] = useState(false);
-  type Confirmation =
-    | { kind: "discard" | "personal" | "main" }
-    | { kind: "model"; message: string }
-    | { kind: "memory"; place: SettingsPlace };
-  const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
-  const pendingMemoryPlace = confirmation?.kind === "memory" ? confirmation.place : null;
-  const setPendingMemoryPlace = (place: SettingsPlace | null) =>
-    setConfirmation((current) =>
-      place ? { kind: "memory", place } : current?.kind === "memory" ? null : current,
-    );
-  useEffect(() => {
-    if (!memoryDirty) setPendingMemoryPlace(null);
-  }, [memoryDirty]);
+  const [confirmation, setConfirmation] = useState<SettingsConfirmationState | null>(null);
   const advanced = bootstrap.preferences.presentation === "advanced";
+
   // What the form and avatar last matched on the server; saves move it forward.
   const [baseline, setBaseline] = useState<{ form: BotForm; avatar: AvatarConfig }>(() => ({
     form: formFromBot(existing, bootstrap),
@@ -154,6 +144,7 @@ function LoadedBotSettings({
   const savedName = baseline.form.name || existing?.name || "";
   const [form, setForm] = useState<BotForm>(baseline.form);
   const [avatar, setAvatar] = useState<AvatarConfig>(baseline.avatar);
+
   // The dialog stays mounted while detail loads; only authoritative detail seeds the form.
   const wasLoading = useRef(!!loading);
   useEffect(() => {
@@ -163,11 +154,12 @@ function LoadedBotSettings({
     }
     if (!wasLoading.current || !existing) return;
     wasLoading.current = false;
-    const form = formFromBot(existing, bootstrap);
-    setBaseline({ form, avatar: existing.avatar || defaultAvatar });
-    setForm(form);
+    const loadedForm = formFromBot(existing, bootstrap);
+    setBaseline({ form: loadedForm, avatar: existing.avatar || defaultAvatar });
+    setForm(loadedForm);
     setAvatar(existing.avatar || defaultAvatar);
   }, [loading, existing, bootstrap]);
+
   const actions = useAction();
   const { busy, error, notice, setError, setNotice } = actions;
   const skillsDraft = useCatalogDraft("skills", {
@@ -183,13 +175,35 @@ function LoadedBotSettings({
   const configDirty = formDirty || avatarDirty || skillsDraft.staged;
   const unsaved = configDirty || memoryDirty;
   const portraitIncomplete = avatar.mode === "portrait" && !avatar.src;
-  const confirmDiscard = confirmation?.kind === "discard";
+
+  // Derive active confirmation so clearing dirty state dismisses stale discard/memory prompts without effects.
+  const activeConfirmation: SettingsConfirmationState | null =
+    confirmation?.kind === "discard" && !unsaved
+      ? null
+      : confirmation?.kind === "memory" && !memoryDirty
+        ? null
+        : confirmation;
+  const confirmDiscard = activeConfirmation?.kind === "discard";
   const setConfirmDiscard = (show: boolean) =>
     setConfirmation((current) =>
       show ? { kind: "discard" } : current?.kind === "discard" ? null : current,
     );
+  const setPendingMemoryPlace = (place: SettingsPlace | null) =>
+    setConfirmation((current) =>
+      place ? { kind: "memory", place } : current?.kind === "memory" ? null : current,
+    );
+  const setConfirmModel = (message: string | null) =>
+    setConfirmation((current) =>
+      message ? { kind: "model", message } : current?.kind === "model" ? null : current,
+    );
+  const setConfirmPersonal = (show: boolean) =>
+    setConfirmation((current) =>
+      show ? { kind: "personal" } : current?.kind === "personal" ? null : current,
+    );
+
   const keepEditing = useRef<HTMLButtonElement>(null);
   const beforePrompt = useRef<HTMLElement | null>(null);
+  const dialog = useRef<HTMLDialogElement>(null);
   useEffect(() => {
     if (!confirmDiscard) return;
     beforePrompt.current = document.activeElement as HTMLElement | null;
@@ -204,9 +218,6 @@ function LoadedBotSettings({
       : dialog.current?.querySelector<HTMLElement>("#assistant-settings-title")
     )?.focus();
   };
-  useEffect(() => {
-    if (!unsaved) setConfirmDiscard(false);
-  }, [unsaved]);
   // Escape and the close button both land here, so nothing is discarded without asking.
   const requestClose = () =>
     memorySaving ? undefined : unsaved ? setConfirmDiscard(true) : onClose();
@@ -225,6 +236,7 @@ function LoadedBotSettings({
     stay.current = null;
     kept();
   }, [confirmDiscard]);
+
   const routinesResource = useResource(
     existing && section === "automation" && bootstrap.capabilities.routines.supported
       ? routeUrl("GET /routines", {})
@@ -234,17 +246,6 @@ function LoadedBotSettings({
   const routines = (routinesResource.data || []).filter(
     (routine) => routine.botId === existing?.id,
   );
-  const confirmModel = confirmation?.kind === "model" ? confirmation.message : null;
-  const setConfirmModel = (message: string | null) =>
-    setConfirmation((current) =>
-      message ? { kind: "model", message } : current?.kind === "model" ? null : current,
-    );
-  // Making a shared or ownerless assistant personal hides it from everyone else, so it asks first.
-  const confirmPersonal = confirmation?.kind === "personal";
-  const setConfirmPersonal = (show: boolean) =>
-    setConfirmation((current) =>
-      show ? { kind: "personal" } : current?.kind === "personal" ? null : current,
-    );
   const [personalConfirmed, setPersonalConfirmed] = useState(false);
   const [connectHarness, setConnectHarness] = useState<NativeHarnessKind | null>(null);
   const [catalogRefresh, setCatalogRefresh] = useState(0);
@@ -269,12 +270,12 @@ function LoadedBotSettings({
   useEffect(() => {
     dialog.current?.querySelector(".settings-content")?.scrollTo?.(0, 0);
   }, [step, created, tab, showingIndex]);
-  const dialog = useRef<HTMLDialogElement>(null);
   // Focus moves to the name only once Profile, which holds it, has rendered.
   const [focusName, setFocusName] = useState(0);
   useEffect(() => {
     if (focusName) dialog.current?.querySelector<HTMLInputElement>("#assistant-name")?.focus();
   }, [focusName]);
+
   const run = (action: () => Promise<unknown>, success = "Saved", key?: string) =>
     actions.run(
       async () => {
@@ -316,30 +317,33 @@ function LoadedBotSettings({
             setConfirmModel(cause.message);
             return null;
           }
-          // Sharing ended this assistant being main before Hermes refused; reload so the screen shows that, beside the message.
+          // Sharing ended this assistant being main before the server refused; reload so the screen shows that, beside the message.
           if (savedPreferences(cause)) onSaved();
         },
       },
     );
+
   const createBot = (submitted: BotForm, confirmed: boolean) =>
     actions.run(
       async () => {
         setSaving("config");
-        let saved: Bot;
+        let savedBot: Bot;
         try {
-          saved = await request("POST /bots", { body: { ...submitted, confirmModel: confirmed } });
+          savedBot = await request("POST /bots", {
+            body: { ...submitted, confirmModel: confirmed },
+          });
           setConfirmModel(null);
         } finally {
           setSaving(null);
         }
-        onCreated?.(saved.id);
+        onCreated?.(savedBot.id);
         const chosen = avatar;
         // Portraits are stored with the assistant, so a portrait is added once it exists.
         const portraitNext = chosen.mode === "portrait" && !chosen.src;
         let failure = "";
         if (!portraitNext) {
           try {
-            await request("PUT /bots/:id/avatar", { params: { id: saved.id }, body: chosen });
+            await request("PUT /bots/:id/avatar", { params: { id: savedBot.id }, body: chosen });
           } catch (e) {
             failure = (e as Error).message || "The avatar could not be saved.";
           }
@@ -348,17 +352,17 @@ function LoadedBotSettings({
         if (!failure && !portraitNext) return onClose();
         const nextForm: BotForm = {
           ...submitted,
-          ...(saved.enabledMcpServers !== undefined
-            ? { enabledMcpServers: saved.enabledMcpServers }
+          ...(savedBot.enabledMcpServers !== undefined
+            ? { enabledMcpServers: savedBot.enabledMcpServers }
             : {}),
         };
-        setCreated(saved);
+        setCreated(savedBot);
         setForm(nextForm);
-        setBaseline({ form: nextForm, avatar: saved.avatar || defaultAvatar });
+        setBaseline({ form: nextForm, avatar: savedBot.avatar || defaultAvatar });
         setTab("profile");
         setAtIndex(false);
         if (failure) setAvatarFailure(failure);
-        else setNotice(`${saved.name} is ready. Upload its portrait here, then save it.`);
+        else setNotice(`${savedBot.name} is ready. Upload its portrait here, then save it.`);
       },
       {
         onError: (cause) => {
@@ -373,6 +377,7 @@ function LoadedBotSettings({
         },
       },
     );
+
   /**
    * Saves every unsaved part of the configuration in turn. Each part that saves becomes its new
    * baseline, so after a failure, saving again sends only what is still unsaved.
@@ -455,6 +460,7 @@ function LoadedBotSettings({
       "config",
     );
   };
+
   const uploadPortrait = async (file: File | undefined) => {
     if (!file || !existing) return;
     setPortraitUploading(true);
@@ -477,8 +483,9 @@ function LoadedBotSettings({
       setPortraitUploading(false);
     }
   };
+
   const unavailable = (key: "botConfiguration" | "skills" | "routines" | "uploads") =>
-    !bootstrap.capabilities[key].supported ? (
+    bootstrap.capabilities[key] && !bootstrap.capabilities[key].supported ? (
       <p className="capability-note">
         {bootstrap.capabilities[key].reason || "This capability is unavailable on this server."}
       </p>
@@ -502,6 +509,7 @@ function LoadedBotSettings({
     // A phone replaces the whole view, so focus starts again at its heading.
     if (compactSettings) requestAnimationFrame(focusTitle);
   };
+
   const modelSummary =
     existing?.modelName || (form.model ? formatModelSlugName(form.model) : "No model chosen");
   const savedHarness = baseline.form.harness;
@@ -523,6 +531,7 @@ function LoadedBotSettings({
     event.preventDefault();
     void saveChanges();
   };
+
   return (
     <Dialog
       ref={dialog}
@@ -531,7 +540,7 @@ function LoadedBotSettings({
           .map((selector) => document.querySelector<HTMLElement>(selector))
           .find((control) => control && !control.closest("[inert]")) ?? null
       }
-      className="settings-dialog max-h-[calc(100dvh-30px)] w-[640px] max-w-[calc(100vw-max(15px,env(safe-area-inset-left))-max(15px,env(safe-area-inset-right)))] overflow-clip rounded-[20px] border border-line bg-surface p-0 text-ink shadow-[0_25px_100px_#0004] open:flex open:flex-col backdrop:bg-[#101a1480] backdrop:backdrop-blur-[3px] phone:max-h-[calc(100dvh-max(10px,env(safe-area-inset-top))-max(10px,env(safe-area-inset-bottom)))] phone:max-w-[calc(100vw-max(10px,env(safe-area-inset-left))-max(10px,env(safe-area-inset-right)))] phone:rounded-2xl phone:[&_button]:min-h-[44px] [&>header]:relative [&>header]:z-[1] [&>header]:flex [&>header]:shrink-0 [&>header]:items-center [&>header]:justify-between [&>header]:gap-3 [&>header]:bg-surface [&>header]:px-[26px] [&>header]:pt-6 [&>header]:pb-3.5 phone:[&>header]:p-5 [&>header>.settings-back]:-mr-1 [&>header>div]:min-w-0 [&>header>div]:flex-1 [&>header>div]:[overflow-wrap:anywhere] [&_.catalog-editor+.catalog-editor]:mt-6 [&_.checkbox-label]:min-h-[44px] [&_.settings-section+.settings-section]:mt-7 [&_.settings-section+.settings-section]:border-t [&_.settings-section+.settings-section]:border-line [&_.settings-section+.settings-section]:pt-6 [&_.settings-section>h2]:mt-0 [&_.settings-section>h2]:mb-3 [&_.settings-section>h2]:text-lg [&_h2]:m-0"
+      className="settings-dialog max-h-[calc(100dvh-30px)] w-[640px] max-w-[calc(100vw-max(15px,env(safe-area-inset-left))-max(15px,env(safe-area-inset-right)))] overflow-clip rounded-[20px] border border-line bg-surface p-0 text-ink shadow-[0_25px_100px_#0004] open:flex open:flex-col backdrop:bg-[#101a1480] backdrop:backdrop-blur-[3px] phone:max-h-[calc(100dvh-max(10px,env(safe-area-inset-top))-max(10px,env(safe-area-inset-bottom)))] phone:max-w-[calc(100vw-max(15px,env(safe-area-inset-left))-max(15px,env(safe-area-inset-right)))] phone:rounded-2xl phone:[&_button]:min-h-[44px] [&>header]:relative [&>header]:z-[1] [&>header]:flex [&>header]:shrink-0 [&>header]:items-center [&>header]:justify-between [&>header]:gap-3 [&>header]:bg-surface [&>header]:px-[26px] [&>header]:pt-6 [&>header]:pb-3.5 phone:[&>header]:p-5 [&>header>.settings-back]:-mr-1 [&>header>div]:min-w-0 [&>header>div]:flex-1 [&>header>div]:[overflow-wrap:anywhere] [&_.catalog-editor+.catalog-editor]:mt-6 [&_.checkbox-label]:min-h-[44px] [&_.settings-section+.settings-section]:mt-7 [&_.settings-section+.settings-section]:border-t [&_.settings-section+.settings-section]:border-line [&_.settings-section+.settings-section]:pt-6 [&_.settings-section>h2]:mt-0 [&_.settings-section>h2]:mb-3 [&_.settings-section>h2]:text-lg [&_h2]:m-0"
       aria-labelledby="assistant-settings-title"
       onCancel={(event) => {
         if (memorySaving) {
@@ -638,122 +647,40 @@ function LoadedBotSettings({
             )}
             {notice && !portraitNotice && <FormMessage tone="notice">{notice}</FormMessage>}
             <SaveRefusal refusal={saveRefusal} />
-            {confirmDiscard && (
-              <div className="capability-note" role="alert">
-                <p>Discard your unsaved changes?</p>
-                <div className="actions">
-                  <Button type="button" className="danger" onClick={onClose}>
-                    Discard changes
-                  </Button>
-                  <Button type="button" ref={keepEditing} onClick={resumeEditing}>
-                    Keep editing
-                  </Button>
-                </div>
-              </div>
-            )}
-            {pendingMemoryPlace && (
-              <SettingsConfirmation
-                title="Leave memory without saving?"
-                detail="Your unsaved memory edits will be lost. Save them before leaving if you want to keep them."
-                confirmLabel="Discard edits and leave"
-                danger
-                busy={false}
-                fallbackFocus={() =>
-                  dialog.current?.querySelector<HTMLElement>("#assistant-settings-title") ?? null
-                }
-                onCancel={() => setPendingMemoryPlace(null)}
-                onConfirm={() => {
-                  const place = pendingMemoryPlace;
-                  setPendingMemoryPlace(null);
-                  setMemoryDirty(false);
-                  go(place, true);
-                }}
-              />
-            )}
-            {confirmPersonal && existing && (
-              <SettingsConfirmation
-                title={`Make ${savedName} personal?`}
-                detail="It will disappear for the rest of the household, along with its conversation, routines and group chats."
-                confirmLabel="Make it personal"
-                danger
-                busy={busy}
-                fallbackFocus={() =>
-                  dialog.current?.querySelector<HTMLElement>(
-                    "[data-settings-save]:not(:disabled)",
-                  ) ??
-                  dialog.current?.querySelector<HTMLElement>("#assistant-settings-title") ??
-                  null
-                }
-                onCancel={() => setConfirmPersonal(false)}
-                onConfirm={() => {
-                  setConfirmPersonal(false);
-                  void saveChanges(false, true);
-                }}
-              />
-            )}
-            {confirmation?.kind === "main" && existing && (
-              <SettingsConfirmation
-                title={`Share ${savedName} with the household?`}
-                detail={
-                  bootstrap.preferences.mainBotId === existing.id
-                    ? `${savedName} is your main assistant. Sharing it ends that${bootstrap.preferences.checkIns?.enabled ? " and turns off its check-ins" : ""}, and everyone in the household will see its chat.`
-                    : `${savedName} still has check-ins from when it was your main assistant. Sharing it turns them off, and everyone in the household will see its chat.`
-                }
-                confirmLabel="Share it"
-                danger
-                busy={busy}
-                fallbackFocus={() =>
-                  dialog.current?.querySelector<HTMLElement>(
-                    "[data-settings-save]:not(:disabled)",
-                  ) ??
-                  dialog.current?.querySelector<HTMLElement>("#assistant-settings-title") ??
-                  null
-                }
-                onCancel={() => setConfirmation(null)}
-                onConfirm={() => {
-                  setConfirmation(null);
-                  void saveChanges(false, personalConfirmed, true);
-                }}
-              />
-            )}
-            {confirmModel && (
-              <SettingsConfirmation
-                title="Use this model?"
-                detail={confirmModel}
-                confirmLabel="Confirm this model"
-                busy={busy}
-                fallbackFocus={() =>
-                  dialog.current?.querySelector<HTMLElement>(
-                    "[data-settings-save]:not(:disabled)",
-                  ) ??
-                  dialog.current?.querySelector<HTMLElement>("#assistant-settings-title") ??
-                  null
-                }
-                onCancel={() => setConfirmModel(null)}
-                onConfirm={() => {
-                  setConfirmModel(null);
-                  void saveChanges(true);
-                }}
-              />
-            )}
-            {avatarFailure && existing && (
-              <div className="capability-note avatar-failure" role="alert">
-                <p>
-                  {existing.name} was created, but its avatar didn't save: {avatarFailure} Your
-                  choice is still here.
-                </p>
-                <div className="actions">
-                  <Button
-                    type="button"
-                    className="primary"
-                    disabled={busy}
-                    onClick={() => void saveChanges()}
-                  >
-                    Retry avatar
-                  </Button>
-                </div>
-              </div>
-            )}
+            <SettingsConfirmations
+              confirmation={activeConfirmation}
+              existing={existing}
+              savedName={savedName}
+              bootstrap={bootstrap}
+              busy={busy}
+              avatarFailure={avatarFailure}
+              keepEditingRef={keepEditing}
+              dialogRef={dialog}
+              onDiscardClose={onClose}
+              onResumeEditing={resumeEditing}
+              onCancelMemory={() => setPendingMemoryPlace(null)}
+              onConfirmMemory={(place) => {
+                setPendingMemoryPlace(null);
+                setMemoryDirty(false);
+                go(place, true);
+              }}
+              onCancelPersonal={() => setConfirmPersonal(false)}
+              onConfirmPersonal={() => {
+                setConfirmPersonal(false);
+                void saveChanges(false, true);
+              }}
+              onCancelMain={() => setConfirmation(null)}
+              onConfirmMain={() => {
+                setConfirmation(null);
+                void saveChanges(false, personalConfirmed, true);
+              }}
+              onCancelModel={() => setConfirmModel(null)}
+              onConfirmModel={() => {
+                setConfirmModel(null);
+                void saveChanges(true);
+              }}
+              onRetryAvatar={() => void saveChanges()}
+            />
             {existing && showingIndex && (
               <nav
                 aria-label="Settings sections"
@@ -779,357 +706,123 @@ function LoadedBotSettings({
               </nav>
             )}
             {!existing && step === "look" && (
-              <form
-                className="create-look"
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  const name = form.name.trim();
-                  const taken = bootstrap.bots.some(
-                    (item) => item.name.trim().toLocaleLowerCase() === name.toLocaleLowerCase(),
-                  );
-                  if (!name || taken) {
-                    setError(
-                      name
-                        ? "An assistant with this name already exists. Choose another name."
-                        : "Give your assistant a name.",
-                    );
-                    dialog.current?.querySelector<HTMLInputElement>("#create-name")?.focus();
-                    return;
-                  }
-                  setError("");
+              <CreateBotLookStep
+                form={form}
+                setForm={setForm}
+                avatar={avatar}
+                setAvatar={setAvatar}
+                bootstrap={bootstrap}
+                unavailable={unavailable("botConfiguration")}
+                setError={setError}
+                onNext={() => {
                   setStep("role");
                   focusTitle();
                 }}
-              >
-                {unavailable("botConfiguration")}
-                <label>
-                  Name
-                  <Input
-                    id="create-name"
-                    maxLength={100}
-                    autoComplete="off"
-                    placeholder="Like Ranch hand or Homework helper"
-                    value={form.name}
-                    onChange={(e) => {
-                      setForm({ ...form, name: e.target.value });
-                      setError("");
-                    }}
-                  />
-                </label>
-                <AvatarEditor
-                  avatar={avatar}
-                  onChange={setAvatar}
-                  name={form.name.trim() || "New assistant"}
-                  portraitControls={
-                    avatar.mode === "portrait" && (
-                      <p className="muted">
-                        Portraits are stored with the assistant, so you'll upload one right after
-                        you create it.
-                      </p>
-                    )
-                  }
-                />
-                <div className="actions sticky-actions settings-save-actions sticky -bottom-[26px] z-[1] -mx-[26px] mt-0 -mb-[26px] justify-end bg-[linear-gradient(to_bottom,transparent,var(--surface)_30%)] px-[26px] pt-3.5 pb-[18px] phone:-bottom-5 phone:-mx-5 phone:-mb-5 phone:px-5 phone:pt-3.5 phone:pb-4 [&>.primary]:min-h-[44px] [&>.primary]:min-w-[6rem]">
-                  <Button
-                    type="submit"
-                    className="primary"
-                    aria-label="Next: role and model"
-                    disabled={!bootstrap.capabilities.botConfiguration.supported}
-                  >
-                    Next
-                  </Button>
-                </div>
-              </form>
+                focusNameInput={() =>
+                  dialog.current?.querySelector<HTMLInputElement>("#create-name")?.focus()
+                }
+              />
             )}
             {!existing && step === "role" && (
-              <form onSubmit={submitChanges}>
-                {unavailable("botConfiguration")}
-                <DescriptionField form={form} setForm={setForm} />
-                <BehaviorFields
-                  form={form}
-                  setForm={setForm}
-                  busy={busy}
-                  profile={undefined}
-                  savedHarness={undefined}
-                  bootstrap={bootstrap}
-                  refreshToken={catalogRefresh}
-                  onModelChange={() => {
-                    setConfirmModel(null);
-                    setError("");
-                  }}
-                  onFavoritesSaved={onSaved}
-                />
-                <SharingField form={form} setForm={setForm} />
-                <div className="actions sticky-actions settings-save-actions sticky -bottom-[26px] z-[1] -mx-[26px] mt-0 -mb-[26px] justify-end bg-[linear-gradient(to_bottom,transparent,var(--surface)_30%)] px-[26px] pt-3.5 pb-[18px] phone:-bottom-5 phone:-mx-5 phone:-mb-5 phone:px-5 phone:pt-3.5 phone:pb-4 [&>.primary]:min-h-[44px] [&>.primary]:min-w-[6rem]">
-                  <Button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => {
-                      setStep("look");
-                      setError("");
-                      setConfirmModel(null);
-                      focusTitle();
-                    }}
-                  >
-                    Back
-                  </Button>
-                  <Button
-                    type="submit"
-                    data-settings-save
-                    aria-label={busy ? "Creating assistant" : "Create assistant"}
-                    className="primary with-progress"
-                    disabled={
-                      busy || !form.model || !bootstrap.capabilities.botConfiguration.supported
-                    }
-                  >
-                    {busy ? (
-                      <>
-                        <Icon name="spinner" className="spin" size={16} />
-                        Creating…
-                      </>
-                    ) : (
-                      "Create"
-                    )}
-                  </Button>
-                </div>
-              </form>
+              <CreateBotRoleStep
+                form={form}
+                setForm={setForm}
+                busy={busy}
+                bootstrap={bootstrap}
+                catalogRefresh={catalogRefresh}
+                unavailable={unavailable("botConfiguration")}
+                onSubmit={submitChanges}
+                onBack={() => {
+                  setStep("look");
+                  setError("");
+                  setConfirmModel(null);
+                  focusTitle();
+                }}
+                onModelChange={() => {
+                  setConfirmModel(null);
+                  setError("");
+                }}
+                onFavoritesSaved={onSaved}
+              />
             )}
             {existing && section === "profile" && (
-              <form
+              <ProfileSection
+                existing={existing}
+                savedName={savedName}
+                form={form}
+                setForm={setForm}
+                avatar={avatar}
+                setAvatar={setAvatar}
+                busy={busy}
+                bootstrap={bootstrap}
+                unavailableConfig={unavailable("botConfiguration")}
+                unavailableUploads={unavailable("uploads")}
                 onSubmit={submitChanges}
-                className="settings-profile [&>.settings-profile-group]:mt-3 [&>.settings-profile-group]:border-t [&>.settings-profile-group]:border-line [&>.settings-profile-group]:pt-[22px] [&>.settings-profile-heading]:mt-3 [&>.settings-profile-heading]:mb-0 [&>.settings-profile-heading]:border-t [&>.settings-profile-heading]:border-line [&>.settings-profile-heading]:pt-[22px] [&>.settings-profile-heading]:text-lg [&_.settings-danger-zone]:mt-7"
-              >
-                {unavailable("botConfiguration")}
-                <label>
-                  Name
-                  <Input
-                    id="assistant-name"
-                    required
-                    maxLength={100}
-                    value={form.name}
-                    onChange={(e) => setForm({ ...form, name: e.target.value })}
-                  />
-                </label>
-                <DescriptionField form={form} setForm={setForm} />
-                <SharingField form={form} setForm={setForm} />
-                <h2 className="settings-profile-heading">Avatar</h2>
-                <AvatarEditor
-                  compactPreview
-                  avatar={avatar}
-                  onChange={setAvatar}
-                  name={savedName}
-                  portraitControls={
-                    avatar.mode === "portrait" && (
-                      <div className="avatar-portrait-group">
-                        <p className="muted">
-                          Portraits stay still. Activity appears in a separate state indicator.
-                        </p>
-                        <fieldset className="avatar-portrait-group">
-                          <legend>Upload a portrait</legend>
-                          <label>
-                            Image file
-                            <Input
-                              type="file"
-                              accept="image/png,image/jpeg,image/webp"
-                              disabled={busy || !bootstrap.capabilities.uploads.supported}
-                              onChange={(e) => {
-                                const file = e.currentTarget.files?.[0];
-                                e.currentTarget.value = "";
-                                void uploadPortrait(file);
-                              }}
-                            />
-                          </label>
-                          <p className="muted">PNG, JPEG, or WebP, up to 15 MB.</p>
-                          {unavailable("uploads")}
-                        </fieldset>
-                      </div>
-                    )
-                  }
-                />
-                <div className="settings-profile-group">
-                  <VoicePicker
-                    key={existing.id}
-                    botId={existing.id}
-                    name={savedName}
-                    voice={existing.voice}
-                    liveVoice={bootstrap.capabilities.liveVoice}
-                    onSaved={() => {
-                      setNotice("");
-                      onSaved();
-                    }}
-                  />
-                </div>
-                <div className="settings-danger-zone mt-[22px] border-t border-line pt-[18px]">
-                  <DeleteBot
-                    bot={{ ...existing, name: savedName }}
-                    busy={busy}
-                    supported={bootstrap.capabilities.botConfiguration.supported}
-                    remove={() =>
-                      void run(async () => {
-                        onDeleted?.(existing.id);
-                        await request("DELETE /bots/:id", { params: { id: existing.id } });
-                        onClose();
-                      }, "Assistant deleted")
-                    }
-                  />
-                </div>
-              </form>
+                onUploadPortrait={(file) => void uploadPortrait(file)}
+                onVoiceSaved={() => {
+                  setNotice("");
+                  onSaved();
+                }}
+                onDelete={() =>
+                  void run(async () => {
+                    onDeleted?.(existing.id);
+                    await request("DELETE /bots/:id", { params: { id: existing.id } });
+                    onClose();
+                  }, "Assistant deleted")
+                }
+              />
             )}
             {existing && section === "behavior" && (
-              <form onSubmit={submitChanges}>
-                {unavailable("botConfiguration")}
-                <BehaviorFields
-                  form={form}
-                  setForm={setForm}
-                  busy={busy}
-                  profile={existing.id}
-                  savedHarness={savedHarness}
-                  existingCredential={existing.credential}
-                  bootstrap={bootstrap}
-                  refreshToken={catalogRefresh}
-                  onModelChange={() => {
-                    setConfirmModel(null);
-                    setError("");
-                  }}
-                  onFavoritesSaved={onSaved}
-                />
-                <SkillReader botId={existing.id}>
-                  {(extras, messages) => (
-                    <CatalogEditor
-                      draft={skillsDraft}
-                      supported={bootstrap.capabilities.skills.supported}
-                      note={
-                        <>
-                          {unavailable("skills")}
-                          {messages}
-                        </>
-                      }
-                      busy={busy}
-                      extras={extras}
-                    />
-                  )}
-                </SkillReader>
-              </form>
+              <BehaviorSection
+                existing={existing}
+                form={form}
+                setForm={setForm}
+                busy={busy}
+                savedHarness={savedHarness}
+                bootstrap={bootstrap}
+                catalogRefresh={catalogRefresh}
+                skillsDraft={skillsDraft}
+                unavailableConfig={unavailable("botConfiguration")}
+                unavailableSkills={unavailable("skills")}
+                onSubmit={submitChanges}
+                onModelChange={() => {
+                  setConfirmModel(null);
+                  setError("");
+                }}
+                onFavoritesSaved={onSaved}
+              />
             )}
             {existing && section === "access" && (
-              <>
-                <section className="settings-section">
-                  <VaultPanel
-                    key={existing.id}
-                    botId={existing.id}
-                    isPersonal={existing.shared === false}
-                  />
-                </section>
-                {(advanced || mcpServers.length > 0) && (
-                  <section
-                    className="settings-section mcp-servers"
-                    role="group"
-                    aria-labelledby="settings-mcp-heading"
-                  >
-                    <h2 id="settings-mcp-heading">MCP servers</h2>
-                    <p className="muted">
-                      Turn on the MCP servers this assistant may use. Save changes to apply them.
-                    </p>
-                    {mcpServers.length ? (
-                      <div className="capability-list">
-                        {mcpServers.map((name) => {
-                          const unconfigured =
-                            existing.availableMcpServers !== undefined &&
-                            !existing.availableMcpServers.includes(name);
-                          const checked = form.enabledMcpServers?.includes(name) ?? false;
-                          return (
-                            <div className="capability-row" key={name}>
-                              <label className="capability-item flex-row items-start gap-3.5 border-b border-line py-3 [&_small]:mt-[5px] [&_small]:block [&_small]:text-xs [&_small]:leading-[1.5] [&_small]:text-muted-text [&_strong]:block">
-                                <Input
-                                  type="checkbox"
-                                  checked={checked}
-                                  disabled={
-                                    busy || !bootstrap.capabilities.botConfiguration.supported
-                                  }
-                                  onChange={(event) =>
-                                    setForm({
-                                      ...form,
-                                      enabledMcpServers: event.target.checked
-                                        ? [...(form.enabledMcpServers ?? []), name]
-                                        : (form.enabledMcpServers ?? []).filter(
-                                            (id) => id !== name,
-                                          ),
-                                    })
-                                  }
-                                />
-                                <span>
-                                  <strong>{name}</strong>
-                                  {unconfigured && (
-                                    <>
-                                      <span className="mcp-unconfigured-badge">Not configured</span>
-                                      <small>Saved, but no longer reported by this server</small>
-                                    </>
-                                  )}
-                                </span>
-                              </label>
-                              {unconfigured && checked && (
-                                <Button
-                                  type="button"
-                                  className="ghost compact"
-                                  disabled={
-                                    busy || !bootstrap.capabilities.botConfiguration.supported
-                                  }
-                                  onClick={() =>
-                                    setForm({
-                                      ...form,
-                                      enabledMcpServers: (form.enabledMcpServers ?? []).filter(
-                                        (id) => id !== name,
-                                      ),
-                                    })
-                                  }
-                                >
-                                  Remove
-                                </Button>
-                              )}
-                            </div>
-                          );
-                        })}
-                      </div>
-                    ) : (
-                      <p className="muted">No MCP servers are configured for this assistant.</p>
-                    )}
-                  </section>
-                )}
-              </>
+              <AccessSection
+                existing={existing}
+                form={form}
+                setForm={setForm}
+                busy={busy}
+                advanced={advanced}
+                bootstrap={bootstrap}
+                mcpServers={mcpServers}
+              />
             )}
             {existing && section === "automation" && (
-              <>
-                <section className="settings-section" aria-labelledby="settings-routines-heading">
-                  <h2 id="settings-routines-heading">Routines</h2>
-                  {unavailable("routines")}
-                  <RoutineManager
-                    onOpenRoutine={onOpenRoutine}
-                    onOpenDetails={onOpenDetails}
-                    botId={existing.id}
-                    routines={routines}
-                    reload={routinesResource.reload}
-                    bootstrap={bootstrap}
-                    actions={actions}
-                    editPreferences={editPreferences}
-                    advanced={advanced}
-                  />
-                </section>
-              </>
+              <AutomationSection
+                existing={existing}
+                routines={routines}
+                reload={routinesResource.reload}
+                bootstrap={bootstrap}
+                actions={actions}
+                editPreferences={editPreferences}
+                advanced={advanced}
+                unavailableRoutines={unavailable("routines")}
+                onOpenRoutine={onOpenRoutine}
+                onOpenDetails={onOpenDetails}
+              />
             )}
             {existing && section === "memory" && (
-              <>
-                <section className="settings-section">
-                  <MemoryPanel
-                    key={existing.id}
-                    botId={existing.id}
-                    onDirtyChange={setMemoryDirty}
-                    onSavingChange={setMemorySaving}
-                  />
-                </section>
-                <section className="settings-section">
-                  <LearningPanel key={existing.id} botId={existing.id} />
-                </section>
-              </>
+              <MemoryLearningSection
+                existing={existing}
+                onDirtyChange={setMemoryDirty}
+                onSavingChange={setMemorySaving}
+              />
             )}
             {saveBarShown && existing && (
               <div className="actions sticky-actions settings-save-actions sticky -bottom-[26px] z-[1] -mx-[26px] mt-0 -mb-[26px] justify-end bg-[linear-gradient(to_bottom,transparent,var(--surface)_30%)] px-[26px] pt-3.5 pb-[18px] phone:-bottom-5 phone:-mx-5 phone:-mb-5 phone:px-5 phone:pt-3.5 phone:pb-4 [&>.primary]:min-h-[44px] [&>.primary]:min-w-[6rem]">
@@ -1166,6 +859,7 @@ function LoadedBotSettings({
       {connectHarness && (
         <Suspense fallback={null}>
           <ProviderConnectDialog
+            userId={bootstrap.user?.id}
             harness={connectHarness}
             onClose={() => setConnectHarness(null)}
             onConnected={(account) => {

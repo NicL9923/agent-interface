@@ -2,7 +2,7 @@ import { Dialog } from "./ui/dialog";
 import { Button } from "./ui/button";
 import { Textarea } from "./ui/textarea";
 import type { CSSProperties } from "react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useInsertionEffect, useMemo, useRef, useState } from "react";
 import type RFB from "@novnc/novnc";
 import type { Terminal } from "@xterm/xterm";
 import { ApiError, pollWhileVisible, request, write } from "../client-api";
@@ -53,6 +53,10 @@ type Attachment = {
   connected: () => void;
   /** Shows the message, runs the teardown and tries again after a pause. */
   retry: (message: string) => void;
+  /** Marks the session ended without retrying. */
+  ended: () => void;
+  /** Reports a non-fatal runtime error without dropping the attachment. */
+  reportError: (message: string) => void;
   /** Registers teardown for this attempt. */
   onCleanup: (teardown: () => void) => void;
 };
@@ -93,8 +97,16 @@ function useReconnecting(
   const [away, setAway] = useState(
     () => !!pauseWhileHidden && document.visibilityState === "hidden",
   );
+  const [prevAway, setPrevAway] = useState(away);
+  if (prevAway !== away) {
+    setPrevAway(away);
+    if (away) setConnection("reconnecting");
+    else setConnection("connecting");
+  }
   const latest = useRef({ connect, onReauthenticate, onRetry, canRetry, raise });
-  latest.current = { connect, onReauthenticate, onRetry, canRetry, raise };
+  useInsertionEffect(() => {
+    latest.current = { connect, onReauthenticate, onRetry, canRetry, raise };
+  });
   useEffect(() => {
     const changed = () => {
       if (pauseWhileHidden) setAway(document.visibilityState === "hidden");
@@ -114,7 +126,6 @@ function useReconnecting(
     // A hidden page holds no live view; the effect's cleanup already closed the one it had.
     if (away) {
       latest.current.onRetry?.();
-      setConnection("reconnecting");
       return;
     }
     const controller = new AbortController();
@@ -146,11 +157,19 @@ function useReconnecting(
           else setAttempt((value) => value + 1);
         }, delay);
       },
+      ended: () => {
+        if (controller.signal.aborted) return;
+        setConnection("ended");
+        setError("");
+      },
+      reportError: (message) => {
+        if (controller.signal.aborted) return;
+        setError(message);
+      },
       onCleanup: (teardown) => {
         teardowns.push(teardown);
       },
     };
-    setConnection("connecting");
     latest.current.connect(attachment).catch((cause) => {
       if (controller.signal.aborted) return;
       if (reauthenticate(cause) && latest.current.onReauthenticate) {
@@ -279,24 +298,29 @@ export function ComputerPanel({
   }, [open]);
 
   // Take over from an assistant's request in the transcript always lands on the desktop.
-  useEffect(() => {
-    if (!take) return;
-    setTab("desktop");
-    setDesktopOpened(true);
-  }, [take]);
+  const [prevTake, setPrevTake] = useState<number | undefined>(undefined);
+  if (take !== prevTake) {
+    setPrevTake(take);
+    if (take) {
+      setTab("desktop");
+      setDesktopOpened(true);
+    }
+  }
 
   // Open terminal on an assistant's card always lands on the Terminal tab, even when the panel was already open.
-  useEffect(() => {
-    if (!opening) return;
-    setTab("terminal");
-    setTerminalOpened(true);
-  }, [opening]);
+  const [prevOpening, setPrevOpening] = useState<typeof opening>(undefined);
+  if (opening !== prevOpening) {
+    setPrevOpening(opening);
+    if (opening) {
+      setTab("terminal");
+      setTerminalOpened(true);
+    }
+  }
 
   const terminal = status?.terminal;
-  useEffect(() => {
-    if (terminalOpened && terminalStep === null && terminal?.available)
-      setTerminalStep(terminal.confirmationRequired ? "confirm" : "shell");
-  }, [terminalOpened, terminalStep, terminal?.available, terminal?.confirmationRequired]);
+  if (terminalOpened && terminalStep === null && terminal?.available) {
+    setTerminalStep(terminal.confirmationRequired ? "confirm" : "shell");
+  }
   const confirmTerminal = useCallback(() => setTerminalStep("confirm"), []);
 
   const changeTab = (next: Tab) => {
@@ -391,7 +415,7 @@ export function ComputerPanel({
         hidden={tab !== "desktop"}
       >
         {open && desktopOpened && status?.available ? (
-          <DesktopView status={status} onStatus={setStatus} viewerId={viewerId} take={take} />
+          <DesktopView status={status} onStatus={setStatus} viewerIdRef={viewerId} take={take} />
         ) : (
           <Unavailable
             icon="computer"
@@ -475,7 +499,9 @@ function ConfirmIdentity({ onConfirmed }: { onConfirmed: () => void }) {
   const member = local.data ? (/^local-(one|two)$/.exec(local.data.user.id)?.[1] ?? null) : null;
   const button = useRef<HTMLDivElement>(null);
   const confirmed = useRef(onConfirmed);
-  confirmed.current = onConfirmed;
+  useInsertionEffect(() => {
+    confirmed.current = onConfirmed;
+  });
   const confirming = useAction();
   const { busy } = confirming;
   const confirm = (body: { credential: string } | { member: string }) =>
@@ -541,12 +567,12 @@ function ConfirmIdentity({ onConfirmed }: { onConfirmed: () => void }) {
 function DesktopView({
   status,
   onStatus,
-  viewerId,
+  viewerIdRef,
   take,
 }: {
   status: ComputerStatus;
   onStatus: (status: ComputerStatus) => void;
-  viewerId: React.RefObject<string | undefined>;
+  viewerIdRef: React.RefObject<string | undefined>;
   /** A take over request from the transcript, carried out once, as soon as the desktop connects. */
   take?: number;
 }) {
@@ -564,7 +590,9 @@ function DesktopView({
   const touchScreen = useMediaQuery("(any-pointer: coarse)");
   const touch = useRef<DesktopTouch | null>(null);
   const trackpadOn = useRef(trackpad);
-  trackpadOn.current = trackpad;
+  useInsertionEffect(() => {
+    trackpadOn.current = trackpad;
+  });
   /** The desktop's clipboard as it last told this viewer. It only tells a viewer with control. */
   const copied = useRef("");
   const attachmentEpoch = useRef(0);
@@ -582,13 +610,13 @@ function DesktopView({
       const [{ default: RemoteFrameBuffer }, ticket] = await Promise.all([
         import("@novnc/novnc"),
         request("POST /computer/desktop", {
-          body: { viewerId: viewerId.current },
+          body: { viewerId: viewerIdRef.current },
           signal,
         }),
       ]);
       if (signal.aborted || !screen.current) return;
       if (!ticket.viewerId) throw new Error("The desktop did not provide an attachment identity.");
-      viewerId.current = ticket.viewerId;
+      viewerIdRef.current = ticket.viewerId;
       client = new RemoteFrameBuffer(screen.current, socketUrl(ticket.path));
       rfb.current = client;
       client.viewOnly = true;
@@ -647,19 +675,20 @@ function DesktopView({
   );
 
   // Losing ownership must immediately remove local input, even before the server fences it.
+  const ownsControl = status.control.kind === "human" && !!status.control.mine;
+  if (!ownsControl && controlling) {
+    setControlling(false);
+  }
+  if ((!ownsControl || !controlling) && (textOpen || typedText || note)) {
+    setTextOpen(false);
+    setTypedText("");
+    setNote("");
+  }
   useEffect(() => {
-    if (status.control.kind !== "human" || !status.control.mine) {
-      setControlling(false);
-      if (rfb.current) rfb.current.viewOnly = true;
+    if (!ownsControl && rfb.current) {
+      rfb.current.viewOnly = true;
     }
-  }, [status.control.kind, status.control.mine]);
-  useEffect(() => {
-    if (!controlling) {
-      setTextOpen(false);
-      setTypedText("");
-      setNote("");
-    }
-  }, [controlling]);
+  }, [ownsControl]);
   useEffect(() => {
     touch.current?.setTrackpad(trackpad);
     storeTrackpad(trackpad);
@@ -709,7 +738,7 @@ function DesktopView({
   };
 
   const control = async (requestedAction?: "take" | "release") => {
-    if (submitting || connection !== "connected" || !viewerId.current || !rfb.current) return;
+    if (submitting || connection !== "connected" || !viewerIdRef.current || !rfb.current) return;
     const epoch = attachmentEpoch.current;
     const client = rfb.current;
     const action = requestedAction || (controlling ? "release" : "take");
@@ -720,7 +749,7 @@ function DesktopView({
     setControlling(false);
     try {
       const next = await request("POST /computer/control", {
-        body: { action, viewerId: viewerId.current },
+        body: { action, viewerId: viewerIdRef.current },
       });
       if (epoch !== attachmentEpoch.current || client !== rfb.current) return;
       onStatus(next);
@@ -744,8 +773,11 @@ function DesktopView({
   useEffect(() => {
     if (!take || taken.current === take || connection !== "connected" || submitting) return;
     taken.current = take;
-    if (!controlling && !(status.control.kind === "human" && !status.control.mine))
-      void control("take");
+    if (!controlling && !(status.control.kind === "human" && !status.control.mine)) {
+      queueMicrotask(() => {
+        void control("take");
+      });
+    }
   });
 
   const heldElsewhere = status.control.kind === "human";
@@ -948,6 +980,7 @@ function TerminalView({
   const socket = useRef<WebSocket | null>(null);
   const fit = useRef<(() => void) | null>(null);
   const sessionId = useRef<string | undefined>(undefined);
+  const [hasSession, setHasSession] = useState(false);
   const [pasteOpen, setPasteOpen] = useState(false);
   const [pasteText, setPasteText] = useState("");
   const [confirmEnd, setConfirmEnd] = useState(false);
@@ -960,7 +993,7 @@ function TerminalView({
   }, []);
 
   const { connection, setConnection, error, setError, reconnect, stop } = useReconnecting(
-    async ({ signal, connected, retry, onCleanup }) => {
+    async ({ signal, connected, retry, ended, reportError, onCleanup }) => {
       let client: WebSocket | undefined;
       let emulator: Terminal | undefined;
       let observer: ResizeObserver | undefined;
@@ -984,6 +1017,7 @@ function TerminalView({
       if (signal.aborted || !surface.current) return;
       if (!ticket.sessionId) throw new Error("The terminal did not provide a shell session.");
       sessionId.current = ticket.sessionId;
+      setHasSession(true);
       emulator = new Emulator(terminalOptions);
       terminal.current = emulator;
       const fitting = new FitAddon();
@@ -1014,19 +1048,18 @@ function TerminalView({
           if (message.type === "output" && typeof message.data === "string")
             emulator?.write(message.data);
           else if (message.type === "error")
-            setError(
+            reportError(
               typeof message.message === "string"
                 ? message.message
                 : "The shell reported an error.",
             );
           else if (message.type === "exit") {
             stopped.current = true;
-            setConnection("ended");
-            setError("");
+            ended();
             client?.close();
           }
         } catch {
-          setError("The terminal returned an unreadable response.");
+          reportError("The terminal returned an unreadable response.");
         }
       });
       client.addEventListener("close", () =>
@@ -1083,25 +1116,21 @@ function TerminalView({
   // shell may still be running a program waiting for one key, so text arriving on its own could answer
   // it. Pasting never runs the command: a command with a line break is never offered, and xterm uses
   // bracketed paste when the shell asked for it. Each card opening offers it once.
-  const [offered, setOffered] = useState<{ at: number; command: string } | null>(null);
-  useEffect(() => {
+  const [dismissedOpeningAt, setDismissedOpeningAt] = useState<number | null>(null);
+  const offered = useMemo(() => {
     const command = opening?.command;
-    let valid = typeof command === "string" && command.length >= 1 && command.length <= 500;
-    if (valid && command) {
-      for (let i = 0; i < command.length; i++) {
-        const code = command.charCodeAt(i);
-        if (code < 0x20 || code === 0x7f) {
-          valid = false;
-          break;
-        }
-      }
+    if (!opening || dismissedOpeningAt === opening.at) return null;
+    if (typeof command !== "string" || command.length < 1 || command.length > 500) return null;
+    for (let i = 0; i < command.length; i++) {
+      const code = command.charCodeAt(i);
+      if (code < 0x20 || code === 0x7f) return null;
     }
-    setOffered(valid && command ? { at: opening!.at, command } : null);
-  }, [opening]);
+    return { at: opening.at, command };
+  }, [opening, dismissedOpeningAt]);
   const pasteOffered = () => {
     if (!connected || !offered) return;
     terminal.current?.paste(offered.command);
-    setOffered(null);
+    setDismissedOpeningAt(offered.at);
     terminal.current?.focus();
   };
 
@@ -1133,7 +1162,7 @@ function TerminalView({
           )}
         </div>
         <Button
-          disabled={!sessionId.current || connection === "ended" || ending}
+          disabled={!hasSession || connection === "ended" || ending}
           onClick={() => setConfirmEnd(true)}
         >
           End shell
@@ -1206,7 +1235,7 @@ function TerminalView({
             Check the terminal is at a prompt first. Pasting doesn't run it; you press Enter.
           </small>
           <div className="actions">
-            <Button onClick={() => setOffered(null)}>Dismiss</Button>
+            <Button onClick={() => setDismissedOpeningAt(offered.at)}>Dismiss</Button>
             <Button className="primary" disabled={!connected} onClick={pasteOffered}>
               Paste at prompt
             </Button>

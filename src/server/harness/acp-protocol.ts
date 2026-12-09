@@ -1,0 +1,122 @@
+import { readFile } from "node:fs/promises";
+import { pathToFileURL } from "node:url";
+import { normalizeModelImageMime, sanitizeUsage } from "./driver.js";
+import type { HarnessAttachment, HarnessEvent, HarnessMcpServerSpec } from "./driver.js";
+import { AcpRpcError, acpRecord } from "./json-rpc-stdio.js";
+
+export type AcpObject = Record<string, unknown>;
+
+export const ACP_CANCELLED = { outcome: "cancelled" } as const;
+export const ACP_PROMPT_TIMEOUT_MS = 60 * 60 * 1000;
+
+export function acpRecords(value: unknown): AcpObject[] {
+  return Array.isArray(value) ? value.map(acpRecord).filter((item) => item !== undefined) : [];
+}
+
+export function acpString(value: unknown): string | undefined {
+  return typeof value === "string" ? value : undefined;
+}
+
+export function acpErrorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+export function acpFormatValue(value: unknown): string | undefined {
+  if (value == null) return undefined;
+  return acpString(value) ?? JSON.stringify(value);
+}
+
+export function acpTokenCount(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+}
+
+export function acpMcpServer(server: HarnessMcpServerSpec, driverLabel: string): AcpObject {
+  const pairs = (values?: Record<string, string>) =>
+    Object.entries(values ?? {}).map(([name, value]) => ({ name, value }));
+
+  if (server.transport === "http") {
+    if (!server.url) throw new Error(`${driverLabel} MCP server "${server.name}" requires a URL`);
+    return { type: "http", name: server.name, url: server.url, headers: pairs(server.headers) };
+  }
+  if (!server.command)
+    throw new Error(`${driverLabel} MCP server "${server.name}" requires a command`);
+  return {
+    name: server.name,
+    command: server.command,
+    args: server.args ?? [],
+    env: pairs(server.env),
+  };
+}
+
+export function acpAdvertisedValues(values: unknown): AcpObject[] {
+  return acpRecords(values).flatMap((option) =>
+    Array.isArray(option.options) ? acpRecords(option.options) : [option],
+  );
+}
+
+export function acpFindConfig(
+  options: AcpObject[],
+  category: string,
+  ids: readonly string[],
+): AcpObject | undefined {
+  return options.find(
+    (option) =>
+      typeof option.id === "string" &&
+      (option.type === undefined || option.type === "select") &&
+      (option.category === category || ids.includes(option.id)),
+  );
+}
+
+export function isUnsupportedAcpOption(error: unknown): boolean {
+  return error instanceof AcpRpcError && (error.code === -32601 || error.code === -32602);
+}
+
+export async function acpAttachmentBlock(attachment: HarnessAttachment): Promise<AcpObject> {
+  const imageMime = normalizeModelImageMime(attachment.mime);
+  if (imageMime) {
+    const data = await readFile(attachment.path, "base64");
+    return { type: "image", mimeType: imageMime, data };
+  }
+  return {
+    type: "resource_link",
+    uri: pathToFileURL(attachment.path).href,
+    name: attachment.name,
+    mimeType: attachment.mime,
+  };
+}
+
+export function acpPermissionOutcome(options: AcpObject[], fullPermissions: boolean): AcpObject {
+  const kinds = fullPermissions ? ["allow_once", "allow_always"] : ["reject_once"];
+  const selected = kinds
+    .map((kind) =>
+      options.find((option) => option.kind === kind && typeof option.optionId === "string"),
+    )
+    .find(Boolean);
+  return {
+    outcome: selected ? { outcome: "selected", optionId: selected.optionId } : ACP_CANCELLED,
+  };
+}
+
+export function acpContentTexts(content: unknown): string[] {
+  return acpRecords(content).flatMap((entry) => acpString(acpRecord(entry.content)?.text) ?? []);
+}
+
+export function acpUsageEvent(
+  turnId: string,
+  value: unknown,
+): Extract<HarnessEvent, { type: "usage.reported" }> | undefined {
+  const usage = acpRecord(value);
+  if (!usage) return undefined;
+  const counts = sanitizeUsage({
+    inputTokens: acpTokenCount(usage.inputTokens),
+    outputTokens: acpTokenCount(usage.outputTokens),
+    contextTokens: acpTokenCount(usage.used ?? usage.contextTokens),
+    contextWindow: acpTokenCount(usage.size ?? usage.contextWindow),
+  });
+  if (Object.keys(counts).length === 0) return undefined;
+  return {
+    type: "usage.reported",
+    turnId,
+    ...counts,
+  };
+}

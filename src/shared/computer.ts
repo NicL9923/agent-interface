@@ -51,3 +51,25 @@ export interface ComputerStreamTicket {
   sessionId?: string;
   target?: string;
 }
+
+/**
+ * Narrow display transport contract satisfied by both `ws.WebSocket` and `TcpRfbBridge`.
+ */
+export interface DisplayBridge {
+  readonly readyState: number;
+  readonly bufferedAmount: number;
+  send(data: import("ws").RawData): void;
+  send(data: import("ws").RawData, options: { binary?: boolean }): void;
+  close(code?: number, data?: string | Buffer): void;
+  terminate(): void;
+  pause(): void;
+  resume(): void;
+  on(event: "open", listener: () => void): this;
+  on(event: "message", listener: (data: import("ws").RawData, isBinary: boolean) => void): this;
+  on(event: "error", listener: (error: Error) => void): this;
+  on(event: "close", listener: (code: number, reason: Buffer) => void): this;
+  once(event: "open", listener: () => void): this;
+  once(event: "message", listener: (data: import("ws").RawData, isBinary: boolean) => void): this;
+  once(event: "error", listener: (error: Error) => void): this;
+  once(event: "close", listener: (code: number, reason: Buffer) => void): this;
+}

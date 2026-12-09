@@ -37,6 +37,19 @@ function queueItem({ files, priority, claimedAt, settledAt, error, ...row }: Que
   };
 }
 
+export type QueueAdmission = Pick<
+  QueueItem,
+  "id" | "botId" | "senderId" | "text" | "status" | "conversationVersion"
+> & {
+  runId: string | null;
+};
+
+export type QueueSettlement = {
+  runId: string | null;
+  status: "interrupted" | "completed";
+  at: number;
+};
+
 /** Durable admission and dispatch. SQLite serializes writers across store connections. */
 export class QueueRepository {
   constructor(private readonly database: StoreDatabase) {}
@@ -316,6 +329,25 @@ export class QueueRepository {
       for (const id of notified) this.notify(id);
       return interrupted.length;
     });
+  }
+
+  byRequestId(requestId: string): QueueAdmission | undefined {
+    return this.db
+      .prepare(
+        `SELECT id,bot_id AS botId,sender_id AS senderId,text,status,run_id AS runId,
+          conversation_version AS conversationVersion FROM bot_queue WHERE request_id=?`,
+      )
+      .get(requestId) as QueueAdmission | undefined;
+  }
+
+  latestSettlement(botId: string): QueueSettlement | undefined {
+    return this.db
+      .prepare(
+        `SELECT run_id AS runId, status, settled_at AS at FROM bot_queue
+         WHERE bot_id=? AND status IN ('completed','interrupted')
+         ORDER BY settled_at DESC, rowid DESC LIMIT 1`,
+      )
+      .get(botId) as QueueSettlement | undefined;
   }
 
   forgetBot(botId: string) {

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useInsertionEffect, useMemo, useRef, useState } from "react";
 import { useStableCallback } from "../app/use-stable-callback";
 import { ApiError, request } from "../client-api";
 import type { WebPushSubscription } from "../shared/api";
@@ -75,104 +75,134 @@ const initialState = {
   message: "Checking notifications on this device…",
   error: "",
 };
+type DeviceNotificationState = typeof initialState;
 
 export function useDeviceNotifications(userId?: string, vapid?: string) {
-  const [state, setState] = useState(initialState);
-  const [prompt, setPrompt] = useState(false);
+  const scopeKey = `${userId ?? ""}\0${vapid ?? ""}`;
+  const [scopedState, setScopedState] = useState<{ key: string; value: DeviceNotificationState }>({
+    key: scopeKey,
+    value: initialState,
+  });
+  const state = scopedState.key === scopeKey ? scopedState.value : initialState;
+  const setState = useCallback(
+    (
+      update:
+        | DeviceNotificationState
+        | ((previous: DeviceNotificationState) => DeviceNotificationState),
+    ) =>
+      setScopedState((prev) => {
+        const base = prev.key === scopeKey ? prev.value : initialState;
+        const next = typeof update === "function" ? update(base) : update;
+        return { key: scopeKey, value: next };
+      }),
+    [scopeKey],
+  );
+  const [promptDismissedFor, setPromptDismissedFor] = useState<string | null>(null);
   const user = useRef(userId);
-  user.current = userId;
   const registration = useRef<ServiceWorkerRegistration | undefined>(undefined);
   const busy = useRef(false);
   const readEpoch = useRef(0);
   const latestRefresh = useRef<() => Promise<void>>(async () => {});
-  const refresh = useCallback(async () => {
-    if (!userId || busy.current) return;
-    const epoch = ++readEpoch.current;
-    const current = () => epoch === readEpoch.current && user.current === userId;
-    const issue = environmentIssue(vapid);
-    if (issue) {
-      registration.current = undefined;
-      if (current()) setState({ ...initialState, checking: false, ...issue });
-      return;
-    }
-    setState((previous) => ({ ...previous, checking: true, error: "" }));
-    try {
-      const worker = await navigator.serviceWorker.getRegistration();
-      if (!current()) return;
-      registration.current = worker;
-      if (!worker?.active) {
-        setState({
-          ...initialState,
-          checking: false,
-          message:
-            "Notifications are not ready in this browser yet. Reload the app after installation finishes.",
-        });
+  const probe = useCallback(
+    async (markChecking: boolean) => {
+      if (!userId || busy.current) return;
+      const epoch = ++readEpoch.current;
+      const current = () => epoch === readEpoch.current && user.current === userId;
+      const issue = environmentIssue(vapid);
+      if (issue) {
+        registration.current = undefined;
+        await Promise.resolve();
+        if (current()) setState({ ...initialState, checking: false, ...issue });
         return;
       }
-      const subscription = await worker.pushManager.getSubscription();
-      if (!current()) return;
-      const result = subscription
-        ? await registrationStatus(subscription.endpoint)
-        : { registered: false };
-      if (!current()) return;
-      const enabled =
-        Notification.permission === "granted" && !!subscription && result.registered === true;
-      setState({
-        enabled,
-        blocked: false,
-        checking: false,
-        busy: false,
-        canEnable: true,
-        error: "",
-        message: enabled
-          ? "You'll get alerts here for finished work and requests that need you."
-          : "Turn on to get alerts here for finished work and requests that need you.",
-      });
-    } catch (error) {
-      if (current())
+      if (markChecking) setState((previous) => ({ ...previous, checking: true, error: "" }));
+      try {
+        const worker = await navigator.serviceWorker.getRegistration();
+        if (!current()) return;
+        registration.current = worker;
+        if (!worker?.active) {
+          setState({
+            ...initialState,
+            checking: false,
+            message:
+              "Notifications are not ready in this browser yet. Reload the app after installation finishes.",
+          });
+          return;
+        }
+        const subscription = await worker.pushManager.getSubscription();
+        if (!current()) return;
+        const result = subscription
+          ? await registrationStatus(subscription.endpoint)
+          : { registered: false };
+        if (!current()) return;
+        const enabled =
+          Notification.permission === "granted" && !!subscription && result.registered === true;
         setState({
-          ...initialState,
+          enabled,
+          blocked: false,
           checking: false,
-          error: (error as Error).message,
-          message: "Couldn't check notifications on this device. Retry before changing them.",
+          busy: false,
+          canEnable: true,
+          error: "",
+          message: enabled
+            ? "You'll get alerts here for finished work and requests that need you."
+            : "Turn on to get alerts here for finished work and requests that need you.",
         });
-    }
-  }, [userId, vapid]);
-  latestRefresh.current = refresh;
+      } catch (error) {
+        if (current())
+          setState({
+            ...initialState,
+            checking: false,
+            error: (error as Error).message,
+            message: "Couldn't check notifications on this device. Retry before changing them.",
+          });
+      }
+    },
+    [userId, vapid, setState],
+  );
+  const refresh = useCallback(() => probe(true), [probe]);
+  useInsertionEffect(() => {
+    user.current = userId;
+    latestRefresh.current = refresh;
+  });
   const invalidateReads = useCallback(() => {
     ++readEpoch.current;
   }, []);
   useEffect(() => {
-    setPrompt(false);
     registration.current = undefined;
-    setState(initialState);
-    void refresh();
+    const controller = new AbortController();
+    void Promise.resolve().then(() => {
+      if (!controller.signal.aborted) void probe(false);
+    });
     const visible = () => {
-      if (document.visibilityState !== "hidden") void refresh();
+      if (document.visibilityState !== "hidden") void probe(true);
     };
     window.addEventListener("focus", visible);
     document.addEventListener("visibilitychange", visible);
     navigator.serviceWorker?.addEventListener("controllerchange", visible);
     return () => {
+      controller.abort();
       invalidateReads();
       window.removeEventListener("focus", visible);
       document.removeEventListener("visibilitychange", visible);
       navigator.serviceWorker?.removeEventListener("controllerchange", visible);
     };
-  }, [refresh, invalidateReads]);
-  useEffect(() => {
-    setPrompt(
-      !!userId &&
-        !!vapid &&
-        state.canEnable &&
-        !state.checking &&
-        !state.enabled &&
-        !state.error &&
-        !alreadyPrompted(userId) &&
-        "Notification" in window &&
-        Notification.permission !== "denied",
-    );
-  }, [userId, vapid, state.checking, state.enabled, state.error, state.canEnable]);
+  }, [probe, invalidateReads]);
+  const prompt =
+    promptDismissedFor !== scopeKey &&
+    !!userId &&
+    !!vapid &&
+    state.canEnable &&
+    !state.checking &&
+    !state.enabled &&
+    !state.error &&
+    !alreadyPrompted(userId) &&
+    "Notification" in window &&
+    Notification.permission !== "denied";
+  const setPrompt = useCallback(
+    (show: boolean) => setPromptDismissedFor(show ? null : scopeKey),
+    [scopeKey],
+  );
 
   const enable = useStableCallback(async () => {
     if (!userId || busy.current || !state.canEnable) return;
@@ -312,7 +342,7 @@ export function useDeviceNotifications(userId?: string, vapid?: string) {
   const dismissPrompt = useCallback(() => {
     if (user.current) rememberPrompt(user.current);
     setPrompt(false);
-  }, []);
+  }, [setPrompt]);
   // One object while nothing in it changes, so the memoized transcript skips a keystroke in the composer.
   return useMemo(
     () => ({ ...state, prompt, enable, disable, refresh, dismissPrompt }),

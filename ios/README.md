@@ -45,10 +45,10 @@ iOS-specific behavior:
   for warned models.
 - **Computer & System terminal (`Settings > Computer`):** Renders `/native/computer` and
   `/native/terminal` in nonpersistent web views driven by the app's own keyboard (no autocorrect
-  or smart quotes; one-shot Control, Escape, Tab, arrows, bracketed paste, clipboard menu,
-  trackpad mode, zoom/recenter). Opening the terminal requires a terminal administrator confirmed
-  within the last 2 hours (`/api/auth/native/confirm`; sign-in counts). UI test fixtures:
-  `AGENT_INTERFACE_UI_TERMINAL=1` (plus `AGENT_INTERFACE_UI_TERMINAL_CONFIRMED=1`).
+  or smart quotes; Control, Escape, Tab, arrows, bracketed paste, clipboard menu, trackpad mode,
+  and zoom/recenter). Terminal access follows the 2-hour confirmation rule
+  (`/api/auth/native/confirm`; see [docs/SharedComputer.md](../docs/SharedComputer.md)). UI test
+  fixtures: `AGENT_INTERFACE_UI_TERMINAL=1` (plus `AGENT_INTERFACE_UI_TERMINAL_CONFIRMED=1`).
 - **Haptics:** Single thump on accepted send, soft success on finished reply in open chat, error on
   refusal/failure. A send returning `turn: "none"` keeps the draft, plays no haptic, and shows why;
   a steered send reads as added guidance.
@@ -141,11 +141,12 @@ xcodebuild -project ios/AgentInterface.xcodeproj \
 ### Writing tests that do not race the app
 
 Never sleep a fixed duration before asserting a condition. Unit tests use
-`try await until { condition }` (`Waiting.swift`, 10 s timeout). Fixed sleeps are allowed only to
-prove absence, outlast a timer, or simulate latency, and must carry an `Absence`, `Timer`, or
-`Latency` comment (enforced by `FixedWaitRuleTests`). UI tests use `UITestSupport.swift`
-(`typeWhenFocused`, `tapWhenReady`, `wait(until:)`, `shortcut(_:shows:)`, `canTap` instead of
-`isHittable`, and `labeled` for typographic apostrophes).
+`try await until { condition }` (`ios/AgentInterfaceTests/Waiting.swift`, 10 s timeout). Fixed
+sleeps are allowed only to prove absence, outlast a timer, or simulate latency, and must carry an
+`Absence`, `Timer`, or `Latency` comment (enforced by `FixedWaitRuleTests` inside
+`ios/AgentInterfaceTests/Waiting.swift`). UI tests use `UITestSupport.swift` (`typeWhenFocused`,
+`tapWhenReady`, `wait(until:)`, `shortcut(_:shows:)`, `canTap` instead of `isHittable`, and
+`labeled` for typographic apostrophes).
 
 ## Install on a physical phone
 
@@ -173,7 +174,7 @@ One-time Apple setup:
   Connect ID `6823644380`), then run `prepare` to create/verify all 6 App Store profiles.
 
 To ship a build, bump `CURRENT_PROJECT_VERSION` (and `MARKETING_VERSION` if needed) in
-`ios/tools/generate-project.mjs`, run `node ios/tools/generate-project.mjs`, commit, run the
+`ios/version.json`, run `node ios/tools/generate-project.mjs`, commit, run the
 unfiltered full suite on the Mac mini, and publish:
 
 ```sh
@@ -183,7 +184,7 @@ node .agents/tools/publish-ios.mjs upload VERSION BUILD
 node .agents/tools/publish-ios.mjs distribute VERSION BUILD
 ```
 
-`archive` refuses unless `VERSION`/`BUILD` match `generate-project.mjs` and a passing unfiltered
+`archive` refuses unless `VERSION`/`BUILD` match `ios/version.json` and a passing unfiltered
 full-suite receipt exists for the current inputs (recorded in `release.json`; no override).
 Artifacts stay under `/Volumes/DevSSD/scratch/wildbots-testflight`. Never auto-retry an uncertain
 upload. `distribute` polls Apple processing for up to 45 minutes (`--no-wait` for one attempt),
@@ -197,5 +198,3 @@ role limited to WildBots). Enable automatic updates in TestFlight; the Update bu
 Apple references: [create an app record](https://developer.apple.com/help/app-store-connect/create-an-app-record/add-a-new-app/),
 [App Groups](https://developer.apple.com/documentation/xcode/configuring-app-groups), and
 [internal testers and build expiry](https://developer.apple.com/help/app-store-connect/test-a-beta-version/add-internal-testers/).
-
-See [Parity.md](Parity.md) for feature scope and acceptance status.

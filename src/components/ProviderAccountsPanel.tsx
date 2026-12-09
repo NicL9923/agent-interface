@@ -31,7 +31,13 @@ function sourceSummary(account: ProviderAccount): string {
   return account.envVar ? `Host env · ${account.envVar}` : "Host environment";
 }
 
-export function ProviderAccountsPanel({ onChanged }: { onChanged?: () => void }) {
+export function ProviderAccountsPanel({
+  userId,
+  onChanged,
+}: {
+  userId?: string;
+  onChanged?: () => void;
+}) {
   const resource = useResource<ProviderAccountsOverview>(routeUrl("GET /provider-accounts", {}), {
     load: (_, signal) => request("GET /provider-accounts", { signal }),
   });
@@ -518,6 +524,7 @@ export function ProviderAccountsPanel({ onChanged }: { onChanged?: () => void })
       )}
       {connectTarget && (
         <ProviderConnectDialog
+          userId={userId}
           harness={connectTarget.harness}
           existingAccount={connectTarget.account}
           onClose={() => setConnectTarget(null)}

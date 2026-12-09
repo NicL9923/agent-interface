@@ -7,13 +7,36 @@
       "skillCountBudget": 40,
       "lastPrunedAt": null
     },
-    "entries": [],
+    "entries": [
+      {
+        "id": "mem_00000000-0000-4000-8000-000000000001",
+        "kind": "memory",
+        "key": "note.prefer-local-seasonal-produce",
+        "content": "Prefer local seasonal produce.",
+        "sourceTaskId": null,
+        "status": "retired",
+        "version": 2,
+        "createdAt": "2026-10-01T12:00:00.003Z",
+        "updatedAt": "2026-10-01T12:00:00.004Z"
+      },
+      {
+        "id": "mem_00000000-0000-4000-8000-000000000002",
+        "kind": "memory",
+        "key": "note.the-household-prefers-vegetarian",
+        "content": "The household prefers vegetarian dinners.",
+        "sourceTaskId": null,
+        "status": "active",
+        "version": 1,
+        "createdAt": "2026-10-01T12:00:00.002Z",
+        "updatedAt": "2026-10-01T12:00:00.002Z"
+      }
+    ],
     "skills": [
       {
-        "id": "skl_00000000-0000-4000-8000-000000000001",
+        "id": "skl_00000000-0000-4000-8000-000000000003",
         "slug": "meal-planning",
         "title": "Meal planning",
-        "description": "Weekly dinner rotation.",
+        "description": "Plan balanced meals.",
         "bodyMarkdown": "# Meal planning\nPlan five vegetarian dinners.",
         "status": "active",
         "version": 1,
@@ -23,9 +46,9 @@
     ],
     "pending": [
       {
-        "id": "srev_00000000-0000-4000-8000-000000000002",
+        "id": "srev_00000000-0000-4000-8000-000000000004",
         "target": "skill",
-        "itemId": "skl_00000000-0000-4000-8000-000000000001",
+        "itemId": "skl_00000000-0000-4000-8000-000000000003",
         "name": "meal-planning",
         "version": 2,
         "action": "update",
@@ -34,18 +57,18 @@
           "status": "active",
           "text": "# Meal planning\nPlan five vegetarian dinners.",
           "title": "Meal planning",
-          "description": "Weekly dinner rotation."
+          "description": "Plan balanced meals."
         },
         "next": {
           "status": "active",
           "text": "# Meal planning\nPlan five vegetarian dinners and check pantry staples.",
           "title": "Meal planning",
-          "description": "Weekly dinner rotation."
+          "description": "Plan balanced meals."
         },
         "reason": "Include pantry check before building the list",
         "sourceTaskId": null,
         "actor": "learning",
-        "createdAt": "2026-10-01T12:00:00.002Z",
+        "createdAt": "2026-10-01T12:00:00.005Z",
         "decidedAt": null,
         "decidedBy": null,
         "undoes": null,

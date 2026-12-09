@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type FormEvent } from "react";
+import { useEffect, useId, useInsertionEffect, useRef, useState, type FormEvent } from "react";
 import { request } from "../client-api";
 import { routeUrl } from "../shared/api";
 import {
@@ -121,12 +121,30 @@ function defaultSourcesFor(harness: NativeHarnessKind): readonly CredentialSourc
   return PROVIDER_METHOD_DEFAULTS[harness].sources;
 }
 
+export function providerFlowStorageKey(userId: string | undefined, target: string): string {
+  return `wildbots:provider-flow:${userId ? `${userId}:` : ""}${target}`;
+}
+
+function readStoredFlow(key: string): ProviderLoginFlow | undefined {
+  try {
+    const saved = sessionStorage.getItem(key);
+    if (!saved) return undefined;
+    const parsed = JSON.parse(saved) as ProviderLoginFlow;
+    return parsed?.flowId && parsed?.status === "pending" ? parsed : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export function ProviderConnectDialog({
+  userId,
   harness: initialHarness,
   existingAccount,
   onClose,
   onConnected,
 }: {
+  /** Signed-in user ID used to scope persisted login flows in sessionStorage. */
+  userId?: string;
   /** Pre-selected harness to connect (e.g. "codex" or "claude-code"). */
   harness?: NativeHarnessKind;
   /** When re-authenticating an existing signed-out `cli_login` account. */
@@ -148,32 +166,36 @@ export function ProviderConnectDialog({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [copyStatus, setCopyStatus] = useState("");
-  const flowStorageKey = `wildbots:provider-flow:${existingAccount?.id ?? harness}`;
-  const [flow, setFlow] = useState<ProviderLoginFlow | undefined>(() => {
-    try {
-      const saved = sessionStorage.getItem(flowStorageKey);
-      if (!saved) return undefined;
-      const parsed = JSON.parse(saved) as ProviderLoginFlow;
-      return parsed?.flowId && parsed?.status === "pending" ? parsed : undefined;
-    } catch {
-      return undefined;
-    }
-  });
+  const flowStorageKey = providerFlowStorageKey(userId, existingAccount?.id ?? harness);
+  const [flow, setFlow] = useState<ProviderLoginFlow | undefined>(() =>
+    readStoredFlow(flowStorageKey),
+  );
   const [retrySignIn, setRetrySignIn] = useState(0);
   const [pendingAccount, setPendingAccount] = useState<ProviderAccount | undefined>(
     existingAccount,
   );
-  const persistFlow = (next: ProviderLoginFlow | undefined) => {
+  const cancellingRef = useRef(false);
+  const persistFlow = (next: ProviderLoginFlow | undefined, key = flowStorageKey) => {
     try {
       if (next && next.status === "pending") {
-        sessionStorage.setItem(flowStorageKey, JSON.stringify(next));
+        sessionStorage.setItem(key, JSON.stringify(next));
       } else {
-        sessionStorage.removeItem(flowStorageKey);
+        sessionStorage.removeItem(key);
       }
-    } catch {}
+    } catch {
+      /* Ignore sessionStorage unavailability in restricted browsing contexts. */
+    }
   };
   const onConnectedRef = useRef(onConnected);
-  onConnectedRef.current = onConnected;
+  useInsertionEffect(() => {
+    onConnectedRef.current = onConnected;
+  });
+
+  const switchHarness = (nextHarness: NativeHarnessKind) => {
+    setHarness(nextHarness);
+    setFlow(readStoredFlow(providerFlowStorageKey(userId, existingAccount?.id ?? nextHarness)));
+    setPendingAccount(existingAccount);
+  };
 
   useEffect(() => {
     const controller = new AbortController();
@@ -191,6 +213,10 @@ export function ProviderConnectDialog({
           result.methods[0]?.harness ??
           "codex";
         setHarness(targetHarness);
+        setFlow(
+          readStoredFlow(providerFlowStorageKey(userId, existingAccount?.id ?? targetHarness)),
+        );
+        setPendingAccount(existingAccount);
       })
       .catch((cause: Error) => {
         if (!controller.signal.aborted) setError(cause.message);
@@ -199,7 +225,7 @@ export function ProviderConnectDialog({
         if (!controller.signal.aborted) setLoading(false);
       });
     return () => controller.abort();
-  }, [initialHarness, existingAccount]);
+  }, [initialHarness, existingAccount, userId]);
 
   const method = overview?.methods.find((item) => item.harness === harness);
   const canManageHousehold = overview?.canManageHousehold ?? false;
@@ -359,7 +385,9 @@ export function ProviderConnectDialog({
       });
       setPendingAccount(checked);
       if (checked.state === "connected") {
-        onConnected(checked);
+        persistFlow(undefined);
+        setFlow(undefined);
+        onConnectedRef.current(checked);
       } else {
         setError(
           checked.detail || "Not signed in yet. Finish signing in on the host, then check again.",
@@ -373,7 +401,9 @@ export function ProviderConnectDialog({
   };
 
   const cancelFlow = async () => {
+    if (cancellingRef.current) return;
     if (!flow) return onClose();
+    cancellingRef.current = true;
     setBusy(true);
     try {
       await request("DELETE /provider-accounts/flows/:flowId", {
@@ -382,6 +412,7 @@ export function ProviderConnectDialog({
     } catch {
       /* Close even if already settled. */
     } finally {
+      cancellingRef.current = false;
       setBusy(false);
       persistFlow(undefined);
       setFlow(undefined);
@@ -533,7 +564,7 @@ export function ProviderConnectDialog({
                   disabled={busy}
                   onChange={(event) => {
                     const next = event.target.value as NativeHarnessKind;
-                    setHarness(next);
+                    switchHarness(next);
                     setLabel("");
                     setApiKey("");
                     setEnvVar("");

@@ -79,15 +79,11 @@ struct ComputerView: View {
   @Environment(AppStore.self) private var store
   @Environment(\.colorScheme) private var scheme
   @Environment(\.openWindow) private var openWindow
-  enum Phase: Equatable { case opening, connected, reconnecting, failed(String) }
   @State private var ticket: DesktopTicket?
   @State private var viewerId: String?
-  @State private var phase: Phase = .opening
-  @State private var attempt = 0
+  @State private var retry = ConnectionRetryMachine()
   @State private var desktop = DesktopControl()
   @State private var error: String?
-  /// Bumped for each attachment, so a late answer for an earlier one changes nothing.
-  @State private var epoch = 0
   @State private var tookOver = false
   @State private var typing = DesktopTyping()
   /// The system keyboard types into the desktop while this viewer has input.
@@ -101,6 +97,7 @@ struct ComputerView: View {
   @State private var info: String?
   private var status: ComputerStatus? { store.computerStatus }
   private var device: String { UIDevice.current.localizedModel }
+  private var phase: ConnectionRetryPhase { retry.phase }
   var body: some View {
     VStack(spacing: 0) {
       toolbar
@@ -149,7 +146,7 @@ struct ComputerView: View {
         let store = store, desktop = desktop
         Task { await desktop.leave(store) }
         // A reconnect still waiting must not fetch tickets for a screen that is gone.
-        epoch += 1
+        retry.cancel()
         keyboard = false
       }
   }
@@ -277,9 +274,9 @@ struct ComputerView: View {
   private var phaseLabel: String {
     switch phase {
     case .opening: "Opening desktop"
-    case .reconnecting: "Reconnecting desktop"
+    case .reconnecting, .waitingRetry: "Reconnecting desktop"
     case .failed: "Desktop connection unavailable"
-    case .connected: ""
+    case .connected, .ended: ""
     }
   }
   private var footer: some View {
@@ -308,12 +305,9 @@ struct ComputerView: View {
   }
   /// Gets a ticket for the viewer page, keeping this screen's viewer identity across reconnects.
   private func attach(fresh: Bool = false) async {
-    epoch += 1
-    let current = epoch
-    if fresh { attempt = 0 }
-    phase = attempt == 0 ? .opening : .reconnecting
+    let current = retry.beginAttach(fresh: fresh)
     let body = viewerId.map { ["viewerId": $0] } ?? [:]
-    switch await store.attempt(current: { epoch == current }, { context -> DesktopTicket in
+    switch await store.attempt(current: { retry.epoch == current }, { context -> DesktopTicket in
       try await context.api.write("/computer/desktop", body)
     }) {
     case .success(let value)?:
@@ -321,47 +315,54 @@ struct ComputerView: View {
       if let id = value.viewerId { viewerId = id }
       if let viewerId { desktop.opened(store, viewerId: viewerId) }
       ticket = value
-      await connectDeadline(value, epoch: current)
-    case .failure(let failure)?: dropped(failure.localizedDescription, epoch: current)
+      if let wait = DesktopLink.connectWait(value, now: Date()) {
+        retry.armDeadline(
+          wait: wait,
+          epoch: current,
+          reason: "The desktop did not connect in time.",
+          failedSuffix: "Reconnect, or open the computer in Safari."
+        ) {
+          await attach()
+        }
+      }
+    case .failure(let failure)?:
+      retry.handleDrop(
+        .failed(failure.localizedDescription),
+        epoch: current,
+        failedSuffix: "Reconnect, or open the computer in Safari."
+      ) {
+        await attach()
+      }
     case nil: break
-    }
-  }
-  /// A ticket the page has not used before it expires is spent; get another.
-  private func connectDeadline(_ value: DesktopTicket, epoch current: Int) async {
-    guard let wait = DesktopLink.connectWait(value, now: Date()) else { return }
-    // Timer: waits out the ticket's 30-second life before checking it connected.
-    try? await Task.sleep(for: wait)
-    guard !Task.isCancelled, epoch == current, phase != .connected else { return }
-    dropped("The desktop did not connect in time.", epoch: current)
-  }
-  private func dropped(_ reason: String, epoch current: Int) {
-    guard epoch == current else { return }
-    guard let delay = DesktopLink.retryDelay(attempt: attempt) else {
-      phase = .failed(reason + " Reconnect, or open the computer in Safari.")
-      return
-    }
-    attempt += 1
-    phase = .reconnecting
-    Task {
-      // Timer: the reconnect backoff.
-      try? await Task.sleep(for: delay)
-      guard epoch == current else { return }
-      await attach()
     }
   }
   private func received(_ event: DesktopWebView.Event) {
     switch event {
     case .connected:
-      phase = .connected; attempt = 0; error = nil
+      retry.markConnected()
+      error = nil
       // A takeover from the transcript happens once; a failure leaves the person watching with the reason.
       if take && !tookOver {
         tookOver = true
         if !desktop.held && DesktopLink.canTake(status) { Task { await desktop.take(store) } }
       }
     case .zoom(let zoomed): self.zoomed = zoomed
-    case .disconnected(let reason), .failed(let reason):
-      guard phase == .connected || phase == .opening || phase == .reconnecting else { return }
-      dropped(reason ?? "Desktop disconnected. Reconnecting in watch mode.", epoch: epoch)
+    case .disconnected(let reason):
+      retry.handleDrop(
+        .disconnected(reason ?? "Desktop disconnected. Reconnecting in watch mode."),
+        epoch: retry.epoch,
+        failedSuffix: "Reconnect, or open the computer in Safari."
+      ) {
+        await attach()
+      }
+    case .failed(let reason):
+      retry.handleDrop(
+        .failed(reason ?? "Desktop disconnected. Reconnecting in watch mode."),
+        epoch: retry.epoch,
+        failedSuffix: "Reconnect, or open the computer in Safari."
+      ) {
+        await attach()
+      }
     }
   }
 }
@@ -685,18 +686,27 @@ struct ComputerHandoffView: View {
     return nil
   }
   private func decline() {
-    guard let api = store.api, !declining else { return }
+    guard !declining else { return }
     declining = true; error = nil
     let id = request.id
+    let botName = name
     Task {
-      defer { declining = false }
-      do {
-        let path = "/bots/\(botId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? botId)/computer-handoffs/\(id)"
-        let result: ComputerHandoffResult = try await api.write(path, ["decision": "decline", "epoch": handoff.epoch, "sessionId": handoff.sessionId])
-        if result.status == "expired" { error = "This request had already closed. Refresh the conversation to see what happened."; return }
-        SettledRequests.shared.remember(botId: botId, requestId: id, text: "You chose Not now. \(name) will continue without it.")
+      let path = "/bots/\(APIClient.component(botId))/computer-handoffs/\(APIClient.component(id))"
+      switch await store.attempt(busy: $declining, { context -> ComputerHandoffResult in
+        try await context.api.write(path, ["decision": "decline", "epoch": handoff.epoch, "sessionId": handoff.sessionId])
+      }) {
+      case .success(let result)?:
+        if result.status == "expired" {
+          error = "This request had already closed. Refresh the conversation to see what happened."
+          return
+        }
+        SettledRequests.shared.remember(botId: botId, requestId: id, text: "You chose Not now. \(botName) will continue without it.")
         await store.refreshConversation()
-      } catch { self.error = "Couldn't reach WildBots. Try Not now again." }
+      case .failure?:
+        error = "Couldn't reach WildBots. Try Not now again."
+      case nil:
+        break
+      }
     }
   }
 }

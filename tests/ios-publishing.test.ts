@@ -227,16 +227,16 @@ describe("iOS publishing fences", () => {
   });
 });
 
-// The generator is the source of the shipped numbers, so the gate reads it as text.
-const generator = (version: string, build: string) =>
-  `MARKETING_VERSION = "${version}"\nCURRENT_PROJECT_VERSION = "${build}"\nLINK_DOMAIN = "x"\n`;
+// ios/version.json is the source of the shipped numbers, read by both the generator and the gate.
+const versionJson = (version: string, build: string) =>
+  JSON.stringify({ MARKETING_VERSION: version, CURRENT_PROJECT_VERSION: build }, null, 2) + "\n";
 const repoFiles =
   (version = "1.0", build = "27") =>
   (_path: string) =>
-    generator(version, build);
+    versionJson(version, build);
 
 describe("iOS archive gate: the repository decides the release", () => {
-  it("reads the version and build the real generator holds, so a reformat there fails here and not at release time", () => {
+  it("reads the version and build ios/version.json holds, so a malformed edit fails here and not at release time", () => {
     const release = repositoryRelease(root);
     expect(release.version).toMatch(/^\d+\.\d+/);
     expect(Number.isInteger(release.build) && release.build > 0).toBe(true);
@@ -249,7 +249,7 @@ describe("iOS archive gate: the repository decides the release", () => {
     });
     for (const typed of [28, 26]) {
       expect(() => requireRepositoryRelease(root, "1.0", typed, repoFiles())).toThrow(
-        `BUILD ${typed} does not match CURRENT_PROJECT_VERSION 27 in ios/tools/generate-project.mjs`,
+        `BUILD ${typed} does not match CURRENT_PROJECT_VERSION 27 in ios/version.json`,
       );
     }
   });
@@ -260,12 +260,13 @@ describe("iOS archive gate: the repository decides the release", () => {
     );
   });
 
-  it("refuses a generator it cannot read the release from, rather than guessing", () => {
+  it("refuses an unreadable ios/version.json rather than guessing", () => {
     for (const text of [
-      'MARKETING_VERSION = "1.0"\n',
-      'CURRENT_PROJECT_VERSION = "27"\n',
-      generator("1.0", "twenty-seven"),
-      generator("1.0", "0"),
+      "not json",
+      JSON.stringify({ MARKETING_VERSION: "1.0" }),
+      JSON.stringify({ CURRENT_PROJECT_VERSION: "27" }),
+      versionJson("1.0", "twenty-seven"),
+      versionJson("1.0", "0"),
     ]) {
       expect(() => repositoryRelease(root, () => text)).toThrow(
         "no readable MARKETING_VERSION and CURRENT_PROJECT_VERSION",
@@ -315,6 +316,7 @@ describe("Xcode project sync guard", () => {
     try {
       const iosRoot = join(directory, "ios");
       mkdirSync(join(iosRoot, "AgentInterface"), { recursive: true });
+      writeFileSync(join(iosRoot, "version.json"), versionJson("1.0", "48"));
       writeFileSync(join(iosRoot, "AgentInterface/App.swift"), "struct App {}\n");
       writeProject(iosRoot);
       expect(checkProjectSync(iosRoot)).toEqual({ ok: true, staleFiles: [] });
@@ -369,6 +371,7 @@ describe("Xcode project sync guard", () => {
       mkdirSync(join(iosRoot, "AgentInterface"), { recursive: true });
       const generatorScript = join(iosRoot, "tools/generate-project.mjs");
       copyFileSync(join(root, "ios/tools/generate-project.mjs"), generatorScript);
+      writeFileSync(join(iosRoot, "version.json"), versionJson("1.0", "48"));
       writeFileSync(join(iosRoot, "AgentInterface/App.swift"), "struct App {}\n");
 
       const generated = spawnSync(process.execPath, [generatorScript], {
@@ -500,14 +503,9 @@ describe("publish-ios archive refuses before it touches the host, credentials or
         "ios-validation-state.mjs",
       ])
         copyFileSync(join(root, ".agents/tools", name), join(directory, ".agents/tools", name));
-      const patchedGenerator = readFileSync(join(root, "ios/tools/generate-project.mjs"), "utf8")
-        .replace(/const MARKETING_VERSION = "[^"]+";/, 'const MARKETING_VERSION = "1.0";')
-        .replace(
-          /const CURRENT_PROJECT_VERSION = "[^"]+";/,
-          `const CURRENT_PROJECT_VERSION = "${held}";`,
-        );
       const generatorScript = join(directory, "ios/tools/generate-project.mjs");
-      writeFileSync(generatorScript, patchedGenerator);
+      copyFileSync(join(root, "ios/tools/generate-project.mjs"), generatorScript);
+      writeFileSync(join(directory, "ios/version.json"), versionJson("1.0", held));
       writeFileSync(join(directory, "ios/Input.swift"), "source");
       if (generate) {
         const genResult = spawnSync(process.execPath, [generatorScript], {

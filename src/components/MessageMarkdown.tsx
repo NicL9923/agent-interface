@@ -7,7 +7,6 @@ import {
   memo,
   useContext,
   useEffect,
-  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -21,6 +20,7 @@ import { ReplyCards } from "./ReplyCards";
 import { parseInlineDocument } from "../shared/inline-ui";
 import { InlineUi } from "./InlineUi";
 import { tableRows, tableToCsv, tableToMarkdown } from "./table-export";
+import { useCachedMap } from "../app/render-cache";
 import { Icon } from "./Icon";
 import { Shimmer } from "./Shimmer";
 import { ImageLightbox } from "./ImageLightbox";
@@ -682,27 +682,23 @@ type Parsed = { props: MessageMarkdownProps; pieces: ReplyPiece[] };
  * selection in them, as it did when each block was its own memoized component.
  */
 function useParsedBlocks(texts: string[], props: MessageMarkdownProps): Parsed[] {
-  const kept = useRef<Parsed[]>([]);
   const { botId, messageId, userId, unavailable, inlineUi, live, breaks, readOnlyCards } = props;
-  const parsed = texts.map((text, index) => {
-    const block = {
-      text,
-      botId,
-      messageId,
-      userId,
-      unavailable,
-      inlineUi,
-      live,
-      breaks,
-      readOnlyCards,
-    };
-    const old = kept.current[index];
-    return old && sameBlock(old.props, block) ? old : { props: block, pieces: parseBlock(block) };
-  });
-  useLayoutEffect(() => {
-    kept.current = parsed;
-  });
-  return parsed;
+  const blocks = texts.map((text) => ({
+    text,
+    botId,
+    messageId,
+    userId,
+    unavailable,
+    inlineUi,
+    live,
+    breaks,
+    readOnlyCards,
+  }));
+  return useCachedMap(
+    blocks,
+    (old, block) => sameBlock(old.props, block),
+    (block) => ({ props: block, pieces: parseBlock(block) }),
+  );
 }
 
 /**
@@ -874,9 +870,9 @@ export const ReplyMarkdown = memo(function ReplyMarkdown({
   live,
   ...props
 }: MessageMarkdownProps & ReplyStyle & { live: boolean }) {
-  const wasLive = useRef(live);
-  if (live) wasLive.current = true;
-  if (!wasLive.current) return <MessageMarkdown {...props} />;
+  const [wasLive, setWasLive] = useState(live);
+  if (live && !wasLive) setWasLive(true);
+  if (!wasLive && !live) return <MessageMarkdown {...props} />;
   return (
     <>
       <StreamingMarkdown {...props} live={live} />

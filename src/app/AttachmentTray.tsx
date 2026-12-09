@@ -1,11 +1,14 @@
 import { Dialog } from "../components/ui/dialog";
 import { Button } from "../components/ui/button";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import type { FileRef } from "../shared/types";
 import { formatBytes, MAX_UPLOAD_BYTES } from "../shared/uploads";
 import { Icon } from "../components/Icon";
 import type { LocalUpload } from "./storage";
 import { cn } from "../lib/utils";
+
+const isUploadRetryableFailure = (item: LocalUpload) =>
+  item.status === "failed" || (item.status === "uploaded" && item.attachState === "attach_failed");
 
 type Preview = { name: string; url: string; size?: number };
 const kindLabel = (name: string, mime: string) =>
@@ -45,11 +48,8 @@ export function AttachmentTray({
     [...attachments.map(urlOf), ...uploads.map((item) => item.preview)].includes(opened.url)
       ? opened
       : null;
-  useEffect(() => {
-    if (opened && !preview) setPreview(null);
-  }, [opened, preview]);
   if (!attachments.length && !uploads.length) return null;
-  const failed = uploads.filter((item) => item.status === "failed");
+  const failed = uploads.filter(isUploadRetryableFailure);
   const busy = uploads.length - failed.length;
   return (
     <div className="attachment-tray mt-[-2px] mb-2.5">
@@ -84,39 +84,42 @@ export function AttachmentTray({
             />
           );
         })}
-        {uploads.map((item) => (
-          <AttachmentChip
-            key={item.id}
-            name={item.file.name}
-            mime={item.file.type}
-            url={item.preview}
-            meta={
-              item.status === "failed"
-                ? "Didn't upload"
-                : item.status === "queued"
-                  ? "Waiting…"
-                  : item.status === "preparing"
-                    ? "Preparing…"
-                    : item.status === "processing"
-                      ? "Finishing…"
-                      : `Uploading ${Math.round(item.progress * 100)}%`
-            }
-            upload={item}
-            onOpen={
-              item.preview
-                ? () =>
-                    setPreview({ name: item.file.name, url: item.preview!, size: item.file.size })
-                : undefined
-            }
-            onRetry={item.status === "failed" ? () => onRetry(item.id) : undefined}
-            onRemove={() => onCancel(item.id)}
-            removeLabel={
-              item.status === "failed"
-                ? `Remove ${item.file.name}`
-                : `Cancel uploading ${item.file.name}`
-            }
-          />
-        ))}
+        {uploads.map((item) => {
+          const itemFailed = isUploadRetryableFailure(item);
+          return (
+            <AttachmentChip
+              key={item.id}
+              name={item.file.name}
+              mime={item.file.type}
+              url={item.preview}
+              meta={
+                item.status === "failed"
+                  ? "Didn't upload"
+                  : item.status === "uploaded" && item.attachState === "attach_failed"
+                    ? "Didn't attach"
+                    : item.status === "queued"
+                      ? "Waiting…"
+                      : item.status === "preparing"
+                        ? "Preparing…"
+                        : item.status === "processing" || item.status === "uploaded"
+                          ? "Finishing…"
+                          : `Uploading ${Math.round(item.progress * 100)}%`
+              }
+              upload={item}
+              onOpen={
+                item.preview
+                  ? () =>
+                      setPreview({ name: item.file.name, url: item.preview!, size: item.file.size })
+                  : undefined
+              }
+              onRetry={itemFailed ? () => onRetry(item.id) : undefined}
+              onRemove={() => onCancel(item.id)}
+              removeLabel={
+                itemFailed ? `Remove ${item.file.name}` : `Cancel uploading ${item.file.name}`
+              }
+            />
+          );
+        })}
       </ul>
       {failed.map((item) => (
         <p
@@ -126,8 +129,9 @@ export function AttachmentTray({
         >
           <Icon name="alert" size={14} />
           <span>
-            <strong>{item.file.name}</strong> didn't upload. {item.error} Retry or remove it to
-            send.
+            <strong>{item.file.name}</strong>{" "}
+            {item.status === "uploaded" ? "couldn't attach to the draft." : "didn't upload."}{" "}
+            {item.error} Retry or remove it to send.
           </span>
         </p>
       ))}
@@ -161,9 +165,14 @@ function AttachmentChip({
   removeLabel: string;
 }) {
   const image = mime.startsWith("image/") && !!url;
-  const state = upload?.status ?? "ready";
+  const uploadFailed = upload ? isUploadRetryableFailure(upload) : false;
+  const state = uploadFailed ? "failed" : (upload?.status ?? "ready");
   const inProgress =
-    state === "queued" || state === "preparing" || state === "uploading" || state === "processing";
+    state === "queued" ||
+    state === "preparing" ||
+    state === "uploading" ||
+    state === "processing" ||
+    state === "uploaded";
   const thumbClass = cn(
     "attachment-thumb relative grid h-[58px] w-[58px] shrink-0 place-items-center overflow-hidden rounded-[11px] border-0 bg-rail p-0 text-muted-text focus-visible:outline-2 focus-visible:outline-brand focus-visible:outline-offset-2 phone:h-[52px] phone:w-[52px]",
     onOpen &&
@@ -189,7 +198,7 @@ function AttachmentChip({
           </small>
         </span>
       )}
-      {upload && upload.status !== "failed" && (
+      {upload && !uploadFailed && (
         <span
           className={cn(
             "attachment-progress absolute inset-0 grid place-items-center text-brand",
@@ -197,7 +206,9 @@ function AttachmentChip({
           )}
           aria-hidden="true"
         >
-          {upload.status === "processing" || upload.status === "preparing" ? (
+          {upload.status === "processing" ||
+          upload.status === "preparing" ||
+          upload.status === "uploaded" ? (
             <Icon name="spinner" className="spin" size={22} />
           ) : (
             <svg viewBox="0 0 36 36" width={30} height={30}>

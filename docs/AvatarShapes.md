@@ -21,9 +21,11 @@ The 23 Open Bot Avatar definitions come from
 WildBots uses their outlines and eye placement with its own rig so states, hats, glasses, eye
 styles, and conductor work across every shape.
 
-The 13 shapes drawn for this app use the same definition format and pass Open Bot Avatar's
-strict validator (`avatar-validate.ts --strict`). TARS is four slabs mid-stride; Rocky is a rock
-carapace on four legs with a fifth limb raised for a fist bump.
+The 31 shapes drawn for this app include the 18 Classic outlines in
+`src/components/avatar-shapes.ts` and 13 object, creature, and seasonal definitions that use the
+same Open Bot Avatar format and pass its strict validator (`avatar-validate.ts --strict`). TARS is
+four slabs mid-stride; Rocky is a rock carapace on four legs with a fifth limb raised for a fist
+bump.
 
 ## Files
 

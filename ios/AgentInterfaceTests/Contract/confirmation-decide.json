@@ -1,0 +1,28 @@
+{
+  "request": "POST /api/bots/household/confirmations/00000000-0000-4000-8000-000000000001",
+  "response": {
+    "confirmation": {
+      "id": "00000000-0000-4000-8000-000000000001",
+      "botId": "household",
+      "kind": "send_email",
+      "title": "Send grocery order email",
+      "summary": "Send the weekly grocery list to Co-op pickup.",
+      "target": "orders@coop.example.test",
+      "fields": [
+        {
+          "label": "To",
+          "value": "orders@coop.example.test"
+        },
+        {
+          "label": "Subject",
+          "value": "Weekly pickup order"
+        }
+      ],
+      "status": "approved",
+      "decidedBy": "local-one",
+      "decisionNote": "Go ahead",
+      "createdAt": "2026-10-01T12:00:00.000Z",
+      "decidedAt": "2026-10-01T12:00:00.000Z"
+    }
+  }
+}

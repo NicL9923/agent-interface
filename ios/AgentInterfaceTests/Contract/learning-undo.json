@@ -13,19 +13,19 @@
         "status": "active",
         "text": "# Meal planning\nPlan five vegetarian dinners and check pantry staples.",
         "title": "Meal planning",
-        "description": "Weekly dinner rotation."
+        "description": "Plan balanced meals."
       },
       "next": {
         "status": "active",
         "text": "# Meal planning\nPlan five vegetarian dinners.",
         "title": "Meal planning",
-        "description": "Weekly dinner rotation."
+        "description": "Plan balanced meals."
       },
       "reason": "Undid: Include pantry check before building the list",
       "sourceTaskId": null,
       "actor": "user:local-one",
-      "createdAt": "2026-10-01T12:00:00.004Z",
-      "decidedAt": "2026-10-01T12:00:00.004Z",
+      "createdAt": "2026-10-01T12:00:00.009Z",
+      "decidedAt": "2026-10-01T12:00:00.009Z",
       "decidedBy": "user:local-one",
       "undoes": "srev_00000000-0000-4000-8000-000000000003",
       "undoneBy": null
