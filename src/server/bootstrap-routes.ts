@@ -64,8 +64,8 @@ function whole(previous: Preferences, value: Preferences): Preferences {
   // Older clients don't know hidden routine runs; their saves keep this person's list.
   value.hiddenRoutineRuns ??= previous.hiddenRoutineRuns;
   value.mainSuggestionDismissed ??= previous.mainSuggestionDismissed;
-  // The main assistant and its check-ins change only through their own routes, which keep Hermes
-  // matching, so neither an older client nor a stale copy here can change or clear them.
+  // The main assistant and its check-ins change only through their own routes, which keep the
+  // runtime's routines matching, so neither an older client nor a stale copy here can change or clear them.
   value.mainBotId = previous.mainBotId;
   value.checkIns = previous.checkIns;
   value.morningBrief = previous.morningBrief;
@@ -106,12 +106,7 @@ export function installBootstrapRoutes(
     const [read, harnesses] = await Promise.all([
       snapshot.read().then(async (value) => ({
         ...value,
-        bots: await directory.rosterFor(
-          user.id,
-          value.bots,
-          value.capabilities.avatarMetadata.supported,
-          lean,
-        ),
+        bots: await directory.rosterFor(user.id, value.bots, lean),
       })),
       probeHarnesses
         ? probeHarnesses().catch((error: unknown) => {

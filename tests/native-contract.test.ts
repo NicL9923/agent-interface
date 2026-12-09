@@ -719,7 +719,6 @@ const runtime = {
   saveBot: async (_input, id) => structuredClone(bots.find((bot) => bot.id === id) ?? bots[0]),
   deleteBot: async () => {},
   stop: async () => {},
-  setAvatar: async () => {},
   conversation: async (botId) => {
     if (botId === "household") return structuredClone(conversation);
     if (botId === "garden") return structuredClone(gardenConversation);

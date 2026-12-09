@@ -166,7 +166,7 @@ export class HealthMonitor {
     return { ok: required.every((name) => checks[name].status !== "fail"), checks };
   }
   private database(): Check {
-    this.deps.store.db.prepare("SELECT 1").get();
+    this.deps.store.ping();
     return { status: "ok", detail: "Responding" };
   }
   private worker(now: number): Check {

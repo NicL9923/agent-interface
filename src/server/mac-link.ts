@@ -16,7 +16,7 @@ import { rawDataText } from "./raw-data-text.js";
 /**
  * WildBots for Mac: linked Macs that personal assistants can ask to act, unattended when the
  * Mac allows it. The Mac decides what each assistant may do; this server routes requests from
- * the Hermes add-on to the right Mac, refuses early what the Mac's last reported grants would
+ * the WildBots MCP tools to the right Mac, refuses early what the Mac's last reported grants would
  * refuse, and never allows more than they do. See docs/MacLink.md for the protocol.
  */
 export const PROTOCOL = 1;
@@ -348,7 +348,7 @@ export class MacBroker {
     return count;
   }
 
-  /** Answers one request from the Hermes add-on. Never throws for a refusal; refusals are outcomes. */
+  /** Answers one request from the WildBots MCP relay. Never throws for a refusal; refusals are outcomes. */
   async invoke(request: Invocation): Promise<LinkOutcome> {
     const presentation = this.store.presentations.presentation(request.assistantId);
     const owner =
@@ -523,7 +523,7 @@ const describeAbility = (ability: Ability) =>
     screenshot: "take screenshots",
   })[ability];
 
-/** The routes for linking Macs, the Macs' own socket and the Hermes add-on's requests. */
+/** The routes for linking Macs, the Macs' own socket, and the MCP relay broker. */
 export function installMacLink(app: FastifyInstance, config: Config, store: Store) {
   const broker = new MacBroker(store, config, app.log);
   const available = () => config.macLinkKey !== undefined;

@@ -1,7 +1,8 @@
 import { generateKeyPairSync, randomUUID } from "node:crypto";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/server/app.js";
 import { ApnsError, isDeadApnsToken } from "../src/server/apns.js";
@@ -1035,5 +1036,32 @@ describe("Task 4: schema and route/store limit alignment", () => {
       statusCode: 413,
       message: `Audio recordings must be ${formatBytes(MAX_VOICE_BYTES)} or smaller.`,
     });
+  });
+});
+
+describe("Store repository boundary guard", () => {
+  it("forbids direct store.db access outside src/server/store.ts and src/server/store-*.ts", () => {
+    const repoRoot = fileURLToPath(new URL("..", import.meta.url));
+    const srcRoot = join(repoRoot, "src");
+    const violations: string[] = [];
+    const allowed = /^src\/server\/(store\.ts|store-[^/]+\.ts)$/;
+
+    function walk(dir: string) {
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const full = join(dir, entry.name);
+        if (entry.isDirectory()) {
+          walk(full);
+          continue;
+        }
+        if (!/\.[cm]?[jt]sx?$/.test(entry.name)) continue;
+        const rel = relative(repoRoot, full).replace(/\\/g, "/");
+        if (allowed.test(rel)) continue;
+        const content = readFileSync(full, "utf8");
+        if (/\bstore\.db\b/.test(content)) violations.push(rel);
+      }
+    }
+
+    walk(srcRoot);
+    expect(violations).toEqual([]);
   });
 });

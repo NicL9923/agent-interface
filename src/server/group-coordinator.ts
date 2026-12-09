@@ -463,6 +463,52 @@ export class NativeGroupRepository {
             .all(roomId, threadId, threadId, limit);
     return (rows as MessageRow[]).map(readMessage).reverse();
   }
+
+  latestSeq(roomId: string): number {
+    const row = this.db
+      .prepare("SELECT coalesce(max(seq), 0) AS seq FROM native_group_messages WHERE room_id=?")
+      .get(roomId) as { seq: number } | undefined;
+    return row?.seq ?? 0;
+  }
+
+  getRoomContextExtras(roomId: string): { notes: string; routing: "lead" | "everyone" } {
+    const row = this.db
+      .prepare("SELECT value FROM metadata WHERE key=?")
+      .get(`group_context:${roomId}`) as { value: string } | undefined;
+    if (!row) return { notes: "", routing: "lead" };
+    try {
+      const parsed = JSON.parse(row.value) as { notes?: unknown; routing?: unknown };
+      return {
+        notes: typeof parsed.notes === "string" ? parsed.notes : "",
+        routing: parsed.routing === "everyone" ? "everyone" : "lead",
+      };
+    } catch {
+      return { notes: "", routing: "lead" };
+    }
+  }
+
+  setRoomContextExtras(roomId: string, extras: { notes: string; routing: "lead" | "everyone" }) {
+    this.db
+      .prepare(
+        "INSERT INTO metadata(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+      )
+      .run(`group_context:${roomId}`, JSON.stringify(extras));
+  }
+
+  getRecordedSend(roomId: string, requestId: string): string | undefined {
+    const row = this.db
+      .prepare("SELECT value FROM metadata WHERE key=?")
+      .get(`group_send:${roomId}:${requestId}`) as { value: string } | undefined;
+    return row?.value;
+  }
+
+  recordSend(roomId: string, requestId: string, messageId: string) {
+    this.db
+      .prepare(
+        "INSERT INTO metadata(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+      )
+      .run(`group_send:${roomId}:${requestId}`, messageId);
+  }
 }
 
 /** What one bot is asked to do in its turn. */

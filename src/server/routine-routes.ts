@@ -89,7 +89,7 @@ export function installRoutineRoutes(
       routineId || input.contextFrom?.some((ref) => ref !== "self")
         ? await runtime.routines(input.botId)
         : [];
-    // Hermes lets two assistants hold jobs with one ID; this save is for the named assistant's.
+    // Two assistants may hold routines with the same ID; this save is for the named assistant's.
     const previous = routineId
       ? all.find((row) => row.id === routineId && row.botId === input.botId)
       : undefined;
@@ -168,7 +168,7 @@ export function installRoutineRoutes(
       throw httpError(400, "Only you can receive your personal assistant's routine results.", {
         code: "private_recipients",
       });
-    // Checked last, so a refused routine never waits on Hermes's room catalog. Saves run one at a time
+    // Checked last, so a refused routine never waits on the runtime's room catalog. Saves run one at a time
     // with sharing changes, which recheck routine rooms.
     const routine = await serialDelivery(store, async () => {
       // Read again in this turn: a save or sharing change ahead in the queue may have changed its rooms.

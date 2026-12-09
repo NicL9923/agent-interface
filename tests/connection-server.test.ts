@@ -283,55 +283,7 @@ describe("connection recovery API", () => {
     expect(runtime.reconnect).toHaveBeenCalledTimes(2);
   });
 
-  it("keeps native avatar metadata authoritative after external updates and native removal", async () => {
-    const saved: Avatar = {
-      mode: "geometric",
-      shape: "circle",
-      color: "#1084FE",
-      eyes: "oval",
-      accessory: "none",
-    };
-    const external: Avatar = { ...saved, color: "#FF6700", shape: "hex" };
-    let avatar: Avatar | undefined;
-    const setAvatar = vi.fn(async (_id: string, value: Avatar) => {
-      avatar = value;
-    });
-    const { app } = await installation({
-      capabilities: async () =>
-        capabilitiesFixture({ ...capabilities, avatarMetadata: { supported: true } }),
-      listBots: async () => [
-        {
-          id: "shared",
-          name: "Shared",
-          shared: true,
-          model: "test",
-          activity: "idle" as const,
-          avatar,
-        },
-      ],
-      setAvatar,
-    });
-    const headers = await identity(app);
-    expect(
-      (await app.inject({ method: "PUT", url: "/api/bots/shared/avatar", headers, payload: saved }))
-        .statusCode,
-    ).toBe(200);
-    expect(setAvatar).toHaveBeenCalledTimes(1);
-    // External edits show once the shared runtime read, held briefly, has expired.
-    vi.useFakeTimers({ toFake: ["Date"] });
-    avatar = external;
-    vi.setSystemTime(Date.now() + 2000);
-    expect((await app.inject({ url: "/api/bootstrap", headers })).json().bots[0].avatar).toEqual(
-      external,
-    );
-    avatar = undefined;
-    vi.setSystemTime(Date.now() + 2000);
-    expect(
-      (await app.inject({ url: "/api/bootstrap", headers })).json().bots[0].avatar,
-    ).toBeUndefined();
-  });
-
-  it("retains app avatar fallback when native avatar metadata is unsupported", async () => {
+  it("persists assistant avatars in the app presentation store", async () => {
     const avatar: Avatar = {
       mode: "geometric",
       shape: "fox",
@@ -339,11 +291,9 @@ describe("connection recovery API", () => {
       eyes: "round",
       accessory: "hat",
     };
-    const setAvatar = vi.fn();
     const { app } = await installation({
       capabilities: async () =>
         capabilitiesFixture({ ...capabilities, avatarMetadata: { supported: false } }),
-      setAvatar,
     });
     const headers = await identity(app);
     expect(
@@ -356,7 +306,6 @@ describe("connection recovery API", () => {
         })
       ).statusCode,
     ).toBe(200);
-    expect(setAvatar).not.toHaveBeenCalled();
     expect((await app.inject({ url: "/api/bootstrap", headers })).json().bots[0].avatar).toEqual(
       avatar,
     );

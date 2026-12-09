@@ -102,7 +102,7 @@ export async function assertRoutineEditable(
     }
   }
 }
-/** Hermes may change history without a roster preview change, as another client can. A recap is read again after this long. */
+/** The runtime may change history without a roster preview change, as another client can. A recap is read again after this long. */
 const RECAP_MS = 5 * 60_000;
 /**
  * How long Today waits for an assistant's read before answering without it. One long chat's cold read took 8.4 s on
@@ -586,14 +586,14 @@ export async function installExperienceRoutes(
       const row = previous
         ? { botId: previous.botId, id: previous.routineId }
         : await routine(params.id, userId);
-      // A trial delivers like a scheduled run, so its rooms are checked as Hermes has them now, in turn with
+      // A trial delivers like a scheduled run, so its rooms are checked as the runtime has them now, in turn with
       // sharing changes and routine saves.
       const receipt = await serialDelivery(store, async () => {
-        // The same assistant's routine Hermes runs, read again in this turn.
+        // The same assistant's routine the runtime runs, read again in this turn.
         const current = (await runtime.routines(row.botId)).find(
           (other) => other.id === row.id && other.botId === row.botId,
         );
-        // A retried trial whose routine Hermes no longer has, such as a one-shot routine that removed itself,
+        // A retried trial whose routine the runtime no longer has, such as a one-shot routine that removed itself,
         // cannot run again and only reads its receipt. Any other routine the app cannot find is refused.
         if (current || !previous)
           await assertDeliveryPrivate(

@@ -104,10 +104,9 @@ import type {
 
 export type Ok = { ok: true };
 /**
- * What a Stop acts on. Hermes's interrupt reaches the whole session, whatever runs in it: it clears every member's queued
- * messages, denies every pending approval and blocks notification turns until the next prompt. So the web names the run
- * it showed (`runId`), and the server refuses with 409 when nothing runs or another run does. `account` is the iOS Live
- * Activity's: a Stop for another signed-in account is refused.
+ * What a Stop acts on. Interrupting a turn ends the active run and denies pending approvals for it.
+ * The web names the run it showed (`runId`), and the server refuses with 409 when nothing runs or
+ * another run does. `account` is the iOS Live Activity's: a Stop for another signed-in account is refused.
  */
 export interface StopRequest {
   runId?: string;
@@ -150,7 +149,7 @@ export interface MessageRequest {
   attachments?: FileRef[];
   /** The person reviewed the interrupted task and still wants this message sent. */
   reviewedInterruption?: boolean;
-  /** The person reviewed an uncertain receipt and asks the app to check Hermes again. */
+  /** The person reviewed an uncertain receipt and asks the app to check the runtime again. */
   reviewedUncertain?: boolean;
   /** The draft revision this message was written on. */
   draftBaseRevision?: number;
@@ -323,10 +322,9 @@ export interface ApiRoutes {
     body: { modelFavorites: ModelChoice[] };
     response: { modelFavorites: ModelChoice[] };
   };
-  // --- Main assistant: null clears it. ---
+  /** Setting botId to null clears the main assistant. */
   "PUT /preferences/main": { body: { botId: string | null }; response: Preferences };
   "PUT /preferences/check-ins": { body: CheckInSettings; response: Preferences };
-  // --- End main assistant ---
   "GET /models": {
     query: {
       botId?: string;
@@ -398,7 +396,6 @@ export interface ApiRoutes {
   };
   "POST /bots/:id/queue/:itemId/send-now": { response: QueueSendNowResponse };
   "DELETE /bots/:id/queue/:itemId": { response: QueueCancelResponse };
-  // BEGIN memory_skills
   "GET /bots/:id/learning": { response: MemoryOverview };
   "GET /bots/:id/learning/revisions": { response: MemoryRevisionList };
   "PUT /bots/:id/learning/settings": {
@@ -409,7 +406,6 @@ export interface ApiRoutes {
   "POST /bots/:id/learning/proposals/:revisionId/reject": { response: MemoryDecision };
   /** Reverses an applied revision, the latest one for its entry or skill, with a new revision. */
   "POST /bots/:id/learning/revisions/:revisionId/undo": { response: MemoryDecision };
-  // END memory_skills
   "POST /bots/:id/steer": { body: MessageRequest; response: SubmissionReceipt };
   "GET /submissions/:id": { response: SubmissionReceipt };
   /** `answerFormat: "json"` says multi-select answers are JSON arrays; without it they are read as an older client's comma-joined picks. */
@@ -435,12 +431,10 @@ export interface ApiRoutes {
     response: { registered: boolean };
   };
   "POST /push/subscriptions": { body: WebPushSubscription & { deviceId?: string }; response: Ok };
-  // BEGIN device activity
   "PUT /devices/activity": {
     body: { deviceId: string; state: "active" | "inactive"; idleMs?: number };
     response: Ok;
   };
-  // END device activity
   "DELETE /push/subscriptions": { body: { endpoint: string }; response: Ok };
   "POST /push/test": { body: { botId: string }; response: PushTest };
   // The native app's routes. docs/native-api.md is the contract the iOS app decodes.
@@ -468,10 +462,8 @@ export interface ApiRoutes {
   "DELETE /native/live-activity/start": { body: { deviceId: string }; response: Ok };
   "POST /native/push/test": { body: { botId: string }; response: PushTest };
 
-  // --- Voice speech ---
   "POST /bots/:id/voice/speak": { body: { messageId: string }; response: VoicePlayback };
 
-  // --- Computer & terminal requests ---
   "GET /computer": { response: ComputerStatus };
   "POST /computer/desktop": { body: { viewerId?: string }; response: ComputerStreamTicket };
   "POST /computer/control": {
@@ -485,7 +477,6 @@ export interface ApiRoutes {
     response: ComputerHandoffResult;
   };
 
-  // --- Integrations ---
   "GET /integrations": {
     query: { profile: string; refresh?: "1" };
     response: IntegrationCatalog;
@@ -513,7 +504,6 @@ export interface ApiRoutes {
     response: IntegrationFlow;
   };
 
-  // --- Group chats ---
   "GET /groups": { response: GroupCatalog };
   "POST /groups": {
     body: { requestId: string; name: string; botIds: string[] };
@@ -544,7 +534,6 @@ export interface ApiRoutes {
     response: { archived: true };
   };
 
-  // --- Vault & secure requests ---
   "GET /bots/:id/vault": { response: ProfileVault };
   "POST /bots/:id/vault/logins": { body: AddVaultLogin; response: VaultResponse };
   "PATCH /bots/:id/vault/logins/:itemId": { body: UpdateVaultLogin; response: VaultResponse };
@@ -562,7 +551,6 @@ export interface ApiRoutes {
     response: { status: "ok" | "expired" };
   };
 
-  // --- Morning brief, tasks, confirmations, deliverables & topic channels ---
   "PUT /preferences/morning-brief": { body: MorningBriefSettings; response: Preferences };
   "GET /tasks": {
     query: { botId?: string; status?: TaskStatus | "open" };

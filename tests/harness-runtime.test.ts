@@ -81,7 +81,7 @@ class FakeDriver implements HarnessDriver {
   readonly capabilities;
   readonly opened: { spec: HarnessSessionSpec; session: FakeSession }[] = [];
   probeFailure = false;
-  beforeOpen?: () => Promise<void>;
+  beforeOpen?: (spec: HarnessSessionSpec) => Promise<void>;
 
   constructor(
     readonly id: HarnessDriverId,
@@ -115,7 +115,7 @@ class FakeDriver implements HarnessDriver {
   }
 
   async openSession(spec: HarnessSessionSpec) {
-    await this.beforeOpen?.();
+    await this.beforeOpen?.(spec);
     const session = new FakeSession(spec.sessionKey, this.capabilities.nativeSteering);
     this.opened.push({ spec, session });
     return session;
@@ -2352,6 +2352,157 @@ describe("native harness provider accounts", () => {
     });
     // Pi fallback must NOT have been opened with Ada's personal key.
     expect(pi.opened).toHaveLength(0);
+  });
+
+  it("logs structured warnings for background maintenance, metering, and warmSession failures without disrupting turns", async () => {
+    let nowMs = 1_700_000_000_000;
+    const warn = vi.fn();
+    const error = vi.fn();
+    const info = vi.fn();
+    const log = { info, warn, error };
+
+    let failOneShot = false;
+    let failWarm = false;
+    const driver = new FakeDriver("codex", false);
+    driver.beforeOpen = async (spec) => {
+      if (failOneShot && spec.sessionKey.startsWith("maintenance-")) {
+        throw new Error("maintenance model unavailable");
+      }
+      if (failWarm) {
+        throw new Error("warm spawn boom");
+      }
+    };
+
+    const directory = await mkdtemp(join(tmpdir(), "harness-runtime-log-"));
+    const store = new Store(":memory:");
+    const files = fileSigner(store.files.fileKeys());
+    store.accounts.user({ id: "sam", name: "Sam", email: "sam@example.net" });
+    store.managedBots.upsertCredential({
+      id: "codex-subscription",
+      label: "Codex",
+      kind: "subscription",
+      vendor: "openai",
+      ownerId: "sam",
+      osUser: owner,
+      allowedHarnesses: ["codex"],
+    });
+    const runtime = createHarnessRuntime({
+      store,
+      files,
+      workspaceRoot: join(directory, "sandbox"),
+      drivers: { codex: driver },
+      backgroundMaintenance: true,
+      now: () => nowMs,
+      log,
+      onTurnUsage: () => {
+        throw new Error("metering hook exploded");
+      },
+    });
+    cleanups.push(async () => {
+      try {
+        await runtime.close();
+      } finally {
+        store.close();
+        await rm(directory, { recursive: true, force: true });
+      }
+    });
+    const bot = await runtime.saveBot({
+      ...botInput,
+      harness: "codex",
+      ownerId: "sam",
+      credentialId: "codex-subscription",
+    });
+
+    // Seed enough conversational history (>= CHECKPOINT_MIN_NEW_MESSAGES) and active memory
+    // so a completed turn triggers learning review, checkpoint summary, and pruning consolidation.
+    const seededMessages = Array.from({ length: 20 }, (_, idx) => ({
+      id: `seed-${idx}`,
+      role: (idx % 2 === 0 ? "user" : "assistant") as "user" | "assistant",
+      text: `Message ${idx}`,
+      createdAt: new Date(nowMs - (20 - idx) * 1000).toISOString(),
+    }));
+    store.transcripts.appendMessages(bot.id, seededMessages, "harness");
+    store.memory.updateSettings(bot.id, { autoApply: true, lastPrunedAt: 1 });
+    store.memory.proposeMemoryEdit(
+      bot.id,
+      { op: "add", kind: "memory", key: "fact.one", content: "First fact" },
+      { origin: "bot", reason: "Seed fact one" },
+    );
+    store.memory.proposeMemoryEdit(
+      bot.id,
+      { op: "add", kind: "memory", key: "fact.two", content: "Second fact" },
+      { origin: "bot", reason: "Seed fact two" },
+    );
+
+    // 1. Failing warmSession logs a structured warning and repeats are throttled by RepeatFilter.
+    failWarm = true;
+    await runtime.warmSession(bot.id);
+    await runtime.warmSession(bot.id);
+    const warmWarns = warn.mock.calls.filter(([ctx]) => ctx?.stage === "session.warm");
+    expect(warmWarns).toHaveLength(1);
+    expect(warmWarns[0]?.[0]).toMatchObject({
+      botId: bot.id,
+      stage: "session.warm",
+      error: expect.objectContaining({ message: "warm spawn boom" }),
+    });
+    // After 10 minutes, RepeatFilter emits the repeated count.
+    nowMs += 10 * 60_000;
+    await runtime.warmSession(bot.id);
+    const warmWarnsAfterWindow = warn.mock.calls.filter(([ctx]) => ctx?.stage === "session.warm");
+    expect(warmWarnsAfterWindow).toHaveLength(2);
+    expect(warmWarnsAfterWindow[1]?.[0]).toMatchObject({
+      botId: bot.id,
+      stage: "session.warm",
+      repeats: 2,
+    });
+    failWarm = false;
+
+    // 2. Turn completes cleanly even when both store.usage.recordTurnUsage and onTurnUsage throw,
+    // and background maintenance failures are logged with structured { botId, stage, error }.
+    failOneShot = true;
+    const usageSpy = vi.spyOn(store.usage, "recordTurnUsage").mockImplementation(() => {
+      throw new Error("usage table locked");
+    });
+    try {
+      const receipt = await runtime.submit(submission(bot.id, "trigger maintenance"));
+      expect(receipt.status).toBe("accepted");
+      const session = await nextSession(driver, receipt.runId);
+      const turnId = receipt.runId!;
+      session.emit({
+        type: "usage.reported",
+        turnId,
+        inputTokens: 100,
+        outputTokens: 50,
+      });
+      session.emit({ type: "turn.completed", turnId, text: "Done." });
+
+      await vi.waitFor(() => {
+        const stages = new Set(warn.mock.calls.map(([ctx]) => ctx?.stage));
+        expect(stages.has("usage.record")).toBe(true);
+        expect(stages.has("usage.hook")).toBe(true);
+        expect(stages.has("maintenance.learning_review")).toBe(true);
+        expect(stages.has("maintenance.checkpoint_summary")).toBe(true);
+        expect(stages.has("maintenance.pruning_consolidation")).toBe(true);
+      });
+
+      for (const stage of [
+        "usage.record",
+        "usage.hook",
+        "maintenance.learning_review",
+        "maintenance.checkpoint_summary",
+        "maintenance.pruning_consolidation",
+      ]) {
+        const call = warn.mock.calls.find(([ctx]) => ctx?.stage === stage);
+        expect(call?.[0], stage).toMatchObject({
+          botId: bot.id,
+          stage,
+          error: expect.objectContaining({ message: expect.any(String) }),
+        });
+      }
+      expect((await runtime.conversation(bot.id)).activity.state).toBe("idle");
+    } finally {
+      usageSpy.mockRestore();
+    }
   });
 });
 

@@ -11,53 +11,13 @@ const publicMessage = ({
   ...message
 }: TranscriptMessage): Message => message;
 
-/** A `transcript_messages` row, as `TranscriptRepository` reads it for its own pages. */
-type TranscriptMessageRow = {
-  seq: number;
-  message_id: string;
-  run_id: string | null;
-  role: Message["role"];
-  text: string;
-  reasoning: string | null;
-  tool_name: string | null;
-  tool_call_json: string | null;
-  files_json: string | null;
-  sender_id: string | null;
-  sender_name: string | null;
-  origin_json: string | null;
-  steered: number | null;
-  interim: number | null;
-  created_at: string | null;
-  updated_at: number;
-  source_runtime: string;
-  source_row_id: string | null;
-};
-
-function messageFromTranscriptRow(row: TranscriptMessageRow): Message {
-  return {
-    id: row.message_id,
-    role: row.role,
-    text: row.text,
-    ...(row.run_id === null ? {} : { runId: row.run_id }),
-    ...(row.reasoning === null ? {} : { reasoning: row.reasoning }),
-    ...(row.tool_name === null ? {} : { toolName: row.tool_name }),
-    ...(row.tool_call_json === null ? {} : { toolCall: JSON.parse(row.tool_call_json) }),
-    ...(row.files_json === null ? {} : { files: JSON.parse(row.files_json) }),
-    ...(row.sender_id === null ? {} : { sender: { id: row.sender_id, name: row.sender_name! } }),
-    ...(row.origin_json === null ? {} : { origin: JSON.parse(row.origin_json) }),
-    ...(row.steered === null ? {} : { steered: Boolean(row.steered) }),
-    ...(row.interim === null ? {} : { interim: Boolean(row.interim) }),
-    ...(row.created_at === null ? {} : { createdAt: row.created_at }),
-  };
-}
-
 /**
  * Reads a conversation, whole or as a window of turns. A window also returns, as its `context`,
  * every earlier message that carries files, with the provenance (text, origin, sender, tool
  * call) that viewer redaction needs to hide another member's private assistant.
  */
 export function readConversationHistory(
-  store: Pick<Store, "db" | "transcripts">,
+  store: Pick<Store, "transcripts">,
   botId: string,
   options: ConversationOptions,
 ) {
@@ -90,31 +50,14 @@ export function readConversationHistory(
   }
   const upper = window.before && seq !== undefined ? seq : Number.MAX_SAFE_INTEGER;
   const lower = from ?? upper;
-  const { count } = store.db
-    .prepare(
-      "SELECT count(*) AS count FROM transcript_messages WHERE bot_id=? AND seq>=? AND seq<?",
-    )
-    .get(botId, lower, upper) as { count: number };
+  const count = store.transcripts.countInRange(botId, lower, upper);
   const messages = count
     ? store.transcripts
         .listPage(botId, { limit: count, beforeSeq: upper })
         .messages.map(publicMessage)
     : [];
-  const earlier = (
-    store.db
-      .prepare("SELECT count(*) AS count FROM transcript_messages WHERE bot_id=? AND seq<?")
-      .get(botId, lower) as { count: number }
-  ).count;
-  const context = (
-    store.db
-      .prepare(
-        "SELECT * FROM transcript_messages WHERE bot_id=? AND seq<? AND files_json IS NOT NULL ORDER BY seq",
-      )
-      .all(botId, lower) as TranscriptMessageRow[]
-  ).flatMap((row) => {
-    const message = messageFromTranscriptRow(row);
-    return message.files?.length ? [message] : [];
-  });
+  const earlier = store.transcripts.countBeforeSeq(botId, lower);
+  const context = store.transcripts.listFilesBeforeSeq(botId, lower).map(publicMessage);
   return {
     messages,
     window: {

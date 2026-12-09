@@ -2,7 +2,11 @@ import type { FastifyInstance } from "fastify";
 import { Readable } from "node:stream";
 import { z } from "zod";
 import { SAFE_INLINE_MIME_TYPES } from "../shared/artifacts.js";
-import { interruptionPendingMessage, submissionConflictMessage } from "../shared/errors.js";
+import {
+  interruptionPendingMessage,
+  RuntimeRefusal,
+  submissionConflictMessage,
+} from "../shared/errors.js";
 import {
   filesBefore,
   HISTORY_PAGE_TURNS,
@@ -231,7 +235,7 @@ export function installConversationRoutes(
   // Change notices for one conversation, so open chats refetch instead of polling. Sign-in
   // and assistant access are the conversation read's own hooks; each notice rechecks the session.
   const watchers = new Map<string, Set<(immediate?: boolean) => void>>();
-  // The app's own conversation writes notify at once, before Hermes reports their effect.
+  // The app's own conversation writes notify at once, before the runtime reports their effect.
   const urgentConversationWrites = new Set(
     [
       "requests/:approvalId",
@@ -630,7 +634,7 @@ export function installConversationRoutes(
     if (previous) {
       // Every device derives one ID for retrying a failed turn, so another person, or a client
       // that copied the text differently, follows the request already recorded. Reviewing an
-      // uncertain one sends the recorded request again, as its original sender: Hermes's
+      // uncertain one sends the recorded request again, as its original sender: the runtime's
       // idempotency check covers the sender, so anyone else's copy would be a second message.
       if (
         input.retryOf !== undefined &&
@@ -736,6 +740,13 @@ export function installConversationRoutes(
           "interruption_pending",
         );
         throw httpError(409, interruptionPendingMessage);
+      }
+      if (error instanceof RuntimeRefusal) {
+        store.submissions.receipt(
+          { requestId: input.requestId, status: "rejected", message: error.message },
+          error.code,
+        );
+        throw error;
       }
       return store.submissions.submission(input.requestId)!.receipt;
     }
@@ -940,14 +951,14 @@ export function installConversationRoutes(
         `${safeInline ? "inline" : "attachment"}; filename*=UTF-8''${encodeURIComponent(file.name)}`,
       )
       .type(servedMime);
-    // Fastify drains a HEAD response's stream, so a stalled Hermes read would outlive it.
+    // Fastify drains a HEAD response's stream, so a stalled file stream read would outlive it.
     if (req.method === "HEAD") {
       await file.body.cancel();
       // An empty stream keeps the file's length; an empty payload would report zero.
       return reply.send(Readable.from([]));
     }
     // Stream so one large artifact never sits in this process's memory.
-    // Fastify destroys this when the person disconnects, which cancels the Hermes read.
+    // Fastify destroys this when the person disconnects, which cancels the file read.
     return reply.send(
       Readable.fromWeb(file.body as import("node:stream/web").ReadableStream<Uint8Array>),
     );
@@ -955,7 +966,7 @@ export function installConversationRoutes(
   return {
     /**
      * Sends a spoken Talk request as this person, with the same idempotency, admission and steering as
-     * the chat. A new turn runs on Hermes's voice route.
+     * the chat. A new turn marks the submission as spoken (`voice: true`).
      */
     send: (botId: string, requesterId: string, requestId: string, text: string) =>
       submit({ botId, requesterId }, message.parse({ requestId, text }), false, true),
