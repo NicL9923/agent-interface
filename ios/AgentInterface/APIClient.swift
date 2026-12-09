@@ -286,7 +286,8 @@ extension Data {
   }
   nonisolated static func component(_ value: String) -> String {
     value.addingPercentEncoding(
-      withAllowedCharacters: .alphanumerics.union(CharacterSet(charactersIn: "-_")))!
+      withAllowedCharacters: .alphanumerics.union(CharacterSet(charactersIn: "-_")))
+      ?? Data(value.utf8).map { String(format: "%%%02X", $0) }.joined()
   }
   func url(_ path: String) throws -> URL {
     guard path.hasPrefix("/"), !path.hasPrefix("//"),
@@ -667,8 +668,9 @@ extension Data {
     #if DEBUG
       // URLProtocol may not receive an upload task's body. Preserve the exact multipart bytes
       // only for the invalid-host fixture transport; Release uses the ordinary upload request.
-      if request.url?.host?.hasSuffix(".native-fixture.invalid") == true {
-        let mutable = (request as NSURLRequest).mutableCopy() as! NSMutableURLRequest
+      if request.url?.host?.hasSuffix(".native-fixture.invalid") == true,
+        let mutable = (request as NSURLRequest).mutableCopy() as? NSMutableURLRequest
+      {
         URLProtocol.setProperty(body, forKey: "fixtureUploadBody", in: mutable)
         request = mutable as URLRequest
       }

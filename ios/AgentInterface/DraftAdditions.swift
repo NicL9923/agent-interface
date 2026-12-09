@@ -14,11 +14,12 @@ import Foundation
 /// the operation that made them deliverable has finished, never from inside a property observer:
 /// a discarded send restores its draft first, and held text joins on top.
 struct DraftAddition: Codable, Equatable, Identifiable {
-  enum Source: String, Codable { case ask, reply, share, watch }
+  enum Source: String, Codable { case ask, reply, share, watch, queue }
   var id = UUID()
   var source: Source
   var botId: String
   var text: String
+  var attachments: [FileRef]? = nil
   var scope: String
   var at = Date()
   /// The chat still opens for it, as it does once for an Ask.
@@ -32,16 +33,23 @@ extension AppStore {
   /// Whether additions wait for this assistant: while a send for it is unsettled. A saved send counts
   /// before it is loaded, as on a relaunch whose roster has not answered yet.
   func holdsAdditions(_ botId: String) -> Bool {
-    pendings[botId] != nil || key(.pending, botId).map { UserDefaults.standard.object(forKey: $0) != nil } == true
+    submissions[botId]?.pending != nil || key(.pending, botId).map { UserDefaults.standard.object(forKey: $0) != nil } == true
   }
   /// Whether text waits for this assistant's send to settle, for the composer's note.
   func holdsText(for botId: String) -> Bool { holdsAdditions(botId) && additions.contains { $0.botId == botId } }
-  /// Adds text or an uploaded shared file to the open assistant's draft, unless it holds additions for now.
-  @discardableResult func addShared(text: String = "", file: FileRef? = nil, botId: String) -> Bool {
+  /// Adds text or uploaded files to the open assistant's draft, unless it holds additions for now.
+  @discardableResult func addShared(text: String = "", file: FileRef? = nil, files: [FileRef] = [], botId: String) -> Bool {
     guard selectedBotId == botId, draftReady, !holdsAdditions(botId) else { return false }
     var next = draft
     if !text.isEmpty { next.text += (next.text.isEmpty ? "" : "\n\n") + text }
-    if let file { next.attachments.append(file) }
+    if let file, !next.attachments.contains(where: { $0.id == file.id }) {
+      next.attachments.append(file)
+    }
+    if !files.isEmpty {
+      let missing = files.filter { incoming in !next.attachments.contains { $0.id == incoming.id } }
+      let slots = max(0, UploadRules.maxAttachments - next.attachments.count - uploads.items.filter { $0.botId == botId }.count)
+      next.attachments.append(contentsOf: missing.prefix(slots))
+    }
     updateDraft(next)
     return true
   }
@@ -143,7 +151,11 @@ extension AppStore {
     let now = Date(), saved = savedAdditions()
     if saved.contains(where: { $0.lapsed(at: now) }) { storeAdditions(saved.filter { !$0.lapsed(at: now) }) }
     let ready = Array(savedAdditions().filter { $0.botId == id }.prefix { !$0.opens })
-    guard !ready.isEmpty, addShared(text: ready.map(\.text).joined(separator: "\n\n"), botId: id) else { return }
+    let combinedText = ready.map(\.text).filter { !$0.isEmpty }.joined(separator: "\n\n")
+    let combinedFiles = ready.flatMap { $0.attachments ?? [] }
+    guard !ready.isEmpty, !combinedText.isEmpty || !combinedFiles.isEmpty,
+      addShared(text: combinedText, files: combinedFiles, botId: id)
+    else { return }
     // Saved in this order, the text is never only in memory: the draft, then a receipt for each share,
     // then the queue without them. Stopping between them can add the text twice, never lose it.
     persistDraft()

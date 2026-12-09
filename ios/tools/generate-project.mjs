@@ -9,11 +9,33 @@ import { fileURLToPath } from "node:url";
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
 // One version for the app and every extension: App Store validation rejects extensions whose
-// versions differ from the app's.
-const MARKETING_VERSION = "1.0";
-const CURRENT_PROJECT_VERSION = "48";
+// versions differ from the app's. Read from ios/version.json so version bumps touch data, not code.
 const LINK_DOMAIN = "agentui.wildflowersranch.com";
 const EXTENSIONS = ["AgentInterfaceShare", "AgentInterfaceWidgets", "AgentInterfaceNotifications"];
+
+export function readVersion(iosRoot = ROOT, read = readFileSync) {
+  let parsed;
+  try {
+    parsed = JSON.parse(read(join(iosRoot, "version.json"), "utf8"));
+  } catch {
+    throw new Error(
+      "ios/version.json has no readable MARKETING_VERSION and CURRENT_PROJECT_VERSION",
+    );
+  }
+  const version = parsed?.MARKETING_VERSION;
+  const build = parsed?.CURRENT_PROJECT_VERSION;
+  if (
+    typeof version !== "string" ||
+    version.length === 0 ||
+    typeof build !== "string" ||
+    !/^[1-9][0-9]{0,8}$/.test(build)
+  ) {
+    throw new Error(
+      "ios/version.json has no readable MARKETING_VERSION and CURRENT_PROJECT_VERSION",
+    );
+  }
+  return { MARKETING_VERSION: version, CURRENT_PROJECT_VERSION: build };
+}
 
 function ident(name) {
   return createHash("sha1").update(name).digest("hex").slice(0, 24).toUpperCase();
@@ -31,14 +53,32 @@ function settings(values) {
 
 function swiftFilesIn(dir) {
   try {
-    return readdirSync(dir)
-      .filter((name) => name.endsWith(".swift"))
-      .sort()
-      .map((name) => join(dir, name));
+    const results = [];
+    for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) =>
+      a.name.localeCompare(b.name),
+    )) {
+      if (entry.name.startsWith(".") || entry.name.endsWith(".xcassets")) continue;
+      const full = join(dir, entry.name);
+      if (entry.isDirectory()) {
+        results.push(...swiftFilesIn(full));
+      } else if (entry.isFile() && entry.name.endsWith(".swift")) {
+        results.push(full);
+      }
+    }
+    return results;
   } catch {
     return [];
   }
 }
+
+const SHARED_FOLDERS_BY_TARGET = {
+  AgentInterface: ["Core", "Share", "Notifications", "Snapshots", "Widgets", "Watch"],
+  AgentInterfaceShare: ["Core", "Share"],
+  AgentInterfaceWidgets: ["Core", "Snapshots", "Widgets"],
+  AgentInterfaceNotifications: ["Core", "Notifications"],
+  AgentInterfaceWatch: ["Core", "Watch", "Snapshots"],
+  AgentInterfaceWatchWidgets: ["Core", "Watch", "Snapshots"],
+};
 
 function reference(name, suffix) {
   const ext =
@@ -47,6 +87,7 @@ function reference(name, suffix) {
 }
 
 export function renderProject(iosRoot = ROOT) {
+  const { MARKETING_VERSION, CURRENT_PROJECT_VERSION } = readVersion(iosRoot);
   const objects = new Map();
   const add = (name, content) => {
     const key = ident(name);
@@ -67,67 +108,26 @@ export function renderProject(iosRoot = ROOT) {
     ["AgentInterfaceUITests", "ui"],
   ]) {
     const files = [...swiftFilesIn(join(iosRoot, name))];
-    if (kind === "app") {
-      files.push(...swiftFilesIn(join(iosRoot, "Shared")));
-    } else if (name === "AgentInterfaceShare") {
-      files.push(
-        join(iosRoot, "Shared", "OnDeviceIntelligence.swift"),
-        join(iosRoot, "Shared", "ShareImage.swift"),
-        join(iosRoot, "Shared", "ShareInbox.swift"),
-      );
-    } else if (name === "AgentInterfaceWidgets") {
-      files.push(join(iosRoot, "Shared", "ShareInbox.swift"));
-    } else if (name === "AgentInterfaceNotifications") {
-      files.push(
-        join(iosRoot, "Shared", "NotificationSenders.swift"),
-        join(iosRoot, "Shared", "ShareInbox.swift"),
-      );
-    }
-    // Widget and Live Activity models and views: the app writes and previews what the widgets show.
-    if (name === "AgentInterface" || name === "AgentInterfaceWidgets") {
-      files.push(...swiftFilesIn(join(iosRoot, "Shared", "Widgets")));
-    }
-    // WatchConnectivity wire payload and shared snapshot models for iPhone + Watch companion + Watch Smart Stack.
-    if (
-      name === "AgentInterface" ||
-      name === "AgentInterfaceWatch" ||
-      name === "AgentInterfaceWatchWidgets"
-    ) {
-      files.push(...swiftFilesIn(join(iosRoot, "Shared", "Watch")));
-    }
-    if (kind === "watchApp" || kind === "watchExtension") {
-      files.push(
-        join(iosRoot, "Shared", "ShareInbox.swift"),
-        join(iosRoot, "Shared", "Widgets", "AssistantActivity.swift"),
-        join(iosRoot, "Shared", "Widgets", "WidgetSnapshot.swift"),
-      );
-    }
-    // Notification prefetch: only the app and the notification service extension share the prefetch token and cache.
-    if (name === "AgentInterface" || name === "AgentInterfaceNotifications") {
-      files.push(...swiftFilesIn(join(iosRoot, "Shared", "Notifications")));
-    }
-    // The independently owned contract suite is included before its first write.
-    if (
-      name === "AgentInterfaceTests" &&
-      !files.some((p) => p.endsWith("/NativeContractTests.swift"))
-    ) {
-      files.push(join(iosRoot, name, "NativeContractTests.swift"));
+    for (const folder of SHARED_FOLDERS_BY_TARGET[name] ?? []) {
+      files.push(...swiftFilesIn(join(iosRoot, "Shared", folder)));
     }
 
     const references = [];
     const builds = [];
+    const targetDir = join(iosRoot, name);
     for (const filePath of files) {
-      const fileName = filePath.split("/").pop();
-      const relPath =
-        dirname(filePath) === join(iosRoot, name)
-          ? relative(join(iosRoot, name), filePath)
-          : `../${relative(iosRoot, filePath)}`;
+      const relFromTarget = relative(targetDir, filePath);
+      const relPath = relFromTarget.startsWith("..")
+        ? `../${relative(iosRoot, filePath)}`
+        : relFromTarget;
       const fileRef = add(
-        `ref:${name}/${fileName}`,
+        `ref:${name}/${relFromTarget}`,
         `{isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "${relPath}"; sourceTree = "<group>";}`,
       );
       references.push(fileRef);
-      builds.push(add(`build:${name}/${fileName}`, `{isa = PBXBuildFile; fileRef = ${fileRef};}`));
+      builds.push(
+        add(`build:${name}/${relFromTarget}`, `{isa = PBXBuildFile; fileRef = ${fileRef};}`),
+      );
     }
 
     const isWatch = kind === "watchApp" || kind === "watchExtension";

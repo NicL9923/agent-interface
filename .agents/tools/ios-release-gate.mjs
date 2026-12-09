@@ -3,7 +3,7 @@
 import { readFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
-import { checkProjectSync } from "../../ios/tools/generate-project.mjs";
+import { checkProjectSync, readVersion } from "../../ios/tools/generate-project.mjs";
 
 export const validateCommand =
   "bash .agents/tools/validate-ios.sh SIMULATOR_UUID test --allow-full-suite";
@@ -12,16 +12,11 @@ const fail = (condition, reason) => {
   if (!condition) throw new Error(reason);
 };
 
-// The generator owns the shipped version and build number. The checked-in project is generated from it.
+// ios/version.json owns the shipped version and build number. The checked-in project is generated from it.
 export function repositoryRelease(repo, read = readFileSync) {
-  const generator = read(join(repo, "ios/tools/generate-project.mjs"), "utf8");
-  const field = (name) =>
-    generator.match(new RegExp(`^(?:const )?${name} = "([^"]+)";?$`, "m"))?.[1];
-  const version = field("MARKETING_VERSION"),
-    build = field("CURRENT_PROJECT_VERSION");
-  fail(
-    version && build && /^[1-9][0-9]{0,8}$/.test(build),
-    "ios/tools/generate-project.mjs has no readable MARKETING_VERSION and CURRENT_PROJECT_VERSION",
+  const { MARKETING_VERSION: version, CURRENT_PROJECT_VERSION: build } = readVersion(
+    join(repo, "ios"),
+    read,
   );
   return { version, build: Number(build) };
 }
@@ -31,11 +26,11 @@ export function requireRepositoryRelease(repo, version, build, read, checkSync =
   const expected = repositoryRelease(repo, read);
   fail(
     build === expected.build,
-    `BUILD ${build} does not match CURRENT_PROJECT_VERSION ${expected.build} in ios/tools/generate-project.mjs. Change the number there, regenerate the project, commit, and run a full iOS validation before archiving. Never archive a build number the repository does not hold.`,
+    `BUILD ${build} does not match CURRENT_PROJECT_VERSION ${expected.build} in ios/version.json. Change the number there, regenerate the project, commit, and run a full iOS validation before archiving. Never archive a build number the repository does not hold.`,
   );
   fail(
     version === expected.version,
-    `VERSION ${version} does not match MARKETING_VERSION ${expected.version} in ios/tools/generate-project.mjs. Change it there, regenerate the project, commit, and run a full iOS validation before archiving.`,
+    `VERSION ${version} does not match MARKETING_VERSION ${expected.version} in ios/version.json. Change it there, regenerate the project, commit, and run a full iOS validation before archiving.`,
   );
   const sync = checkSync(join(repo, "ios"));
   fail(

@@ -106,7 +106,7 @@ final class AppStore: NSObject, ASWebAuthenticationPresentationContextProviding 
   internal(set) var replyFiles: [String: [Artifact]] = [:]
   private(set) var draftRevisions: [String: DraftRevision] = [:]
   /// The open assistant's sent messages, shown in the transcript at once while Send keeps spinning
-  /// until Hermes answers, and each kept until Hermes's own copy arrives, as on the web.
+  /// until the runtime answers, and each kept until the runtime's own copy arrives, as on the web.
   private(set) var echoes: [SentEcho] = []
   /// The person's accepted sends, kept in memory after their echo leaves; see `OwnSend`.
   @ObservationIgnored private(set) var ownSends: [OwnSend] = []
@@ -133,19 +133,77 @@ final class AppStore: NSObject, ASWebAuthenticationPresentationContextProviding 
   var focus = FocusChoice.saved()
   var draft = Draft()
   var draftReady = false { didSet { if draftReady && !oldValue { scheduleAdditions() } } }
-  /// Unconfirmed sends, one per assistant, as the web keeps one per assistant.
-  var pendings: [String: PendingSubmission] = [:] { didSet { updateEcho(); scheduleAdditions() } }
+  /// Submission lifecycle per assistant: sending, awaiting confirmation, or settled by a receipt.
+  var submissions: [String: BotSubmission] = [:] { didSet { updateEcho(); scheduleAdditions() } }
+  /// Unconfirmed sends, one per assistant, projected from `submissions`.
+  var pendings: [String: PendingSubmission] {
+    get { submissions.compactMapValues(\.pending) }
+    set {
+      var next = submissions
+      for (id, submission) in newValue {
+        switch next[id] {
+        case .sending(let current) where current.requestId == submission.requestId:
+          next[id] = .sending(submission)
+        case .awaitingConfirmation(_, let receipt):
+          next[id] = .awaitingConfirmation(submission, receipt)
+        default:
+          next[id] = .awaitingConfirmation(submission, nil)
+        }
+      }
+      for id in Array(next.keys) where newValue[id] == nil {
+        switch next[id] {
+        case .sending:
+          next[id] = nil
+        case .awaitingConfirmation(let old, let receipt?):
+          next[id] = .settled(old, receipt)
+        case .awaitingConfirmation(_, nil):
+          next[id] = nil
+        case .settled, nil:
+          break
+        }
+      }
+      submissions = next
+    }
+  }
   /// The open assistant's unconfirmed send. Setting one files it under its own assistant.
   var pending: PendingSubmission? {
-    get { selectedBotId.flatMap { pendings[$0] } }
+    get { selectedBotId.flatMap { submissions[$0]?.pending } }
     set {
       if let newValue { pendings[newValue.botId] = newValue } else if let id = selectedBotId { pendings[id] = nil }
     }
   }
-  /// The latest submission receipt per assistant.
-  var receipts: [String: Receipt] = [:] { didSet { updateEcho() } }
+  /// The latest submission receipt per assistant, projected from `submissions`.
+  var receipts: [String: Receipt] {
+    get { submissions.compactMapValues(\.receipt) }
+    set {
+      var next = submissions
+      for (id, receipt) in newValue {
+        switch next[id] {
+        case .sending(let sub), .awaitingConfirmation(let sub, _):
+          next[id] = .awaitingConfirmation(sub, receipt)
+        case .settled(let sub, _):
+          next[id] = .settled(sub, receipt)
+        case nil:
+          next[id] = .settled(
+            PendingSubmission(requestId: receipt.requestId, botId: id, text: "", attachments: [], reviewedInterruption: false),
+            receipt)
+        }
+      }
+      for id in Array(next.keys) where newValue[id] == nil {
+        switch next[id] {
+        case .awaitingConfirmation(let sub, _):
+          next[id] = .awaitingConfirmation(sub, nil)
+        case .settled:
+          next[id] = nil
+        case .sending, nil:
+          break
+        }
+      }
+      submissions = next
+    }
+  }
   var receipt: Receipt? {
-    get { selectedBotId.flatMap { receipts[$0] } }
+    get { selectedBotId.flatMap { submissions[$0]?.receipt } }
     set { if let id = selectedBotId { receipts[id] = newValue } }
   }
   var error: String? { didSet { if connectionError != nil { connectionError = nil } } }
@@ -165,8 +223,31 @@ final class AppStore: NSObject, ASWebAuthenticationPresentationContextProviding 
   @ObservationIgnored var stayHome = false
   var signingIn = false
   var loading = false
-  var sendingRequests: [String: String] = [:] { didSet { updateEcho() } }
-  var sending: Bool { selectedBotId.map { sendingRequests[$0] != nil } ?? false }
+  var sendingRequests: [String: String] {
+    get { submissions.compactMapValues(\.sendingRequestId) }
+    set {
+      var next = submissions
+      for (id, requestId) in newValue {
+        if let existing = next[id]?.pending {
+          next[id] = .sending(existing)
+        } else {
+          next[id] = .sending(
+            PendingSubmission(requestId: requestId, botId: id, text: "", attachments: [], reviewedInterruption: false))
+        }
+      }
+      for id in Array(next.keys) where newValue[id] == nil {
+        if case .sending(let sub) = next[id] {
+          if sub.text.isEmpty && sub.attachments.isEmpty && !sub.reviewedInterruption {
+            next[id] = nil
+          } else {
+            next[id] = .awaitingConfirmation(sub, nil)
+          }
+        }
+      }
+      submissions = next
+    }
+  }
+  var sending: Bool { selectedBotId.map { submissions[$0]?.isSending == true } ?? false }
   /// Files on their way into drafts; see `AttachmentUploads.swift`.
   let uploads = AttachmentUploads()
   /// True in production app launches (outside unit tests and UI test fixtures/resets) so Frame 0
@@ -224,16 +305,21 @@ final class AppStore: NSObject, ASWebAuthenticationPresentationContextProviding 
     didSet {
       guard deviceOffline != oldValue else { return }
       updateActivity()
-      // Back online: a chat whose read failed reads at once instead of waiting out its retry. Not while
-      // the app is away; returning reads it then.
-      if !deviceOffline, !suspended, chatReadWaits { requestConversationRefresh() }
+      if deviceOffline {
+        cancelDraftRetries()
+      } else if !suspended {
+        // Back online: a chat whose read failed reads at once instead of waiting out its retry,
+        // and dirty drafts retry right away. Not while the app is away; returning handles both then.
+        if chatReadWaits { requestConversationRefresh() }
+        flushDirtyDrafts()
+      }
     }
   }
   /// The household's loss and the open chat's, as the screen shows them; see `AppStore+Outage.swift`.
   internal(set) var appOutage = Outage()
   internal(set) var chatOutage = Outage()
-  /// Whether a bootstrap in this session has answered, and whether one found Hermes connected. A loss
-  /// before Hermes was ever reached is the state, not a blip, so it shows at once.
+  /// Whether a bootstrap in this session has answered, and whether one found the runtime connected. A loss
+  /// before the runtime was ever reached is the state, not a blip, so it shows at once.
   @ObservationIgnored var bootstrapAnswered = false
   @ObservationIgnored var everConnected = false
   /// The next outage deadline the timer waits for, and the timer.
@@ -249,7 +335,7 @@ final class AppStore: NSObject, ASWebAuthenticationPresentationContextProviding 
   @ObservationIgnored var announce: (String) -> Void = { AccessibilityNotification.Announcement($0).post() }
   /// When the roster first came back stale since the last fresh one; see `AppStore.rosterCarry`.
   @ObservationIgnored var staleRosterSince: ContinuousClock.Instant?
-  /// The roster applied last came from the server's cache: Hermes was down, or its roster read failed and
+  /// The roster applied last came from the server's cache: the runtime was down, or its roster read failed and
   /// rows are marked `disconnected`. Such a roster can be stale either way, so nothing is removed for it.
   @ObservationIgnored var rosterFromCache = false
   /// Assistants a cached roster left out, with the row each had last. Home lists what the server lists,
@@ -282,13 +368,14 @@ final class AppStore: NSObject, ASWebAuthenticationPresentationContextProviding 
   /// The account scope whose household stream has sent a `groups` notice: that server pushes catalog changes.
   var groupNoticeScope: String?
   @ObservationIgnored var groupLoadId = UUID()
-  var preferencesSaving = false
-  var preferencesSaveFailed = false
-  var preferencesDraft: Preferences?
-  @ObservationIgnored var preferencesFailureMessage: String?
-  @ObservationIgnored var queuedPreferences: Preferences?
-  /// The chat style choices the person changed that no save has carried yet. Only these go out.
-  @ObservationIgnored var queuedChoices: Set<PreferenceChoice> = []
+  /// Single state machine for preference draft, in-flight save, queued edits, and failures.
+  var preferencesSync: PreferencesSyncState = .clean
+  /// Monotonic epoch bumped on discard/reset so in-flight preference saves cannot resurrect discarded edits.
+  @ObservationIgnored var preferencesEditEpoch = 0
+  var preferencesSaving: Bool { preferencesSync.isSaving }
+  var preferencesSaveFailed: Bool { preferencesSync.hasFailed }
+  var preferencesDraft: Preferences? { preferencesSync.draft }
+  var preferencesFailureMessage: String? { preferencesSync.failureMessage }
   /// Set when the server answered a save without the choice the person made, as one from before it does.
   var preferencesNotice: String?
   /// Orders preference saves against bootstrap reads; see `PreferenceSaveOrder`.
@@ -443,8 +530,8 @@ final class AppStore: NSObject, ASWebAuthenticationPresentationContextProviding 
   }
   /// The open chat's latest read failed.
   var chatReadFailed: Bool { readFailedFor != nil && readFailedFor == selectedBotId }
-  /// The open assistant's activity as the chat acts on it: what Hermes reports, or disconnected once
-  /// the loss is on screen. During a loss's grace period it is still what Hermes last said, and the
+  /// The open assistant's activity as the chat acts on it: what the runtime reports, or disconnected once
+  /// the loss is on screen. During a loss's grace period it is still what the runtime last said, and the
   /// gates read `connected`. Stored, so a streamed reply patch that leaves it unchanged renders
   /// nothing that reads it, such as the composer.
   internal(set) var activity: ActivityState = .disconnected
@@ -543,6 +630,8 @@ final class AppStore: NSObject, ASWebAuthenticationPresentationContextProviding 
   @ObservationIgnored var draftSaveFailures: [String: Int] = [:]
   /// When a failed draft may retry. Until then only a new edit saves it, not a poll.
   @ObservationIgnored var draftRetryAt: [String: ContinuousClock.Instant] = [:]
+  /// Scheduled backoff retry tasks per cached draft, cancelled on suspend, offline, or account reset.
+  @ObservationIgnored var draftRetryTasks: [String: Task<Void, Never>] = [:]
   /// The last edit sequence per cached draft, for the life of the store. A copy adopted from the
   /// server forgets its own, so a new edit never reuses one an older save in flight carries.
   @ObservationIgnored var draftSeqs: [String: Int] = [:]
@@ -594,16 +683,17 @@ final class AppStore: NSObject, ASWebAuthenticationPresentationContextProviding 
 
   // MARK: Derived presentation state
 
-  /// Follows each assistant's submissions and keeps each echo until Hermes's copy replaces it.
+  /// Follows each assistant's submissions and keeps each echo until the runtime's copy replaces it.
   /// Every input it reads calls it when it changes.
   func updateEcho(conversationChanged: Bool = false) {
     let now = Date()
     // Only a conversation on screen is kept current, so only it can retire an echo or anchor one.
     let current = followedBotId == nil ? nil : conversation
     let sender = bootstrap.map { Sender(id: $0.user.id, name: $0.user.name) }
-    // Each echo reads its own chat's send, so leaving a chat before Hermes answers keeps its echo and its record.
-    let (next, sends) = SentEcho.advance(echoes, ownSends, chat: { [pendings, receipts, sendingRequests] id in
-      SentEcho.ChatSend(pending: pendings[id], receipt: receipts[id], sending: sendingRequests[id] != nil)
+    // Each echo reads its own chat's send, so leaving a chat before the runtime answers keeps its echo and its record.
+    let (next, sends) = SentEcho.advance(echoes, ownSends, chat: { [submissions] id in
+      let submission = submissions[id]
+      return SentEcho.ChatSend(pending: submission?.pending, receipt: submission?.receipt, sending: submission?.isSending == true)
     }, open: selectedBotId, conversation: current, sender: sender, now: now)
     if sends != ownSends { ownSends = sends }
     let rows = SentEcho.ownRows(sends, in: conversation)

@@ -109,13 +109,21 @@ extension AppStore {
       draftSaveFailures[localKey] = count
       let delay = Duration.seconds(min(30, pow(2, Double(count - 1))))
       draftRetryAt[localKey] = now() + delay
-      Task {
-        try? await Task.sleep(for: delay)
-        guard currentGeneration == self.generation else { return }
-        self.ensureDraftSaved(botId)
+      draftRetryTasks[localKey]?.cancel()
+      if !suspended && !deviceOffline {
+        draftRetryTasks[localKey] = Task { [weak self] in
+          try? await Task.sleep(for: delay)
+          guard !Task.isCancelled, let self, currentGeneration == self.generation else { return }
+          self.draftRetryTasks[localKey] = nil
+          self.ensureDraftSaved(botId)
+        }
+      } else {
+        draftRetryTasks[localKey] = nil
       }
       throw error
     }
+    draftRetryTasks[localKey]?.cancel()
+    draftRetryTasks[localKey] = nil
     draftSaveFailures[localKey] = nil
     draftRetryAt[localKey] = nil
     guard currentGeneration == generation else { return }
@@ -138,10 +146,33 @@ extension AppStore {
     if !conflict || next?.dirty != true { save(Optional<Bool>.none, key(.recovered, botId)) }
     ensureDraftSaved(botId, retries: retries - 1)
   }
+  /// Cancels all scheduled draft retry tasks, optionally clearing failure counts and backoff deadlines.
+  func cancelDraftRetries(clearBackoff: Bool = false) {
+    for task in draftRetryTasks.values { task.cancel() }
+    draftRetryTasks.removeAll()
+    if clearBackoff {
+      draftSaveFailures.removeAll()
+      draftRetryAt.removeAll()
+    }
+  }
+  /// Retries dirty drafts after returning to the foreground or regaining network connectivity.
+  func flushDirtyDrafts() {
+    guard !suspended, !deviceOffline, api != nil, !sessionExpired else { return }
+    var botIds: Set<String> = []
+    if let id = selectedBotId { botIds.insert(id) }
+    for bot in knownBots { botIds.insert(bot.id) }
+    for botId in botIds.sorted() {
+      guard let localKey = key(.draft, botId) else { continue }
+      draftRetryTasks[localKey]?.cancel()
+      draftRetryTasks[localKey] = nil
+      draftRetryAt[localKey] = nil
+      ensureDraftSaved(botId)
+    }
+  }
   /// The one rule after every response or merge: a copy left unsaved, with no save in flight or
-  /// waiting, saves again.
-  private func ensureDraftSaved(_ botId: String, retries: Int = 3) {
-    guard settled(botId), let localKey = key(.draft, botId) else { return }
+  /// waiting, saves again while the app is active and online.
+  func ensureDraftSaved(_ botId: String, retries: Int = 3) {
+    guard !suspended, !deviceOffline, settled(botId), let localKey = key(.draft, botId) else { return }
     // A failing save retries on its backoff, however often the conversation polls.
     if let retryAt = draftRetryAt[localKey], now() < retryAt { return }
     if selectedBotId == botId && draftReady {
@@ -231,22 +262,46 @@ extension AppStore {
     next.attachments = missing + current.attachments
     return next
   }
-  /// Restores a cancelled queued message into the open composer draft, appending cleanly after
-  /// existing text and attachments up to `UploadRules.maxAttachments`. Returns how many files did
-  /// not fit, or nil when the draft cannot change now (e.g. while a send is in flight).
-  @discardableResult func moveQueuedMessageToDraft(_ item: QueuedMessage) -> Int? {
-    guard let id = selectedBotId, draftReady, !sendingDraft, !sending else { return nil }
+  /// Restores a cancelled queued message into its assistant's draft, appending cleanly after
+  /// existing text and attachments up to `UploadRules.maxAttachments`. When that assistant is no
+  /// longer open, not ready, or currently sending, stages the message durably via `DraftAddition`
+  /// (`hold(_:)`) so the cancelled queued message is never silently lost.
+  @discardableResult func moveQueuedMessageToDraft(
+    _ item: QueuedMessage,
+    botId: String? = nil,
+    scope: String? = nil
+  ) -> Int? {
+    let targetBotId = botId ?? selectedBotId
+    let targetScope = scope ?? self.scope
+    guard let targetBotId else { return nil }
     let files = item.attachments ?? []
-    let missing = files.filter { file in !draft.attachments.contains { $0.id == file.id } }
-    let added = Array(missing.prefix(max(0, attachmentSlots(id))))
-    editComposer { draft in
-      let incoming = item.text
-      if !incoming.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-        let kept = String(draft.text.reversed().drop(while: \.isWhitespace).reversed())
-        draft.text = kept.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? incoming : kept + "\n\n" + incoming
+    let hasText = !item.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    guard hasText || !files.isEmpty else { return 0 }
+    if targetBotId == selectedBotId,
+      targetScope == self.scope,
+      draftReady, !sendingDraft, !sending, !holdsAdditions(targetBotId)
+    {
+      let missing = files.filter { file in !draft.attachments.contains { $0.id == file.id } }
+      let added = Array(missing.prefix(max(0, attachmentSlots(targetBotId))))
+      editComposer { draft in
+        let incoming = item.text
+        if hasText {
+          let kept = String(draft.text.reversed().drop(while: \.isWhitespace).reversed())
+          draft.text = kept.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? incoming : kept + "\n\n" + incoming
+        }
+        draft.attachments += added.filter { file in !draft.attachments.contains { $0.id == file.id } }
       }
-      draft.attachments += added.filter { file in !draft.attachments.contains { $0.id == file.id } }
+      return missing.count - added.count
     }
-    return missing.count - added.count
+    guard let targetScope else { return nil }
+    let staged = hold(
+      DraftAddition(
+        source: .queue,
+        botId: targetBotId,
+        text: item.text,
+        attachments: files.isEmpty ? nil : files,
+        scope: targetScope
+      ))
+    return staged ? 0 : nil
   }
 }

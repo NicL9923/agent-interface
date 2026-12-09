@@ -79,43 +79,86 @@ extension APIClient {
   var items: [QueuedMessage] = []
   var busy = false
   var error: String?
-  /// Reads the queue quietly. A failed read keeps what is shown until the next one.
-  func load(_ api: APIClient, botId: String) async {
+  @ObservationIgnored private(set) var scope: String?
+  @ObservationIgnored private(set) var botId: String?
+  @ObservationIgnored private(set) var generation = 0
+
+  /// Binds the controller to `(scope, botId)`, bumping `generation` and clearing transient state
+  /// whenever either changes so in-flight requests from another chat or account cannot land here.
+  func bind(scope: String?, botId: String) {
+    guard self.scope != scope || self.botId != botId else { return }
+    generation += 1
+    self.scope = scope
+    self.botId = botId
+    items = []
+    error = nil
+    busy = false
+  }
+
+  private func isCurrent(scope: String?, botId: String, generation: Int) -> Bool {
+    !Task.isCancelled && self.generation == generation && self.scope == scope
+      && (self.botId == nil || self.botId == botId)
+  }
+
+  /// Reads the queue quietly. A failed or stale read keeps what is shown until the next one.
+  func load(_ api: APIClient, botId: String, scope: String? = nil) async {
+    let targetScope = scope ?? self.scope
+    let gen = generation
+    guard isCurrent(scope: targetScope, botId: botId, generation: gen) else { return }
     guard let queue = try? await api.queue(botId) else { return }
+    guard isCurrent(scope: targetScope, botId: botId, generation: gen) else { return }
     items = queue.items
   }
+
   /// Runs one change at a time. A 409 means the message already started, so the queue is read again.
-  @discardableResult func change(_ api: APIClient, botId: String, done: String, _ work: () async throws -> BotQueue) async -> Bool {
-    guard !busy else { return false }
+  @discardableResult func change(
+    _ api: APIClient,
+    botId: String,
+    scope: String? = nil,
+    done: String,
+    _ work: () async throws -> BotQueue
+  ) async -> Bool {
+    let targetScope = scope ?? self.scope
+    let gen = generation
+    guard !busy, isCurrent(scope: targetScope, botId: botId, generation: gen) else { return false }
     busy = true; error = nil
-    defer { busy = false }
+    defer { if generation == gen { busy = false } }
     do {
-      items = try await work().items
+      let next = try await work().items
+      guard isCurrent(scope: targetScope, botId: botId, generation: gen) else { return false }
+      items = next
       AccessibilityNotification.Announcement(done).post()
       return true
     } catch let failure as APIError where failure.status == 409 {
+      guard isCurrent(scope: targetScope, botId: botId, generation: gen) else { return false }
       error = Self.started
-      await load(api, botId: botId)
+      await load(api, botId: botId, scope: targetScope)
     } catch {
+      guard isCurrent(scope: targetScope, botId: botId, generation: gen) else { return false }
       self.error = error.localizedDescription
     }
     return false
   }
+
   /// The message to move in front of, or nil for the end, when `index` moves one place.
   func before(moving index: Int, up: Bool) -> String? {
     up ? items[index - 1].id : (index + 2 < items.count ? items[index + 2].id : nil)
   }
+
   /// Cancels every waiting queued message sequentially from back to front. Items that already
   /// started (409) are skipped gracefully so the remaining queue stays accurate.
-  @discardableResult func clearAll(_ api: APIClient, botId: String) async -> Bool {
-    guard !busy, !items.isEmpty else { return false }
+  @discardableResult func clearAll(_ api: APIClient, botId: String, scope: String? = nil) async -> Bool {
+    let targetScope = scope ?? self.scope
+    let gen = generation
+    guard !busy, !items.isEmpty, isCurrent(scope: targetScope, botId: botId, generation: gen) else { return false }
     busy = true; error = nil
-    defer { busy = false }
+    defer { if generation == gen { busy = false } }
     let ids = items.reversed().map(\.id)
     var latest: [QueuedMessage]?
     var cancelled = 0
     var skippedStarted = 0
     for id in ids {
+      guard isCurrent(scope: targetScope, botId: botId, generation: gen) else { return false }
       do {
         latest = try await api.cancelQueued(botId, id).items
         cancelled += 1
@@ -123,12 +166,16 @@ extension APIClient {
         skippedStarted += 1
         continue
       } catch {
-        if let latest { items = latest } else { await load(api, botId: botId) }
+        guard isCurrent(scope: targetScope, botId: botId, generation: gen) else { return false }
+        if let latest { items = latest } else { await load(api, botId: botId, scope: targetScope) }
+        guard isCurrent(scope: targetScope, botId: botId, generation: gen) else { return false }
         self.error = error.localizedDescription
         return false
       }
     }
-    if let latest { items = latest } else { await load(api, botId: botId) }
+    guard isCurrent(scope: targetScope, botId: botId, generation: gen) else { return false }
+    if let latest { items = latest } else { await load(api, botId: botId, scope: targetScope) }
+    guard isCurrent(scope: targetScope, botId: botId, generation: gen) else { return false }
     let announcement = skippedStarted > 0
       ? "Cleared \(cancelled) queued \(cancelled == 1 ? "message" : "messages"). \(skippedStarted) already started."
       : "Cleared all \(cancelled) queued messages."
@@ -157,6 +204,13 @@ struct MessageQueuePanel: View {
     Group {
       if supported && !control.items.isEmpty { panel }
     }
+    .onChange(of: "\(store.scope ?? "")|\(bot.id)", initial: true) { _, _ in
+      control.bind(scope: store.scope, botId: bot.id)
+      editingId = nil
+      draft = ""
+      expandedIds = []
+      confirmClearAll = false
+    }
     // A turn that starts or ends changes the queue, so the read starts over then.
     .task(id: "\(bot.id)|\(store.active)|\(store.scope ?? "")|\(supported)") { await poll() }
     .onChange(of: control.items.count) { _, count in
@@ -164,9 +218,11 @@ struct MessageQueuePanel: View {
     }
   }
   private func poll() async {
+    control.bind(scope: store.scope, botId: bot.id)
     guard supported, let api = store.api else { control.items = []; return }
+    let scope = store.scope
     while !Task.isCancelled {
-      await control.load(api, botId: bot.id)
+      await control.load(api, botId: bot.id, scope: scope)
       guard store.active || !control.items.isEmpty else { return }
       try? await Task.sleep(for: MessageQueueController.pollInterval)
     }
@@ -205,8 +261,9 @@ struct MessageQueuePanel: View {
       ) {
         Button("Clear all", role: .destructive) {
           guard let api = store.api else { return }
+          let targetScope = store.scope, targetBotId = bot.id
           Task {
-            if await control.clearAll(api, botId: bot.id),
+            if await control.clearAll(api, botId: targetBotId, scope: targetScope),
               let editingId, !control.items.contains(where: { $0.id == editingId }) {
               self.editingId = nil
             }
@@ -300,10 +357,11 @@ struct MessageQueuePanel: View {
         Button("Keep original") { editingId = nil }.disabled(control.busy)
         Button("Save") {
           let text = draft
+          let targetScope = store.scope, targetBotId = bot.id
           Task {
             let api = store.api
             guard let api else { return }
-            if await control.change(api, botId: bot.id, done: "Saved the queued message.", { try await api.editQueued(bot.id, item.id, text: text) }) {
+            if await control.change(api, botId: targetBotId, scope: targetScope, done: "Saved the queued message.", { try await api.editQueued(targetBotId, item.id, text: text) }) {
               editingId = nil
             }
           }
@@ -316,17 +374,25 @@ struct MessageQueuePanel: View {
   }
   private func moveToDraft(_ item: QueuedMessage) {
     guard let api = store.api, canMoveToDraft else { return }
+    let targetBotId = bot.id
+    let targetScope = store.scope
     Task {
-      let ok = await control.change(api, botId: bot.id, done: "Moved the queued message to your draft.") {
-        try await api.cancelQueued(bot.id, item.id)
+      var serverCancelled = false
+      let ok = await control.change(api, botId: targetBotId, scope: targetScope, done: "Moved the queued message to your draft.") {
+        let updated = try await api.cancelQueued(targetBotId, item.id)
+        serverCancelled = true
+        return updated
       }
-      guard ok else { return }
-      if let skipped = store.moveQueuedMessageToDraft(item), skipped > 0 {
+      // Once DELETE succeeded on the server, hand off durably even if selection changed or sending started mid-flight.
+      guard ok || serverCancelled else { return }
+      if let skipped = store.moveQueuedMessageToDraft(item, botId: targetBotId, scope: targetScope), skipped > 0 {
         AccessibilityNotification.Announcement(
           "Moved to draft without \(skipped) \(skipped == 1 ? "file" : "files"): a message can carry only \(UploadRules.maxAttachments)."
         ).post()
       }
-      onMoveToDraft?()
+      if store.selectedBotId == targetBotId && store.scope == targetScope {
+        onMoveToDraft?()
+      }
     }
   }
   private func move(_ index: Int, up: Bool) {
@@ -335,6 +401,8 @@ struct MessageQueuePanel: View {
   }
   private func run(_ done: String, _ work: @escaping (APIClient) async throws -> BotQueue) {
     guard let api = store.api else { return }
-    Task { await control.change(api, botId: bot.id, done: done) { try await work(api) } }
+    let targetBotId = bot.id
+    let targetScope = store.scope
+    Task { await control.change(api, botId: targetBotId, scope: targetScope, done: done) { try await work(api) } }
   }
 }

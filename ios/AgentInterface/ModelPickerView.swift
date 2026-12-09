@@ -1,5 +1,45 @@
 import SwiftUI
 
+/// Explicit load state for `ModelCatalogSections`, fenced by a monotonic `generation` so an older
+/// non-refresh load can never overwrite fresher data or clear a newer load's spinner.
+enum CatalogLoadState: Equatable {
+  case idle
+  case loading
+  case refreshing
+  case loaded
+  case failed(String)
+
+  var isLoading: Bool { self == .loading }
+  var isRefreshing: Bool { self == .refreshing }
+  var error: String? {
+    if case .failed(let message) = self { return message }
+    return nil
+  }
+}
+
+struct CatalogLoadTracker: Equatable {
+  private(set) var generation = 0
+  private(set) var state: CatalogLoadState = .idle
+
+  mutating func begin(hasCached: Bool, refresh: Bool) -> Int {
+    generation += 1
+    state = hasCached ? .refreshing : .loading
+    return generation
+  }
+
+  mutating func succeed(generation: Int) -> Bool {
+    guard generation == self.generation else { return false }
+    state = .loaded
+    return true
+  }
+
+  mutating func fail(generation: Int, message: String, hadCached: Bool, wasRefresh: Bool) -> Bool {
+    guard generation == self.generation else { return false }
+    state = (!hadCached || wasRefresh) ? .failed(message) : .loaded
+    return true
+  }
+}
+
 /// Shared searchable catalog for assistant settings and the Advanced composer.
 struct ModelCatalogSections: View {
   var botId: String?
@@ -17,12 +57,13 @@ struct ModelCatalogSections: View {
   @State private var expanded: Set<String> = []
   @State private var activeProvider = "all"
   @State private var search = ""
-  @State private var loading = false
-  @State private var refreshing = false
+  @State private var catalogLoad = CatalogLoadTracker()
   @State private var savingFavorite = false
-  @State private var error: String?
   @State private var favoriteError: String?
   @State private var lastRefreshToken = 0
+  private var loading: Bool { catalogLoad.state.isLoading }
+  private var refreshing: Bool { catalogLoad.state.isRefreshing }
+  private var error: String? { catalogLoad.state.error }
   private var favorites: [ModelChoice] { store.bootstrap?.preferences.modelFavorites ?? [] }
   private var query: String { search.trimmingCharacters(in: .whitespacesAndNewlines) }
   private var searchTerms: [String] { query.lowercased().split(whereSeparator: \.isWhitespace).map(String.init) }
@@ -254,29 +295,24 @@ struct ModelCatalogSections: View {
     let cached = store.cachedModelCatalog(botId: botId, scopeAll: scopeAll, shared: shared)
     if let cached, !refresh {
       applyCatalog(cached)
-      loading = false
-      refreshing = true
-    } else if cached == nil {
-      loading = true
-      refreshing = false
-    } else {
-      refreshing = true
     }
-    error = nil
+    let generation = catalogLoad.begin(hasCached: cached != nil, refresh: refresh)
     let path = store.modelCatalogPath(botId: botId, scopeAll: scopeAll, shared: shared, refresh: refresh)
-    // A stale answer leaves `loading` on for the load that replaced it.
-    switch await store.attempt({ (context) -> ModelCatalog in
+    // A stale answer leaves the newer load's state and data untouched.
+    switch await store.attempt(current: { catalogLoad.generation == generation }, { (context) -> ModelCatalog in
       try await context.api.get(path)
     }) {
     case .success(let catalog)?:
+      guard catalogLoad.succeed(generation: generation) else { return }
       store.setCachedModelCatalog(catalog, botId: botId, scopeAll: scopeAll, shared: shared)
       applyCatalog(catalog)
-      loading = false
-      refreshing = false
     case .failure(let failure)?:
-      if cached == nil || refresh { error = failure.localizedDescription }
-      loading = false
-      refreshing = false
+      _ = catalogLoad.fail(
+        generation: generation,
+        message: failure.localizedDescription,
+        hadCached: cached != nil,
+        wasRefresh: refresh
+      )
     case nil: break
     }
   }
@@ -322,8 +358,10 @@ struct ModelSelectionRow: View {
           providerName = provider?.name
           modelDisplayName = provider?.models.first { $0.id == selection.model }?.name
         }
+        let startedScope = store.scope
         let path = store.modelCatalogPath(botId: botId, scopeAll: false, harness: harnessFilter)
         if let catalog: ModelCatalog = try? await api.get(path) {
+          guard !Task.isCancelled, store.scope == startedScope else { return }
           store.setCachedModelCatalog(catalog, botId: botId, scopeAll: false, harness: harnessFilter)
           let provider = catalog.providers.first { $0.matches(selection, fallbackHarness: selection.harness) }
           providerName = provider?.name
@@ -769,6 +807,7 @@ struct ProviderAccountsView: View {
   }
   @ViewBuilder private func accountRow(_ account: ProviderAccount) -> some View {
     let busy = busyId == account.id
+    let anyBusy = busyId != nil
     VStack(alignment: .leading, spacing: 8) {
       HStack(spacing: 8) {
         ProviderIcon(provider: account.vendor, harness: account.harnesses.first, size: 16).foregroundStyle(.primary)
@@ -797,20 +836,20 @@ struct ProviderAccountsView: View {
           {
             Button("Sign in") {
               connectTarget = ProviderConnectTarget(harness: harness, existingAccount: account)
-            }.buttonStyle(.borderedProminent).disabled(busy)
+            }.buttonStyle(.borderedProminent).disabled(anyBusy)
           }
           if account.source == "cli_login" && account.useHostHome != true && account.state == "connected" {
             Button(busy ? "Signing out…" : "Sign out") { Task { await signOut(account) } }
-              .buttonStyle(.bordered).disabled(busy)
+              .buttonStyle(.bordered).disabled(anyBusy)
           }
           Button("Rename") { renamedLabel = account.label; renamingAccount = account }
-            .buttonStyle(.bordered).disabled(busy)
+            .buttonStyle(.bordered).disabled(anyBusy)
           if account.source == "stored_key" {
             Button("Rotate key") { rotatedKey = ""; rotatingAccount = account }
-              .buttonStyle(.bordered).disabled(busy)
+              .buttonStyle(.bordered).disabled(anyBusy)
           }
           Button("Remove", role: .destructive) { removingAccount = account }
-            .buttonStyle(.bordered).disabled(busy)
+            .buttonStyle(.bordered).disabled(anyBusy)
         }.font(.footnote)
       }
     }.padding(.vertical, 4)
@@ -840,11 +879,12 @@ struct ProviderAccountsView: View {
     refreshing = false
   }
   private func updateProviderCli(_ method: ProviderMethodInfo) async {
+    guard busyId == nil else { return }
     busyId = "cli:\(method.harness)"; error = nil; notice = nil
+    defer { busyId = nil }
     let result: ProviderUpdateResult? = await store.run(error: $error) {
       try await $0.api.write("/provider-accounts/providers/\(APIClient.component(method.harness))/update", EmptyBody(), method: "POST")
     }
-    busyId = nil
     if let result {
       notice = result.message.isEmpty ? "Updated \(method.displayName)." : result.message
       store.clearModelCache()
@@ -855,11 +895,12 @@ struct ProviderAccountsView: View {
     }
   }
   private func signOut(_ account: ProviderAccount) async {
+    guard busyId == nil else { return }
     busyId = account.id; error = nil; notice = nil
+    defer { busyId = nil }
     let result: ProviderAccount? = await store.run(error: $error) {
       try await $0.api.write("/provider-accounts/\(APIClient.component(account.id))/sign-out", EmptyBody(), method: "POST")
     }
-    busyId = nil
     if result != nil {
       notice = "Signed out of \(account.label)."
       store.clearModelCache()
@@ -867,14 +908,15 @@ struct ProviderAccountsView: View {
     }
   }
   private func renameAccount(_ account: ProviderAccount) async {
+    guard busyId == nil else { return }
     let nextLabel = String(renamedLabel.trimmingCharacters(in: .whitespacesAndNewlines).prefix(Harness.maxAccountLabel))
     guard !nextLabel.isEmpty else { return }
     busyId = account.id; error = nil; notice = nil
+    defer { renamedLabel = ""; renamingAccount = nil; busyId = nil }
     struct PatchBody: Encodable { var label: String }
     let result: ProviderAccount? = await store.run(error: $error) {
       try await $0.api.write("/provider-accounts/\(APIClient.component(account.id))", PatchBody(label: nextLabel), method: "PATCH")
     }
-    renamedLabel = ""; renamingAccount = nil; busyId = nil
     if result != nil {
       notice = "Renamed account to \(nextLabel)."
       store.clearModelCache()
@@ -882,14 +924,15 @@ struct ProviderAccountsView: View {
     }
   }
   private func rotateKey(_ account: ProviderAccount) async {
+    guard busyId == nil else { return }
     let key = rotatedKey.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !key.isEmpty else { return }
     busyId = account.id; error = nil; notice = nil
+    defer { rotatedKey = ""; rotatingAccount = nil; busyId = nil }
     struct PatchBody: Encodable { var apiKey: String }
     let result: ProviderAccount? = await store.run(error: $error) {
       try await $0.api.write("/provider-accounts/\(APIClient.component(account.id))", PatchBody(apiKey: key), method: "PATCH")
     }
-    rotatedKey = ""; rotatingAccount = nil; busyId = nil
     if result != nil {
       notice = "Updated API key for \(account.label)."
       store.clearModelCache()
@@ -897,12 +940,13 @@ struct ProviderAccountsView: View {
     }
   }
   private func remove(_ account: ProviderAccount) async {
+    guard busyId == nil else { return }
     busyId = account.id; error = nil; notice = nil
+    defer { removingAccount = nil; busyId = nil }
     struct OkBody: Decodable { var ok: Bool? }
     let result: OkBody? = await store.run(error: $error) {
       try await $0.api.write("/provider-accounts/\(APIClient.component(account.id))", EmptyBody(), method: "DELETE")
     }
-    removingAccount = nil; busyId = nil
     if result != nil {
       notice = "Removed \(account.label)."
       store.clearModelCache()
@@ -915,6 +959,43 @@ private struct ProviderConnectTarget: Identifiable {
   let harness: String
   let existingAccount: ProviderAccount?
   var id: String { "\(harness):\(existingAccount?.id ?? "new")" }
+}
+
+/// Explicit lifecycle for `ProviderConnectSheet`, replacing loose `busy`/`flow`/polling flags so
+/// cancellation, checking, and account-scope changes cannot race with pending flow polls.
+enum ConnectFlowPhase: Equatable {
+  case idle
+  case submitting
+  case polling(ProviderLoginFlow)
+  case checking(ProviderLoginFlow)
+  case cancelling(ProviderLoginFlow)
+  case done
+
+  var isBusy: Bool {
+    switch self {
+    case .submitting, .checking, .cancelling: return true
+    case .idle, .polling, .done: return false
+    }
+  }
+
+  var activeFlow: ProviderLoginFlow? {
+    switch self {
+    case .polling(let flow), .checking(let flow), .cancelling(let flow): return flow
+    case .idle, .submitting, .done: return nil
+    }
+  }
+
+  var pollingFlowId: String? {
+    if case .polling(let flow) = self, flow.status == "pending" { return flow.flowId }
+    return nil
+  }
+
+  func acceptsPollUpdate(for flowId: String) -> Bool {
+    if case .polling(let current) = self {
+      return current.flowId == flowId && current.status == "pending"
+    }
+    return false
+  }
 }
 
 /// Inline connect sheet for hooking up Codex, Claude Code, or API-key providers from iOS.
@@ -932,9 +1013,10 @@ struct ProviderConnectSheet: View {
   @State private var label = ""
   @State private var apiKey = ""
   @State private var envVar = ""
-  @State private var busy = false
+  @State private var phase: ConnectFlowPhase = .idle
   @State private var error: String?
-  @State private var flow: ProviderLoginFlow?
+  private var busy: Bool { phase.isBusy }
+  private var flow: ProviderLoginFlow? { phase.activeFlow }
   private var method: ProviderMethodInfo? { overview?.methods.first { $0.harness == harness } }
   private func safeExternalURL(_ raw: String?) -> URL? {
     guard let raw, let url = URL(string: raw), let scheme = url.scheme?.lowercased() else { return nil }
@@ -1020,22 +1102,26 @@ struct ProviderConnectSheet: View {
           }
         }
         .task { await loadOverview() }
-        .task(id: flow?.flowId) { await pollPendingFlow() }
+        .task(id: "\(store.scope ?? "")|\(phase.pollingFlowId ?? "")") { await pollPendingFlow() }
     }
   }
   private func loadOverview() async {
     overview = await store.run(error: $error) { try await $0.api.get("/provider-accounts") }
-    if let existing = existingAccount, flow == nil {
-      busy = true; error = nil
-      let started: ProviderLoginFlow? = await store.run(busy: $busy, error: $error) {
+    if let existing = existingAccount, phase == .idle {
+      phase = .submitting; error = nil
+      let started: ProviderLoginFlow? = await store.run(error: $error) {
         try await $0.api.write("/provider-accounts/\(APIClient.component(existing.id))/sign-in", EmptyBody(), method: "POST")
       }
+      guard phase == .submitting else { return }
       if let started {
         if started.status == "approved" || started.kind == "connected" {
+          phase = .done
           onConnected(); dismiss()
         } else {
-          flow = started
+          phase = .polling(started)
         }
+      } else {
+        phase = .idle
       }
     }
   }
@@ -1047,7 +1133,8 @@ struct ProviderConnectSheet: View {
     return base
   }
   private func connect() async {
-    busy = true; error = nil
+    guard phase == .idle else { return }
+    phase = .submitting; error = nil
     struct Body: Encodable {
       var harness: String; var source: String; var scope: String
       var label: String?; var apiKey: String?; var envVar: String?; var useHostHome: Bool?
@@ -1068,31 +1155,40 @@ struct ProviderConnectSheet: View {
       envVar: source == "host_env" ? resolvedEnv : nil,
       useHostHome: source == "cli_login" ? useHostHome : nil
     )
-    let result: CreateProviderAccountResponse? = await store.run(busy: $busy, error: $error) {
+    let result: CreateProviderAccountResponse? = await store.run(error: $error) {
       try await $0.api.write("/provider-accounts", body, method: "POST")
     }
     apiKey = ""
+    guard phase == .submitting else { return }
     if let result {
       if let nextFlow = result.flow, nextFlow.status == "pending" {
-        flow = nextFlow
+        phase = .polling(nextFlow)
       } else if result.account.state == "connected" {
+        phase = .done
         onConnected(); dismiss()
       } else {
+        phase = .idle
         error = result.account.detail ?? "Account was saved, but sign-in could not start. Try again."
       }
+    } else {
+      phase = .idle
     }
   }
   private func pollPendingFlow() async {
-    guard let flowId = flow?.flowId, flow?.status == "pending" else { return }
+    guard let flowId = phase.pollingFlowId else { return }
+    let startedScope = store.scope
     while !Task.isCancelled {
       try? await Task.sleep(for: .milliseconds(2500))
-      if Task.isCancelled { return }
-      guard let api = store.api, flow?.flowId == flowId, flow?.status == "pending" else { return }
+      guard !Task.isCancelled, store.scope == startedScope, let api = store.api,
+        phase.acceptsPollUpdate(for: flowId)
+      else { return }
       guard let next: ProviderLoginFlow = try? await api.get("/provider-accounts/flows/\(APIClient.component(flowId))") else { continue }
-      flow = next
+      guard !Task.isCancelled, store.scope == startedScope, phase.acceptsPollUpdate(for: flowId) else { return }
       if next.status == "approved" {
+        phase = .done
         onConnected(); dismiss(); return
       }
+      phase = .polling(next)
       if next.status != "pending" {
         error = next.message
         return
@@ -1100,18 +1196,28 @@ struct ProviderConnectSheet: View {
     }
   }
   private func closeAndCancel() async {
-    if let flowId = flow?.flowId, flow?.status == "pending", let api = store.api {
-      let _: ProviderLoginFlow? = try? await api.write("/provider-accounts/flows/\(APIClient.component(flowId))", EmptyBody(), method: "DELETE")
+    guard !phase.isBusy else { return }
+    if case .polling(let active) = phase, active.status == "pending", let api = store.api {
+      phase = .cancelling(active)
+      let _: ProviderLoginFlow? = try? await api.write("/provider-accounts/flows/\(APIClient.component(active.flowId))", EmptyBody(), method: "DELETE")
     }
+    phase = .done
     dismiss()
   }
   private func check(accountId: String) async {
-    busy = true; error = nil
-    let checked: ProviderAccount? = await store.run(busy: $busy, error: $error) {
+    guard case .polling(let active) = phase else { return }
+    phase = .checking(active); error = nil
+    let checked: ProviderAccount? = await store.run(error: $error) {
       try await $0.api.write("/provider-accounts/\(APIClient.component(accountId))/check", EmptyBody(), method: "POST")
     }
-    if checked?.state == "connected" { onConnected(); dismiss() }
-    else if let detail = checked?.detail { error = detail }
+    guard case .checking = phase else { return }
+    if checked?.state == "connected" {
+      phase = .done
+      onConnected(); dismiss()
+    } else {
+      phase = .polling(active)
+      if let detail = checked?.detail { error = detail }
+    }
   }
 }
 
