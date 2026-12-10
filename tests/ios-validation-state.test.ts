@@ -203,4 +203,71 @@ esac
       "python3",
     );
   });
+
+  it("caps default full-suite workers at 2 on <=24 GiB hosts and keeps 4 on larger hosts", () => {
+    const homeDir = join(tmp, "home");
+    mkdirSync(join(homeDir, ".agents", "tools"), { recursive: true });
+    makeExecutable(
+      join(homeDir, ".agents", "tools", "mac-heavy-lock.sh"),
+      "#!/usr/bin/env bash\nif [ \"$1\" = \"--check-held\" ]; then exit 0; fi\nshift\nexec \"$@\"\n",
+    );
+    const xcbLog = join(tmp, "xcodebuild.log");
+    makeExecutable(
+      join(bin, "xcodebuild"),
+      `#!/usr/bin/env bash
+echo "$*" >> "${xcbLog}"
+if [[ "$*" == *"build-for-testing"* ]]; then
+  dd=""
+  for ((i=1; i<=$#; i++)); do
+    if [ "\${!i}" = "-derivedDataPath" ]; then
+      j=$((i+1))
+      dd="\${!j}"
+    fi
+  done
+  mkdir -p "$dd/Build/Products"
+  echo '<plist version="1.0"><dict></dict></plist>' > "$dd/Build/Products/Test.xctestrun"
+fi
+exit 0
+`,
+    );
+    // Stub patch-xctestrun.mjs so it just copies the stub plist.
+    writeFileSync(
+      join(repo, ".agents", "tools", "patch-xctestrun.mjs"),
+      'import { copyFileSync } from "node:fs"; copyFileSync(process.argv[2], process.argv[3]);\n',
+      "utf8",
+    );
+
+    const runValidate = (extraEnv: NodeJS.ProcessEnv, args: string[] = ["SIM-1", "test", "--allow-full-suite"]) => {
+      writeFileSync(xcbLog, "", "utf8");
+      const res = spawnSync("bash", [join(repo, ".agents/tools/validate-ios.sh"), ...args], {
+        cwd: repo,
+        env: { ...baseEnv, HOME: homeDir, IOS_VALIDATION_FRESH: "1", ...extraEnv },
+        encoding: "utf8",
+      });
+      return { res, log: readFileSync(xcbLog, "utf8") };
+    };
+
+    // 16 GiB host (Mac mini) -> 2 workers
+    const mini = runValidate({ IOS_HOST_MEM_BYTES: String(16 * 1024 ** 3) });
+    expect(mini.res.status, mini.res.stderr).toBe(0);
+    expect(mini.log).toContain("-parallel-testing-worker-count 2");
+
+    // 48 GiB host (MacBook Pro) -> 4 workers
+    const mbp = runValidate({ IOS_HOST_MEM_BYTES: String(48 * 1024 ** 3) });
+    expect(mbp.res.status, mbp.res.stderr).toBe(0);
+    expect(mbp.log).toContain("-parallel-testing-worker-count 4");
+
+    // Explicit override still wins
+    const custom = runValidate({
+      IOS_HOST_MEM_BYTES: String(16 * 1024 ** 3),
+      IOS_FULL_SUITE_WORKERS: "3",
+    });
+    expect(custom.res.status, custom.res.stderr).toBe(0);
+    expect(custom.log).toContain("-parallel-testing-worker-count 3");
+
+    // Invalid override still rejected
+    const bad = runValidate({ IOS_FULL_SUITE_WORKERS: "0" });
+    expect(bad.res.status).toBe(2);
+    expect(bad.res.stderr).toContain("IOS_FULL_SUITE_WORKERS");
+  });
 });
