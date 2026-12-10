@@ -12,6 +12,16 @@ extension AppStore {
       return nil
     } catch { return scope == self.scope ? error.localizedDescription : nil }
   }
+  /// While the server answers from its kept read and asks the providers again, reads again quietly every `interval`,
+  /// at most `limit` times, until it answers with the new one. Refresh still asks the providers directly.
+  func followAccountUsage(every interval: Duration = .milliseconds(2500), limit: Int = 4) async {
+    for _ in 0..<limit {
+      guard accountUsage?.refreshing == true else { return }
+      try? await Task.sleep(for: interval)
+      guard !Task.isCancelled else { return }
+      await refreshAccountUsage()
+    }
+  }
   /// Reads the accounts again once the last read is a minute old, which the server would answer from its own read anyway.
   func refreshAccountUsageIfStale(now: Date = Date()) async {
     if let readAt = accountUsageReadAt, accountUsage != nil, now.timeIntervalSince(readAt) < 60 { return }

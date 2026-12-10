@@ -201,42 +201,53 @@ async function setup(
     ],
   });
 
-  const app = Fastify();
-  apps.push(app);
-  app.addHook("onClose", async () => store.close());
-  await app.register(cookie);
   const origin = "https://usage.example.test";
-  await installAuth(
-    app,
-    store,
-    loadConfig({
-      NODE_ENV: "production",
-      APP_ORIGIN: origin,
-      APP_DATABASE: ":memory:",
-      GOOGLE_CLIENT_ID: "fixture",
-      HOUSEHOLD_EMAILS: "one@example.test,two@example.test",
-    }),
-  );
-  app.setErrorHandler(errorHandler({ production: true }));
-  await installAccountUsageRoutes(app, runtime, store, {
-    now: () => clock,
-    providerAccounts,
-    probeNativeUsage,
-  });
+  /** The route as a server starts it over `store`: a second call is a restart that keeps the database. */
+  const start = async () => {
+    const app = Fastify();
+    if (!apps.length) app.addHook("onClose", async () => store.close());
+    apps.push(app);
+    await app.register(cookie);
+    await installAuth(
+      app,
+      store,
+      loadConfig({
+        NODE_ENV: "production",
+        APP_ORIGIN: origin,
+        APP_DATABASE: ":memory:",
+        GOOGLE_CLIENT_ID: "fixture",
+        HOUSEHOLD_EMAILS: "one@example.test,two@example.test",
+      }),
+    );
+    app.setErrorHandler(errorHandler({ production: true }));
+    await installAccountUsageRoutes(app, runtime, store, {
+      now: () => clock,
+      providerAccounts,
+      probeNativeUsage,
+    });
+    return app;
+  };
+  let app = await start();
   const headers = signIn(store, origin, "one", { email: "one@example.test", csrf: "csrf" });
   const owner = signIn(store, origin, "two", { email: "two@example.test", csrf: "csrf-two" });
   const get = async (query = "", as = headers) =>
     app.inject({ url: `/api/usage/accounts${query}`, headers: as });
 
   return {
-    app,
+    get app() {
+      return app;
+    },
     get,
     headers,
     owner,
     probes,
     probeCalls,
+    store,
     advance: (ms: number) => {
       clock += ms;
+    },
+    restart: async () => {
+      app = await start();
     },
   };
 }
@@ -336,4 +347,139 @@ it("shares an in-flight probe across concurrent callers", async () => {
   });
   await Promise.all([first, second]);
   expect(s.probeCalls.filter((id) => id === "cred-claude")).toHaveLength(1);
+});
+
+/** A probe answer the test settles when it chooses, so a background refresh can be seen running. */
+function held() {
+  let settle!: (value: ProviderUsageProbeResult) => void;
+  const promise = new Promise<ProviderUsageProbeResult>((resolve) => {
+    settle = resolve;
+  });
+  return { promise, settle };
+}
+const weekly = (usedPercent: number): ProviderUsageProbeResult => ({
+  plan: "Pro",
+  windows: [window("Weekly", usedPercent)],
+  details: [],
+  unavailableReason: null,
+  bankedResets: 0,
+});
+type Overview = { accounts: UsageAccount[]; unavailableBots: string[]; refreshing?: boolean };
+const codex = (body: Overview) => body.accounts.find((row) => row.provider === "openai-codex")!;
+
+it("answers a read past its minute at once from the last one while one background read replaces it", async () => {
+  const s = await setup({ probes: { "cred-codex": weekly(40) } });
+  const first = (await s.get()).json() as Overview;
+  expect(first).not.toHaveProperty("refreshing");
+  const firstFetchedAt = codex(first).fetchedAt;
+  const reads = () => s.probeCalls.filter((id) => id === "cred-codex").length;
+
+  s.advance(USAGE_KEPT_MS);
+  const next = held();
+  s.probes["cred-codex"] = next.promise;
+  // The provider has not answered, yet both readers get the last read now, told it is being replaced.
+  const [a, b] = await Promise.all([s.get(), s.get()]);
+  for (const response of [a, b]) {
+    const body = response.json() as Overview;
+    expect(body.refreshing).toBe(true);
+    expect(codex(body).windows[0]?.usedPercent).toBe(40);
+    expect(codex(body).fetchedAt).toBe(firstFetchedAt);
+  }
+  expect(reads()).toBe(2);
+
+  next.settle(weekly(70));
+  await vi.waitFor(async () => {
+    const body = (await s.get()).json() as Overview;
+    expect(body).not.toHaveProperty("refreshing");
+    expect(codex(body).windows[0]?.usedPercent).toBe(70);
+  });
+  expect(reads()).toBe(2);
+});
+
+it("waits for the provider on Refresh rather than answering from an older read", async () => {
+  const s = await setup({ probes: { "cred-codex": weekly(40) } });
+  await s.get();
+  s.advance(USAGE_REFRESH_MS);
+  s.probes["cred-codex"] = weekly(55);
+  const body = (await s.get("?refresh=1")).json() as Overview;
+  expect(body).not.toHaveProperty("refreshing");
+  expect(codex(body).windows[0]?.usedPercent).toBe(55);
+});
+
+it("opens on the kept read after a restart, and asks the provider again only once it is a minute old", async () => {
+  const s = await setup({ probes: { "cred-codex": weekly(40) } });
+  const before = (await s.get()).json() as Overview;
+  const reads = () => s.probeCalls.filter((id) => id === "cred-codex").length;
+  expect(reads()).toBe(1);
+
+  // A restart within the minute answers from the database without asking the provider.
+  s.advance(USAGE_KEPT_MS - 1);
+  await s.restart();
+  const soon = (await s.get()).json() as Overview;
+  expect(soon).not.toHaveProperty("refreshing");
+  expect(codex(soon).windows).toEqual(codex(before).windows);
+  expect(codex(soon).fetchedAt).toBe(codex(before).fetchedAt);
+  expect(reads()).toBe(1);
+
+  // A restart later answers from it at once and replaces it in the background.
+  s.advance(1);
+  await s.restart();
+  const next = held();
+  s.probes["cred-codex"] = next.promise;
+  const later = (await s.get()).json() as Overview;
+  expect(later.refreshing).toBe(true);
+  expect(codex(later).windows[0]?.usedPercent).toBe(40);
+  expect(reads()).toBe(2);
+  next.settle(weekly(80));
+  await vi.waitFor(async () =>
+    expect(codex((await s.get()).json() as Overview).windows[0]?.usedPercent).toBe(80),
+  );
+  // The new read is the one kept for the next restart.
+  await s.restart();
+  expect(codex((await s.get()).json() as Overview).windows[0]?.usedPercent).toBe(80);
+  expect(reads()).toBe(2);
+});
+
+it("never keeps a failed read across a restart, so it cannot replace the last good one", async () => {
+  const s = await setup({ probes: { "cred-codex": weekly(40) } });
+  await s.get();
+  s.advance(USAGE_KEPT_MS);
+  s.probes["cred-codex"] = { ...weekly(0), windows: [], transient: true };
+  // The stale good read answers; the background read fails.
+  expect(codex((await s.get()).json() as Overview).windows[0]?.usedPercent).toBe(40);
+  await vi.waitFor(() => expect(s.probeCalls.filter((id) => id === "cred-codex")).toHaveLength(2));
+  await s.restart();
+  const body = (await s.get()).json() as Overview;
+  expect(codex(body).windows[0]?.usedPercent).toBe(40);
+});
+
+it("keeps account reads in the database without credentials, and forgets unreadable or month-old ones", async () => {
+  const s = await setup();
+  await s.get();
+  const rows = s.store.db
+    .prepare("SELECT key, value FROM account_usage_snapshots ORDER BY key")
+    .all() as { key: string; value: string }[];
+  expect(rows.map((row) => row.key)).toEqual(["native:cred-claude", "native:cred-codex"]);
+  for (const row of rows) expect(JSON.parse(row.value)).not.toHaveProperty("transient");
+
+  s.store.db
+    .prepare("UPDATE account_usage_snapshots SET value='{not json' WHERE key=?")
+    .run("native:cred-claude");
+  expect(s.store.usage.accountSnapshot("native:cred-claude")).toBeUndefined();
+  s.store.db
+    .prepare("UPDATE account_usage_snapshots SET value='null' WHERE key=?")
+    .run("native:cred-claude");
+  expect(s.store.usage.accountSnapshot("native:cred-claude")).toBeUndefined();
+
+  const kept = s.store.usage.accountSnapshot("native:cred-codex")!;
+  s.store.usage.saveAccountSnapshot("native:gone", kept.snapshot, kept.settledAt);
+  s.store.usage.saveAccountSnapshot(
+    "native:cred-codex",
+    kept.snapshot,
+    kept.settledAt + 30 * 86_400_000 + 1,
+  );
+  expect(s.store.usage.accountSnapshot("native:gone")).toBeUndefined();
+  expect(s.store.usage.accountSnapshot("native:cred-codex")?.settledAt).toBe(
+    kept.settledAt + 30 * 86_400_000 + 1,
+  );
 });

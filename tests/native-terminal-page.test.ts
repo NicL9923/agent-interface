@@ -173,7 +173,8 @@ it("reports an emulator that could not load, and loads it again for the next tic
 it("connects with the terminal ticket in the hash and fits the shell to the page", async () => {
   Object.defineProperties(screen, { clientWidth: { value: 390 }, clientHeight: { value: 600 } });
   const [socket] = mocks.sockets;
-  expect(socket.url).toBe(`ws://${location.host}${ticket("b")}`);
+  // A page that holds no stream yet asks for a new one it can come back to.
+  expect(socket.url).toBe(`ws://${location.host}${ticket("b")}&stream=new`);
   socket.open();
   expect(mocks.reports.at(-1)).toEqual({ type: "connected" });
   expect(document.documentElement.dataset.state).toBe("connected");
@@ -260,6 +261,7 @@ it("pastes through xterm at the paste limit, in messages the server accepts", as
 it("reports the shell ending once, server errors in its words, and a replaced ticket not at all", async () => {
   let socket = await connected("f");
   const [terminal] = mocks.terminals;
+  socket.receive({ type: "output", data: "$ vim" });
   terminal.modes.applicationCursorKeysMode = true;
   socket.receive({ type: "error", message: "Terminal input is paused for maintenance." });
   expect(mocks.reports.at(-1)).toEqual({
@@ -275,6 +277,9 @@ it("reports the shell ending once, server errors in its words, and a replaced ti
   // Start terminal: the next attachment starts from a clean emulator, so keys use their normal form.
   const resets = terminal.resets;
   socket = await connected("g");
+  // An ended shell is no place to resume from.
+  expect(socket.url).toContain("&stream=new");
+  socket.receive({ type: "attached", stream: "c".repeat(32), offset: 0, resumed: false });
   expect(terminal.resets).toBe(resets + 1);
   window.terminalInput!({ key: "up" });
   expect(sent(socket).map((message) => message.data)).toEqual(["\x1b[A"]);
@@ -287,6 +292,48 @@ it("reports the shell ending once, server errors in its words, and a replaced ti
   expect(mocks.reports).toHaveLength(before);
   socket.drop(true);
   expect(mocks.reports.at(-1)).toEqual({ type: "disconnected", reason: "closed" });
+});
+
+it("comes back to its stream for only what it missed, and starts clean when the server cannot resume", async () => {
+  const stream = "a".repeat(32);
+  let socket = await connected("j");
+  const [terminal] = mocks.terminals;
+  socket.receive({ type: "attached", stream, offset: 0, resumed: false });
+  socket.receive({ type: "output", data: "$ cat 🌵.txt\r\n" });
+  socket.receive({ type: "output", data: "hay" });
+  socket.drop(false);
+  // The offset counts UTF-16 code units, as the server does: the cactus is two.
+  const offset = "$ cat 🌵.txt\r\n".length + 3;
+  expect(offset).toBe(17);
+  const resets = terminal.resets;
+  terminal.written = [];
+  socket = await connected("k");
+  expect(socket.url).toBe(`ws://${location.host}${ticket("k")}&stream=${stream}&offset=${offset}`);
+  // The server resumes: what was missed follows, and the screen and its modes stay as they were.
+  socket.receive({ type: "attached", stream, offset, resumed: true });
+  socket.receive({ type: "output", data: " bales" });
+  expect(terminal.resets).toBe(resets);
+  expect(terminal.written).toEqual([" bales"]);
+  socket.drop(false);
+  socket = await connected("l");
+  expect(socket.url).toContain(`&stream=${stream}&offset=${offset + 6}`);
+  // The server no longer holds that place: a fresh attachment's redraw replaces the screen.
+  const fresh = "b".repeat(32);
+  socket.receive({ type: "attached", stream: fresh, offset: 0, resumed: false });
+  expect(terminal.resets).toBe(resets + 1);
+  socket.receive({ type: "output", data: "$ " });
+  socket.drop(false);
+  socket = await connected("m");
+  expect(socket.url).toContain(`&stream=${fresh}&offset=2`);
+  // Anything else is not an attachment the page could hold.
+  for (const value of [
+    { type: "attached", stream, offset: -1, resumed: true },
+    { type: "attached", stream, offset: 1.5, resumed: true },
+    { type: "attached", offset: 3, resumed: true },
+  ])
+    socket.receive(value);
+  socket.drop(false);
+  expect((await connected("n")).url).toContain(`&stream=${fresh}&offset=2`);
 });
 
 it("never lets xterm's text area take focus, and asks the app for its keyboard on a tap", async () => {

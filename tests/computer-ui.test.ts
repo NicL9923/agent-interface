@@ -21,6 +21,7 @@ const mocks = vi.hoisted(() => ({
     write: ReturnType<typeof vi.fn>;
     focus: ReturnType<typeof vi.fn>;
     dispose: ReturnType<typeof vi.fn>;
+    reset: ReturnType<typeof vi.fn>;
     paste: ReturnType<typeof vi.fn>;
     type: (data: string) => void;
   }>,
@@ -58,6 +59,7 @@ vi.mock("@xterm/xterm", () => ({
     write = vi.fn();
     focus = vi.fn();
     dispose = vi.fn();
+    reset = vi.fn();
     callback = (_data: string) => {};
     paste = vi.fn((data: string) => this.callback(data));
     type = (data: string) => this.callback(data);
@@ -594,6 +596,48 @@ describe("system terminal", () => {
     expect(client.sent).not.toContainEqual({ type: "input", data: "disconnected-command\r" });
     expect(write).not.toHaveBeenCalledWith("/computer/control", expect.anything());
     expect(write).not.toHaveBeenCalledWith("/computer/terminal/end", expect.anything());
+  });
+
+  it("keeps its emulator across a reconnect and asks the server for only the output it missed", async () => {
+    const stream = "a".repeat(32);
+    const client = await connectedTerminal();
+    const terminal = mocks.terminals.at(-1)!;
+    const asked = (socket: Socket) => {
+      const params = new URL(socket.url).searchParams;
+      return [params.get("stream"), params.get("offset")];
+    };
+    expect(asked(client)).toEqual(["new", null]);
+    await act(async () => client.receive({ type: "attached", stream, offset: 0, resumed: false }));
+    await act(async () => client.receive({ type: "output", data: "🌵 hay\r\n" }));
+    await act(async () => client.close());
+    await act(async () => vi.advanceTimersByTimeAsync(2500));
+    const back = Socket.instances.at(-1)!;
+    // The cactus is two UTF-16 code units, as the server counts them.
+    expect(asked(back)).toEqual([stream, "8"]);
+    expect(mocks.terminals).toHaveLength(1);
+    expect(terminal.dispose).not.toHaveBeenCalled();
+    await act(async () => back.open());
+    await act(async () => back.receive({ type: "attached", stream, offset: 8, resumed: true }));
+    await act(async () => back.receive({ type: "output", data: "bales" }));
+    // Resumed: the screen and its scrollback stay, and the missed output follows on.
+    expect(terminal.reset).not.toHaveBeenCalled();
+    expect(terminal.write).toHaveBeenLastCalledWith("bales");
+
+    // The server no longer held that place, so a fresh attachment's redraw replaces the screen.
+    await act(async () => back.close());
+    await act(async () => vi.advanceTimersByTimeAsync(2500));
+    const fresh = Socket.instances.at(-1)!;
+    expect(asked(fresh)).toEqual([stream, "13"]);
+    await act(async () => fresh.open());
+    await act(async () =>
+      fresh.receive({ type: "attached", stream: "b".repeat(32), offset: 0, resumed: false }),
+    );
+    expect(terminal.reset).toHaveBeenCalledOnce();
+    // An ended shell is no place to come back to.
+    await act(async () => fresh.receive({ type: "exit" }));
+    await click("Start terminal");
+    expect(asked(Socket.instances.at(-1)!)).toEqual(["new", null]);
+    expect(mocks.terminals).toHaveLength(1);
   });
 
   describe("opened from an assistant's terminal card", () => {

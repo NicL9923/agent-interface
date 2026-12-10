@@ -41,6 +41,7 @@ it(
       await mkdir(join(release, "scripts"));
       await Promise.all([
         cp(join(root, build), join(release, build)),
+        cp(join(root, "scripts/ascii-bundle.mjs"), join(release, "scripts/ascii-bundle.mjs")),
         cp(join(root, check), join(release, check)),
         cp(join(root, "src"), join(release, "src"), { recursive: true }),
         cp(join(root, ".bun-version"), join(release, ".bun-version")),
@@ -71,6 +72,18 @@ it(
       expect(await readFile(join(release, "dist/server/terminal-host.js"), "utf8")).toContain(
         "The system terminal could not be attached.",
       );
+      // JavaScriptCore holds an all-ASCII source as Latin-1, half the memory of the UTF-16 one
+      // character more would cost. The minified bundles must stay that way, maps beside them.
+      for (const name of ["index.js", "terminal-host.js"]) {
+        const bytes = await readFile(join(release, "dist/server", name));
+        expect(
+          bytes.findIndex((byte) => byte > 0x7f),
+          `${name} has a non-ASCII byte`,
+        ).toBe(-1);
+        expect(
+          JSON.parse(await readFile(join(release, "dist/server", `${name}.map`), "utf8")),
+        ).toMatchObject({ version: 3 });
+      }
 
       const listener = createServer().listen(0, host);
       await once(listener, "listening");

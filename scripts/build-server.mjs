@@ -1,7 +1,9 @@
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { asciiBundle } from "./ascii-bundle.mjs";
 
 const root = new URL("../", import.meta.url);
+const outdir = new URL("dist/server/", root);
 const build = spawnSync(
   "bun",
   [
@@ -13,6 +15,10 @@ const build = spawnSync(
     "--target",
     "bun",
     "--sourcemap=linked",
+    // JavaScriptCore keeps every loaded module's source resident, so a smaller bundle is less idle memory.
+    "--minify",
+    // Stack traces, logs, and error tags read function and class names.
+    "--keep-names",
   ],
   { cwd: root, stdio: "inherit" },
 );
@@ -24,3 +30,20 @@ if (build.error?.code === "ENOENT") {
 }
 if (build.error) throw build.error;
 if (build.status !== 0) process.exit(build.status ?? 1);
+
+// One non-ASCII character makes JavaScriptCore hold the whole bundle's source as UTF-16.
+for (const name of readdirSync(outdir).filter((file) => file.endsWith(".js"))) {
+  const file = new URL(name, outdir);
+  const mapFile = new URL(`${name}.map`, outdir);
+  const code = readFileSync(file, "utf8");
+  let map;
+  try {
+    map = JSON.parse(readFileSync(mapFile, "utf8"));
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+  }
+  const ascii = asciiBundle(code, map);
+  if (!ascii.escaped) continue;
+  writeFileSync(file, ascii.code);
+  if (ascii.map) writeFileSync(mapFile, JSON.stringify(ascii.map));
+}

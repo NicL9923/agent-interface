@@ -148,4 +148,31 @@ import XCTest
     XCTAssertEqual(failure, "WildBots is not reachable.")
     XCTAssertEqual(value.accountUsage?.accounts.count, 1, "The last good read stays on screen")
   }
+  /// The server answers from its kept read while it asks the providers again (`refreshing`); Usage reads again quietly until the new one lands.
+  func testFollowingReadsAgainWhileTheServerRefreshesAndStopsOnTheNewAnswer() async throws {
+    let fixture = try Self.fixtureResponse("usage-accounts")
+    let kept = fixture.replacingOccurrences(of: #""unavailableBots":[]"#, with: #""unavailableBots":[],"refreshing":true"#)
+    XCTAssertNotEqual(kept, fixture, "The fixture names its unavailable assistants")
+    let server = FakeServer(), value = try store(server)
+    defer { clean(server, value) }
+    server.reply = .init(body: kept)
+    _ = await value.refreshAccountUsage()
+    XCTAssertEqual(value.accountUsage?.refreshing, true)
+    server.reply = .init(body: fixture)
+    await value.followAccountUsage(every: .milliseconds(1))
+    XCTAssertNil(value.accountUsage?.refreshing, "A current answer leaves the flag out")
+    XCTAssertEqual(server.requests.count, 2, "Following stops once the server has the new numbers")
+    XCTAssertEqual(server.requests.compactMap { $0.url?.query }, [], "Following never asks the providers to answer now")
+  }
+  func testFollowingSettlesForTheKeptNumbersAfterItsLimit() async throws {
+    let kept = try Self.fixtureResponse("usage-accounts")
+      .replacingOccurrences(of: #""unavailableBots":[]"#, with: #""unavailableBots":[],"refreshing":true"#)
+    let server = FakeServer(), value = try store(server)
+    defer { clean(server, value) }
+    server.reply = .init(body: kept)
+    _ = await value.refreshAccountUsage()
+    await value.followAccountUsage(every: .milliseconds(1), limit: 2)
+    XCTAssertEqual(server.requests.count, 3)
+    XCTAssertEqual(value.accountUsage?.accounts.count, 1)
+  }
 }
