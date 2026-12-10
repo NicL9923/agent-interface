@@ -71,7 +71,7 @@ extension AppStore {
   }
   /// Sleeps between passes. `wakePoll()` ends the wait early; stopping polling ends it too.
   func pollPause(_ delay: Duration) async {
-    let sleeper = Task { try? await Task.sleep(for: delay) }
+    let sleeper = Task<Void, Never> { _ = try? await Task.sleep(for: delay) }
     pollSleep = sleeper
     await withTaskCancellationHandler {
       await sleeper.value
