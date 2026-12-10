@@ -209,22 +209,14 @@ extension AppStore {
   var currentPreferences: Preferences? { preferencesDraft ?? bootstrap?.preferences }
 }
 
-/// Hides a routine's runs from the chat on screen; the conversation offers Undo.
-private struct HideRoutineRunsKey: EnvironmentKey { static let defaultValue: @MainActor (RoutineRun) -> Void = { _ in } }
-extension EnvironmentValues {
-  var hideRoutineRuns: @MainActor (RoutineRun) -> Void {
-    get { self[HideRoutineRunsKey.self] }
-    set { self[HideRoutineRunsKey.self] = newValue }
-  }
-}
-
 /// One routine run in the transcript, collapsed by default, as the web's RoutineRunCard.
 struct RoutineRunCard: View, Equatable {
   var run: RoutineRun
   var botId: String
   @Environment(AppStore.self) private var store
   @Environment(\.colorScheme) private var scheme
-  @Environment(\.hideRoutineRuns) private var hide
+  /// Hides a routine's runs from the chat on screen; the conversation offers Undo.
+  @Environment(\.transcriptActionsRelay) private var actions
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @State private var open = false
   @State private var output: RoutineOutput?
@@ -255,7 +247,7 @@ struct RoutineRunCard: View, Equatable {
     .overlay(RoundedRectangle(cornerRadius: 14).stroke(Palette.line, lineWidth: 1))
     .contextMenu {
       Button("All results", systemImage: "list.bullet.rectangle") { openResults() }
-      Button("Hide this routine in chat", systemImage: "eye.slash") { hide(run) }
+      Button("Hide this routine in chat", systemImage: "eye.slash") { actions?.hideRoutineRuns(run) }
     }
     .task(id: open ? "\(store.scope ?? ""):\(run.key):\(run.status.rawValue):\(run.finishedAt ?? "")" : nil) { if open { await load() } }
   }
@@ -306,7 +298,7 @@ struct RoutineRunCard: View, Equatable {
       .disabled(output == nil).accessibilityIdentifier("routineRunSave")
     Button { openResults() } label: { action("All results", "list.bullet.rectangle") }
       .accessibilityIdentifier("routineRunResults")
-    Button { hide(run) } label: { action("Hide this routine in chat", "eye.slash") }
+    Button { actions?.hideRoutineRuns(run) } label: { action("Hide this routine in chat", "eye.slash") }
       .accessibilityIdentifier("routineRunHide")
   }
   /// A 44-point target, as every phone control.

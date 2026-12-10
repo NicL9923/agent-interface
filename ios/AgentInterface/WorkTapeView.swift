@@ -11,6 +11,9 @@ struct InspectedToolCall: Equatable {
 enum WorkTape {
   /// The most steps the tape draws; earlier ones fold into a `+N` count at its start.
   static let maxLength = 12
+  /// A step's drawn chip, kept compact, inside a hit square that meets the 44pt touch minimum.
+  static let chipSize: CGFloat = 28
+  static let hitSize: CGFloat = 44
 
   struct Steps: Equatable {
     var shown: [ToolCall]
@@ -75,14 +78,16 @@ struct WorkTapeView: View {
   var body: some View {
     if !calls.isEmpty {
       let tape = WorkTape.steps(calls)
-      WrapLayout(spacing: 4, lineSpacing: 4) {
+      // Each step's 44pt hit square already holds the gap between chips, so the layout adds none.
+      WrapLayout(spacing: 0, lineSpacing: 0) {
         if tape.folded > 0 {
           Text("+\(tape.folded)")
             .font(.caption2.monospacedDigit())
             .foregroundStyle(Palette.muted)
             .padding(.horizontal, 6)
-            .frame(minWidth: 24, minHeight: 24)
+            .frame(minWidth: WorkTape.chipSize, minHeight: WorkTape.chipSize)
             .background(Palette.rail(scheme), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .frame(minWidth: WorkTape.hitSize, minHeight: WorkTape.hitSize)
             .accessibilityLabel(WorkTape.foldedAccessibilityLabel(count: tape.folded))
             .accessibilityIdentifier("workTape.folded")
         }
@@ -92,7 +97,8 @@ struct WorkTapeView: View {
           }
         }
       }
-      .padding(.vertical, 2)
+      .padding(.leading, -(WorkTape.hitSize - WorkTape.chipSize) / 2)
+      .padding(.vertical, -(WorkTape.hitSize - WorkTape.chipSize) / 2 + 2)
       .accessibilityElement(children: .contain)
       .accessibilityLabel(WorkTape.tapeAccessibilityLabel(count: calls.count))
       .accessibilityIdentifier("workTape")
@@ -105,6 +111,7 @@ private struct WorkTapeStepButton: View {
   var reduceMotion: Bool
   var action: () -> Void
   @Environment(\.colorScheme) private var scheme
+  @ScaledMetric(relativeTo: .caption2) private var glyphSize = 12.0
 
   private var isRunning: Bool { call.status == "running" }
   private var isCompleted: Bool { call.status == "completed" }
@@ -127,9 +134,10 @@ private struct WorkTapeStepButton: View {
     let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
     Button(action: action) {
       Image(systemName: WorkTape.glyph(for: call.name))
-        .font(.system(size: 12, weight: .medium))
+        // Grows with Dynamic Type, capped so the glyph stays inside its fixed chip.
+        .font(.system(size: min(glyphSize, 17), weight: .medium))
         .foregroundStyle(foregroundColor)
-        .frame(width: 24, height: 24)
+        .frame(width: WorkTape.chipSize, height: WorkTape.chipSize)
         .background(backgroundColor, in: shape)
         .overlay {
           if isRunning && !reduceMotion {
@@ -141,9 +149,10 @@ private struct WorkTapeStepButton: View {
             shape.strokeBorder(Palette.accent, lineWidth: 1.5)
           }
         }
+        .frame(width: WorkTape.hitSize, height: WorkTape.hitSize)
         .contentShape(Rectangle())
     }
-    .buttonStyle(.plain)
+    .buttonStyle(TactilePressButtonStyle(scale: 0.9, pressedOpacity: 0.8))
     .accessibilityLabel(WorkTape.stepAccessibilityLabel(call))
     .accessibilityHint("Shows details for this tool step")
     .accessibilityIdentifier("workTape.step.\(call.id)")
@@ -151,8 +160,15 @@ private struct WorkTapeStepButton: View {
 }
 
 private struct WorkTapeShimmer: View {
+  @Environment(\.scenePhase) private var scenePhase
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  /// Stops drawing while the chip is off screen, as under a sheet or scrolled out of the stack.
+  @State private var visible = false
+  private var paused: Bool {
+    scenePhase != .active || !visible || reduceMotion || ProcessInfo.processInfo.isLowPowerModeEnabled
+  }
   var body: some View {
-    TimelineView(.animation(minimumInterval: 1 / 30)) { context in
+    TimelineView(.animation(minimumInterval: 1 / 30, paused: paused)) { context in
       let progress = context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1.4) / 1.4
       GeometryReader { proxy in
         LinearGradient(
@@ -164,5 +180,7 @@ private struct WorkTapeShimmer: View {
         .offset(x: proxy.size.width * (2.2 * progress - 1.2))
       }
     }
+    .onAppear { visible = true }
+    .onDisappear { visible = false }
   }
 }

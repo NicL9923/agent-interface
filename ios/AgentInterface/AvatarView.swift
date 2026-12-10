@@ -748,17 +748,30 @@ enum AvatarMotion {
   /// Emphasis marks: three short strokes fanning out from beside the top of the head on `side`,
   /// growing with `level`. Returned as path data in avatar units, as on the web.
   static func tickMarks(level: Double, side: Double, top: Double) -> [String] {
+    func f(_ v: CGFloat) -> String { String(format: "%.2f", Double(v)) }
+    return tickSegments(level: level, side: side, top: top).map { "M\(f($0.x)) \(f($0.y)) L\(f($1.x)) \(f($1.y))" }
+  }
+  /// The same marks as start and end points, for drawing a frame without formatting and parsing path text.
+  static func tickSegments(level: Double, side: Double, top: Double) -> [(CGPoint, CGPoint)] {
     if level <= 0.01 { return [] }
     let cx = 50 + side * 34
     let cy = max(top, 4) + 8
+    let r0 = 6 + 3 * level
+    let r1 = r0 + 9 * level
     return [-84.0, -52, -20].map { degrees in
       let a = degrees * Double.pi / 180
       let dx = cos(a) * side
       let dy = sin(a)
-      let r0 = 6 + 3 * level
-      let r1 = r0 + 9 * level
-      func f(_ v: Double) -> String { String(format: "%.2f", v) }
-      return "M\(f(cx + dx * r0)) \(f(cy + dy * r0)) L\(f(cx + dx * r1)) \(f(cy + dy * r1))"
+      return (CGPoint(x: cx + dx * r0, y: cy + dy * r0), CGPoint(x: cx + dx * r1, y: cy + dy * r1))
+    }
+  }
+  /// The marks as one path of three strokes.
+  static func tickPath(level: Double, side: Double, top: Double) -> Path {
+    Path { path in
+      for (start, end) in tickSegments(level: level, side: side, top: top) {
+        path.move(to: start)
+        path.addLine(to: end)
+      }
     }
   }
 
@@ -1286,7 +1299,7 @@ struct AvatarArtwork {
       group.translateBy(x: 50, y: 50)
       group.scaleBy(x: bodyScale, y: bodyScale)
       group.translateBy(x: -50, y: -50)
-      group.drawLayer { layer in
+      group.drawLayerIfTranslucent { layer in
         let arcs =
           frame.trailLevel > 0.01
           ? AvatarArt.trailOrbits.enumerated().map { i, orbit in
@@ -1384,9 +1397,9 @@ struct AvatarArtwork {
         if size >= 40 && pose.ticks > 0.01 {
           var marks = layer
           marks.opacity = min(pose.ticks, 1)
-          for d in AvatarMotion.tickMarks(level: pose.ticks, side: pose.tickSide, top: anchor.top) {
-            marks.stroke(SVGPath.parse(d), with: .color(bodyColor), style: stroke(4.2))
-          }
+          marks.stroke(
+            AvatarMotion.tickPath(level: pose.ticks, side: pose.tickSide, top: anchor.top), with: .color(bodyColor),
+            style: stroke(4.2))
         }
         trails(front: true)
       }
@@ -1397,7 +1410,7 @@ struct AvatarArtwork {
       var held = root
       held.opacity = AvatarMotion.smoothstep(frame.propAge / 0.2)
       if held.opacity > 0.001 {
-        held.drawLayer { context in
+        held.drawLayerIfTranslucent { context in
           AvatarPropArt.draw(
             context, prop: prop, t: frame.clock, grow: AvatarMotion.popIn(frame.propAge / 0.4))
         }
@@ -1412,12 +1425,26 @@ struct AvatarArtwork {
       symbol.scaleBy(x: 0.4 + 0.6 * bang, y: 0.4 + 0.6 * bang)
       symbol.translateBy(x: -50, y: -50)
       // The symbol stands in for the body, so a very light one keeps the body's soft edge.
-      symbol.drawLayer { context in
+      symbol.drawLayerIfTranslucent { context in
         for mark in [AvatarArt.bang, AvatarArt.circle(50, 79, 7.5)] {
           context.fill(mark, with: .color(color))
           if let edge { context.stroke(mark, with: .color(Color(hex: edge)), style: StrokeStyle(lineWidth: 2.2)) }
         }
       }
+    }
+  }
+}
+
+extension GraphicsContext {
+  /// Draws `content` as one group: into an offscreen layer composited at this context's opacity when the group fades,
+  /// so its overlapping parts do not show through each other, and straight into this context when it is opaque, which
+  /// looks the same and skips allocating a layer every frame.
+  func drawLayerIfTranslucent(_ content: (inout GraphicsContext) -> Void) {
+    if opacity >= 0.999 {
+      var context = self
+      content(&context)
+    } else {
+      drawLayer(content: content)
     }
   }
 }
@@ -1481,6 +1508,8 @@ struct AvatarView: View {
     self.forceReducedMotion = forceReducedMotion
     self.prop = prop
     _snapshot = State(initialValue: .entering(state, at: Date()))
+    // An avatar that never moves has no entry to settle.
+    _settling = State(initialValue: !forceReducedMotion)
   }
 
   private var reduceMotion: Bool { systemReduceMotion || forceReducedMotion }
@@ -1543,7 +1572,7 @@ struct AvatarView: View {
       reduceMotion ? nil : .spring(response: 0.36, dampingFraction: 0.55), value: state)
     .saturation(Self.dim(state).saturation).opacity(Self.dim(state).opacity)
     // Losing and regaining the connection eases in and out over 400 ms, as the web's filter does.
-    .animation(.timingCurve(0.22, 1, 0.36, 1, duration: 0.4), value: state == .disconnected)
+    .animation(reduceMotion ? nil : .timingCurve(0.22, 1, 0.36, 1, duration: 0.4), value: state == .disconnected)
     .accessibilityElement(children: .ignore).accessibilityAddTraits(.isImage)
     .accessibilityLabel("\(name): \(state.label)")
     .onAppear { visible = true }
@@ -1568,6 +1597,8 @@ struct AvatarView: View {
       changes += 1
     }
     .task(id: changes) {
+      // An avatar that never moves has nothing to settle until something about it changes.
+      if forceReducedMotion && changes == 0 { return }
       // Entry gestures, shape morphs, and expression smoothing finish within a second.
       settling = true
       try? await Task.sleep(for: .seconds(1))
@@ -1645,7 +1676,9 @@ struct AvatarView: View {
     ZStack {
       Circle().fill(Palette.rail(scheme))
       if let src = avatar.src, !src.isEmpty {
-        AuthenticatedImage(path: src).scaledToFill().frame(width: size, height: size)
+        // Decoded at the size it is drawn, not as a full transcript picture.
+        AuthenticatedImage(path: src, maxPixelSize: AuthenticatedImage.pixelSize(forPoints: size)).scaledToFill()
+          .frame(width: size, height: size)
           .clipShape(Circle())
       } else {
         PortraitPlaceholder().clipShape(Circle())
@@ -1657,29 +1690,12 @@ struct AvatarView: View {
     let width = 2.5
     switch state {
     case .working, .thinking:
-      let spinning = !reduceMotion
-      TimelineView(
-        .animation(minimumInterval: 1 / 30, paused: !spinning || !visible || scenePhase != .active)
-      ) { timeline in
-        // Each bot's ring turns at its own offset and pace, so rings never turn in step.
-        let offset = AvatarMotion.ringOffset(owner)
-        let period = (state == .working ? 1.1 : 2.6) * offset.pace
-        let turn =
-          spinning
-          ? (timeline.date.timeIntervalSinceReferenceDate / period + offset.phase)
-            .truncatingRemainder(dividingBy: 1) : 0
-        ZStack {
-          if state == .working {
-            Circle().inset(by: width / 2).trim(from: 0, to: 0.32)
-              .stroke(Palette.accent, lineWidth: width)
-          } else {
-            ForEach(0..<3) { i in
-              Circle().inset(by: width / 2).trim(from: Double(i) / 3, to: Double(i) / 3 + 22 / 360)
-                .stroke(Palette.accent, lineWidth: width)
-            }
-          }
-        }.rotationEffect(.degrees(turn * 360 - 90))
-      }
+      // Each bot's ring turns at its own offset and pace, so rings never turn in step. One repeating rotation that Core
+      // Animation runs, not a timeline redrawn 30 times a second. A new state starts a new ring at its own pace.
+      PortraitRing(
+        working: state == .working, offset: AvatarMotion.ringOffset(owner), width: width,
+        spinning: !reduceMotion && visible && scenePhase == .active
+      ).id(state)
     case .waiting: Circle().strokeBorder(Palette.line, lineWidth: width)
     case .blocked: Circle().strokeBorder(Palette.attention, lineWidth: width)
     case .done: Circle().strokeBorder(Palette.accent, lineWidth: width)
@@ -1718,8 +1734,34 @@ struct AvatarView: View {
   }
 }
 
+/// A portrait's ring while its assistant works or thinks: one arc, or three short dashes, turning.
+private struct PortraitRing: View {
+  var working: Bool
+  var offset: (phase: Double, pace: Double)
+  var width: Double
+  var spinning: Bool
+  @State private var turned = false
+  var body: some View {
+    let period = (working ? 1.1 : 2.6) * offset.pace
+    ZStack {
+      if working {
+        Circle().inset(by: width / 2).trim(from: 0, to: 0.32)
+          .stroke(Palette.accent, lineWidth: width)
+      } else {
+        ForEach(0..<3) { i in
+          Circle().inset(by: width / 2).trim(from: Double(i) / 3, to: Double(i) / 3 + 22 / 360)
+            .stroke(Palette.accent, lineWidth: width)
+        }
+      }
+    }.rotationEffect(.degrees(offset.phase * 360 - 90 + (turned ? 360 : 0)))
+      .repeatingMotion(spinning, value: $turned, animation: .linear(duration: period).repeatForever(autoreverses: false))
+  }
+}
+
 /// A neutral head-and-shoulders mark for a portrait avatar that has no image yet.
 private struct PortraitPlaceholder: View {
+  /// Parsed once, not on every draw.
+  private static let shoulders = SVGPath.parse("M12 80 C16 60 28 51 40 51 C52 51 64 60 68 80Z")
   var body: some View {
     Canvas { context, size in
       let s = min(size.width, size.height) / 80
@@ -1728,7 +1770,7 @@ private struct PortraitPlaceholder: View {
         Path(ellipseIn: CGRect(x: 25, y: 16, width: 30, height: 30)),
         with: .color(Palette.muted.opacity(0.55)))
       context.fill(
-        SVGPath.parse("M12 80 C16 60 28 51 40 51 C52 51 64 60 68 80Z"),
+        Self.shoulders,
         with: .color(Palette.muted.opacity(0.4)))
     }
   }

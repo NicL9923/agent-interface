@@ -70,9 +70,8 @@ struct StatusDock: View {
   @Environment(\.dynamicTypeSize) private var typeSize
   @State private var checkingConnection = false
 
-  private var decisions: Int {
-    (store.conversation?.attention?.count ?? 0) + (store.conversation?.confirmations?.count ?? 0)
-  }
+  /// Read through the store's narrow count, so streamed reply text does not render the dock.
+  private var decisions: Int { store.pendingDecisionCount }
   var body: some View {
     let items = DockItem.items(connectionLost: store.connectionCardShown, uncertain: store.pending != nil && !store.sending,
       receiptStatus: store.receipt?.status, receiptMessage: store.receipt?.message, receiptTurn: store.receipt?.turn,

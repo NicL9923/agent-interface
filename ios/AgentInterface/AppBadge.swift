@@ -30,8 +30,9 @@ extension AppStore {
     guard let bootstrap, !sessionExpired else { return 0 }
     return AppBadge.count(bots: bootstrap.bots, unread: unread) { bot in
       if AppBadge.deciding(bot.activity) { return true }
-      guard bot.id == followedBotId, let conversation else { return false }
-      return !(conversation.attention ?? []).isEmpty || !(conversation.confirmations ?? []).isEmpty
+      // The open chat's questions and approvals, through the store's narrow count so a streamed
+      // reply does not recount the badge.
+      return bot.id == followedBotId && pendingDecisionCount > 0
     }
   }
 }

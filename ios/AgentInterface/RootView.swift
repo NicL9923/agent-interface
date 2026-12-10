@@ -22,12 +22,9 @@ extension PrimitiveButtonStyle where Self == AccentProminentButtonStyle {
   static var accentProminent: AccentProminentButtonStyle { AccentProminentButtonStyle() }
 }
 
-/// Immediate, non-scaling touch-down feedback for home assistant tiles and rows.
-private struct BotPressButtonStyle: ButtonStyle {
-  func makeBody(configuration: Configuration) -> some View {
-    configuration.label
-      .opacity(configuration.isPressed ? 0.65 : 1)
-  }
+extension ButtonStyle where Self == TactilePressButtonStyle {
+  /// Home's assistant tiles and rows: an immediate dim on touch-down and a slight press-in that eases back on release.
+  static var homeRow: TactilePressButtonStyle { TactilePressButtonStyle(scale: 0.98, pressedOpacity: 0.65) }
 }
 
 struct RootView: View {
@@ -427,7 +424,7 @@ struct ConnectionView: View {
   private func primaryButton(_ title: String, busy: Bool, action: @escaping () -> Void) -> some View {
     Button(action: action) {
       HStack(spacing: 8) {
-        if busy { ProgressView().tint(.white) }
+        if busy { ProgressView().tint(Palette.onAccent) }
         Text(title).fontWeight(.semibold)
       }.frame(maxWidth: .infinity, minHeight: 30)
     }.buttonStyle(.accentProminent).controlSize(.large).buttonBorderShape(.capsule).tint(Palette.accent)
@@ -446,8 +443,9 @@ struct NoticeBanner: View {
   var body: some View {
     HStack(alignment: .top) {
       Text(message).font(.footnote).frame(maxWidth: .infinity, alignment: .leading)
-      Button(action: dismiss) { Image(systemName: "xmark") }
-        .accessibilityLabel("Dismiss")
+      // A 44-point target that reaches into the banner's padding, so the banner keeps its height.
+      Button(action: dismiss) { Image(systemName: "xmark").frame(width: 44, height: 44).contentShape(Rectangle()) }
+        .padding(.vertical, -12).padding(.trailing, -12).accessibilityLabel("Dismiss")
     }.padding(12).background(Palette.raised(scheme), in: RoundedRectangle(cornerRadius: 12))
   }
 }
@@ -586,7 +584,7 @@ struct BotListView: View {
     }.background(homeBackground).accessibilityIdentifier("assistantHome")
       .sheet(isPresented: $choosingMain) { MainAssistantPicker(makePersonal: edit).appStore(store) }
       .navigationTitle("Your assistants").navigationBarTitleDisplayMode(.inline).homeTitleHidden()
-      .toolbarBackground(homeBackground, for: .navigationBar)
+      .legacyToolbarBackground(homeBackground)
       .bareToolbarItem(.topBarLeading) { accountButton }
       .toolbar {
         if lost {
@@ -643,9 +641,10 @@ struct BotListView: View {
       Image(systemName: "moon.fill").foregroundStyle(Palette.accent).accessibilityHidden(true)
       Text(ignoringFocus ? "Showing everyone during this Focus" : "This Focus shows \(count) of \(total) assistants")
         .font(.footnote).frame(maxWidth: .infinity, alignment: .leading)
-      Button(ignoringFocus ? "Focus only" : "Show all") { ignoringFocus.toggle() }
-        .font(.footnote.weight(.semibold)).accessibilityIdentifier("focusShowAll")
-    }.padding(12).background(Palette.raised(scheme), in: RoundedRectangle(cornerRadius: 12))
+      Button { ignoringFocus.toggle() } label: {
+        Text(ignoringFocus ? "Focus only" : "Show all").frame(minHeight: 44).contentShape(Rectangle())
+      }.font(.footnote.weight(.semibold)).accessibilityIdentifier("focusShowAll")
+    }.padding(.horizontal, 12).padding(.vertical, 2).background(Palette.raised(scheme), in: RoundedRectangle(cornerRadius: 12))
       .accessibilityElement(children: .contain).accessibilityIdentifier("focusBanner")
   }
   /// The person's own avatar is the button, with the connection dot on it; no capsule around it. It opens the
@@ -751,7 +750,7 @@ struct BotListView: View {
         if activity.captioned { ActivityLabel(state: activity) }
       }.frame(maxWidth: .infinity).padding(.vertical, 10).padding(.horizontal, 4)
         .contentShape(RoundedRectangle(cornerRadius: 16))
-    }.buttonStyle(BotPressButtonStyle()).accessibilityValue(unread ? "Unread" : "")
+    }.buttonStyle(.homeRow).accessibilityValue(unread ? "Unread" : "")
       .background(selectionVisible && destination == .conversation && bot.id == store.selectedBotId ? Palette.accentSoft : Color.clear, in: RoundedRectangle(cornerRadius: 16))
       .accessibilityAddTraits(selectionVisible && destination == .conversation && bot.id == store.selectedBotId ? .isSelected : [])
       .accessibilityIdentifier("bot.\(bot.id)")
@@ -780,7 +779,7 @@ struct BotListView: View {
           }
         }.frame(maxWidth: .infinity, alignment: .leading)
       }.padding(12).contentShape(RoundedRectangle(cornerRadius: 18))
-    }.buttonStyle(BotPressButtonStyle()).accessibilityLabel("\(bot.name), main assistant").accessibilityValue(unread ? "Unread" : "")
+    }.buttonStyle(.homeRow).accessibilityLabel("\(bot.name), main assistant").accessibilityValue(unread ? "Unread" : "")
       .background(Palette.accentSoft.opacity(selectionVisible && destination == .conversation && bot.id == store.selectedBotId ? 1 : 0.45), in: RoundedRectangle(cornerRadius: 18))
       .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(Palette.accent.opacity(0.25)))
       .accessibilityAddTraits(selectionVisible && destination == .conversation && bot.id == store.selectedBotId ? .isSelected : [])
@@ -819,7 +818,7 @@ struct BotListView: View {
           }
         }.frame(maxWidth: .infinity, alignment: .leading)
       }.padding(.horizontal, 10).padding(.vertical, 12).contentShape(Rectangle())
-    }.buttonStyle(BotPressButtonStyle()).accessibilityValue(unread ? "Unread" : "")
+    }.buttonStyle(.homeRow).accessibilityValue(unread ? "Unread" : "")
       .background(selectionVisible && destination == .conversation && bot.id == store.selectedBotId ? Palette.accentSoft : Color.clear, in: RoundedRectangle(cornerRadius: 16))
       .accessibilityAddTraits(selectionVisible && destination == .conversation && bot.id == store.selectedBotId ? .isSelected : [])
       .accessibilityIdentifier("bot.\(bot.id)")
@@ -868,12 +867,30 @@ private struct HomeLinkStyle: ButtonStyle {
 private struct SyncSpinner: View {
   var spinning: Bool
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.scenePhase) private var scenePhase
   @State private var turn = false
   var body: some View {
     Circle().trim(from: 0, to: 0.75).stroke(Palette.muted, style: StrokeStyle(lineWidth: 1.8, lineCap: .round))
-      .frame(width: 16, height: 16).rotationEffect(.degrees(spinning && !reduceMotion && turn ? 360 : 0))
-      .animation(spinning && !reduceMotion ? .linear(duration: 0.9).repeatForever(autoreverses: false) : .default, value: turn)
-      .onAppear { turn = true }.accessibilityHidden(true)
+      .frame(width: 16, height: 16).rotationEffect(.degrees(turn ? 360 : 0))
+      .repeatingMotion(spinning && !reduceMotion && scenePhase == .active, value: $turn,
+        animation: .linear(duration: 0.9).repeatForever(autoreverses: false))
+      .accessibilityHidden(true)
+  }
+}
+extension View {
+  /// Runs one repeating animation that Core Animation drives while `active`, and stops it the moment `active` turns off:
+  /// on Reduce Motion, in the background, or when the state no longer moves. Starting from `initial`, so a view that
+  /// appears already active moves, and one that becomes active later starts then.
+  func repeatingMotion(_ active: Bool, value: Binding<Bool>, animation: Animation) -> some View {
+    onChange(of: active, initial: true) { _, on in
+      if on {
+        withAnimation(animation) { value.wrappedValue = true }
+      } else {
+        var still = Transaction(animation: nil)
+        still.disablesAnimations = true
+        withTransaction(still) { value.wrappedValue = false }
+      }
+    }
   }
 }
 @MainActor @Observable final class NetworkReachability {
@@ -946,14 +963,22 @@ extension View {
       toolbar { ToolbarItem(placement: placement) { item } }
     }
   }
+  /// The home bar's own fill before iOS 26. Liquid Glass bars blur what scrolls under their edge, which a fill would hide.
+  @ViewBuilder func legacyToolbarBackground(_ color: Color) -> some View {
+    if #available(iOS 26, *) { self } else { toolbarBackground(color, for: .navigationBar) }
+  }
   /// The web's two-line view header: title over a one-line subtitle, with the title kept for navigation and accessibility.
+  /// Capped at the largest standard text size, since a bar has a fixed height; the title stays whole in the back button
+  /// and for VoiceOver, and the Large Content Viewer shows it at any size.
   func viewHeader(_ title: String, _ subtitle: String) -> some View {
     navigationTitle(title).navigationBarTitleDisplayMode(.inline).toolbar {
       ToolbarItem(placement: .principal) {
         VStack(spacing: 1) {
           Text(title).font(.headline).lineLimit(1)
           Text(subtitle).font(.caption2).foregroundStyle(Palette.muted).lineLimit(1).minimumScaleFactor(0.8)
-        }.accessibilityElement(children: .ignore).accessibilityLabel(title + ". " + subtitle)
+        }.dynamicTypeSize(...DynamicTypeSize.xLarge)
+          .accessibilityElement(children: .ignore).accessibilityLabel(title + ". " + subtitle)
+          .accessibilityShowsLargeContentViewer { Text(title) }
       }
     }
   }
@@ -984,6 +1009,7 @@ struct AssistantListDate: View {
 struct ActivityLabel: View {
   var state: ActivityState
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.scenePhase) private var scenePhase
   @State private var dim = false
   private var color: Color {
     switch state {
@@ -994,12 +1020,11 @@ struct ActivityLabel: View {
     }
   }
   var body: some View {
-    let breathes = !reduceMotion && (state == .thinking || state == .working)
+    let breathes = !reduceMotion && scenePhase == .active && (state == .thinking || state == .working)
     HStack(spacing: 6) {
       // One repeating animation that Core Animation drives, not a timeline redrawn 20 times a second.
-      Circle().fill(color).frame(width: 6, height: 6).opacity(breathes && dim ? 0.35 : 1)
-        .animation(breathes ? .easeInOut(duration: 0.9).repeatForever(autoreverses: true) : .default, value: dim)
-        .onAppear { dim = true }
+      Circle().fill(color).frame(width: 6, height: 6).opacity(dim ? 0.35 : 1)
+        .repeatingMotion(breathes, value: $dim, animation: .easeInOut(duration: 0.9).repeatForever(autoreverses: true))
       Text(state.label).fontWeight(.medium)
     }.font(.caption).foregroundStyle(color)
   }

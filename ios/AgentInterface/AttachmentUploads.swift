@@ -14,15 +14,70 @@ final class AttachmentUploads {
   var uploading = false
   @ObservationIgnored private var tasks: [UUID: Task<Void, Never>] = [:]
 
+  /// A file copied into its own private folder, ready to upload.
+  struct Staged: Sendable {
+    var url: URL
+    var name: String
+    var mime: String
+    var size: Int
+  }
+  /// What staging found: the files to upload, why others can't be, and how many passed the rules,
+  /// including any beyond the free slots, which are named in the notice and not staged.
+  struct Staging: Sendable {
+    var staged: [Staged] = []
+    var problems: [String] = []
+    var accepted = 0
+  }
+
   /// Adds files to the open assistant's draft as the web composer does: every file that can't be
   /// attached is named in one notice, with its size and the limit, and the rest upload in order.
+  /// Checking and copying the files runs off the main actor: a large PDF or video-sized copy would
+  /// otherwise hold up typing and scrolling while it lands.
   func attach(urls: [URL], problems earlier: [String] = []) async {
     guard let store, !urls.isEmpty || !earlier.isEmpty, let id = store.selectedBotId else { return }
     if let reason = store.attachUnavailable(id) { notice = [reason]; return }
-    let slots = store.attachmentSlots(id)
-    var problems = earlier
-    var accepted = 0
-    var staged = false
+    let slots = store.attachmentSlots(id), generation = store.generation
+    let staging = await Task.detached(priority: .userInitiated) { Self.stageCopies(of: urls, slots: slots) }.value
+    await finish(staging, botId: id, problems: earlier, generation: generation)
+  }
+  /// Attaches images that exist only in memory: a paste, a new photo or a library pick. Each gets
+  /// a readable name, such as "Pasted image 14.03.22.png", and formats the server cannot take,
+  /// such as HEIC, are converted. Conversion and the write run off the main actor, straight into
+  /// each image's private upload folder, so an image is written once and never copied again.
+  func attach(images: [Data], named prefix: String) async {
+    guard !images.isEmpty, let store, let id = store.selectedBotId else { return }
+    if let reason = store.attachUnavailable(id) { notice = [reason]; return }
+    let slots = store.attachmentSlots(id), generation = store.generation
+    let now = Date()
+    let staging = await Task.detached(priority: .userInitiated) { Self.stageImages(images, named: prefix, at: now, slots: slots) }.value
+    await finish(staging, botId: id, problems: [], generation: generation)
+  }
+  /// Queues what staging produced and names every problem. Another account meanwhile gets none of
+  /// it, and the free slots are counted again, since another file may have joined while these copied.
+  private func finish(_ staging: Staging, botId id: String, problems earlier: [String], generation: UUID) async {
+    guard let store, store.generation == generation else {
+      Self.discard(staging.staged)
+      return
+    }
+    var problems = earlier + staging.problems
+    let room = max(0, store.attachmentSlots(id))
+    let kept = Array(staging.staged.prefix(room))
+    Self.discard(Array(staging.staged.dropFirst(room)))
+    for file in kept { items.append(AttachmentUpload(botId: id, url: file.url, name: file.name, mime: file.mime, size: file.size)) }
+    let over = staging.accepted - kept.count
+    if over > 0 {
+      problems.append("A message can carry up to \(UploadRules.maxAttachments) attachments, so \(over) of these \(over == 1 ? "wasn't" : "weren't") added.")
+    }
+    notice = problems
+    if !kept.isEmpty { await drain() }
+  }
+  nonisolated private static func discard(_ files: [Staged]) {
+    for file in files { try? FileManager.default.removeItem(at: file.url.deletingLastPathComponent()) }
+  }
+  /// Checks each picked file against the upload rules and copies up to `slots` of them: the picked
+  /// file may be gone once the picker closes, so each uploads from a private copy.
+  nonisolated static func stageCopies(of urls: [URL], slots: Int) -> Staging {
+    var staging = Staging()
     for url in urls {
       let accessed = url.startAccessingSecurityScopedResource()
       defer { if accessed { url.stopAccessingSecurityScopedResource() } }
@@ -32,58 +87,57 @@ final class AttachmentUploads {
         let size = resource.fileSize ?? 0
         let mime: String
         switch UploadRules.prepare(name: name, mime: UploadRules.mime(of: url, contentType: resource.contentType), size: size) {
-        case .failure(let problem): problems.append(problem.message); continue
+        case .failure(let problem): staging.problems.append(problem.message); continue
         case .success(let value): mime = value
         }
-        accepted += 1
-        guard accepted <= slots else { continue }
-        // The picked file may be gone once the picker closes, so upload a private copy.
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("upload-" + UUID().uuidString, isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        staging.accepted += 1
+        guard staging.accepted <= slots else { continue }
+        let directory = try uploadFolder("upload-")
         let copy = directory.appendingPathComponent(name)
         do { try FileManager.default.copyItem(at: url, to: copy) }
         catch { try? FileManager.default.removeItem(at: directory); throw error }
-        items.append(AttachmentUpload(botId: id, url: copy, name: name, mime: mime, size: size))
-        staged = true
+        staging.staged.append(Staged(url: copy, name: name, mime: mime, size: size))
       } catch {
-        problems.append("\(name) can't be attached. \(error.localizedDescription)")
+        staging.problems.append("\(name) can't be attached. \(error.localizedDescription)")
       }
     }
-    if accepted > slots {
-      let left = accepted - slots
-      problems.append("A message can carry up to \(UploadRules.maxAttachments) attachments, so \(left) of these \(left == 1 ? "wasn't" : "weren't") added.")
-    }
-    notice = problems
-    if staged { await drain() }
+    return staging
   }
-  /// Attaches images that exist only in memory: a paste, a new photo or a library pick. Each gets
-  /// a readable name, such as "Pasted image 14.03.22.png", and formats the server cannot take,
-  /// such as HEIC, are converted.
-  func attach(images: [Data], named prefix: String) async {
-    guard !images.isEmpty else { return }
-    let now = Date()
-    var urls: [URL] = []
-    var problems: [String] = []
+  /// Converts each image the server cannot take and writes it once, into its own upload folder.
+  nonisolated static func stageImages(_ images: [Data], named prefix: String, at now: Date, slots: Int) -> Staging {
+    var staging = Staging()
     for (index, data) in images.enumerated() {
       do {
-        let image = try Self.uploadableImage(data)
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("image-" + UUID().uuidString, isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let url = directory.appendingPathComponent(UploadRules.imageName(prefix, at: now, index: index, ext: image.ext))
-        try image.data.write(to: url, options: .atomic)
-        urls.append(url)
+        let image = try uploadableImage(data)
+        let name = UploadRules.imageName(prefix, at: now, index: index, ext: image.ext)
+        let mime: String
+        switch UploadRules.prepare(name: name, mime: UploadRules.mime(of: URL(fileURLWithPath: name), contentType: nil), size: image.data.count) {
+        case .failure(let problem): staging.problems.append(problem.message); continue
+        case .success(let value): mime = value
+        }
+        staging.accepted += 1
+        guard staging.accepted <= slots else { continue }
+        let directory = try uploadFolder("image-")
+        let url = directory.appendingPathComponent(name)
+        do { try image.data.write(to: url, options: .atomic) }
+        catch { try? FileManager.default.removeItem(at: directory); throw error }
+        staging.staged.append(Staged(url: url, name: name, mime: mime, size: image.data.count))
       } catch {
         let name = UploadRules.imageName(prefix, at: now, index: index, ext: "png")
-        problems.append(data.count > UploadRules.maxBytes
+        staging.problems.append(data.count > UploadRules.maxBytes
           ? "\(name) is \(UploadRules.formatBytes(data.count)). Each attachment can be up to \(UploadRules.formatBytes(UploadRules.maxBytes))."
           : "\(name) can't be attached. Use \(UploadRules.kinds).")
       }
     }
-    await attach(urls: urls, problems: problems)
-    for url in urls { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+    return staging
+  }
+  nonisolated private static func uploadFolder(_ prefix: String) throws -> URL {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(prefix + UUID().uuidString, isDirectory: true)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    return directory
   }
   /// GIFs keep their animation; other images go through the share extension's conversion.
-  private static func uploadableImage(_ data: Data) throws -> (data: Data, ext: String) {
+  nonisolated private static func uploadableImage(_ data: Data) throws -> (data: Data, ext: String) {
     if let source = CGImageSourceCreateWithData(data as CFData, nil),
       let type = CGImageSourceGetType(source).flatMap({ UTType($0 as String) }), type == .gif,
       data.count <= UploadRules.maxBytes
@@ -135,7 +189,10 @@ final class AttachmentUploads {
     items[index].error = nil
     let currentGeneration = store.generation
     do {
-      let data = try Data(contentsOf: upload.url)
+      // A file of up to 20 MB is read off the main actor.
+      let url = upload.url
+      let data = try await Task.detached(priority: .userInitiated) { try Data(contentsOf: url) }.value
+      try Task.checkCancellation()
       var file = try await api.upload(botId: upload.botId, name: upload.name, mime: upload.mime, data: data) { [weak self] sent in
         guard let self, currentGeneration == self.store?.generation, let index = self.items.firstIndex(where: { $0.id == uploadId })
         else { return }

@@ -32,6 +32,9 @@ extension AppStore {
       "retryAttempt": \.retryAttempt, "focusedMessage": \.focusedMessage, "attentionScrollRequest": \.attentionScrollRequest,
       // Subscription limits and credits in the profile menu.
       "accountUsage": \.accountUsage,
+      // Narrow reads of the open conversation, so a streamed reply re-renders only the transcript.
+      "waitingPlaceholder": \.waitingPlaceholder, "pendingDecisionCount": \.pendingDecisionCount,
+      "lastVisibleMessageId": \.lastVisibleMessageId,
     ]
   }
   /// The names of the stored properties the Observation macro tracks, read from the backing storage it generates.

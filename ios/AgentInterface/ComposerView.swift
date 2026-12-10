@@ -16,7 +16,10 @@ struct ComposerView: View {
   @Environment(\.scenePhase) private var scenePhase
   @Environment(\.verticalSizeClass) private var verticalSizeClass
   @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @ScaledMetric(relativeTo: .headline) private var sendGlyphSize = 18.0
+  /// The attach and hide-keyboard glyphs, which grow with Dynamic Type up to the 44pt button's edge.
+  @ScaledMetric(relativeTo: .title3) private var controlGlyphSize = 20.0
   @State private var voice = VoiceController()
   @State private var talk = TalkController()
   @Environment(SpeechController.self) private var speech: SpeechController?
@@ -105,7 +108,8 @@ struct ComposerView: View {
       AttachmentTrayView(botId: bot.id)
       ComposerRowLayout(singleLine: inputLineHeight,
         forceStack: dynamicTypeSize.isAccessibilitySize || store.composerDraft.text.contains("\n")) {
-        HStack(spacing: 4) { attachMenu }.glassContainer(spacing: 4)
+        // One Liquid Glass surface: the card. Controls inside it are plain glyphs, never glass on glass.
+        attachMenu
         input
         HStack(spacing: 4) {
           VoiceButtons(voice: voice, bot: bot, disabled: voiceDisabled || talk.live, beforeRecording: { speech?.cancel() })
@@ -116,7 +120,7 @@ struct ComposerView: View {
           }
           if showStopAlongsideSend { secondaryStopButton }
           sendButton
-        }.glassContainer(spacing: 4)
+        }.animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: focused)
       }
       VoicePanel(voice: voice, disabled: voiceDisabled, bot: bot)
       footnotes
@@ -148,7 +152,8 @@ struct ComposerView: View {
   private var placeholder: String {
     ComposerControls.placeholder(
       sendingDraft: store.sendingDraft,
-      waiting: WaitingInput.placeholder(store.conversation, userId: store.bootstrap?.user.id),
+      // A narrow stored value, so streamed conversation updates never render the composer.
+      waiting: store.waitingPlaceholder,
       active: store.active,
       queueOnlyActive: queueOnlyActive
     )
@@ -156,8 +161,9 @@ struct ComposerView: View {
   /// Always there while typing, so the keyboard can be put away without finding a spot to drag.
   private var hideKeyboardButton: some View {
     Button { focused = false } label: {
-      Image(systemName: "keyboard.chevron.compact.down").font(.system(size: 20)).frame(width: 44, height: 44)
-    }.foregroundStyle(Palette.muted).accessibilityLabel("Hide keyboard").accessibilityIdentifier("hideKeyboard")
+      Image(systemName: "keyboard.chevron.compact.down").font(.system(size: min(controlGlyphSize, 26))).frame(width: 44, height: 44)
+        .contentShape(Circle())
+    }.buttonStyle(TactilePressButtonStyle()).foregroundStyle(Palette.muted).accessibilityLabel("Hide keyboard").accessibilityIdentifier("hideKeyboard")
       .transition(.opacity)
   }
   private var attachMenu: some View {
@@ -173,8 +179,9 @@ struct ComposerView: View {
       }
       Button("Choose Files", systemImage: "folder") { importFiles = true }
     } label: {
-      Image(systemName: "paperclip").font(.system(size: 20)).frame(width: 44, height: 44)
-        .glassSurface(Circle(), interactive: true)
+      Image(systemName: "paperclip").font(.system(size: min(controlGlyphSize, 26))).frame(width: 44, height: 44)
+        .contentShape(Circle())
+        .contentShape(.hoverEffect, Circle()).hoverEffect(.highlight)
     }.accessibilityLabel("Attach images, PDFs, or text").accessibilityIdentifier("composerAttach")
       .accessibilityHint(unavailable ?? "You can also paste or drop them here.")
       .disabled(unavailable != nil)
@@ -190,7 +197,7 @@ struct ComposerView: View {
         .background(enabled ? Palette.danger.opacity(0.14) : Palette.line, in: Circle())
         .overlay(Circle().strokeBorder(enabled ? Palette.danger.opacity(0.45) : Color.clear, lineWidth: 1))
         .contentShape(Circle())
-    }.buttonStyle(.plain).disabled(!enabled)
+    }.buttonStyle(TactilePressButtonStyle(scale: 0.92, pressedOpacity: 0.85)).disabled(!enabled)
       .accessibilityLabel("Stop response")
       .accessibilityHint(store.connectionReason ?? "")
       .accessibilityIdentifier("stopResponse")
@@ -207,7 +214,7 @@ struct ComposerView: View {
         .foregroundStyle(enabled ? Palette.raised(scheme) : Palette.muted)
         .background(enabled ? Palette.accent : Palette.line, in: Circle())
         .contentShape(Circle())
-    }.buttonStyle(.plain).disabled(!enabled)
+    }.buttonStyle(TactilePressButtonStyle(scale: 0.92, pressedOpacity: 0.85)).disabled(!enabled)
       .accessibilityLabel(
         ComposerControls.primaryActionLabel(
           stopOnly: stopOnly,
@@ -226,7 +233,7 @@ struct ComposerView: View {
     if store.uploads.uploading && !store.uploads.items.contains(where: { $0.botId == bot.id }) {
       ProgressView("Uploading…").font(.caption)
     } else if store.draft.text.utf16.count > AppStore.maxMessageLength {
-      Text("Messages can contain up to 50,000 characters.").font(.caption).foregroundStyle(.red)
+      Text("Messages can contain up to 50,000 characters.").font(.caption).foregroundStyle(Palette.danger)
     }
     // A loading draft already shows as a dimmed message box, and a send as its spinning button.
     if let reason = store.attachUnavailable(bot.id), reason != "Your draft is still loading.", reason != AppStore.attachWhileSending {
@@ -325,6 +332,7 @@ struct ComposerView: View {
       defer { stopping = false }
       do {
         guard try await store.stopWork(bot.id) else { return }
+        store.buzz(.stopped)
         await store.refreshConversation()
       } catch { store.buzz(.failed); store.report(error) }
     }
@@ -421,13 +429,14 @@ private struct ComposerPickers: ViewModifier {
       case .failure(let error):
         store.report(error)
       case .success(let pdfData):
+        let filename = ScannedDocumentPDF.filename()
         do {
-          let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("scan-\(UUID().uuidString)", isDirectory: true)
-          try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-          let url = directory.appendingPathComponent(ScannedDocumentPDF.filename())
+          // A multi-page scan can be megabytes; it is written to disk off the main actor.
+          let url = try await Task.detached(priority: .userInitiated) {
+            try ScannedDocumentFile.write(pdfData, named: filename)
+          }.value
+          let directory = url.deletingLastPathComponent()
           defer { try? FileManager.default.removeItem(at: directory) }
-          try pdfData.write(to: url, options: [.atomic, .completeFileProtection])
           guard scope == store.scope, store.selectedBotId == botId else { return }
           await store.uploads.attach(urls: [url])
         } catch {
@@ -435,6 +444,23 @@ private struct ComposerPickers: ViewModifier {
         }
       }
     }
+  }
+}
+
+/// Writes a scanned PDF into its own temporary folder, which the caller removes after attaching it.
+enum ScannedDocumentFile {
+  nonisolated static func write(_ data: Data, named filename: String) throws -> URL {
+    let directory = FileManager.default.temporaryDirectory
+      .appendingPathComponent("scan-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    let url = directory.appendingPathComponent(filename)
+    do {
+      try data.write(to: url, options: [.atomic, .completeFileProtection])
+    } catch {
+      try? FileManager.default.removeItem(at: directory)
+      throw error
+    }
+    return url
   }
 }
 
@@ -448,7 +474,9 @@ private struct AttachNoticeView: View {
       VStack(alignment: .leading, spacing: 4) {
         ForEach(problems, id: \.self) { Text($0) }
       }.frame(maxWidth: .infinity, alignment: .leading)
-      Button(action: dismiss) { Image(systemName: "xmark").frame(width: 32, height: 32) }
+      Button(action: dismiss) {
+        Image(systemName: "xmark").frame(width: 44, height: 44).contentShape(Rectangle())
+      }.buttonStyle(TactilePressButtonStyle()).padding(.vertical, -10).padding(.trailing, -10)
         .accessibilityLabel("Dismiss")
     }.font(.footnote).foregroundStyle(Palette.danger).padding(10)
       .background(Palette.danger.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
@@ -536,6 +564,9 @@ struct DroppedItems {
   }
 }
 
+/// A captured photo handed to a background encode. The picker never touches the image again.
+private struct CapturedPhoto: @unchecked Sendable { let image: UIImage }
+
 /// The system camera, for Take Photo.
 struct CameraPicker: UIViewControllerRepresentable {
   @Binding var isPresented: Bool
@@ -552,10 +583,16 @@ struct CameraPicker: UIViewControllerRepresentable {
     let parent: CameraPicker
     init(_ parent: CameraPicker) { self.parent = parent }
     func imagePickerController(_ picker: UIImagePickerController, didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]) {
-      if let image = info[.originalImage] as? UIImage, let data = image.jpegData(compressionQuality: 0.9) {
-        parent.onCapture(data)
-      }
       parent.isPresented = false
+      guard let image = info[.originalImage] as? UIImage else { return }
+      // JPEG encoding a full-resolution photo takes long enough to hitch the dismiss animation, so
+      // it runs off the main thread and only the encoded bytes come back.
+      let onCapture = parent.onCapture
+      let photo = CapturedPhoto(image: image)
+      Task.detached(priority: .userInitiated) {
+        guard let data = photo.image.jpegData(compressionQuality: 0.9) else { return }
+        await MainActor.run { onCapture(data) }
+      }
     }
     func imagePickerControllerDidCancel(_ picker: UIImagePickerController) { parent.isPresented = false }
   }

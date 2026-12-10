@@ -80,11 +80,9 @@ extension AppStore {
       do {
         guard let api else { return }
         let data = try await api.data(path: "/api/files/\(APIClient.component(file.id))")
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(
-          "AgentInterface-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let url = directory.appendingPathComponent(URL(fileURLWithPath: file.name).lastPathComponent)
-        try data.write(to: url, options: [.atomic, .completeFileProtection])
+        // A file of up to 20 MB is written for Quick Look off the main actor.
+        let url = try await Self.writePreview(data, named: file.name)
+        let directory = url.deletingLastPathComponent()
         guard !Task.isCancelled, currentGeneration == generation else {
           try? FileManager.default.removeItem(at: directory)
           return
@@ -100,5 +98,15 @@ extension AppStore {
     }
     fileTask = task
     return task
+  }
+  /// Writes a downloaded file into its own protected temporary folder for Quick Look.
+  @concurrent nonisolated static func writePreview(_ data: Data, named name: String) async throws -> URL {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(
+      "AgentInterface-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    let url = directory.appendingPathComponent(URL(fileURLWithPath: name).lastPathComponent)
+    do { try data.write(to: url, options: [.atomic, .completeFileProtection]) }
+    catch { try? FileManager.default.removeItem(at: directory); throw error }
+    return url
   }
 }

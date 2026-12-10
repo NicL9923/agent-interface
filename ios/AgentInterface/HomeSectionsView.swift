@@ -23,7 +23,7 @@ struct AssistantCheckRow: View {
           .font(.title3).foregroundStyle(selected ? Palette.accent : Color.secondary.opacity(0.5))
           .accessibilityHidden(true)
       }.contentShape(Rectangle())
-    }.buttonStyle(.plain)
+    }.buttonStyle(TactilePressButtonStyle())
       .accessibilityElement(children: .combine)
       .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
       .accessibilityIdentifier("assistantCheck.\(bot.id)")

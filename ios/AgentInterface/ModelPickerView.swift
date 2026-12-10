@@ -66,21 +66,24 @@ struct ModelCatalogSections: View {
   private var error: String? { catalogLoad.state.error }
   private var favorites: [ModelChoice] { store.bootstrap?.preferences.modelFavorites ?? [] }
   private var query: String { search.trimmingCharacters(in: .whitespacesAndNewlines) }
-  private var searchTerms: [String] { query.lowercased().split(whereSeparator: \.isWhitespace).map(String.init) }
   private var effectiveFilter: String { ModelPickerRules.effectiveFilter(active: activeProvider, providers: providers) }
   private var showFilterPills: Bool { ModelPickerRules.showFilterPills(providerCount: providers.count, query: query) }
-  private var visibleProviders: [ModelProviderInfo] {
-    providers.filter { provider in
-      (effectiveFilter == "all" || provider.sectionKey == effectiveFilter) &&
-      (query.isEmpty || !filtered(provider).isEmpty)
-    }
-  }
+  /// The model shown as saving, with a spinner in place of its checkmark.
+  var pending: ModelChoice? = nil
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
   var body: some View {
+    // Filtered once per render: each provider's matches, the visible sections and the favorites.
+    let shown = ModelCatalogFilter(providers: providers, query: query, filter: effectiveFilter, favorites: favorites, currentHarness: currentHarness)
     Section {
       HStack {
         Image(systemName: "magnifyingglass").foregroundStyle(Palette.muted).accessibilityHidden(true)
         TextField("Search models", text: $search, prompt: Text("Search models").foregroundColor(Palette.muted)).autocorrectionDisabled()
           .textInputAutocapitalization(.never).accessibilityIdentifier("modelSearch")
+        if !search.isEmpty {
+          Button { search = "" } label: {
+            Image(systemName: "xmark.circle.fill").foregroundStyle(Palette.muted).frame(width: 44, height: 44).contentShape(Rectangle())
+          }.buttonStyle(.borderless).accessibilityLabel("Clear search").accessibilityIdentifier("modelSearchClear")
+        }
         if ModelPickerRules.refreshVisible(error: error, providerCount: providers.count) {
           Button { Task { await load(refresh: true) } } label: {
             Image(systemName: "arrow.clockwise").frame(width: 44, height: 44).contentShape(Rectangle())
@@ -113,14 +116,15 @@ struct ModelCatalogSections: View {
       lastRefreshToken = refreshToken
       await load(refresh: force)
     }
-    if !favoriteRows.isEmpty {
+    if !shown.favoriteRows.isEmpty {
       Section {
-        ForEach(favoriteRows, id: \.choice) { item in
+        ForEach(shown.favoriteRows, id: \.choice) { item in
           row(item.provider, item.model, showProvider: true)
         }
       } header: { Text("Favorites").foregroundStyle(Palette.muted) }
     }
-    ForEach(visibleProviders, id: \.sectionKey) { provider in
+    ForEach(shown.visibleProviders, id: \.sectionKey) { provider in
+      let matches = shown.models(provider)
       let state = provider.connection?.state ?? (provider.authenticated == true ? "connected" : "signed_out")
       let connectable = (state == "needs_account" || state == "signed_out") && provider.harness != nil && onConnect != nil
       let isCrossHarness = currentHarness != nil && provider.harness != nil && provider.harness != currentHarness
@@ -142,7 +146,7 @@ struct ModelCatalogSections: View {
           if provider.models.isEmpty && !connectable {
             Text(ModelPickerRules.noModelsForProvider).font(.footnote).foregroundStyle(Palette.muted)
           }
-          ForEach(filtered(provider)) { model in row(provider, model) }
+          ForEach(matches) { model in row(provider, model) }
         } label: {
           HStack(spacing: 8) {
             ProviderIcon(provider: provider.id, harness: provider.harness, size: 16).foregroundStyle(.primary)
@@ -162,12 +166,12 @@ struct ModelCatalogSections: View {
               Text(state == "needs_account" ? "Not connected" : state == "signed_out" ? "Signed out" : "Unavailable")
                 .font(.caption2).foregroundStyle(Palette.muted)
             }
-            Text("\(filtered(provider).count)").font(.footnote).foregroundStyle(Palette.muted)
+            Text("\(matches.count)").font(.footnote).foregroundStyle(Palette.muted)
           }
         }
       }
     }
-    if !loading && error == nil && (providers.isEmpty || (!query.isEmpty && visibleProviders.isEmpty)) {
+    if !loading && error == nil && (providers.isEmpty || (!query.isEmpty && shown.visibleProviders.isEmpty)) {
       Section {
         Text(query.isEmpty ? ModelPickerRules.noModelsReported : "No models match your search.").foregroundStyle(Palette.muted)
         if providers.isEmpty {
@@ -193,7 +197,9 @@ struct ModelCatalogSections: View {
   }
   @ViewBuilder private func filterPill(key: String, title: String, provider: ModelProviderInfo?) -> some View {
     let selected = effectiveFilter == key
-    Button { activeProvider = key } label: {
+    Button {
+      if reduceMotion { activeProvider = key } else { withAnimation(.snappy(duration: 0.2)) { activeProvider = key } }
+    } label: {
       HStack(spacing: 5) {
         if let provider {
           ProviderIcon(provider: provider.id, harness: provider.harness, size: 13)
@@ -204,9 +210,11 @@ struct ModelCatalogSections: View {
       .foregroundStyle(selected ? .white : .primary)
       .background(Capsule().fill(selected ? Palette.accent : Color.clear))
       .overlay(Capsule().stroke(selected ? Palette.accent : Palette.line, lineWidth: 1))
-      .contentShape(Capsule())
+      // The pill stays compact; the touch target around it is the full 44 points.
+      .frame(minHeight: 44)
+      .contentShape(Rectangle())
     }
-    .buttonStyle(.plain)
+    .buttonStyle(TactilePressButtonStyle())
     .accessibilityIdentifier("modelFilter.\(key)")
     .accessibilityAddTraits(selected ? .isSelected : [])
   }
@@ -226,23 +234,6 @@ struct ModelCatalogSections: View {
       if label.lowercased() != provider.name.lowercased() { return "\(label) · \(provider.name)" }
     }
     return provider.name
-  }
-  private func filtered(_ provider: ModelProviderInfo) -> [ModelInfo] {
-    guard !searchTerms.isEmpty else { return provider.models }
-    let harnessName = provider.harness.map { "\(Harness.label($0)) \($0)" } ?? ""
-    let aliases = (provider.aliases ?? []).joined(separator: " ")
-    return provider.models.filter { model in
-      let haystack = "\(harnessName) \(provider.name) \(provider.id) \(aliases) \(model.name) \(model.id)".lowercased()
-      return searchTerms.allSatisfy { haystack.contains($0) }
-    }
-  }
-  private var favoriteRows: [(choice: ModelChoice, provider: ModelProviderInfo, model: ModelInfo)] {
-    favorites.compactMap { choice in
-      guard let provider = providers.first(where: { $0.matches(choice, fallbackHarness: choice.harness == nil ? currentHarness : nil) }),
-        effectiveFilter == "all" || provider.sectionKey == effectiveFilter,
-        let model = filtered(provider).first(where: { $0.id == choice.model }) else { return nil }
-      return (choice, provider, model)
-    }
   }
   @ViewBuilder private func row(_ provider: ModelProviderInfo, _ model: ModelInfo, showProvider: Bool = false) -> some View {
     let choice = ModelChoice(provider: provider.id, model: model.id, harness: provider.harness)
@@ -267,7 +258,9 @@ struct ModelCatalogSections: View {
             }
             if showProvider { Text(providerTitle(provider)).font(.footnote).foregroundStyle(Palette.muted) }
           }.frame(maxWidth: .infinity, alignment: .leading)
-          if selected { Image(systemName: "checkmark").foregroundStyle(Palette.accent) }
+          if pending.map({ $0.model == model.id && provider.matches($0) }) == true {
+            ProgressView().controlSize(.small).accessibilityLabel("Saving \(model.name)")
+          } else if selected { Image(systemName: "checkmark").foregroundStyle(Palette.accent) }
         }.frame(minHeight: 44).contentShape(Rectangle())
       }.buttonStyle(.plain).disabled(rowDisabled)
         .accessibilityAddTraits(selected ? .isSelected : [])
@@ -398,6 +391,7 @@ struct ModelCatalogPage: View {
         dismiss()
       }
     }.accessibilityIdentifier("modelCatalogForm")
+      .scrollDismissesKeyboard(.interactively)
       .householdListBackground().navigationTitle("Model").navigationBarTitleDisplayMode(.inline)
       .sheet(item: Binding(
         get: { connectHarness.map(ConnectHarnessTarget.init) },
@@ -425,6 +419,8 @@ struct ChatModelSheet: View {
   @State private var acceptedConfirmation: ComposerModelConfirmation?
   @State private var connectHarness: String?
   @State private var catalogGeneration = 0
+  /// The model being saved, shown with a spinner until the sheet closes or the save fails.
+  @State private var saving: ModelChoice?
   private var bot: Bot? { store.bootstrap?.bots.first { $0.id == botId } }
   private var blocked: Bool { !store.connected || store.sessionExpired || !store.supports(.botConfiguration) }
   private var turnActive: Bool {
@@ -448,13 +444,23 @@ struct ChatModelSheet: View {
             selection: ModelChoice(provider: bot.provider ?? "", model: bot.model, harness: bot.harness),
             disabled: busy || blocked,
             onConnect: { connectHarness = $0 },
-            choose: { choice, provider in save(choice, accountId: provider?.connection?.accountId) }
+            choose: { choice, provider in save(choice, accountId: provider?.connection?.accountId) },
+            pending: saving
           )
         }
         }.listRowBackground(Palette.raised(scheme))
       }.accessibilityIdentifier("chatModelForm")
+        .scrollDismissesKeyboard(.interactively)
         .listSectionSpacing(18).householdListBackground().navigationTitle("Choose a model").navigationBarTitleDisplayMode(.inline)
-        .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() }.disabled(busy) } }
+        .toolbar {
+          ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() }.disabled(busy) }
+          if saving != nil {
+            ToolbarItem(placement: .confirmationAction) {
+              HStack(spacing: 6) { ProgressView().controlSize(.small); Text("Saving…").font(.subheadline) }
+                .accessibilityElement(children: .combine).accessibilityIdentifier("chatModelSaving")
+            }
+          }
+        }
         .task(id: "\(botId):\(store.scope ?? "")") { await loadSettings() }
         .sheet(item: $confirmation, onDismiss: performConfirmation) { item in
           AssistantConfirmationSheet(title: item.title, message: item.message,
@@ -474,7 +480,7 @@ struct ChatModelSheet: View {
         }
         .interactiveDismissDisabled(busy)
         .onChange(of: store.scope) { _, _ in dismiss() }
-    }
+    }.presentationDragIndicator(.visible)
   }
   @ViewBuilder private func inferenceSection(for bot: Bot) -> some View {
     let availableReasoning = settings?.options?.reasoning ?? InferenceSettings.reasoningLevels
@@ -564,8 +570,10 @@ struct ChatModelSheet: View {
       )
       return
     }
-    busy = true; error = nil
+    busy = true; error = nil; saving = choice
+    AccessibilityNotification.Announcement("Saving model").post()
     Task {
+      defer { saving = nil }
       switch await store.attempt(busy: $busy, { (context) -> Void in
         let detail: Bot = try await context.api.get("/bots/\(APIClient.component(bot.id))")
         try context.checkCurrent()
@@ -1015,7 +1023,35 @@ struct ProviderConnectSheet: View {
   @State private var envVar = ""
   @State private var phase: ConnectFlowPhase = .idle
   @State private var error: String?
+  /// Which copy button just copied, shown as Copied for a moment.
+  @State private var copied: String?
+  @State private var copies = 0
   private var busy: Bool { phase.isBusy }
+  /// What the sheet is waiting on, said beside a spinner.
+  private var progressLabel: String? {
+    switch phase {
+    case .submitting: "Connecting…"
+    case .checking: "Checking sign-in…"
+    case .cancelling: "Cancelling…"
+    case .polling(let flow) where flow.status == "pending": "Waiting for you to finish signing in…"
+    default: nil
+    }
+  }
+  private func copy(_ text: String, as what: String) {
+    UIPasteboard.general.string = text
+    copied = what
+    copies += 1
+    AccessibilityNotification.Announcement("Copied").post()
+    let copy = copies
+    Task {
+      try? await Task.sleep(for: .seconds(2))
+      if copies == copy { copied = nil }
+    }
+  }
+  private func copyLabel(_ title: String, _ what: String) -> some View {
+    Label(copied == what ? "Copied" : title, systemImage: copied == what ? "checkmark" : "doc.on.doc")
+      .contentTransition(.opacity)
+  }
   private var flow: ProviderLoginFlow? { phase.activeFlow }
   private var method: ProviderMethodInfo? { overview?.methods.first { $0.harness == harness } }
   private func safeExternalURL(_ raw: String?) -> URL? {
@@ -1028,16 +1064,24 @@ struct ProviderConnectSheet: View {
     NavigationStack {
       Form {
         if let error { Section { ErrorBanner(message: error) } }
+        if let progressLabel {
+          Section {
+            HStack(spacing: 10) { ProgressView(); Text(progressLabel).foregroundStyle(Palette.muted) }
+              .accessibilityElement(children: .combine).accessibilityIdentifier("providerConnectProgress")
+          }
+        }
         if let flow {
           Section("Sign in") {
             Text(flow.message)
             if let code = flow.userCode {
               LabeledContent("Code") { Text(code).font(.title3.monospaced().bold()) }
-              Button("Copy code") { UIPasteboard.general.string = code }
+              Button { copy(code, as: "code") } label: { copyLabel("Copy code", "code") }
+                .accessibilityLabel(copied == "code" ? "Copied" : "Copy code")
             }
             if let command = flow.command {
               Text(command).font(.caption.monospaced()).textSelection(.enabled)
-              Button("Copy command") { UIPasteboard.general.string = command }
+              Button { copy(command, as: "command") } label: { copyLabel("Copy command", "command") }
+                .accessibilityLabel(copied == "command" ? "Copied" : "Copy command")
             }
             if let url = safeExternalURL(flow.url) {
               Button("Open sign-in page") { openURL(url) }
@@ -1103,7 +1147,11 @@ struct ProviderConnectSheet: View {
         }
         .task { await loadOverview() }
         .task(id: "\(store.scope ?? "")|\(phase.pollingFlowId ?? "")") { await pollPendingFlow() }
+        .animation(.default, value: copied)
+        .sensoryFeedback(.selection, trigger: copies)
     }
+    // A swipe would skip Close, which cancels a sign-in still waiting on the server.
+    .interactiveDismissDisabled(busy || flow != nil)
   }
   private func loadOverview() async {
     overview = await store.run(error: $error) { try await $0.api.get("/provider-accounts") }
@@ -1255,6 +1303,44 @@ struct InferenceChoice: View {
 }
 
 /// The catalog rules that mirror the web selector, kept apart from the views so they can be tested.
+/// What the catalog shows for one search and provider filter, worked out once per render: each
+/// provider's matching models, the sections left to show, and the favorites among them.
+struct ModelCatalogFilter {
+  typealias FavoriteRow = (choice: ModelChoice, provider: ModelProviderInfo, model: ModelInfo)
+  private(set) var visibleProviders: [ModelProviderInfo] = []
+  private(set) var favoriteRows: [FavoriteRow] = []
+  private var matches: [String: [ModelInfo]] = [:]
+
+  init(providers: [ModelProviderInfo], query: String, filter: String, favorites: [ModelChoice], currentHarness: String?) {
+    let terms = query.lowercased().split(whereSeparator: \.isWhitespace).map(String.init)
+    for provider in providers {
+      matches[provider.sectionKey] = Self.filtered(provider, terms: terms)
+    }
+    visibleProviders = providers.filter { provider in
+      (filter == "all" || provider.sectionKey == filter) && (terms.isEmpty || !(matches[provider.sectionKey] ?? []).isEmpty)
+    }
+    favoriteRows = favorites.compactMap { choice in
+      guard let provider = providers.first(where: { $0.matches(choice, fallbackHarness: choice.harness == nil ? currentHarness : nil) }),
+        filter == "all" || provider.sectionKey == filter,
+        let model = (matches[provider.sectionKey] ?? []).first(where: { $0.id == choice.model }) else { return nil }
+      return (choice, provider, model)
+    }
+  }
+  /// The provider's models that match every search word, all of them with no search.
+  func models(_ provider: ModelProviderInfo) -> [ModelInfo] { matches[provider.sectionKey] ?? provider.models }
+
+  static func filtered(_ provider: ModelProviderInfo, terms: [String]) -> [ModelInfo] {
+    guard !terms.isEmpty else { return provider.models }
+    let harnessName = provider.harness.map { "\(Harness.label($0)) \($0)" } ?? ""
+    let aliases = (provider.aliases ?? []).joined(separator: " ")
+    let prefix = "\(harnessName) \(provider.name) \(provider.id) \(aliases)".lowercased()
+    return provider.models.filter { model in
+      let haystack = prefix + " " + "\(model.name) \(model.id)".lowercased()
+      return terms.allSatisfy { haystack.contains($0) }
+    }
+  }
+}
+
 enum ModelPickerRules {
   static let favoriteLimit = 100
   static let noModelsForProvider = "No models reported. Check this provider's connection."
@@ -1327,11 +1413,23 @@ extension AppStore {
     modelCatalogCache[modelCatalogKey(botId: botId, scopeAll: scopeAll, harness: harness, shared: shared)]
   }
   func setCachedModelCatalog(_ catalog: ModelCatalog, botId: String?, scopeAll: Bool, harness: String? = nil, shared: Bool? = nil) {
-    modelCatalogCache[modelCatalogKey(botId: botId, scopeAll: scopeAll, harness: harness, shared: shared)] = catalog
+    storeModelCatalog(catalog, key: modelCatalogKey(botId: botId, scopeAll: scopeAll, harness: harness, shared: shared))
   }
+  /// Keeps a catalog, stamps it warm, and drops the oldest past the cache's cap.
+  private func storeModelCatalog(_ catalog: ModelCatalog, key: String) {
+    modelCatalogCache[key] = catalog
+    for evicted in WarmCaches.catalogs(self).touch(key) { modelCatalogCache.removeValue(forKey: evicted) }
+  }
+  private func storeInferenceSettings(_ settings: InferenceSettings, key: String) {
+    inferenceSettingsCache[key] = settings
+    for evicted in WarmCaches.inference(self).touch(key) { inferenceSettingsCache.removeValue(forKey: evicted) }
+  }
+  /// Warms the catalog before the picker opens. A copy fetched within the last few minutes is used
+  /// as it is: opening chats in a row asks the server once, not once per chat.
   func prefetchModelCatalog(botId: String?, scopeAll: Bool, harness: String? = nil, shared: Bool? = nil) async {
     guard let api, let expectedScope = scope else { return }
     let key = modelCatalogKey(botId: botId, scopeAll: scopeAll, harness: harness, shared: shared)
+    if modelCatalogCache[key] != nil, WarmCaches.catalogs(self).isWarm(key) { return }
     if let existing = modelCatalogInflight[key] {
       _ = try? await existing.value
       return
@@ -1341,18 +1439,19 @@ extension AppStore {
     modelCatalogInflight[key] = task
     defer { modelCatalogInflight.removeValue(forKey: key) }
     if let catalog = try? await task.value, self.scope == expectedScope {
-      modelCatalogCache[key] = catalog
+      storeModelCatalog(catalog, key: key)
     }
   }
   func cachedInferenceSettings(botId: String) -> InferenceSettings? {
     inferenceSettingsCache["\(scope ?? "")|\(botId)"]
   }
   func setCachedInferenceSettings(_ settings: InferenceSettings, botId: String) {
-    inferenceSettingsCache["\(scope ?? "")|\(botId)"] = settings
+    storeInferenceSettings(settings, key: "\(scope ?? "")|\(botId)")
   }
   func prefetchInferenceSettings(botId: String) async {
     guard let api, let expectedScope = scope else { return }
     let key = "\(expectedScope)|\(botId)"
+    if inferenceSettingsCache[key] != nil, WarmCaches.inference(self).isWarm(key) { return }
     if let existing = inferenceSettingsInflight[key] {
       _ = try? await existing.value
       return
@@ -1362,7 +1461,7 @@ extension AppStore {
     inferenceSettingsInflight[key] = task
     defer { inferenceSettingsInflight.removeValue(forKey: key) }
     if let value = try? await task.value, self.scope == expectedScope {
-      inferenceSettingsCache[key] = value
+      storeInferenceSettings(value, key: key)
     }
   }
   func clearModelCache() {
@@ -1372,5 +1471,65 @@ extension AppStore {
     for task in inferenceSettingsInflight.values { task.cancel() }
     inferenceSettingsInflight.removeAll()
     inferenceSettingsCache.removeAll()
+    WarmCaches.forget(self)
+  }
+}
+
+/// When each cached entry was fetched, so a prefetch can skip a fresh one, and which to drop first
+/// once the cache is full. Pure, so its rules are tested without a store.
+struct WarmCacheLedger: Equatable {
+  /// How long a fetched entry counts as fresh enough to skip a prefetch.
+  static let ttl: TimeInterval = 5 * 60
+  /// How many entries the cache keeps; the least recently stored go first.
+  static let capacity = 20
+  var ttl = Self.ttl
+  var capacity = Self.capacity
+  private(set) var stamps: [String: Date] = [:]
+
+  init(ttl: TimeInterval = Self.ttl, capacity: Int = Self.capacity) {
+    self.ttl = ttl
+    self.capacity = capacity
+  }
+
+  func isWarm(_ key: String, now: Date = Date()) -> Bool {
+    guard let stamp = stamps[key] else { return false }
+    return now.timeIntervalSince(stamp) < ttl
+  }
+  /// Stamps `key` as fetched now and answers the keys to evict so at most `capacity` remain.
+  mutating func touch(_ key: String, now: Date = Date()) -> [String] {
+    stamps[key] = now
+    guard stamps.count > capacity else { return [] }
+    let evicted = stamps.sorted { $0.value < $1.value || $0.value == $1.value && $0.key < $1.key }
+      .prefix(stamps.count - capacity).map(\.key)
+    for key in evicted { stamps.removeValue(forKey: key) }
+    return evicted
+  }
+  mutating func removeAll() { stamps.removeAll() }
+}
+
+/// Each store's ledgers. They live beside the store rather than in it, so the store's own state,
+/// which sign-out resets field by field, stays as it was; `clearModelCache` forgets them.
+@MainActor enum WarmCaches {
+  final class Ledgers {
+    var catalogs = WarmCacheLedger()
+    var inference = WarmCacheLedger()
+  }
+  /// Weak keys by identity: a store that goes away takes its ledgers with it.
+  private static let table = NSMapTable<AppStore, Ledgers>(keyOptions: [.weakMemory, .objectPointerPersonality], valueOptions: .strongMemory)
+  static func ledgers(_ store: AppStore) -> Ledgers {
+    if let existing = table.object(forKey: store) { return existing }
+    let made = Ledgers()
+    table.setObject(made, forKey: store)
+    return made
+  }
+  static func catalogs(_ store: AppStore) -> LedgerHandle { LedgerHandle(ledgers: ledgers(store), path: \.catalogs) }
+  static func inference(_ store: AppStore) -> LedgerHandle { LedgerHandle(ledgers: ledgers(store), path: \.inference) }
+  static func forget(_ store: AppStore) { table.removeObject(forKey: store) }
+
+  struct LedgerHandle {
+    let ledgers: Ledgers
+    let path: ReferenceWritableKeyPath<Ledgers, WarmCacheLedger>
+    func isWarm(_ key: String) -> Bool { ledgers[keyPath: path].isWarm(key) }
+    func touch(_ key: String) -> [String] { ledgers[keyPath: path].touch(key) }
   }
 }

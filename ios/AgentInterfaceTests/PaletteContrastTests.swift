@@ -103,6 +103,20 @@ import XCTest
     }
   }
 
+  /// Text and spinners drawn on the accent fill, such as a swipe action's label, the sign-in button's spinner and the
+  /// Main badge, read in both appearances. White, which they once used, falls to 1.76:1 on the dark accent.
+  func testOnAccentReadsOnEveryAccentFill() {
+    let accent = Fill.palette("the accent", Palette.accent)
+    let resting = [Self.surface, Self.rail, Self.raised].map { under in
+      Fill.mix("a swipe action's fill before it arms, over \(under.name)", Palette.accent, SwipeAction.restingOpacity, over: under)
+    }
+    check(Palette.onAccent, [
+      ("a swipe action's label once armed, a prominent button's title and the Main badge", [accent], 4.5),
+      ("a swipe action's label before it arms", resting, 4.5),
+      ("the sign-in button's spinner", [accent], 3),
+    ])
+  }
+
   /// The other places the attention color is text or a mark, each on the fill its view draws. These pairs are written here,
   /// so they follow a palette change but not a view that moves to another fill.
   func testAttentionKeepsItsContrastOnEveryFillItSitsOn() {

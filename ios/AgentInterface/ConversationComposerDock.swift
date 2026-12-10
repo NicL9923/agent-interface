@@ -17,14 +17,14 @@ extension ConversationView {
   /// As the chat leaves the screen: its place now while it is still the open chat, or the last one kept from then.
   func saveReadPositionNow() {
     readSaveTask?.cancel()
-    guard let place = readPlace ?? lastReadPlace else { return }
+    guard let place = readPlace ?? bookkeeping.lastReadPlace else { return }
     store.markRead(place)
   }
 
   func saveReadPosition() {
     readSaveTask?.cancel()
     guard visible, scroll.placed, let place = readPlace else { return }
-    lastReadPlace = place
+    bookkeeping.lastReadPlace = place
     readSaveTask = store.markReadSoon(place)
   }
 
@@ -146,16 +146,24 @@ extension ConversationView {
   /// The watch-only desktop view docked above the composer while the turn's tools use the computer.
   /// Dismissing collapses it to a compact restore pill for the remainder of the turn.
   @ViewBuilder var computerPeek: some View {
-    let turn = store.turns.last?.id
-    let tools = store.conversation?.toolCalls?.map(\.name) ?? []
-    if ComputerPeekRules.shows(selected: true, computerOpen: store.openComputer != nil, active: store.activity.active,
-      toolNames: tools, turn: turn, dismissedTurn: peekDismissedTurn) {
+    switch computerPeekPresence {
+    case .peek:
+      let turn = store.turns.last?.id
       ComputerPeekView(name: bot.name, open: { store.openComputer = ComputerOpening(take: false) }, dismiss: { peekDismissedTurn = turn })
-    } else if ComputerPeekRules.available(selected: true, computerOpen: store.openComputer != nil, active: store.activity.active, toolNames: tools) {
+        .transition(reduceMotion ? .identity : .opacity)
+    case .restore:
       ComputerPeekRestorePill(label: "Show live desktop", systemImage: "desktopcomputer", identifier: "computerPeekRestore") {
         peekDismissedTurn = nil
-      }
+      }.transition(reduceMotion ? .identity : .opacity)
+    case .hidden:
+      EmptyView()
     }
+  }
+
+  /// Which of the peek or its restore pill shows, the value their appearance animates on.
+  var computerPeekPresence: ComputerPeekRules.Presence {
+    ComputerPeekRules.presence(selected: true, computerOpen: store.openComputer != nil, active: store.activity.active,
+      toolNames: store.conversation?.toolCalls?.map(\.name) ?? [], turn: store.turns.last?.id, dismissedTurn: peekDismissedTurn)
   }
 
   var composer: some View {

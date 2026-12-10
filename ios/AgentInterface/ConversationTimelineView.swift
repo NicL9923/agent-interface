@@ -37,19 +37,15 @@ extension ConversationView {
             sentAnchorMessage = id
           }
         }
-        .overlay(alignment: .bottom) {
-          if !scroll.mode.isFollowing && !scroll.atEnd && scroll.mode.attentionTarget == nil && store.conversation != nil {
-            jumpButton(proxy).padding(.bottom, composerHeight)
-          }
-        }
-        .animation(.easeOut(duration: 0.15), value: scroll.mode.isFollowing)
+        .overlay(alignment: .bottom) { bottomOverlays(proxy) }
         .refreshable {
           await store.refreshConversation()
           await store.reconcilePending()
         }
         .onChange(of: visibleMessage) { _, _ in saveReadPosition() }
         // A progress line arrives mid-task and is not something to catch up on, so it never counts as new.
-        .onChange(of: store.conversation?.visibleMessages.last(where: { !$0.isProgressLine })?.id) { old, new in
+        // The store keeps this ID as its own narrow value, so a streamed patch never scans the messages here.
+        .onChange(of: store.lastVisibleMessageId) { old, new in
           if let old, old != new, !scroll.mode.isFollowing {
             let messages = (store.conversation?.visibleMessages ?? []).filter { !$0.isProgressLine }
             scroll.unseen += messages.firstIndex { $0.id == old }.map { messages.count - $0 - 1 } ?? 1
@@ -80,16 +76,15 @@ extension ConversationView {
   func transcriptWithNavigation(_ proxy: ScrollViewProxy) -> some View {
     transcriptScroll(proxy)
       .onChange(of: store.conversation?.botId, initial: true) { _, id in
-        guard let id, id != openedBot else { return }
+        guard let id, id != bookkeeping.openedBot else { return }
         // Like the web, a chat always opens at its latest message, unless search opened it at one.
-        openedBot = id
+        bookkeeping.open(id)
         cancelScrollTasks()
         unreadAnchor = TranscriptDividers.captureAnchor(
           messages: store.conversation?.messages ?? [],
           readPosition: store.conversation?.readPosition,
           readThroughAt: store.readHere.seenAt(id))
         scroll.resetForBot()
-        content = TranscriptMetrics()
         visibleMessage = nil
         highlighted = nil
         sentAnchorText = nil; sentAnchorMessage = nil; anchorTop = nil; anchorFilled = nil
@@ -122,6 +117,18 @@ extension ConversationView {
       guard id == anchoredMessage, abs((anchorTop ?? -.infinity) - top) > 0.5 else { return }
       anchorTop = top
     }
+    // Refilled in place each render: the relay's identity never changes, so no row renders for it.
+    let actions = actionsRelay.box
+    actions.selectMessageText = { selectingTextMessage = $0 }
+    actions.openReplyFile = { id in artifactSheet = ArtifactSheetPresentation(focus: id) }
+    actions.hideRoutineRuns = { run in
+      store.setRunsShown(botId: bot.id, routineId: run.routineId, shown: false)
+      runUndo.show(UndoToast(message: "Hid \(run.routineName) runs from this chat", change: .routineRuns(botId: bot.id, routineId: run.routineId)))
+    }
+    actions.scrollTranscript = { id in
+      if scroll.mode.openingCardTarget != nil { scroll.mode = .reading }
+      scrollToMessage(id, anchor: .center, animated: true, proxy: proxy)
+    }
     return ScrollView {
       // LazyVStack virtualizes off-screen turns so tapping a cached chat only builds and measures
       // the bottom turns visible on Frame 0 and never stalls scrolling after opening.
@@ -134,24 +141,16 @@ extension ConversationView {
         .environment(\.transcriptSharedChat, bot.othersCanWrite)
         .environment(\.transcriptOwnRows, store.ownRows)
         .environment(\.transcriptHasSession, store.conversation?.sessionId != nil)
-        .environment(\.selectMessageText, { selectingTextMessage = $0 })
-        .environment(\.openReplyFile, { id in artifactSheet = ArtifactSheetPresentation(focus: id) })
+        .environment(\.transcriptActionsRelay, actionsRelay)
+        .environment(\.openReplyFile, actionsRelay.openReplyFile)
         .environment(\.foundMessage, findTarget ?? highlighted)
-        .environment(\.hideRoutineRuns, { run in
-          store.setRunsShown(botId: bot.id, routineId: run.routineId, shown: false)
-          runUndo.show(UndoToast(message: "Hid \(run.routineName) runs from this chat", change: .routineRuns(botId: bot.id, routineId: run.routineId)))
-        })
         .environment(\.chatBubbles, chatPreferences.chatStyleChoice == .bubbles)
         .environment(\.ownBubbleFill, ownBubbleFill)
         .environment(\.sentAnchor, anchoredMessage)
         .environment(\.sentAnchorRelay, sentAnchorRelay)
-        .environment(\.scrollTranscript, { id in
-          if scroll.mode.openingCardTarget != nil { scroll.mode = .reading }
-          scrollToMessage(id, anchor: .center, animated: true, proxy: proxy)
-        })
+        // Snapped to half points, so a settling deceleration does not call back for sub-pixel drift.
         .onGeometryChange(for: TranscriptMetrics.self) { geometry in
-          let frame = geometry.frame(in: .named("transcript"))
-          return TranscriptMetrics(top: frame.minY, height: frame.height)
+          TranscriptMetrics(snapping: geometry.frame(in: .named("transcript")))
         } action: { contentMoved(to: $0, proxy) }
     }
     // Separate the loading placeholder from the loaded transcript so an uncached chat gets a fresh
@@ -160,7 +159,6 @@ extension ConversationView {
     .transcriptInitialBottomAnchor()
     .scrollPosition(id: $visibleMessage, anchor: .top)
     .coordinateSpace(name: "transcript")
-    .undoToast($runUndo, above: composerHeight) { change in Task { await store.undo(change) } }
     // Runs reread every minute, every 15 seconds while one runs, and when a saved message arrives.
     .task(id: "\(store.scope ?? ""):\(bot.id):\(runsEnabled):\(store.conversation?.messages.last { !$0.id.hasSuffix("-inflight") }?.id ?? "")") {
       guard runsEnabled else { return }
@@ -180,8 +178,8 @@ extension ConversationView {
       if previousHeight == 0 {
         // Frame 0 already lands at the bottom via `.defaultScrollAnchor(.bottom, for: .initialOffset)`;
         // only recover if the initial layout missed the bottom while following.
-        guard content.height > 0 else { return }
-        let atLatest = content.top + content.height - nextHeight < 100
+        guard bookkeeping.content.height > 0 else { return }
+        let atLatest = bookkeeping.distanceToEnd(viewport: nextHeight) < 100
         if atLatest != scroll.atEnd { scroll.atEnd = atLatest }
         if atLatest && scroll.mode.isFollowing && store.conversation != nil && !scroll.earlierEdgeVisible { scroll.placed = true }
         if scroll.mode.isFollowing && !atLatest { scrollToLatest(proxy) }
@@ -198,7 +196,7 @@ extension ConversationView {
       scroll.userDragged(hasConversation: store.conversation != nil)
     }, beganScrolling: {
       scroll.beganScrolling()
-    }, interactingChanged: { userInteracting = $0 }))
+    }, interactingChanged: { bookkeeping.userInteracting = $0 }))
     .scrollDismissesKeyboard(.interactively)
     // A short chat cannot be dragged, so a tap anywhere on the transcript puts the keyboard away
     // too. It runs beside the transcript's own buttons and links rather than instead of them.
@@ -315,6 +313,35 @@ extension ConversationView {
     }
   }
 
+  /// The pill appears once the reader has left the latest message, except over an attention card.
+  var showJumpButton: Bool {
+    !scroll.mode.isFollowing && !scroll.atEnd && scroll.mode.attentionTarget == nil && store.conversation != nil
+  }
+
+  /// Everything that floats over the transcript's end, in one stack above the message box so none
+  /// covers another on a narrow phone: the computer peek on top, then the jump pill, then the undo
+  /// toast. Each animates only its own appearance, and not at all under Reduce Motion.
+  func bottomOverlays(_ proxy: ScrollViewProxy) -> some View {
+    let jump = showJumpButton
+    let toast = runUndo.current
+    return VStack(alignment: .trailing, spacing: 0) {
+      computerPeek
+      if jump { jumpButton(proxy).frame(maxWidth: .infinity) }
+      if let toast {
+        TranscriptUndoToast(toast: toast, queue: $runUndo) { change in
+          undoTaps += 1
+          Task { await store.undo(change) }
+        }.frame(maxWidth: .infinity)
+      }
+    }
+    .frame(maxWidth: .infinity, alignment: .trailing)
+    .sensoryFeedback(.selection, trigger: undoTaps)
+    .padding(.bottom, composerHeight)
+    .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: jump)
+    .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: toast)
+    .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: computerPeekPresence)
+  }
+
   func jumpButton(_ proxy: ScrollViewProxy) -> some View {
     let label = scroll.unseen == 0 ? "Jump to latest" : "\(scroll.unseen) new \(scroll.unseen == 1 ? "message" : "messages")"
     return Button { jumpToLatest(proxy) } label: {
@@ -327,15 +354,16 @@ extension ConversationView {
   /// Content grew or the reader scrolled. Growth keeps a follower at the end; a scroll decides
   /// whether the reader is following, as the web's scroll handler does.
   func contentMoved(to next: TranscriptMetrics, _ proxy: ScrollViewProxy) {
-    let previous = content
-    content = next
+    let previous = bookkeeping.move(to: next)
+    let userInteracting = bookkeeping.userInteracting
     guard viewportHeight > 0 else { return }
     let distance = next.top + next.height - viewportHeight
     let atLatest = distance < 100
     if atLatest != scroll.atEnd { scroll.atEnd = atLatest }
     // History pages in only once the opened chat is seen at its end, not while it is still at
     // the top waiting for the first scroll.
-    if atLatest && scroll.mode.isFollowing && store.conversation != nil && !scroll.earlierEdgeVisible { scroll.placed = true }
+    // Each write below is guarded: this runs on every scrolled frame, and only a real change may render.
+    if !scroll.placed && atLatest && scroll.mode.isFollowing && store.conversation != nil && !scroll.earlierEdgeVisible { scroll.placed = true }
     if next.height != previous.height {
       // Only re-pin on real content growth after initial layout (`previous.height > 0`), or when
       // initial layout missed the bottom (`!atLatest`), so Frame 0 never flickers when already anchored.
@@ -366,7 +394,7 @@ extension ConversationView {
     } else if distance < 24 && anchorRoom == 0 && scroll.mode.openingCardTarget == nil && !userInteracting && next.top < 0 {
       scroll.mode = .following(jumpingUntil: nil)
     }
-    if atLatest { scroll.reachedLatest() }
+    if atLatest && scroll.needsReachedLatest { scroll.reachedLatest() }
   }
 
   /// Scrolls to a message even when its enclosing `ConversationTurnView` has not yet been
@@ -462,9 +490,9 @@ extension ConversationView {
   /// Waits for the layout pass that changed the content, then shows its end — never interrupting
   /// an active user touch/drag on the scroll view.
   func scrollToLatest(_ proxy: ScrollViewProxy) {
-    guard !userInteracting else { return }
+    guard !bookkeeping.userInteracting else { return }
     Task { @MainActor in
-      guard scroll.mode.isFollowing, !userInteracting else { return }
+      guard scroll.mode.isFollowing, !bookkeeping.userInteracting else { return }
       visibleMessage = nil
       proxy.scrollTo("latest", anchor: .bottom)
     }
@@ -479,7 +507,7 @@ extension ConversationView {
     scroll.beginJumpToLatest(hasAnchorRoom: anchorRoom > 0, now: Date())
     let epoch = scroll.botEpoch
     // A short trip glides; a long one jumps rather than scrolling through pages of history.
-    let distance = content.top + content.height - viewportHeight
+    let distance = bookkeeping.distanceToEnd(viewport: viewportHeight)
     if distance < viewportHeight * 3 && !reduceMotion {
       withAnimation(.easeOut(duration: 0.3)) { proxy.scrollTo("latest", anchor: .bottom) }
     } else {
@@ -494,13 +522,13 @@ extension ConversationView {
       jumpToLatestTask = Task { @MainActor in
         for step in 0..<6 {
           try? await Task.sleep(for: .milliseconds(32))
-          guard !Task.isCancelled, scroll.botEpoch == epoch, scroll.mode.isFollowing, !userInteracting else { return }
+          guard !Task.isCancelled, scroll.botEpoch == epoch, scroll.mode.isFollowing, !bookkeeping.userInteracting else { return }
           visibleMessage = nil
           if step == 0, let lastTurn {
             proxy.scrollTo(lastTurn, anchor: .bottom)
           } else {
             proxy.scrollTo("latest", anchor: .bottom)
-            if content.top + content.height - viewportHeight <= 4 { break }
+            if bookkeeping.distanceToEnd(viewport: viewportHeight) <= 4 { break }
           }
         }
       }
@@ -534,6 +562,28 @@ extension ConversationView {
       }
       try? await Task.sleep(for: .milliseconds(150))
     }
+  }
+}
+
+/// The routine-run undo toast in the transcript's bottom stack, with the same timing and
+/// announcement as home's toast, so it can sit under the jump pill instead of beneath it. The
+/// caller plays Undo's haptic, since this view leaves on the same tap.
+struct TranscriptUndoToast: View {
+  var toast: UndoToast
+  @Binding var queue: UndoQueue
+  var undo: (UndoToast.Change) -> Void
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+  var body: some View {
+    UndoToastView(toast: toast, undo: { if let change = queue.undo(toast.id) { undo(change) } },
+      dismiss: { queue.expire(toast.id) })
+      .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+      .task(id: toast.id) {
+        AccessibilityNotification.Announcement(toast.announcement(voiceOver: voiceOver)).post()
+        // Timer: the toast's undo window.
+        try? await Task.sleep(for: UndoToast.duration(voiceOver: voiceOver))
+        if !Task.isCancelled { queue.expire(toast.id) }
+      }
   }
 }
 
@@ -693,7 +743,7 @@ private struct SendingMessage: ViewModifier {
       .opacity(rising ? 0 : delivery == .sending ? PersonBubbles.sendingOpacity(solid: solid) : 1)
       .scaleEffect(rising ? 0.96 : 1, anchor: .bottomTrailing)
       .offset(y: rising ? 14 : 0)
-      .animation(.easeInOut(duration: 0.24), value: delivery)
+      .animation(reduceMotion ? nil : .easeInOut(duration: 0.24), value: delivery)
       .onAppear {
         guard !risen else { return }
         if reduceMotion { risen = true } else { withAnimation(.spring(duration: 0.38, bounce: 0.3)) { risen = true } }
@@ -788,7 +838,7 @@ struct AgentExchangeGroupView<Content: View>: View {
           ForEach(routes, id: \.id) { AgentExchangeRouteView(route: $0) }
           HStack {
             Text("\(messages.count) bot messages").foregroundStyle(Palette.muted)
-            if failed > 0 { Text("\(failed) failed").foregroundStyle(.red) }
+            if failed > 0 { Text("\(failed) failed").foregroundStyle(Palette.danger) }
             if messages.contains(where: { $0.toolCall?.status == "running" }) { Text("Sending…").foregroundStyle(Palette.muted) }
           }.font(.caption)
         }

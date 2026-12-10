@@ -95,8 +95,10 @@ extension AppStore {
     streamHeardAt = nil
     streamPingInterval = .seconds(25)
   }
-  /// Clears per-open-chat turn and live-reply stream state.
+  /// Clears per-open-chat turn and live-reply stream state. Growth still gathering is shown first,
+  /// so the chat being left keeps every word it received in its cached copy.
   func resetTurnState() {
+    flushLive()
     latestInflight = nil
     heldTurn = nil
     pendingTurn = nil
@@ -245,6 +247,7 @@ extension AppStore {
       streamHeardAt = nil
       streamPingInterval = .seconds(25)
       eventBotId = followed
+      flushLive()
       latestInflight = nil
       if followed == nil || conversation?.botId != followed {
         heldTurn = nil
@@ -292,6 +295,7 @@ extension AppStore {
           // initial connect right alongside an in-flight or just-started launch/resume/open read
           // for this chat, skip the duplicate immediate fetch. A new stream always starts from a
           // whole turn or reply, so nothing held from the last one is extended.
+          self.flushLive()
           self.latestInflight = nil
           let recentChat = ((self.conversationRefreshing || self.conversationReadsInFlight > 0) && self.conversationRefreshBotId == id)
             || (self.conversation?.botId == id && !self.chatReadFailed && self.conversationRefreshBotId == id
@@ -314,6 +318,8 @@ extension AppStore {
                   decodedTurn = decoded
                 }
                 guard !Task.isCancelled else { return }
+                // A whole turn replaces the live reply, so growth still gathering shows first, in order.
+                self.flushLive()
                 if let decodedTurn {
                   if self.selectedBotId == decodedTurn.botId {
                     self.showTurn(decodedTurn)
@@ -334,16 +340,26 @@ extension AppStore {
                 guard !Task.isCancelled else { return }
                 // Growth notices extend exactly this reply. One this app cannot read, or one for
                 // another chat, leaves nothing to extend, so the next notice reconnects.
+                self.flushLive()
                 if let patch, self.selectedBotId == patch.botId { self.showLive(patch) } else { self.latestInflight = nil }
               } else if event == "inflight-delta" {
+                // Decoded away from the main actor like the whole events, so a fast reply's growth
+                // never parses JSON on it. The next line waits for this one, so order holds.
+                var delta: InflightDelta?
+                if let data = String(line.dropFirst(5)).data(using: .utf8),
+                  let decoded: InflightDelta = try? await APIClient.decoded(data, from: "/api/bots/events")
+                {
+                  delta = decoded
+                }
+                guard !Task.isCancelled else { return }
                 // Applies only when it continues exactly the reply held. Anything else is not
                 // guessed at: drop the reply, close this stream and open a new one, whose connect
                 // reads the conversation and whose server starts again from a whole event.
-                guard let data = String(line.dropFirst(5)).data(using: .utf8),
-                  let delta: InflightDelta = try? APIClient.decode(data, from: "/api/bots/events"),
+                guard let delta,
                   let before = self.latestInflight,
                   let next = before.extended(by: delta)
                 else {
+                  self.flushLive()
                   self.latestInflight = nil
                   resync = true
                   stream.task.cancel()
@@ -358,7 +374,7 @@ extension AppStore {
                   let grown = pending.turn.growing(from: before, to: next)
                   if grown != pending.turn { self.pendingTurn = PendingTurn(turn: grown, ask: pending.ask) }
                 }
-                self.showLive(next)
+                self.showLive(next, coalesce: true)
               } else if event == "ping" || line == "data: ping" {
                 let payload = String(line.dropFirst(5)).trimmingCharacters(in: .whitespaces)
                 if let seconds = Int(payload), (1...60).contains(seconds) {
@@ -367,6 +383,9 @@ extension AppStore {
               } else if event == "state" {
                 // Initial state hint carries no conversation change of its own.
               } else {
+                // The read this notice asks for lays the live reply over its own, so what has
+                // grown so far shows before it.
+                self.flushLive()
                 // On `?inflight=3`, versions say which read a live reply belongs with, and the
                 // server keeps sending deltas against it across change notices. Drop only an
                 // unversioned legacy reply.
@@ -380,6 +399,8 @@ extension AppStore {
           }
         } catch {}
         guard let self, !Task.isCancelled, !self.sessionExpired else { return }
+        // The stream ended: what it grew shows now rather than after the reconnect.
+        self.flushLive()
         self.streamHeardAt = nil
         if resync {
           refused += 1
@@ -393,16 +414,48 @@ extension AppStore {
     }
   }
   /// Shows a live reply from the stream and keeps it for conversation reads to lay over theirs.
-  private func showLive(_ patch: Inflight) {
+  /// Growth (`coalesce`) is held at once in `latestInflight`, which the next delta extends and any
+  /// read lays over its own, but renders at most once per `liveCoalescing`: a fast reply's tokens
+  /// lay the transcript out once a frame or two instead of once each. Anything else renders now.
+  func showLive(_ patch: Inflight, coalesce: Bool = false) {
     latestInflight = patch
-    guard let current = conversation, current.botId == patch.botId else { return }
+    guard coalesce, liveCoalescing > .zero else {
+      flushLive()
+      commitLive()
+      return
+    }
+    guard liveFlush == nil else { return }
+    let delay = liveCoalescing
+    liveFlush = Task { [weak self] in
+      // Timer: the coalescing window, ended early by `flushLive`.
+      try? await Task.sleep(for: delay)
+      guard !Task.isCancelled, let self else { return }
+      self.liveFlush = nil
+      self.commitLive()
+    }
+  }
+  /// Shows growth still gathering at once, as a whole turn, a change notice, the stream's end, a
+  /// selection or a reset needs before it changes the live reply.
+  func flushLive() {
+    guard let pending = liveFlush else { return }
+    pending.cancel()
+    liveFlush = nil
+    commitLive()
+  }
+  /// Lays the held live reply over the open conversation, comparing the two once.
+  private func commitLive() {
+    guard let patch = latestInflight, let current = conversation, current.botId == patch.botId else { return }
     let value = patch.applying(to: current)
-    if conversation != value { conversation = value }
+    if value != current {
+      conversationChangeChecked = true
+      conversation = value
+    }
     conversationCache[patch.botId] = value
   }
   /// Applies a whole running turn from a `?inflight=3` stream, matching `showTurn` in
   /// src/app/use-conversation.ts.
   func showTurn(_ turn: TurnEvent) {
+    flushLive()
     let from = ConversationVersion.boot(turn.version)
     // Growth on the stream continues this reply. It shows only beside a read of its own version.
     latestInflight = turn.inflight
@@ -427,7 +480,10 @@ extension AppStore {
     }
     heldTurn = turn
     let value = latestInflight?.applying(to: placed) ?? placed
-    if conversation != value { conversation = value }
+    if conversation != value {
+      conversationChangeChecked = true
+      conversation = value
+    }
     conversationCache[turn.botId] = value
   }
   /// One refresh at a time; a notice during one asks for one more after it. Each read is checked as
@@ -461,7 +517,10 @@ extension AppStore {
   func automaticReadAllowed(in session: UUID) -> Bool {
     !Task.isCancelled && !suspended && !deviceOffline && generation == session && api?.token != nil && !sessionExpired
   }
-  func suspend() {
+  /// `forBackground` is false for `.inactive`, such as Control Center or a banner over the app:
+  /// the app stays on screen and its connections stay warm. See `resume()`.
+  func suspend(forBackground: Bool = true) {
+    if forBackground { leftForBackground = true }
     suspended = true
     cancelPrefetch()
     stopPolling()
@@ -542,6 +601,7 @@ extension AppStore {
             clearOfflineLibrary(includingVoice: false)
             for id in removed {
               conversationCache[id] = nil; cachedChats.remove(id); conversationCapturedAt[id] = nil
+              appliedConversationTags[id] = nil
               removePrefetchedConversation(id)
               if let clip = voiceClipURL(botId: id) { try? FileManager.default.removeItem(at: clip) }
             }

@@ -145,13 +145,16 @@ struct TranscriptDayDividerView: View {
   var body: some View {
     HStack(spacing: 10) {
       Rectangle().fill(Palette.line).frame(height: 1)
+      // The label takes the row's width first, so the hairlines shrink before it wraps or truncates.
       Text(divider.label)
         .font(.caption.weight(.medium))
         .foregroundStyle(Palette.muted)
+        .lineLimit(1).minimumScaleFactor(0.75)
         .padding(.horizontal, 10)
         .padding(.vertical, 3)
         .background(Palette.raised(scheme), in: Capsule())
         .overlay(Capsule().strokeBorder(Palette.line))
+        .layoutPriority(1)
       Rectangle().fill(Palette.line).frame(height: 1)
     }
     .padding(.vertical, 4)
@@ -169,6 +172,8 @@ struct TranscriptUnreadDividerView: View {
       Text("New messages")
         .font(.caption.weight(.semibold))
         .foregroundStyle(Palette.accent)
+        .lineLimit(1).minimumScaleFactor(0.75)
+        .layoutPriority(1)
       Rectangle().fill(Palette.accent.opacity(0.45)).frame(height: 1)
     }
     .padding(.vertical, 4)

@@ -104,10 +104,12 @@ enum WatchContext: Codable, Equatable, Sendable {
   }
 
   private func flushPendingContext(on session: WCSession) {
-    guard let pending = authoritativeContextToFlush(),
-      session.activationState == .activated,
+    // The session first: without a paired Watch running the app there is nothing to deliver, so the
+    // saved sign-in is not looked up on every publish. A snapshot kept meanwhile is checked when it can go.
+    guard session.activationState == .activated,
       session.isPaired,
-      session.isWatchAppInstalled
+      session.isWatchAppInstalled,
+      let pending = authoritativeContextToFlush()
     else { return }
     do {
       try session.updateApplicationContext(pending.dictionary)
@@ -175,6 +177,8 @@ private final class SentReply: @unchecked Sendable {
   /// never makes a Watch `.refresh` fail with "Account changed".
   private var accountEpoch: UInt64 = 0
   private var lastSyncedScope: String?
+  /// The snapshot last handed to the transport, or nil after a sign-out clear.
+  private var lastSent: WidgetSnapshot?
   /// In-flight non-refresh Watch actions keyed by `WatchAction.id`, so a `transferUserInfo` fallback
   /// arriving while the original `sendMessage` is still suspended joins the same result without running twice.
   private var inFlightActions: [UUID: Task<WatchActionReply, Never>] = [:]
@@ -216,15 +220,41 @@ private final class SentReply: @unchecked Sendable {
     defaults: UserDefaults = .standard,
     now: Date = Date()
   ) -> Bool {
-    guard let client, client.token != nil else { return false }
-    guard AppStore.scope(scope, matchesServer: client.baseURL) else { return false }
-    if let expiryRaw = defaults.string(forKey: DeviceDefaults.expiry(client.baseURL)),
+    guard let client else { return false }
+    return scopeMatchesCredential(scope, server: client.baseURL, hasToken: client.token != nil, defaults: defaults, now: now)
+  }
+  /// The same rule without a client: a token held for `server`, a scope naming that server, and no
+  /// saved expiry already past.
+  static func scopeMatchesCredential(
+    _ scope: String,
+    server: URL,
+    hasToken: Bool,
+    defaults: UserDefaults = .standard,
+    now: Date = Date()
+  ) -> Bool {
+    guard hasToken, AppStore.scope(scope, matchesServer: server) else { return false }
+    if let expiryRaw = defaults.string(forKey: DeviceDefaults.expiry(server)),
       let expiresAt = ServerDate.parse(expiryRaw),
       expiresAt <= now
     {
       return false
     }
     return true
+  }
+  /// Whether the saved server's Keychain sign-in backs `scope`, as `scopeMatchesCredential` judges an
+  /// action client for it, read straight from the Keychain: building a client to ask would open a
+  /// `URLSession` on every Watch publish and never close it.
+  static func savedCredentialMatches(
+    _ scope: String,
+    defaults: UserDefaults = .standard,
+    now: Date = Date(),
+    token: (String) -> String? = { SecureToken.read(host: $0) }
+  ) -> Bool {
+    guard let host = defaults.string(forKey: DeviceDefaults.host), let server = try? ConnectionAddress.parse(host),
+      // Another server's scope never matches, so its Keychain item is not read.
+      AppStore.scope(scope, matchesServer: server)
+    else { return false }
+    return scopeMatchesCredential(scope, server: server, hasToken: token(server.absoluteString) != nil, defaults: defaults, now: now)
   }
 
   /// Resolves `DeviceDefaults.signedInScope` ONLY when a live Keychain credential still exists for
@@ -235,9 +265,7 @@ private final class SentReply: @unchecked Sendable {
     hasCredential: (@MainActor (String) -> Bool)? = nil
   ) -> String? {
     guard let scope = defaults.string(forKey: DeviceDefaults.signedInScope), !scope.isEmpty else { return nil }
-    let check = hasCredential ?? { candidate in
-      WatchBridge.scopeMatchesCredential(candidate, client: NotificationController.shared.actionClient(), defaults: defaults)
-    }
+    let check = hasCredential ?? { candidate in WatchBridge.savedCredentialMatches(candidate, defaults: defaults) }
     return check(scope) ? scope : nil
   }
 
@@ -289,11 +317,25 @@ private final class SentReply: @unchecked Sendable {
       lastSyncedScope = nil
     }
     guard transport.isSupported else { return }
-    if let snapshot, let data = try? JSONEncoder().encode(snapshot) {
-      transport.updateApplicationContext([WatchPayload.snapshotKey: data, WatchPayload.signedOutKey: false])
-    } else {
+    guard let snapshot else {
+      // A sign-out always goes out, however often it repeats.
+      lastSent = nil
       transport.updateApplicationContext([WatchPayload.signedOutKey: true])
+      return
     }
+    // The same assistants as last sent, newer only in time: the widgets' own rewrite rule, so an
+    // unchanged roster is not encoded, persisted and handed to WatchConnectivity on every poll.
+    if var previous = lastSent, snapshot.generatedAt.timeIntervalSince(previous.generatedAt) < WidgetSnapshotStore.rewriteAge {
+      previous.generatedAt = snapshot.generatedAt
+      if previous == snapshot { return }
+    }
+    guard let data = try? JSONEncoder().encode(snapshot) else {
+      lastSent = nil
+      transport.updateApplicationContext([WatchPayload.signedOutKey: true])
+      return
+    }
+    lastSent = snapshot
+    transport.updateApplicationContext([WatchPayload.snapshotKey: data, WatchPayload.signedOutKey: false])
   }
 
   private func previousOutcome(for actionId: UUID, now: Date) -> HandledAction? {

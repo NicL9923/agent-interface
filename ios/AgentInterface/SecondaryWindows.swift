@@ -49,8 +49,18 @@ struct ComputerWindowView: View {
   var loading = false
   var sending = false
   var error: String?
+  /// The window's own haptics for its sends: the main window's store haptics would buzz for both.
+  private(set) var haptic: HapticEvent?
+  @ObservationIgnored private var hapticCount = 0
+  /// The ETag of the conversation shown, so an unchanged poll is neither decoded nor redrawn.
+  @ObservationIgnored private var applied: String?
 
   init(botId: String) { self.botId = botId }
+
+  private func buzz(_ kind: Haptic) {
+    hapticCount += 1
+    haptic = HapticEvent(number: hapticCount, kind: kind)
+  }
 
   func reset() {
     conversation = nil
@@ -60,6 +70,7 @@ struct ComputerWindowView: View {
     error = nil
     sending = false
     loading = false
+    applied = nil
   }
 
   func load(using store: AppStore) async {
@@ -72,10 +83,13 @@ struct ComputerWindowView: View {
     loading = conversation == nil
     defer { loading = false }
     do {
-      let fetched: Conversation = try await api.get("/bots/\(APIClient.component(botId))/conversation?turns=20")
+      let since = conversation == nil ? nil : applied
+      let response: (value: Conversation?, etag: String?) = try await api.changed("/bots/\(APIClient.component(botId))/conversation?turns=20", since: since)
       guard store.scope == scope, store.api === api, !store.sessionExpired else { return }
-      conversation = fetched
-      error = nil
+      // A 304 or an identical copy leaves the shown conversation alone, so the poll redraws nothing.
+      if let fetched = response.value, fetched != conversation { conversation = fetched }
+      applied = response.etag
+      if error != nil { error = nil }
     } catch {
       store.handleSessionExpiryIfCurrent(error, client: api, token: startedToken)
       guard store.scope == scope, !(error is CancellationError) else { return }
@@ -124,6 +138,8 @@ struct ComputerWindowView: View {
       let receipt: Receipt = try await api.write("/bots/\(APIClient.component(botId))/messages", submission)
       guard store.scope == scope, store.api === api else { return }
       applyReceipt(receipt, submittedText: submittedText)
+      // A stop phrase is accepted without a turn; only a refusal is a failure.
+      if receipt.admitted { buzz(.sent) } else if !["accepted", "uncertain"].contains(receipt.status) { buzz(.failed) }
       await load(using: store)
     } catch {
       store.handleSessionExpiryIfCurrent(error, client: api, token: startedToken)
@@ -134,6 +150,7 @@ struct ComputerWindowView: View {
         pendingDraftText = nil
         if draft.isEmpty { draft = originalDraft }
         self.error = failure.message
+        buzz(.failed)
       } else {
         // Keep `pending` with its original `requestId` so Retry / status check never delivers twice.
         self.error = "Checking whether the assistant accepted this message. The original request ID is preserved."
@@ -225,7 +242,7 @@ struct SecondaryConversationWindow: View {
           }
           ScrollViewReader { proxy in
             ScrollView {
-              VStack(alignment: .leading, spacing: 14) {
+              LazyVStack(alignment: .leading, spacing: 14) {
                 if model.loading && model.conversation == nil {
                   ProgressView("Opening \(bot.name)…").frame(maxWidth: .infinity).padding(32)
                 } else {
@@ -258,6 +275,7 @@ struct SecondaryConversationWindow: View {
               .accessibilityLabel("Refresh")
           }
         }
+        .storeHaptics(model.haptic)
         .sheet(item: $previewFile, onDismiss: { previewFile = nil }) { file in
           FilePreview(file: file).ignoresSafeArea()
         }
@@ -316,12 +334,18 @@ struct SecondaryConversationWindow: View {
       do {
         let data = try await api.data(path: "/api/files/\(APIClient.component(file.id))")
         guard store.scope == scope, store.api === api, !store.sessionExpired else { return }
-        let directory = FileManager.default.temporaryDirectory
-          .appendingPathComponent("secondary-preview-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let safeName = URL(fileURLWithPath: file.name).lastPathComponent
-        let url = directory.appendingPathComponent(safeName.isEmpty ? "Attachment" : safeName)
-        try data.write(to: url, options: [.atomic, .completeFileProtection])
+        let name = file.name
+        // The file can be large; it is written away from the main actor.
+        let url = try await Task.detached(priority: .userInitiated) {
+          let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("secondary-preview-\(UUID().uuidString)", isDirectory: true)
+          try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+          let safeName = URL(fileURLWithPath: name).lastPathComponent
+          let url = directory.appendingPathComponent(safeName.isEmpty ? "Attachment" : safeName)
+          try data.write(to: url, options: [.atomic, .completeFileProtection])
+          return url
+        }.value
+        guard store.scope == scope, store.api === api, !store.sessionExpired else { return }
         previewFile = PreviewFile(url: url, sourceId: sourceId)
       } catch {
         if store.scope == scope { model.error = error.localizedDescription }
@@ -343,7 +367,7 @@ struct SecondaryConversationWindow: View {
           if model.sending { ProgressView().tint(Palette.muted) }
           else { Image(systemName: "arrow.up").font(.body.weight(.semibold)) }
         }
-        .frame(width: 40, height: 40)
+        .frame(width: 44, height: 44)
         .foregroundStyle(canSend ? Palette.raised(scheme) : Palette.muted)
         .background(canSend ? Palette.accent : Palette.line, in: Circle())
       }

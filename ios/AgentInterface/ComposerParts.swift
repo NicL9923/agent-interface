@@ -306,8 +306,9 @@ private struct DraftAttachmentChip: View {
         next.attachments.removeAll { $0.id == file.id }
         store.updateDraft(next)
       } label: {
-        Image(systemName: "xmark.circle.fill").frame(width: 32, height: 32)
-      }.accessibilityLabel("Remove \(file.name)")
+        // A full 44pt target; the chip's own trailing padding absorbs the extra width.
+        Image(systemName: "xmark.circle.fill").frame(width: 44, height: 44).contentShape(Rectangle())
+      }.padding(.trailing, -6).accessibilityLabel("Remove \(file.name)")
     }.font(.caption).padding(6).background(Palette.user(scheme), in: RoundedRectangle(cornerRadius: 12))
   }
 }
@@ -330,8 +331,9 @@ private struct UploadChip: View {
         }.accessibilityLabel("Retry uploading \(upload.name)")
       }
       Button { store.uploads.remove(upload.id) } label: {
-        Image(systemName: "xmark.circle.fill").frame(width: 32, height: 32)
-      }.accessibilityLabel(failed ? "Remove \(upload.name)" : "Cancel uploading \(upload.name)")
+        // A full 44pt target; the chip's own trailing padding absorbs the extra width.
+        Image(systemName: "xmark.circle.fill").frame(width: 44, height: 44).contentShape(Rectangle())
+      }.padding(.trailing, -6).accessibilityLabel(failed ? "Remove \(upload.name)" : "Cancel uploading \(upload.name)")
     }.font(.caption).padding(6).background(Palette.user(scheme), in: RoundedRectangle(cornerRadius: 12))
       .accessibilityElement(children: .contain)
   }

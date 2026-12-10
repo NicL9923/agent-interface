@@ -29,7 +29,12 @@ extension AppStore {
   /// one a cached roster left out, and goes when a connected roster says it left.
   func voiceRecordingURL(botId: String) -> URL? {
     guard !sessionExpired, knownBot(botId) != nil else { return nil }
-    return voiceClipURL(botId: botId)
+    let key = "\(scope ?? ""):\(api?.baseURL.absoluteString ?? ""):\(botId)"
+    let token = api?.token
+    if let cached = voiceRecordingURLs[key], cached.token == token { return cached.url }
+    guard let url = voiceClipURL(botId: botId) else { return nil }
+    voiceRecordingURLs[key] = (token, url)
+    return url
   }
   /// Where an assistant's recording is kept, listed or not, so one a cached roster left out is still
   /// deleted when a connected roster says it left.
@@ -109,19 +114,26 @@ extension AppStore {
     let account = generation, started = Date()
     // Stamped before the read, so a failing chat is not asked again at once.
     chatReadAt[id] = now()
+    // The copy cached for this chat names the body it came from, so an unchanged chat decodes nothing.
+    let tag = conversationCache[id] == nil ? nil : appliedConversationTags[id]
     // A failure says nothing the open chat's own reads would not: opening reads again and reports.
-    guard let value: Conversation = try? await api.get(conversationPath(id, query: "turns=\(Self.historyPageTurns)")),
+    guard let response: (value: Conversation?, etag: String?) = try? await api.changed(
+        conversationPath(id, query: "turns=\(Self.historyPageTurns)"), since: tag),
       generation == account, canPrefetch, canCache(id), id != followedBotId, openingBotId != id,
       // Opening or polling it while this read ran left a copy at least as new.
       conversationCapturedAt[id].map({ $0 < started }) ?? true
     else { return }
-    cachedChats.remove(id)
+    if cachedChats.contains(id) { cachedChats.remove(id) }
     conversationCapturedAt[id] = Date()
     if !recentChats.contains(id) { recentChats.insert(id, at: 0) }
+    // The body the tagged copy was cached from: nothing to decode, store or warm.
+    guard let value = response.value else { return }
     if conversationCache[id] != value {
       conversationCache[id] = value
       saveOfflineLibrary()
     }
+    // The cache now holds this body exactly, so opening the chat can skip decoding it again.
+    appliedConversationTags[id] = response.etag
     prewarmConversation(value)
   }
 
@@ -131,6 +143,7 @@ extension AppStore {
   func syncNotificationPrefetch(_ bootstrap: Bootstrap?) {
     guard let root = prefetchRoot else { return }
     guard let bootstrap, let api, api.token != nil, !sessionExpired else {
+      publishedSurfaces.prefetch = nil
       NotificationPrefetchStore.clear(root: root)
       return
     }
@@ -138,11 +151,19 @@ extension AppStore {
       origin: api.baseURL.absoluteString,
       account: NotificationActions.accountMarker(bootstrap.user.id)
     )
+    // Unchanged on nearly every poll; rewriting it would be an App Group file write each time.
+    // A cold session expiry clears the folder without this store, so a missing file writes again.
+    if config == publishedSurfaces.prefetch,
+      let file = NotificationPrefetchStore.configURL(root: root), FileManager.default.fileExists(atPath: file.path) {
+      return
+    }
     NotificationPrefetchStore.writeConfig(config, root: root)
+    publishedSurfaces.prefetch = config
   }
 
   func clearNotificationPrefetch() {
     guard let root = prefetchRoot else { return }
+    publishedSurfaces.prefetch = nil
     NotificationPrefetchStore.clear(root: root)
   }
 
@@ -152,6 +173,7 @@ extension AppStore {
     guard let root = prefetchRoot else { return }
     let account = NotificationActions.accountMarker(bootstrap.user.id)
     if let existing = NotificationPrefetchStore.readConfig(root: root), existing.account != account {
+      publishedSurfaces.prefetch = nil
       NotificationPrefetchStore.clear(root: root)
     }
   }
@@ -167,19 +189,55 @@ extension AppStore {
 
   /// Merges conversations prefetched by the notification service extension into memory so
   /// opening or resuming a chat renders the new message immediately before the network responds.
+  /// Reads and decodes on the calling actor; launch, resume and opening a chat use
+  /// `absorbPrefetchedConversationsInBackground`, which keeps both off the main actor.
   @discardableResult
   func absorbPrefetchedConversations(only targetBotId: String? = nil) -> Bool {
-    guard !sessionExpired, let root = prefetchRoot, let bootstrap else { return false }
-    let account = NotificationActions.accountMarker(bootstrap.user.id)
-    let entries: [PrefetchedConversation]
-    if let targetBotId {
-      entries = NotificationPrefetchStore.read(account: account, botId: targetBotId, root: root).map { [$0] } ?? []
-    } else {
-      entries = NotificationPrefetchStore.readAll(account: account, root: root)
+    guard let target = prefetchAbsorbTarget() else { return false }
+    let account = target.account, root = target.root
+    let staged = Self.readStagedConversations(
+      account: account, root: root, only: targetBotId, knownBots: Set(knownBots.map(\.id)), capturedAt: conversationCapturedAt)
+    return absorbStaged(staged, account: account, root: root)
+  }
+  /// `absorbPrefetchedConversations` with the App Group read and the JSON decode away from the main
+  /// actor. What each staged copy is checked against, such as the roster and when each chat was last
+  /// read, is checked again on the main actor before anything is applied, since a read may land meanwhile.
+  @discardableResult
+  func absorbPrefetchedConversationsInBackground(only targetBotId: String? = nil) async -> Bool {
+    guard let target = prefetchAbsorbTarget() else { return false }
+    let account = target.account, root = target.root, session = generation
+    let staged = await Self.readStagedConversationsOffMain(
+      account: account, root: root, only: targetBotId, knownBots: Set(knownBots.map(\.id)), capturedAt: conversationCapturedAt)
+    guard generation == session, let current = prefetchAbsorbTarget(), current.account == account, current.root == root else { return false }
+    return absorbStaged(staged, account: account, root: root)
+  }
+  private func prefetchAbsorbTarget() -> (account: String, root: URL)? {
+    guard !sessionExpired, let root = prefetchRoot, let bootstrap else { return nil }
+    return (NotificationActions.accountMarker(bootstrap.user.id), root)
+  }
+  /// A staged copy and, when it could still apply, its decoded conversation.
+  typealias StagedConversation = (entry: PrefetchedConversation, conversation: Conversation?)
+  /// Reads the staged copies and decodes those the roster lists and that are newer than the copy
+  /// held, so a stale or departed chat's page is never parsed.
+  nonisolated static func readStagedConversations(
+    account: String, root: URL, only botId: String?, knownBots: Set<String>, capturedAt: [String: Date]
+  ) -> [StagedConversation] {
+    let entries = botId.map { NotificationPrefetchStore.read(account: account, botId: $0, root: root).map { [$0] } ?? [] }
+      ?? NotificationPrefetchStore.readAll(account: account, root: root)
+    return entries.map { entry in
+      guard knownBots.contains(entry.botId), entry.fetchedAt > (capturedAt[entry.botId] ?? .distantPast) else { return (entry, nil) }
+      return (entry, try? JSONDecoder().decode(Conversation.self, from: entry.payload))
     }
-    guard !entries.isEmpty else { return false }
+  }
+  @concurrent nonisolated private static func readStagedConversationsOffMain(
+    account: String, root: URL, only botId: String?, knownBots: Set<String>, capturedAt: [String: Date]
+  ) async -> sending [StagedConversation] {
+    readStagedConversations(account: account, root: root, only: botId, knownBots: knownBots, capturedAt: capturedAt)
+  }
+  private func absorbStaged(_ staged: [StagedConversation], account: String, root: URL) -> Bool {
+    guard !staged.isEmpty else { return false }
     var changed = false
-    for entry in entries {
+    for (entry, decoded) in staged {
       let removeAfter = offlineSavedAt == nil
       guard knownBot(entry.botId) != nil else {
         NotificationPrefetchStore.remove(account: account, botId: entry.botId, root: root)
@@ -189,9 +247,7 @@ extension AppStore {
         if removeAfter { NotificationPrefetchStore.remove(account: account, botId: entry.botId, root: root) }
         continue
       }
-      guard let decoded = try? JSONDecoder().decode(Conversation.self, from: entry.payload),
-        decoded.botId == entry.botId
-      else {
+      guard let decoded, decoded.botId == entry.botId else {
         NotificationPrefetchStore.remove(account: account, botId: entry.botId, root: root)
         continue
       }
@@ -199,17 +255,12 @@ extension AppStore {
       conversationCapturedAt[entry.botId] = entry.fetchedAt
       if conversationCache[entry.botId] != next {
         conversationCache[entry.botId] = next
+        // The cached copy is no longer the body its tag names.
+        invalidateConversationTag(entry.botId)
         changed = true
         prewarmConversation(next)
       }
-      recentChats.removeAll { $0 == entry.botId }
-      recentChats.append(entry.botId)
-      while recentChats.count > OfflineLibrary.maximumChats {
-        let discardIndex = recentChats.firstIndex { $0 != selectedBotId } ?? 0
-        let expired = recentChats.remove(at: discardIndex)
-        conversationCache[expired] = nil
-        cachedChats.remove(expired)
-      }
+      touchRecentChat(entry.botId)
       if selectedBotId == entry.botId {
         let widenedWindow: Bool = {
           guard let current = conversation, current.botId == entry.botId,
@@ -220,7 +271,10 @@ extension AppStore {
           return currentEarlier < nextEarlier
         }()
         if !widenedWindow {
-          if conversation != next { conversation = next }
+          if conversation != next {
+            conversationChangeChecked = true
+            conversation = next
+          }
           historyStarts[entry.botId] = next.messages.first?.id
         }
         if cachedChats.contains(entry.botId) { offlineSavedAt = entry.fetchedAt }

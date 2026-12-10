@@ -3,12 +3,14 @@ import SwiftUI
 /// The few moments that earn a tap on the wrist: kept subtle and on system conventions, so a
 /// reply finishing is quieter than a failure.
 enum Haptic: Equatable {
-  case sent, replied, decided, failed
+  case sent, replied, decided, stopped, failed
   var feedback: SensoryFeedback {
     switch self {
     case .sent: .impact(weight: .heavy, intensity: 0.75)
     case .replied: .success
     case .decided: .impact(weight: .medium)
+    // Stopping a response is a firm, short tap: lighter than a send, distinct from a failure.
+    case .stopped: .impact(flexibility: .rigid, intensity: 0.7)
     case .failed: .error
     }
   }

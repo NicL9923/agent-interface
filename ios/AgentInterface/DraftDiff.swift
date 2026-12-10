@@ -127,9 +127,13 @@ enum DraftDiff {
   /// The earlier draft each email card revises, by `key`. Only explicit lineage counts: a card's id
   /// names the draft it revises, and the latest earlier card of that draft wins. Subjects and recipients
   /// are never matched. A card naming itself or a later card revises nothing.
+  ///
+  /// A reply still streaming (`-inflight`) is skipped: its cards are unfinished, it renders with
+  /// `streaming: true`, and parsing each patch would fill `ReplyCards`' cache with every prefix of it.
+  /// Its cards count once the finished reply arrives under its own ID.
   static func previousDrafts(_ messages: [Message]) -> [String: ReplyCard] {
     var drafts: [String: ReplyCard] = [:], revisions: [String: ReplyCard] = [:]
-    for message in messages where message.role == "assistant" && message.text.contains("agent-ui") {
+    for message in messages where Self.mayHoldCards(message) {
       for card in ReplyCards.parse(message.text).flatMap({ $0.cards ?? [] }) where card.type == "email" {
         let (draft, revises) = lineage(card.id)
         if let revises, let previous = drafts[revises] { revisions[key(message.id, card.id)] = previous }
@@ -138,11 +142,15 @@ enum DraftDiff {
     }
     return revisions
   }
+  /// A finished assistant reply with a card fence; only those can hold or revise an email draft.
+  static func mayHoldCards(_ message: Message) -> Bool {
+    message.role == "assistant" && !message.id.hasSuffix("-inflight") && message.text.contains("agent-ui")
+  }
   static func revisions(_ messages: [Message]) -> [String: DraftRevision] {
     var result: [String: DraftRevision] = [:]
     let previous = previousDrafts(messages)
     guard !previous.isEmpty else { return result }
-    for message in messages where message.role == "assistant" {
+    for message in messages where Self.mayHoldCards(message) {
       for card in ReplyCards.parse(message.text).flatMap({ $0.cards ?? [] }) {
         if let earlier = previous[key(message.id, card.id)] {
           result[key(message.id, card.id)] = DraftRevision(previousTitle: earlier.title, changes: changes(from: earlier, to: card))

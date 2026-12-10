@@ -162,6 +162,9 @@ struct TranscriptScrollState: Equatable, Sendable {
     }
   }
 
+  /// Whether `reachedLatest` would change anything, so a scroll resting at the end writes nothing.
+  var needsReachedLatest: Bool { unseen != 0 || mode.jumpingUntil != .distantPast }
+
   mutating func reachedLatest() {
     unseen = 0
     if case .following = mode {
@@ -237,24 +240,24 @@ struct ConversationView: View {
   @Environment(\.horizontalSizeClass) var sizeClass
   @Environment(\.accessibilityReduceMotion) var reduceMotion
   let reachability = NetworkReachability.shared
-  @State var userInteracting = false
+  /// Scroll positions and other values the screen never draws. A plain reference, not observed, so
+  /// a scroll that moves the content every frame never renders the conversation again.
+  @State var bookkeeping = TranscriptScrollBookkeeping()
+  /// The transcript rows' actions, behind one identity, so they never invalidate rows on render.
+  @State var actionsRelay = TranscriptActionsRelay()
   @State var scroll = TranscriptScrollState()
   @State var jumpToLatestTask: Task<Void, Never>?
   @State var highlightTask: Task<Void, Never>?
   @State var visibleMessage: String?
-  @State var openedBot: String?
   /// Initial unread boundary captured once when opening a chat, cleared on send or switch.
   @State var unreadAnchor: TranscriptUnreadAnchor?
   @State var readSaveTask: Task<Void, Never>?
-  /// The last place read here, for saving as the chat leaves the screen, when another may already be open.
-  @State var lastReadPlace: ReadPlace?
   @State var latestTrigger = 0
   @State var viewportHeight: CGFloat = 0
   /// The message box floating over the transcript's bottom, which the transcript keeps room for.
   /// Seeded with the standard single-line composer height so Frame 0 already clears the composer
   /// before `onGeometryChange` refines it to the exact measured height.
   @State var composerHeight: CGFloat = 72
-  @State var content = TranscriptMetrics()
   /// The Artifacts sheet presentation, carrying the optional file chip focus atomically.
   @State var artifactSheet: ArtifactSheetPresentation?
   /// Shared `SelectTextSheet` presentation hosted once at the conversation root instead of per message row.
@@ -285,6 +288,8 @@ struct ConversationView: View {
   /// A message opened from search or find, highlighted for a moment.
   @State var highlighted: String?
   /// The sent words, and the message the receipt names, which the anchor follows once the echo goes.
+  /// Observed, unlike `bookkeeping`: `anchoredMessage` reads them while rendering, and each changes
+  /// once per send, never per scrolled frame.
   @State var sentAnchorText: String?
   @State var sentAnchorMessage: String?
   @State var anchorTop: CGFloat?
@@ -296,6 +301,8 @@ struct ConversationView: View {
   /// This assistant's routine runs, placed among the turns by time; see RoutineRuns.swift.
   @State var routineRuns = RoutineRunsFeed()
   @State var runUndo = UndoQueue()
+  /// Counts taps on the run toast's Undo, for its haptic.
+  @State var undoTaps = 0
 
   var runsEnabled: Bool { store.supports(.routines) }
   var runSlots: [[RoutineRun]] {
@@ -339,8 +346,9 @@ struct ConversationView: View {
       banners
       if findOpen { findBar }
       // The transcript runs under the message box, which floats over it. The transcript ends with
-      // room as tall as the box, so its end, and anything placed there, rests just above it.
-      transcript.overlay(alignment: .bottomTrailing) { computerPeek.padding(.bottom, composerHeight) }
+      // room as tall as the box, so its end, and anything placed there, rests just above it. The
+      // computer peek, jump pill and undo toast share one stack above the box; see `bottomOverlays`.
+      transcript
         .overlay(alignment: .bottom) {
           composer.onGeometryChange(for: CGFloat.self) { $0.size.height.rounded() } action: { next in
             if abs(composerHeight - next) > 0.5 { composerHeight = next }
@@ -475,6 +483,68 @@ struct OpeningCardMetrics: Equatable {
 struct TranscriptMetrics: Equatable {
   var top: CGFloat = 0
   var height: CGFloat = 0
+  /// Measured on half-point steps, so a deceleration's sub-pixel drift does not report a move.
+  static let step: CGFloat = 0.5
+  init(top: CGFloat = 0, height: CGFloat = 0) { self.top = top; self.height = height }
+  init(snapping frame: CGRect) {
+    top = Self.snap(frame.minY)
+    height = Self.snap(frame.height)
+  }
+  static func snap(_ value: CGFloat) -> CGFloat { (value / step).rounded() * step }
+}
+
+/// What the transcript remembers between scroll callbacks but never draws: where its content sat,
+/// whether a finger is on it, which chat it last opened and the last place read. A plain class held
+/// in `@State`, so writing it, as every scrolled frame does, never renders `ConversationView` again.
+/// Anything that changes what the screen shows belongs in observed state instead.
+@MainActor final class TranscriptScrollBookkeeping {
+  var content = TranscriptMetrics()
+  var userInteracting = false
+  var openedBot: String?
+  /// The last place read here, for saving as the chat leaves the screen, when another may already be open.
+  var lastReadPlace: ReadPlace?
+  nonisolated init() {}
+  /// Records where the content moved and returns where it was.
+  func move(to next: TranscriptMetrics) -> TranscriptMetrics {
+    let previous = content
+    content = next
+    return previous
+  }
+  /// A newly opened chat starts measuring afresh. The last place read stays, for saving the old one.
+  func open(_ botId: String) {
+    openedBot = botId
+    content = TranscriptMetrics()
+  }
+  /// The distance from the content's end to the viewport's bottom.
+  func distanceToEnd(viewport: CGFloat) -> CGFloat { content.top + content.height - viewport }
+}
+
+/// Identity-equatable relay for the transcript rows' actions: select text, open a reply's file, hide
+/// a routine's runs and scroll to a card. Closures are never `Equatable`, so passing them through the
+/// environment would invalidate every row each time `ConversationView` renders; this relay compares
+/// by its box, which `ConversationView` refills in place.
+struct TranscriptActionsRelay: Equatable, Sendable {
+  final class Box: @unchecked Sendable {
+    @MainActor var selectMessageText: (@MainActor (Message) -> Void)?
+    @MainActor var openReplyFile: (@MainActor (String?) -> Void)?
+    @MainActor var hideRoutineRuns: (@MainActor (RoutineRun) -> Void)?
+    @MainActor var scrollTranscript: (@MainActor (String) -> Void)?
+    nonisolated init() {}
+  }
+  let box: Box
+  /// One closure for the relay's whole life, for `ReplyFilesView`, which reads the plain
+  /// `openReplyFile` key. The same closure every render compares equal there, so chips never invalidate.
+  let openReplyFile: @MainActor @Sendable (String?) -> Void
+  nonisolated init() {
+    let box = Box()
+    self.box = box
+    openReplyFile = { [weak box] id in box?.openReplyFile?(id) }
+  }
+  @MainActor func selectMessageText(_ message: Message) { box.selectMessageText?(message) }
+  @MainActor func hideRoutineRuns(_ run: RoutineRun) { box.hideRoutineRuns?(run) }
+  /// Scrolls the transcript to a view's ID, as a question card does to move on to the next question.
+  @MainActor func scrollTranscript(_ id: String) { box.scrollTranscript?(id) }
+  nonisolated static func == (lhs: Self, rhs: Self) -> Bool { lhs.box === rhs.box }
 }
 
 /// Where the sent message held at the top starts, in the transcript content's own coordinates, so
@@ -508,7 +578,7 @@ struct SentAnchorTracker: View {
 
 private struct SentAnchorKey: EnvironmentKey { static let defaultValue: String? = nil }
 private struct SentAnchorRelayKey: EnvironmentKey { static let defaultValue: SentAnchorRelay? = nil }
-private struct ScrollTranscriptKey: EnvironmentKey { static let defaultValue: @MainActor (String) -> Void = { _ in } }
+private struct TranscriptActionsRelayKey: EnvironmentKey { static let defaultValue: TranscriptActionsRelay? = nil }
 
 extension EnvironmentValues {
   var sentAnchor: String? {
@@ -519,10 +589,10 @@ extension EnvironmentValues {
     get { self[SentAnchorRelayKey.self] }
     set { self[SentAnchorRelayKey.self] = newValue }
   }
-  /// Scrolls the transcript to a view's ID, as a question card does to move on to the next question.
-  var scrollTranscript: @MainActor (String) -> Void {
-    get { self[ScrollTranscriptKey.self] }
-    set { self[ScrollTranscriptKey.self] = newValue }
+  /// The transcript rows' actions. Nil outside a conversation, where the actions do nothing.
+  var transcriptActionsRelay: TranscriptActionsRelay? {
+    get { self[TranscriptActionsRelayKey.self] }
+    set { self[TranscriptActionsRelayKey.self] = newValue }
   }
 }
 

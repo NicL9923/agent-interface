@@ -699,6 +699,8 @@ struct FormReplyCardView: View {
   @State private var problems: [String: String] = [:]
   @State private var error: String?
   @State private var copiedAnswers = false
+  /// Counts taps on a choice, so each plays one selection tick.
+  @State private var choiceTaps = 0
   @FocusState private var focused: String?
   /// The first field with a problem takes VoiceOver focus, whatever its kind.
   @AccessibilityFocusState private var spokenProblem: String?
@@ -769,6 +771,7 @@ struct FormReplyCardView: View {
         if !connected && status == .editing { Text("Reconnect to send your answers.").font(.caption).foregroundStyle(Palette.muted) }
       }
     }
+    .sensoryFeedback(.selection, trigger: choiceTaps)
     .task(id: "\(store?.scope ?? ""):\(messageId):\(card.id)") { await open() }
     .task(id: pending?.id) { await check() }
   }
@@ -811,16 +814,17 @@ struct FormReplyCardView: View {
         ForEach(Array((field.options ?? []).enumerated()), id: \.offset) { index, option in
           let on = JS.contains(chosen, option)
           Button {
+            choiceTaps += 1
             set(field, FormAnswers.choose(option, kind: field.kind, from: chosen))
           } label: {
             HStack(spacing: 10) {
               Image(systemName: field.kind == "choice" ? (on ? "largecircle.fill.circle" : "circle") : (on ? "checkmark.square.fill" : "square"))
                 .foregroundStyle(on ? Palette.accent : Palette.muted)
               Text(option).frame(maxWidth: .infinity, alignment: .leading)
-            }.padding(12).contentShape(Rectangle())
+            }.padding(12).frame(minHeight: 44).contentShape(Rectangle())
               .background(RoundedRectangle(cornerRadius: 10).fill(on ? Palette.accentSoft : Color.clear))
               .overlay(RoundedRectangle(cornerRadius: 10).stroke(on ? Palette.accent : Palette.line))
-          }.buttonStyle(.plain).accessibilityAddTraits(on ? .isSelected : []).accessibilityHint(hint(field))
+          }.buttonStyle(TactilePressButtonStyle(scale: 0.98, pressedOpacity: 0.8)).accessibilityAddTraits(on ? .isSelected : []).accessibilityHint(hint(field))
             .accessibilityIdentifier("form.\(card.id).\(field.id).\(index)")
         }
       }

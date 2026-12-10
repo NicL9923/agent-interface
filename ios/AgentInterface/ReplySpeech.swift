@@ -240,6 +240,11 @@ struct MessageMetaRow: View {
   @Environment(\.transcriptConnected) private var connected
   @Environment(\.transcriptHasSession) private var hasSession
   @State private var copied = false
+  /// Counts taps on Save, so each plays one selection tick whatever the server answers.
+  @State private var bookmarkTaps = 0
+  /// The action glyphs grow with Dynamic Type, capped so a row of them still fits beside the time.
+  @ScaledMetric(relativeTo: .footnote) private var iconSize = 15.0
+  private var glyph: Font { .system(size: min(iconSize, 22)) }
   private var reply: Bool { message.role == "assistant" }
   var body: some View {
     VStack(spacing: 0) {
@@ -250,6 +255,8 @@ struct MessageMetaRow: View {
         if !own { actionButtons }
         if !own { Spacer(minLength: 0) }
       }.foregroundStyle(Palette.messageMetadata).font(.caption2).frame(minHeight: actions ? 44 : 20)
+        .sensoryFeedback(.selection, trigger: copied) { _, now in now }
+        .sensoryFeedback(.selection, trigger: bookmarkTaps)
       if let speech, let failure = speech.failure, failure.id == message.id {
         Text(failure.text).font(.caption).foregroundStyle(Palette.danger)
           .frame(maxWidth: .infinity, alignment: own ? .trailing : .leading).accessibilityIdentifier("speechError")
@@ -282,12 +289,15 @@ struct MessageMetaRow: View {
     let saved = savedReplies.isSaved(message.id)
     let busy = savedReplies.busy.contains(message.id)
     let label = busy ? (saved ? "Removing saved reply" : "Saving reply") : saved ? "Remove from saved" : "Save reply"
-    return Button { savedReplies.toggle(message, store: store, connected: connected) } label: {
+    return Button {
+      bookmarkTaps += 1
+      savedReplies.toggle(message, store: store, connected: connected)
+    } label: {
       Group {
         if busy { ProgressView().controlSize(.small) }
         else {
           Image(systemName: saved ? "bookmark.fill" : "bookmark")
-            .font(.system(size: 15))
+            .font(glyph)
             .foregroundStyle(saved ? Palette.accent : Palette.messageMetadata)
         }
       }.frame(width: 44, height: 44).contentShape(Rectangle())
@@ -301,7 +311,7 @@ struct MessageMetaRow: View {
     Button { regenerate.run(replyId: message.id, store: store, connected: connected) } label: {
       Group {
         if regenerate.busy { ProgressView().controlSize(.small) }
-        else { Image(systemName: "arrow.clockwise").font(.system(size: 15)) }
+        else { Image(systemName: "arrow.clockwise").font(glyph) }
       }.frame(width: 44, height: 44).contentShape(Rectangle())
     }.buttonStyle(.plain)
       .accessibilityLabel(regenerate.busy ? "Trying again…" : "Try again")
@@ -319,7 +329,7 @@ struct MessageMetaRow: View {
     return Button { speech.toggle(message) } label: {
       Group {
         if phase == .preparing { ProgressView().controlSize(.small) }
-        else { Image(systemName: phase == .speaking ? "stop.fill" : "speaker.wave.2").font(.system(size: 15)) }
+        else { Image(systemName: phase == .speaking ? "stop.fill" : "speaker.wave.2").font(glyph) }
       }.frame(width: 44, height: 44).contentShape(Rectangle())
     }.buttonStyle(.plain).accessibilityLabel(label).accessibilityIdentifier("listenToReply")
       // Preparing can be cancelled too, so the button never dead-ends while audio loads.
@@ -327,7 +337,7 @@ struct MessageMetaRow: View {
   }
   private func button(_ symbol: String, label: String, id: String, action: @escaping () -> Void) -> some View {
     Button(action: action) {
-      Image(systemName: symbol).font(.system(size: 15)).frame(width: 44, height: 44).contentShape(Rectangle())
+      Image(systemName: symbol).font(glyph).frame(width: 44, height: 44).contentShape(Rectangle())
     }.buttonStyle(.plain).accessibilityLabel(label).accessibilityIdentifier(id)
   }
   private func copy() {

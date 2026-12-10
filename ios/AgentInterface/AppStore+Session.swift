@@ -30,6 +30,9 @@ extension AppStore {
     }
     if api == nil { api = client }
     activityHeld = true
+    // The saved roster is what widgets, Watch and Spotlight already show; the live one publishes.
+    hydratingBootSnapshot = true
+    defer { hydratingBootSnapshot = false }
     bootstrap = snapshot.bootstrap
     unconfirmedDepartures = snapshot.departed ?? [:]
     // Sends still unsettled come back before any draft is ready, so nothing joins a sent copy.
@@ -54,7 +57,7 @@ extension AppStore {
     bootSnapshotHydrated = true
     activityHeld = false
     updateActivity()
-    absorbPrefetchedConversations()
+    // Chats the notification extension saved meanwhile are read off the main actor by `restore()`.
   }
 
   /// Applies a full `OfflineLibrary` snapshot when Frame 0 had no `BootSnapshot`.
@@ -81,7 +84,6 @@ extension AppStore {
     }
     activityHeld = false
     updateActivity()
-    absorbPrefetchedConversations()
   }
 
   /// Backfills additional cached conversations from `OfflineLibrary` after Frame 0 already booted
@@ -144,7 +146,8 @@ extension AppStore {
         // Start live bootstrap immediately in parallel with OfflineLibrary decoding and SSE startup.
         let bootstrapTask = Task { await self.refreshBootstrap() }
         if bootSnapshotHydrated, bootstrap != nil {
-          absorbPrefetchedConversations()
+          // Read and decoded off the main actor; a notification tap opens on what it brings.
+          await absorbPrefetchedConversationsInBackground()
           pendingOpen = onBootstrapReady?()
           if pendingOpen == nil, selectedBotId != nil, !deviceOffline, !suspended, !sessionExpired {
             requestConversationRefresh()
@@ -162,6 +165,7 @@ extension AppStore {
             bootstrap == nil, self.api === started, generation == launchGeneration
           {
             applyOfflineLibrary(snapshot)
+            await absorbPrefetchedConversationsInBackground()
             pendingOpen = onBootstrapReady?()
             if pendingOpen == nil, selectedBotId != nil, !deviceOffline, !suspended, !sessionExpired {
               requestConversationRefresh()
@@ -182,15 +186,23 @@ extension AppStore {
     } catch { report(error) }
   }
   /// Retries a launch that could not reach the server. Called when the app returns to the foreground.
+  ///
+  /// Only a return from the background, or a connection that is already failing, rotates the
+  /// connection pool and checks routes again: a glance at Control Center or a notification banner
+  /// (`.inactive` only) keeps warm keep-alives, whose rebuild costs a TLS handshake per host.
   func resume() async {
     let wasSuspended = suspended
+    let wasBackgrounded = leftForBackground
     suspended = false
-    absorbPrefetchedConversations()
+    leftForBackground = false
+    // Chats the notification extension saved while away, read and decoded off the main actor.
+    await absorbPrefetchedConversationsInBackground()
     if !sessionExpired {
+      let failing = failures > 0 || appUnavailable || chatReadWaits || deviceOffline
       // Rotate URLSession pools so warm-resume never stalls on half-open/blackholed keep-alives.
-      api?.evictConnections()
+      if wasBackgrounded || failing { api?.evictConnections() }
       // The network may have changed while the app was away.
-      api?.checkRoutes(force: true)
+      api?.checkRoutes(force: wasBackgrounded || failing)
     }
     // A chat whose read failed waits for no retry: returning reads it at once. The poll leaves it alone.
     if chatReadWaits, !deviceOffline, !sessionExpired { requestConversationRefresh() }
@@ -475,6 +487,13 @@ extension AppStore {
     conversationRefreshStartedAt = nil
     conversationRefreshBotId = nil
     bootSnapshotHydrated = false
+    hydratingBootSnapshot = false
+    leftForBackground = false
+    appliedConversationTags.removeAll()
+    voiceRecordingURLs = [:]
+    liveFlush?.cancel()
+    liveFlush = nil
+    routineAlarmRefresh = nil
     bootstrapRefreshing = false
     // Do not cancel `bootstrapRefreshTask` here: `refreshBootstrap()` calls `leaveAccount()` ->
     // `resetAccountContent()` mid-task when bootstrap answers as another member, and still needs
@@ -503,6 +522,7 @@ extension AppStore {
     conversationCache.removeAll()
     conversationCapturedAt.removeAll()
     clearModelCache()
+    Task.detached(priority: .utility) { AuthenticatedImage.disk.removeAll() }
     resetPrefetch()
     recentChats.removeAll()
     historyStarts.removeAll()
@@ -538,6 +558,9 @@ extension AppStore {
     failures = 0
     forgetSentEchoes()
     resetOutages()
+    // Every surface was cleared above or by `bootstrap = nil`; the next account publishes in full.
+    publishedSurfaces = PublishedSurfaces()
+    updateConversationSummary()
     activityHeld = false
     updateActivity()
   }

@@ -37,40 +37,83 @@ enum QuickSwitch {
   }
 }
 
-/// Cmd+K on a hardware keyboard: type to filter assistants and household views, Return opens the
-/// first, Escape closes.
+extension QuickSwitch {
+  /// The entry Return opens: the highlighted one while it is still listed, otherwise the first.
+  static func active(_ entries: [Entry], highlighted: QuickSwitchTarget?) -> Entry? {
+    entries.first { $0.target == highlighted } ?? entries.first
+  }
+  /// The highlight after an arrow key, `step` rows from the active one, stopping at either end.
+  static func moved(_ entries: [Entry], from highlighted: QuickSwitchTarget?, by step: Int) -> QuickSwitchTarget? {
+    guard !entries.isEmpty else { return nil }
+    let current = entries.firstIndex { $0.target == highlighted } ?? 0
+    return entries[min(max(current + step, 0), entries.count - 1)].target
+  }
+}
+
+/// Cmd+K on a hardware keyboard: type to filter assistants and household views, Up and Down move
+/// the highlight, Return opens it, Escape closes.
 struct QuickSwitcher: View {
   var choose: (QuickSwitchTarget) -> Void
   @Environment(AppStore.self) private var store
   @Environment(\.dismiss) private var dismiss
   @State private var query = ""
+  /// Nil highlights the first entry, so typing always starts from the best match.
+  @State private var highlighted: QuickSwitchTarget?
+  @State private var detent: PresentationDetent = .large
   @FocusState private var focused: Bool
-  private var entries: [QuickSwitch.Entry] {
+  private var matching: [QuickSwitch.Entry] {
     QuickSwitch.entries(query: query, bots: store.bootstrap?.bots ?? [], pinned: store.homePreferences?.favorites ?? [], rooms: store.groupCatalog?.rooms ?? [],
       main: store.bootstrap?.preferences.mainBotId)
   }
   var body: some View {
+    let entries = matching
+    let active = QuickSwitch.active(entries, highlighted: highlighted)
     NavigationStack {
-      List {
-        Section {
-          TextField("Go to an assistant, group chat or view", text: $query).focused($focused).submitLabel(.go)
-            .autocorrectionDisabled().textInputAutocapitalization(.never)
-            .onSubmit { if let first = entries.first { choose(first.target) } }
-            .accessibilityIdentifier("quickSwitcherField")
-        }
-        Section {
-          ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
-            Button { choose(entry.target) } label: { row(entry, first: index == 0) }
-              .accessibilityIdentifier(identifier(entry.target))
+      ScrollViewReader { proxy in
+        List {
+          Section {
+            HStack(spacing: 4) {
+              TextField("Go to an assistant, group chat or view", text: $query).focused($focused).submitLabel(.go)
+                .autocorrectionDisabled().textInputAutocapitalization(.never)
+                .onSubmit { if let active { choose(active.target) } }
+                .onKeyPress(.downArrow) { move(entries, by: 1, proxy); return .handled }
+                .onKeyPress(.upArrow) { move(entries, by: -1, proxy); return .handled }
+                .accessibilityIdentifier("quickSwitcherField")
+              if !query.isEmpty {
+                Button { query = ""; focused = true } label: {
+                  Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                    .frame(width: 44, height: 44).contentShape(Rectangle())
+                }.buttonStyle(.borderless).accessibilityLabel("Clear").accessibilityIdentifier("quickSwitcherClear")
+              }
+            }
           }
-          if entries.isEmpty { Text("Nothing matches \u{201C}\(query)\u{201D}.").foregroundStyle(.secondary) }
-        } footer: { Text("Return opens the first result.") }
-      }.householdListBackground().navigationTitle("Go to").navigationBarTitleDisplayMode(.inline)
-        .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } } }
-        .onAppear { Task { @MainActor in focused = true } }
-    }.presentationDetents([.medium, .large])
+          Section {
+            ForEach(entries) { entry in
+              let isActive = entry.target == active?.target
+              Button { choose(entry.target) } label: { row(entry, active: isActive) }
+                .listRowBackground(isActive ? Palette.accent.opacity(0.14) : nil)
+                .accessibilityAddTraits(isActive ? .isSelected : [])
+                .accessibilityIdentifier(identifier(entry.target))
+                .id(entry.target)
+            }
+            if entries.isEmpty { Text("Nothing matches \u{201C}\(query)\u{201D}.").foregroundStyle(.secondary) }
+          } footer: { Text("Up and Down choose a result. Return opens it.") }
+        }.householdListBackground().navigationTitle("Go to").navigationBarTitleDisplayMode(.inline)
+          .scrollDismissesKeyboard(.interactively)
+          .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } } }
+          .onAppear { Task { @MainActor in focused = true } }
+          .onChange(of: query) { _, _ in highlighted = nil }
+      }
+    }
+    .presentationDetents([.medium, .large], selection: $detent)
+    .presentationDragIndicator(.visible)
   }
-  @ViewBuilder private func row(_ entry: QuickSwitch.Entry, first: Bool) -> some View {
+  private func move(_ entries: [QuickSwitch.Entry], by step: Int, _ proxy: ScrollViewProxy) {
+    let current = highlighted ?? entries.first?.target
+    highlighted = QuickSwitch.moved(entries, from: current, by: step)
+    if let highlighted { proxy.scrollTo(highlighted) }
+  }
+  @ViewBuilder private func row(_ entry: QuickSwitch.Entry, active: Bool) -> some View {
     HStack(spacing: 12) {
       if case .bot(let id) = entry.target, let bot = store.bootstrap?.bots.first(where: { $0.id == id }) {
         AvatarView(avatar: bot.avatar ?? AvatarConfig(), size: 32, name: bot.name, forceReducedMotion: true)
@@ -78,7 +121,7 @@ struct QuickSwitcher: View {
         Image(systemName: entry.symbol).foregroundStyle(Palette.accent).frame(width: 32)
       }
       Text(entry.title).foregroundStyle(.primary).frame(maxWidth: .infinity, alignment: .leading)
-      if first { Image(systemName: "return").font(.caption).foregroundStyle(.secondary).accessibilityHidden(true) }
+      if active { Image(systemName: "return").font(.caption).foregroundStyle(.secondary).accessibilityHidden(true) }
     }.frame(minHeight: 44).contentShape(Rectangle())
   }
   private func identifier(_ target: QuickSwitchTarget) -> String {

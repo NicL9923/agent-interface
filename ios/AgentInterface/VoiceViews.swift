@@ -34,29 +34,47 @@ enum VoiceState: Equatable {
   private(set) var state = VoiceState.idle
   var error = ""
   var notice = ""
-  /// A recording kept after its transcription failed, for Retry transcription.
-  private(set) var recording: Data? {
-    didSet {
-      guard let recordingURL else { return }
-      if let recording {
-        try? FileManager.default.createDirectory(at: recordingURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-        var directory = recordingURL.deletingLastPathComponent()
-        var values = URLResourceValues(); values.isExcludedFromBackup = true
-        try? directory.setResourceValues(values)
-        try? recording.write(to: recordingURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
-      } else { try? FileManager.default.removeItem(at: recordingURL) }
-    }
-  }
+  /// A recording kept after its transcription failed, for Retry transcription. Change it with
+  /// `keep(_:wait:)`, which also keeps the copy on disk.
+  private(set) var recording: Data?
   @ObservationIgnored private(set) var recordingURL: URL?
+  /// Disk work for kept recordings, one at a time and in order, off the main actor. A read waits
+  /// for the writes queued before it, so it never sees an older copy.
+  nonisolated private static let disk = DispatchQueue(label: "voice.recording.disk", qos: .userInitiated)
+
+  /// Sets the kept recording and its copy on disk. `wait` finishes the disk work before returning:
+  /// for a recording kept as the app leaves the foreground, which must land before iOS suspends it,
+  /// and for a discard, which the person expects gone at once. Otherwise the write runs behind.
+  private func keep(_ data: Data?, wait: Bool = false) {
+    recording = data
+    guard let url = recordingURL else { return }
+    let work: @Sendable () -> Void = { Self.persist(data, at: url) }
+    if wait { Self.disk.sync(execute: work) } else { Self.disk.async(execute: work) }
+  }
+  nonisolated private static func persist(_ data: Data?, at url: URL) {
+    guard let data else { try? FileManager.default.removeItem(at: url); return }
+    try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+    var directory = url.deletingLastPathComponent()
+    var values = URLResourceValues(); values.isExcludedFromBackup = true
+    try? directory.setResourceValues(values)
+    try? data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+  }
+  nonisolated private static func read(_ url: URL, limit: Int) -> Data? {
+    guard let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= limit else { return nil }
+    return (try? Data(contentsOf: url)).flatMap { $0.count <= limit ? $0 : nil }
+  }
+
+  /// Picks up the recording kept for this chat. The read stays synchronous, behind any write still
+  /// queued, because the composer decides what to show from it as the chat opens.
   func restoreRecording(from url: URL?) {
     guard url != recordingURL else { return }
     recordingURL = url
-    let audio = url.flatMap { path -> Data? in
-      guard let size = try? path.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= Self.maxVoiceBytes else { return nil }
-      return try? Data(contentsOf: path)
+    let limit = Self.maxVoiceBytes
+    let next = url.flatMap { path in Self.disk.sync { Self.read(path, limit: limit) } }
+    if recording != next {
+      // What is on disk is already right, except an unreadable or oversized copy, which goes.
+      if next == nil { keep(nil) } else { recording = next }
     }
-    let next = audio.flatMap { $0.count <= Self.maxVoiceBytes ? $0 : nil }
-    if recording != next { recording = next }
     if recording != nil { notice = "Recording kept. Transcribe it when you're ready, or discard it." }
   }
   private(set) var elapsed = 0
@@ -93,6 +111,8 @@ enum VoiceState: Equatable {
     #endif
     recorder?.delegate = nil
     recorder?.stop()
+    // Synchronous on purpose: this runs as the app leaves the foreground, and the capture must be
+    // read and kept before iOS suspends the app.
     let audio = file.flatMap { try? Data(contentsOf: $0) }
     keepRecording(audio ?? Data())
   }
@@ -103,7 +123,7 @@ enum VoiceState: Equatable {
       error = "The recording could not be kept. Try recording again. Your draft is kept."
       return
     }
-    recording = audio
+    keep(audio, wait: true)
     notice = "Recording kept. Transcribe it when you're ready, or discard it."
   }
 
@@ -119,12 +139,12 @@ enum VoiceState: Equatable {
   /// Clears everything, for another assistant or account.
   func reset() {
     cancel()
-    recording = nil
+    keep(nil)
     error = ""
     notice = ""
   }
   func discardRecording() {
-    recording = nil
+    keep(nil, wait: true)
     error = ""
   }
 
@@ -208,7 +228,11 @@ enum VoiceState: Equatable {
     let finished = Sent(recorder)
     Task { @MainActor in
       guard self.recorder === finished.value else { return }
-      let data = self.file.flatMap { try? Data(contentsOf: $0) }
+      // Up to 8 MB of audio is read away from the main actor; anything that happened meanwhile,
+      // such as Cancel, leaves the recorder changed and this callback stale.
+      let file = self.file
+      let data = await Task.detached(priority: .userInitiated) { file.flatMap { try? Data(contentsOf: $0) } }.value
+      guard self.recorder === finished.value else { return }
       self.releaseRecorder()
       guard !self.discarded, self.state == .recording else { return }
       guard flag else {
@@ -239,7 +263,7 @@ enum VoiceState: Equatable {
       error = "This recording reached the 8 MB limit. Try a shorter recording."
       return
     }
-    recording = data
+    keep(data)
     transcribe(data)
   }
   func transcribe(_ audio: Data) {
@@ -275,7 +299,7 @@ enum VoiceState: Equatable {
           text = try await api.transcribe(botId: botId, audio: audio).text
         }
         guard generation == run else { return }
-        recording = nil
+        keep(nil)
         if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
           notice = "No speech detected. Try recording again."
         } else {
@@ -298,7 +322,7 @@ enum VoiceState: Equatable {
       if recorder.isRecording { recorder.stop() }
     }
     recorder = nil
-    if let file { try? FileManager.default.removeItem(at: file) }
+    if let file { Self.disk.async { try? FileManager.default.removeItem(at: file) } }
     file = nil
     deactivateSession()
   }
@@ -320,21 +344,48 @@ struct VoiceButtons: View {
   var disabled: Bool
   /// Stops any reply being read aloud before the microphone opens, so it never reaches the recording.
   var beforeRecording: () -> Void = {}
+  @ScaledMetric(relativeTo: .body) private var iconSize: CGFloat = 20
   var body: some View {
-    if voice.state == .recording {
-      Button { voice.stopRecording() } label: {
-        HStack(spacing: 4) { Image(systemName: "stop.fill"); Text("\(voice.elapsed)s").monospacedDigit() }
-      }.accessibilityLabel("Stop recording · \(voice.elapsed) seconds")
-        .font(.footnote.weight(.semibold)).foregroundStyle(Palette.danger).frame(minWidth: 44, minHeight: 44)
-        .dynamicTypeSize(...DynamicTypeSize.accessibility2)
-    } else {
-      Button { beforeRecording(); Task { await voice.startRecording() } } label: {
-        Image(systemName: "mic").font(.system(size: 20)).frame(width: 44, height: 44)
-          .glassSurface(Circle(), interactive: true)
-      }.accessibilityLabel("Record voice")
-        .accessibilityHint("Record up to two minutes. Review the transcript before sending.")
-        .disabled(disabled || voice.state != .idle || voice.recording != nil)
+    // One container across both states, so the haptic sees every change of state.
+    ZStack {
+      if voice.state == .recording {
+        Button { voice.stopRecording() } label: {
+          HStack(spacing: 6) {
+            RecordingDot()
+            Image(systemName: "stop.fill")
+            Text("\(voice.elapsed)s").monospacedDigit()
+          }.frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+        }.accessibilityLabel("Stop recording · \(voice.elapsed) seconds")
+          .font(.footnote.weight(.semibold)).foregroundStyle(Palette.danger)
+          .dynamicTypeSize(...DynamicTypeSize.accessibility2)
+      } else {
+        // No glass of its own: it sits inside the composer's glass card.
+        Button { beforeRecording(); Task { await voice.startRecording() } } label: {
+          Image(systemName: "mic").font(.system(size: min(iconSize, 28)))
+            .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+        }.accessibilityLabel("Record voice")
+          .accessibilityHint("Record up to two minutes. Review the transcript before sending.")
+          .disabled(disabled || voice.state != .idle || voice.recording != nil)
+      }
     }
+    .sensoryFeedback(trigger: voice.state) { old, new in
+      if new == .recording { return .start }
+      if old == .recording { return .stop }
+      return nil
+    }
+  }
+}
+
+/// The red dot beside a running recording. It pulses gently, and holds still with Reduce Motion.
+struct RecordingDot: View {
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @State private var dim = false
+  var body: some View {
+    Circle().fill(Palette.danger).frame(width: 8, height: 8)
+      .opacity(dim && !reduceMotion ? 0.3 : 1)
+      .animation(reduceMotion ? nil : .easeInOut(duration: 0.8).repeatForever(autoreverses: true), value: dim)
+      .onAppear { dim = true }
+      .accessibilityHidden(true)
   }
 }
 
@@ -350,7 +401,12 @@ struct VoicePanel: View {
         if busy, let bot { AvatarView(avatar: bot.avatar ?? AvatarConfig(), size: 24, name: bot.name, forceReducedMotion: true).accessibilityHidden(true) }
         actions(busy: busy)
         if busy || !voice.notice.isEmpty {
-          Text(busy ? voice.state.label : voice.notice).font(.caption).foregroundStyle(.secondary)
+          HStack(spacing: 6) {
+            if voice.state == .transcribing || voice.state == .requesting {
+              ProgressView().controlSize(.small).accessibilityHidden(true)
+            }
+            Text(busy ? voice.state.label : voice.notice).font(.caption).foregroundStyle(.secondary)
+          }
         }
         if !voice.error.isEmpty {
           Text(voice.error).font(.caption).foregroundStyle(Palette.danger)
@@ -361,13 +417,18 @@ struct VoicePanel: View {
   @ViewBuilder private func actions(busy: Bool) -> some View {
     HStack(spacing: 14) {
       if busy {
-        Button("Cancel voice") { voice.cancel() }
+        Button { voice.cancel() } label: { target("Cancel voice") }
       }
       if let recording = voice.recording, !busy {
-        Button(voice.error.isEmpty ? "Transcribe recording" : "Retry transcription") { voice.transcribe(recording) }.disabled(disabled)
-        Button("Discard recording") { voice.discardRecording() }
+        Button { voice.transcribe(recording) } label: { target(voice.error.isEmpty ? "Transcribe recording" : "Retry transcription") }
+          .disabled(disabled)
+        Button { voice.discardRecording() } label: { target("Discard recording") }
       }
-    }.font(.footnote).frame(minHeight: busy || voice.recording != nil ? 32 : 0)
+    }.font(.footnote).frame(minHeight: busy || voice.recording != nil ? 44 : 0)
+  }
+  /// A text action with the full 44-point touch target, not just the height of its words.
+  private func target(_ title: String) -> some View {
+    Text(title).frame(minHeight: 44).contentShape(Rectangle())
   }
 }
 

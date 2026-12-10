@@ -12,7 +12,6 @@ private struct SharedChatKey: EnvironmentKey { static let defaultValue = false }
 private struct OwnRowsKey: EnvironmentKey { static let defaultValue: Set<String> = [] }
 private struct DraftRevisionsKey: EnvironmentKey { static let defaultValue: [String: DraftRevision] = [:] }
 private struct TranscriptHasSessionKey: EnvironmentKey { static let defaultValue = false }
-private struct SelectMessageTextKey: EnvironmentKey { static let defaultValue: (@MainActor (Message) -> Void)? = nil }
 extension EnvironmentValues {
   /// The signed-in person, so only another member's message carries a name.
   var transcriptUserId: String? {
@@ -50,11 +49,6 @@ extension EnvironmentValues {
   var transcriptHasSession: Bool {
     get { self[TranscriptHasSessionKey.self] }
     set { self[TranscriptHasSessionKey.self] = newValue }
-  }
-  /// Opens the shared `SelectTextSheet` hosted once at `ConversationView` instead of attaching a sheet per message row.
-  var selectMessageText: (@MainActor (Message) -> Void)? {
-    get { self[SelectMessageTextKey.self] }
-    set { self[SelectMessageTextKey.self] = newValue }
   }
 }
 extension View {

@@ -18,6 +18,13 @@ struct BotProfileView: View {
   /// The list's content height, once measured, so the sheet can fit it.
   @State private var contentHeight: CGFloat?
   private let clock = MinuteClock.shared
+  /// The measured height, or before the first measure on iOS 18 a typical card's, so the sheet opens
+  /// near its final size instead of at the medium detent and then jumping up.
+  private var fittedHeight: CGFloat? {
+    if let contentHeight { return contentHeight }
+    if #available(iOS 18, *) { return FittedSheet.estimatedContentHeight(accessibilitySize: typeSize.isAccessibilitySize) }
+    return nil
+  }
   var body: some View {
     NavigationStack {
       List {
@@ -44,7 +51,7 @@ struct BotProfileView: View {
         .newSectionAlert(for: $sectionFor)
         .measuringContent($contentHeight)
     }.presentationDragIndicator(.visible)
-      .modifier(FittedDetents(contentHeight: contentHeight))
+      .modifier(FittedDetents(contentHeight: fittedHeight))
   }
   private var header: some View {
     VStack(spacing: 8) {
@@ -92,7 +99,15 @@ struct BotProfileView: View {
               AccessibilityNotification.Announcement("Copied session ID.").post()
             } label: {
               Label(copiedSession ? "Copied" : "Copy", systemImage: copiedSession ? "checkmark" : "doc.on.doc")
-            }.buttonStyle(.bordered).controlSize(.mini).accessibilityIdentifier("profileCopySession")
+                .font(.caption.weight(.semibold)).padding(.horizontal, 8).frame(minHeight: 44).contentShape(Rectangle())
+            }.buttonStyle(.borderless).accessibilityIdentifier("profileCopySession")
+              .sensoryFeedback(.selection, trigger: copiedSession) { _, copied in copied }
+              // "Copied" stands for two seconds, then the button offers Copy again.
+              .task(id: copiedSession) {
+                guard copiedSession else { return }
+                try? await Task.sleep(for: FittedSheet.copiedHold)
+                if !Task.isCancelled { copiedSession = false }
+              }
           }
         }
       }.accessibilityIdentifier("profileConversationContext")
@@ -159,7 +174,7 @@ private struct ProfileActionTile: View {
         .foregroundStyle(enabled ? Palette.accent : Palette.muted)
         .background(Palette.raised(scheme), in: RoundedRectangle(cornerRadius: 14))
         .contentShape(RoundedRectangle(cornerRadius: 14))
-    }.buttonStyle(.plain)
+    }.buttonStyle(TactilePressButtonStyle())
   }
 }
 
@@ -168,6 +183,18 @@ private struct ProfileActionTile: View {
 enum FittedSheet {
   /// The navigation bar, grabber and bottom inset around the measured list content.
   static let chrome: CGFloat = 76
+  /// How long a Copy button reads "Copied".
+  static let copiedHold: Duration = .seconds(2)
+  /// A measure that moves less than this keeps the current detent, so rows settling never nudge the sheet.
+  static let settleTolerance: CGFloat = 12
+  /// A typical assistant card's list height, to open at before it is measured: header, actions, details
+  /// and notifications. At accessibility sizes it outgrows the screen, so the card opens full height.
+  static func estimatedContentHeight(accessibilitySize: Bool) -> CGFloat { accessibilitySize ? 1400 : 660 }
+  /// The height to keep after a new measure: the new one only when it moved past the tolerance.
+  static func settled(current: CGFloat?, measured: CGFloat) -> CGFloat {
+    guard let current, abs(current - measured) < settleTolerance else { return measured }
+    return current
+  }
   static func detents(contentHeight: CGFloat?, available: CGFloat) -> Set<PresentationDetent> {
     guard let contentHeight, available > 0 else { return [.medium, .large] }
     let needed = contentHeight + chrome
@@ -198,8 +225,10 @@ private extension View {
   /// The list's content height, on iOS 18 and later. iOS 17 keeps the medium and large detents.
   @ViewBuilder func measuringContent(_ height: Binding<CGFloat?>) -> some View {
     if #available(iOS 18, *) {
-      onScrollGeometryChange(for: CGFloat.self) { $0.contentSize.height } action: { _, value in
-        if value > 0 { height.wrappedValue = value }
+      onScrollGeometryChange(for: CGFloat.self) { $0.contentSize.height.rounded() } action: { _, value in
+        guard value > 0 else { return }
+        let next = FittedSheet.settled(current: height.wrappedValue, measured: value)
+        if next != height.wrappedValue { height.wrappedValue = next }
       }
     } else { self }
   }

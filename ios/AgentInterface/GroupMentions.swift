@@ -45,6 +45,11 @@ struct MentionSuggestions: View {
   var members: [GroupMember]
   var choose: (GroupMember) -> Void
   @Environment(\.colorScheme) private var scheme
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  /// How the row comes and goes above the box: rising into place, or a plain fade with Reduce Motion.
+  static func transition(reduceMotion: Bool) -> AnyTransition {
+    reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .bottom))
+  }
   var body: some View {
     ScrollView(.horizontal, showsIndicators: false) {
       HStack(spacing: 8) {
@@ -58,11 +63,16 @@ struct MentionSuggestions: View {
             }.font(.footnote).padding(.horizontal, 12).frame(minHeight: 36)
               .background(Palette.raised(scheme), in: Capsule())
               .overlay(Capsule().stroke(Palette.line, lineWidth: 1))
+              // The chip keeps its compact look inside a full 44-point target.
+              .frame(minHeight: 44).contentShape(Rectangle())
           }.buttonStyle(.plain)
             .accessibilityLabel("Mention \(member.display_name ?? member.profile)").accessibilityIdentifier("mention.\(member.handle)")
         }
       }
-    }.accessibilityElement(children: .contain).accessibilityLabel("Mention suggestions")
+    }
+    // Narrowing the handle reshuffles the chips in place rather than snapping.
+    .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: members.map(\.member_id))
+    .accessibilityElement(children: .contain).accessibilityLabel("Mention suggestions")
   }
 }
 

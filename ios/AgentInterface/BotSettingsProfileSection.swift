@@ -199,7 +199,7 @@ extension BotSettingsView {
             .overlay(Circle().strokeBorder(Palette.muted, lineWidth: 1))
             .frame(width: 36, height: 36).frame(width: 44, height: 44).contentShape(Rectangle())
             .overlay(Circle().strokeBorder(selected ? Palette.accent : .clear, lineWidth: 2))
-        }.buttonStyle(.plain).accessibilityLabel("Color \(hex)")
+        }.buttonStyle(TactilePressButtonStyle()).accessibilityLabel("Color \(hex)")
           .accessibilityAddTraits(selected ? .isSelected : [])
       }
       ColorPicker(
@@ -329,12 +329,14 @@ private struct AvatarStage: View {
         ForEach(states, id: \.self) { option in
           let selected = option == state
           Button { state = option } label: {
+            // The capsule is part of the label, so the whole chip gives under a press.
             Text(option.label).font(.caption).padding(.horizontal, 11).padding(.vertical, 6)
-              .frame(minHeight: 44).contentShape(Capsule())
-          }.buttonStyle(.plain)
-            .foregroundStyle(selected ? Palette.surface(scheme) : Color.primary)
-            .background(selected ? Palette.accent : Palette.raised(scheme), in: Capsule())
-            .overlay(Capsule().strokeBorder(selected ? Palette.accent : Palette.line))
+              .frame(minHeight: 44)
+              .foregroundStyle(selected ? Palette.surface(scheme) : Color.primary)
+              .background(selected ? Palette.accent : Palette.raised(scheme), in: Capsule())
+              .overlay(Capsule().strokeBorder(selected ? Palette.accent : Palette.line))
+              .contentShape(Capsule())
+          }.buttonStyle(TactilePressButtonStyle())
             .accessibilityAddTraits(selected ? .isSelected : [])
             .accessibilityIdentifier("previewState.\(option.rawValue)")
         }
@@ -383,7 +385,7 @@ private struct AvatarTiles<Value: OpenVocabulary>: View {
               .foregroundStyle(on ? Color.primary : Palette.muted).lineLimit(2)
               .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
           }.contentShape(Rectangle())
-        }.buttonStyle(.plain).accessibilityElement(children: .ignore).accessibilityLabel(label)
+        }.buttonStyle(TactilePressButtonStyle()).accessibilityElement(children: .ignore).accessibilityLabel(label)
           .accessibilityAddTraits(on ? [.isButton, .isSelected] : .isButton)
           .accessibilityIdentifier("avatarTile.\(group).\(value.rawValue)")
       }

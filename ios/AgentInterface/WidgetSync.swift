@@ -29,7 +29,13 @@ extension AppStore {
   /// roster replaces the snapshot with a newer `generatedAt`, which a background read that started earlier
   /// cannot overwrite. Spotlight, Siri's assistant names, Quick Actions, Apple Watch, and notification
   /// sender pictures follow it.
+  ///
+  /// Each surface is handed only what changed for it (`publishedSurfaces`): Watch, Quick Actions,
+  /// Spotlight, sender pictures and the notification extension's config skip a publish whose inputs
+  /// for them are unchanged, as most polls are. A sign-out or account clear always goes through.
   func publishWidgetSnapshot(at now: Date = Date()) {
+    // Frame 0 paints the saved roster these surfaces already show; the live bootstrap publishes.
+    guard !hydratingBootSnapshot else { return }
     let next: WidgetSnapshot?
     if let bootstrap, !sessionExpired, !signingIn {
       guard let scope else { return }
@@ -39,6 +45,7 @@ extension AppStore {
         if WidgetSnapshotStore.read(from: widgetSnapshotURL)?.scope != scope {
           if WidgetSnapshotStore.write(nil, to: widgetSnapshotURL) { WidgetCenter.shared.reloadAllTimelines() }
           RoutineSnapshotStore.write(nil)
+          publishedSurfaces = PublishedSurfaces()
           WatchBridge.shared.sync(nil)
           QuickActions.sync(nil)
           syncSystemSearch(nil)
@@ -63,7 +70,11 @@ extension AppStore {
       next = nil
     }
     if WidgetSnapshotStore.write(next, to: widgetSnapshotURL) { WidgetCenter.shared.reloadAllTimelines() }
-    if next == nil { RoutineSnapshotStore.write(nil) }
+    if next == nil {
+      RoutineSnapshotStore.write(nil)
+      // Every surface below clears now, and is given the next account's state in full.
+      publishedSurfaces = PublishedSurfaces()
+    }
     WatchBridge.shared.sync(next)
     QuickActions.sync(next == nil ? nil : bootstrap)
     syncSystemSearch(next)
@@ -117,8 +128,20 @@ extension AppStore {
   }
   /// Refreshes account routines on foreground/launch when opt-in AlarmKit escalation is enabled so
   /// recurring or paused/deleted routines reconcile without requiring the user to open Routine settings.
+  /// Launch, returning to the foreground and an account change each ask; asks that overlap for the
+  /// same account and sign-in share one read.
   func refreshRoutinesForAlarms() async {
     guard let scope = publishableScope, let api, supports(.routines), CriticalAlarmManager.shared.isEnabled(for: scope) else { return }
+    if let running = routineAlarmRefresh, running.scope == scope, running.api === api {
+      await running.task.value
+      return
+    }
+    let task = Task { await self.readRoutinesForAlarms(scope: scope, api: api) }
+    routineAlarmRefresh = (scope, api, task)
+    await task.value
+    if routineAlarmRefresh?.task == task { routineAlarmRefresh = nil }
+  }
+  private func readRoutinesForAlarms(scope: String, api: APIClient) async {
     let startScope = scope
     let startedToken = api.token
     do {
@@ -130,6 +153,44 @@ extension AppStore {
     }
   }
   private func syncSystemSearch(_ snapshot: WidgetSnapshot?) {
-    if spotlight?.sync(snapshot) == true { WildBotsShortcuts.updateAppShortcutParameters() }
+    guard let spotlight else { return }
+    guard let snapshot else {
+      publishedSurfaces.spotlight = nil
+      if spotlight.sync(nil) { WildBotsShortcuts.updateAppShortcutParameters() }
+      return
+    }
+    let names = PublishedSurfaces.Names(
+      scope: snapshot.scope,
+      names: Dictionary(snapshot.assistants.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first }))
+    guard names != publishedSurfaces.spotlight else { return }
+    let changed = spotlight.sync(snapshot)
+    // Settled only once Spotlight had nothing left to change, so a write that fails is tried again.
+    publishedSurfaces.spotlight = changed ? nil : names
+    if changed { WildBotsShortcuts.updateAppShortcutParameters() }
   }
+}
+
+/// What each system surface was last given by `publishWidgetSnapshot`, so a poll that changes
+/// nothing a surface shows costs it nothing: no JSON, `UserDefaults`, file or SpringBoard work on
+/// the main actor. Cleared whenever a surface is cleared, and per surface when its store changes.
+struct PublishedSurfaces: Equatable {
+  /// Spotlight lists assistant names per account, so their activity and previews are not its news.
+  struct Names: Equatable {
+    var scope: String
+    var names: [String: String]
+  }
+  /// A sender picture follows an assistant's name and avatar only.
+  struct Avatar: Equatable {
+    var id: String
+    var name: String
+    var avatar: AvatarConfig?
+  }
+  struct Avatars: Equatable {
+    var root: URL?
+    var account: String?
+    var bots: [Avatar]
+  }
+  var spotlight: Names?
+  var avatars: Avatars?
+  var prefetch: NotificationPrefetchConfig?
 }

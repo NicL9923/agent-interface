@@ -162,6 +162,8 @@ struct HermesConnectionPanel: View {
   var busy: Bool
   var retry: () -> Void
   @State private var copied = false
+  /// A step's badge grows with the text size, so its mark is never clipped.
+  @ScaledMetric(relativeTo: .footnote) private var stepDiameter: CGFloat = 26
   /// The full panel stands in for a whole view, so it always says everything.
   private var copy: ConnectionCopy { .of(connection: connection, offline: offline, appUnavailable: appUnavailable, lasting: true) }
   var body: some View {
@@ -191,7 +193,7 @@ struct HermesConnectionPanel: View {
   }
   private func step(_ mark: String, _ title: String, _ detail: String) -> some View {
     HStack(alignment: .top, spacing: 12) {
-      Text(mark).font(.footnote.weight(.semibold)).frame(width: 26, height: 26)
+      Text(mark).font(.footnote.weight(.semibold)).padding(2).frame(minWidth: max(26, stepDiameter), minHeight: max(26, stepDiameter))
         .background(Palette.accentSoft, in: Circle()).foregroundStyle(Palette.accent).accessibilityHidden(true)
       VStack(alignment: .leading, spacing: 2) {
         Text(title).font(.subheadline.weight(.semibold))

@@ -41,24 +41,48 @@ struct InlineUiView: View {
   var document: InlineDocument
   @Environment(AppStore.self) private var store: AppStore?
   @Environment(\.colorScheme) private var scheme
-  @State private var height: CGFloat = 240
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  static let initialHeight: CGFloat = 240
+  @State private var height: CGFloat = InlineUiView.initialHeight
   @State private var generation = 0
   @State private var source = false
   @State private var failed = false
   @State private var expanded = false
   @State private var copiedSource = false
+  /// Whether the view has measured itself once. Until then a calm placeholder covers it, so the transcript never shows a
+  /// blank frame that then jumps to the content's height.
+  @State private var ready = false
   var body: some View {
     VStack(alignment: .leading, spacing: 8) {
-      if failed { Text("This view couldn't load. Try resetting it or inspect its source.").font(.caption) }
-      InlineWebView(document: document, dark: scheme == .dark, height: $height, failed: $failed, onDraft: handleDraft)
-        .id(document).id(generation).frame(height: height)
+      if failed {
+        Text("This view couldn't load. Try resetting it or inspect its source.").font(.caption)
+      } else {
+        InlineWebView(document: document, dark: scheme == .dark, failed: $failed, onSize: resize, onDraft: handleDraft)
+          .id(document).id(generation).frame(height: height)
+          .opacity(ready ? 1 : 0)
+          .overlay {
+            if !ready {
+              RoundedRectangle(cornerRadius: 12).fill(Palette.line.opacity(0.25))
+                .overlay { ProgressView().controlSize(.small) }
+                .transition(.opacity).accessibilityHidden(true)
+            }
+          }
+          // A view that never reports a size, such as an empty one, still shows after a moment.
+          .task(id: generation) {
+            try? await Task.sleep(for: .seconds(2))
+            if !Task.isCancelled && !ready { reveal() }
+          }
+      }
       HStack(spacing: 12) {
         Text("\(document.title) · Generated view").font(.caption).foregroundStyle(.secondary)
         Spacer()
         Button { expanded = true } label: {
           Label("Full screen", systemImage: "arrow.up.left.and.arrow.down.right")
+            .frame(minHeight: 44).contentShape(Rectangle())
         }.font(.caption).accessibilityIdentifier("inlineUiExpand")
-        Button("Reset view") { height = 240; failed = false; generation += 1 }.font(.caption)
+        Button { reset() } label: {
+          Text("Reset view").frame(minHeight: 44).contentShape(Rectangle())
+        }.font(.caption)
       }
       DisclosureGroup("View source", isExpanded: $source) {
         VStack(alignment: .leading, spacing: 8) {
@@ -76,15 +100,40 @@ struct InlineUiView: View {
         }
       }.font(.caption)
     }
+    .sensoryFeedback(.selection, trigger: copiedSource) { _, now in now }
+    .task(id: copiedSource) {
+      guard copiedSource else { return }
+      try? await Task.sleep(for: .seconds(2))
+      if !Task.isCancelled { copiedSource = false }
+    }
     .sheet(isPresented: $expanded) {
       NavigationStack {
-        InlineWebView(document: document, dark: scheme == .dark, height: .constant(600), failed: $failed, fullscreen: true, onDraft: handleDraft)
+        InlineWebView(document: document, dark: scheme == .dark, failed: $failed, fullscreen: true, onDraft: handleDraft)
           .id(document).id(generation)
           .navigationTitle(document.title)
           .navigationBarTitleDisplayMode(.inline)
           .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { expanded = false } } }
       }.presentationDragIndicator(.visible)
     }
+  }
+  /// The first measurement lands under the placeholder at once; later ones ease the transcript to the new height.
+  private func resize(_ value: CGFloat) {
+    guard ready else {
+      height = value
+      reveal()
+      return
+    }
+    guard value != height else { return }
+    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { height = value }
+  }
+  private func reveal() {
+    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { ready = true }
+  }
+  private func reset() {
+    height = Self.initialHeight
+    ready = false
+    failed = false
+    generation += 1
   }
   private func handleDraft(_ text: String) {
     expanded = false
@@ -95,10 +144,12 @@ struct InlineUiView: View {
 private struct InlineWebView: UIViewRepresentable {
   var document: InlineDocument
   var dark: Bool
-  @Binding var height: CGFloat
   @Binding var failed: Bool
   var fullscreen = false
+  /// The content's measured height, clamped, as it changes. Full screen fills the sheet instead.
+  var onSize: ((CGFloat) -> Void)? = nil
   var onDraft: ((String) -> Void)? = nil
+  static func clampedHeight(_ value: Double) -> CGFloat { CGFloat(min(1600, max(80, value))) }
   func makeCoordinator() -> Coordinator { Coordinator(self) }
   func makeUIView(context: Context) -> WKWebView {
     let config = WKWebViewConfiguration()
@@ -109,6 +160,11 @@ private struct InlineWebView: UIViewRepresentable {
     web.allowsLinkPreview = false
     web.isOpaque = false; web.backgroundColor = .clear
     web.scrollView.backgroundColor = .clear
+    if !fullscreen {
+      // Sized to its content, an inline view has nothing to scroll, so a vertical swipe over it scrolls the transcript.
+      web.scrollView.isScrollEnabled = false
+      web.scrollView.bounces = false
+    }
     web.navigationDelegate = context.coordinator
     web.loadHTMLString(page, baseURL: nil)
     return web
@@ -132,8 +188,15 @@ private struct InlineWebView: UIViewRepresentable {
     """
     let escaped = inner.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "\"", with: "&quot;").replacingOccurrences(of: "<", with: "&lt;")
     return """
-    <!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="\(policy.replacingOccurrences(of: "frame-src 'none'", with: "frame-src about:"))"><style>html,body{margin:0;background:transparent;color-scheme:\(dark ? "dark" : "light")}iframe{width:100%;height:100vh;border:0;display:block}</style></head><body><iframe sandbox="allow-scripts" title="Interactive content" srcdoc="\(escaped)"></iframe><script>addEventListener('message',e=>{if(e.source!==document.querySelector('iframe').contentWindow)return;if(Number.isFinite(e.data?.height))webkit.messageHandlers.size.postMessage(e.data.height);if(e.data?.type==='wildbots-draft'&&typeof e.data.text==='string')webkit.messageHandlers.draft.postMessage(e.data.text.slice(0,\(InlineDocument.maxBytes)))})</script></body></html>
+    <!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="\(policy.replacingOccurrences(of: "frame-src 'none'", with: "frame-src about:"))"><style>html,body{margin:0;background:transparent;color-scheme:\(dark ? "dark" : "light")}\(frameStyle)</style></head><body><iframe sandbox="allow-scripts" title="Interactive content" srcdoc="\(escaped)"></iframe><script>addEventListener('message',e=>{const f=document.querySelector('iframe');if(e.source!==f.contentWindow)return;if(Number.isFinite(e.data?.height)){\(fullscreen ? "" : "f.style.height=e.data.height+'px';")webkit.messageHandlers.size.postMessage(e.data.height)}if(e.data?.type==='wildbots-draft'&&typeof e.data.text==='string')webkit.messageHandlers.draft.postMessage(e.data.text.slice(0,\(InlineDocument.maxBytes)))})</script></body></html>
     """
+  }
+  /// Full screen fills the sheet. Inline, the frame takes the height its content reports, so content sized in `vh`
+  /// cannot grow the frame that defines its own viewport.
+  private var frameStyle: String {
+    fullscreen
+      ? "iframe{width:100%;height:100vh;border:0;display:block}"
+      : "html,body{height:100%;overflow:hidden}iframe{width:100%;height:100%;border:0;display:block}"
   }
   final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
     var parent: InlineWebView
@@ -143,7 +206,7 @@ private struct InlineWebView: UIViewRepresentable {
       guard message.frameInfo.isMainFrame else { return }
       if message.name == "size" {
         guard !parent.fullscreen, let value = message.body as? Double, value.isFinite else { return }
-        parent.height = CGFloat(min(1600, max(80, value)))
+        parent.onSize?(InlineWebView.clampedHeight(value))
       } else if message.name == "draft" {
         guard let raw = message.body as? String, let text = InlineDocument.sanitizeDraft(raw) else { return }
         parent.onDraft?(text)

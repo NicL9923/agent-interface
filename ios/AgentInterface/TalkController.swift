@@ -28,6 +28,9 @@ import Foundation
   /// Why Talk ended by itself, such as a quiet spell.
   private(set) var notice = ""
   var live: Bool { status != .idle }
+  /// How loud Talk is right now, 0...1, for the meter. Not observed: the meter reads it each frame,
+  /// so the audio never wakes the main actor just to redraw.
+  var audioLevel: Double { audio?.level ?? 0 }
 
   @ObservationIgnored var api: APIClient?
   @ObservationIgnored var botId = ""
@@ -41,6 +44,7 @@ import Foundation
   @ObservationIgnored private var generation = 0
   @ObservationIgnored private var transport: TalkTransport?
   @ObservationIgnored private var audio: TalkAudioIO?
+  @ObservationIgnored private var uplink: TalkUplink?
   @ObservationIgnored private var loop: TalkLoop?
   @ObservationIgnored private var host: Host?
   @ObservationIgnored private var starting: Task<Void, Never>?
@@ -117,12 +121,11 @@ import Foundation
     guard audio == nil, let transport else { return }
     let audio = makeAudio()
     self.audio = audio
+    let uplink = TalkUplink { [weak transport] event in transport?.send(event) }
+    self.uplink = uplink
     do {
       try audio.start(
-        chunk: { [weak transport] pcm in
-          let event = #"{"type":"input_audio_buffer.append","audio":""# + pcm.base64EncodedString() + #""}"#
-          Task { @MainActor in transport?.send(event) }
-        },
+        chunk: { pcm in uplink.push(pcm) },
         failed: { [weak self] message in
           guard let self, generation == run else { return }
           fail(message)
@@ -208,6 +211,7 @@ import Foundation
     loop?.dispose(); loop = nil
     cutItems = []; itemResponses = [:]; activeResponses = []; pendingSessionUpdate = nil
     host = nil
+    uplink?.close(); uplink = nil
     transport?.close(); transport = nil
     audio?.stop(); audio = nil
     if MicrophoneOwnership.shared.owner == owner { MicrophoneOwnership.shared.owner = nil }
@@ -261,5 +265,38 @@ import Foundation
     func activity() { controller?.activity(run: run) }
     func problem(_ message: String) { controller?.problem(message, run: run) }
     func newId() -> String { UUID().uuidString.lowercased() }
+  }
+}
+
+/// Microphone audio on its way to the voice model, in the order it was captured. The audio thread
+/// only hands over the bytes; a background task encodes each chunk as its JSON event and only the
+/// send itself runs on the main actor.
+final class TalkUplink: Sendable {
+  private let continuation: AsyncStream<Data>.Continuation
+  private let task: Task<Void, Never>
+
+  init(send: @escaping @MainActor @Sendable (String) -> Void) {
+    // Unbounded: dropping a chunk would cut a word out of the middle of what the person said.
+    let (stream, continuation) = AsyncStream.makeStream(of: Data.self, bufferingPolicy: .unbounded)
+    self.continuation = continuation
+    task = Task.detached(priority: .userInitiated) {
+      for await pcm in stream {
+        let event = Self.event(pcm)
+        await send(event)
+      }
+    }
+  }
+
+  /// Safe to call from the audio thread: it only queues the bytes.
+  func push(_ pcm: Data) { continuation.yield(pcm) }
+
+  /// Drops anything still queued; a chunk after this goes nowhere.
+  func close() {
+    continuation.finish()
+    task.cancel()
+  }
+
+  static func event(_ pcm: Data) -> String {
+    #"{"type":"input_audio_buffer.append","audio":""# + pcm.base64EncodedString() + #""}"#
   }
 }
