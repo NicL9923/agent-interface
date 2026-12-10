@@ -55,7 +55,17 @@ if [[ $operation == test && ${allow_full_suite[0]-} == "" && $has_test_selection
   exit 2
 fi
 default_parallel=0
-full_suite_workers=${IOS_FULL_SUITE_WORKERS:-4}
+default_full_suite_workers() {
+  local mem_bytes=${IOS_HOST_MEM_BYTES:-$(sysctl -n hw.memsize 2>/dev/null || echo 0)}
+  # 24 GiB threshold: cap 16 GiB Mac mini at 2 parallel simulators to avoid swap/exit-65 crashes;
+  # keep 4 on 48 GiB MacBook Pro and larger hosts.
+  if [[ $mem_bytes =~ ^[0-9]+$ ]] && (( mem_bytes > 0 && mem_bytes <= 25769803776 )); then
+    echo 2
+  else
+    echo 4
+  fi
+}
+full_suite_workers=${IOS_FULL_SUITE_WORKERS:-$(default_full_suite_workers)}
 if [[ $operation == test && ${allow_full_suite[0]-} == --allow-full-suite && $has_test_selection == 0 && -z "$explicit_parallel" ]]; then
   if [[ $has_worker_option == 0 && ! $full_suite_workers =~ ^[1-9][0-9]*$ ]]; then
     echo "IOS_FULL_SUITE_WORKERS must be a positive integer: $full_suite_workers" >&2
