@@ -685,6 +685,19 @@ import XCTest
     XCTAssertEqual(value.quoteInReply("   ", botId: "bot"), .refused)
   }
 
+  /// Quote selection in the Select text sheet quotes only the chosen passage, through the same draft path.
+  func testAPassageQuoteAddsOnlyTheSelectedWordsToTheDraft() async throws {
+    let box = Box(); box.state = "idle"
+    let (value, _) = try await store(box)
+    let reply = "The north gate is latched.\n\nThe east gate needs a new chain."
+    let selected = PassageQuote.selection(in: reply, range: (reply as NSString).range(of: "The east gate needs a new chain."))
+    let passage = try XCTUnwrap(PassageQuote.passage(selected))
+    XCTAssertEqual(ReplyQuote.quote(passage, store: value), .added)
+    await value.deliverAdditions()
+    XCTAssertTrue(value.draft.text.hasSuffix("> The east gate needs a new chain.\n\n"))
+    XCTAssertFalse(value.draft.text.contains("north gate"), "Only the passage is quoted, not the whole reply")
+  }
+
   func testRegenerateTargetFindsOnlyTheLatestSettledAssistantReplyWithPrecedingPrompt() {
     let user = Message(id: "u1", role: "user", text: "Check the north gate.")
     let reply = Message(id: "a1", role: "assistant", text: "It is latched.")

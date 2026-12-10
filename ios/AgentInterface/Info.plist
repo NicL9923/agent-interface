@@ -59,6 +59,8 @@
 	<true/>
 	<key>NSRemindersFullAccessUsageDescription</key>
 	<string>Choose reminder lists to preview and share a snapshot with your assistant. Nothing is shared automatically.</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>Save pictures from your conversations to Photos when you choose Save to Photos. WildBots never reads your library.</string>
 	<key>NSCameraUsageDescription</key>
 	<string>Take a photo or scan a document to attach to your message. Nothing is sent until you choose Send.</string>
 	<key>NSFaceIDUsageDescription</key>
