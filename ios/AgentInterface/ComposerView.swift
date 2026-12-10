@@ -589,9 +589,11 @@ struct CameraPicker: UIViewControllerRepresentable {
       // it runs off the main thread and only the encoded bytes come back.
       let onCapture = parent.onCapture
       let photo = CapturedPhoto(image: image)
-      Task.detached(priority: .userInitiated) {
-        guard let data = photo.image.jpegData(compressionQuality: 0.9) else { return }
-        await MainActor.run { onCapture(data) }
+      Task { @MainActor in
+        guard let data = await Task.detached(priority: .userInitiated, operation: {
+          photo.image.jpegData(compressionQuality: 0.9)
+        }).value else { return }
+        onCapture(data)
       }
     }
     func imagePickerControllerDidCancel(_ picker: UIImagePickerController) { parent.isPresented = false }
