@@ -24,7 +24,10 @@ extension AppStore {
   /// conversation read, so a loss that is already over clears inside the grace period; the first
   /// retry is a second after the failure. Otherwise it is short while there is work in hand, and
   /// while idle it lasts until the next refresh falls due, at most `pollIdleCeiling`.
-  nonisolated static func pollDelay(failures: Int, idle: Bool = false, nextDue: Duration? = nil) -> Duration {
+  nonisolated static func pollDelay(failures: Int) -> Duration {
+    pollDelay(failures: failures, idle: false, nextDue: nil)
+  }
+  nonisolated static func pollDelay(failures: Int, idle: Bool, nextDue: Duration? = nil) -> Duration {
     guard failures == 0 else { return ReadRetry.delay(after: failures) }
     guard idle else { return pollActiveDelay }
     return min(pollIdleCeiling, max(pollActiveDelay, nextDue ?? pollIdleCeiling))
