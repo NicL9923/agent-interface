@@ -335,6 +335,40 @@ import UIKit
     expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: jump)
     waitForExpectations(timeout: 10)
   }
+  /// A chat with mixed-height turns (tall code blocks and tables followed by short one-liners)
+  /// must open directly on its latest reply above the composer — never on a blank overshot screen
+  /// waiting for a scroll — both when pushed from Home (cached reopens) and on a delayed first load.
+  func testMixedHeightChatOpensAtLatestWithoutBlankScreen() {
+    func verifyLatestVisible(_ app: XCUIApplication, context: String) {
+      let latest = app.staticTexts["Final rich answer 30."]
+      XCTAssertTrue(latest.waitUntilHittable(timeout: 5), "\(context): latest reply should be visible without scrolling")
+      let composer = app.textViews["messageComposer"]
+      XCTAssertTrue(composer.waitForExistence(timeout: 5))
+      XCTAssertLessThanOrEqual(latest.frame.maxY, composer.frame.minY + 8, "\(context): latest reply must sit above composer")
+      XCTAssertGreaterThan(latest.frame.maxY, composer.frame.minY - 180, "\(context): latest reply must sit near the bottom, not drifted up")
+      XCTAssertFalse(app.buttons["Jump to latest"].exists, "\(context): Jump to latest should not show when opened at the bottom")
+    }
+
+    // Delayed uncached open from Home, followed by repeated cached reopens.
+    let app = XCUIApplication()
+    app.launchEnvironment["AGENT_INTERFACE_UI_FIXTURE"] = "1"
+    app.launchEnvironment["AGENT_INTERFACE_UI_RESET"] = "1"
+    app.launchEnvironment["AGENT_INTERFACE_UI_HOME"] = "1"
+    app.launchEnvironment["AGENT_INTERFACE_UI_SCOPE"] = UUID().uuidString.lowercased()
+    app.launchEnvironment["AGENT_INTERFACE_UI_RICH_HISTORY"] = "tallFirst"
+    app.launchEnvironment["AGENT_INTERFACE_UI_CONVERSATION_DELAY_MS"] = "200"
+    app.launch()
+    XCTAssertTrue(app.buttons["bot.ranch"].waitForExistence(timeout: 10))
+    app.buttons["bot.ranch"].tapWhenReady()
+    verifyLatestVisible(app, context: "Uncached tallFirst open")
+
+    for attempt in 1...3 {
+      home(app)
+      XCTAssertTrue(app.buttons["bot.ranch"].waitForExistence(timeout: 10))
+      app.buttons["bot.ranch"].tapWhenReady()
+      verifyLatestVisible(app, context: "Cached tallFirst reopen #\(attempt)")
+    }
+  }
   func testTodayAndTabletLayout() throws {
     let app = launch(home: true)
     XCTAssertTrue(app.buttons["openToday"].waitForExistence(timeout: 10))

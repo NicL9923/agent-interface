@@ -94,10 +94,19 @@ extension ConversationView {
           placeOpeningCard(proxy)
         }
         else {
-          // On iOS 18+, `.defaultScrollAnchor(.bottom, for: .initialOffset)` already lands at the
-          // bottom on Frame 0 without a follow-up scroll jump; only iOS 17 needs an explicit scroll.
-          if #unavailable(iOS 18) { scrollToLatest(proxy) }
+          // Even on iOS 18+, `.defaultScrollAnchor(.bottom, for: .initialOffset)` computes its
+          // first offset against estimated `LazyVStack` row heights, which can overshoot into
+          // blank space on mixed-height Markdown chats. Explicitly realize the last turn and settle.
+          settleAtLatest(proxy, restart: true)
         }
+      }
+      // An uncached chat swaps `.id(store.conversation != nil)` from `false` to `true` when its
+      // first page arrives, creating a fresh ScrollView while the outer viewport height stays unchanged.
+      .onChange(of: store.conversation != nil) { _, loaded in
+        guard loaded, scroll.mode.isFollowing, store.focusedMessage?.botId != bot.id,
+          store.conversation?.attention?.first?.kind != "clarify"
+        else { return }
+        settleAtLatest(proxy, restart: true)
       }
       .onChange(of: store.focusedMessage, initial: true) { _, _ in showFocus(proxy) }
       .onChange(of: store.transcript?.messages.count) { _, _ in if store.focusedMessage != nil { showFocus(proxy) } }
@@ -176,13 +185,19 @@ extension ConversationView {
       viewportHeight = nextHeight
       guard nextHeight > 0 && previousHeight != nextHeight else { return }
       if previousHeight == 0 {
-        // Frame 0 already lands at the bottom via `.defaultScrollAnchor(.bottom, for: .initialOffset)`;
-        // only recover if the initial layout missed the bottom while following.
-        guard bookkeeping.content.height > 0 else { return }
-        let atLatest = bookkeeping.distanceToEnd(viewport: nextHeight) < 100
-        if atLatest != scroll.atEnd { scroll.atEnd = atLatest }
-        if atLatest && scroll.mode.isFollowing && store.conversation != nil && !scroll.earlierEdgeVisible { scroll.placed = true }
-        if scroll.mode.isFollowing && !atLatest { scrollToLatest(proxy) }
+        guard scroll.mode.isFollowing else { return }
+        if bookkeeping.content.height > 0 {
+          let end = bookkeeping.endPosition(viewport: nextHeight)
+          let atLatest = end.isAtLatest
+          if atLatest != scroll.atEnd { scroll.atEnd = atLatest }
+          if end == .atEnd && store.conversation != nil && !scroll.earlierEdgeVisible {
+            scroll.placed = true
+          } else {
+            settleAtLatest(proxy, restart: false)
+          }
+        } else if store.conversation != nil {
+          settleAtLatest(proxy, restart: false)
+        }
         return
       }
       if scroll.mode.isFollowing { scrollToLatest(proxy) }
@@ -272,7 +287,12 @@ extension ConversationView {
     }.buttonStyle(.bordered).disabled(store.loadingEarlier || !store.connected).frame(maxWidth: .infinity)
       .onGeometryChange(for: Bool.self) { geometry in geometry.frame(in: .named("transcript")).maxY >= -600 } action: {
         scroll.earlierEdgeVisible = $0
-        if !$0 && scroll.atEnd && scroll.mode.isFollowing && store.conversation != nil { scroll.placed = true }
+        if !$0 && viewportHeight > 0 && bookkeeping.content.height > 0
+          && bookkeeping.endPosition(viewport: viewportHeight) == .atEnd
+          && scroll.mode.isFollowing && store.conversation != nil
+        {
+          scroll.placed = true
+        }
       }
       .onDisappear { scroll.earlierEdgeVisible = false }
       .task(id: "\(store.conversation?.earlier ?? 0):\(scroll.earlierEdgeVisible):\(scroll.placed):\(scroll.mode.isFollowing):\(scroll.anchoringEarlier)") {
@@ -354,33 +374,44 @@ extension ConversationView {
   /// Content grew or the reader scrolled. Growth keeps a follower at the end; a scroll decides
   /// whether the reader is following, as the web's scroll handler does.
   func contentMoved(to next: TranscriptMetrics, _ proxy: ScrollViewProxy) {
+    guard viewportHeight > 0 else {
+      bookkeeping.content = next
+      return
+    }
     let previous = bookkeeping.move(to: next)
     let userInteracting = bookkeeping.userInteracting
-    guard viewportHeight > 0 else { return }
-    let distance = next.top + next.height - viewportHeight
-    let atLatest = distance < 100
+    let end = TranscriptEnd.classify(top: next.top, height: next.height, viewport: viewportHeight)
+    let atLatest = end.isAtLatest
     if atLatest != scroll.atEnd { scroll.atEnd = atLatest }
-    // History pages in only once the opened chat is seen at its end, not while it is still at
-    // the top waiting for the first scroll.
-    // Each write below is guarded: this runs on every scrolled frame, and only a real change may render.
-    if !scroll.placed && atLatest && scroll.mode.isFollowing && store.conversation != nil && !scroll.earlierEdgeVisible { scroll.placed = true }
-    if next.height != previous.height {
-      // Only re-pin on real content growth after initial layout (`previous.height > 0`), or when
-      // initial layout missed the bottom (`!atLatest`), so Frame 0 never flickers when already anchored.
-      if previous.height > 0 {
-        if scroll.mode.isFollowing { scrollToLatest(proxy) }
-        else if scroll.mode.isAnchorScrollPending && anchoredMessage != nil && anchorRoom > 0 && !userInteracting {
-          scroll.setAnchorScrollPending(false)
-          scrollToAnchor(proxy)
-        }
-        // A reloaded window can finish its layout after the scroll to the found message.
-        else if let held = scroll.mode.heldMessageId { Task { @MainActor in scrollToMessage(held, anchor: .top, proxy: proxy) } }
-        else { placeOpeningCard(proxy) }
+    // Never leave the scroll view parked past the real end of content in blank space (in any mode)
+    // once the user is not touching the screen, such as after LazyVStack estimates shrink or a card collapses.
+    if end == .pastEnd && !userInteracting && next.height > 0 {
+      if scroll.mode.isFollowing {
+        settleAtLatest(proxy, restart: false)
       } else {
-        if scroll.mode.isFollowing && !atLatest { scrollToLatest(proxy) }
-        else if let held = scroll.mode.heldMessageId { Task { @MainActor in scrollToMessage(held, anchor: .top, proxy: proxy) } }
-        else { placeOpeningCard(proxy) }
+        Task { @MainActor in
+          guard !bookkeeping.userInteracting else { return }
+          if visibleMessage != nil { visibleMessage = nil }
+          proxy.scrollTo("latest", anchor: .bottom)
+        }
       }
+      return
+    }
+    // History pages in only once the opened chat is seen at its real end, never while overshot
+    // in blank space or still at the top waiting for the first scroll.
+    // Each write below is guarded: this runs on every scrolled frame, and only a real change may render.
+    if !scroll.placed && end == .atEnd && scroll.mode.isFollowing && store.conversation != nil && !scroll.earlierEdgeVisible {
+      scroll.placed = true
+    }
+    if next.height != previous.height {
+      if scroll.mode.isFollowing { scrollToLatest(proxy) }
+      else if scroll.mode.isAnchorScrollPending && anchoredMessage != nil && anchorRoom > 0 && !userInteracting {
+        scroll.setAnchorScrollPending(false)
+        scrollToAnchor(proxy)
+      }
+      // A reloaded window can finish its layout after the scroll to the found message.
+      else if let held = scroll.mode.heldMessageId { Task { @MainActor in scrollToMessage(held, anchor: .top, proxy: proxy) } }
+      else { placeOpeningCard(proxy) }
       return
     }
     // On iOS 18+, `OnDrag` stops following on the reader's own drag, so `LazyVStack` height/offset
@@ -389,9 +420,11 @@ extension ConversationView {
       if #unavailable(iOS 18) {
         if !atLatest && Date() >= scroll.mode.jumpingUntil { scroll.mode = .reading }
       } else if !atLatest && !userInteracting && Date() >= scroll.mode.jumpingUntil && !scroll.placed {
-        scrollToLatest(proxy)
+        settleAtLatest(proxy, restart: false)
       }
-    } else if distance < 24 && anchorRoom == 0 && scroll.mode.openingCardTarget == nil && !userInteracting && next.top < 0 {
+    } else if end != .away && TranscriptEnd.remaining(top: next.top, height: next.height, viewport: viewportHeight) < 24
+      && anchorRoom == 0 && scroll.mode.openingCardTarget == nil && !userInteracting && next.top < 0
+    {
       scroll.mode = .following(jumpingUntil: nil)
     }
     if atLatest && scroll.needsReachedLatest { scroll.reachedLatest() }
@@ -488,13 +521,68 @@ extension ConversationView {
   }
 
   /// Waits for the layout pass that changed the content, then shows its end — never interrupting
-  /// an active user touch/drag on the scroll view.
+  /// an active user touch/drag on the scroll view. While opening, overshot, or far from the bottom,
+  /// delegates to `settleAtLatest` so `LazyVStack` materializes the real last turn before landing.
   func scrollToLatest(_ proxy: ScrollViewProxy) {
-    guard !bookkeeping.userInteracting else { return }
+    guard scroll.mode.isFollowing, !bookkeeping.userInteracting else { return }
+    if jumpToLatestTask != nil { return }
+    let end = viewportHeight > 0 && bookkeeping.content.height > 0
+      ? bookkeeping.endPosition(viewport: viewportHeight)
+      : nil
+    if !scroll.placed || end == .pastEnd || end == .away {
+      settleAtLatest(proxy, restart: false)
+      return
+    }
     Task { @MainActor in
       guard scroll.mode.isFollowing, !bookkeeping.userInteracting else { return }
-      visibleMessage = nil
+      if visibleMessage != nil { visibleMessage = nil }
       proxy.scrollTo("latest", anchor: .bottom)
+    }
+  }
+
+  /// Materializes the last turn in `LazyVStack` and settles onto `"latest"` across layout frames
+  /// until `TranscriptEnd` reports `.atEnd` (neither past the end in blank space nor short).
+  /// Aborts immediately if the chat switches, the user touches the scroll view, or mode leaves `.following`.
+  func settleAtLatest(_ proxy: ScrollViewProxy, restart: Bool) {
+    guard scroll.mode.isFollowing, !bookkeeping.userInteracting else { return }
+    if !restart && jumpToLatestTask != nil { return }
+    jumpToLatestTask?.cancel()
+    jumpToLatestTask = nil
+    if visibleMessage != nil { visibleMessage = nil }
+    let epoch = scroll.botEpoch
+    jumpToLatestTask = Task { @MainActor in
+      defer { if scroll.botEpoch == epoch { jumpToLatestTask = nil } }
+      for step in 0..<8 {
+        if step == 0 {
+          await Task.yield()
+        } else {
+          // Timer: waits roughly two display frames for LazyVStack row measurement to settle.
+          try? await Task.sleep(for: .milliseconds(32))
+        }
+        guard !Task.isCancelled, scroll.botEpoch == epoch, scroll.mode.isFollowing, !bookkeeping.userInteracting else { return }
+        if visibleMessage != nil { visibleMessage = nil }
+
+        let measured = viewportHeight > 0 && bookkeeping.content.height > 0
+        let end = measured ? bookkeeping.endPosition(viewport: viewportHeight) : nil
+        if step >= 2, end == .atEnd {
+          if !scroll.atEnd { scroll.atEnd = true }
+          if !scroll.placed && store.conversation != nil && !scroll.earlierEdgeVisible { scroll.placed = true }
+          if scroll.needsReachedLatest { scroll.reachedLatest() }
+          return
+        }
+
+        if step == 0 || (end == .away && step < 4), let lastTurn = store.turns.last?.id {
+          proxy.scrollTo(lastTurn, anchor: .bottom)
+        } else {
+          proxy.scrollTo("latest", anchor: .bottom)
+        }
+      }
+      if viewportHeight > 0, bookkeeping.content.height > 0 {
+        let end = bookkeeping.endPosition(viewport: viewportHeight)
+        if end.isAtLatest && !scroll.placed && store.conversation != nil && !scroll.earlierEdgeVisible {
+          scroll.placed = true
+        }
+      }
     }
   }
 
@@ -503,35 +591,17 @@ extension ConversationView {
     jumpToLatestTask = nil
     // Clear `.scrollPosition(id:)` before programmatic scrolling so SwiftUI does not re-pin
     // the ScrollView back to the old top turn on the state update that hides the jump pill.
-    visibleMessage = nil
-    scroll.beginJumpToLatest(hasAnchorRoom: anchorRoom > 0, now: Date())
-    let epoch = scroll.botEpoch
+    if visibleMessage != nil { visibleMessage = nil }
+    let hasAnchorRoom = anchorRoom > 0
+    scroll.beginJumpToLatest(hasAnchorRoom: hasAnchorRoom, now: Date())
     // A short trip glides; a long one jumps rather than scrolling through pages of history.
-    let distance = bookkeeping.distanceToEnd(viewport: viewportHeight)
-    if distance < viewportHeight * 3 && !reduceMotion {
+    let remaining = bookkeeping.remainingToEnd(viewport: viewportHeight)
+    if remaining >= 0 && remaining < viewportHeight * 3 && !reduceMotion {
       withAnimation(.easeOut(duration: 0.3)) { proxy.scrollTo("latest", anchor: .bottom) }
+    } else if hasAnchorRoom {
+      proxy.scrollTo("latest", anchor: .bottom)
     } else {
-      // First jump directly to the last turn so LazyVStack materializes it in one hop, then settle
-      // onto "latest" below it on the next frame so it clears the floating composer.
-      let lastTurn = store.turns.last?.id
-      if let lastTurn {
-        proxy.scrollTo(lastTurn, anchor: .bottom)
-      } else {
-        proxy.scrollTo("latest", anchor: .bottom)
-      }
-      jumpToLatestTask = Task { @MainActor in
-        for step in 0..<6 {
-          try? await Task.sleep(for: .milliseconds(32))
-          guard !Task.isCancelled, scroll.botEpoch == epoch, scroll.mode.isFollowing, !bookkeeping.userInteracting else { return }
-          visibleMessage = nil
-          if step == 0, let lastTurn {
-            proxy.scrollTo(lastTurn, anchor: .bottom)
-          } else {
-            proxy.scrollTo("latest", anchor: .bottom)
-            if bookkeeping.distanceToEnd(viewport: viewportHeight) <= 4 { break }
-          }
-        }
-      }
+      settleAtLatest(proxy, restart: true)
     }
     saveReadPosition()
   }

@@ -59,6 +59,42 @@ enum TranscriptScrollMode: Equatable, Sendable {
   }
 }
 
+/// Where the transcript sits relative to its bottom-most valid scroll offset (`max(0, height - viewport)`).
+/// Unlike a one-sided `distance < 100` check, this distinguishes overshooting past the end into
+/// blank space (`pastEnd`, `remaining < -2`) from resting at the true end (`atEnd`), including for
+/// short chats (`height <= viewport`) sitting cleanly at `top == 0`.
+enum TranscriptEnd: Equatable, Sendable {
+  /// Scroll offset overshot past the real end of content into empty space (for example after
+  /// `LazyVStack` estimated heights shrank or a disclosure/card collapsed).
+  case pastEnd
+  /// Flush with the bottom-most valid scroll position (within 2pt).
+  case atEnd
+  /// Within the 100pt "near latest" band above the bottom.
+  case near
+  /// Scrolled 100pt or more above the bottom.
+  case away
+
+  static func remaining(top: CGFloat, height: CGFloat, viewport: CGFloat) -> CGFloat {
+    max(0, height - viewport) + top
+  }
+
+  static func classify(top: CGFloat, height: CGFloat, viewport: CGFloat) -> Self {
+    let remaining = Self.remaining(top: top, height: height, viewport: viewport)
+    if remaining < -2 { return .pastEnd }
+    if remaining <= 2 { return .atEnd }
+    if remaining < 100 { return .near }
+    return .away
+  }
+
+  /// True when the reader is resting at or near the real bottom, never when overshot past it.
+  var isAtLatest: Bool {
+    switch self {
+    case .atEnd, .near: return true
+    case .pastEnd, .away: return false
+    }
+  }
+}
+
 /// Consolidated scroll and paging state for `ConversationView`, fenced by `botEpoch` so async
 /// paging/scroll tasks from a previous chat never mutate the new chat.
 struct TranscriptScrollState: Equatable, Sendable {
@@ -517,6 +553,13 @@ struct TranscriptMetrics: Equatable {
   }
   /// The distance from the content's end to the viewport's bottom.
   func distanceToEnd(viewport: CGFloat) -> CGFloat { content.top + content.height - viewport }
+  /// Signed points remaining to the bottom-most valid scroll offset (`max(0, height - viewport) + top`).
+  func remainingToEnd(viewport: CGFloat) -> CGFloat {
+    TranscriptEnd.remaining(top: content.top, height: content.height, viewport: viewport)
+  }
+  func endPosition(viewport: CGFloat) -> TranscriptEnd {
+    TranscriptEnd.classify(top: content.top, height: content.height, viewport: viewport)
+  }
 }
 
 /// Identity-equatable relay for the transcript rows' actions: select text, open a reply's file, hide
