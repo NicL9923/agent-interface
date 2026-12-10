@@ -28,6 +28,7 @@ import XCTest
   private func publishingStore(_ server: NativeMockServer) throws -> AppStore {
     let value = try store(server)
     value.widgetSnapshotURL = snapshotURL
+    reloads = 0
     return value
   }
 
