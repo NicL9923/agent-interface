@@ -153,7 +153,7 @@ final class MarkdownCache: @unchecked Sendable {
         for row in table.rows { for cell in row { _ = attributed(cell) } }
       case .code(let language, let text):
         _ = highlighted(text, language: language, settled: true, style: CodeTheme.style)
-      case .rule:
+      case .rule, .mermaid, .math:
         break
       }
     }

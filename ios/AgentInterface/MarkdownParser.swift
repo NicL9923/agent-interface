@@ -1,8 +1,8 @@
 import Foundation
 
-/// A Markdown block, parsed the way the web's react-markdown and remark-gfm read a reply
-/// (src/components/MessageMarkdown.tsx): CommonMark blocks, GFM tables and task lists, and raw
-/// HTML skipped like `skipHtml`.
+/// A Markdown block, parsed the way the web's parser reads a reply
+/// (src/components/markdown-parser.ts): CommonMark blocks, GFM tables and task lists, display
+/// math and Mermaid diagrams, and raw HTML skipped.
 indirect enum MarkdownBlock: Equatable {
   /// Inline Markdown with soft line breaks already collapsed to spaces. A `\n` is a hard break.
   case paragraph(String)
@@ -12,6 +12,10 @@ indirect enum MarkdownBlock: Equatable {
   case list(MarkdownList)
   case rule
   case table(MarkdownTable)
+  /// A closed ```mermaid fence, drawn as a diagram. While it streams in it is still `.code`.
+  case mermaid(String)
+  /// Display math in TeX: a closed ```math, ```latex, ```tex or ```katex fence, or a `$$` block.
+  case math(String)
 }
 struct MarkdownList: Equatable {
   /// The first number of an ordered list, which later items count up from. Nil for bullets.
@@ -99,6 +103,9 @@ enum Markdown {
       if let fence = fenceOpening(content) {
         flush(); result.append(fencedCode(lines, &index, fence: fence, indent: spaces)); continue
       }
+      if let opening = mathOpening(content) {
+        flush(); result.append(mathBlock(lines, &index, opening: opening)); continue
+      }
       if let heading = atxHeading(content) { flush(); result.append(heading); index += 1; continue }
       if isRule(content) { flush(); result.append(.rule); index += 1; continue }
       if content.hasPrefix(">") { flush(); result.append(quote(lines, &index, softBreaks: softBreaks)); continue }
@@ -120,8 +127,8 @@ enum Markdown {
   static func startsBlock(_ line: String) -> Bool {
     guard !isBlank(line), indent(line) < 4 else { return false }
     let content = String(line.dropFirst(indent(line)))
-    return fenceOpening(content) != nil || atxHeading(content) != nil || isRule(content) || content.hasPrefix(">")
-      || listMarker(line)?.canInterruptParagraph == true
+    return fenceOpening(content) != nil || mathOpening(content) != nil || atxHeading(content) != nil || isRule(content)
+      || content.hasPrefix(">") || listMarker(line)?.canInterruptParagraph == true
   }
 
   private static func indentedCode(_ lines: ArraySlice<String>, _ index: inout Int) -> MarkdownBlock {
@@ -144,8 +151,11 @@ enum Markdown {
     if first == "`" && info.contains("`") { return nil }
     return Fence(character: first, length: length, info: info.split(separator: " ").first.map(String.init) ?? "")
   }
+  /// Fence languages that hold TeX, as on the web.
+  static let mathLanguages: Set<String> = ["math", "latex", "tex", "katex"]
   private static func fencedCode(_ lines: ArraySlice<String>, _ index: inout Int, fence: Fence, indent opening: Int) -> MarkdownBlock {
     var body: [String] = []
+    var closed = false
     index += 1
     while index < lines.endIndex {
       let line = lines[index]
@@ -154,11 +164,52 @@ enum Markdown {
       index += 1
       if spaces < 4, content.prefix(while: { $0 == fence.character }).count >= fence.length,
         content.drop(while: { $0 == fence.character }).allSatisfy({ $0 == " " || $0 == "\t" })
-      { break }
+      { closed = true; break }
       // Content loses as much indentation as the opening fence had.
       body.append(String(line.dropFirst(min(spaces, opening))))
     }
-    return .code(language: fence.info.isEmpty ? nil : fence.info, text: body.joined(separator: "\n"))
+    let text = body.joined(separator: "\n")
+    // Only a closed fence becomes a figure, so a diagram or formula still streaming in reads as code.
+    if closed, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+      let language = fence.info.lowercased()
+      if language == "mermaid" { return .mermaid(text) }
+      if mathLanguages.contains(language) { return .math(text) }
+    }
+    return .code(language: fence.info.isEmpty ? nil : fence.info, text: text)
+  }
+
+  enum MathOpening: Equatable {
+    /// `$$` alone: the formula follows on the next lines, up to a line ending in `$$`.
+    case open
+    /// `$$ … $$` on one line.
+    case line(String)
+  }
+  /// A display-math block's first line, as the web's `mathFenceOpening` reads it.
+  static func mathOpening(_ content: String) -> MathOpening? {
+    guard content.hasPrefix("$$") else { return nil }
+    let rest = content.dropFirst(2)
+    guard rest.contains("$$") else { return rest.allSatisfy { $0 == " " || $0 == "\t" } ? .open : nil }
+    let trimmed = rest.reversed().drop { $0 == " " || $0 == "\t" }.reversed()
+    guard String(trimmed).hasSuffix("$$"), trimmed.count > 2 else { return nil }
+    return .line(String(trimmed.dropLast(2)))
+  }
+  /// A `$$` block. One still open at the end of the text reads as TeX code, as on the web.
+  private static func mathBlock(_ lines: ArraySlice<String>, _ index: inout Int, opening: MathOpening) -> MarkdownBlock {
+    index += 1
+    if case .line(let tex) = opening { return .math(tex) }
+    var body: [String] = []
+    while index < lines.endIndex {
+      let line = lines[index]
+      index += 1
+      let trimmed = String(line.reversed().drop { $0 == " " || $0 == "\t" }.reversed())
+      if trimmed.hasSuffix("$$") {
+        let rest = String(trimmed.dropLast(2).drop { $0 == " " })
+        if !isBlank(rest) { body.append(rest) }
+        return .math(body.joined(separator: "\n"))
+      }
+      body.append(line)
+    }
+    return .code(language: "math", text: body.joined(separator: "\n"))
   }
 
   static func atxHeading(_ content: String) -> MarkdownBlock? {
@@ -516,10 +567,11 @@ enum Markdown {
     pattern: #"(?<!\\)!\[((?:[^\[\]\\]|\\.)*)\]\(\s*<?([^\s<>()]*)>?(?:\s+(?:"[^"]*"|'[^']*'))?\s*\)"#)
   private static let inlineHTML = try! NSRegularExpression(
     pattern: #"(?<!\\)(?:<!--[\s\S]*?-->|</?[A-Za-z][A-Za-z0-9-]*(?:\s+[^<>]*?)?\s*/?>)"#)
-  /// Inline source for SwiftUI's parser: images become the web's "Open image" links, and inline
-  /// HTML tags are dropped like `skipHtml`. Code spans are left as written.
+  /// Inline source for SwiftUI's parser: images become the web's "Open image" links, inline
+  /// HTML tags are dropped like `skipHtml`, and inline math becomes Unicode between `mathMarks`.
+  /// Code spans are left as written.
   static func inlineSource(_ text: String) -> String {
-    guard text.contains("<") || text.contains("![") else { return text }
+    guard text.contains("<") || text.contains("![") || text.contains("$") else { return text }
     var result = ""
     var plain = ""
     var index = text.startIndex
@@ -563,6 +615,7 @@ enum Markdown {
     return nil
   }
   private static func rewrite(_ text: String) -> String {
+    let text = text.contains("$") ? inlineMath(text) : text
     guard text.contains("<") || text.contains("![") else { return text }
     let images = NSMutableString(string: text)
     for match in image.matches(in: text, range: NSRange(location: 0, length: images.length)).reversed() {
@@ -575,12 +628,83 @@ enum Markdown {
     return inlineHTML.stringByReplacingMatches(in: value, range: NSRange(location: 0, length: (value as NSString).length), withTemplate: "")
   }
 
+  /// Private-use characters around inline math in the source handed to SwiftUI's parser. They pass
+  /// through it as text, and `attributed` swaps them for the formula's style.
+  static let mathMarks: (open: Character, close: Character) = ("\u{E000}", "\u{E001}")
+  /// Inline `$…$` and `$$…$$` as Unicode between `mathMarks`, by the web's rules: a single `$` needs
+  /// TeX against it on both sides and no digit after its closer, so "$5 to $10" stays text. The
+  /// formula's punctuation is escaped, so SwiftUI's parser reads none of it as Markdown.
+  static func inlineMath(_ text: String) -> String {
+    let chars = Array(text)
+    var result = ""
+    var index = 0
+    func formula(_ tex: String) -> String {
+      let unicode = TeX.unicode(tex).replacingOccurrences(of: "\n", with: "  ")
+      var escaped = ""
+      for c in unicode {
+        if c.isASCII, c.isPunctuation || c.isSymbol { escaped.append("\\") }
+        escaped.append(c)
+      }
+      return String(mathMarks.open) + escaped + String(mathMarks.close)
+    }
+    while index < chars.count {
+      let c = chars[index]
+      if c == "\\", index + 1 < chars.count {
+        result.append(c); result.append(chars[index + 1]); index += 2; continue
+      }
+      guard c == "$" else { result.append(c); index += 1; continue }
+      if index + 1 < chars.count, chars[index + 1] == "$" {
+        var end = index + 2
+        while end + 1 < chars.count, !(chars[end] == "$" && chars[end + 1] == "$") { end += 1 }
+        let inner = end + 1 < chars.count ? String(chars[(index + 2)..<end]) : ""
+        if !inner.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+          result += formula(inner.trimmingCharacters(in: .whitespacesAndNewlines))
+          index = end + 2
+          continue
+        }
+        // Not display math: the first `$` is text and the second may still open inline math, as on the web.
+        result.append(c); index += 1; continue
+      }
+      var closer: Int?
+      if index + 1 < chars.count, !chars[index + 1].isWhitespace {
+        var scan = index + 1
+        while scan < chars.count, chars[scan] != "\n" {
+          if chars[scan] == "\\" { scan += 2; continue }
+          if chars[scan] == "$" {
+            let next = scan + 1 < chars.count ? chars[scan + 1] : nil
+            if !chars[scan - 1].isWhitespace, !(next?.isASCII == true && next?.isNumber == true), next != "$" {
+              closer = scan; break
+            }
+          }
+          scan += 1
+        }
+      }
+      guard let closer else { result.append(c); index += 1; continue }
+      result += formula(String(chars[(index + 1)..<closer]))
+      index = closer + 1
+    }
+    return result
+  }
+  /// Gives inline math, between `mathMarks`, the italic of TeX's variables and drops the marks.
+  private static func styleMath(_ value: inout AttributedString) {
+    while let open = value.characters.firstIndex(of: mathMarks.open) {
+      let start = value.characters.index(after: open)
+      guard let close = value.characters[start...].firstIndex(of: mathMarks.close) else {
+        value.removeSubrange(open..<start)
+        continue
+      }
+      if start < close { value[start..<close].inlinePresentationIntent = .emphasized }
+      value.removeSubrange(close..<value.characters.index(after: close))
+      value.removeSubrange(open..<start)
+    }
+  }
+
   /// Whether `text` contains any CommonMark/GFM inline trigger byte that could change its
   /// attributed rendering relative to plain text.
   private static func hasInlineMarkdownSyntax(_ text: String) -> Bool {
     for byte in text.utf8 {
       switch byte {
-      case 0x2A, 0x5F, 0x60, 0x5B, 0x5D, 0x7E, 0x5C, 0x3C, 0x26, 0x21: // * _ ` [ ] ~ \ < & !
+      case 0x2A, 0x5F, 0x60, 0x5B, 0x5D, 0x7E, 0x5C, 0x3C, 0x26, 0x21, 0x24: // * _ ` [ ] ~ \ < & ! $
         return true
       default:
         continue
@@ -600,6 +724,7 @@ enum Markdown {
     let source = inlineSource(text)
     var value = (try? AttributedString(markdown: source, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)))
       ?? AttributedString(source)
+    if source.contains(mathMarks.open) { styleMath(&value) }
     autolink(&value)
     return value
   }
@@ -676,6 +801,30 @@ extension MarkdownTable {
       }
     }
     return ([row(header), "| " + delimiter.joined(separator: " | ") + " |"] + rows.map(row)).joined(separator: "\n")
+  }
+  /// A self-styled HTML table of the text a reader sees, as the web's `tableToHtml` writes it:
+  /// inline styles, since a paste target keeps no style sheet.
+  var html: String {
+    func escape(_ cell: String) -> String {
+      String(Markdown.attributed(cell).characters).replacingOccurrences(of: "&", with: "&amp;")
+        .replacingOccurrences(of: "<", with: "&lt;").replacingOccurrences(of: ">", with: "&gt;")
+        .replacingOccurrences(of: "\"", with: "&quot;")
+    }
+    let border = "border:1px solid #d0d7de;padding:6px 10px;vertical-align:top"
+    func cells(_ row: [String], tag: String) -> String {
+      header.indices.map { column -> String in
+        let alignment = alignments.indices.contains(column) ? alignments[column] : .leading
+        let align = switch alignment {
+        case .leading: "left"
+        case .center: "center"
+        case .trailing: "right"
+        }
+        let style = "\(border);text-align:\(align)" + (tag == "th" ? ";background:#f3f4f6;font-weight:600" : "")
+        return "<\(tag) style=\"\(style)\">\(escape(row.indices.contains(column) ? row[column] : ""))</\(tag)>"
+      }.joined()
+    }
+    let body = rows.isEmpty ? "" : "<tbody>" + rows.map { "<tr>\(cells($0, tag: "td"))</tr>" }.joined() + "</tbody>"
+    return "<table style=\"border-collapse:collapse\"><thead><tr>\(cells(header, tag: "th"))</tr></thead>\(body)</table>"
   }
   /// RFC 4180: a field with a comma, quote or line break is quoted, and its quotes doubled.
   var csv: String {

@@ -441,7 +441,7 @@ struct FilePreview: UIViewControllerRepresentable {
 }
 
 /// Native block rendering of the web's Markdown (MessageMarkdown.tsx): paragraphs, headings,
-/// nested lists, quotes, rules, code and GFM tables. Links are handled by SwiftUI's attributed
+/// nested lists, quotes, rules, code, GFM tables, math and Mermaid diagrams. Links are handled by SwiftUI's attributed
 /// text, never an embedded web view.
 struct MarkdownView: View {
   let text: String
@@ -535,6 +535,10 @@ struct MarkdownBlockView: View {
       Rectangle().fill(Palette.line).frame(height: 1).padding(.vertical, 4).accessibilityHidden(true)
     case .table(let table):
       MarkdownTableView(table: table)
+    case .mermaid(let source):
+      MermaidFigure(source: source)
+    case .math(let source):
+      MathFigure(source: source)
     }
   }
   @ViewBuilder private func paragraphView(_ text: String) -> some View {
@@ -625,32 +629,18 @@ struct MarkdownTableView: View {
   @Environment(\.layoutDirection) private var layoutDirection
   var body: some View {
     ScrollView(.horizontal) {
-      Grid(alignment: .leading, horizontalSpacing: 20, verticalSpacing: 10) {
-        GridRow {
-          ForEach(Array(table.header.enumerated()), id: \.offset) { column, cell in
-            Text(MarkdownCache.shared.attributed(cell, keep: settled)).font(.headline).textSelection(.enabled)
-              .gridColumnAlignment(Self.alignment(table.alignments[column]))
-          }
-        }
-        ForEach(Array(table.rows.enumerated()), id: \.offset) { _, row in
-          GridRow {
-            ForEach(Array(row.enumerated()), id: \.offset) { _, cell in
-              Text(MarkdownCache.shared.attributed(cell, keep: settled)).textSelection(.enabled)
-            }
-          }
-        }
-      }.padding(8)
+      MarkdownTableGrid(table: table, settled: settled, selectable: true).padding(8)
     }.accessibilityLabel("Table")
       .contextMenu {
         Button("Copy as Markdown", systemImage: "doc.on.doc") { copy(table.markdown, "Table copied as Markdown.") }
         Button("Copy as CSV", systemImage: "tablecells") { copy(table.csv, "Table copied as CSV.") }
         Button("Copy as HTML", systemImage: "chevron.left.forwardslash.chevron.right", action: copyHTML)
-        Button("Copy as Image", systemImage: "photo", action: copyImage)
+        Button("Copy as image", systemImage: "photo", action: copyImage)
       }
       .accessibilityAction(named: "Copy as Markdown") { copy(table.markdown, "Table copied as Markdown.") }
       .accessibilityAction(named: "Copy as CSV") { copy(table.csv, "Table copied as CSV.") }
       .accessibilityAction(named: "Copy as HTML", copyHTML)
-      .accessibilityAction(named: "Copy as Image", copyImage)
+      .accessibilityAction(named: "Copy as image", copyImage)
   }
   private func copy(_ text: String, _ announcement: String) {
     UIPasteboard.general.string = text
@@ -669,12 +659,47 @@ struct MarkdownTableView: View {
     UIPasteboard.general.setItems([[UTType.png.identifier: png]])
     AccessibilityNotification.Announcement("Table copied as an image.").post()
   }
+  /// The table drawn in a fixed light theme at twice its size, as the web's PNG is, since it is pasted
+  /// where the app's theme does not follow it.
+  @MainActor static func image(_ table: MarkdownTable) -> UIImage? {
+    let renderer = ImageRenderer(
+      content: MarkdownTableGrid(table: table, settled: true, selectable: false).padding(12)
+        .foregroundStyle(Color(red: 0.12, green: 0.14, blue: 0.16)).background(Color.white)
+        .environment(\.colorScheme, .light).fixedSize())
+    renderer.scale = 2
+    return renderer.uiImage
+  }
   static func alignment(_ value: MarkdownTable.Alignment) -> HorizontalAlignment {
     switch value {
     case .leading: .leading
     case .center: .center
     case .trailing: .trailing
     }
+  }
+}
+/// A table's cells in a grid, for the reply and for its copied image.
+private struct MarkdownTableGrid: View {
+  var table: MarkdownTable
+  var settled: Bool
+  var selectable: Bool
+  var body: some View {
+    Grid(alignment: .leading, horizontalSpacing: 20, verticalSpacing: 10) {
+      GridRow {
+        ForEach(Array(table.header.enumerated()), id: \.offset) { column, cell in
+          cellText(cell).font(.headline)
+            .gridColumnAlignment(MarkdownTableView.alignment(table.alignments.indices.contains(column) ? table.alignments[column] : .leading))
+        }
+      }
+      ForEach(Array(table.rows.enumerated()), id: \.offset) { _, row in
+        GridRow {
+          ForEach(Array(row.enumerated()), id: \.offset) { _, cell in cellText(cell) }
+        }
+      }
+    }
+  }
+  @ViewBuilder private func cellText(_ cell: String) -> some View {
+    let text = Text(MarkdownCache.shared.attributed(cell, keep: settled))
+    if selectable { text.textSelection(.enabled) } else { text }
   }
 }
 /// A table copied for another app, beside its Markdown and CSV copies: HTML that pastes as a real table into mail,

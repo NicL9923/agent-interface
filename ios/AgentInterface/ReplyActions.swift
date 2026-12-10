@@ -418,8 +418,11 @@ struct SelectableText {
     case .paragraph(let text): chunk = inline(text, font: body)
     case .heading(let level, let text):
       chunk = inline(text, font: Self.bold(font(level == 1 ? .title2 : level == 2 ? .title3 : .headline)))
-    case .code(_, let text):
+    case .code(_, let text), .mermaid(let text):
       chunk = plain(text, font: .monospacedSystemFont(ofSize: body.pointSize * 0.9, weight: .regular))
+    case .math(let text):
+      // The formula as it reads, not its TeX, as the rest of the reply shows without its marks.
+      chunk = plain(TeX.unicode(text), font: body)
     case .quote(let inner):
       chunk = blocks(inner, indent: indent + 16)
       chunk.addAttribute(.foregroundColor, value: UIColor.secondaryLabel, range: NSRange(location: 0, length: chunk.length))
