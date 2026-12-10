@@ -7,7 +7,15 @@ const isSaveData = () =>
   Boolean((navigator as { connection?: { saveData?: boolean } }).connection?.saveData);
 
 export type PageQuery = ApiQuery<"GET /bots/:id/conversation">;
-export const firstQuery: PageQuery = { turns: HISTORY_PAGE_TURNS };
+/**
+ * A page read, asking for previews of settled tool calls: a folded call's long arguments and result load only when
+ * someone opens it (see conversation/tool-call-details.ts).
+ */
+export const pageQuery = (query: Omit<PageQuery, "compactTools">): PageQuery => ({
+  ...query,
+  compactTools: "1",
+});
+export const firstQuery: PageQuery = pageQuery({ turns: HISTORY_PAGE_TURNS });
 /** The cache key of the page an opened conversation reads first. */
 export const firstPage = (botId: string) =>
   routeUrl("GET /bots/:id/conversation", { id: botId }, firstQuery);

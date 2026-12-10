@@ -155,6 +155,8 @@ final class AppStore: NSObject, ASWebAuthenticationPresentationContextProviding 
   /// returning to a chat read moments ago decodes nothing when the server answers with the same
   /// body. Any other change to that chat's shown or cached copy forgets its tag.
   @ObservationIgnored var appliedConversationTags: [String: String] = [:]
+  /// Settled tool calls read whole after a conversation read sent previews of them; see `wholeToolCall`.
+  @ObservationIgnored var toolCallDetails = ToolCallDetailCache()
   func invalidateConversationTag(_ botId: String?) {
     if let botId, appliedConversationTags[botId] != nil { appliedConversationTags[botId] = nil }
   }

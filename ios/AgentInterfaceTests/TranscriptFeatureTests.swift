@@ -653,11 +653,11 @@ import XCTest
     let request = value.conversationRequest
     await value.openConversation(botId: "bot", atMessage: "m2")
     XCTAssertNotEqual(value.conversationRequest, request, "The open chat comes to the front")
-    XCTAssertEqual(server.lastRequest?.url?.query, "start=m2")
+    XCTAssertEqual(server.lastRequest?.url?.query, "start=m2&compactTools=1")
     XCTAssertEqual(value.conversation?.messages.map(\.id), ["m2", "m3", "m4", "m5", "m6"])
     XCTAssertEqual(value.focusedMessage?.messageId, "m2")
     await value.refreshConversation()
-    XCTAssertEqual(server.lastRequest?.url?.query, "start=m2", "Later reads keep the window that holds it")
+    XCTAssertEqual(server.lastRequest?.url?.query, "start=m2&compactTools=1", "Later reads keep the window that holds it")
 
     // A loaded message is focused without another read; a missing one is not focused.
     let reads = server.requests.count

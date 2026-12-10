@@ -174,6 +174,9 @@ struct ToolCall: Codable, Identifiable, Equatable {
   var error: String?
   var startedAt: String?
   var completedAt: String?
+  /// The shared `compacted` field (src/shared/types.ts): a conversation read sent previews of this settled call's
+  /// long arguments or result. `GET /bots/:id/tool-calls/:callId` answers it whole. Nil from older servers.
+  var compacted: Bool? = nil
 }
 
 struct Activity: Codable, Equatable {

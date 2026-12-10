@@ -16,7 +16,7 @@ import type { Log } from "../logging.js";
 import type { SecretInputOutcome } from "../mcp/wildbots-mcp.js";
 import type { Store } from "../store.js";
 import { createBotManager } from "./bot-manager.js";
-import { readConversationHistory } from "./conversation-history.js";
+import { publicMessage, readConversationHistory } from "./conversation-history.js";
 import {
   HARNESS_DRIVER_IDS,
   type HarnessDriver,
@@ -579,6 +579,11 @@ export function createHarnessRuntime({
           ).values(),
         ],
       };
+    },
+    async toolCallMessage(botId, callId, messageId) {
+      requireBot(botId);
+      const message = store.transcripts.toolCallMessage(botId, callId, messageId);
+      return message && publicMessage(message);
     },
     submit: submissions.submit,
     lookupSubmission: submissions.lookupSubmission,

@@ -7,6 +7,73 @@ struct InspectedToolCall: Equatable {
   var callId: String
 }
 
+/// A previewed tool call's whole copy once read, and why an opened one still shows its preview.
+/// `attempt` grows to read again, from Try again or a reconnect.
+struct ToolCallLoader: Equatable {
+  var whole: ToolCall?
+  var load: ToolCallLoad?
+  var attempt = 0
+}
+
+extension View {
+  /// Reads `call` whole when it opens while it is a preview (`ToolCall.compacted`), as the web's `useToolCallDetails`:
+  /// once per session through `AppStore.wholeToolCall`, again on Try again, and again on reconnecting after an offline
+  /// failure. A call that arrived whole reads nothing.
+  func toolCallLoading(_ call: ToolCall?, messageId: String?, open: Bool, loader: Binding<ToolCallLoader>) -> some View {
+    modifier(ToolCallLoading(call: call, messageId: messageId, open: open, loader: loader))
+  }
+}
+
+private struct ToolCallLoading: ViewModifier {
+  struct Trigger: Equatable {
+    var open: Bool
+    var attempt: Int
+    var callId: String?
+  }
+  var call: ToolCall?
+  var messageId: String?
+  var open: Bool
+  @Binding var loader: ToolCallLoader
+  @Environment(AppStore.self) private var store
+  @Environment(\.transcriptConnected) private var connected
+
+  func body(content: Content) -> some View {
+    content
+      .task(id: Trigger(open: open, attempt: loader.attempt, callId: call?.id)) {
+        guard open, let call, call.compacted == true, loader.whole == nil else { return }
+        loader.load = .loading
+        // The read outlives a fold closed meanwhile, so its copy is kept for the next opening.
+        switch await store.openToolCall(call, messageId: messageId) {
+        case .success(let whole)?: loader.whole = whole; loader.load = nil
+        case .failure(let load)?: loader.load = load
+        case nil: loader.load = nil
+        }
+      }
+      .onChange(of: connected) { _, now in
+        if now, loader.load == .offline { loader.attempt += 1 }
+      }
+  }
+}
+
+/// What an opened tool call that arrived as a preview is waiting for, with Try again when its read failed.
+struct ToolCallNoteView: View {
+  var load: ToolCallLoad
+  var retry: () -> Void
+  var body: some View {
+    HStack(spacing: 8) {
+      if load == .loading { ProgressView().controlSize(.mini) }
+      Text(load.note).font(.caption).foregroundStyle(Palette.muted).fixedSize(horizontal: false, vertical: true)
+      if load.retryable {
+        Button("Try again", action: retry).font(.caption.weight(.semibold)).buttonStyle(.borderless)
+          .frame(minHeight: 44)
+          .accessibilityIdentifier("toolCall.retry")
+      }
+    }
+    .accessibilityElement(children: .combine)
+    .accessibilityIdentifier("toolCall.note")
+  }
+}
+
 /// Pure helpers for the live tool-step strip, mirroring `src/app/work-tape.ts` and `src/app/WorkTape.tsx`.
 enum WorkTape {
   /// The most steps the tape draws; earlier ones fold into a `+N` count at its start.

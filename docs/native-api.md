@@ -76,6 +76,16 @@ truncated downloads as failed).
   with `turns` / `start` / `before` (`before` + `start` returns `400`). See `ConversationPage` in
   `src/shared/api.ts` for `earlier`, `earlierFiles`, `before`, `version`, `draft`, `readPosition`,
   `confirmations`, and `retry`.
+  `compactTools=1` asks for previews of settled tool calls: a call whose `arguments` or `result` is
+  longer than 512 characters arrives cut to a preview with `compacted: true` (a JSON object result
+  stays an object with its outcome and link fields, so folded receipts read the same). Handoff, T3
+  Code thread, agent-exchange, and running calls always arrive whole. Without it, every call is whole.
+  Web and iOS send it on every page read and notification prefetch.
+- `GET /api/bots/:id/tool-calls/:callId` (`?messageId=MESSAGE_ID`, which names the message holding
+  the call when a provider reuses call IDs) answers one saved call whole, redacted exactly as a
+  conversation read would show it. A call the conversation does not hold answers `404`
+  `tool_call_not_found`; an assistant the person cannot see answers `404` `assistant_not_found`.
+  Clients read it the first time someone opens a previewed call and keep it for the session.
 - `GET /api/bots/:id/files` (`?before=MESSAGE_ID`) lists messages with files before the window.
 - `GET /api/bots/:id/read-position` and `PUT /api/bots/:id/read-position` read and save scroll
   state.

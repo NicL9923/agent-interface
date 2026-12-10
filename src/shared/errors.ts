@@ -40,6 +40,8 @@ export type ErrorCode =
   | "credential_required"
   | "conversation_changed"
   | "queue_item_not_found"
+  // A tool call the conversation no longer holds, or never did.
+  | "tool_call_not_found"
   | "queue_item_not_queued"
   | "queue_item_not_running"
   // --- Main assistant, check-ins, and confirmations ---

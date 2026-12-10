@@ -100,6 +100,7 @@ import type {
   SavedDraft,
   Skill,
   SubmissionReceipt,
+  ToolCall,
 } from "./types.js";
 
 export type Ok = { ok: true };
@@ -382,10 +383,13 @@ export interface ApiRoutes {
   "PUT /bots/:id/skills": { body: { ids: string[] }; response: Ok };
 
   /** `before` asks for the `turns` turns before a message the client holds, and only those: see `ConversationPage.before`. */
+  /** `compactTools` asks for previews of settled tool calls' long fields: see `ToolCall.compacted`. */
   "GET /bots/:id/conversation": {
-    query: { start?: string; turns?: number; before?: string };
+    query: { start?: string; turns?: number; before?: string; compactTools?: "1" };
     response: ConversationPage;
   };
+  /** One saved tool call whole, as a conversation read would show it. `messageId` names the message holding it. */
+  "GET /bots/:id/tool-calls/:callId": { query: { messageId?: string }; response: ToolCall };
   "GET /bots/:id/files": { query: { before?: string }; response: EarlierFiles };
   "POST /bots/:id/messages": { body: MessageRequest; response: SubmissionReceipt };
   "GET /bots/:id/queue": { query: QueueListRequest; response: QueueListResponse };

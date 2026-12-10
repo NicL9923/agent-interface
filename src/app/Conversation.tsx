@@ -1091,6 +1091,7 @@ const TurnView = memo(function TurnView({
         disconnected={disconnected}
         recipient={name}
         live={running}
+        botId={botId}
       />
     ) : null;
   const foldAt = work.length

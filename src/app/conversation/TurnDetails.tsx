@@ -10,6 +10,8 @@ import { messageOrigin } from "../../shared/message-origin";
 import { withoutBotTag } from "../../shared/event-copy";
 import { foldSummary, isHumanMessage, turnDuration, workGroups } from "../transcript-logic";
 import type { useConversation } from "../use-conversation";
+import { useToolCallDetails } from "./tool-call-details";
+import { ToolCallNote } from "./ToolCallNote";
 
 export function latestReasoning(messages: Message[]) {
   const start = messages.findLastIndex(isHumanMessage) + 1;
@@ -145,6 +147,7 @@ export function TurnWork({
   disconnected,
   recipient,
   live,
+  botId,
 }: {
   work: Message[];
   reasoning: string[];
@@ -153,6 +156,8 @@ export function TurnWork({
   disconnected: boolean;
   recipient: string;
   live: boolean;
+  /** The assistant whose previewed tool calls open whole. */
+  botId?: string;
 }) {
   const summary = foldSummary(work, live ? undefined : turnDuration({ messages, work }), live);
   return (
@@ -168,6 +173,7 @@ export function TurnWork({
             advanced={advanced}
             disconnected={disconnected}
             recipient={recipient}
+            botId={botId}
           />
         )}
       </div>
@@ -219,11 +225,13 @@ export function ToolCalls({
   advanced,
   disconnected,
   recipient,
+  botId,
 }: {
   messages: Message[];
   advanced: boolean;
   disconnected: boolean;
   recipient: string;
+  botId?: string;
 }): ReactNode {
   return workGroups(messages).map((group) => (
     <details className="tool-calls m-0 text-xs text-muted-text" key={group.label}>
@@ -244,9 +252,14 @@ export function ToolCalls({
               <AgentExchange message={message} recipient={recipient} />
             ) : message.toolCall ? (
               advanced ? (
-                <ToolCallDetail call={message.toolCall} disconnected={disconnected} />
+                <ToolCallDetail
+                  call={message.toolCall}
+                  disconnected={disconnected}
+                  botId={botId}
+                  messageId={message.id}
+                />
               ) : (
-                <ActionReceipt call={message.toolCall} />
+                <ActionReceipt call={message.toolCall} botId={botId} messageId={message.id} />
               )
             ) : (
               <details className="message-detail text-xs text-muted-text [&_p]:leading-[1.6] [&_p]:whitespace-pre-wrap [&_p]:[overflow-wrap:anywhere] [&_summary]:cursor-pointer [&_summary]:py-2">
@@ -276,9 +289,27 @@ export function ToolCalls({
   ));
 }
 
-export function ToolCallDetail({ call, disconnected }: { call: ToolCall; disconnected?: boolean }) {
+/**
+ * One tool call, folded. A call the read sent as a preview (`compacted`) reads its whole arguments and result the
+ * first time it opens, when `botId` and `messageId` name where it is saved.
+ */
+export function ToolCallDetail({
+  call: sent,
+  disconnected,
+  botId,
+  messageId,
+}: {
+  call: ToolCall;
+  disconnected?: boolean;
+  botId?: string;
+  messageId?: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const details = useToolCallDetails(sent, open, botId, messageId);
+  const { call } = details;
   return (
     <details
+      onToggle={(event) => setOpen(event.currentTarget.open)}
       className="message-detail tool-call-detail rounded-xl border border-line bg-raised px-3.5 py-[3px] text-xs text-ink [&_dd]:m-0 [&_dd]:min-w-0 [&_dd]:[overflow-wrap:anywhere] [&_dl]:mt-2 [&_dl]:mb-4 [&_dl]:text-[0.6875rem] [&_dl>div]:my-1.5 [&_dl>div]:flex [&_dl>div]:gap-3 [&_dt]:w-[50px] [&_dt]:shrink-0 [&_dt]:text-muted-text [&_h3]:mt-4 [&_h3]:mb-2 [&_h3]:text-[0.6875rem] [&_h3]:tracking-normal [&_p]:leading-[1.6] [&_p]:whitespace-pre-wrap [&_p]:[overflow-wrap:anywhere] [&_pre]:max-h-[360px] [&_pre]:overflow-auto [&_pre]:rounded-lg [&_pre]:bg-rail [&_pre]:p-3 [&_pre]:text-xs [&_pre]:leading-[1.6] [&_pre]:whitespace-pre-wrap [&_pre]:[overflow-wrap:anywhere] [&_summary]:flex [&_summary]:cursor-pointer [&_summary]:list-none [&_summary]:items-center [&_summary]:justify-between [&_summary]:gap-3 [&_summary]:py-2 [&_summary]:text-xs [&_summary]:before:text-lg [&_summary]:before:text-muted-text [&_summary]:before:transition-transform [&_summary]:before:duration-160 [&_summary]:before:content-['›'] [&[open]_summary]:before:rotate-90 [&_summary>span:first-child]:flex-1 [&_summary>span:first-child]:font-mono [&_summary>span:first-child]:[overflow-wrap:anywhere]"
       data-tool-call-id={call.id}
     >
@@ -320,6 +351,7 @@ export function ToolCallDetail({ call, disconnected }: { call: ToolCall; disconn
           </div>
         )}
       </dl>
+      <ToolCallNote details={details} />
       {call.arguments !== undefined && (
         <>
           <h3>Arguments</h3>

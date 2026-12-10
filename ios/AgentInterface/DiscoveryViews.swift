@@ -603,7 +603,10 @@ struct StarterActionsView: View {
 struct ActionReceiptView: View {
   var call: ToolCall
   var inspectedCall: InspectedToolCall? = nil
+  /// The message that holds `call`, so a call the read sent as a preview reads itself whole when it opens.
+  var messageId: String? = nil
   @State private var expanded = false
+  @State private var loader = ToolCallLoader()
   private var result: [String: Any] { Self.parseResult(call.result) }
   var label: String { Self.receiptLabel(status: call.status, result: result) }
   nonisolated static func parseResult(_ raw: String?) -> [String: Any] {
@@ -649,15 +652,21 @@ struct ActionReceiptView: View {
     return call.result ?? "The tool did not report an outcome."
   }
   var body: some View {
+    // Read whole once opened; the preview keeps the outcome the label reads.
+    let shown = loader.whole ?? call
+    let shownResult = loader.whole == nil ? result : Self.parseResult(shown.result)
     DisclosureGroup("\(label) · \(call.name)", isExpanded: $expanded) {
       Text("Outcome reported by the tool. Review its result to confirm what changed.").font(.caption).foregroundStyle(Palette.muted)
-      ToolOutputView(text: Self.receiptText(for: call), label: "Result from \(call.name)").font(.footnote)
+      if let load = loader.load { ToolCallNoteView(load: load) { loader.attempt += 1 } }
+      ToolOutputView(text: Self.receiptText(for: shown), label: "Result from \(call.name)").font(.footnote)
       ForEach(["url", "html_url", "web_url", "link"], id: \.self) { key in
-        if let value = result[key] as? String, let url = URL(string: value), ["https", "http"].contains(url.scheme?.lowercased() ?? "") {
+        if let value = shownResult[key] as? String, let url = URL(string: value), ["https", "http"].contains(url.scheme?.lowercased() ?? "") {
           Link("Open reported result", destination: url)
         }
       }
-    }.padding(12).background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
+    }
+    .toolCallLoading(call, messageId: messageId, open: expanded, loader: $loader)
+    .padding(12).background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
       .id("tool-call-\(call.id)")
       .onChange(of: inspectedCall, initial: true) { _, target in
         if target?.callId == call.id { expanded = true }

@@ -240,6 +240,7 @@ const values: Record<string, string> = {
   flowId: "f".repeat(24),
   audioId: "audio",
   confirmationId: "confirm-1",
+  callId: "call-1",
 };
 const ids: Record<string, (botId: string) => string> = {
   "/api/routines/:id": () => "r-secret",

@@ -1,5 +1,5 @@
 import { HISTORY_PAGE_TURNS } from "../shared/history";
-import { firstQuery, type PageQuery } from "./conversation-page";
+import { firstQuery, pageQuery, type PageQuery } from "./conversation-page";
 import type { ScrollMode } from "./scroll-follow";
 
 export type FetchIntent =
@@ -117,21 +117,23 @@ export function transitionFetch(state: FetchState, event: FetchEvent): FetchStat
       if (intent.kind === "anchor") {
         effectiveStart = intent.messageId;
         fromStart = true;
-        query = { start: intent.messageId };
+        query = pageQuery({ start: intent.messageId });
       } else if (intent.kind === "earlier") {
         effectiveStart =
           state.start ?? (event.scrollMode !== "follow" ? state.cachedStart : undefined);
         fromStart = !!effectiveStart;
-        query = effectiveStart
-          ? intent.whole
-            ? { start: effectiveStart, turns: HISTORY_PAGE_TURNS }
-            : { before: effectiveStart, turns: HISTORY_PAGE_TURNS }
-          : { turns: HISTORY_PAGE_TURNS * 2 };
+        query = pageQuery(
+          effectiveStart
+            ? intent.whole
+              ? { start: effectiveStart, turns: HISTORY_PAGE_TURNS }
+              : { before: effectiveStart, turns: HISTORY_PAGE_TURNS }
+            : { turns: HISTORY_PAGE_TURNS * 2 },
+        );
       } else {
         effectiveStart =
           state.start ?? (event.scrollMode !== "follow" ? state.cachedStart : undefined);
         fromStart = !!effectiveStart;
-        query = effectiveStart ? { start: effectiveStart } : firstQuery;
+        query = effectiveStart ? pageQuery({ start: effectiveStart }) : firstQuery;
       }
 
       return {

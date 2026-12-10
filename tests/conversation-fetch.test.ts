@@ -2,7 +2,7 @@
 import { act, createElement } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { earlierState, initialFetchState, transitionFetch } from "../src/app/conversation-fetch";
-import { firstQuery } from "../src/app/conversation-page";
+import { firstQuery, pageQuery } from "../src/app/conversation-page";
 import { useConversation } from "../src/app/use-conversation";
 import { cachedResponse, openManagedStream, request } from "../src/client-api";
 import { HISTORY_PAGE_TURNS } from "../src/shared/history";
@@ -65,7 +65,7 @@ describe("conversation fetch reducer", () => {
     state = transitionFetch(state, { type: "request_earlier" });
     expect(earlierState(state)).toEqual({ loading: true, failed: false });
     state = transitionFetch(state, { type: "begin", scrollMode: "free" });
-    expect(state.active?.query).toEqual({ before: "m10", turns: HISTORY_PAGE_TURNS });
+    expect(state.active?.query).toEqual(pageQuery({ before: "m10", turns: HISTORY_PAGE_TURNS }));
 
     // Anchor jump to m2 arrives mid-flight
     state = transitionFetch(state, { type: "request_anchor", messageId: "m2" });
@@ -81,7 +81,7 @@ describe("conversation fetch reducer", () => {
 
     // Follow-up fetch uses { start: "m2" }, never { before: "m2" }
     state = transitionFetch(state, { type: "begin", scrollMode: "free" });
-    expect(state.active?.query).toEqual({ start: "m2" });
+    expect(state.active?.query).toEqual(pageQuery({ start: "m2" }));
     expect(state.active?.intent.kind).toBe("anchor");
 
     state = transitionFetch(state, { type: "complete_full_ok", firstMessageId: "m2" });
@@ -99,7 +99,7 @@ describe("conversation fetch reducer", () => {
     state = transitionFetch(state, { type: "request_earlier" });
     state = transitionFetch(state, { type: "begin", scrollMode: "follow" });
     expect(state.active?.fromStart).toBe(false);
-    expect(state.active?.query).toEqual({ turns: HISTORY_PAGE_TURNS * 2 });
+    expect(state.active?.query).toEqual(pageQuery({ turns: HISTORY_PAGE_TURNS * 2 }));
     expect(earlierState(state)).toEqual({ loading: true, failed: false });
 
     // User scrolled to free while request was in flight and response slid past cachedStart
@@ -110,7 +110,7 @@ describe("conversation fetch reducer", () => {
 
     // Follow-up fetches whole page starting at cachedStart and settles earlier.loading to false
     state = transitionFetch(state, { type: "begin", scrollMode: "free" });
-    expect(state.active?.query).toEqual({ start: "m10", turns: HISTORY_PAGE_TURNS });
+    expect(state.active?.query).toEqual(pageQuery({ start: "m10", turns: HISTORY_PAGE_TURNS }));
 
     state = transitionFetch(state, { type: "complete_full_ok", firstMessageId: "m0" });
     expect(earlierState(state)).toEqual({ loading: false, failed: false });
@@ -164,7 +164,7 @@ describe("useConversation pagination and anchor races", () => {
     await act(async () => {
       hook.history.loadEarlier();
     });
-    expect(queries.at(-1)).toEqual({ before: "m10", turns: HISTORY_PAGE_TURNS });
+    expect(queries.at(-1)).toEqual(pageQuery({ before: "m10", turns: HISTORY_PAGE_TURNS }));
     expect(hook.history.loading).toBe(true);
 
     // Jump to an unloaded older message m2 while the earlier fetch is still in flight
@@ -179,7 +179,7 @@ describe("useConversation pagination and anchor races", () => {
         page([{ id: "m5", role: "user", text: "Middle" }], { before: "m10", earlier: 5 }),
       );
     });
-    expect(queries.at(-1)).toEqual({ start: "m2" });
+    expect(queries.at(-1)).toEqual(pageQuery({ start: "m2" }));
     expect(queries).not.toContainEqual(expect.objectContaining({ before: "m2" }));
 
     // Resolve anchor fetch
@@ -240,7 +240,7 @@ describe("useConversation pagination and anchor races", () => {
     await act(async () => {
       hook.history.loadEarlier();
     });
-    expect(queries.at(-1)).toEqual({ turns: HISTORY_PAGE_TURNS * 2 });
+    expect(queries.at(-1)).toEqual(pageQuery({ turns: HISTORY_PAGE_TURNS * 2 }));
     expect(hook.history.loading).toBe(true);
 
     // User scrolls up to enter "free" mode while the earlier fetch is in flight
@@ -256,7 +256,7 @@ describe("useConversation pagination and anchor races", () => {
     });
 
     // Follow-up fetch runs starting at cachedStart ("m10")
-    expect(queries.at(-1)).toEqual({ start: "m10", turns: HISTORY_PAGE_TURNS });
+    expect(queries.at(-1)).toEqual(pageQuery({ start: "m10", turns: HISTORY_PAGE_TURNS }));
 
     // Once the follow-up finishes, earlier.loading MUST be false (never stuck true)
     await act(async () => {

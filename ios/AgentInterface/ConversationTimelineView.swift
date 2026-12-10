@@ -859,20 +859,28 @@ struct AgentExchangeGroupView<Content: View>: View {
 }
 
 /// A tool call's detail, as the web's ToolCallDetail: identifiers and times, then the call's
-/// arguments, result and error as preformatted text.
+/// arguments, result and error as preformatted text. A call the read sent as a preview reads itself
+/// whole the first time it opens.
 struct ToolActivityView: View {
   var message: Message
   var inspectedCall: InspectedToolCall? = nil
   @State private var expanded = false
+  @State private var loader = ToolCallLoader()
   @Environment(\.transcriptConnected) private var connected
+  @Environment(AppStore.self) private var store
+  /// The call as shown: read whole once opened, else as the conversation read sent it.
+  private var call: ToolCall? {
+    message.toolCall.map { loader.whole ?? store.shownToolCall($0, messageId: message.id) }
+  }
   var body: some View {
     DisclosureGroup(isExpanded: $expanded) {
       VStack(alignment: .leading, spacing: 8) {
-        if let call = message.toolCall { times(call) }
-        if let arguments = message.toolCall?.arguments { section("Arguments", arguments) }
+        if let call { times(call) }
+        if let load = loader.load { ToolCallNoteView(load: load) { loader.attempt += 1 } }
+        if let arguments = call?.arguments { section("Arguments", arguments) }
         if let result { section("Result", result) }
-        if let error = message.toolCall?.error, !error.isEmpty { section("Error", error, danger: true) }
-        if let waiting = Self.waiting(message.toolCall, result: result, connected: connected) {
+        if let error = call?.error, !error.isEmpty { section("Error", error, danger: true) }
+        if let waiting = Self.waiting(call, result: result, connected: connected) {
           Text(waiting).font(.footnote).foregroundStyle(.secondary)
         }
       }.frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 4)
@@ -890,10 +898,11 @@ struct ToolActivityView: View {
     .onChange(of: inspectedCall, initial: true) { _, target in
       if let id = message.toolCall?.id, target?.callId == id { expanded = true }
     }
+    .toolCallLoading(message.toolCall, messageId: message.id, open: expanded, loader: $loader)
   }
   /// The call's own result, or the text of a tool row that carries it.
   private var result: String? {
-    message.toolCall?.result ?? (message.toolResult.isEmpty ? nil : message.toolResult)
+    call?.result ?? (message.toolResult.isEmpty ? nil : message.toolResult)
   }
   @ViewBuilder private func times(_ call: ToolCall) -> some View {
     LabeledContent("Call") { Text(call.id).font(.caption.monospaced()) }.font(.caption).textSelection(.enabled)

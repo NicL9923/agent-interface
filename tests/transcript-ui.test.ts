@@ -1092,7 +1092,7 @@ describe("find in chat", () => {
       find().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })),
     );
     expect(count()).toBe("1 of 3");
-    expect(api).toHaveBeenCalledWith("/bots/shared/conversation?start=old");
+    expect(api).toHaveBeenCalledWith("/bots/shared/conversation?start=old&compactTools=1");
     await act(async () =>
       find().dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })),
     );
@@ -1118,11 +1118,11 @@ describe("find in chat", () => {
     };
     vi.mocked(api).mockImplementation(
       async <T>(path: string, ...rest: unknown[]) =>
-        (path === "/bots/shared/conversation?start=q"
+        (path === "/bots/shared/conversation?start=q&compactTools=1"
           ? new Promise((resolve) => {
               finish = resolve;
             })
-          : path === "/bots/shared/conversation?start=old"
+          : path === "/bots/shared/conversation?start=old&compactTools=1"
             ? older
             : previous(path, ...(rest as []))) as T,
     );
@@ -1139,9 +1139,11 @@ describe("find in chat", () => {
     // The refresh answers after the match was asked for: it neither moves the window nor uses up the target.
     await act(async () => finish({ ...conversation }));
     await advance(0);
-    expect(api).toHaveBeenCalledWith("/bots/shared/conversation?start=old");
+    expect(api).toHaveBeenCalledWith("/bots/shared/conversation?start=old&compactTools=1");
     expect(
-      vi.mocked(api).mock.calls.filter(([path]) => path === "/bots/shared/conversation?start=q"),
+      vi
+        .mocked(api)
+        .mock.calls.filter(([path]) => path === "/bots/shared/conversation?start=q&compactTools=1"),
     ).toHaveLength(1);
     expect(container.querySelector('[data-message-id="old"]')?.hasAttribute("data-found")).toBe(
       true,
@@ -1187,7 +1189,7 @@ describe("opening a message", () => {
       messages: [prompt("m2", "Older question"), answer("m3", "Older answer")],
     };
     await render();
-    expect(api).toHaveBeenCalledWith("/bots/shared/conversation?start=m2");
+    expect(api).toHaveBeenCalledWith("/bots/shared/conversation?start=m2&compactTools=1");
     expect(container.querySelector('[data-message-id="m2"]')?.hasAttribute("data-found")).toBe(
       true,
     );
