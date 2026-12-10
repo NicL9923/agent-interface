@@ -435,3 +435,24 @@ describe("home's seasonal accents", () => {
     expect(colors).not.toContain(themes.dark.soft);
   });
 });
+
+describe("CSS custom highlights", () => {
+  // A bare ::highlight rule makes every element compute a highlight style each time it restyles,
+  // such as each reply under the pointer while a long chat scrolls. Each rule sits under the marker
+  // its feature sets only while it paints: the transcript's data-find-highlights while Find is open.
+  const highlightSelectors = [
+    ...new Set(
+      all
+        .flatMap((declaration) => selectorsOf(declaration).map((selector) => selector.trim()))
+        .filter((selector) => selector.includes("::highlight(")),
+    ),
+  ];
+
+  it("styles find matches only under the open find bar's marker", () => {
+    expect(highlightSelectors.some((selector) => selector.includes("find-match"))).toBe(true);
+    expect(highlightSelectors.some((selector) => selector.includes("find-current"))).toBe(true);
+    expect(
+      highlightSelectors.filter((selector) => !/^\[data-[a-z-]+-highlights\]/.test(selector)),
+    ).toEqual([]);
+  });
+});

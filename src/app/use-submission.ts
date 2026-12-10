@@ -134,7 +134,7 @@ export function useSubmission({
   botId,
   userId,
   identityEpoch,
-  draft,
+  readDraft,
   setDraft,
   draftReady,
   reviewed,
@@ -144,7 +144,8 @@ export function useSubmission({
   botId: string;
   userId?: string;
   identityEpoch: RefObject<number>;
-  draft: Draft;
+  /** The open draft as it is now. Read when sending, so typing never re-renders the caller. */
+  readDraft: () => Draft;
   setDraft: (update: (current: Draft) => Draft) => void;
   draftReady: boolean;
   reviewed: boolean;
@@ -292,6 +293,7 @@ export function useSubmission({
 
   /** `onStart` hears the request once it is on its way, such as to anchor the view to it. */
   const send = async (onStart?: (request: Pending) => void) => {
+    const draft = readDraft();
     if (
       !userId ||
       connectionLost ||

@@ -28,6 +28,30 @@ vi.mock("../src/components/Avatar", async (original) => ({
   },
 }));
 
+// App renders once per call to useShortcuts, which only App makes. The composer's footer renders its
+// status dock on each of its renders; App's own dock is counted with App.
+const renders = vi.hoisted(() => ({ app: 0, docks: 0 }));
+vi.mock("../src/app/shortcuts", async (original) => {
+  const actual = await original<typeof import("../src/app/shortcuts")>();
+  return {
+    ...actual,
+    useShortcuts: (handlers: Parameters<typeof actual.useShortcuts>[0]) => {
+      renders.app++;
+      return actual.useShortcuts(handlers);
+    },
+  };
+});
+vi.mock("../src/app/StatusDock", async (original) => {
+  const actual = await original<typeof import("../src/app/StatusDock")>();
+  return {
+    ...actual,
+    StatusDock: (props: Parameters<typeof actual.StatusDock>[0]) => {
+      renders.docks++;
+      return actual.StatusDock(props);
+    },
+  };
+});
+
 const NOW = Date.UTC(2026, 10, 10, 15);
 const bootstrap: Bootstrap = {
   user: { id: "one", name: "One", email: "one@example.test" },
@@ -142,6 +166,7 @@ beforeEach(() => {
         "GET /usage/accounts": { accounts: [], unavailableBots: [] },
         "GET /mac/devices": { available: false, reason: "Not in this test.", devices: [] },
         "GET /bots/home/draft": null,
+        "PUT /bots/home/draft": { text: "", attachments: [], revision: 1 },
         "GET /bots/home/routine-runs": { runs: [run], unavailable: [] },
       };
       if (call in empty) return respond(empty[call]);
@@ -209,8 +234,52 @@ describe("work per keystroke in the open chat", () => {
     expect(composer().value).toBe("gate?");
     // One commit for each keystroke: nothing it renders sets state in turn.
     expect(commits).toBe(keys.length);
-    // The draft is App's state, so each keystroke renders App; the header's props did not change.
+    // The draft lives outside App's state, and the header's props did not change.
     expect(headerAvatars.renders - header).toBe(0);
+  });
+
+  it("renders neither App nor the composer's footer while typing, only when the draft empties or fills", async () => {
+    await open();
+    // A reply is running, so an empty composer offers Stop alone; a filled one offers Stop and Send.
+    const sendShown = () =>
+      !!mount.container.querySelector('.composer-send-actions [aria-label="Send guidance"]');
+    expect(sendShown()).toBe(false);
+    // The first character fills the draft: Send appears, and App hears that a draft now exists.
+    await typeInto(composer(), "g");
+    expect(sendShown()).toBe(true);
+    const app = renders.app;
+    const docks = renders.docks;
+    for (const text of keys.slice(1)) await typeInto(composer(), text);
+    expect(composer().value).toBe("gate?");
+    expect(renders.app - app).toBe(0);
+    expect(renders.docks - docks).toBe(0);
+    // Emptying it is a transition again: Stop stands alone.
+    await typeInto(composer(), "");
+    expect(sendShown()).toBe(false);
+    expect(renders.app - app).toBeGreaterThan(0);
+    expect(renders.docks - docks).toBeGreaterThan(0);
+  });
+
+  it("still saves the typed draft on this device and to the server once typing settles", async () => {
+    const fetchMock = vi.mocked(fetch);
+    await open();
+    for (const text of keys) await typeInto(composer(), text);
+    const saved = () =>
+      fetchMock.mock.calls.flatMap(([input, init]) =>
+        typeof input === "string" &&
+        input.endsWith("/api/bots/home/draft") &&
+        init?.method === "PUT" &&
+        typeof init.body === "string"
+          ? [JSON.parse(init.body) as { text: string }]
+          : [],
+      );
+    expect(saved()).toHaveLength(0);
+    await advance(400);
+    expect(saved()).toEqual([expect.objectContaining({ text: "gate?", attachments: [] })]);
+    const local = Object.keys(localStorage).find(
+      (key) => key.includes("home") && key.includes("draft"),
+    );
+    expect(local && JSON.parse(localStorage.getItem(local)!)).toMatchObject({ text: "gate?" });
   });
 
   it("does not scan the saved messages again", async () => {
@@ -323,5 +392,27 @@ describe("the chat header's renders", () => {
     await draw(stable);
     await draw({ ...stable, ...change });
     expect(headerAvatars.renders).toBe(2);
+  });
+});
+
+describe("find highlights", () => {
+  const transcript = () => mount.container.querySelector<HTMLElement>(".transcript")!;
+  it("marks the transcript for the find highlight rules only while Find is open", async () => {
+    await open();
+    expect(transcript().hasAttribute("data-find-highlights")).toBe(false);
+    await act(async () => {
+      window.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "f", ctrlKey: true, metaKey: false, bubbles: true }),
+      );
+    });
+    expect(mount.container.querySelector(".find-bar")).not.toBeNull();
+    expect(transcript().getAttribute("data-find-highlights")).toBe("");
+    await act(async () =>
+      mount.container
+        .querySelector<HTMLButtonElement>('.find-bar button[aria-label="Close find"]')!
+        .click(),
+    );
+    expect(mount.container.querySelector(".find-bar")).toBeNull();
+    expect(transcript().hasAttribute("data-find-highlights")).toBe(false);
   });
 });

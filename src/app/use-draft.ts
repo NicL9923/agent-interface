@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useInsertionEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useInsertionEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { chatStream, LIVE_POLL_MS, streamUp } from "./stream-health";
 import type { RefObject } from "react";
 import type { FileRef, SavedDraft } from "../shared/types";
@@ -6,6 +14,7 @@ import { routeUrl, type ApiResponse } from "../shared/api";
 import { ApiError, pollWhileVisible, request, uploadFile, write } from "../client-api";
 import { contentHash, mergeDraft, nextSeq, savedDraft } from "./draft-merge";
 import { needsPreparation, optimizeImage } from "../image-upload";
+import { useStableCallback } from "./use-stable-callback";
 import { draftKey, isSentCopy, localRead, localSave, sameDraft } from "./storage";
 import type { AttachState, Draft, LocalUpload, Pending, UploadPhase } from "./storage";
 
@@ -278,11 +287,120 @@ async function saveDraft(
     await saveDraft({ ...options, draft: next }, retries - 1);
 }
 
+/**
+ * The open chat's draft, read and watched without re-rendering whoever holds it. Typing changes it on
+ * every keystroke, so only the message box reads its text; everyone else reads a coarse fact about it
+ * with useDraftSelector, or reads it when acting, such as on Send.
+ */
+export type DraftSource = {
+  /** The open assistant's draft now. The same object until it changes. */
+  get: () => Draft;
+  /** Hears every change. Returns the unsubscribe. */
+  subscribe: (listener: () => void) => () => void;
+};
+
+const NO_DRAFT: Draft = { text: "", attachments: [] };
+const ignore = () => () => {};
+
+/** A draft that never changes, for a caller that passes one in by value and renders again to change it. */
+export function fixedDraft(draft: Draft): DraftSource {
+  return { get: () => draft, subscribe: ignore };
+}
+
+export const isDraftSource = (value: Draft | DraftSource): value is DraftSource =>
+  typeof (value as DraftSource).subscribe === "function";
+
+/**
+ * A fact about the draft, such as whether it is empty. The caller renders again only when the fact
+ * changes, by `isEqual`, not on every keystroke.
+ */
+export function useDraftSelector<T>(
+  source: DraftSource,
+  select: (draft: Draft) => T,
+  isEqual: (left: T, right: T) => boolean = Object.is,
+): T {
+  const memo = useRef<{ draft: Draft; select: (draft: Draft) => T; value: T } | null>(null);
+  const read = () => {
+    const draft = source.get();
+    const last = memo.current;
+    if (last && last.draft === draft && last.select === select) return last.value;
+    const value = select(draft);
+    if (last && isEqual(last.value, value)) {
+      memo.current = { draft, select, value: last.value };
+      return last.value;
+    }
+    memo.current = { draft, select, value };
+    return value;
+  };
+  return useSyncExternalStore(source.subscribe, read, read);
+}
+
+/** Shallow equality for a selector that returns a small object of facts. */
+export function sameFacts<T extends Record<string, unknown>>(left: T, right: T) {
+  const keys = Object.keys(left);
+  return (
+    keys.length === Object.keys(right).length &&
+    keys.every((key) => Object.is(left[key], right[key]))
+  );
+}
+
+/** Holds the draft outside React state, so an edit notifies its readers instead of re-rendering App. */
+function draftCell(initial: Draft) {
+  let value = initial;
+  const listeners = new Set<() => void>();
+  return {
+    read: () => value,
+    write: (next: Draft) => {
+      if (next === value) return;
+      value = next;
+      for (const listener of [...listeners]) listener();
+    },
+    subscribe: (listener: () => void) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+  };
+}
+
+type DraftCell = ReturnType<typeof draftCell>;
+
+/** The cell's draft as the open chat sees it, with the same object back until the cell changes. */
+function scopedSource(
+  cell: DraftCell,
+  scope: { botId: string; userId: string; cached: Draft | null } | null,
+): DraftSource {
+  let raw: Draft | undefined;
+  let view = NO_DRAFT;
+  return {
+    subscribe: cell.subscribe,
+    get: () => {
+      const current = cell.read();
+      if (current === raw) return view;
+      raw = current;
+      view = !scope
+        ? NO_DRAFT
+        : current.botId === scope.botId && current.userId === scope.userId
+          ? current
+          : // Restoring the cached copy is not an edit: it keeps its own sequence, so a copy that
+            // was sent is still the sent copy after a reload or a switch back.
+            { ...(scope.cached || NO_DRAFT), botId: scope.botId, userId: scope.userId };
+      return view;
+    },
+  };
+}
+
 const seedDraft = (userId: string | undefined, botId: string): Draft => {
   if (!userId || !botId) return { text: "", attachments: [] };
   const cached = localRead<Draft>(draftKey(userId, botId));
   return { ...(cached || { text: "", attachments: [] }), botId, userId };
 };
+
+const attachmentFacts = (draft: Draft) => ({
+  botId: draft.botId,
+  attachments: draft.attachments,
+});
 
 export function useDraft({
   botId,
@@ -302,47 +420,48 @@ export function useDraft({
     () => (scopeKey ? localRead<Draft>(draftKey(userId!, botId)) : null),
     [scopeKey, userId, botId],
   );
-  const [draftState, setDraftState] = useState<Draft>(() => seedDraft(userId, botId));
+  // The draft lives outside React state: a keystroke notifies the message box, not App.
+  const [cell] = useState(() => draftCell(seedDraft(userId, botId)));
   const [readyFor, setReadyFor] = useState<string>("");
 
   // Derive the active bot's draft immediately on bot/user switches without a render-then-effect reset.
-  const draft = useMemo<Draft>(() => {
-    if (!scopeKey) return { text: "", attachments: [] };
-    if (draftState.botId === botId && draftState.userId === userId) return draftState;
-    // Restoring the cached copy is not an edit: it keeps its own sequence, so a copy that was sent
-    // is still the sent copy after a reload or a switch back.
-    return { ...(cachedDraft || { text: "", attachments: [] }), botId, userId };
-  }, [scopeKey, draftState, cachedDraft, botId, userId]);
+  const draftSource = useMemo(
+    () => scopedSource(cell, scopeKey ? { botId, userId: userId!, cached: cachedDraft } : null),
+    [cell, scopeKey, cachedDraft, botId, userId],
+  );
 
   const draftReady = Boolean(scopeKey && (readyFor === scopeKey || cachedDraft));
 
   const scopeRef = useRef({ botId, userId });
   const setErrorRef = useRef(setError);
-  const latestDraftRef = useRef(draft);
+  const sourceRef = useRef(draftSource);
   const readyRef = useRef(draftReady);
   const attachTimeoutRef = useRef(attachReadyTimeoutMs);
   useInsertionEffect(() => {
     scopeRef.current = { botId, userId };
     setErrorRef.current = setError;
-    latestDraftRef.current = draft;
+    sourceRef.current = draftSource;
     readyRef.current = draftReady;
     attachTimeoutRef.current = attachReadyTimeoutMs;
   });
+  const shownDraft = () => sourceRef.current.get();
 
   // A change that leaves the copy unsaved with new content is a local edit and gets a new sequence.
-  const setDraft = useCallback((update: Draft | ((current: Draft) => Draft)) => {
-    setDraftState((current) => {
+  const setDraft = useCallback(
+    (update: Draft | ((current: Draft) => Draft)) => {
+      const current = cell.read();
       const { botId: activeBot, userId: activeUser } = scopeRef.current;
       const base =
         activeBot && activeUser && (current.botId !== activeBot || current.userId !== activeUser)
           ? seedDraft(activeUser, activeBot)
           : current;
       const next = typeof update === "function" ? update(base) : update;
-      return next !== base && next.dirty && !sameDraft(next, base)
-        ? { ...next, seq: nextSeq() }
-        : next;
-    });
-  }, []);
+      cell.write(
+        next !== base && next.dirty && !sameDraft(next, base) ? { ...next, seq: nextSeq() } : next,
+      );
+    },
+    [cell],
+  );
 
   useEffect(() => {
     if (!botId || !userId) return;
@@ -407,7 +526,7 @@ export function useDraft({
         revision,
         draft: carried,
       } = (event as CustomEvent<DraftNotice>).detail;
-      const shown = latestDraftRef.current;
+      const shown = shownDraft();
       if (changed !== botId || shown.botId !== botId || shown.userId !== userId) return;
       if (carried !== undefined) {
         apply(savedDraft(carried));
@@ -487,8 +606,10 @@ export function useDraft({
     epoch: number,
   ) => {
     const live = () => !controller.signal.aborted && epoch === identityEpoch.current;
-    const shown = () =>
-      latestDraftRef.current.botId === item.botId && latestDraftRef.current.userId === item.userId;
+    const shown = () => {
+      const open = shownDraft();
+      return open.botId === item.botId && open.userId === item.userId;
+    };
 
     const attachVisible = () => {
       if (!live() || !shown() || !readyRef.current) return false;
@@ -765,26 +886,63 @@ export function useDraft({
     [],
   );
 
+  // Which files the open draft holds: changes when attachments do, never for a keystroke.
+  const held = useDraftSelector(draftSource, attachmentFacts, sameFacts);
   // Release previews once their attachment leaves this assistant's draft, by removal or by sending.
   const shownPreviews = useMemo(() => {
-    if (!draft.botId) return previews;
-    const kept = new Set(draft.attachments.map((file) => file.id));
+    if (!held.botId) return previews;
+    const kept = new Set(held.attachments.map((file) => file.id));
     const entries = Object.entries(previews).filter(
-      ([id, item]) => item.botId !== draft.botId || kept.has(id),
+      ([id, item]) => item.botId !== held.botId || kept.has(id),
     );
     return entries.length === Object.keys(previews).length ? previews : Object.fromEntries(entries);
-  }, [draft, previews]);
+  }, [held, previews]);
 
   useEffect(() => {
-    if (!draft.botId) return;
-    const kept = new Set(draft.attachments.map((file) => file.id));
+    if (!held.botId) return;
+    const kept = new Set(held.attachments.map((file) => file.id));
     for (const [id, item] of Object.entries(previews)) {
-      if (item.botId === draft.botId && !kept.has(id) && !revokedUrlsRef.current.has(item.url)) {
+      if (item.botId === held.botId && !kept.has(id) && !revokedUrlsRef.current.has(item.url)) {
         revokedUrlsRef.current.add(item.url);
         URL.revokeObjectURL(item.url);
       }
     }
-  }, [draft, previews]);
+  }, [held, previews]);
+
+  /**
+   * Edits one assistant's draft whether or not its chat is open, such as a dictation that finishes
+   * after the person moved on. The open draft changes in place; another is changed in its cached copy
+   * and saved. False when that draft has no copy on this device to change.
+   */
+  const editDraft = useStableCallback(
+    (targetBotId: string, update: (current: Draft) => Draft): boolean => {
+      const user = scopeRef.current.userId;
+      if (!user || !targetBotId) return false;
+      if (scopeRef.current.botId === targetBotId) {
+        setDraft((current) =>
+          current.botId === targetBotId && current.userId === user ? update(current) : current,
+        );
+        return true;
+      }
+      const key = draftKey(user, targetBotId);
+      const saved = localRead<Draft>(key);
+      if (!saved) return false;
+      const edited = update(saved);
+      if (edited === saved) return true;
+      const target = sameDraft(edited, saved) ? edited : { ...edited, dirty: true, seq: nextSeq() };
+      localSave(key, target);
+      const epoch = identityEpoch.current;
+      void saveDraft({
+        userId: user,
+        botId: targetBotId,
+        draft: target,
+        setDraft,
+        live: () => epoch === identityEpoch.current,
+        shown: () => scopeRef.current.botId === targetBotId && scopeRef.current.userId === user,
+      });
+      return true;
+    },
+  );
 
   // A failed file still blocks sending, so a message never goes out quietly missing it.
   const uploading = uploads.some((item) => item.botId === botId);
@@ -801,8 +959,9 @@ export function useDraft({
     [refusals, botId, userId],
   );
   return {
-    draft,
+    draftSource,
     setDraft,
+    editDraft,
     draftReady,
     uploads: shownUploads,
     refusals: shownRefusals,
@@ -817,8 +976,12 @@ export function useDraft({
 
 export type { AttachState, UploadPhase };
 
+/**
+ * Saves the open draft: on this device at once, and to the server once edits settle. It watches the
+ * draft source instead of taking the draft as a prop, so a keystroke never re-renders its caller.
+ */
 export function useDraftPersistence({
-  draft,
+  draftSource,
   setDraft,
   draftReady,
   botId,
@@ -828,7 +991,7 @@ export function useDraftPersistence({
   appUnavailable,
   pending,
 }: {
-  draft: Draft;
+  draftSource: DraftSource;
   setDraft: SetDraft;
   draftReady: boolean;
   botId: string;
@@ -846,57 +1009,77 @@ export function useDraftPersistence({
   // Advanced after every save response, so the effect checks again whether the draft needs one.
   const [settled, setSettled] = useState(0);
   useEffect(() => {
-    if (!userId || !botId || !draftReady || draft.botId !== botId || draft.userId !== userId)
-      return;
+    if (!userId || !botId || !draftReady) return;
     const user = userId;
-    localSave(draftKey(user, botId), draft);
-    if (
-      !draft.dirty ||
-      offline ||
-      appUnavailable ||
-      (pending && pending.botId === botId && isSentCopy(draft) && sameDraft(pending, draft))
-    )
-      return;
-    const epoch = identityEpoch.current;
-    let saved = false;
-    const save = (keepalive = false) => {
-      if (saved) return;
-      saved = true;
-      stop();
-      void saveDraft({
-        userId: user,
-        botId,
-        draft,
-        setDraft,
-        keepalive,
-        live: () => epoch === identityEpoch.current,
-        shown: () => open.current.botId === botId && open.current.userId === user,
-        settle: () => setSettled((count) => count + 1),
-      });
+    const still = () => open.current.botId === botId && open.current.userId === user;
+    // Runs for each version of the draft, as an effect keyed on the draft would, and returns its cleanup.
+    const persist = (draft: Draft): (() => void) | undefined => {
+      if (draft.botId !== botId || draft.userId !== user) return;
+      localSave(draftKey(user, botId), draft);
+      if (
+        !draft.dirty ||
+        offline ||
+        appUnavailable ||
+        (pending && pending.botId === botId && isSentCopy(draft) && sameDraft(pending, draft))
+      )
+        return;
+      const epoch = identityEpoch.current;
+      let saved = false;
+      const save = (keepalive = false) => {
+        if (saved) return;
+        saved = true;
+        stop();
+        void saveDraft({
+          userId: user,
+          botId,
+          draft,
+          setDraft,
+          keepalive,
+          live: () => epoch === identityEpoch.current,
+          shown: still,
+          settle: () => setSettled((count) => count + 1),
+        });
+      };
+      // A closing or hidden page may never run the timer.
+      const leave = () => save(true);
+      const hide = () => {
+        if (document.visibilityState === "hidden") save(true);
+      };
+      // One save at a time: a save in flight checks again when its response is merged.
+      const timer = inFlight.has(draftKey(user, botId))
+        ? undefined
+        : setTimeout(save, saveDelay(draftKey(user, botId), 350));
+      window.addEventListener("pagehide", leave);
+      document.addEventListener("visibilitychange", hide);
+      function stop() {
+        clearTimeout(timer);
+        window.removeEventListener("pagehide", leave);
+        document.removeEventListener("visibilitychange", hide);
+      }
+      return () => {
+        stop();
+        // Leaving this assistant sends the pending edit now. A newer edit here replaces it instead.
+        if (!still()) save(true);
+      };
     };
-    // A closing or hidden page may never run the timer.
-    const leave = () => save(true);
-    const hide = () => {
-      if (document.visibilityState === "hidden") save(true);
+    let watched: Draft | undefined;
+    let release: (() => void) | undefined;
+    const check = () => {
+      const draft = draftSource.get();
+      // Once the person has left, this effect's cleanup sends what they left; a later change is not theirs here.
+      if (draft === watched || (watched && !still())) return;
+      watched = draft;
+      release?.();
+      release = persist(draft);
     };
-    // One save at a time: a save in flight checks again when its response is merged.
-    const timer = inFlight.has(draftKey(user, botId))
-      ? undefined
-      : setTimeout(save, saveDelay(draftKey(user, botId), 350));
-    window.addEventListener("pagehide", leave);
-    document.addEventListener("visibilitychange", hide);
-    function stop() {
-      clearTimeout(timer);
-      window.removeEventListener("pagehide", leave);
-      document.removeEventListener("visibilitychange", hide);
-    }
+    check();
+    const unsubscribe = draftSource.subscribe(check);
     return () => {
-      stop();
-      // Leaving this assistant sends the pending edit now. A newer edit here replaces it instead.
-      if (open.current.botId !== botId || open.current.userId !== user) save(true);
+      unsubscribe();
+      release?.();
     };
   }, [
-    draft,
+    draftSource,
     botId,
     draftReady,
     userId,
