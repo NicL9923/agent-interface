@@ -117,9 +117,10 @@ import XCTest
     XCTAssertEqual(changes.value, 0, "The same queue every three seconds must not render the composer")
 
     server.reply = .init(body: #"{"items":[]}"#)
-    withObservationTracking { _ = control.items } onChange: { changes.bump() }
+    let afterChange = ChangeCount()
+    withObservationTracking { _ = control.items } onChange: { afterChange.bump() }
     await control.load(api, botId: "ranch")
-    XCTAssertEqual(changes.value, 1, "A queue that did change still shows")
+    XCTAssertEqual(afterChange.value, 1, "A queue that did change still shows")
     XCTAssertTrue(control.items.isEmpty)
   }
 

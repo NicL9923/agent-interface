@@ -133,7 +133,7 @@ import XCTest
     XCTAssertNil(value.appliedConversationTags["bot"])
     XCTAssertNotNil(value.appliedConversationTags["family"])
     await value.refreshConversation()
-    XCTAssertEqual(value.conversation?.activity.state, .thinking, "The server's copy replaces the local patch")
+    XCTAssertEqual(value.conversation?.activity.state, .idle, "The server's copy replaces the local patch")
     XCTAssertNotNil(value.appliedConversationTags["bot"])
   }
 
@@ -155,6 +155,7 @@ import XCTest
 
   func testStreamedWordsLeaveTheNarrowConversationReadsAlone() async throws {
     let server = NativeMockServer(), value = try store(server); defer { clean(server, value) }
+    value.conversation?.activity = Activity(state: .working, runId: "run-one")
     var reply = Inflight(
       botId: "bot", message: Message(id: "run-one-inflight", role: "assistant", text: "Howdy"),
       activity: Activity(state: .working, runId: "run-one"), toolCalls: [])
@@ -179,6 +180,7 @@ import XCTest
 
   func testStreamedWordsGatherIntoOneRenderAndAnythingElseShowsThemAtOnce() async throws {
     let server = NativeMockServer(), value = try store(server); defer { clean(server, value) }
+    value.conversation?.activity = Activity(state: .working, runId: "run-one")
     var reply = Inflight(
       botId: "bot", message: Message(id: "run-one-inflight", role: "assistant", text: "Howdy"),
       activity: Activity(state: .working, runId: "run-one"), toolCalls: [])

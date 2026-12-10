@@ -250,7 +250,7 @@ final class NativeMockServer: FakeHost, @unchecked Sendable {
         let draft: [String: Any] = draftRecord(bot) ?? ["text": "server draft for \(user)", "attachments": [String]()]
         let readPosition: [String: Any] = ["messageId": lock.withLock { readAnchor }, "scrollTop": 12.5]
         var body: [String: Any] = [:]
-        body["botId"] = "bot"
+        body["botId"] = bot
         body["messages"] = [String]()
         body["activity"] = activity
         body["approvals"] = [String]()
