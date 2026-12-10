@@ -244,14 +244,13 @@ private final class MuteFlag: Sendable {
     guard let target = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: TalkPlaybackLedger.rate, channels: 1, interleaved: true),
       let converter = AVAudioConverter(from: format, to: target)
     else { throw APIError(message: "The microphone could not start. Close other apps using it, then try again.", status: 0) }
-    nonisolated(unsafe) let unsafeConverter = converter
     return { buffer, _ in
       guard !mute.muted else { meter.update(0); return }
       let capacity = AVAudioFrameCount((Double(buffer.frameLength) * target.sampleRate / format.sampleRate).rounded(.up)) + 16
       guard let out = AVAudioPCMBuffer(pcmFormat: target, frameCapacity: capacity) else { return }
       nonisolated(unsafe) var given = false
       var problem: NSError?
-      let status = unsafeConverter.convert(to: out, error: &problem) { _, state in
+      let status = converter.convert(to: out, error: &problem) { _, state in
         if given { state.pointee = .noDataNow; return nil }
         given = true
         state.pointee = .haveData

@@ -216,7 +216,7 @@ struct RoutineRunCard: View, Equatable {
   @Environment(AppStore.self) private var store
   @Environment(\.colorScheme) private var scheme
   /// Hides a routine's runs from the chat on screen; the conversation offers Undo.
-  @Environment(\.transcriptActionsRelay) private var actions
+  @Environment(\.transcriptActionsRelay) private var transcriptActions
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @State private var open = false
   @State private var output: RoutineOutput?
@@ -247,7 +247,7 @@ struct RoutineRunCard: View, Equatable {
     .overlay(RoundedRectangle(cornerRadius: 14).stroke(Palette.line, lineWidth: 1))
     .contextMenu {
       Button("All results", systemImage: "list.bullet.rectangle") { openResults() }
-      Button("Hide this routine in chat", systemImage: "eye.slash") { actions?.hideRoutineRuns(run) }
+      Button("Hide this routine in chat", systemImage: "eye.slash") { transcriptActions?.hideRoutineRuns(run) }
     }
     .task(id: open ? "\(store.scope ?? ""):\(run.key):\(run.status.rawValue):\(run.finishedAt ?? "")" : nil) { if open { await load() } }
   }
@@ -298,7 +298,7 @@ struct RoutineRunCard: View, Equatable {
       .disabled(output == nil).accessibilityIdentifier("routineRunSave")
     Button { openResults() } label: { action("All results", "list.bullet.rectangle") }
       .accessibilityIdentifier("routineRunResults")
-    Button { actions?.hideRoutineRuns(run) } label: { action("Hide this routine in chat", "eye.slash") }
+    Button { transcriptActions?.hideRoutineRuns(run) } label: { action("Hide this routine in chat", "eye.slash") }
       .accessibilityIdentifier("routineRunHide")
   }
   /// A 44-point target, as every phone control.
