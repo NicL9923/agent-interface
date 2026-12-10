@@ -197,6 +197,8 @@ extension ConversationView {
     }, beganScrolling: {
       scroll.beganScrolling()
     }, interactingChanged: { bookkeeping.userInteracting = $0 }))
+    // Saving the offline library waits while the transcript is dragged or decelerating.
+    .modifier(OfflineWritesWaitForScroll())
     .scrollDismissesKeyboard(.interactively)
     // A short chat cannot be dragged, so a tap anywhere on the transcript puts the keyboard away
     // too. It runs beside the transcript's own buttons and links rather than instead of them.

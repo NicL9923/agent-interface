@@ -1,5 +1,6 @@
 import BackgroundTasks
 import UIKit
+import WatchConnectivity
 import WidgetKit
 
 /// Keeps the widgets' snapshot current while the app is closed. The server wakes the app with a
@@ -21,6 +22,23 @@ import WidgetKit
   static var senderAvatars: SenderAvatars? = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil ? SenderAvatars(root: NotificationSenders.root) : nil
   static var prefetchRoot: URL? = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil ? NotificationPrefetchStore.root : nil
   static var watchBridge: WatchBridge = .shared
+  /// Whether a paired Apple Watch may run the app, which a background read keeps current too. Before
+  /// the session finishes activating nothing is known, so it counts as yes.
+  static var watchMayListen: @MainActor () -> Bool = {
+    guard WCSession.isSupported() else { return false }
+    let session = WCSession.default
+    guard session.activationState == .activated else { return true }
+    return session.isPaired && session.isWatchAppInstalled
+  }
+  /// Whether Critical Alarms escalate waiting assistants for the saved account, which a background read does.
+  static var alarmsOn: @MainActor () -> Bool = {
+    CriticalAlarmManager.shared.isEnabled(for: UserDefaults.standard.string(forKey: DeviceDefaults.signedInScope))
+  }
+  /// Whether a read while the app is closed serves anyone: a widget on screen, a Watch, or Critical
+  /// Alarms. Without any of them the refresh task is not asked for and a widget push is not read, so
+  /// the app is not woken to write news nobody sees. Spotlight, Quick Actions and sender pictures
+  /// follow the open app's bootstrap and are not affected.
+  static var wanted: Bool { InstalledWidgets.present || watchMayListen() || alarmsOn() }
 
   /// Authoritative cold/background session-expiry teardown shared by `BackgroundRefresh` and
   /// cold `actionClient()` actions (Shortcuts, Watch, Widgets) when no window is mounted.
@@ -104,7 +122,7 @@ import WidgetKit
         scope: scope,
         at: started
       )
-      if WidgetSnapshotStore.write(snapshot, to: snapshotURL) { WidgetCenter.shared.reloadAllTimelines() }
+      if WidgetSnapshotStore.write(snapshot, to: snapshotURL) { InstalledWidgets.reloadTimelines() }
       watchBridge.sync(snapshot)
       await CriticalAlarmManager.shared.escalateWaitingBatch(
         snapshot.assistants,
@@ -125,8 +143,14 @@ import WidgetKit
     BGTaskScheduler.shared.register(forTaskWithIdentifier: taskIdentifier, using: .main) { task in
       let box = SentTask(task)
       MainActor.assumeIsolated {
-        schedule()
-        let work = Task { @MainActor in box.complete(await refreshWidgets()) }
+        let work = Task { @MainActor in
+          // A cold background launch has not asked WidgetKit yet.
+          await InstalledWidgets.refresh()
+          schedule()
+          // Nobody to serve: the task ends without a read, and is not asked for again until something needs it.
+          guard wanted else { box.complete(true); return }
+          box.complete(await refreshWidgets())
+        }
         // Out of time: the read stops and the task ends unsuccessfully, once, right away.
         box.task.expirationHandler = { @Sendable in
           Task { @MainActor in work.cancel(); cancel(); box.complete(false) }
@@ -134,8 +158,13 @@ import WidgetKit
       }
     }
   }
-  /// Asks for the next refresh, as the app leaves the screen and after each run.
+  /// Asks for the next refresh, as the app leaves the screen and after each run, while it serves
+  /// anyone; otherwise withdraws one asked for earlier.
   static func schedule() {
+    guard wanted else {
+      BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: taskIdentifier)
+      return
+    }
     let request = BGAppRefreshTaskRequest(identifier: taskIdentifier)
     request.earliestBeginDate = Date(timeIntervalSinceNow: interval)
     // Refused in the simulator and when Background App Refresh is off; the push still works.

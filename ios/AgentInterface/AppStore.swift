@@ -203,7 +203,15 @@ final class AppStore: NSObject, ASWebAuthenticationPresentationContextProviding 
   var draft = Draft()
   var draftReady = false { didSet { if draftReady && !oldValue { scheduleAdditions() } } }
   /// Submission lifecycle per assistant: sending, awaiting confirmation, or settled by a receipt.
-  var submissions: [String: BotSubmission] = [:] { didSet { updateEcho(); scheduleAdditions() } }
+  var submissions: [String: BotSubmission] = [:] {
+    didSet {
+      updateEcho(); scheduleAdditions()
+      // A send to confirm puts an idle poll loop back to its working pace now.
+      if pollSleep != nil, submissions.values.contains(where: { $0.pending != nil }),
+        !oldValue.values.contains(where: { $0.pending != nil })
+      { wakePoll() }
+    }
+  }
   /// Unconfirmed sends, one per assistant, projected from `submissions`.
   var pendings: [String: PendingSubmission] {
     get { submissions.compactMapValues(\.pending) }
@@ -476,6 +484,11 @@ final class AppStore: NSObject, ASWebAuthenticationPresentationContextProviding 
   @ObservationIgnored var makeClient: (URL) -> APIClient = { APIClient(baseURL: $0) }
   @ObservationIgnored var authSession: ASWebAuthenticationSession?
   @ObservationIgnored var pollTask: Task<Void, Never>?
+  /// The poll loop's wait between passes, which `wakePoll()` ends early.
+  @ObservationIgnored var pollSleep: Task<Void, Never>?
+  /// Whether the household change stream is connected now. With it and the open chat's stream both
+  /// live, the poll loop slows to its idle pace; see `pollIdle`.
+  @ObservationIgnored var rosterStreamLive = false
   /// Latest live reply patch, retained across overlapping conversation reads. A read applied with
   /// a patch since dropped must apply again, even if the server's body is unchanged.
   /// Changing it forgets the tag of the chat it overlays, before and after: that chat's shown copy

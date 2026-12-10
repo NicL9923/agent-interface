@@ -501,6 +501,7 @@ describe("publish-ios archive refuses before it touches the host, credentials or
         "apple-api.mjs",
         "ios-release-gate.mjs",
         "ios-validation-state.mjs",
+        "ios-build-fingerprint.mjs",
       ])
         copyFileSync(join(root, ".agents/tools", name), join(directory, ".agents/tools", name));
       const generatorScript = join(directory, "ios/tools/generate-project.mjs");

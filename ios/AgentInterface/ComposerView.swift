@@ -410,12 +410,15 @@ private struct ComposerPickers: ViewModifier {
     let scope = store.scope
     let botId = bot.id
     Task {
-      var images: [Data] = []
+      // Each photo streams to its own file; a full-size library photo is never held in memory whole.
+      var files: [URL] = []
       for item in selection {
-        if let data = try? await item.loadTransferable(type: Data.self) { images.append(data) }
+        if let picked = try? await item.loadTransferable(type: PickedPhoto.self) { files.append(picked.url) }
       }
       photos = []
-      attach(images, from: scope, botId: botId)
+      defer { PickedPhoto.discard(files) }
+      guard scope == store.scope, store.selectedBotId == botId else { return }
+      await store.uploads.attach(imageFiles: files, named: "Photo")
     }
   }
   /// New photos are named like the web's pasted images, for example "Photo 14.03.22.jpg".
@@ -447,6 +450,32 @@ private struct ComposerPickers: ViewModifier {
           if scope == store.scope { store.report(error) }
         }
       }
+    }
+  }
+}
+
+/// A photo library pick received as a file. Photos hands over a file that lasts only while the import
+/// runs, so it is cloned into a private folder (a copy-on-write clone on APFS), which the composer
+/// removes once the photo is staged for upload.
+struct PickedPhoto: Transferable, Sendable {
+  var url: URL
+  static var transferRepresentation: some TransferRepresentation {
+    FileRepresentation(importedContentType: .image) { received in
+      let directory = FileManager.default.temporaryDirectory
+        .appendingPathComponent("picked-\(UUID().uuidString)", isDirectory: true)
+      try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+      let copy = directory.appendingPathComponent(received.file.lastPathComponent)
+      do { try FileManager.default.copyItem(at: received.file, to: copy) } catch {
+        try? FileManager.default.removeItem(at: directory)
+        throw error
+      }
+      return PickedPhoto(url: copy)
+    }
+  }
+  /// Removes each pick's private folder, with whatever staging left in it.
+  static func discard(_ files: [URL]) {
+    for file in files where file.deletingLastPathComponent().lastPathComponent.hasPrefix("picked-") {
+      try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
     }
   }
 }

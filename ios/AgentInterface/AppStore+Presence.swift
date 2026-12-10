@@ -19,6 +19,8 @@ extension AppStore {
     noteRead([before, followedBotId])
     guard followedBotId != before, pollTask != nil else { updateEcho(); return }
     watchConversation()
+    // An idle poll loop's wait was sized for the chat that was on screen.
+    wakePoll()
     // Back on screen without opening it again, after nothing was read while it was away. Like
     // opening it, the first read is the reply announcement baseline. Its echoes wait for that
     // read, so a message on its way is not retired against the copy from before.
