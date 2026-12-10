@@ -659,16 +659,6 @@ struct MarkdownTableView: View {
     UIPasteboard.general.setItems([[UTType.png.identifier: png]])
     AccessibilityNotification.Announcement("Table copied as an image.").post()
   }
-  /// The table drawn in a fixed light theme at twice its size, as the web's PNG is, since it is pasted
-  /// where the app's theme does not follow it.
-  @MainActor static func image(_ table: MarkdownTable) -> UIImage? {
-    let renderer = ImageRenderer(
-      content: MarkdownTableGrid(table: table, settled: true, selectable: false).padding(12)
-        .foregroundStyle(Color(red: 0.12, green: 0.14, blue: 0.16)).background(Color.white)
-        .environment(\.colorScheme, .light).fixedSize())
-    renderer.scale = 2
-    return renderer.uiImage
-  }
   static func alignment(_ value: MarkdownTable.Alignment) -> HorizontalAlignment {
     switch value {
     case .leading: .leading

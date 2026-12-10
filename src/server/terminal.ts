@@ -325,10 +325,10 @@ export class TerminalAttachment {
   }
   private read(data: string) {
     this.pending += data;
-    if (this.pending.length > MAX_HOST_LINE) return this.broken(1011, "Invalid terminal output");
     let output = "",
       end: number;
     while ((end = this.pending.indexOf("\n")) !== -1) {
+      if (end > MAX_HOST_LINE) return this.broken(1011, "Invalid terminal output");
       const line = this.pending.slice(0, end);
       this.pending = this.pending.slice(end + 1);
       let value: { type?: unknown; data?: unknown; message?: unknown };
@@ -347,6 +347,7 @@ export class TerminalAttachment {
       }
     }
     this.flush(output);
+    if (this.pending.length > MAX_HOST_LINE) return this.broken(1011, "Invalid terminal output");
   }
   private flush(output: string) {
     if (!output) return;

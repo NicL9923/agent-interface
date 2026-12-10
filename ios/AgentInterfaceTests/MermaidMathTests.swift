@@ -303,24 +303,4 @@ import XCTest
     let image = try XCTUnwrap(ImageRenderer(content: MermaidCanvas(scene: scene, font: .systemFont(ofSize: 13))).uiImage)
     XCTAssertEqual(image.size, scene.size)
   }
-
-  // MARK: Tables
-
-  func testTablesCopyAsTheWebsHTMLAndAsAnImage() throws {
-    let table = MarkdownTable(header: ["a", "b\"<"], alignments: [.leading, .center], rows: [["1", ""]])
-    // The same string tests/markdown-figures-ui.test.ts pins for the web's tableToHtml.
-    XCTAssertEqual(table.html,
-      "<table style=\"border-collapse:collapse\"><thead><tr>"
-        + "<th style=\"border:1px solid #d0d7de;padding:6px 10px;vertical-align:top;text-align:left;background:#f3f4f6;font-weight:600\">a</th>"
-        + "<th style=\"border:1px solid #d0d7de;padding:6px 10px;vertical-align:top;text-align:center;background:#f3f4f6;font-weight:600\">b&quot;&lt;</th>"
-        + "</tr></thead><tbody><tr>"
-        + "<td style=\"border:1px solid #d0d7de;padding:6px 10px;vertical-align:top;text-align:left\">1</td>"
-        + "<td style=\"border:1px solid #d0d7de;padding:6px 10px;vertical-align:top;text-align:center\"></td>"
-        + "</tr></tbody></table>")
-    XCTAssertEqual(MarkdownTable(header: ["**Bold** & [link](https://a.test)"], alignments: [.trailing], rows: []).html,
-      "<table style=\"border-collapse:collapse\"><thead><tr><th style=\"border:1px solid #d0d7de;padding:6px 10px;vertical-align:top;text-align:right;background:#f3f4f6;font-weight:600\">Bold &amp; link</th></tr></thead></table>")
-    let image = try XCTUnwrap(MarkdownTableView.image(table))
-    XCTAssertGreaterThan(image.size.width, 20)
-    XCTAssertEqual(image.scale, 2)
-  }
 }

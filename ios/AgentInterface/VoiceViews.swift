@@ -361,9 +361,10 @@ struct VoiceOrigin: Equatable, Sendable {
     generation += 1
     let run = generation
     let botId = botId
+    let sourceURL = recordingURL
     // The transcript goes to the chat that asked for it, even if the controller moves on meanwhile.
     let deliver = onTranscript
-    VoiceKeptElsewhere.shared.clear(recordingURL)
+    VoiceKeptElsewhere.shared.clear(sourceURL)
     error = ""
     notice = ""
     state = .transcribing
@@ -386,15 +387,21 @@ struct VoiceOrigin: Equatable, Sendable {
           text = try await api.transcribe(botId: botId, audio: audio).text
         }
         guard generation == run else { return }
-        keep(nil)
+        let stillSameChat = recordingURL == sourceURL
+        if stillSameChat {
+          keep(nil)
+        } else if let sourceURL {
+          try? FileManager.default.removeItem(at: sourceURL)
+          VoiceKeptElsewhere.shared.clear(sourceURL)
+        }
         if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-          notice = "No speech detected. Try recording again."
+          if stillSameChat { notice = "No speech detected. Try recording again." }
         } else {
           deliver(text)
-          notice = "Added to your draft. Review it before sending."
+          if stillSameChat { notice = "Added to your draft. Review it before sending." }
         }
       } catch {
-        if generation == run, !(error is CancellationError) {
+        if generation == run, !(error is CancellationError), recordingURL == sourceURL {
           self.error = "\(Self.message(error)) Your recording is kept here for retry."
         }
       }

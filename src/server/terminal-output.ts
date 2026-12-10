@@ -30,7 +30,13 @@ export function coalesceOutput(
     write(text: string) {
       if (!text) return;
       if (!window) {
-        send(text);
+        if (text.length <= maxChars) {
+          send(text);
+        } else {
+          for (let offset = 0; offset < text.length; offset += maxChars) {
+            send(text.slice(offset, offset + maxChars));
+          }
+        }
         window = setTimeout(close, windowMs);
         return;
       }

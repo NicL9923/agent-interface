@@ -605,6 +605,7 @@ struct ActionReceiptView: View {
   var inspectedCall: InspectedToolCall? = nil
   /// The message that holds `call`, so a call the read sent as a preview reads itself whole when it opens.
   var messageId: String? = nil
+  @Environment(AppStore.self) private var store
   @State private var expanded = false
   @State private var loader = ToolCallLoader()
   private var result: [String: Any] { Self.parseResult(call.result) }
@@ -653,8 +654,8 @@ struct ActionReceiptView: View {
   }
   var body: some View {
     // Read whole once opened; the preview keeps the outcome the label reads.
-    let shown = loader.whole ?? call
-    let shownResult = loader.whole == nil ? result : Self.parseResult(shown.result)
+    let shown = loader.whole ?? store.shownToolCall(call, messageId: messageId)
+    let shownResult = shown.result == call.result ? result : Self.parseResult(shown.result)
     DisclosureGroup("\(label) · \(call.name)", isExpanded: $expanded) {
       Text("Outcome reported by the tool. Review its result to confirm what changed.").font(.caption).foregroundStyle(Palette.muted)
       if let load = loader.load { ToolCallNoteView(load: load) { loader.attempt += 1 } }

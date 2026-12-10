@@ -100,9 +100,10 @@ enum PhotoSave {
       }
       return .saved
     } catch {
+      guard let image = UIImage(data: data) else { return .failed }
       do {
         try await PHPhotoLibrary.shared().performChanges {
-          if let image = UIImage(data: data) { PHAssetChangeRequest.creationRequestForAsset(from: image) }
+          PHAssetChangeRequest.creationRequestForAsset(from: image)
         }
         return .saved
       } catch {

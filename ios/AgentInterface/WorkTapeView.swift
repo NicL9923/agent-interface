@@ -29,6 +29,7 @@ private struct ToolCallLoading: ViewModifier {
     var open: Bool
     var attempt: Int
     var callId: String?
+    var messageId: String?
   }
   var call: ToolCall?
   var messageId: String?
@@ -39,8 +40,16 @@ private struct ToolCallLoading: ViewModifier {
 
   func body(content: Content) -> some View {
     content
-      .task(id: Trigger(open: open, attempt: loader.attempt, callId: call?.id)) {
-        guard open, let call, call.compacted == true, loader.whole == nil else { return }
+      .task(id: Trigger(open: open, attempt: loader.attempt, callId: call?.id, messageId: messageId)) {
+        guard open, let call, call.compacted == true else { return }
+        let cached = store.shownToolCall(call, messageId: messageId)
+        if cached.compacted != true {
+          loader.whole = cached
+          loader.load = nil
+          return
+        }
+        guard loader.whole?.id != call.id else { return }
+        loader.whole = nil
         loader.load = .loading
         // The read outlives a fold closed meanwhile, so its copy is kept for the next opening.
         switch await store.openToolCall(call, messageId: messageId) {

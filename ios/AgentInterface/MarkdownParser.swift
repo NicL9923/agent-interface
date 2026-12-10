@@ -802,30 +802,6 @@ extension MarkdownTable {
     }
     return ([row(header), "| " + delimiter.joined(separator: " | ") + " |"] + rows.map(row)).joined(separator: "\n")
   }
-  /// A self-styled HTML table of the text a reader sees, as the web's `tableToHtml` writes it:
-  /// inline styles, since a paste target keeps no style sheet.
-  var html: String {
-    func escape(_ cell: String) -> String {
-      String(Markdown.attributed(cell).characters).replacingOccurrences(of: "&", with: "&amp;")
-        .replacingOccurrences(of: "<", with: "&lt;").replacingOccurrences(of: ">", with: "&gt;")
-        .replacingOccurrences(of: "\"", with: "&quot;")
-    }
-    let border = "border:1px solid #d0d7de;padding:6px 10px;vertical-align:top"
-    func cells(_ row: [String], tag: String) -> String {
-      header.indices.map { column -> String in
-        let alignment = alignments.indices.contains(column) ? alignments[column] : .leading
-        let align = switch alignment {
-        case .leading: "left"
-        case .center: "center"
-        case .trailing: "right"
-        }
-        let style = "\(border);text-align:\(align)" + (tag == "th" ? ";background:#f3f4f6;font-weight:600" : "")
-        return "<\(tag) style=\"\(style)\">\(escape(row.indices.contains(column) ? row[column] : ""))</\(tag)>"
-      }.joined()
-    }
-    let body = rows.isEmpty ? "" : "<tbody>" + rows.map { "<tr>\(cells($0, tag: "td"))</tr>" }.joined() + "</tbody>"
-    return "<table style=\"border-collapse:collapse\"><thead><tr>\(cells(header, tag: "th"))</tr></thead>\(body)</table>"
-  }
   /// RFC 4180: a field with a comma, quote or line break is quoted, and its quotes doubled.
   var csv: String {
     func field(_ cell: String) -> String {
