@@ -188,7 +188,7 @@ struct ReplyActions: ViewModifier {
   @Environment(AppStore.self) private var store: AppStore?
   @Environment(\.transcriptConnected) private var connected
   @Environment(\.transcriptHasSession) private var hasSession
-  @Environment(\.selectMessageText) private var selectMessageText
+  @Environment(\.transcriptActionsRelay) private var actions
   @Environment(SpeechController.self) private var speech: SpeechController?
   @Environment(SavedRepliesController.self) private var savedReplies: SavedRepliesController?
   @Environment(RegenerateController.self) private var regenerate: RegenerateController?
@@ -208,16 +208,16 @@ struct ReplyActions: ViewModifier {
       content.contextMenu {
         Button("Copy message", systemImage: "doc.on.doc", action: copy)
         Button("Reuse in composer", systemImage: "square.and.pencil", action: reuse)
-        Button("Select text", systemImage: "character.cursor.ibeam") { selectMessageText?(message) }
+        Button("Select text", systemImage: "character.cursor.ibeam") { actions?.selectMessageText(message) }
       }
         .accessibilityAction(named: "Copy message", copy)
         .accessibilityAction(named: "Reuse in composer", reuse)
-        .accessibilityAction(named: "Select text") { selectMessageText?(message) }
+        .accessibilityAction(named: "Select text") { actions?.selectMessageText(message) }
     } else if eligible {
       let saveTitle = isSaving ? (isSaved ? "Removing…" : "Saving…") : isSaved ? "Remove from saved" : "Save reply"
       content.contextMenu {
         Button("Copy answer", systemImage: "doc.on.doc", action: copy)
-        Button("Select text", systemImage: "character.cursor.ibeam") { selectMessageText?(message) }
+        Button("Select text", systemImage: "character.cursor.ibeam") { actions?.selectMessageText(message) }
         if let speech {
           Button(listenTitle(speech), systemImage: "speaker.wave.2") { speech.toggle(message) }
             .disabled(!connected && speech.current?.id != message.id)
@@ -236,7 +236,7 @@ struct ReplyActions: ViewModifier {
       .accessibilityAction(named: "Quote in reply", quote)
       .accessibilityAction(named: isSaved ? "Remove from saved" : "Save reply", toggleSave)
       .accessibilityAction(named: "Try again") { if canTryAgain { tryAgain() } }
-      .accessibilityAction(named: "Select text") { selectMessageText?(message) }
+      .accessibilityAction(named: "Select text") { actions?.selectMessageText(message) }
     } else { content }
   }
   private func listenTitle(_ speech: SpeechController) -> String {

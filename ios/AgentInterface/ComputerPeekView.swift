@@ -14,6 +14,13 @@ enum ComputerPeekRules {
     if let turn, turn == dismissedTurn { return false }
     return true
   }
+  /// The docked peek, its restore pill after a dismiss, or nothing.
+  enum Presence: Equatable { case hidden, peek, restore }
+  static func presence(selected: Bool, computerOpen: Bool, active: Bool, toolNames: [String], turn: String?, dismissedTurn: String?) -> Presence {
+    guard available(selected: selected, computerOpen: computerOpen, active: active, toolNames: toolNames) else { return .hidden }
+    return shows(selected: selected, computerOpen: computerOpen, active: active, toolNames: toolNames, turn: turn, dismissedTurn: dismissedTurn)
+      ? .peek : .restore
+  }
 }
 
 /// Compact corner pill shown when the user hides the live desktop peek or its stream disconnects.
@@ -30,7 +37,7 @@ struct ComputerPeekRestorePill: View {
         .padding(.vertical, 10)
         .glassSurface(Capsule(), interactive: true)
     }
-    .buttonStyle(.plain)
+    .buttonStyle(TactilePressButtonStyle())
     .accessibilityLabel(label)
     .accessibilityIdentifier(identifier)
     .padding(12)
@@ -55,6 +62,10 @@ struct ComputerPeekView: View {
   @State private var attempt = 0
   private var width: CGFloat { sizeClass == .regular ? 240 : 168 }
   var body: some View {
+    // The swap between the live view and its reconnect pill animates here; the dock animates arrival.
+    content.animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: phase == .gone)
+  }
+  @ViewBuilder private var content: some View {
     if phase == .gone {
       ComputerPeekRestorePill(
         label: "Reconnect desktop preview",

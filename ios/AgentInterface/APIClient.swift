@@ -104,6 +104,9 @@ extension Data {
   nonisolated private static let log = Logger(subsystem: "dev.agentinterface.ios", category: "api")
   /// Paths kept for conditional GETs. Polling uses a handful; the bound covers browsing.
   static let conditionalCacheLimit = 64
+  /// Bodies kept for conditional GETs, in bytes. Long chats with many files reach megabytes each,
+  /// so the path bound alone could hold far more than the app needs; the oldest go first.
+  static let conditionalCacheByteLimit = 16 * 1024 * 1024
   private struct Validated { var etag: String; var data: Data }
   /// Called immediately when any authenticated request (other than `/api/auth/logout`) receives
   /// HTTP `401` with `code == "session_expired"`, passing the error, client, and token that sent it
@@ -132,6 +135,8 @@ extension Data {
   private var ownsSession = false
   private var validated: [String: Validated] = [:]
   private var validatedOrder: [String] = []
+  /// Sum of `validated` bodies' sizes, held under `conditionalCacheByteLimit`.
+  private(set) var validatedBytes = 0
   /// Bumped on every clear, so a response that was in flight for an earlier identity is not cached.
   private var validatedGeneration = 0
   // Direct routes (DirectRoutes.swift). `baseURL` stays this server's identity; only API requests
@@ -300,17 +305,25 @@ extension Data {
     validatedGeneration += 1
     validated.removeAll()
     validatedOrder.removeAll()
+    validatedBytes = 0
+  }
+  /// Frees the kept bodies under memory pressure. Unlike `clearConditionalCache` the identity is
+  /// unchanged, so reads in flight may still keep theirs; a 304 to a purged body reads in full.
+  func purgeConditionalCache() {
+    validated.removeAll()
+    validatedOrder.removeAll()
+    validatedBytes = 0
   }
   private func remember(_ path: String, etag: String?, data: Data) {
     validatedOrder.removeAll { $0 == path }
-    guard let etag, !etag.isEmpty else {
-      validated[path] = nil
-      return
-    }
+    if let old = validated.removeValue(forKey: path) { validatedBytes -= old.data.count }
+    // A body over the whole budget would evict everything else and still not fit.
+    guard let etag, !etag.isEmpty, data.count <= Self.conditionalCacheByteLimit else { return }
     validated[path] = Validated(etag: etag, data: data)
     validatedOrder.append(path)
-    while validatedOrder.count > Self.conditionalCacheLimit {
-      validated[validatedOrder.removeFirst()] = nil
+    validatedBytes += data.count
+    while validatedOrder.count > Self.conditionalCacheLimit || validatedBytes > Self.conditionalCacheByteLimit {
+      if let gone = validated.removeValue(forKey: validatedOrder.removeFirst()) { validatedBytes -= gone.data.count }
     }
   }
   func data(

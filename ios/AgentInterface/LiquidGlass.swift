@@ -56,3 +56,17 @@ extension EnvironmentValues {
     set { self[ZoomNamespaceKey.self] = newValue }
   }
 }
+
+/// Touch-down feedback for tappable rows and tiles: a quick dim and a slight press-in that eases back out on release.
+/// Reduce Motion keeps the dim and drops the scale and its animation.
+struct TactilePressButtonStyle: ButtonStyle {
+  var scale: CGFloat = 0.97
+  var pressedOpacity: Double = 0.72
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  func makeBody(configuration: Configuration) -> some View {
+    configuration.label
+      .opacity(configuration.isPressed ? pressedOpacity : 1)
+      .scaleEffect(configuration.isPressed && !reduceMotion ? scale : 1)
+      .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: configuration.isPressed)
+  }
+}

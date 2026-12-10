@@ -44,11 +44,22 @@ import UIKit
     return bootstrap.preferences.pinnedAssistants(bootstrap.bots).first
   }
 
-  /// Publishes dynamic Home Screen shortcuts to `UIApplication`. No-op during unit tests.
+  /// Publishes dynamic Home Screen shortcuts to `UIApplication`. No-op during unit tests. Setting
+  /// them is a call to SpringBoard, so it happens only when the items would change: the Talk
+  /// item's assistant, or signing in and out.
   static func sync(_ bootstrap: Bootstrap?) {
     guard ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else { return }
+    let shown = signature(for: bootstrap)
+    guard shown != applied else { return }
+    applied = shown
     UIApplication.shared.shortcutItems = items(for: bootstrap)
   }
+  /// What `items(for:)` depends on: everything but the Talk item is fixed.
+  static func signature(for bootstrap: Bootstrap?) -> [String] {
+    bootstrap.flatMap(preferredAssistant(in:)).map { [$0.id, $0.name] } ?? []
+  }
+  /// The items last given to `UIApplication` in this process; nil until the first sync.
+  private static var applied: [String]?
 
   /// Maps a tapped Home Screen Quick Action to the same `DeepLink` URL every external entry uses.
   static func url(for item: UIApplicationShortcutItem) -> URL? {

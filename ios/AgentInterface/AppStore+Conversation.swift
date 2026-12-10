@@ -15,6 +15,7 @@ extension AppStore {
     for upload in uploads.items.filter({ $0.botId == id }) { uploads.remove(upload.id) }
     conversationCache[id] = nil
     conversationCapturedAt[id] = nil
+    appliedConversationTags[id] = nil
     cachedChats.remove(id)
     removePrefetchedConversation(id)
     saveOfflineLibrary()
@@ -56,9 +57,13 @@ extension AppStore {
     openingBotId = id
     conversationRefreshedAt = nil
     selectedBotId = id
-    if let id { absorbPrefetchedConversations(only: id) }
+    // A copy the notification extension saved is read off the main actor by `completeSelection`.
     if id != nil && navigate { conversationRequest = UUID() }
+    // The cached copy is the one its tag was applied as, so showing it again keeps the tag: a read
+    // answering with the same body then decodes and renders nothing.
+    let tag = id.flatMap { appliedConversationTags[$0] }
     conversation = id.flatMap { conversationCache[$0] }
+    if let id, let tag, conversation != nil { appliedConversationTags[id] = tag }
     offlineSavedAt = id.flatMap { cachedChats.contains($0) ? conversationCapturedAt[$0] : nil } ?? restoredRosterAt
     draftReady = false
     interruptionReviewed = false
@@ -87,12 +92,20 @@ extension AppStore {
         openingBotId = nil
       }
     }
+    // The chat's copy from the notification extension, read and decoded off the main actor while
+    // the draft read sets out. It shows before either read answers.
+    let absorbing = preparation.id.map { id in
+      Task { _ = await self.absorbPrefetchedConversationsInBackground(only: id) }
+    }
     guard preparation.shouldFetch,
       let id = preparation.id,
       let api,
       bootstrap != nil,
       selectionGeneration == selectedGeneration
-    else { return }
+    else {
+      await absorbing?.value
+      return
+    }
     let cached = preparation.cachedDraft
     // The draft and the conversation are asked for together, as the web does. The conversation
     // waits to apply until the draft has settled, so its copy still merges onto the draft.
@@ -111,6 +124,11 @@ extension AppStore {
       }
     }
     await withTaskCancellationHandler {
+      // The conversation read waits only for that file read, so it asks for the latest page after
+      // the staged copy, as when the copy was read on the main actor before the reads began.
+      await absorbing?.value
+      guard selectedGeneration == selectionGeneration else { return }
+      historyStarts[id] = nil
       // An unsaved edit may start its save as the draft loads, and the conversation must see that
       // save finished, not in flight. That case, being rare, keeps the draft strictly first.
       if cached?.dirty == true { await draftLoad.value }
@@ -173,7 +191,7 @@ extension AppStore {
       && (draftLoad != nil ? !(draft.dirty == true && settled(id)) : !needsCopy())
     do {
       var response: (value: Conversation?, etag: String?) = try await api.changed(
-        conversationPath(id, query: query), since: skippable ? appliedConversationTag : nil)
+        conversationPath(id, query: query), since: skippable ? appliedConversationTags[id] : nil)
       await draftLoad?.value
       if response.value == nil, selectedGeneration == selectionGeneration, needsCopy() {
         // The second request is checked too: the app may have left or the network dropped meanwhile.
@@ -199,11 +217,15 @@ extension AppStore {
       // Echoes settle against each current read, changed or not.
       defer { if !echoes.isEmpty { updateEcho() } }
       // The conversation applied last time, unchanged: nothing to decode, merge or render.
-      guard let value = response.value else { conversationCapturedAt[id] = Date(); chatReadAt[id] = now(); return }
+      guard let value = response.value else {
+        conversationCapturedAt[id] = Date(); chatReadAt[id] = now()
+        confirmUnchangedConversation(id)
+        return
+      }
       hearReplies(in: value, botId: id)
       historyStarts[id] = value.messages.first?.id
       let needsFollowUp = apply(value, botId: id, asked: asked)
-      appliedConversationTag = heldTurn == nil && pendingTurn == nil ? response.etag : nil
+      appliedConversationTags[id] = heldTurn == nil && pendingTurn == nil ? response.etag : nil
       if needsFollowUp { requestConversationRefresh() }
     } catch is CancellationError {
       // Cancelled on its way, as pull to refresh is when the list lets go: it answered nothing. When it had
@@ -360,7 +382,9 @@ extension AppStore {
   /// they arrive it shows none rather than a guess.
   func refreshReplyFiles() {
     let earlier = currentEarlierFiles?.messages
-    replyFiles = Artifacts.windowReplyFiles(transcript, earlier: earlier)
+    let next = Artifacts.windowReplyFiles(transcript, earlier: earlier)
+    // Unchanged chips render nothing that reads them.
+    if next != replyFiles { replyFiles = next }
     guard let window = transcript, earlier == nil, Artifacts.needsEarlier(window), !loadingEarlierFiles, !earlierFilesFailed,
       !Artifacts.replyFiles(window.messages, artifacts: Artifacts.list(window)).isEmpty else { return }
     Task { await loadEarlierFiles() }
@@ -438,13 +462,12 @@ extension AppStore {
       interruptionReviewed = false
     }
     // An unchanged poll leaves the transcript alone instead of rendering it again.
-    if conversation != value { conversation = value }
-    conversationCache[id] = value
-    recentChats.removeAll { $0 == id }; recentChats.append(id)
-    while recentChats.count > OfflineLibrary.maximumChats {
-      let expired = recentChats.removeFirst()
-      conversationCache[expired] = nil; cachedChats.remove(expired)
+    if conversation != value {
+      conversationChangeChecked = true
+      conversation = value
     }
+    conversationCache[id] = value
+    touchRecentChat(id)
     if changed { saveOfflineLibrary() }
     removePrefetchedConversation(id)
     // The conversation carries the saved draft, so a draft that failed to load has now loaded.
@@ -455,6 +478,46 @@ extension AppStore {
       loadDraft(value.draft, botId: id)
     }
     return needsFollowUp
+  }
+  /// Marks a chat the latest read, keeping at most `OfflineLibrary.maximumChats`. The open chat is
+  /// never the one let go.
+  func touchRecentChat(_ id: String) {
+    if recentChats.last != id { recentChats.removeAll { $0 == id }; recentChats.append(id) }
+    while recentChats.count > OfflineLibrary.maximumChats {
+      let discardIndex = recentChats.firstIndex { $0 != selectedBotId && $0 != id } ?? 0
+      forgetEvictedChat(recentChats.remove(at: discardIndex))
+    }
+  }
+  /// A chat let go from `recentChats` keeps nothing else per chat either, so a long session that
+  /// visits many assistants does not keep each one's history window, read times and tags.
+  func forgetEvictedChat(_ id: String) {
+    conversationCache[id] = nil
+    if cachedChats.contains(id) { cachedChats.remove(id) }
+    conversationCapturedAt[id] = nil
+    historyStarts[id] = nil
+    chatReadAt[id] = nil
+    appliedConversationTags[id] = nil
+    if earlierFileCache[id] != nil { earlierFileCache[id] = nil }
+    // A save on its way still owns its sequence, so a new edit never reuses one it carries.
+    if let draftKey = key(.draft, id), draftSavesInFlight[draftKey] == nil { draftSeqs[draftKey] = nil }
+  }
+  /// A read that answered the body this chat's shown copy was applied from, as when returning to a
+  /// chat read moments ago (`appliedConversationTags`): the shown copy is the server's, so it stands
+  /// as that read applied, without decoding or rendering anything.
+  private func confirmUnchangedConversation(_ id: String) {
+    guard let current = conversation, current.botId == id else { return }
+    if cachedChats.contains(id) { cachedChats.remove(id) }
+    if offlineSavedAt != nil { offlineSavedAt = nil }
+    if historyStarts[id] == nil { historyStarts[id] = current.messages.first?.id }
+    if conversationBoot == nil, let boot = ConversationVersion.boot(current.version) { conversationBoot = boot }
+    // The first read after opening is the baseline, even when nothing changed.
+    if replyWatch == nil { hearReplies(in: current, botId: id) }
+    touchRecentChat(id)
+    // The shown copy carries the saved draft as `apply` would merge it.
+    clearDraftLoadFailure()
+    if !draftReady || (current.draft?.revision ?? 0) != (draft.baseRevision ?? 0) || draft.dirty == true && settled(id) {
+      loadDraft(current.draft, botId: id)
+    }
   }
   /// Layers a newer held turn event and the latest live reply onto a fetched conversation,
   /// matching `compose` in src/app/use-conversation.ts.

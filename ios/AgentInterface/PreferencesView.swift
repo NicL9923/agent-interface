@@ -35,9 +35,9 @@ struct PreferencesView: View {
   @Environment(\.dismiss) private var dismiss
   @Environment(\.colorScheme) private var scheme
   @Environment(\.dynamicTypeSize) private var typeSize
+  @Environment(\.scenePhase) private var scenePhase
   @State private var form = SettingsForm()
   private var preferences: Preferences { form.shown }
-  @State private var reachability = NetworkReachability()
   private var saving: Bool { store.preferencesSaving }
   private var saveFailed: Bool { store.preferencesSaveFailed }
   @State private var discardConfirm = false
@@ -97,7 +97,8 @@ struct PreferencesView: View {
           NavigationLink { ProviderAccountsView() } label: {
             settingsRow("Model accounts", icon: "cpu", detail: "Codex, Claude Code, and API keys")
           }.accessibilityIdentifier("modelAccounts")
-        }.task { await watchComputer() }
+        // Polls only while the app is in front; returning starts again with a fresh read.
+        }.task(id: scenePhase == .active) { if scenePhase == .active { await watchComputer() } }
           .task(id: store.scope) { if let api = store.api { macs = try? await MacDeviceList.load(api) } }
         if let error = store.error {
           Section {
@@ -122,15 +123,9 @@ struct PreferencesView: View {
             Text("Solid color uses each assistant's color. Assistants with a photo keep the tint.").font(.caption).foregroundStyle(Palette.muted)
               .fixedSize(horizontal: false, vertical: true)
           }
-          HStack {
-            VStack(alignment: .leading, spacing: 4) {
-              Text("Advanced details")
-              Text("Reasoning, tool inputs and the model menu").font(.caption).foregroundStyle(.secondary)
-            }
-            Spacer(minLength: 8)
-            Toggle("Advanced details", isOn: Binding(get: { preferences.presentation == "advanced" }, set: { on in update { $0.presentation = on ? "advanced" : "simple" } }))
-              .labelsHidden().fixedSize().accessibilityIdentifier("advancedDetails")
-          }
+          SettingsSwitchRow(title: "Advanced details", detail: "Reasoning, tool inputs and the model menu",
+            isOn: Binding(get: { preferences.presentation == "advanced" }, set: { on in update { $0.presentation = on ? "advanced" : "simple" } }),
+            identifier: "advancedDetails")
           adaptivePicker("Start page", selection: Binding(get: { preferences.startPage ?? (preferences.defaultBotId == nil ? "today" : "assistant") }, set: { page in update { $0.startPage = page } })) {
             Text("Today").tag("today"); Text("Assistant").tag("assistant")
           }
@@ -177,52 +172,22 @@ struct PreferencesView: View {
           }.disabled(store.sessionExpired)
         }
         Section {
-          HStack {
-            VStack(alignment: .leading, spacing: 4) {
-              Text("Require \(biometricGate.biometryLabel)")
-              Text("Protects Passwords & logins, vault unlock prompts, and sensitive approvals on this device.")
-                .font(.caption).foregroundStyle(.secondary)
-            }
-            Spacer(minLength: 8)
-            Toggle("Require \(biometricGate.biometryLabel)", isOn: Binding(
-              get: { biometricGate.isEnabled(for: store.scope) },
-              set: { next in toggleBiometricLock(next) }
-            ))
-            .labelsHidden().fixedSize().disabled(securityBusy || store.scope == nil)
-            .accessibilityIdentifier("biometricLockToggle")
-          }
-          HStack {
-            VStack(alignment: .leading, spacing: 4) {
-              Text("Allow Shortcuts to send messages")
-              Text("Lets iOS Shortcuts automations send messages directly to an assistant (up to 4,000 characters).")
-                .font(.caption).foregroundStyle(.secondary)
-            }
-            Spacer(minLength: 8)
-            Toggle("Allow Shortcuts to send messages", isOn: Binding(
-              get: { shortcutSendEnabled },
-              set: { next in
-                shortcutSendEnabled = next
-                ShortcutSendPolicy.setEnabled(next, for: store.scope)
-              }
-            ))
-            .labelsHidden().fixedSize().disabled(store.scope == nil)
-            .accessibilityIdentifier("shortcutSendToggle")
-          }
+          SettingsSwitchRow(title: "Require \(biometricGate.biometryLabel)",
+            detail: "Protects Passwords & logins, vault unlock prompts, and sensitive approvals on this device.",
+            isOn: Binding(get: { biometricGate.isEnabled(for: store.scope) }, set: { next in toggleBiometricLock(next) }),
+            identifier: "biometricLockToggle", disabled: securityBusy || store.scope == nil)
+          SettingsSwitchRow(title: "Allow Shortcuts to send messages",
+            detail: "Lets iOS Shortcuts automations send messages directly to an assistant (up to 4,000 characters).",
+            isOn: Binding(get: { shortcutSendEnabled }, set: { next in
+              shortcutSendEnabled = next
+              ShortcutSendPolicy.setEnabled(next, for: store.scope)
+            }),
+            identifier: "shortcutSendToggle", disabled: store.scope == nil)
           if criticalAlarms.isSupported {
-            HStack {
-              VStack(alignment: .leading, spacing: 4) {
-                Text("Critical alert alarms")
-                Text("Allow AlarmKit escalation for routines or waiting alerts you explicitly mark as alarm-worthy.")
-                  .font(.caption).foregroundStyle(.secondary)
-              }
-              Spacer(minLength: 8)
-              Toggle("Critical alert alarms", isOn: Binding(
-                get: { criticalAlarms.isEnabled(for: store.scope) },
-                set: { next in toggleCriticalAlarms(next) }
-              ))
-              .labelsHidden().fixedSize().disabled(securityBusy || store.scope == nil)
-              .accessibilityIdentifier("criticalAlarmsToggle")
-            }
+            SettingsSwitchRow(title: "Critical alert alarms",
+              detail: "Allow AlarmKit escalation for routines or waiting alerts you explicitly mark as alarm-worthy.",
+              isOn: Binding(get: { criticalAlarms.isEnabled(for: store.scope) }, set: { next in toggleCriticalAlarms(next) }),
+              identifier: "criticalAlarmsToggle", disabled: securityBusy || store.scope == nil)
           }
           if let securityError {
             Text(securityError).font(.footnote).foregroundStyle(Palette.danger)
@@ -259,11 +224,11 @@ struct PreferencesView: View {
         #endif
         .toolbar {
           ToolbarItem(placement: .cancellationAction) { Button("Close") { if saveFailed { discardConfirm = true } else { closeSheet() } } }
-          ToolbarItem(placement: .status) {
-            if saving { ProgressView("Saving…") }
-            else if saveFailed { Text("Settings not saved").foregroundStyle(Palette.danger) }
-          }
         }
+        // Always present in the navigation bar, so saving never adds or removes a bottom bar
+        // and the form never jumps under the person's finger. Bare so iOS 26 does not wrap an
+        // idle empty slot in a floating Liquid Glass capsule.
+        .bareToolbarItem(.topBarTrailing) { SaveStatusIndicator(saving: saving, failed: saveFailed) }
         .onAppear {
           form.load(store)
           shortcutSendEnabled = ShortcutSendPolicy.isEnabled(for: store.scope)
@@ -524,3 +489,52 @@ struct PreferencesView: View {
     }
   }
 #endif
+
+/// A settings switch with a line of detail. Tapping the words flips it as the switch does, and
+/// VoiceOver hears one control: the title, then the detail as its hint. The switch itself keeps
+/// its own small frame, as SwiftUI does not pass taps on a Toggle's label through in a list.
+struct SettingsSwitchRow: View {
+  var title: String
+  var detail: String
+  @Binding var isOn: Bool
+  var identifier: String
+  var disabled = false
+  @Environment(\.isEnabled) private var enabled
+  var body: some View {
+    HStack {
+      VStack(alignment: .leading, spacing: 4) {
+        Text(title)
+        Text(detail).font(.caption).foregroundStyle(.secondary)
+      }
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .contentShape(Rectangle())
+      .onTapGesture { if enabled && !disabled { isOn.toggle() } }
+      .accessibilityHidden(true)
+      Toggle(title, isOn: $isOn)
+        .labelsHidden().fixedSize().disabled(disabled)
+        .accessibilityHint(detail)
+        .accessibilityIdentifier(identifier)
+    }
+  }
+}
+
+/// The save state in the navigation bar: a spinner while saving, a warning when a save failed, and
+/// nothing otherwise, at a fixed size so the bar never reflows.
+struct SaveStatusIndicator: View {
+  var saving: Bool
+  var failed: Bool
+  var body: some View {
+    ZStack {
+      if saving {
+        ProgressView().controlSize(.small)
+      } else if failed {
+        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Palette.danger)
+      }
+    }
+    .frame(width: 28, height: 28)
+    .accessibilityElement(children: .ignore)
+    .accessibilityLabel(saving ? "Saving…" : failed ? "Settings not saved" : "")
+    .accessibilityHidden(!saving && !failed)
+    .accessibilityIdentifier("settingsSaveStatus")
+  }
+}

@@ -20,13 +20,14 @@ final class AppStore: NSObject, ASWebAuthenticationPresentationContextProviding 
       api?.onNetworkChanged = { [weak self] in
         self?.handleNetworkPathChanged()
       }
+      if api !== oldValue { voiceRecordingURLs = [:] }
       updateScope()
     }
   }
   var bootstrap: Bootstrap? {
     didSet {
       updateScope(); appliedBootstrapTag = nil; publishWidgetSnapshot(); updateEcho(); scheduleAdditions()
-      updateActivity(); noteRead([followedBotId])
+      updateActivity(); updateConversationSummary(); noteRead([followedBotId])
     }
   }
   /// The signed-in account on this server, kept apart from `bootstrap` so views keyed by the
@@ -51,6 +52,7 @@ final class AppStore: NSObject, ASWebAuthenticationPresentationContextProviding 
     let next = bootstrap.flatMap { boot in api.map { Self.scope(server: $0.baseURL, userId: boot.user.id) } }
     guard next != scope else { return }
     scope = next
+    voiceRecordingURLs = [:]
     // Another account's rooms never show.
     groupCatalog = nil
     accountUsage = nil
@@ -61,14 +63,22 @@ final class AppStore: NSObject, ASWebAuthenticationPresentationContextProviding 
     additions = savedAdditions()
   }
   /// The App Group snapshot widgets read. Tests point it elsewhere or turn it off.
-  @ObservationIgnored var widgetSnapshotURL: URL? = WidgetSnapshotStore.defaultURL
+  @ObservationIgnored var widgetSnapshotURL: URL? = WidgetSnapshotStore.defaultURL {
+    didSet { publishedSurfaces = PublishedSurfaces() }
+  }
   /// Assistants in Spotlight, kept in step with the snapshot. Unit tests leave the system index alone.
-  @ObservationIgnored var spotlight: AssistantSpotlight? = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil ? .system : nil
+  @ObservationIgnored var spotlight: AssistantSpotlight? = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil ? .system : nil {
+    didSet { publishedSurfaces.spotlight = nil }
+  }
   /// Assistant pictures for notifications in the App Group. Unit tests leave the App Group alone.
-  @ObservationIgnored var senderAvatars: SenderAvatars? = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil ? SenderAvatars(root: NotificationSenders.root) : nil
+  @ObservationIgnored var senderAvatars: SenderAvatars? = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil ? SenderAvatars(root: NotificationSenders.root) : nil {
+    didSet { publishedSurfaces.avatars = nil }
+  }
   /// Conversation prefetch cache in the App Group shared with the notification service extension.
   /// Unit tests leave the real App Group alone and inject a temporary directory.
-  @ObservationIgnored var prefetchRoot: URL? = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil ? NotificationPrefetchStore.root : nil
+  @ObservationIgnored var prefetchRoot: URL? = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil ? NotificationPrefetchStore.root : nil {
+    didSet { publishedSurfaces.prefetch = nil }
+  }
   /// Invoked when cold launch restores a cached bootstrap so a pending notification tap can open
   /// its chat immediately in parallel with the live bootstrap read. Returns the navigation task
   /// when a pending navigation took over, or `nil` when nothing was pending.
@@ -88,16 +98,75 @@ final class AppStore: NSObject, ASWebAuthenticationPresentationContextProviding 
   var searchFocusPending = false
   var conversation: Conversation? {
     didSet {
-      appliedConversationTag = nil
-      if conversation != oldValue {
-        cachedArtifacts = nil; updateEcho(conversationChanged: true); updateActivity(); updateRetryChecks()
+      // A caller that already compared the two says so, so a streamed reply is compared once, not twice.
+      let changed = conversationChangeChecked || conversation != oldValue
+      conversationChangeChecked = false
+      invalidateConversationTag(conversation?.botId)
+      guard changed else { return }
+      if let oldValue, let conversation, Self.onlyLiveReplyGrew(from: oldValue, to: conversation) {
+        // Only the streamed reply's words grew: files, revisions, activity, requests and the last
+        // visible message are as they were, so only the transcript is laid out again.
+        updateEcho(conversationChanged: true, liveReplyOnly: true)
+        return
       }
+      cachedArtifacts = nil; updateConversationSummary(); updateEcho(conversationChanged: true); updateActivity(); updateRetryChecks()
     }
+  }
+  /// Set just before assigning `conversation` by a caller that has already checked the value differs.
+  @ObservationIgnored var conversationChangeChecked = false
+  /// What the composer, the status dock and the badge read of the open conversation, so a streamed
+  /// reply growing word by word renders none of them. Each changes only when its value does.
+  private(set) var waitingPlaceholder: String? = nil
+  private(set) var pendingDecisionCount: Int = 0
+  private(set) var lastVisibleMessageId: String? = nil
+  func updateConversationSummary() {
+    let placeholder = WaitingInput.placeholder(conversation, userId: bootstrap?.user.id)
+    if placeholder != waitingPlaceholder { waitingPlaceholder = placeholder }
+    let decisions = (conversation?.attention?.count ?? 0) + (conversation?.confirmations?.count ?? 0)
+    if decisions != pendingDecisionCount { pendingDecisionCount = decisions }
+    // From the end, so a long transcript is not filtered whole for its last row.
+    let last = conversation?.messages.last(where: { $0.isConversationVisible && !$0.isProgressLine })?.id
+    if last != lastVisibleMessageId { lastVisibleMessageId = last }
+  }
+  /// Whether `next` differs from `previous` only by the streamed reply growing: the same saved
+  /// messages, files, tools, activity, requests and draft, and the same assistant `-inflight` row,
+  /// already showing words, with more words or reasoning. Nothing derived from the conversation but
+  /// its transcript can change then: reply file chips and email revisions attribute by message, and
+  /// a row that already has words keeps its place, visibility and origin as it grows.
+  nonisolated static func onlyLiveReplyGrew(from previous: Conversation, to next: Conversation) -> Bool {
+    guard let old = previous.messages.last, let new = next.messages.last, old.id == new.id,
+      old.id.hasSuffix("-inflight"), old.role == "assistant", previous.messages.count == next.messages.count,
+      new.text.utf8.starts(with: old.text.utf8),
+      (new.reasoning ?? "").utf8.starts(with: (old.reasoning ?? "").utf8),
+      old.text.unicodeScalars.contains(where: { !CharacterSet.whitespacesAndNewlines.contains($0) })
+    else { return false }
+    var oldRow = old, newRow = new
+    oldRow.text = ""; newRow.text = ""; oldRow.reasoning = nil; newRow.reasoning = nil
+    guard oldRow == newRow, previous.messages.dropLast().elementsEqual(next.messages.dropLast()) else { return false }
+    // Everything else, compared without the messages, which share storage with the originals.
+    var before = previous, after = next
+    before.messages = []; after.messages = []
+    return before == after
   }
   /// The ETags of the bootstrap and conversation bodies last applied. A poll answering with the
   /// same body skips decoding and applying it. Any other change to the value forgets its tag.
   @ObservationIgnored var appliedBootstrapTag: String?
-  @ObservationIgnored var appliedConversationTag: String?
+  /// Per assistant, the ETag of the conversation body its cached copy was last applied from, so
+  /// returning to a chat read moments ago decodes nothing when the server answers with the same
+  /// body. Any other change to that chat's shown or cached copy forgets its tag.
+  @ObservationIgnored var appliedConversationTags: [String: String] = [:]
+  func invalidateConversationTag(_ botId: String?) {
+    if let botId, appliedConversationTags[botId] != nil { appliedConversationTags[botId] = nil }
+  }
+  /// The open chat's entry in `appliedConversationTags`. Setting it nil makes that chat's next read
+  /// decode and apply in full, as returning to a chat that was not read while away does.
+  var appliedConversationTag: String? {
+    get { selectedBotId.flatMap { appliedConversationTags[$0] } }
+    set {
+      guard let id = selectedBotId else { return }
+      appliedConversationTags[id] = newValue
+    }
+  }
   /// The open conversation as shown: with the echo of a message still on its way at its end.
   private(set) var transcript: Conversation?
   /// The transcript grouped into turns, computed once per change instead of on every render.
@@ -261,6 +330,7 @@ final class AppStore: NSObject, ASWebAuthenticationPresentationContextProviding 
   override init() {
     super.init()
     uploads.store = self
+    observeMemoryWarnings()
     if Self.shouldHydrateBootSnapshotOnInit {
       hydrateBootSnapshotSynchronously()
     }
@@ -282,9 +352,20 @@ final class AppStore: NSObject, ASWebAuthenticationPresentationContextProviding 
     if let makeClient { self.makeClient = makeClient }
     if let date { self.date = date }
     uploads.store = self
+    observeMemoryWarnings()
     if hydrateBootSnapshot {
       hydrateBootSnapshotSynchronously()
     }
+  }
+  /// A selector observer, which NotificationCenter drops when the store goes, unlike a block one.
+  private func observeMemoryWarnings() {
+    NotificationCenter.default.addObserver(
+      self, selector: #selector(receivedMemoryWarning), name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
+  }
+  /// Bodies kept only to answer a `304` can be read again; under memory pressure they go first.
+  @objc private func receivedMemoryWarning() {
+    api?.purgeConditionalCache()
+    voiceRecordingURLs = [:]
   }
   var appUnavailable = false { didSet { updateActivity() } }
   /// The open chat whose latest conversation read failed. A fact at once, so actions that need the
@@ -397,13 +478,25 @@ final class AppStore: NSObject, ASWebAuthenticationPresentationContextProviding 
   @ObservationIgnored var pollTask: Task<Void, Never>?
   /// Latest live reply patch, retained across overlapping conversation reads. A read applied with
   /// a patch since dropped must apply again, even if the server's body is unchanged.
-  @ObservationIgnored var latestInflight: Inflight? { didSet { appliedConversationTag = nil } }
+  /// Changing it forgets the tag of the chat it overlays, before and after: that chat's shown copy
+  /// carries the patch. Other chats' tags stay, so returning to one still skips its decode.
+  @ObservationIgnored var latestInflight: Inflight? {
+    didSet { invalidateConversationTag(oldValue?.botId); invalidateConversationTag(latestInflight?.botId) }
+  }
+  /// Live reply growth applied to `latestInflight` but not yet shown; see `showLive`.
+  @ObservationIgnored var liveFlush: Task<Void, Never>?
+  /// How long streamed reply growth gathers before it renders: about two frames at 60 Hz.
+  @ObservationIgnored var liveCoalescing: Duration = .milliseconds(33)
   /// Latest `?inflight=3` turn event for the open chat, until a conversation read as new as it
   /// arrives. Overlaid onto older overlapping reads so they cannot undo it.
-  @ObservationIgnored var heldTurn: TurnEvent? { didSet { appliedConversationTag = nil } }
+  @ObservationIgnored var heldTurn: TurnEvent? {
+    didSet { invalidateConversationTag(oldValue?.botId); invalidateConversationTag(heldTurn?.botId) }
+  }
   /// A turn event from another server process than `conversationBoot`, waiting for a read asked
   /// after it to decide which process the view shows.
-  @ObservationIgnored var pendingTurn: PendingTurn? { didSet { appliedConversationTag = nil } }
+  @ObservationIgnored var pendingTurn: PendingTurn? {
+    didSet { invalidateConversationTag(oldValue?.turn.botId); invalidateConversationTag(pendingTurn?.turn.botId) }
+  }
   /// The server process (`boot` of `Conversation.version`) the open chat currently shows.
   @ObservationIgnored var conversationBoot: String?
   /// Monotonic counter of conversation reads asked (including coalesced refreshes), used to decide
@@ -431,6 +524,16 @@ final class AppStore: NSObject, ASWebAuthenticationPresentationContextProviding 
   @ObservationIgnored var conversationRefreshing = false
   /// True when Frame 0 was hydrated synchronously from `BootSnapshot` during `AppStore.init`.
   @ObservationIgnored var bootSnapshotHydrated = false
+  /// Set only while `hydrateBootSnapshotSynchronously` runs: Frame 0 paints a saved roster, which
+  /// widgets, Watch, Spotlight and Quick Actions already show, so nothing is published for it.
+  @ObservationIgnored var hydratingBootSnapshot = false
+  /// Set when the app went to the background since the last `resume()`, which then rotates the
+  /// connection pool; a trip to `.inactive` alone keeps it.
+  @ObservationIgnored var leftForBackground = false
+  /// What each system surface was last given; see `publishWidgetSnapshot`.
+  @ObservationIgnored var publishedSurfaces = PublishedSurfaces()
+  /// The routine read `refreshRoutinesForAlarms` is waiting on, shared by asks for the same sign-in.
+  @ObservationIgnored var routineAlarmRefresh: (scope: String, api: APIClient, task: Task<Void, Never>)?
   @ObservationIgnored var bootstrapRefreshing = false
   @ObservationIgnored var bootstrapRefreshTask: Task<Void, Never>?
   @ObservationIgnored var bootstrapRefreshStartedAt: ContinuousClock.Instant?
@@ -472,6 +575,10 @@ final class AppStore: NSObject, ASWebAuthenticationPresentationContextProviding 
     set { offlineWriter.delay = newValue }
   }
   @ObservationIgnored var conversationCapturedAt: [String: Date] = [:]
+  /// Each assistant's recording file, which the composer asks for on every render: a SHA-256 and two
+  /// path joins each time otherwise. Keyed by account, server and assistant, and checked against the
+  /// sign-in it was made for, since the path names it.
+  @ObservationIgnored var voiceRecordingURLs: [String: (token: String?, url: URL)] = [:]
   @ObservationIgnored var recentChats: [String] = []
   var cachedChats: Set<String> = [] { didSet { updateActivity() } }
   @ObservationIgnored var generation = UUID()
@@ -685,7 +792,8 @@ final class AppStore: NSObject, ASWebAuthenticationPresentationContextProviding 
 
   /// Follows each assistant's submissions and keeps each echo until the runtime's copy replaces it.
   /// Every input it reads calls it when it changes.
-  func updateEcho(conversationChanged: Bool = false) {
+  /// `liveReplyOnly` says only the streamed reply's words grew, which moves no file chip or revision.
+  func updateEcho(conversationChanged: Bool = false, liveReplyOnly: Bool = false) {
     let now = Date()
     // Only a conversation on screen is kept current, so only it can retire an echo or anchor one.
     let current = followedBotId == nil ? nil : conversation
@@ -703,8 +811,11 @@ final class AppStore: NSObject, ASWebAuthenticationPresentationContextProviding 
     if changed || conversationChanged {
       transcript = SentEcho.transcript(conversation, echoes)
       turns = transcript?.presentationTurns ?? []
-      refreshReplyFiles()
-      draftRevisions = DraftDiff.revisions(transcript?.messages ?? [])
+      if changed || !liveReplyOnly {
+        refreshReplyFiles()
+        let revisions = DraftDiff.revisions(transcript?.messages ?? [])
+        if revisions != draftRevisions { draftRevisions = revisions }
+      }
     }
     // An accepted message that never shows is checked again once its patience runs out. Only the
     // open conversation can retire one, so another assistant's echo waits for its return.

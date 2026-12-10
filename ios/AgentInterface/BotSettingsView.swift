@@ -437,8 +437,10 @@ struct BotSettingsView: View {
     do {
       let detail: Bot = try await api.get("/bots/\(APIClient.component(bot.id))")
       guard !Task.isCancelled, currentClientId == clientId else { return }
-      form = loadedForm(detail)
-      savedForm = form
+      // A reload, such as after the client changes, keeps whatever the person has already edited.
+      let merged = SettingsDetailMerge.apply(loaded: loadedForm(detail), form: form, saved: savedForm)
+      form = merged.form
+      savedForm = merged.saved
       availableMcpServers = detail.availableMcpServers ?? []
       detailState = .loaded(clientId)
     } catch is CancellationError {
@@ -449,6 +451,39 @@ struct BotSettingsView: View {
       }
     }
   }
+}
+
+/// How a freshly read assistant meets the form on screen. Untouched, the form becomes what was read.
+/// Edited, the read becomes the saved copy and each field the person changed keeps their value, so
+/// a late or repeated read never wipes an edit and saving still sends only what they changed.
+enum SettingsDetailMerge {
+  static func apply(loaded: BotInput, form: BotInput, saved: BotInput) -> (form: BotInput, saved: BotInput) {
+    guard form != saved else { return (loaded, loaded) }
+    return (form.rebased(from: saved, onto: loaded), loaded)
+  }
+}
+
+extension BotInput {
+  /// `loaded`, with every field that differs between `self` and `base` taken from `self`.
+  /// `SecondarySurfacesUXTests` counts BotInput's fields, so a new one cannot be left out here.
+  func rebased(from base: BotInput, onto loaded: BotInput) -> BotInput {
+    var result = loaded
+    if confirmModel != base.confirmModel { result.confirmModel = confirmModel }
+    if name != base.name { result.name = name }
+    if description != base.description { result.description = description }
+    if instructions != base.instructions { result.instructions = instructions }
+    if model != base.model { result.model = model }
+    if provider != base.provider { result.provider = provider }
+    if enabledMcpServers != base.enabledMcpServers { result.enabledMcpServers = enabledMcpServers }
+    if shared != base.shared { result.shared = shared }
+    if confirmPrivate != base.confirmPrivate { result.confirmPrivate = confirmPrivate }
+    if confirmMainCleared != base.confirmMainCleared { result.confirmMainCleared = confirmMainCleared }
+    if harness != base.harness { result.harness = harness }
+    if credentialId != base.credentialId { result.credentialId = credentialId }
+    return result
+  }
+  /// The fields `rebased(from:onto:)` carries over.
+  static let rebasedFieldCount = 12
 }
 
 enum SettingsConfirmation: Identifiable {

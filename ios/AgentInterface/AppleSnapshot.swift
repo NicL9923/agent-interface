@@ -81,34 +81,68 @@ enum AppleSnapshotDates {
       return a.list.localizedStandardCompare(b.list) == .orderedAscending
     }.map(\.reminder)
   }
-  private static func formatter(zone: TimeZone, locale: Locale, time: DateFormatter.Style) -> DateFormatter {
-    let formatter = DateFormatter()
-    formatter.locale = locale
-    formatter.timeZone = zone
-    formatter.dateStyle = .medium
-    formatter.timeStyle = time
-    return formatter
-  }
   static func dayLine(_ date: Date, zone: TimeZone, locale: Locale = .autoupdatingCurrent) -> String {
-    formatter(zone: zone, locale: locale, time: .none).string(from: date)
+    formatters.string(date, zone: zone, locale: locale, time: .none)
   }
   static func instantLine(_ date: Date, zone: TimeZone, locale: Locale = .autoupdatingCurrent) -> String {
-    formatter(zone: zone, locale: locale, time: .short).string(from: date)
+    formatters.string(date, zone: zone, locale: locale, time: .short)
   }
   static func eventLine(_ event: AppleSnapshotEvent, zone: TimeZone, locale: Locale = .autoupdatingCurrent) -> String {
-    let formatter = DateIntervalFormatter()
-    formatter.locale = locale
-    formatter.timeZone = zone
-    formatter.dateStyle = .medium
-    formatter.timeStyle = event.allDay ? .none : .short
     if event.allDay {
       let clock = calendar(zone)
       let start = clock.startOfDay(for: event.start)
       let last = clock.startOfDay(for: event.end.addingTimeInterval(-1))
       if start == last { return "All day · \(dayLine(start, zone: zone, locale: locale))" }
-      return "All day · \(formatter.string(from: start, to: last))"
+      return "All day · \(formatters.interval(from: start, to: last, zone: zone, locale: locale, time: .none))"
     }
-    return formatter.string(from: event.start, to: event.end)
+    return formatters.interval(from: event.start, to: event.end, zone: zone, locale: locale, time: .short)
+  }
+  /// A snapshot preview formats a line per event and reminder; each formatter is built once per
+  /// zone, locale and style, like `When`'s.
+  static let formatters = Formatters()
+  final class Formatters: @unchecked Sendable {
+    private let lock = NSLock()
+    private var dates: [String: DateFormatter] = [:]
+    private var intervals: [String: DateIntervalFormatter] = [:]
+    init() {
+      // A changed 12/24-hour setting or region keeps the locale identifier, so start over.
+      NotificationCenter.default.addObserver(forName: NSLocale.currentLocaleDidChangeNotification, object: nil, queue: nil) { [weak self] _ in
+        self?.clear()
+      }
+    }
+    /// How many formatters are kept; tests check that lines reuse them.
+    var count: Int { lock.withLock { dates.count + intervals.count } }
+    func clear() { lock.withLock { dates.removeAll(); intervals.removeAll() } }
+    private static func key(_ zone: TimeZone, _ locale: Locale, _ time: UInt) -> String {
+      "\(zone.identifier)|\(locale.identifier)|\(locale.hourCycle)|\(time)"
+    }
+    /// Formats under the lock: a formatter is configured once and only used here.
+    func string(_ date: Date, zone: TimeZone, locale: Locale, time: DateFormatter.Style) -> String {
+      let key = Self.key(zone, locale, time.rawValue)
+      lock.lock()
+      defer { lock.unlock() }
+      if let cached = dates[key] { return cached.string(from: date) }
+      let formatter = DateFormatter()
+      formatter.locale = locale
+      formatter.timeZone = zone
+      formatter.dateStyle = .medium
+      formatter.timeStyle = time
+      dates[key] = formatter
+      return formatter.string(from: date)
+    }
+    func interval(from start: Date, to end: Date, zone: TimeZone, locale: Locale, time: DateIntervalFormatter.Style) -> String {
+      let key = Self.key(zone, locale, time.rawValue)
+      lock.lock()
+      defer { lock.unlock() }
+      if let cached = intervals[key] { return cached.string(from: start, to: end) }
+      let formatter = DateIntervalFormatter()
+      formatter.locale = locale
+      formatter.timeZone = zone
+      formatter.dateStyle = .medium
+      formatter.timeStyle = time
+      intervals[key] = formatter
+      return formatter.string(from: start, to: end)
+    }
   }
   static func reminderLine(_ reminder: AppleSnapshotReminder, zone: TimeZone, locale: Locale = .autoupdatingCurrent) -> String {
     if let due = reminder.due { return "Due \(instantLine(due, zone: zone, locale: locale))" }

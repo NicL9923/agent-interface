@@ -130,7 +130,13 @@ struct TodayView: View {
   @Environment(\.colorScheme) private var scheme
   @State private var value: TodayOverview?
   @State private var error: String?
-  @State private var busy = false
+  /// A refresh the person asked for. Each action below has its own flag, so one item working never
+  /// greys out the rest of Today.
+  @State private var refreshing = false
+  @State private var busyProposals: Set<String> = []
+  @State private var busyTasks: Set<String> = []
+  @State private var markingCaughtUp = false
+  @State private var briefExpanded = false
   @State private var loadId = UUID()
   /// The ETag of the overview shown, so an unchanged poll skips decoding it again.
   @State private var applied: String?
@@ -149,7 +155,7 @@ struct TodayView: View {
         }.listRowBackground(Color.clear)
       }
       if value == nil && error == nil {
-        Section { ProgressView("Checking your assistants…") }.listRowBackground(Color.clear)
+        Section { TodayLoadingPlaceholder() }.listRowBackground(Color.clear)
       }
       if let value {
         Section {
@@ -170,9 +176,25 @@ struct TodayView: View {
                 Spacer()
                 Text(When.format(brief.createdAt, inline: true)).font(.caption).foregroundStyle(Palette.muted)
               }
-              Text(brief.text).font(.subheadline).lineLimit(10)
-              Button("Open conversation") { open(brief.botId) }
-                .font(.footnote.weight(.medium)).tint(Palette.accent)
+              let long = TodayBrief.isLong(brief.text)
+              MarkdownView(text: brief.text).font(.subheadline)
+                .frame(maxHeight: long && !briefExpanded ? TodayBrief.collapsedHeight : nil, alignment: .top)
+                .clipped()
+                .overlay(alignment: .bottom) {
+                  if long && !briefExpanded {
+                    LinearGradient(colors: [Palette.raised(scheme).opacity(0), Palette.raised(scheme)], startPoint: .top, endPoint: .bottom)
+                      .frame(height: 36).allowsHitTesting(false).accessibilityHidden(true)
+                  }
+                }
+              HStack(spacing: 16) {
+                if long {
+                  Button(briefExpanded ? "Show less" : "Show more") { briefExpanded.toggle() }
+                    .font(.footnote.weight(.medium)).tint(Palette.accent)
+                    .accessibilityHint(briefExpanded ? "Shortens the morning brief" : "Shows the whole morning brief")
+                }
+                Button("Open conversation") { open(brief.botId) }
+                  .font(.footnote.weight(.medium)).tint(Palette.accent)
+              }.buttonStyle(.borderless)
             }.padding(.vertical, 4)
           } header: { sectionTitle("Morning brief") }
             .listRowBackground(Palette.raised(scheme))
@@ -192,7 +214,6 @@ struct TodayView: View {
                   fields: confirmation.fields?.map { ActionConfirmationField(label: $0.label, value: $0.value) },
                   status: confirmation.status
                 ),
-                disabled: busy,
                 showBotName: true,
                 onOpen: { open($0) },
                 onDone: { applied = nil; Task { await load(manual: true) } },
@@ -217,13 +238,15 @@ struct TodayView: View {
                   Text(proposal.revision.reason).font(.caption).foregroundStyle(Palette.muted)
                 }
                 Text(proposal.revision.next.text).font(.footnote).lineLimit(5)
+                let working = busyProposals.contains(proposal.id)
                 HStack(spacing: 12) {
                   Button("Approve") {
                     Task { await decideProposal(proposal, decision: "approve") }
-                  }.buttonStyle(.accentProminent).disabled(busy)
+                  }.buttonStyle(.accentProminent).disabled(working)
                   Button("Reject", role: .destructive) {
                     Task { await decideProposal(proposal, decision: "reject") }
-                  }.buttonStyle(.bordered).disabled(busy)
+                  }.buttonStyle(.bordered).disabled(working)
+                  if working { ProgressView().controlSize(.small).accessibilityLabel("Saving decision") }
                 }
               }.padding(.vertical, 4).buttonStyle(.borderless)
             }
@@ -246,9 +269,15 @@ struct TodayView: View {
                   Text(summary).font(.caption).foregroundStyle(Palette.muted)
                 }
                 HStack(spacing: 12) {
-                  Button("Mark done") {
+                  let working = busyTasks.contains(task.id)
+                  Button {
                     Task { await completeTask(task.id) }
-                  }.buttonStyle(.bordered).disabled(busy)
+                  } label: {
+                    HStack(spacing: 6) {
+                      if working { ProgressView().controlSize(.small) }
+                      Text("Mark done")
+                    }
+                  }.buttonStyle(.bordered).disabled(working)
                   Button("Open \(task.botName ?? botName(task.botId))") { open(task.botId) }
                     .font(.footnote).tint(Palette.accent)
                 }
@@ -268,9 +297,12 @@ struct TodayView: View {
           if value.hasMore {
             Text("More results are waiting. Mark this page caught up to see them.").font(.caption).foregroundStyle(Palette.muted).fixedSize(horizontal: false, vertical: true)
           }
-          Button(value.hasMore ? "Mark this page caught up" : "Mark caught up") { markCaughtUp(value) }
-            .font(.subheadline.weight(.medium)).tint(Palette.accent)
-            .disabled(busy || !store.connected).accessibilityIdentifier("markTodaySeen")
+          HStack(spacing: 8) {
+            Button(value.hasMore ? "Mark this page caught up" : "Mark caught up") { markCaughtUp(value) }
+              .font(.subheadline.weight(.medium)).tint(Palette.accent)
+              .disabled(markingCaughtUp || !store.connected).accessibilityIdentifier("markTodaySeen")
+            if markingCaughtUp { ProgressView().controlSize(.small).accessibilityLabel("Marking caught up") }
+          }
         } header: {
           VStack(alignment: .leading, spacing: 4) {
             sectionTitle("Since you were away")
@@ -316,7 +348,7 @@ struct TodayView: View {
     .toolbar {
       ToolbarItem(placement: .topBarTrailing) {
         Button("Refresh", systemImage: "arrow.clockwise") { Task { await load(manual: true) } }
-          .labelStyle(.iconOnly).disabled(busy).accessibilityIdentifier("refreshToday")
+          .labelStyle(.iconOnly).disabled(refreshing).accessibilityIdentifier("refreshToday")
       }
     }
     .refreshable { await load(manual: true) }
@@ -377,35 +409,83 @@ struct TodayView: View {
     guard store.scope != nil else { return }
     let id = UUID(); loadId = id
     let since = value == nil ? nil : applied
-    let response: (value: TodayOverview?, etag: String?)? = await store.run(busy: manual ? $busy : nil, error: $error, current: { loadId == id }) {
+    let response: (value: TodayOverview?, etag: String?)? = await store.run(busy: manual ? $refreshing : nil, error: $error, current: { loadId == id }) {
       try await $0.api.changed("/today", since: since)
     }
     guard let response else { return }
     if let overview = response.value { value = overview; applied = response.etag }
     checkedAt = Date(); if error != nil { error = nil }
   }
+  /// Today's error, which also buzzes when an action the person took fails.
+  private var actionError: Binding<String?> {
+    Binding(get: { error }, set: { error = $0; if $0 != nil { store.buzz(.failed) } })
+  }
+  /// One item's in-flight flag inside a set of them.
+  private func flag(_ ids: Binding<Set<String>>, _ id: String) -> Binding<Bool> {
+    Binding(get: { ids.wrappedValue.contains(id) }, set: { if $0 { ids.wrappedValue.insert(id) } else { ids.wrappedValue.remove(id) } })
+  }
   private func markCaughtUp(_ snapshot: TodayOverview) {
-    busy = true
+    guard !markingCaughtUp else { return }
+    markingCaughtUp = true
     Task {
-      let marked: Void? = await store.run(busy: $busy, error: $error) { try await $0.api.markTodaySeen(snapshot) }
-      if marked != nil { await load() }
+      let marked: Void? = await store.run(busy: $markingCaughtUp, error: actionError) { try await $0.api.markTodaySeen(snapshot) }
+      if marked != nil { store.buzz(.decided); await load() }
     }
   }
   private func decideProposal(_ proposal: TodayLearningProposal, decision: String) async {
-    let ok: EmptyResponse? = await store.run(busy: $busy, error: $error) {
+    guard !busyProposals.contains(proposal.id) else { return }
+    busyProposals.insert(proposal.id)
+    let ok: EmptyResponse? = await store.run(busy: flag($busyProposals, proposal.id), error: actionError) {
       try await $0.api.write(
         "/bots/\(APIClient.component(proposal.botId))/learning/proposals/\(APIClient.component(proposal.revision.id))/\(decision)",
         [String: String]()
       )
     }
-    if ok != nil { applied = nil; await load(manual: true) }
+    if ok != nil { store.buzz(.decided); applied = nil; await load(manual: true) }
   }
   private func completeTask(_ taskId: String) async {
     struct Body: Encodable { var status: String }
-    let ok: EmptyResponse? = await store.run(busy: $busy, error: $error) {
+    guard !busyTasks.contains(taskId) else { return }
+    busyTasks.insert(taskId)
+    let ok: EmptyResponse? = await store.run(busy: flag($busyTasks, taskId), error: actionError) {
       try await $0.api.write("/tasks/\(APIClient.component(taskId))", Body(status: "done"), method: "PATCH")
     }
-    if ok != nil { applied = nil; await load(manual: true) }
+    if ok != nil { store.buzz(.decided); applied = nil; await load(manual: true) }
+  }
+}
+
+/// How Today shows a long morning brief: cut to a few lines until the person asks for the rest.
+enum TodayBrief {
+  static let collapsedHeight: CGFloat = 220
+  /// Long enough that the collapsed height would cut it.
+  static func isLong(_ text: String) -> Bool {
+    text.count > 480 || text.split(separator: "\n", omittingEmptySubsequences: false).count > 9
+  }
+}
+
+/// The shape of Today while its first read is on the way, so the page does not jump when it lands.
+struct TodayLoadingPlaceholder: View {
+  var body: some View {
+    VStack(alignment: .leading, spacing: 18) {
+      HStack(spacing: 16) {
+        ForEach(0..<3, id: \.self) { _ in Text("0 at work").font(.subheadline) }
+      }
+      ForEach(0..<3, id: \.self) { _ in
+        HStack(spacing: 12) {
+          Circle().fill(Palette.line).frame(width: 36, height: 36)
+          VStack(alignment: .leading, spacing: 6) {
+            Text("An assistant's latest result").font(.subheadline.weight(.semibold))
+            Text("Assistant · just now").font(.footnote)
+          }
+        }
+      }
+    }
+    .redacted(reason: .placeholder)
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .padding(.vertical, 4)
+    .accessibilityElement(children: .ignore)
+    .accessibilityLabel("Checking your assistants…")
+    .accessibilityIdentifier("todayLoading")
   }
 }
 
@@ -488,6 +568,7 @@ struct ActionConfirmationCardView: View {
           Button("Approve") { Task { await decide("approved") } }
             .buttonStyle(.accentProminent)
             .disabled(busy || disabled)
+          if busy { ProgressView().controlSize(.small).accessibilityLabel("Sending decision") }
           Button("Decline", role: .destructive) { Task { await decide("declined") } }
             .buttonStyle(.bordered)
             .disabled(busy || disabled)
@@ -513,11 +594,12 @@ struct ActionConfirmationCardView: View {
     onError?(nil)
     let ok: Void? = await store.run(
       busy: $busy,
-      error: Binding(get: { cardError }, set: { cardError = $0; onError?($0) })
+      error: Binding(get: { cardError }, set: { cardError = $0; onError?($0); if $0 != nil { store.buzz(.failed) } })
     ) {
       try await $0.api.decideConfirmation(botId: confirmation.botId, id: confirmation.id, decision: decision, note: note)
     }
     guard ok != nil else { return }
+    store.buzz(.decided)
     settled = decision
     SettledRequests.shared.remember(
       botId: confirmation.botId,
@@ -802,12 +884,44 @@ struct SchedulePreview: Decodable {
   /// Full run date and time in the Hermes profile's timezone, which decides when the schedule fires, like the web.
   func label(_ run: String, locale: Locale = .current) -> String {
     guard let date = ServerDate.parse(run) else { return run }
-    let formatter = DateFormatter()
-    formatter.locale = locale
-    formatter.setLocalizedDateFormatFromTemplate("yMdjmmss")
-    if let zone = TimeZone(identifier: timezone) { formatter.timeZone = zone; return formatter.string(from: date) }
-    formatter.timeZone = .gmt
-    return formatter.string(from: date) + " UTC"
+    let zone = TimeZone(identifier: timezone)
+    let formatter = Self.formatters.formatter(locale: locale, zone: zone ?? .gmt)
+    return formatter.string(from: date) + (zone == nil ? " UTC" : "")
+  }
+  /// One formatter per locale and timezone, made once: a preview lists several runs, each redrawn.
+  static let formatters = ScheduleFormatterCache()
+}
+/// `DateFormatter`s for schedule previews, keyed by locale and timezone. Making one is far slower
+/// than using it, and a formatter only formats once configured, so sharing them is safe.
+final class ScheduleFormatterCache: @unchecked Sendable {
+  private let lock = NSLock()
+  private var formatters: [String: DateFormatter] = [:]
+  private nonisolated(unsafe) var observer: NSObjectProtocol?
+  /// Far more than one person meets; past it the cache starts over rather than growing.
+  static let capacity = 16
+  init() {
+    // A changed 12/24-hour setting or region keeps the locale identifier, so start over.
+    observer = NotificationCenter.default.addObserver(forName: NSLocale.currentLocaleDidChangeNotification, object: nil, queue: nil) { [weak self] _ in
+      self?.clear()
+    }
+  }
+  deinit {
+    if let observer { NotificationCenter.default.removeObserver(observer) }
+  }
+  var count: Int { lock.withLock { formatters.count } }
+  func clear() { lock.withLock { formatters.removeAll() } }
+  func formatter(locale: Locale, zone: TimeZone) -> DateFormatter {
+    let key = "\(locale.identifier)|\(locale.hourCycle)|\(zone.identifier)"
+    return lock.withLock {
+      if let cached = formatters[key] { return cached }
+      if formatters.count >= Self.capacity { formatters.removeAll() }
+      let formatter = DateFormatter()
+      formatter.locale = locale
+      formatter.setLocalizedDateFormatFromTemplate("yMdjmmss")
+      formatter.timeZone = zone
+      formatters[key] = formatter
+      return formatter
+    }
   }
 }
 struct RoutineRunReceipt: Codable {

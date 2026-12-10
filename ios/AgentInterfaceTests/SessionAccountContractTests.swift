@@ -222,6 +222,10 @@ import Foundation
         value.conversationRefreshStartedAt = .now
         value.conversationRefreshBotId = "bot"
         value.bootSnapshotHydrated = true
+        value.appliedConversationTags = ["bot": "\"member-one-tag\""]
+        value.voiceRecordingURLs = ["member-one": (token: "one-token", url: FileManager.default.temporaryDirectory.appendingPathComponent("one.m4a"))]
+        value.publishedSurfaces.prefetch = NotificationPrefetchConfig(origin: server.origin.absoluteString, account: marker)
+        value.leftForBackground = true
         value.lastRosterDigest = "member-one-digest"
         value.streamPingInterval = .seconds(10)
         value.unconfirmedDepartures = ["gone": Bot(id: "gone", name: "Gone", model: "m", shared: true, activity: .idle)]
@@ -268,7 +272,7 @@ import Foundation
     private static let knownState = Set("""
         accountUsage accountUsageGeneration accountUsageReadAt active activity activityHeld activityRowShown additions
         additionsAgain additionsDrain announce announcedRecoveries announcements api appOutage appUnavailable
-        appliedBootstrapRead appliedBootstrapTag appliedConversationRead appliedConversationTag attentionScrollRequest
+        appliedBootstrapRead appliedBootstrapTag appliedConversationRead appliedConversationTags attentionScrollRequest
         authConfig authSession awaitingDesktopCleanup bootSnapshotHydrated bootstrap bootstrapAnswered bootstrapReads
         bootstrapRefreshStartedAt bootstrapRefreshedAt bootstrapRefreshing bot
         cachedArtifacts cachedChats canSend chatCovers chatOutage chatReadAt chatReadFailed commandCount computerEpoch
@@ -294,6 +298,8 @@ import Foundation
         selectedBotId selectionGeneration selections senderAvatars sending sendingRequests sessionExpired signingIn
         spotlight staleRosterSince stayHome streamHeardAt streamPingInterval submissionChecks suspended todayRequest transcript turns
         draftRetryTasks preferencesEditEpoch preferencesSync submissions unconfirmedDepartures uploads viewingBotId widgetSnapshotURL windowGeneration uploads.items
+        waitingPlaceholder pendingDecisionCount lastVisibleMessageId voiceRecordingURLs conversationChangeChecked liveCoalescing liveFlush
+        hydratingBootSnapshot leftForBackground publishedSurfaces routineAlarmRefresh
         """.split(whereSeparator: \.isWhitespace).map(String.init))
     /// Each stored property of the store as text. Tasks and closures are handles, not state. Identities, clocks
     /// and dates differ between any two stores, so for those only whether one is set counts.

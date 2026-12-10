@@ -79,9 +79,14 @@ struct DiscoveryView: View {
   @State private var tab = "search"
   @State private var query = ""
   @State private var hits: [SearchHit] = []
+  /// Each hit's snippet with its matches marked, parsed once when the hits arrive.
+  @State private var snippets: [String: AttributedString] = [:]
   @State private var saved: [SavedItem] = []
   @State private var overview: AutomationOverview?
+  /// The history page last opened. It stays while the pushed page animates away.
   @State private var page: HistoryPage?
+  /// Whether the history page is pushed.
+  @State private var historyShown = false
   @State private var error: String?
   @State private var notice: String?
   @State private var busy = false
@@ -106,59 +111,71 @@ struct DiscoveryView: View {
     #endif
   }
   var body: some View {
-    ScrollViewReader { proxy in
-      list.onChange(of: scrollRequest) { _, _ in
-        guard let savedMessage else { return }
-        Task { @MainActor in withAnimation { proxy.scrollTo(savedMessage, anchor: .top) } }
-      }
-    }
-    .onAppear(perform: focusSearchIfAsked).onChange(of: store.searchFocusPending) { _, _ in focusSearchIfAsked() }
-    .onAppear(perform: openSavedIfAsked).onChange(of: store.savedRequest) { _, _ in openSavedIfAsked() }
+    // On iPad the split view's detail column has no navigation stack of its own, so this view brings
+    // one; on iPhone it is already pushed onto the home stack, and a second stack would nest.
+    if UIDevice.current.userInterfaceIdiom == .phone { root } else { NavigationStack { root } }
+  }
+  private var root: some View {
+    list
+      // A conversation opens as a pushed page: the edge swipe goes back, and the results keep
+      // their scroll position underneath.
+      .navigationDestination(isPresented: $historyShown) { historyPage }
+      .onChange(of: historyShown) { _, shown in if !shown { closeHistory() } }
+      .onAppear(perform: focusSearchIfAsked).onChange(of: store.searchFocusPending) { _, _ in focusSearchIfAsked() }
+      .onAppear(perform: openSavedIfAsked).onChange(of: store.savedRequest) { _, _ in openSavedIfAsked() }
   }
   private func openSavedIfAsked() {
     guard store.savedRequest != nil else { return }
     store.savedRequest = nil
     tab = "saved"
-    page = nil
+    historyShown = false
   }
   /// Cmd+F from anywhere opens Search with the keyboard ready.
   private func focusSearchIfAsked() {
     guard store.searchFocusPending else { return }
     store.searchFocusPending = false
     tab = "search"
+    historyShown = false
     Task { @MainActor in searchFocused = true }
+  }
+  /// Leaving a history page forgets it, so a late page cannot open it again.
+  private func closeHistory() {
+    historyRequest = nil; error = nil; notice = nil
+  }
+  /// A small labelled pill with the full 44-point touch target around it.
+  private func pill(_ title: String) -> some View {
+    Text(title).font(.subheadline.weight(.semibold))
+      .padding(.horizontal, 12).padding(.vertical, 6)
+      .background(Palette.accent.opacity(0.14), in: Capsule())
+      .frame(minHeight: 44).contentShape(Rectangle())
+  }
+  private func loadingRow(_ title: String) -> some View {
+    HStack(spacing: 10) {
+      ProgressView()
+      Text(title).foregroundStyle(Palette.muted)
+    }.frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+      .accessibilityElement(children: .combine)
   }
   private var list: some View {
     List {
       Section { Picker("View", selection:$tab) { Text("Search").tag("search"); Text("Saved items").tag("saved"); Text("Automations").tag("automations") }.pickerStyle(.segmented) }
-      if page == nil, let error { Section { ErrorBanner(message:error) } }
-      if let notice { Section { Text(notice) } }
-      if busy { ProgressView() }
-      if let page {
+      if !historyShown, let error { Section { ErrorBanner(message:error) } }
+      if !historyShown, let notice { Section { Text(notice) } }
+      if tab == "search" {
         Section {
-          Text("Read from the server. This view does not change the assistant's active conversation.").font(.footnote).foregroundStyle(Palette.muted)
-          Button(pinned.contains(bookmark(page)) ? "Saved" : "Save conversation") {
-            savePointer(SavedPointer(botId: page.botId, kind: "session", sessionId: page.sessionId, title: knownConversationTitle(page.botId, page.sessionId)))
-          }.buttonStyle(.bordered).tint(Palette.messageMetadata).controlSize(.regular).frame(minHeight: 44).disabled(busy || pinned.contains(bookmark(page)))
-          ForEach(AgentHandoff.runs(page.messages), id: \.[0].id) { run in
-            AgentExchangeGroupView(messages: run, recipient: name(page.botId), botId: page.botId) {
-            ForEach(run) { message in
-            HistoryMessageRow(message: message, recipient: name(page.botId), botId: page.botId, userId: store.bootstrap?.user.id ?? "", saved: savedMessage == message.id,
-              isPinned: pinned.contains(bookmark(page, message.id)),
-              save: message.role == "assistant" && !message.isProgressLine && !message.isInternalActivity ? { saveReply(message, page) } : nil, busy: busy).id(message.id)
-            }
-            }.environment(\.foundMessage, savedMessage)
-          }
-          HStack { Button("Previous page") { Task { await history(page.botId,page.sessionId,max(0,page.offset-100)) } }.disabled(busy || page.offset==0); Spacer(); Button("Next page") { Task { await history(page.botId,page.sessionId,page.offset+100) } }.disabled(busy || !page.hasMore) }
-        }
-      } else if tab == "search" {
-        Section {
-          HStack {
+          HStack(spacing: 4) {
             TextField("Answers, files, or a topic",text:Binding(get:{ query },set:{ query=Self.clip($0) })).submitLabel(.search).onSubmit { Task { await search() } }.accessibilityLabel("Search conversations").focused($searchFocused)
             if searching { ProgressView().controlSize(.small).accessibilityLabel("Searching") }
-            Button("Search") { Task { await search() } }.buttonStyle(.bordered).controlSize(.small)
-              .disabled(Self.trimmed(query).isEmpty || busy).accessibilityIdentifier("nativeSearchSubmit")
+            if !query.isEmpty {
+              Button { query = ""; searchFocused = true } label: {
+                Image(systemName: "xmark.circle.fill").foregroundStyle(Palette.muted)
+                  .frame(width: 44, height: 44).contentShape(Rectangle())
+              }.buttonStyle(.borderless).accessibilityLabel("Clear search").accessibilityIdentifier("clearSearch")
+            }
+            Button { Task { await search() } } label: { pill("Search") }.buttonStyle(.borderless)
+              .disabled(Self.trimmed(query).isEmpty || busy).accessibilityLabel("Search").accessibilityIdentifier("nativeSearchSubmit")
           }
+          if busy && historyRequest != nil && !historyShown { loadingRow("Opening conversation…") }
           let duplicateSessions = Self.duplicateSessionIds(in: hits)
           ForEach(hits) { hit in
             Button { open(hit) } label: {
@@ -166,7 +183,7 @@ struct DiscoveryView: View {
                 VStack(alignment: .leading, spacing: 4) {
                   Text(hit.title).font(.headline).foregroundStyle(Color.primary)
                   Text(searchMeta(hit)).font(.caption).foregroundStyle(Palette.muted)
-                  Text(SearchSnippet.attributed(hit.snippet))
+                  Text(snippets[hit.id] ?? AttributedString(hit.snippet))
                     .lineLimit(4).font(.footnote).foregroundStyle(Palette.muted)
                 }.frame(maxWidth: .infinity, alignment: .leading)
                 Image(systemName: "chevron.right").font(.caption).foregroundStyle(Palette.muted)
@@ -176,7 +193,11 @@ struct DiscoveryView: View {
         } footer: { Text("Searches answers, attachment names and routine previews across your assistants.") }
       } else if tab == "saved" {
         Section {
-          if saved.isEmpty { Text("No saved items yet. Save a conversation from search or an output from routine results.").foregroundStyle(Palette.muted) }
+          if saved.isEmpty {
+            // The empty copy waits for the read, so it never flashes before saved items arrive.
+            if busy { loadingRow("Loading saved items…") }
+            else { Text("No saved items yet. Save a conversation from search or an output from routine results.").foregroundStyle(Palette.muted) }
+          }
           ForEach(saved) { item in
             HStack(spacing: 12) {
               Button {
@@ -195,13 +216,17 @@ struct DiscoveryView: View {
               Button(role: .destructive) { removeSaved(item) } label: { Label("Remove", systemImage: "trash") }.disabled(busy)
             }
           }
+          if busy && !saved.isEmpty { ProgressView().frame(maxWidth: .infinity) }
         } header: { Text("Links to original conversations and routine outputs. Removed originals may be unavailable.").textCase(nil).font(.footnote) }
       } else {
         Section {
-          HStack(alignment:.top,spacing:12) {
+          HStack(alignment:.center,spacing:12) {
             Text("Upcoming work, recent failures, recipients and 30-day usage.").font(.footnote).foregroundStyle(Palette.muted).frame(maxWidth:.infinity,alignment:.leading)
-            Button("Refresh") { Task { await perform { api in overview = try await api.get("/automations") } } }.buttonStyle(.bordered).controlSize(.small).disabled(busy).accessibilityIdentifier("refreshAutomations")
+            Button { Task { await perform { api in overview = try await api.get("/automations") } } } label: { pill("Refresh") }
+              .buttonStyle(.borderless).disabled(busy).accessibilityLabel("Refresh").accessibilityIdentifier("refreshAutomations")
           }
+          if overview == nil && busy { loadingRow("Loading automations…") }
+          else if busy { ProgressView().frame(maxWidth: .infinity) }
           if overview?.routines.isEmpty == true { Text("No routines yet. Create one in assistant settings.") }
           ForEach(overview?.routines ?? []) { row in automationRow(row) }
         }
@@ -213,7 +238,6 @@ struct DiscoveryView: View {
         } header: { Text("Usage over 30 days") } footer: { Text("Recorded main-session usage. Estimates and provider invoices may differ. Auxiliary calls are not included.") }
       }
     }.householdListBackground().viewHeader("Search & saved", "Past answers, saved items and automations")
-      .safeAreaInset(edge: .top, spacing: 0) { if let page { historyToolbar(page) } }
       .onAppear { Task {
         await load()
         #if DEBUG
@@ -222,19 +246,67 @@ struct DiscoveryView: View {
           if let hit = hits.first { await history(hit.botId, hit.sessionId, hit.offset ?? 0, hit.messageId, searchHit: true, title: hit.title) }
         }
         #endif
-      } }.onChange(of:tab) { _,_ in page=nil;historyRequest=nil;Task { await load() } }
+      } }.onChange(of:tab) { _,_ in historyShown=false;historyRequest=nil;Task { await load() } }
       // Results follow typing after a short pause, as on the web; Enter still searches at once.
       // Any change to the query makes a search still on its way stale, typed or submitted.
-      .onChange(of: query) { _, _ in requests.queryChanged(); searching = false }
+      .onChange(of: query) { _, _ in
+        requests.queryChanged(); searching = false
+        // Too short to search: the old results go now, not after the pause.
+        if Self.trimmed(query).count < Self.minimumQuery { clearResults() }
+      }
       .task(id: query) {
-        guard tab == "search", page == nil else { return }
+        guard tab == "search", !historyShown else { return }
         do { try await Task.sleep(for: Self.searchDelay) } catch { return }
         let text = Self.trimmed(query)
-        if text.count < Self.minimumQuery { requests.queryChanged(); searching = false; searchedQuery = ""; hits = []; if notice != nil { notice = nil }; return }
+        if text.count < Self.minimumQuery { requests.queryChanged(); searching = false; clearResults(); return }
         if text != searchedQuery { await search() }
       }
-      .onChange(of:store.scope) { _,_ in loadId=UUID();hits=[];saved=[];pinned=[];overview=nil;page=nil;error=nil;Task { await load() } }
+      .onChange(of:store.scope) { _,_ in loadId=UUID();setHits([]);saved=[];pinned=[];overview=nil;historyShown=false;page=nil;error=nil;Task { await load() } }
       .refreshable { await load() }
+  }
+  /// The read-only history pushed from a search hit or saved item.
+  @ViewBuilder private var historyPage: some View {
+    if let page {
+      ScrollViewReader { proxy in
+        List {
+          if let notice { Section { Text(notice) } }
+          Section {
+            Text("Read from the server. This view does not change the assistant's active conversation.").font(.footnote).foregroundStyle(Palette.muted)
+            Button(pinned.contains(bookmark(page)) ? "Saved" : "Save conversation") {
+              savePointer(SavedPointer(botId: page.botId, kind: "session", sessionId: page.sessionId, title: knownConversationTitle(page.botId, page.sessionId)))
+            }.buttonStyle(.bordered).tint(Palette.messageMetadata).controlSize(.regular).frame(minHeight: 44).disabled(busy || pinned.contains(bookmark(page)))
+            ForEach(AgentHandoff.runs(page.messages), id: \.[0].id) { run in
+              AgentExchangeGroupView(messages: run, recipient: name(page.botId), botId: page.botId) {
+              ForEach(run) { message in
+              HistoryMessageRow(message: message, recipient: name(page.botId), botId: page.botId, userId: store.bootstrap?.user.id ?? "", saved: savedMessage == message.id,
+                isPinned: pinned.contains(bookmark(page, message.id)),
+                save: message.role == "assistant" && !message.isProgressLine && !message.isInternalActivity ? { saveReply(message, page) } : nil, busy: busy).id(message.id)
+              }
+              }.environment(\.foundMessage, savedMessage)
+            }
+            HStack { Button("Previous page") { Task { await history(page.botId,page.sessionId,max(0,page.offset-100)) } }.disabled(busy || page.offset==0); Spacer(); Button("Next page") { Task { await history(page.botId,page.sessionId,page.offset+100) } }.disabled(busy || !page.hasMore) }
+          }
+        }.householdListBackground()
+          .navigationTitle(pageTitle).navigationBarTitleDisplayMode(.inline)
+          .safeAreaInset(edge: .top, spacing: 0) { historyToolbar(page) }
+          // Runs as the page appears and for each later request, so the saved reply is in view.
+          .task(id: scrollRequest) {
+            guard let savedMessage else { return }
+            await Task.yield()
+            withAnimation { proxy.scrollTo(savedMessage, anchor: .top) }
+          }
+      }
+    }
+  }
+  private func setHits(_ next: [SearchHit]) {
+    hits = next
+    // Parsed once as results arrive, not on every redraw while the person types.
+    snippets = Dictionary(next.map { ($0.id, SearchSnippet.attributed($0.snippet)) }, uniquingKeysWith: { first, _ in first })
+  }
+  private func clearResults() {
+    searchedQuery = ""
+    if !hits.isEmpty { setHits([]) }
+    if notice != nil { notice = nil }
   }
   /// The web's search box `maxLength`; the query sent is the trimmed text.
   static let queryLimit = 200
@@ -253,7 +325,7 @@ struct DiscoveryView: View {
         let _: SavedItem = try await api.write("/saved", pointer)
         guard owner == store.scope else { return }
         pinned.insert(key)
-        if page?.botId == pointer.botId, page?.sessionId == session { notice = Self.savedNotice }
+        if historyShown, page?.botId == pointer.botId, page?.sessionId == session { notice = Self.savedNotice }
       }
     }
   }
@@ -286,10 +358,13 @@ struct DiscoveryView: View {
   }
   private func historyToolbar(_ page: HistoryPage) -> some View {
     VStack(alignment: .leading, spacing: 4) {
-      Button { self.page = nil; historyRequest = nil; error = nil; notice = nil } label: { Label("Back to results", systemImage: "chevron.left") }
+      Button { historyShown = false } label: { Label("Back to results", systemImage: "chevron.left") }
         .buttonStyle(.bordered).controlSize(.regular)
       Text(pageTitle).font(.headline).lineLimit(2)
-      Text("\(name(page.botId)) · Read-only history").font(.caption).foregroundStyle(Palette.muted)
+      HStack(spacing: 6) {
+        Text("\(name(page.botId)) · Read-only history").font(.caption).foregroundStyle(Palette.muted)
+        if busy { ProgressView().controlSize(.small).accessibilityLabel("Loading") }
+      }
       if let error { ErrorBanner(message: error) }
     }.frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16).padding(.vertical, 8)
       .background(Palette.surface(scheme)).overlay(alignment: .bottom) { Divider() }
@@ -362,7 +437,7 @@ struct DiscoveryView: View {
       store.handleSessionExpiryIfCurrent(error, client: api, token: startedToken)
       if scope==store.scope && request==loadId { self.error=error.localizedDescription }
     }
-    if scope != store.scope { hits=[];saved=[];pinned=[];overview=nil;page=nil;notice=nil }
+    if scope != store.scope { setHits([]);saved=[];pinned=[];overview=nil;historyShown=false;page=nil;notice=nil }
   }
   private func load() async {
     await perform { api in
@@ -396,7 +471,7 @@ struct DiscoveryView: View {
       let result: SearchResponse = try await api.get("/search?q=\(text.addingPercentEncoding(withAllowedCharacters:.alphanumerics) ?? "")")
       guard !Task.isCancelled, requests.applies(request, asked: text, query: query), scope == store.scope else { return }
       searchedQuery = text
-      hits = result.hits
+      setHits(result.hits)
       notice = result.unavailableBots.isEmpty ? (hits.isEmpty ? "No matching conversations." : nil) : "Could not search \(result.unavailableBots.count) assistant(s)."
       AccessibilityNotification.Announcement(Self.resultsAnnouncement(hits.count)).post()
     } catch {
@@ -457,7 +532,7 @@ struct DiscoveryView: View {
       guard historyRequest == request, scope == store.scope else { return }
       let messageId = result.targetMessageId ?? requestedMessage
       if let messageId,!result.messages.contains(where:{$0.id==messageId}) { throw APIError(message:"The saved reply is unavailable. Its original history changed on the server.",status:404) }
-      savedMessage=messageId;pageTitle=title;page=result;if messageId != nil { scrollRequest=UUID() }
+      savedMessage=messageId;pageTitle=title;page=result;historyShown=true;if messageId != nil { scrollRequest=UUID() }
     }
   }
 }

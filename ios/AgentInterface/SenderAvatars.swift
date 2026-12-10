@@ -84,7 +84,22 @@ import SwiftUI
 
 extension AppStore {
   /// Called with the widget snapshot: the same account and assistants, the same sign-out rule.
+  /// A poll whose assistants keep their names and avatars changes no picture, so it reads, hashes
+  /// and lists nothing in the App Group; see `PublishedSurfaces`.
   func syncSenderAvatars(_ bootstrap: Bootstrap?) {
-    senderAvatars?.sync(account: bootstrap.map { NotificationActions.accountMarker($0.user.id) }, bots: bootstrap?.bots ?? [])
+    guard let senderAvatars else { return }
+    let account = bootstrap.map { NotificationActions.accountMarker($0.user.id) }
+    let bots = bootstrap?.bots ?? []
+    let shown = PublishedSurfaces.Avatars(
+      root: senderAvatars.root, account: account,
+      bots: bots.map { PublishedSurfaces.Avatar(id: $0.id, name: $0.name, avatar: $0.avatar) })
+    // A cold session expiry removes the pictures without this store, so a missing folder syncs again.
+    if shown == publishedSurfaces.avatars,
+      account.flatMap({ NotificationSenders.directory(account: $0, root: senderAvatars.root) })
+        .map({ FileManager.default.fileExists(atPath: $0.path) }) ?? true {
+      return
+    }
+    senderAvatars.sync(account: account, bots: bots)
+    publishedSurfaces.avatars = shown
   }
 }

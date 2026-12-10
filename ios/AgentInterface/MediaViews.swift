@@ -1,60 +1,87 @@
+import CryptoKit
 import ImageIO
 import QuickLook
 import SwiftUI
+import os
 
 struct AuthenticatedImage: View {
   let path: String
+  /// The longest side, in pixels, the image is decoded at. An avatar needs a few hundred; a transcript image the default.
+  /// Part of the cache key, so a small decode never stands in for a large one.
+  var maxPixelSize: Int = AuthenticatedImage.maxPixelSize
+  /// When set, the image lays itself out as a transcript thumbnail up to this height, and holds a steady rounded box
+  /// while it loads, so the row around it does not jump when the picture arrives or returns after eviction.
+  var thumbnailMaxHeight: CGFloat? = nil
   @Environment(AppStore.self) private var store: AppStore?
-  @State private var image: UIImage?
-  @State private var failed = false
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  /// The image this view loaded, with the key it was loaded for, so a recycled row never shows another path's picture.
+  @State private var loaded: (key: String, image: UIImage)?
+  @State private var failedKey: String?
   var body: some View {
+    let key = Self.cacheKey(path, scope: store?.scope, maxPixelSize: maxPixelSize)
+    // A picture already decoded paints on the first frame, with no spinner between a recycled row and its image.
+    let shown = Self.cache.object(forKey: key as NSString) ?? (loaded?.key == key ? loaded?.image : nil)
+    let failed = shown == nil && failedKey == key
     Group {
-      if let image {
-        Image(uiImage: image).resizable()
+      if let shown {
+        if let thumbnailMaxHeight {
+          Image(uiImage: shown).resizable().scaledToFit().frame(maxHeight: thumbnailMaxHeight).transition(.opacity)
+        } else {
+          Image(uiImage: shown).resizable().transition(.opacity)
+        }
+      } else if let thumbnailMaxHeight {
+        ThumbnailPlaceholder(failed: failed, aspectRatio: Self.aspectRatios[key], maxHeight: thumbnailMaxHeight)
       } else if failed {
         Image(systemName: "photo.badge.exclamationmark").resizable().scaledToFit().padding(10)
           .foregroundStyle(.secondary)
       } else {
         ProgressView()
       }
-    }.task(id: path + (store?.scope ?? "")) {
-      let key = Self.cacheKey(path, store)
-      // An image shown before returns at once instead of downloading again on every scroll.
-      if let cached = Self.cache.object(forKey: key) { image = cached; failed = false; return }
-      image = nil
-      failed = false
+    }
+    // Only a picture that arrives fades in; one drawn from the cache is there from the start, so nothing changes.
+    .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: shown != nil)
+    .task(id: key) {
+      if Self.cache.object(forKey: key as NSString) != nil { return }
       do {
         // All images, including portraits, use the authenticated file API.
         guard let store, store.api != nil, path.hasPrefix("/api/files/") else {
-          failed = true
+          failedKey = key
           return
         }
-        let loaded = try await Self.load(path, store)
+        let image = try await Self.load(path, store, maxPixelSize: maxPixelSize)
         guard !Task.isCancelled else { return }
-        image = loaded
-        failed = loaded == nil
-      } catch is CancellationError {} catch { failed = true }
+        if let image { loaded = (key, image); failedKey = nil } else { failedKey = key }
+      } catch is CancellationError {} catch { failedKey = key }
     }
   }
   /// Downloads an image for the account it starts under. The same member signing in again ends the download with
   /// its client, so it starts over on the new one. Leaving the screen, or another account, ends it for good.
-  static func load(_ path: String, _ store: AppStore) async throws -> UIImage? {
-    let key = cacheKey(path, store)
+  static func load(_ path: String, _ store: AppStore, maxPixelSize: Int = AuthenticatedImage.maxPixelSize) async throws -> UIImage? {
+    let key = cacheKey(path, scope: store.scope, maxPixelSize: maxPixelSize) as NSString
     while let api = store.api {
       do {
-        let image = try await loads.image(key, client: ObjectIdentifier(api)) { try await api.data(path: path) }
+        let image = try await loads.image(key, client: ObjectIdentifier(api), maxPixelSize: maxPixelSize) { try await api.data(path: path) }
         // Decoding runs off the main actor, so the account can change after the download has ended.
-        guard cacheKey(path, store) == key else { throw CancellationError() }
+        guard cacheKey(path, scope: store.scope, maxPixelSize: maxPixelSize) == key as String else { throw CancellationError() }
+        if let image { remember(image, for: key as String) }
         return image
       } catch is CancellationError {
-        guard !Task.isCancelled, store.api !== api, cacheKey(path, store) == key else { throw CancellationError() }
+        guard !Task.isCancelled, store.api !== api, cacheKey(path, scope: store.scope, maxPixelSize: maxPixelSize) == key as String
+        else { throw CancellationError() }
       }
     }
     throw CancellationError()
   }
   /// The views waiting for this image on the current client.
-  static func waiting(_ path: String, _ store: AppStore) -> Int {
-    store.api.map { loads.waiting(cacheKey(path, store), client: ObjectIdentifier($0)) } ?? 0
+  static func waiting(_ path: String, _ store: AppStore, maxPixelSize: Int = AuthenticatedImage.maxPixelSize) -> Int {
+    store.api.map { loads.waiting(cacheKey(path, scope: store.scope, maxPixelSize: maxPixelSize) as NSString, client: ObjectIdentifier($0)) } ?? 0
+  }
+  /// Each loaded picture's shape, so a thumbnail whose image left the memory cache keeps its box while it comes back.
+  private(set) static var aspectRatios: [String: CGFloat] = [:]
+  private static func remember(_ image: UIImage, for key: String) {
+    guard image.size.width > 0, image.size.height > 0 else { return }
+    if aspectRatios.count >= 1_000 { aspectRatios.removeAll(keepingCapacity: true) }
+    aspectRatios[key] = image.size.width / image.size.height
   }
   /// One download and decode per image at a time: the same picture in a reply and the file
   /// list, or a row scrolled back in, waits for the load already running.
@@ -66,7 +93,10 @@ struct AuthenticatedImage: View {
     private struct Key: Hashable, Sendable { var text: String; var client: ObjectIdentifier? }
     private var running: [Key: Load] = [:]
     func waiting(_ cacheKey: NSString, client: ObjectIdentifier?) -> Int { running[Key(text: cacheKey as String, client: client)]?.waiters ?? 0 }
-    func image(_ cacheKey: NSString, client: ObjectIdentifier? = nil, fetch: @escaping @MainActor () async throws -> Data) async throws -> UIImage? {
+    func image(
+      _ cacheKey: NSString, client: ObjectIdentifier? = nil, maxPixelSize: Int = AuthenticatedImage.maxPixelSize,
+      fetch: @escaping @MainActor () async throws -> Data
+    ) async throws -> UIImage? {
       let key = Key(text: cacheKey as String, client: client)
       // A load every view abandoned is ending; a new view starts its own.
       if let load = running[key], !load.task.isCancelled {
@@ -74,11 +104,25 @@ struct AuthenticatedImage: View {
         return try await wait(key, load.task)
       }
       let task = Task {
-        let data = try await fetch()
-        try Task.checkCancellation()
-        // Decoding a camera photo takes tens of milliseconds, so it stays off the main actor.
-        let image = await Task.detached(priority: .userInitiated) { AuthenticatedImage.downsampled(data) }.value
-        if let image, let cgImage = image.cgImage {
+        let disk = AuthenticatedImage.disk, name = key.text
+        let diskGeneration = disk.currentGeneration
+        // A picture from an earlier launch, or one the memory cache let go, comes back from disk without a download.
+        let stored = await Task.detached(priority: .userInitiated) { disk.image(for: name) }.value
+        let image: UIImage?
+        if let stored {
+          image = stored
+        } else {
+          let data = try await fetch()
+          try Task.checkCancellation()
+          // Decoding a camera photo takes tens of milliseconds, so it stays off the main actor, as does writing it down.
+          image = await Task.detached(priority: .userInitiated) {
+            guard !Task.isCancelled else { return nil as UIImage? }
+            let image = AuthenticatedImage.downsampled(data, maxPixelSize: maxPixelSize)
+            if let image { disk.store(image, for: name, expectedGeneration: diskGeneration) }
+            return image
+          }.value
+        }
+        if let image, disk.currentGeneration == diskGeneration, let cgImage = image.cgImage {
           AuthenticatedImage.cache.setObject(image, forKey: key.text as NSString, cost: cgImage.bytesPerRow * cgImage.height)
         }
         return image
@@ -112,7 +156,9 @@ struct AuthenticatedImage: View {
   /// Wide enough for a full-width transcript image on any iPhone or iPad. A camera photo decoded
   /// at full size would hold about 46 MB; Quick Look still opens the original.
   nonisolated static let maxPixelSize = 1600
-  nonisolated static func downsampled(_ data: Data) -> UIImage? {
+  /// The decode size for an avatar or other picture drawn `points` across: three pixels a point, never under 96.
+  nonisolated static func pixelSize(forPoints points: CGFloat) -> Int { max(96, Int((points * 3).rounded(.up))) }
+  nonisolated static func downsampled(_ data: Data, maxPixelSize: Int = AuthenticatedImage.maxPixelSize) -> UIImage? {
     guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
     let options: [CFString: Any] = [
       kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true,
@@ -121,8 +167,148 @@ struct AuthenticatedImage: View {
     guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
     return UIImage(cgImage: image)
   }
-  private static func cacheKey(_ path: String, _ store: AppStore?) -> NSString {
-    "\(store?.scope ?? ""):\(path)" as NSString
+  /// Decoded images by server and identity (the scope), path and decode size.
+  nonisolated static func cacheKey(_ path: String, scope: String?, maxPixelSize: Int) -> String {
+    "\(scope ?? ""):\(path)@\(maxPixelSize)"
+  }
+  /// Decoded pictures kept on disk across launches and memory warnings.
+  nonisolated static let disk = ImageDiskCache(
+    directory: FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("AuthenticatedImages", isDirectory: true))
+  /// Drops cached images from memory and disk on sign-out, account switch, or session expiry.
+  /// The disk cache's generation advances immediately so any in-flight decode from the previous
+  /// session cannot write back after the clear begins.
+  static func clearCaches() {
+    cache.removeAllObjects()
+    aspectRatios.removeAll()
+    disk.clearInBackground()
+  }
+}
+
+/// Decoded pictures on disk, named by a hash of their cache key so neither a path nor a scope shows in a file name.
+/// Bounded by size and age: a write trims the oldest files past `byteLimit`, and files older than `maxAge` are dropped.
+/// Every method does file work, so callers run it off the main actor.
+final class ImageDiskCache: Sendable {
+  let directory: URL
+  let byteLimit: Int
+  let maxAge: TimeInterval
+  private struct State: Sendable {
+    var generation: UInt64 = 0
+    var lastTrim: Date = .distantPast
+  }
+  private let state = OSAllocatedUnfairLock(initialState: State())
+  private let ioLock = NSLock()
+
+  init(directory: URL, byteLimit: Int = 50 * 1024 * 1024, maxAge: TimeInterval = 7 * 24 * 60 * 60) {
+    self.directory = directory
+    self.byteLimit = byteLimit
+    self.maxAge = maxAge
+  }
+
+  /// Advances on every clear so an in-flight decode started before sign-out or session expiry cannot write back.
+  var currentGeneration: UInt64 { state.withLock(\.generation) }
+
+  func url(for key: String) -> URL {
+    let digest = SHA256.hash(data: Data(key.utf8)).map { String(format: "%02x", $0) }.joined()
+    return directory.appendingPathComponent(digest, isDirectory: false)
+  }
+  func image(for key: String, now: Date = Date()) -> UIImage? {
+    let file = url(for: key)
+    guard let attributes = try? FileManager.default.attributesOfItem(atPath: file.path),
+      let modified = attributes[.modificationDate] as? Date
+    else { return nil }
+    guard now.timeIntervalSince(modified) < maxAge, let data = try? Data(contentsOf: file), let image = UIImage(data: data) else {
+      try? FileManager.default.removeItem(at: file)
+      return nil
+    }
+    // Read again, so it counts as recent when the folder is trimmed. Decoded now, since it was stored at its decode size.
+    try? FileManager.default.setAttributes([.modificationDate: now], ofItemAtPath: file.path)
+    return image.preparingForDisplay() ?? image
+  }
+  func store(_ image: UIImage, for key: String, now: Date = Date(), expectedGeneration: UInt64? = nil) {
+    if let expectedGeneration, currentGeneration != expectedGeneration { return }
+    guard let cgImage = image.cgImage else { return }
+    let opaque = [CGImageAlphaInfo.none, .noneSkipFirst, .noneSkipLast].contains(cgImage.alphaInfo)
+    guard let data = opaque ? image.jpegData(compressionQuality: 0.9) : image.pngData() else { return }
+    ioLock.withLock {
+      if let expectedGeneration, currentGeneration != expectedGeneration { return }
+      try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+      guard (try? data.write(to: url(for: key), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])) != nil else { return }
+      let due = state.withLock { current -> Bool in
+        guard now.timeIntervalSince(current.lastTrim) >= 60 else { return false }
+        current.lastTrim = now
+        return true
+      }
+      if due { trimLocked(now: now) }
+    }
+  }
+  /// Drops files older than `maxAge`, then the least recently used until the folder fits in `byteLimit`.
+  func trim(now: Date = Date()) {
+    ioLock.withLock { trimLocked(now: now) }
+  }
+  private func trimLocked(now: Date) {
+    let keys: [URLResourceKey] = [.contentModificationDateKey, .totalFileAllocatedSizeKey, .fileSizeKey]
+    guard let files = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: keys) else { return }
+    var kept: [(url: URL, modified: Date, size: Int)] = []
+    for file in files {
+      let values = try? file.resourceValues(forKeys: Set(keys))
+      let modified = values?.contentModificationDate ?? .distantPast
+      if now.timeIntervalSince(modified) >= maxAge {
+        try? FileManager.default.removeItem(at: file)
+      } else {
+        kept.append((file, modified, values?.totalFileAllocatedSize ?? values?.fileSize ?? 0))
+      }
+    }
+    var total = kept.reduce(0) { $0 + $1.size }
+    for file in kept.sorted(by: { $0.modified < $1.modified }) where total > byteLimit {
+      try? FileManager.default.removeItem(at: file.url)
+      total -= file.size
+    }
+  }
+  func removeAll() {
+    state.withLock {
+      $0.generation &+= 1
+      $0.lastTrim = .distantPast
+    }
+    ioLock.withLock {
+      try? FileManager.default.removeItem(at: directory)
+    }
+  }
+  /// Invalidates in-flight writes immediately on the caller's thread and deletes the folder off the main actor.
+  func clearInBackground() {
+    state.withLock {
+      $0.generation &+= 1
+      $0.lastTrim = .distantPast
+    }
+    let directory = directory, ioLock = ioLock
+    Task.detached(priority: .utility) {
+      ioLock.withLock {
+        try? FileManager.default.removeItem(at: directory)
+      }
+    }
+  }
+}
+
+/// The steady box a transcript thumbnail holds while its picture loads or after it failed: the picture's own shape when
+/// it was seen before, else a box about the height most pictures take.
+struct ThumbnailPlaceholder: View {
+  var failed = false
+  var aspectRatio: CGFloat?
+  var maxHeight: CGFloat = 260
+  static let defaultHeight: CGFloat = 180
+  var body: some View {
+    let box = RoundedRectangle(cornerRadius: 12).fill(Palette.line.opacity(0.25))
+      .overlay {
+        if failed {
+          Image(systemName: "photo.badge.exclamationmark").font(.title2).foregroundStyle(.secondary)
+        } else {
+          ProgressView()
+        }
+      }
+    if let aspectRatio {
+      box.aspectRatio(aspectRatio, contentMode: .fit).frame(maxHeight: maxHeight)
+    } else {
+      box.frame(maxWidth: .infinity).frame(height: min(Self.defaultHeight, maxHeight))
+    }
   }
 }
 private struct OpenManagedFileKey: EnvironmentKey {
@@ -187,11 +373,15 @@ struct FileAttachmentView: View {
   @ViewBuilder private func thumbnail(_ location: FileLocation) -> some View {
     switch location {
     case .managed:
-      AuthenticatedImage(path: file.managedPath).scaledToFit()
-        .frame(maxHeight: 260).clipShape(RoundedRectangle(cornerRadius: 12))
+      AuthenticatedImage(path: file.managedPath, thumbnailMaxHeight: 260).clipShape(RoundedRectangle(cornerRadius: 12))
     case .external(let url):
-      AsyncImage(url: url) { image in image.resizable().scaledToFit() } placeholder: { ProgressView() }
-        .frame(maxHeight: 260).clipShape(RoundedRectangle(cornerRadius: 12))
+      AsyncImage(url: url) { phase in
+        if let image = phase.image {
+          image.resizable().scaledToFit().frame(maxHeight: 260)
+        } else {
+          ThumbnailPlaceholder(failed: phase.error != nil)
+        }
+      }.clipShape(RoundedRectangle(cornerRadius: 12))
     case .unsupported: EmptyView()
     }
   }
@@ -463,9 +653,7 @@ struct MarkdownInlineImageView: View {
         store?.open(file, sourceId: sourceId)
       }
     } label: {
-      AuthenticatedImage(path: image.path)
-        .scaledToFit()
-        .frame(maxHeight: 260)
+      AuthenticatedImage(path: image.path, thumbnailMaxHeight: 260)
         .clipShape(RoundedRectangle(cornerRadius: 12))
         .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Palette.line))
     }
@@ -557,11 +745,10 @@ struct MarkdownCodeBlock: View {
             .contentShape(Rectangle())
         }.buttonStyle(.plain).accessibilityIdentifier("codeCollapseToggle")
       }
-      if copied {
-        Text("Code copied.").font(.caption).foregroundStyle(Palette.muted).padding([.horizontal, .bottom], 14)
-      }
     }.background(Palette.raised(scheme), in: RoundedRectangle(cornerRadius: 12))
       .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Palette.line))
+      // The header's Copied and VoiceOver's announcement confirm a copy; a line under the block would shift the reply.
+      .sensoryFeedback(.selection, trigger: copied) { _, now in now }
       .onDisappear { copyResetTask?.cancel() }
       .draggable(code) {
         Text(String(code.prefix(120)))

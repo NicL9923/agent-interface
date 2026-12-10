@@ -373,6 +373,8 @@ struct InteractiveReplyCard: View {
   @State private var error: String?
   @State private var editing: String?
   @State private var eventOpen = false
+  /// Counts checklist taps, so each plays one selection tick.
+  @State private var checks = 0
   enum Status { case loading, ready, saving, failed }
   private var busy: Bool { status == .loading || status == .saving || !connected }
   private var typeLabel: String {
@@ -402,12 +404,14 @@ struct InteractiveReplyCard: View {
         ForEach(card.items ?? []) { item in
           if card.type == "checklist" {
             Button {
+              checks += 1
               var next = draft
               if next.checkedIds.contains(item.id) { next.checkedIds.removeAll { $0 == item.id } } else { next.checkedIds.append(item.id) }
               save(next)
             } label: {
-              Label(item.text ?? "", systemImage: draft.checkedIds.contains(item.id) ? "checkmark.circle.fill" : "circle").frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 8)
-            }.buttonStyle(.plain).accessibilityIdentifier("checklist.\(card.id).\(item.id)").accessibilityValue(draft.checkedIds.contains(item.id) ? "Checked" : "Unchecked").disabled(busy || status == .failed)
+              Label(item.text ?? "", systemImage: draft.checkedIds.contains(item.id) ? "checkmark.circle.fill" : "circle")
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).padding(.vertical, 2).contentShape(Rectangle())
+            }.buttonStyle(TactilePressButtonStyle(scale: 0.98, pressedOpacity: 0.8)).accessibilityIdentifier("checklist.\(card.id).\(item.id)").accessibilityValue(draft.checkedIds.contains(item.id) ? "Checked" : "Unchecked").disabled(busy || status == .failed)
           } else { itineraryItem(item) }
         }
         if ReplyCards.hasProgress(card: card, state: draft), store != nil {
@@ -426,6 +430,7 @@ struct InteractiveReplyCard: View {
         else { Button("Reload saved state") { Task { await load() } }.buttonStyle(.bordered).disabled(!connected) }
       }
     }.padding(14).background(Palette.raised(scheme), in: RoundedRectangle(cornerRadius: 14))
+      .sensoryFeedback(.selection, trigger: checks)
       .task(id: "\(store?.scope ?? ""):\(messageId):\(card.id)") { await load() }
       .sheet(isPresented: $eventOpen) { CalendarProposalEditor(card: card) }
   }
@@ -436,7 +441,12 @@ struct InteractiveReplyCard: View {
       Text(item.title ?? "").font(.subheadline.bold())
       if let detail = item.detail { Text(detail).font(.footnote) }
       if !note.isEmpty && editing != item.id { Text("Your note: \(note)").font(.footnote) }
-      if let url = item.url.flatMap(URL.init(string:)) { Link("Open details", destination: url).font(.caption) }
+      if let url = item.url.flatMap(URL.init(string:)) {
+        Link(destination: url) {
+          Label("Open details", systemImage: "arrow.up.right.square").font(.caption.weight(.semibold))
+            .frame(minHeight: 44).contentShape(Rectangle())
+        }
+      }
       if editing == item.id {
         TextField("Your itinerary note", text: Binding(get: { draft.notes[item.id] ?? "" }, set: { draft.notes[item.id] = String($0.prefix(2000)) }), axis: .vertical)
           .lineLimit(3...8).textFieldStyle(.roundedBorder).disabled(busy)

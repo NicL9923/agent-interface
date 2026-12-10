@@ -63,10 +63,12 @@ extension ConversationView {
         .accessibilityIdentifier("findConversation").focused($findFocused)
       Text(FindMatches.status(position: position, count: matches.count)).font(.caption).monospacedDigit()
         .accessibilityIdentifier("findStatus")
-      Button { find(-1) } label: { Image(systemName: "chevron.up") }.accessibilityLabel("Previous match").disabled(matches.isEmpty)
-      Button { find(1) } label: { Image(systemName: "chevron.down") }.accessibilityLabel("Next match").disabled(matches.isEmpty)
-      Button { findOpen = false; findTarget = nil; findHits = nil } label: { Image(systemName: "xmark") }.accessibilityLabel("Close find")
-    }.padding(.horizontal).padding(.vertical, 8)
+      HStack(spacing: 0) {
+        Button { find(-1) } label: { FindBarGlyph(systemName: "chevron.up") }.accessibilityLabel("Previous match").disabled(matches.isEmpty)
+        Button { find(1) } label: { FindBarGlyph(systemName: "chevron.down") }.accessibilityLabel("Next match").disabled(matches.isEmpty)
+        Button { findOpen = false; findTarget = nil; findHits = nil } label: { FindBarGlyph(systemName: "xmark") }.accessibilityLabel("Close find")
+      }
+    }.padding(.leading).padding(.trailing, 6).padding(.vertical, 4)
   }
 
   /// Like a messaging app: the system back button alone on the left, and the assistant in the
@@ -74,9 +76,10 @@ extension ConversationView {
   var header: some View {
     Button { profileOpen = true } label: {
       // The avatar's shape sits inside its frame with room to move, so no extra gap is needed.
-      VStack(spacing: 0) {
-        AvatarView(avatar: bot.avatar ?? AvatarConfig(), state: headerState == .blocked ? .idle : headerState, size: 40, name: bot.name, botId: bot.id)
-        Text(bot.name).font(.caption.weight(.semibold)).foregroundStyle(.primary).lineLimit(1)
+      // Avatar and name together fit the 44pt inline bar instead of crowding past its edges.
+      VStack(spacing: -1) {
+        AvatarView(avatar: bot.avatar ?? AvatarConfig(), state: headerState == .blocked ? .idle : headerState, size: 32, name: bot.name, botId: bot.id)
+        Text(bot.name).font(.caption2.weight(.semibold)).foregroundStyle(.primary).lineLimit(1)
       }.frame(maxWidth: 220).contentShape(Rectangle())
       // The bar does not grow with text, so the name stops at a size the bar can hold.
       .dynamicTypeSize(...DynamicTypeSize.xLarge)
@@ -163,7 +166,7 @@ struct AttentionView: View {
   var sendStarted: () -> Void = {}
   @Environment(AppStore.self) private var store
   @Environment(\.colorScheme) private var scheme
-  @Environment(\.scrollTranscript) private var scrollTranscript
+  @Environment(\.transcriptActionsRelay) private var actions
   @State private var answers: QuestionAnswers
   init(request: Attention, botId: String, interacted: @escaping () -> Void = {}, sendStarted: @escaping () -> Void = {}) {
     self.request = request; self.botId = botId; self.interacted = interacted; self.sendStarted = sendStarted
@@ -254,10 +257,10 @@ struct AttentionView: View {
   private func advance(after question: Question) {
     guard let next = answers.next(after: question, in: questions) else {
       focusedQuestion = nil
-      scrollTranscript("answers-" + request.id)
+      actions?.scrollTranscript("answers-" + request.id)
       return
     }
-    scrollTranscript(questionAnchor(next))
+    actions?.scrollTranscript(questionAnchor(next))
     if next.options?.isEmpty != false { focusedQuestion = next.id }
   }
   private func sendAnswers() {
@@ -304,7 +307,7 @@ private struct QuestionOption: View {
       }.padding(.horizontal, 12).padding(.vertical, 10).frame(minHeight: 44).contentShape(RoundedRectangle(cornerRadius: 10))
         .background(selected ? Palette.accentSoft : Palette.surface(scheme), in: RoundedRectangle(cornerRadius: 10))
         .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(selected ? Palette.accent : Palette.line))
-    }.buttonStyle(.plain)
+    }.buttonStyle(TactilePressButtonStyle(scale: 0.98, pressedOpacity: 0.8))
       .accessibilityAddTraits(selected ? .isSelected : [])
       .accessibilityLabel(recommended ? "\(text), recommended" : text)
   }
@@ -353,6 +356,7 @@ struct QuestionAnswers: Equatable {
   }
   /// "Write my own answer": for one choice it replaces the chosen option; among several it adds to them.
   mutating func writeOwn(_ question: Question) {
+    choices += 1
     if question.multiple == true {
       if writing.contains(question.id) { writing.remove(question.id) } else { writing.insert(question.id) }
     } else {
@@ -433,12 +437,15 @@ struct ShimmerText: View {
   var text: String
   var moving: Bool
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.scenePhase) private var scenePhase
+  /// Off screen, as a row scrolled out of a lazy stack or under a sheet, the sweep stops drawing.
+  @State private var visible = false
   var body: some View {
     let label = Text(text).font(.footnote)
     if moving && !reduceMotion {
       label.foregroundStyle(Palette.muted).overlay {
         // A footnote's sweep reads the same at 30 frames a second, at a fraction of the redraws.
-        TimelineView(.animation(minimumInterval: 1 / 30)) { context in
+        TimelineView(.animation(minimumInterval: 1 / 30, paused: scenePhase != .active || !visible)) { context in
           let progress = context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 2.8) / 2.8
           label.foregroundStyle(.primary).mask {
             GeometryReader { proxy in
@@ -448,18 +455,47 @@ struct ShimmerText: View {
           }
         }.accessibilityHidden(true)
       }
+      .onAppear { visible = true }
+      .onDisappear { visible = false }
     } else {
       label.foregroundStyle(moving ? Palette.muted : .primary)
     }
   }
 }
 
-/// A server timestamp in the web's wording, refreshed each minute so "Just now" ages.
+/// A server timestamp in the web's wording, refreshed each minute so "Just now" ages. Every label
+/// shares `MinuteClock`'s one tick instead of a timeline per row, and a time far enough away that
+/// minutes and midnights no longer change its words never observes the clock at all.
 struct WhenText: View {
   var value: String
   var inline = false
   var body: some View {
-    TimelineView(.everyMinute) { context in Text(When.format(value, now: context.date, inline: inline)) }
+    if let date = ServerDate.parse(value) {
+      if Self.ticks(date, now: Date()) { WhenTicking(date: date, inline: inline) }
+      else { Text(When.format(date, now: Date(), inline: inline)) }
+    } else {
+      Text(verbatim: "")
+    }
+  }
+  /// Within about a week a label can still change: "Just now" ages each minute, and "Today", "Yesterday"
+  /// and weekday names turn over at midnight. Beyond it the label is a fixed date until a new year.
+  /// Eight days, not seven: a daylight-saving day can stretch a calendar week past 168 hours.
+  static let tickingWindow: TimeInterval = 8 * 24 * 60 * 60
+  static func ticks(_ date: Date, now: Date) -> Bool { abs(date.timeIntervalSince(now)) < tickingWindow }
+}
+
+/// The part of `WhenText` that reads the shared clock, so only labels that can change observe it.
+private struct WhenTicking: View {
+  var date: Date
+  var inline: Bool
+  var body: some View { Text(When.format(date, now: MinuteClock.shared.now, inline: inline)) }
+}
+
+/// A find bar control's glyph in a full 44pt square, so each arrow and Close is easy to hit.
+private struct FindBarGlyph: View {
+  var systemName: String
+  var body: some View {
+    Image(systemName: systemName).frame(width: 44, height: 44).contentShape(Rectangle())
   }
 }
 

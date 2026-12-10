@@ -107,7 +107,8 @@ extension APIClient {
     guard isCurrent(scope: targetScope, botId: botId, generation: gen) else { return }
     guard let queue = try? await api.queue(botId) else { return }
     guard isCurrent(scope: targetScope, botId: botId, generation: gen) else { return }
-    items = queue.items
+    // Polled every few seconds: an unchanged queue writes nothing, so the composer above it never renders again.
+    if items != queue.items { items = queue.items }
   }
 
   /// Runs one change at a time. A 409 means the message already started, so the queue is read again.
@@ -237,10 +238,15 @@ struct MessageQueuePanel: View {
         }.accessibilityElement(children: .combine).accessibilityAddTraits(.isHeader)
         Spacer(minLength: 4)
         if control.items.count > 1 {
-          Button("Clear all") { confirmClearAll = true }
+          Button { confirmClearAll = true } label: {
+            // A 44pt target that keeps the header's compact line.
+            Text("Clear all").padding(.horizontal, 6).frame(minHeight: 44).contentShape(Rectangle())
+          }
             .font(.footnote.weight(.medium))
             .foregroundStyle(Palette.muted)
+            // Borderless keeps the system's dimmed look while a change runs or the connection is down.
             .buttonStyle(.borderless)
+            .padding(.vertical, -12).padding(.trailing, -6)
             .disabled(control.busy || !store.connected)
             .accessibilityIdentifier("queue.clearAll")
         }
@@ -253,7 +259,8 @@ struct MessageQueuePanel: View {
         Text(error).font(.footnote).foregroundStyle(Palette.danger).accessibilityIdentifier("queueError")
       }
     }.padding(.horizontal, 12).padding(.vertical, 8)
-      .background(Palette.raised(scheme), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+      // Glass like the message box and status dock beside it, in the composer's one glass container.
+      .glassSurface(RoundedRectangle(cornerRadius: 16, style: .continuous))
       .confirmationDialog(
         "Clear all \(control.items.count) queued messages?",
         isPresented: $confirmClearAll,
@@ -293,12 +300,15 @@ struct MessageQueuePanel: View {
         .lineLimit(expanded ? nil : 2)
         .frame(maxWidth: .infinity, alignment: .leading)
         if longText {
-          Button(expanded ? "Show less" : "Show more") {
+          Button {
             if expanded { expandedIds.remove(item.id) } else { expandedIds.insert(item.id) }
+          } label: {
+            Text(expanded ? "Show less" : "Show more").frame(minHeight: 44).contentShape(Rectangle())
           }
           .font(.caption.weight(.medium))
           .foregroundStyle(Palette.accent)
-          .buttonStyle(.plain)
+          .buttonStyle(TactilePressButtonStyle())
+          .padding(.vertical, -12)
           .accessibilityIdentifier("queue.expand.\(item.id)")
         }
         if !attachments.isEmpty {

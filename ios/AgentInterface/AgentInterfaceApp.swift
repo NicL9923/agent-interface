@@ -45,13 +45,13 @@ import UserNotifications
               if let link = IntentLinks.takePending() { await NotificationController.shared.open(link.url, at: link.at) }
               await store.resume()
               await store.refreshFocus()
-              await NotificationController.shared.synchronize()
+              await NotificationController.shared.synchronizeSoon()
               await LiveActivityController.shared.foreground()
               await store.refreshRoutinesForAlarms()
             }
           } else {
             DeviceActivity.shared.backgrounded()
-            store.suspend()
+            store.suspend(forBackground: phase == .background)
             LiveActivityController.shared.background()
             if phase == .background {
               BiometricGate.shared.lock()
@@ -63,7 +63,7 @@ import UserNotifications
         .onChange(of: NetworkReachability.shared.offline, initial: true) { _, offline in store.deviceOffline = offline }
         .onChange(of: store.connected) { _, connected in
           if connected {
-            Task { await NotificationController.shared.synchronize() }
+            Task { await NotificationController.shared.synchronizeSoon() }
             Task { await CrashReporter.shared.flush() }
           }
         }
@@ -85,7 +85,7 @@ import UserNotifications
             if old != nil { await LiveActivityController.shared.endAll(unregister: false) }
             if new != nil {
               await CrashReporter.shared.flush()
-              await NotificationController.shared.synchronize()
+              await NotificationController.shared.synchronizeSoon()
               await LiveActivityController.shared.foreground()
               await store.refreshRoutinesForAlarms()
             }
@@ -168,7 +168,7 @@ class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDele
     let token = deviceToken.map { String(format: "%02x", $0) }.joined()
     Task { @MainActor in
       NotificationController.shared.token = token
-      await NotificationController.shared.synchronize()
+      await NotificationController.shared.synchronizeSoon()
     }
   }
   func application(
@@ -247,7 +247,10 @@ class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDele
   ) -> APIClient? {
     let api = session.map { APIClient(baseURL: baseURL, session: $0) } ?? APIClient(baseURL: baseURL)
     if let token { api.token = token }
-    guard api.token != nil else { return nil }
+    guard api.token != nil else {
+      if session == nil { api.retire() }
+      return nil
+    }
     api.onSessionExpired = { error, client, token in
       BackgroundRefresh.handleColdSessionExpiry(error, client: client, token: token)
     }
@@ -255,9 +258,33 @@ class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDele
   }
   /// The sign-in a notification action uses. After a launch in the background just for the action, the
   /// store has not restored, so this falls back to the saved server address and the Keychain sign-in.
-  var actionClient: @MainActor () -> APIClient? = {
-    guard let host = UserDefaults.standard.string(forKey: DeviceDefaults.host), let url = try? ConnectionAddress.parse(host) else { return nil }
-    return NotificationController.makeActionClient(baseURL: url)
+  var actionClient: @MainActor () -> APIClient? = { NotificationController.coldActionClient() }
+  /// The client `coldActionClient` hands out while its server and sign-in stay the same.
+  private static var coldClient: APIClient?
+  /// One cold client per saved server and Keychain sign-in. Each `APIClient` owns a `URLSession`,
+  /// which lives with its connections until it is invalidated, so a client built per Watch, widget,
+  /// Live Activity or Shortcuts action kept one more session alive each time. Another sign-in or
+  /// server retires the old client, whose token no longer answers, and builds the next.
+  static func coldActionClient() -> APIClient? {
+    guard let host = UserDefaults.standard.string(forKey: DeviceDefaults.host), let url = try? ConnectionAddress.parse(host) else {
+      retireColdClient()
+      return nil
+    }
+    guard let savedToken = SecureToken.read(host: url.absoluteString) else {
+      retireColdClient()
+      return nil
+    }
+    if let cached = coldClient, !cached.retired, cached.baseURL == url, cached.token == savedToken {
+      return cached
+    }
+    retireColdClient()
+    let next = makeActionClient(baseURL: url, token: savedToken)
+    coldClient = next
+    return next
+  }
+  private static func retireColdClient() {
+    coldClient?.retire()
+    coldClient = nil
   }
   var deliverNotice: @MainActor (UNNotificationRequest) async -> Void = { try? await UNUserNotificationCenter.current().add($0) }
   /// The account the saved sign-in belongs to, before the store loads it.
@@ -332,6 +359,31 @@ class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDele
   }
   var hasPendingNavigation: Bool {
     pendingURL != nil || pendingBotId != nil || !pendingReplies.isEmpty
+  }
+  /// How long app events gather before `synchronizeSoon` runs one pass for all of them.
+  var synchronizeGathering: Duration = .milliseconds(250)
+  private var queuedSync: Task<Void, Never>?
+  /// For app events that fire together: launch, returning to the foreground, the first connection,
+  /// an account loading and the APNs token. Asks that arrive before the pass starts share it, where
+  /// each would otherwise run `/native/push/config` and the registration again. A pending
+  /// notification still opens at once.
+  func synchronizeSoon() async {
+    let task: Task<Void, Never>
+    if let existing = queuedSync {
+      task = existing
+    } else {
+      let gathering = synchronizeGathering
+      let created = Task { [weak self] in
+        try? await Task.sleep(for: gathering)
+        guard let self else { return }
+        self.queuedSync = nil
+        await self.synchronize()
+      }
+      queuedSync = created
+      task = created
+    }
+    await openPendingConversation()
+    await task.value
   }
   /// Brings this device's registration in line with what the person chose and what iOS allows.
   /// It never asks iOS for permission: that happens only after Enable, from the in-app card or Settings.
