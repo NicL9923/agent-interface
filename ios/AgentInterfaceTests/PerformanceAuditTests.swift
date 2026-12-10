@@ -126,6 +126,8 @@ import XCTest
     XCTAssertEqual(back["conversation"], 1, "Only the switch to the cached copy; the unchanged read applies nothing")
     XCTAssertEqual(value.conversation, cached)
     XCTAssertEqual(value.appliedConversationTags["bot"], botTag)
+    XCTAssertEqual(value.historyStarts["bot"], cached.messages.first?.id,
+      "An unchanged 304 return re-anchors historyStarts to the shown page's first message")
     XCTAssertEqual(value.appliedConversationTags["family"] != nil, true, "Returning keeps the other chat's tag too")
     // A local change to the cached copy forgets that chat's tag only.
     var patched = cached; patched.activity.state = .working
@@ -261,5 +263,68 @@ import XCTest
     // A changed region or 12/24-hour setting starts over.
     NotificationCenter.default.post(name: NSLocale.currentLocaleDidChangeNotification, object: nil)
     XCTAssertEqual(formatters.count, 0)
+  }
+
+  // MARK: Staged prefetches skipped before a roster update are not deleted
+
+  func testStagedPrefetchSkippedOffMainIsDecodedOnceBotJoinsRoster() async throws {
+    let server = NativeMockServer(), value = try store(server); defer { clean(server, value) }
+    server.addFamilyBot()
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("prefetch-skip-\(UUID().uuidString)", isDirectory: true)
+    addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+    value.prefetchRoot = root
+    let account = NotificationActions.accountMarker(try XCTUnwrap(value.bootstrap?.user.id))
+    let expected = Conversation(
+      botId: "family",
+      messages: [Message(id: "pf-1", role: "assistant", text: "Freshly prefetched.")],
+      activity: Activity(state: .idle),
+      files: []
+    )
+    let payload = try JSONEncoder().encode(expected)
+    XCTAssertTrue(NotificationPrefetchStore.save(
+      PrefetchedConversation(botId: "family", account: account, fetchedAt: Date(), etag: nil, payload: payload),
+      root: root
+    ))
+    // Background read started before bootstrap learned about "family", so it returned `.skipped`.
+    let staged = AppStore.readStagedConversations(
+      account: account, root: root, only: nil, knownBots: ["bot"], capturedAt: [:])
+    XCTAssertEqual(staged.count, 1)
+    if case .skipped = staged[0].state {} else { XCTFail("Expected .skipped for unknown bot") }
+    // Bootstrap then learns about "family" before absorbStaged runs on the main actor.
+    await value.refreshBootstrap()
+    XCTAssertNotNil(value.knownBot("family"))
+    XCTAssertTrue(value.absorbStaged(staged, account: account, root: root))
+    XCTAssertEqual(value.conversationCache["family"]?.messages.last?.text, "Freshly prefetched.")
+  }
+
+  func testAttachmentFinishDiscardsStagedFilesWhenChatOrSessionChanged() async throws {
+    let server = NativeMockServer(), value = try store(server); defer { clean(server, value) }
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("staged-guard-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let file = folder.appendingPathComponent("pic.jpg")
+    try Data([0xFF, 0xD8, 0xFF]).write(to: file)
+    let staging = AttachmentUploads.Staging(
+      staged: [AttachmentUploads.Staged(url: file, name: "pic.jpg", mime: "image/jpeg", size: 3)],
+      problems: [],
+      accepted: 1
+    )
+    value.sessionExpired = true
+    await value.uploads.finish(staging, botId: "bot", problems: [], generation: value.generation)
+    XCTAssertTrue(value.uploads.items.isEmpty, "Expired session must reject staged uploads")
+    XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path), "Rejected staged folder must be cleaned up")
+
+    let folder2 = FileManager.default.temporaryDirectory.appendingPathComponent("staged-bot-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: folder2, withIntermediateDirectories: true)
+    let file2 = folder2.appendingPathComponent("pic2.jpg")
+    try Data([0xFF, 0xD8, 0xFF]).write(to: file2)
+    let staging2 = AttachmentUploads.Staging(
+      staged: [AttachmentUploads.Staged(url: file2, name: "pic2.jpg", mime: "image/jpeg", size: 3)],
+      problems: [],
+      accepted: 1
+    )
+    value.sessionExpired = false
+    await value.uploads.finish(staging2, botId: "other-bot", problems: [], generation: value.generation)
+    XCTAssertTrue(value.uploads.items.isEmpty, "Switched chat must reject staged uploads for the prior bot")
+    XCTAssertFalse(FileManager.default.fileExists(atPath: folder2.path))
   }
 }

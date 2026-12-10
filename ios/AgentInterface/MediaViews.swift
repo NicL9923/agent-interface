@@ -105,6 +105,7 @@ struct AuthenticatedImage: View {
       }
       let task = Task {
         let disk = AuthenticatedImage.disk, name = key.text
+        let diskGeneration = disk.currentGeneration
         // A picture from an earlier launch, or one the memory cache let go, comes back from disk without a download.
         let stored = await Task.detached(priority: .userInitiated) { disk.image(for: name) }.value
         let image: UIImage?
@@ -115,12 +116,13 @@ struct AuthenticatedImage: View {
           try Task.checkCancellation()
           // Decoding a camera photo takes tens of milliseconds, so it stays off the main actor, as does writing it down.
           image = await Task.detached(priority: .userInitiated) {
+            guard !Task.isCancelled else { return nil as UIImage? }
             let image = AuthenticatedImage.downsampled(data, maxPixelSize: maxPixelSize)
-            if let image { disk.store(image, for: name) }
+            if let image { disk.store(image, for: name, expectedGeneration: diskGeneration) }
             return image
           }.value
         }
-        if let image, let cgImage = image.cgImage {
+        if let image, disk.currentGeneration == diskGeneration, let cgImage = image.cgImage {
           AuthenticatedImage.cache.setObject(image, forKey: key.text as NSString, cost: cgImage.bytesPerRow * cgImage.height)
         }
         return image
@@ -172,17 +174,38 @@ struct AuthenticatedImage: View {
   /// Decoded pictures kept on disk across launches and memory warnings.
   nonisolated static let disk = ImageDiskCache(
     directory: FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("AuthenticatedImages", isDirectory: true))
+  /// Drops cached images from memory and disk on sign-out, account switch, or session expiry.
+  /// The disk cache's generation advances immediately so any in-flight decode from the previous
+  /// session cannot write back after the clear begins.
+  static func clearCaches() {
+    cache.removeAllObjects()
+    aspectRatios.removeAll()
+    disk.clearInBackground()
+  }
 }
 
 /// Decoded pictures on disk, named by a hash of their cache key so neither a path nor a scope shows in a file name.
 /// Bounded by size and age: a write trims the oldest files past `byteLimit`, and files older than `maxAge` are dropped.
 /// Every method does file work, so callers run it off the main actor.
-struct ImageDiskCache: Sendable {
+final class ImageDiskCache: Sendable {
   let directory: URL
-  var byteLimit = 50 * 1024 * 1024
-  var maxAge: TimeInterval = 7 * 24 * 60 * 60
-  /// Trimming walks the folder, so it runs at most once a minute.
-  private static let lastTrim = OSAllocatedUnfairLock(initialState: Date.distantPast)
+  let byteLimit: Int
+  let maxAge: TimeInterval
+  private struct State: Sendable {
+    var generation: UInt64 = 0
+    var lastTrim: Date = .distantPast
+  }
+  private let state = OSAllocatedUnfairLock(initialState: State())
+  private let ioLock = NSLock()
+
+  init(directory: URL, byteLimit: Int = 50 * 1024 * 1024, maxAge: TimeInterval = 7 * 24 * 60 * 60) {
+    self.directory = directory
+    self.byteLimit = byteLimit
+    self.maxAge = maxAge
+  }
+
+  /// Advances on every clear so an in-flight decode started before sign-out or session expiry cannot write back.
+  var currentGeneration: UInt64 { state.withLock(\.generation) }
 
   func url(for key: String) -> URL {
     let digest = SHA256.hash(data: Data(key.utf8)).map { String(format: "%02x", $0) }.joined()
@@ -201,21 +224,28 @@ struct ImageDiskCache: Sendable {
     try? FileManager.default.setAttributes([.modificationDate: now], ofItemAtPath: file.path)
     return image.preparingForDisplay() ?? image
   }
-  func store(_ image: UIImage, for key: String, now: Date = Date()) {
+  func store(_ image: UIImage, for key: String, now: Date = Date(), expectedGeneration: UInt64? = nil) {
+    if let expectedGeneration, currentGeneration != expectedGeneration { return }
     guard let cgImage = image.cgImage else { return }
     let opaque = [CGImageAlphaInfo.none, .noneSkipFirst, .noneSkipLast].contains(cgImage.alphaInfo)
     guard let data = opaque ? image.jpegData(compressionQuality: 0.9) : image.pngData() else { return }
-    try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-    guard (try? data.write(to: url(for: key), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])) != nil else { return }
-    let due = Self.lastTrim.withLock { last in
-      guard now.timeIntervalSince(last) >= 60 else { return false }
-      last = now
-      return true
+    ioLock.withLock {
+      if let expectedGeneration, currentGeneration != expectedGeneration { return }
+      try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+      guard (try? data.write(to: url(for: key), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])) != nil else { return }
+      let due = state.withLock { current -> Bool in
+        guard now.timeIntervalSince(current.lastTrim) >= 60 else { return false }
+        current.lastTrim = now
+        return true
+      }
+      if due { trimLocked(now: now) }
     }
-    if due { trim(now: now) }
   }
   /// Drops files older than `maxAge`, then the least recently used until the folder fits in `byteLimit`.
   func trim(now: Date = Date()) {
+    ioLock.withLock { trimLocked(now: now) }
+  }
+  private func trimLocked(now: Date) {
     let keys: [URLResourceKey] = [.contentModificationDateKey, .totalFileAllocatedSizeKey, .fileSizeKey]
     guard let files = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: keys) else { return }
     var kept: [(url: URL, modified: Date, size: Int)] = []
@@ -234,7 +264,28 @@ struct ImageDiskCache: Sendable {
       total -= file.size
     }
   }
-  func removeAll() { try? FileManager.default.removeItem(at: directory) }
+  func removeAll() {
+    state.withLock {
+      $0.generation &+= 1
+      $0.lastTrim = .distantPast
+    }
+    ioLock.withLock {
+      try? FileManager.default.removeItem(at: directory)
+    }
+  }
+  /// Invalidates in-flight writes immediately on the caller's thread and deletes the folder off the main actor.
+  func clearInBackground() {
+    state.withLock {
+      $0.generation &+= 1
+      $0.lastTrim = .distantPast
+    }
+    let directory = directory, ioLock = ioLock
+    Task.detached(priority: .utility) {
+      ioLock.withLock {
+        try? FileManager.default.removeItem(at: directory)
+      }
+    }
+  }
 }
 
 /// The steady box a transcript thumbnail holds while its picture loads or after it failed: the picture's own shape when

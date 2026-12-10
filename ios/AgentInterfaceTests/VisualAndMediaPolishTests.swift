@@ -57,6 +57,7 @@ import XCTest
 
   /// A load asked for at a small size decodes small, and the same bytes at another size are another load.
   func testImageLoadsDecodeAtTheSizeTheyWereAskedFor() async throws {
+    defer { AuthenticatedImage.disk.removeAll() }
     let loads = AuthenticatedImage.ImageLoads()
     let data = png(width: 640, height: 320)
     var fetches = 0
@@ -69,6 +70,19 @@ import XCTest
     XCTAssertEqual(try pixels(small).width, 96)
     XCTAssertEqual(try pixels(large).width, 320)
     XCTAssertEqual(fetches, 2)
+  }
+
+  /// A clear advances the disk cache's generation, so an in-flight decode started before sign-out cannot write back.
+  func testDiskCacheRejectsStaleWriteAfterClear() throws {
+    let cache = ImageDiskCache(directory: try temporaryDirectory())
+    let image = try XCTUnwrap(AuthenticatedImage.downsampled(png(width: 80, height: 80)))
+    let beforeClear = cache.currentGeneration
+    cache.removeAll()
+    XCTAssertNotEqual(cache.currentGeneration, beforeClear)
+    cache.store(image, for: "stale-key", expectedGeneration: beforeClear)
+    XCTAssertNil(cache.image(for: "stale-key"), "A store from an earlier generation must not repopulate after clear")
+    cache.store(image, for: "fresh-key", expectedGeneration: cache.currentGeneration)
+    XCTAssertNotNil(cache.image(for: "fresh-key"))
   }
 
   // MARK: Disk cache
@@ -132,9 +146,15 @@ import XCTest
     XCTAssertTrue(SwipeAction.shouldTrack(CGSize(width: -40, height: 10)))
     XCTAssertFalse(SwipeAction.shouldTrack(CGSize(width: -40, height: 50)), "Mostly vertical is a scroll")
     XCTAssertFalse(SwipeAction.shouldTrack(CGSize(width: 40, height: 0)), "Rightward is not this action")
-    XCTAssertTrue(SwipeAction.commits(CGSize(width: -100, height: 4), enabled: true))
-    XCTAssertFalse(SwipeAction.commits(CGSize(width: -90, height: 4), enabled: true), "Short of the threshold")
-    XCTAssertFalse(SwipeAction.commits(CGSize(width: -100, height: 4), enabled: false))
+    XCTAssertTrue(SwipeAction.commits(CGSize(width: -100, height: 4), axis: .horizontal, enabled: true))
+    XCTAssertTrue(SwipeAction.commits(CGSize(width: -100, height: 140), axis: .horizontal, enabled: true),
+      "An armed horizontal swipe that drifted down still commits on lift")
+    XCTAssertFalse(SwipeAction.commits(CGSize(width: -110, height: 4), axis: .vertical, enabled: true),
+      "A vertical scroll that drifted left never commits")
+    XCTAssertFalse(SwipeAction.commits(CGSize(width: -110, height: 4), axis: nil, enabled: true),
+      "An unlocked drag never commits")
+    XCTAssertFalse(SwipeAction.commits(CGSize(width: -90, height: 4), axis: .horizontal, enabled: true), "Short of the threshold")
+    XCTAssertFalse(SwipeAction.commits(CGSize(width: -100, height: 4), axis: .horizontal, enabled: false))
   }
 
   /// A drag keeps the axis its first movement chose, so a scroll that drifts sideways never pulls the row, and a swipe

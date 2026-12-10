@@ -22,6 +22,7 @@ extension AppStore {
     if let url = offlineURL { offlineWriter.remove(at: url, includingVoice: includingVoice) }
     MarkdownCache.shared.clear()
     ReplyCards.clearCache()
+    AuthenticatedImage.clearCaches()
     offlineSavedAt = nil
     restoredRosterAt = nil
   }
@@ -215,8 +216,18 @@ extension AppStore {
     guard !sessionExpired, let root = prefetchRoot, let bootstrap else { return nil }
     return (NotificationActions.accountMarker(bootstrap.user.id), root)
   }
-  /// A staged copy and, when it could still apply, its decoded conversation.
-  typealias StagedConversation = (entry: PrefetchedConversation, conversation: Conversation?)
+  /// Outcome of reading one staged prefetch off the main actor, keeping "skipped before decoding"
+  /// distinct from corrupt JSON so a bot that joins the roster concurrently is never dropped.
+  enum StagedDecode: Sendable {
+    case decoded(Conversation)
+    case skipped
+    case invalid
+  }
+  /// A staged copy and its decode state.
+  struct StagedConversation: Sendable {
+    var entry: PrefetchedConversation
+    var state: StagedDecode
+  }
   /// Reads the staged copies and decodes those the roster lists and that are newer than the copy
   /// held, so a stale or departed chat's page is never parsed.
   nonisolated static func readStagedConversations(
@@ -225,8 +236,13 @@ extension AppStore {
     let entries = botId.map { NotificationPrefetchStore.read(account: account, botId: $0, root: root).map { [$0] } ?? [] }
       ?? NotificationPrefetchStore.readAll(account: account, root: root)
     return entries.map { entry in
-      guard knownBots.contains(entry.botId), entry.fetchedAt > (capturedAt[entry.botId] ?? .distantPast) else { return (entry, nil) }
-      return (entry, try? JSONDecoder().decode(Conversation.self, from: entry.payload))
+      guard knownBots.contains(entry.botId), entry.fetchedAt > (capturedAt[entry.botId] ?? .distantPast) else {
+        return StagedConversation(entry: entry, state: .skipped)
+      }
+      guard let decoded = try? JSONDecoder().decode(Conversation.self, from: entry.payload) else {
+        return StagedConversation(entry: entry, state: .invalid)
+      }
+      return StagedConversation(entry: entry, state: .decoded(decoded))
     }
   }
   @concurrent nonisolated private static func readStagedConversationsOffMain(
@@ -234,10 +250,11 @@ extension AppStore {
   ) async -> sending [StagedConversation] {
     readStagedConversations(account: account, root: root, only: botId, knownBots: knownBots, capturedAt: capturedAt)
   }
-  private func absorbStaged(_ staged: [StagedConversation], account: String, root: URL) -> Bool {
+  func absorbStaged(_ staged: [StagedConversation], account: String, root: URL) -> Bool {
     guard !staged.isEmpty else { return false }
     var changed = false
-    for (entry, decoded) in staged {
+    for item in staged {
+      let entry = item.entry
       let removeAfter = offlineSavedAt == nil
       guard knownBot(entry.botId) != nil else {
         NotificationPrefetchStore.remove(account: account, botId: entry.botId, root: root)
@@ -247,7 +264,23 @@ extension AppStore {
         if removeAfter { NotificationPrefetchStore.remove(account: account, botId: entry.botId, root: root) }
         continue
       }
-      guard let decoded, decoded.botId == entry.botId else {
+      let decoded: Conversation
+      switch item.state {
+      case .decoded(let value):
+        decoded = value
+      case .skipped:
+        // The bot joined the roster or its captured time moved back while the read ran off-main;
+        // decode it now rather than discarding a valid staged message.
+        guard let value = try? JSONDecoder().decode(Conversation.self, from: entry.payload) else {
+          NotificationPrefetchStore.remove(account: account, botId: entry.botId, root: root)
+          continue
+        }
+        decoded = value
+      case .invalid:
+        NotificationPrefetchStore.remove(account: account, botId: entry.botId, root: root)
+        continue
+      }
+      guard decoded.botId == entry.botId else {
         NotificationPrefetchStore.remove(account: account, botId: entry.botId, root: root)
         continue
       }

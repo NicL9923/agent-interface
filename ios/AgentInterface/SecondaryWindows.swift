@@ -334,18 +334,12 @@ struct SecondaryConversationWindow: View {
       do {
         let data = try await api.data(path: "/api/files/\(APIClient.component(file.id))")
         guard store.scope == scope, store.api === api, !store.sessionExpired else { return }
-        let name = file.name
         // The file can be large; it is written away from the main actor.
-        let url = try await Task.detached(priority: .userInitiated) {
-          let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("secondary-preview-\(UUID().uuidString)", isDirectory: true)
-          try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-          let safeName = URL(fileURLWithPath: name).lastPathComponent
-          let url = directory.appendingPathComponent(safeName.isEmpty ? "Attachment" : safeName)
-          try data.write(to: url, options: [.atomic, .completeFileProtection])
-          return url
-        }.value
-        guard store.scope == scope, store.api === api, !store.sessionExpired else { return }
+        let url = try await AppStore.writePreview(data, named: file.name)
+        guard store.scope == scope, store.api === api, !store.sessionExpired else {
+          try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
+          return
+        }
         previewFile = PreviewFile(url: url, sourceId: sourceId)
       } catch {
         if store.scope == scope { model.error = error.localizedDescription }

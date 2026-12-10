@@ -1252,8 +1252,14 @@ struct GroupConversationView: View {
         if let restored = session.failSend() { draft.edit(GroupDraftStore.restoring(restored, into: draft.text)) }
       } else if fresh, UserDefaults.standard.data(forKey: sendKey) == nil {
         // The room changed meanwhile and the message never left: it goes back in that room's saved draft.
-        let draftKey = sendKey + ":draft"
-        UserDefaults.standard.set(GroupDraftStore.restoring(input.text, into: UserDefaults.standard.string(forKey: draftKey) ?? ""), forKey: draftKey)
+        if store.scope == sendScope && room.id == sendRoomId {
+          // If the person already returned to this room under a new session generation, keep the live box in sync too.
+          draft.edit(GroupDraftStore.restoring(input.text, into: draft.text))
+          draft.flush()
+        } else {
+          let draftKey = sendKey + ":draft"
+          UserDefaults.standard.set(GroupDraftStore.restoring(input.text, into: UserDefaults.standard.string(forKey: draftKey) ?? ""), forKey: draftKey)
+        }
       }
       return
     }

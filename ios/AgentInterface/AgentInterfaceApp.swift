@@ -247,7 +247,10 @@ class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDele
   ) -> APIClient? {
     let api = session.map { APIClient(baseURL: baseURL, session: $0) } ?? APIClient(baseURL: baseURL)
     if let token { api.token = token }
-    guard api.token != nil else { return nil }
+    guard api.token != nil else {
+      if session == nil { api.retire() }
+      return nil
+    }
     api.onSessionExpired = { error, client, token in
       BackgroundRefresh.handleColdSessionExpiry(error, client: client, token: token)
     }
@@ -267,12 +270,15 @@ class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDele
       retireColdClient()
       return nil
     }
-    if let cached = coldClient, !cached.retired, cached.baseURL == url, let token = cached.token,
-      SecureToken.read(host: url.absoluteString) == token {
+    guard let savedToken = SecureToken.read(host: url.absoluteString) else {
+      retireColdClient()
+      return nil
+    }
+    if let cached = coldClient, !cached.retired, cached.baseURL == url, cached.token == savedToken {
       return cached
     }
     retireColdClient()
-    let next = makeActionClient(baseURL: url)
+    let next = makeActionClient(baseURL: url, token: savedToken)
     coldClient = next
     return next
   }
@@ -362,16 +368,21 @@ class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDele
   /// each would otherwise run `/native/push/config` and the registration again. A pending
   /// notification still opens at once.
   func synchronizeSoon() async {
-    await openPendingConversation()
-    if let queuedSync { return await queuedSync.value }
-    let gathering = synchronizeGathering
-    let task = Task { [weak self] in
-      try? await Task.sleep(for: gathering)
-      guard let self else { return }
-      self.queuedSync = nil
-      await self.synchronize()
+    let task: Task<Void, Never>
+    if let existing = queuedSync {
+      task = existing
+    } else {
+      let gathering = synchronizeGathering
+      let created = Task { [weak self] in
+        try? await Task.sleep(for: gathering)
+        guard let self else { return }
+        self.queuedSync = nil
+        await self.synchronize()
+      }
+      queuedSync = created
+      task = created
     }
-    queuedSync = task
+    await openPendingConversation()
     await task.value
   }
   /// Brings this device's registration in line with what the person chose and what iOS allows.

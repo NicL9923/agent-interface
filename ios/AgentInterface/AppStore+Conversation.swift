@@ -508,6 +508,7 @@ extension AppStore {
     guard let current = conversation, current.botId == id else { return }
     if cachedChats.contains(id) { cachedChats.remove(id) }
     if offlineSavedAt != nil { offlineSavedAt = nil }
+    if historyStarts[id] == nil { historyStarts[id] = current.messages.first?.id }
     if conversationBoot == nil, let boot = ConversationVersion.boot(current.version) { conversationBoot = boot }
     // The first read after opening is the baseline, even when nothing changed.
     if replyWatch == nil { hearReplies(in: current, botId: id) }

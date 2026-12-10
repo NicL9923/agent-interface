@@ -224,10 +224,11 @@ struct PreferencesView: View {
         #endif
         .toolbar {
           ToolbarItem(placement: .cancellationAction) { Button("Close") { if saveFailed { discardConfirm = true } else { closeSheet() } } }
-          // Always present in the navigation bar, so saving never adds or removes a bottom bar
-          // and the form never jumps under the person's finger.
-          ToolbarItem(placement: .topBarTrailing) { SaveStatusIndicator(saving: saving, failed: saveFailed) }
         }
+        // Always present in the navigation bar, so saving never adds or removes a bottom bar
+        // and the form never jumps under the person's finger. Bare so iOS 26 does not wrap an
+        // idle empty slot in a floating Liquid Glass capsule.
+        .bareToolbarItem(.topBarTrailing) { SaveStatusIndicator(saving: saving, failed: saveFailed) }
         .onAppear {
           form.load(store)
           shortcutSendEnabled = ShortcutSendPolicy.isEnabled(for: store.scope)

@@ -377,7 +377,11 @@ private struct ComposerPickers: ViewModifier {
       .photosPicker(isPresented: $importPhotos, selection: $photos, maxSelectionCount: UploadRules.maxAttachments, matching: .images)
       .onChange(of: photos) { _, selection in pick(selection) }
       .fullScreenCover(isPresented: $takePhoto) {
-        CameraPicker(isPresented: $takePhoto) { data in attach([data], from: store.scope) }.ignoresSafeArea()
+        let photoScope = store.scope
+        let photoBotId = bot.id
+        CameraPicker(isPresented: $takePhoto) { data in
+          attach([data], from: photoScope, botId: photoBotId)
+        }.ignoresSafeArea()
       }
       .fullScreenCover(isPresented: $scanDocument) {
         let scanScope = store.scope
@@ -404,18 +408,18 @@ private struct ComposerPickers: ViewModifier {
   private func pick(_ selection: [PhotosPickerItem]) {
     guard !selection.isEmpty else { return }
     let scope = store.scope
+    let botId = bot.id
     Task {
       var images: [Data] = []
       for item in selection {
         if let data = try? await item.loadTransferable(type: Data.self) { images.append(data) }
       }
       photos = []
-      attach(images, from: scope)
+      attach(images, from: scope, botId: botId)
     }
   }
   /// New photos are named like the web's pasted images, for example "Photo 14.03.22.jpg".
-  private func attach(_ images: [Data], from scope: String?) {
-    let botId = bot.id
+  private func attach(_ images: [Data], from scope: String?, botId: String) {
     Task {
       guard scope == store.scope, store.selectedBotId == botId else { return }
       await store.uploads.attach(images: images, named: "Photo")

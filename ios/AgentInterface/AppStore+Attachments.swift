@@ -104,7 +104,8 @@ extension AppStore {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(
       "AgentInterface-\(UUID().uuidString)", isDirectory: true)
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-    let url = directory.appendingPathComponent(URL(fileURLWithPath: name).lastPathComponent)
+    let safeName = URL(fileURLWithPath: name).lastPathComponent
+    let url = directory.appendingPathComponent(safeName.isEmpty || safeName == "/" || safeName == "." ? "Attachment" : safeName)
     do { try data.write(to: url, options: [.atomic, .completeFileProtection]) }
     catch { try? FileManager.default.removeItem(at: directory); throw error }
     return url

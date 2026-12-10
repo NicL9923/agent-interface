@@ -522,7 +522,7 @@ extension AppStore {
     conversationCache.removeAll()
     conversationCapturedAt.removeAll()
     clearModelCache()
-    Task.detached(priority: .utility) { AuthenticatedImage.disk.removeAll() }
+    AuthenticatedImage.clearCaches()
     resetPrefetch()
     recentChats.removeAll()
     historyStarts.removeAll()

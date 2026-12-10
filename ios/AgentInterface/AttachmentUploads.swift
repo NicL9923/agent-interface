@@ -52,11 +52,17 @@ final class AttachmentUploads {
     let staging = await Task.detached(priority: .userInitiated) { Self.stageImages(images, named: prefix, at: now, slots: slots) }.value
     await finish(staging, botId: id, problems: [], generation: generation)
   }
-  /// Queues what staging produced and names every problem. Another account meanwhile gets none of
-  /// it, and the free slots are counted again, since another file may have joined while these copied.
-  private func finish(_ staging: Staging, botId id: String, problems earlier: [String], generation: UUID) async {
-    guard let store, store.generation == generation else {
+  /// Queues what staging produced and names every problem. Another account, chat, or expired
+  /// session meanwhile gets none of it, and the free slots are counted again, since another file
+  /// may have joined while these copied.
+  func finish(_ staging: Staging, botId id: String, problems earlier: [String], generation: UUID) async {
+    guard let store, store.generation == generation, !store.sessionExpired, store.selectedBotId == id else {
       Self.discard(staging.staged)
+      return
+    }
+    if let reason = store.attachUnavailable(id) {
+      Self.discard(staging.staged)
+      notice = [reason]
       return
     }
     var problems = earlier + staging.problems

@@ -20,9 +20,16 @@ struct SwipeAction: ViewModifier {
     var axis: Axis?
     var offset: CGFloat = 0
   }
+  /// Non-observable box holding the locked axis for the active drag across `@GestureState`'s reset
+  /// into `.onEnded`, keyed by `startLocation` so a cancelled drag's axis can never leak into another.
+  private final class LockedAxis {
+    var axis: Axis?
+    var startLocation: CGPoint?
+  }
   /// Reset by the gesture itself when it ends or the scroll view takes it over, so an interrupted drag never leaves a row
   /// stuck to one side.
   @GestureState private var track = Track()
+  @State private var lockedAxis = LockedAxis()
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   static func shouldTrack(_ translation: CGSize) -> Bool { translation.width < 0 && abs(translation.width) > abs(translation.height) }
   /// The row's offset for a leftward travel of `distance` points: one to one up to the threshold, then with resistance so
@@ -36,8 +43,10 @@ struct SwipeAction: ViewModifier {
     let axis = previous.axis ?? (shouldTrack(translation) ? .horizontal : .vertical)
     return Track(axis: axis, offset: enabled && axis == .horizontal ? offset(forTravel: -translation.width) : 0)
   }
-  static func commits(_ translation: CGSize, enabled: Bool) -> Bool {
-    enabled && shouldTrack(translation) && -translation.width >= threshold
+  /// Commits only when the drag locked onto the horizontal axis and ended past the threshold, matching
+  /// the armed visual state regardless of vertical drift later in the gesture.
+  static func commits(_ translation: CGSize, axis: Axis?, enabled: Bool) -> Bool {
+    enabled && axis == .horizontal && -translation.width >= threshold
   }
   func body(content: Content) -> some View {
     let drag = track.offset
@@ -57,9 +66,16 @@ struct SwipeAction: ViewModifier {
       }
       .simultaneousGesture(
         DragGesture(minimumDistance: 24)
-          .updating($track) { value, track, _ in track = Self.next(value.translation, enabled: enabled, from: track) }
+          .updating($track) { value, track, _ in
+            track = Self.next(value.translation, enabled: enabled, from: track)
+            lockedAxis.axis = track.axis
+            lockedAxis.startLocation = value.startLocation
+          }
           .onEnded { value in
-            if Self.commits(value.translation, enabled: enabled) { action() }
+            let axis = lockedAxis.startLocation == value.startLocation ? lockedAxis.axis : nil
+            lockedAxis.axis = nil
+            lockedAxis.startLocation = nil
+            if Self.commits(value.translation, axis: axis, enabled: enabled) { action() }
           }
       )
       .sensoryFeedback(.selection, trigger: armed) { _, now in now }

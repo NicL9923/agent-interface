@@ -896,11 +896,22 @@ struct SchedulePreview: Decodable {
 final class ScheduleFormatterCache: @unchecked Sendable {
   private let lock = NSLock()
   private var formatters: [String: DateFormatter] = [:]
+  private nonisolated(unsafe) var observer: NSObjectProtocol?
   /// Far more than one person meets; past it the cache starts over rather than growing.
   static let capacity = 16
+  init() {
+    // A changed 12/24-hour setting or region keeps the locale identifier, so start over.
+    observer = NotificationCenter.default.addObserver(forName: NSLocale.currentLocaleDidChangeNotification, object: nil, queue: nil) { [weak self] _ in
+      self?.clear()
+    }
+  }
+  deinit {
+    if let observer { NotificationCenter.default.removeObserver(observer) }
+  }
   var count: Int { lock.withLock { formatters.count } }
+  func clear() { lock.withLock { formatters.removeAll() } }
   func formatter(locale: Locale, zone: TimeZone) -> DateFormatter {
-    let key = locale.identifier + "|" + zone.identifier
+    let key = "\(locale.identifier)|\(locale.hourCycle)|\(zone.identifier)"
     return lock.withLock {
       if let cached = formatters[key] { return cached }
       if formatters.count >= Self.capacity { formatters.removeAll() }
