@@ -11,7 +11,7 @@ import WidgetKit
   static var present = true
   /// Asks WidgetKit. Unit tests leave it unset, so the test host never queries the system.
   static var lookup: (@MainActor () async -> Bool)? =
-    ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil ? { await systemLookup() } : nil
+    ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil ? { @MainActor in await systemLookup() } : nil
   /// Tells WidgetKit the snapshot changed. Tests count the reloads instead.
   static var reload: @MainActor () -> Void = { WidgetCenter.shared.reloadAllTimelines() }
   static func refresh() async {
