@@ -216,14 +216,13 @@
              ["id": "reply-\(turn)", "role": "assistant", "text": "Fixture answer \(turn).\n\n" + Array(repeating: "A line of synthetic history so each turn takes some room.", count: 4).joined(separator: "\n\n")]]
           }
         }
-        if let rich = environment["AGENT_INTERFACE_UI_RICH_HISTORY"] {
-          // Mixed-height turns (tall code/table/work turns alongside one-line replies) so LazyVStack
-          // estimated heights diverge sharply from measured heights on open.
+        if environment["AGENT_INTERFACE_UI_RICH_HISTORY"] == "1" {
+          // Mixed-height turns (tall code/table/work turns first, short one-line replies last) so
+          // LazyVStack estimated heights overshoot sharply on open.
           let codeBlock = "```swift\n" + (1...45).map { "let line\($0) = computeStep(\($0), label: \"ranch-check-\($0)\")" }.joined(separator: "\n") + "\n```"
           let tableBlock = "| Section | Status | Notes |\n| --- | --- | --- |\n" + (1...12).map { "| Gate \($0) | Ready | Checked morning voltage and latch |" }.joined(separator: "\n")
-          let tallFirst = rich != "tallLast"
           FixtureProtocol.messages = (1...30).flatMap { turn -> [[String: Any]] in
-            let isTall = tallFirst ? turn <= 20 : turn > 10
+            let isTall = turn <= 20
             var rows: [[String: Any]] = [["id": "rich-prompt-\(turn)", "role": "user", "text": "Rich question \(turn)"]]
             if isTall && turn.isMultiple(of: 3) {
               rows.append(["id": "rich-tool-\(turn)", "role": "tool", "text": "Tool check \(turn) done.",

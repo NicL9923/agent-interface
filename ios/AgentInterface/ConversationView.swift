@@ -79,6 +79,8 @@ enum TranscriptEnd: Equatable, Sendable {
   }
 
   static func classify(top: CGFloat, height: CGFloat, viewport: CGFloat) -> Self {
+    // A short chat pulled down (e.g. pull-to-refresh with top > 0) is still at its end, never away.
+    if height <= viewport && top >= -2 { return .atEnd }
     let remaining = Self.remaining(top: top, height: height, viewport: viewport)
     if remaining < -2 { return .pastEnd }
     if remaining <= 2 { return .atEnd }
@@ -92,6 +94,14 @@ enum TranscriptEnd: Equatable, Sendable {
     case .atEnd, .near: return true
     case .pastEnd, .away: return false
     }
+  }
+
+  /// Whether the "Jump to latest" pill should treat this position as at the end. While the scroll
+  /// view is actively dragging or decelerating (or on iOS 17 where scroll phase is unavailable),
+  /// bottom rubber-band bounce (`.pastEnd`) stays treated as at-latest so the pill never flashes.
+  func showsAtLatest(scrollIdle: Bool, tracksScrollPhase: Bool) -> Bool {
+    if isAtLatest { return true }
+    return self == .pastEnd && (!tracksScrollPhase || !scrollIdle)
   }
 }
 
@@ -536,6 +546,12 @@ struct TranscriptMetrics: Equatable {
 @MainActor final class TranscriptScrollBookkeeping {
   var content = TranscriptMetrics()
   var userInteracting = false
+  /// True when `ScrollView` is in `.idle` scroll phase (iOS 18+). Guards `.pastEnd` clamping so
+  /// rubber-band deceleration bounces are never interrupted mid-fling.
+  var scrollIdle = true
+  /// Generation token fencing `settleAtLatest`'s `defer` cleanup so a cancelled settle task never
+  /// clears a newer restarted task's handle.
+  var settleToken = UUID()
   var openedBot: String?
   /// The last place read here, for saving as the chat leaves the screen, when another may already be open.
   var lastReadPlace: ReadPlace?
@@ -646,10 +662,12 @@ struct OnDrag: ViewModifier {
   var action: () -> Void
   var beganScrolling: () -> Void = {}
   var interactingChanged: (Bool) -> Void = { _ in }
+  var idleChanged: (Bool) -> Void = { _ in }
   func body(content: Content) -> some View {
     if #available(iOS 18.0, *) {
       content.onScrollPhaseChange { _, phase in
         interactingChanged(phase == .tracking || phase == .interacting)
+        idleChanged(phase == .idle)
         if phase == .tracking || phase == .interacting || phase == .animating { beganScrolling() }
         if phase == .interacting { action() }
       }

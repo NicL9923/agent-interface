@@ -106,7 +106,7 @@ extension ConversationView {
         guard loaded, scroll.mode.isFollowing, store.focusedMessage?.botId != bot.id,
           store.conversation?.attention?.first?.kind != "clarify"
         else { return }
-        settleAtLatest(proxy, restart: true)
+        settleAtLatest(proxy, restart: false)
       }
       .onChange(of: store.focusedMessage, initial: true) { _, _ in showFocus(proxy) }
       .onChange(of: store.transcript?.messages.count) { _, _ in if store.focusedMessage != nil { showFocus(proxy) } }
@@ -158,6 +158,9 @@ extension ConversationView {
         .environment(\.sentAnchor, anchoredMessage)
         .environment(\.sentAnchorRelay, sentAnchorRelay)
         // Snapped to half points, so a settling deceleration does not call back for sub-pixel drift.
+        // Place the "latest" target outside the outer padding so scrolling to it lands at remaining == 0
+        // relative to this measured frame (not 6pt short).
+        .overlay(alignment: .bottom) { Color.clear.frame(height: 1).allowsHitTesting(false).id("latest") }
         .onGeometryChange(for: TranscriptMetrics.self) { geometry in
           TranscriptMetrics(snapping: geometry.frame(in: .named("transcript")))
         } action: { contentMoved(to: $0, proxy) }
@@ -211,7 +214,24 @@ extension ConversationView {
       scroll.userDragged(hasConversation: store.conversation != nil)
     }, beganScrolling: {
       scroll.beganScrolling()
-    }, interactingChanged: { bookkeeping.userInteracting = $0 }))
+    }, interactingChanged: {
+      bookkeeping.userInteracting = $0
+    }, idleChanged: { idle in
+      bookkeeping.scrollIdle = idle
+      guard idle, viewportHeight > 0, bookkeeping.content.height > 0, !bookkeeping.userInteracting else { return }
+      let end = bookkeeping.endPosition(viewport: viewportHeight)
+      if end == .pastEnd {
+        if scroll.mode.isFollowing {
+          settleAtLatest(proxy, restart: false)
+        } else {
+          Task { @MainActor in
+            guard bookkeeping.scrollIdle, !bookkeeping.userInteracting else { return }
+            if visibleMessage != nil { visibleMessage = nil }
+            proxy.scrollTo("latest", anchor: .bottom)
+          }
+        }
+      }
+    }))
     .scrollDismissesKeyboard(.interactively)
     // A short chat cannot be dragged, so a tap anywhere on the transcript puts the keyboard away
     // too. It runs beside the transcript's own buttons and links rather than instead of them.
@@ -271,11 +291,10 @@ extension ConversationView {
     .onGeometryChange(for: CGFloat.self) { $0.size.height.rounded() } action: { next in
       if abs(contentEnd - next) > 0.5 { contentEnd = next }
     }
-    // Keep SendAnchor room, composer clearance, and the "latest" target outside LazyVStack's
-    // children (as padding + overlay) so they are never virtualized while LazyVStack stays the
-    // ScrollView's direct target layout (preserving `.scrollPosition` across earlier-history prepends).
+    // Keep SendAnchor room and composer clearance outside LazyVStack's children (as padding) so
+    // LazyVStack stays the ScrollView's direct target layout (preserving `.scrollPosition` across
+    // earlier-history prepends). The "latest" overlay sits outside the outer padding in `transcriptScroll`.
     .padding(.bottom, anchorRoom + composerHeight + 18)
-    .overlay(alignment: .bottom) { Color.clear.frame(height: 1).allowsHitTesting(false).id("latest") }
   }
 
   func earlierButton(_ proxy: ScrollViewProxy) -> some View {
@@ -381,16 +400,20 @@ extension ConversationView {
     let previous = bookkeeping.move(to: next)
     let userInteracting = bookkeeping.userInteracting
     let end = TranscriptEnd.classify(top: next.top, height: next.height, viewport: viewportHeight)
-    let atLatest = end.isAtLatest
+    let tracksPhase: Bool = {
+      if #available(iOS 18, *) { return true }
+      return false
+    }()
+    let atLatest = end.showsAtLatest(scrollIdle: bookkeeping.scrollIdle, tracksScrollPhase: tracksPhase)
     if atLatest != scroll.atEnd { scroll.atEnd = atLatest }
-    // Never leave the scroll view parked past the real end of content in blank space (in any mode)
-    // once the user is not touching the screen, such as after LazyVStack estimates shrink or a card collapses.
-    if end == .pastEnd && !userInteracting && next.height > 0 {
+    // On iOS 18+, if the scroll view rests idle past the real end of content in blank space (never
+    // mid-drag or during a rubber-band deceleration bounce), clamp it back to the real bottom.
+    if tracksPhase && bookkeeping.scrollIdle && end == .pastEnd && !userInteracting && next.height > 0 {
       if scroll.mode.isFollowing {
         settleAtLatest(proxy, restart: false)
       } else {
         Task { @MainActor in
-          guard !bookkeeping.userInteracting else { return }
+          guard bookkeeping.scrollIdle, !bookkeeping.userInteracting else { return }
           if visibleMessage != nil { visibleMessage = nil }
           proxy.scrollTo("latest", anchor: .bottom)
         }
@@ -418,11 +441,11 @@ extension ConversationView {
     // jitter never turns off following on launch. iOS 17 has no scroll phase and falls back to position.
     if scroll.mode.isFollowing {
       if #unavailable(iOS 18) {
-        if !atLatest && Date() >= scroll.mode.jumpingUntil { scroll.mode = .reading }
+        if !atLatest && jumpToLatestTask == nil && Date() >= scroll.mode.jumpingUntil { scroll.mode = .reading }
       } else if !atLatest && !userInteracting && Date() >= scroll.mode.jumpingUntil && !scroll.placed {
         settleAtLatest(proxy, restart: false)
       }
-    } else if end != .away && TranscriptEnd.remaining(top: next.top, height: next.height, viewport: viewportHeight) < 24
+    } else if TranscriptEnd.remaining(top: next.top, height: next.height, viewport: viewportHeight) < 24
       && anchorRoom == 0 && scroll.mode.openingCardTarget == nil && !userInteracting && next.top < 0
     {
       scroll.mode = .following(jumpingUntil: nil)
@@ -540,9 +563,9 @@ extension ConversationView {
     }
   }
 
-  /// Materializes the last turn in `LazyVStack` and settles onto `"latest"` across layout frames
-  /// until `TranscriptEnd` reports `.atEnd` (neither past the end in blank space nor short).
-  /// Aborts immediately if the chat switches, the user touches the scroll view, or mode leaves `.following`.
+  /// Materializes the last turn in `LazyVStack` (only when unmeasured, far away, or overshot past
+  /// the real end) and settles onto `"latest"` across layout frames until `TranscriptEnd` reports
+  /// `.atEnd`. When already flush at `.atEnd`, exits immediately without a downward hop.
   func settleAtLatest(_ proxy: ScrollViewProxy, restart: Bool) {
     guard scroll.mode.isFollowing, !bookkeeping.userInteracting else { return }
     if !restart && jumpToLatestTask != nil { return }
@@ -550,8 +573,10 @@ extension ConversationView {
     jumpToLatestTask = nil
     if visibleMessage != nil { visibleMessage = nil }
     let epoch = scroll.botEpoch
+    let token = UUID()
+    bookkeeping.settleToken = token
     jumpToLatestTask = Task { @MainActor in
-      defer { if scroll.botEpoch == epoch { jumpToLatestTask = nil } }
+      defer { if bookkeeping.settleToken == token { jumpToLatestTask = nil } }
       for step in 0..<8 {
         if step == 0 {
           await Task.yield()
@@ -564,14 +589,18 @@ extension ConversationView {
 
         let measured = viewportHeight > 0 && bookkeeping.content.height > 0
         let end = measured ? bookkeeping.endPosition(viewport: viewportHeight) : nil
-        if step >= 2, end == .atEnd {
+        if step >= 1, end == .atEnd {
           if !scroll.atEnd { scroll.atEnd = true }
           if !scroll.placed && store.conversation != nil && !scroll.earlierEdgeVisible { scroll.placed = true }
           if scroll.needsReachedLatest { scroll.reachedLatest() }
           return
         }
 
-        if step == 0 || (end == .away && step < 4), let lastTurn = store.turns.last?.id {
+        // Only hop through `lastTurn` when the bottom is unmeasured, far away, or overshot in blank
+        // space; when already `.atEnd` or `.near`, target `"latest"` directly so the reply never dips
+        // behind the floating composer, then re-verify one frame later that lazy heights held.
+        let needsTailRealization = end == nil || end == .away || end == .pastEnd
+        if (step == 0 && needsTailRealization) || (end == .away && step < 4), let lastTurn = store.turns.last?.id {
           proxy.scrollTo(lastTurn, anchor: .bottom)
         } else {
           proxy.scrollTo("latest", anchor: .bottom)
