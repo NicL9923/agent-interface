@@ -209,7 +209,7 @@ esac
     mkdirSync(join(homeDir, ".agents", "tools"), { recursive: true });
     makeExecutable(
       join(homeDir, ".agents", "tools", "mac-heavy-lock.sh"),
-      "#!/usr/bin/env bash\nif [ \"$1\" = \"--check-held\" ]; then exit 0; fi\nshift\nexec \"$@\"\n",
+      '#!/usr/bin/env bash\nif [ "$1" = "--check-held" ]; then exit 0; fi\nshift\nexec "$@"\n',
     );
     const xcbLog = join(tmp, "xcodebuild.log");
     makeExecutable(
@@ -237,7 +237,10 @@ exit 0
       "utf8",
     );
 
-    const runValidate = (extraEnv: NodeJS.ProcessEnv, args: string[] = ["SIM-1", "test", "--allow-full-suite"]) => {
+    const runValidate = (
+      extraEnv: NodeJS.ProcessEnv,
+      args: string[] = ["SIM-1", "test", "--allow-full-suite"],
+    ) => {
       writeFileSync(xcbLog, "", "utf8");
       const res = spawnSync("bash", [join(repo, ".agents/tools/validate-ios.sh"), ...args], {
         cwd: repo,

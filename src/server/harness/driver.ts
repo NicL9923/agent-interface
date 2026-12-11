@@ -1,3 +1,5 @@
+import { existsSync } from "node:fs";
+import { isAbsolute } from "node:path";
 import {
   NATIVE_HARNESS_KINDS,
   normalizeHarnessId,
@@ -169,6 +171,48 @@ export function normalizeModelImageMime(mime: string): string | undefined {
 
 export function isModelImageMime(mime: string): boolean {
   return normalizeModelImageMime(mime) !== undefined;
+}
+
+/**
+ * Sniffs raster image MIME type from magic bytes so providers never reject an image whose
+ * declared Content-Type or extension disagrees with its payload (adapted from pingdotgg/t3code).
+ */
+export function imageMimeTypeFromBytes(bytes: Uint8Array): string | undefined {
+  const startsWith = (signature: readonly number[], offset = 0) =>
+    bytes.length >= offset + signature.length &&
+    signature.every((byte, index) => bytes[offset + index] === byte);
+  if (startsWith([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) return "image/png";
+  if (startsWith([0xff, 0xd8, 0xff])) return "image/jpeg";
+  if (
+    startsWith([0x47, 0x49, 0x46, 0x38, 0x37, 0x61]) ||
+    startsWith([0x47, 0x49, 0x46, 0x38, 0x39, 0x61])
+  )
+    return "image/gif";
+  if (startsWith([0x52, 0x49, 0x46, 0x46]) && startsWith([0x57, 0x45, 0x42, 0x50], 8))
+    return "image/webp";
+  return undefined;
+}
+
+const LINUX_CA_BUNDLE_CANDIDATES = [
+  "/etc/ssl/certs/ca-bundle.crt",
+  "/etc/ssl/certs/ca-certificates.crt",
+  "/etc/pki/tls/certs/ca-bundle.crt",
+  "/etc/ssl/cert.pem",
+] as const;
+
+/** Resolves a host CA bundle path on Linux for bundled runtimes whose embedded TLS paths differ. */
+export function resolveLinuxCaBundlePath(
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+  exists: (path: string) => boolean = existsSync,
+): string | undefined {
+  if (platform !== "linux") return undefined;
+  if (env.SSL_CERT_FILE !== undefined || env.SSL_CERT_DIR !== undefined) return undefined;
+  const candidates = [env.NIX_SSL_CERT_FILE, ...LINUX_CA_BUNDLE_CANDIDATES];
+  for (const candidate of candidates) {
+    if (candidate && isAbsolute(candidate) && exists(candidate)) return candidate;
+  }
+  return undefined;
 }
 
 const QUOTA_OR_RATE_LIMIT_PATTERN =

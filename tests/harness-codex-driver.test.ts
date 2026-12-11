@@ -1,17 +1,27 @@
 // @vitest-environment node
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { createCodexDriver } from "../src/server/harness/codex-driver.js";
+import {
+  codexDefaultReasoningEffortOverride,
+  codexEffort,
+  codexMessageResetAt,
+  codexServiceTier,
+  createCodexDriver,
+  type CodexModelProvider,
+} from "../src/server/harness/codex-driver.js";
 import type {
   HarnessDriver,
   HarnessEvent,
   HarnessSession,
   HarnessSessionSpec,
 } from "../src/server/harness/driver.js";
-import { openJsonRpcStdio } from "../src/server/harness/json-rpc-stdio.js";
+import {
+  MAX_CONSECUTIVE_STRAY_LINES,
+  openJsonRpcStdio,
+} from "../src/server/harness/json-rpc-stdio.js";
 
 const fixture = fileURLToPath(new URL("./fixtures/harness/codex-mock-server.mjs", import.meta.url));
 const cwd = resolve(fileURLToPath(new URL("..", import.meta.url)));
@@ -44,9 +54,29 @@ function driver(scenario: string) {
 }
 
 const cleanup: (() => Promise<void>)[] = [];
+const tempDirs: string[] = [];
 afterEach(async () => {
   await Promise.all(cleanup.splice(0).map((close) => close()));
+  for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
+
+function createInlineMockDriver(scriptSource: string, extraEnv: Record<string, string> = {}) {
+  const dir = mkdtempSync(join(tmpdir(), "codex-inline-mock-"));
+  tempDirs.push(dir);
+  const scriptPath = join(dir, "mock-server.mjs");
+  writeFileSync(scriptPath, scriptSource, "utf8");
+  return {
+    dir,
+    scriptPath,
+    driver: createCodexDriver({
+      command: process.execPath,
+      args: [scriptPath, "app-server"],
+      versionArgs: [scriptPath, "--version"],
+      requestTimeoutMs: 2_000,
+      env: extraEnv,
+    }),
+  };
+}
 
 async function open(harness: HarnessDriver, overrides: Partial<HarnessSessionSpec> = {}) {
   const session = await harness.openSession({ ...spec, ...overrides });
@@ -458,15 +488,15 @@ describe("Codex accounts", () => {
     ]);
   });
 
-  it("maps fast and ultrafast onto the model's fast tier and drops unsupported effort or speed", async () => {
+  it("maps fast and ultrafast onto the model's fast tier and falls back to catalog default effort", async () => {
     const codex = accountDriver("clamped");
     await codex.listModels();
-    // gpt-6-sol offers low and high effort and serves Fast as its priority tier.
+    // gpt-6-sol offers low and high effort (default low) and serves Fast as its priority tier.
     await open(codex, { reasoning: "xhigh", speed: "fast" });
     await open(codex, { reasoning: "high", speed: "ultrafast" });
     await open(codex, { reasoning: "high", speed: "flex" });
     expect(records()).toEqual([
-      expect.objectContaining({ effort: null, serviceTier: "priority" }),
+      expect.objectContaining({ effort: "low", serviceTier: "priority" }),
       expect.objectContaining({ effort: "high", serviceTier: "priority" }),
       expect.objectContaining({ effort: "high", serviceTier: null }),
     ]);
@@ -489,10 +519,606 @@ describe("Codex accounts", () => {
   });
 });
 
+describe("Codex harness updates (t3code parity)", () => {
+  type CodexModel = CodexModelProvider["models"][number];
+
+  function makeModel(overrides: Partial<CodexModel> = {}): CodexModel {
+    return {
+      id: "gpt-6-sol",
+      name: "GPT-6 Sol",
+      available: true,
+      supportedReasoningEfforts: ["low", "high"],
+      defaultReasoningEffort: "low",
+      serviceTiers: [
+        { id: "default", name: "Standard" },
+        { id: "priority", name: "Fast" },
+      ],
+      defaultServiceTier: "default",
+      ...overrides,
+    };
+  }
+
+  it("computes multi-step token deltas from thread total, handles counter regression, and isolates late finished-turn updates", async () => {
+    const mockScript = `
+import { createInterface } from "node:readline";
+const threadId = "codex-delta-thread";
+let turnNumber = 0;
+const send = (msg) => process.stdout.write(JSON.stringify(msg) + "\\n");
+const notify = (method, params) => send({ method, params: { threadId, ...params } });
+const rl = createInterface({ input: process.stdin });
+for await (const line of rl) {
+  const { id, method } = JSON.parse(line);
+  if (method === "initialize") {
+    send({ id, result: { userAgent: "codex/0.171.0" } });
+  } else if (method === "thread/start") {
+    notify("thread/started", { thread: { id: threadId } });
+    send({ id, result: { thread: { id: threadId } } });
+  } else if (method === "turn/start") {
+    const turnId = "provider-turn-" + (++turnNumber);
+    send({ id, result: { turn: { id: turnId, status: "inProgress" } } });
+    notify("turn/started", { turn: { id: turnId, status: "inProgress" } });
+    if (turnNumber === 1) {
+      // Step 1: no baseline yet -> falls back to last (100, 20) and sets baseline (100, 20).
+      notify("thread/tokenUsage/updated", {
+        turnId,
+        tokenUsage: {
+          last: { inputTokens: 100, outputTokens: 20, totalTokens: 120 },
+          total: { inputTokens: 100, outputTokens: 20, totalTokens: 120 },
+          modelContextWindow: 200_000,
+        },
+      });
+      // Duplicate total snapshot -> delta 0, suppressed.
+      notify("thread/tokenUsage/updated", {
+        turnId,
+        tokenUsage: {
+          last: { inputTokens: 100, outputTokens: 20, totalTokens: 120 },
+          total: { inputTokens: 100, outputTokens: 20, totalTokens: 120 },
+          modelContextWindow: 200_000,
+        },
+      });
+      // Step 2: total advances by (160, 35) even though last only shows (90, 15).
+      notify("thread/tokenUsage/updated", {
+        turnId,
+        tokenUsage: {
+          last: { inputTokens: 90, outputTokens: 15, totalTokens: 150 },
+          total: { inputTokens: 260, outputTokens: 55, totalTokens: 315 },
+          modelContextWindow: 200_000,
+        },
+      });
+      notify("turn/completed", { turn: { id: turnId, status: "completed", items: [] } });
+      // Late update for finished turn 1 while idle -> must advance baseline to (300, 70) without emitting.
+      notify("thread/tokenUsage/updated", {
+        turnId,
+        tokenUsage: {
+          last: { inputTokens: 40, outputTokens: 15, totalTokens: 170 },
+          total: { inputTokens: 300, outputTokens: 70, totalTokens: 370 },
+          modelContextWindow: 200_000,
+        },
+      });
+    } else if (turnNumber === 2) {
+      // Late update for finished turn 1 arriving after turn 2 starts -> advances baseline to (320, 75), no emit.
+      notify("thread/tokenUsage/updated", {
+        turnId: "provider-turn-1",
+        tokenUsage: {
+          last: { inputTokens: 20, outputTokens: 5, totalTokens: 175 },
+          total: { inputTokens: 320, outputTokens: 75, totalTokens: 395 },
+          modelContextWindow: 200_000,
+        },
+      });
+      // Turn 2's own update -> delta from (320, 75) is (60, 25), NOT (380 - 260, 100 - 55).
+      notify("thread/tokenUsage/updated", {
+        turnId,
+        tokenUsage: {
+          last: { inputTokens: 60, outputTokens: 25, totalTokens: 200 },
+          total: { inputTokens: 380, outputTokens: 100, totalTokens: 480 },
+          modelContextWindow: 200_000,
+        },
+      });
+      // Counter regression (total drops below baseline) -> falls back to last (40, 10) and resets baseline to (40, 10).
+      notify("thread/tokenUsage/updated", {
+        turnId,
+        tokenUsage: {
+          last: { inputTokens: 40, outputTokens: 10, totalTokens: 50 },
+          total: { inputTokens: 40, outputTokens: 10, totalTokens: 50 },
+          modelContextWindow: 200_000,
+        },
+      });
+      // Subsequent step after regression uses new baseline (40, 10) -> delta (50, 15).
+      notify("thread/tokenUsage/updated", {
+        turnId,
+        tokenUsage: {
+          last: { inputTokens: 30, outputTokens: 5, totalTokens: 90 },
+          total: { inputTokens: 90, outputTokens: 25, totalTokens: 115 },
+          modelContextWindow: 200_000,
+        },
+      });
+      // Partial regression (totalOut < baseline.outputTokens) -> falls back to last (12, 4) and resets baseline.
+      notify("thread/tokenUsage/updated", {
+        turnId,
+        tokenUsage: {
+          last: { inputTokens: 12, outputTokens: 4, totalTokens: 16 },
+          total: { inputTokens: 120, outputTokens: 10, totalTokens: 130 },
+          modelContextWindow: 200_000,
+        },
+      });
+      notify("turn/completed", { turn: { id: turnId, status: "completed", items: [] } });
+    }
+  }
+}
+`;
+    const { driver: customDriver } = createInlineMockDriver(mockScript);
+    const session = await open(customDriver);
+    const { events } = observe(session);
+
+    await session.startTurn({ turnId: "turn-1", text: "First" });
+    await expect
+      .poll(() => events.some((e) => e.type === "turn.completed" && e.turnId === "turn-1"))
+      .toBe(true);
+
+    await session.startTurn({ turnId: "turn-2", text: "Second" });
+    await expect
+      .poll(() => events.some((e) => e.type === "turn.completed" && e.turnId === "turn-2"))
+      .toBe(true);
+
+    expect(events.filter((e) => e.type === "usage.reported")).toEqual([
+      {
+        type: "usage.reported",
+        turnId: "turn-1",
+        inputTokens: 100,
+        outputTokens: 20,
+        contextTokens: 120,
+        contextWindow: 200_000,
+      },
+      {
+        type: "usage.reported",
+        turnId: "turn-1",
+        inputTokens: 260,
+        outputTokens: 55,
+        contextTokens: 150,
+        contextWindow: 200_000,
+      },
+      {
+        type: "usage.reported",
+        turnId: "turn-2",
+        inputTokens: 60,
+        outputTokens: 25,
+        contextTokens: 200,
+        contextWindow: 200_000,
+      },
+      {
+        type: "usage.reported",
+        turnId: "turn-2",
+        inputTokens: 100,
+        outputTokens: 35,
+        contextTokens: 50,
+        contextWindow: 200_000,
+      },
+      {
+        type: "usage.reported",
+        turnId: "turn-2",
+        inputTokens: 150,
+        outputTokens: 50,
+        contextTokens: 90,
+        contextWindow: 200_000,
+      },
+      {
+        type: "usage.reported",
+        turnId: "turn-2",
+        inputTokens: 162,
+        outputTokens: 54,
+        contextTokens: 16,
+        contextWindow: 200_000,
+      },
+    ]);
+  });
+
+  it("unarchives archived threads on thread/resume and retries once", async () => {
+    const mockScript = `
+import { appendFileSync } from "node:fs";
+import { createInterface } from "node:readline";
+const mode = process.env.ARCHIVE_MODE;
+const logPath = process.env.ARCHIVE_LOG;
+const send = (msg) => process.stdout.write(JSON.stringify(msg) + "\\n");
+let unarchived = false;
+const rl = createInterface({ input: process.stdin });
+for await (const line of rl) {
+  const { id, method, params } = JSON.parse(line);
+  if (logPath && method) appendFileSync(logPath, JSON.stringify({ method, params }) + "\\n");
+  if (method === "initialize") {
+    send({ id, result: { userAgent: "codex/0.171.0" } });
+  } else if (method === "thread/resume") {
+    if (mode === "non-archived") {
+      send({ id, error: { code: -32000, message: "thread not found" } });
+    } else if (mode === "still-archived" || !unarchived) {
+      const message = mode === "cli-hint"
+        ? "Run codex unarchive thr_archived first"
+        : "session thr_archived is archived";
+      send({ id, error: { code: -32000, message } });
+    } else {
+      send({ id, result: { thread: { id: params.threadId } } });
+    }
+  } else if (method === "thread/unarchive") {
+    unarchived = true;
+    send({ id, result: {} });
+  }
+}
+`;
+    const runMode = async (mode: string) => {
+      const logDir = mkdtempSync(join(tmpdir(), "codex-archive-log-"));
+      tempDirs.push(logDir);
+      const logPath = join(logDir, "calls.jsonl");
+      const { driver: customDriver } = createInlineMockDriver(mockScript, {
+        ARCHIVE_MODE: mode,
+        ARCHIVE_LOG: logPath,
+      });
+      return {
+        driver: customDriver,
+        calls: () =>
+          readFileSync(logPath, "utf8")
+            .trim()
+            .split("\n")
+            .map(
+              (line) => JSON.parse(line) as { method: string; params?: Record<string, unknown> },
+            ),
+      };
+    };
+
+    // 1. "session <id> is archived" -> unarchives and retries once.
+    const archived = await runMode("session-archived");
+    const session1 = await open(archived.driver, { resumeSessionId: "thr_archived" });
+    expect(session1.providerSessionId).toBe("thr_archived");
+    expect(archived.calls().map((c) => c.method)).toEqual([
+      "initialize",
+      "initialized",
+      "thread/resume",
+      "thread/unarchive",
+      "thread/resume",
+    ]);
+    expect(archived.calls()[3]?.params).toEqual({ threadId: "thr_archived" });
+
+    // 2. "codex unarchive" hint -> unarchives and retries once.
+    const cliHint = await runMode("cli-hint");
+    const session2 = await open(cliHint.driver, { resumeSessionId: "thr_archived" });
+    expect(session2.providerSessionId).toBe("thr_archived");
+    expect(cliHint.calls().map((c) => c.method)).toEqual([
+      "initialize",
+      "initialized",
+      "thread/resume",
+      "thread/unarchive",
+      "thread/resume",
+    ]);
+
+    // 3. Non-archived error does NOT call thread/unarchive.
+    const otherErr = await runMode("non-archived");
+    await expect(open(otherErr.driver, { resumeSessionId: "thr_archived" })).rejects.toThrow(
+      "thread/resume failed",
+    );
+    expect(otherErr.calls().map((c) => c.method)).toEqual([
+      "initialize",
+      "initialized",
+      "thread/resume",
+    ]);
+
+    // 4. Persistent archived error retries only once.
+    const persistent = await runMode("still-archived");
+    await expect(open(persistent.driver, { resumeSessionId: "thr_archived" })).rejects.toThrow(
+      "thread/resume failed",
+    );
+    expect(persistent.calls().map((c) => c.method)).toEqual([
+      "initialize",
+      "initialized",
+      "thread/resume",
+      "thread/unarchive",
+      "thread/resume",
+    ]);
+  });
+
+  it("applies catalog default reasoning effort fallback and gpt-6-astra medium override across catalog, thread, and turn", async () => {
+    expect(codexDefaultReasoningEffortOverride("gpt-6-astra")).toBe("medium");
+    expect(codexDefaultReasoningEffortOverride("gpt-6-astra-2026-04-01")).toBe("medium");
+    expect(codexDefaultReasoningEffortOverride("gpt-6-astra@latest")).toBe("medium");
+    expect(codexDefaultReasoningEffortOverride("GPT-6-ASTRA")).toBe("medium");
+    expect(codexDefaultReasoningEffortOverride("gpt-6-astrax")).toBeUndefined();
+    expect(codexDefaultReasoningEffortOverride("gpt-6-sol")).toBeUndefined();
+
+    const astra = makeModel({
+      id: "gpt-6-astra",
+      supportedReasoningEfforts: ["low", "medium", "high"],
+      defaultReasoningEffort: "high",
+    });
+    const astraNoMedium = makeModel({
+      id: "gpt-6-astra",
+      supportedReasoningEfforts: ["low", "high"],
+      defaultReasoningEffort: "high",
+    });
+    const sol = makeModel({
+      id: "gpt-6-sol",
+      supportedReasoningEfforts: ["low", "high"],
+      defaultReasoningEffort: "low",
+    });
+    const noDefault = makeModel({
+      id: "legacy",
+      supportedReasoningEfforts: ["low"],
+      defaultReasoningEffort: undefined,
+    });
+
+    expect(codexEffort("high", astra)).toBe("high");
+    expect(codexEffort(undefined, astra)).toBe("medium");
+    expect(codexEffort("xhigh", astra)).toBe("medium");
+    expect(codexEffort(undefined, astraNoMedium)).toBe("high");
+    expect(codexEffort(undefined, sol)).toBe("low");
+    expect(codexEffort("xhigh", sol)).toBe("low");
+    expect(codexEffort("xhigh", noDefault)).toBeUndefined();
+    expect(codexEffort("high", undefined)).toBe("high");
+    expect(codexEffort(undefined, undefined)).toBeUndefined();
+
+    const logDir = mkdtempSync(join(tmpdir(), "codex-astra-log-"));
+    tempDirs.push(logDir);
+    const logPath = join(logDir, "wire.jsonl");
+    const mockScript = `
+import { appendFileSync } from "node:fs";
+import { createInterface } from "node:readline";
+const logPath = process.env.WIRE_LOG;
+const send = (msg) => process.stdout.write(JSON.stringify(msg) + "\\n");
+appendFileSync(logPath, JSON.stringify({ argv: process.argv.slice(2) }) + "\\n");
+const rl = createInterface({ input: process.stdin });
+for await (const line of rl) {
+  const { id, method, params } = JSON.parse(line);
+  if (method) appendFileSync(logPath, JSON.stringify({ method, params }) + "\\n");
+  if (method === "initialize") {
+    send({ id, result: { userAgent: "codex/0.171.0" } });
+  } else if (method === "account/read") {
+    send({ id, result: { requiresOpenaiAuth: false, account: null } });
+  } else if (method === "model/list") {
+    send({
+      id,
+      result: {
+        data: [
+          {
+            id: "gpt-6-astra",
+            model: "gpt-6-astra",
+            displayName: "GPT-6 Astra",
+            supportedReasoningEfforts: [
+              { reasoningEffort: "low" },
+              { reasoningEffort: "medium" },
+              { reasoningEffort: "high" },
+            ],
+            defaultReasoningEffort: "high",
+            serviceTiers: [
+              { id: "default", name: "Standard" },
+              { id: "priority", name: "Fast" },
+              { id: "ultrafast", name: "Ultrafast" },
+            ],
+            defaultServiceTier: "ultrafast",
+          },
+        ],
+        nextCursor: null,
+      },
+    });
+  } else if (method === "thread/start" || method === "thread/resume") {
+    const tid = params.threadId ?? "astra-thread";
+    send({ id, result: { thread: { id: tid } } });
+  } else if (method === "turn/start") {
+    const turnId = "astra-turn";
+    send({ id, result: { turn: { id: turnId, status: "inProgress" } } });
+    send({ method: "turn/started", params: { threadId: params.threadId, turn: { id: turnId } } });
+    send({
+      method: "turn/completed",
+      params: { threadId: params.threadId, turn: { id: turnId, status: "completed", items: [] } },
+    });
+  }
+}
+`;
+    const { driver: customDriver } = createInlineMockDriver(mockScript, { WIRE_LOG: logPath });
+    const [catalog] = await customDriver.listModels();
+    expect(catalog.models[0]).toMatchObject({
+      id: "gpt-6-astra",
+      defaultReasoningEffort: "medium",
+      reasoning: { levels: ["low", "medium", "high"], default: "medium" },
+      speeds: { tiers: ["normal", "fast", "ultrafast"], default: "ultrafast" },
+    });
+
+    // Open fresh session with unset reasoning and ultrafast speed.
+    const started = await open(customDriver, {
+      model: "gpt-6-astra",
+      reasoning: undefined,
+      speed: "ultrafast",
+    });
+    await started.startTurn({ turnId: "t1", text: "Hello" });
+
+    // Resume session with unsupported reasoning -> falls back to "medium" on resume and turn/start.
+    const resumed = await open(customDriver, {
+      model: "gpt-6-astra",
+      resumeSessionId: "astra-thread",
+      reasoning: "xhigh",
+      speed: "ultrafast",
+    });
+    await resumed.startTurn({ turnId: "t2", text: "Continue" });
+
+    const entries = readFileSync(logPath, "utf8")
+      .trim()
+      .split("\n")
+      .map(
+        (line) =>
+          JSON.parse(line) as {
+            argv?: string[];
+            method?: string;
+            params?: Record<string, unknown>;
+          },
+      );
+
+    // Verify -c thread_unload_delay_secs=0 is passed before app-server.
+    const argvs = entries.filter((e) => e.argv).map((e) => e.argv!);
+    expect(argvs.length).toBeGreaterThan(0);
+    for (const argv of argvs) {
+      expect(argv).toEqual(["-c", "thread_unload_delay_secs=0", "app-server"]);
+    }
+
+    // Verify optOutNotificationMethods includes turn/diff/updated.
+    const initCall = entries.find((e) => e.method === "initialize");
+    expect(initCall?.params?.capabilities).toMatchObject({
+      experimentalApi: true,
+      requestAttestation: false,
+      optOutNotificationMethods: ["turn/diff/updated"],
+    });
+
+    // Verify resolved effort and ultrafast service tier on thread/start, thread/resume, and turn/start.
+    const threadStart = entries.find((e) => e.method === "thread/start");
+    expect(threadStart?.params).toMatchObject({
+      serviceTier: "ultrafast",
+      config: { model_reasoning_effort: "medium" },
+    });
+    const threadResume = entries.find((e) => e.method === "thread/resume");
+    expect(threadResume?.params).toMatchObject({
+      serviceTier: "ultrafast",
+      config: { model_reasoning_effort: "medium" },
+    });
+    const turnStarts = entries.filter((e) => e.method === "turn/start");
+    expect(turnStarts.map((e) => e.params?.effort)).toEqual(["medium", "medium"]);
+  });
+
+  it("preserves ultrafast service tier when supported or unknown and falls back to fast/priority otherwise", () => {
+    const withUltrafast = makeModel({
+      serviceTiers: [
+        { id: "default", name: "Standard" },
+        { id: "priority", name: "Fast" },
+        { id: "ultrafast", name: "Ultrafast" },
+      ],
+    });
+    const withPriorityOnly = makeModel({
+      serviceTiers: [
+        { id: "default", name: "Standard" },
+        { id: "priority", name: "Fast" },
+      ],
+    });
+    const withFastOnly = makeModel({
+      serviceTiers: [
+        { id: "default", name: "Standard" },
+        { id: "fast", name: "Fast" },
+      ],
+    });
+    const standardOnly = makeModel({
+      serviceTiers: [{ id: "default", name: "Standard" }],
+    });
+
+    expect(codexServiceTier("ultrafast", undefined)).toBe("ultrafast");
+    expect(codexServiceTier("ultrafast", withUltrafast)).toBe("ultrafast");
+    expect(codexServiceTier("ultrafast", withPriorityOnly)).toBe("priority");
+    expect(codexServiceTier("ultrafast", withFastOnly)).toBe("fast");
+    expect(codexServiceTier("ultrafast", standardOnly)).toBeUndefined();
+    expect(codexServiceTier("fast", withUltrafast)).toBe("priority");
+    expect(codexServiceTier("normal", withUltrafast)).toBe("default");
+    expect(codexServiceTier("auto", withUltrafast)).toBeUndefined();
+  });
+
+  it("parses Codex Try again at reset timestamps with timezone, DST, and +1 minute rounding", () => {
+    const nov11MorningUtc = Date.parse("2026-11-11T12:00:00.000Z");
+
+    // Time-only in UTC: 3:37 PM -> 15:38:00Z.
+    expect(
+      codexMessageResetAt(
+        "You've hit your usage limit. Try again at 3:37 PM.",
+        nov11MorningUtc,
+        "UTC",
+      ),
+    ).toBe("2026-11-11T15:38:00.000Z");
+
+    // Time-only in America/Chicago (CST, UTC-6 on Nov 11): 3:37 PM CST -> 21:38:00Z.
+    expect(
+      codexMessageResetAt(
+        "You've hit your usage limit. Try again at 3:37 PM.",
+        nov11MorningUtc,
+        "America/Chicago",
+      ),
+    ).toBe("2026-11-11T21:38:00.000Z");
+
+    // Dated timestamp with ordinal suffix in America/Chicago (CST, UTC-6).
+    expect(
+      codexMessageResetAt(
+        "Upgrade to Pro or try again at Nov 11th, 2026 3:37 PM.",
+        Date.parse("2026-11-10T18:00:00.000Z"),
+        "America/Chicago",
+      ),
+    ).toBe("2026-11-11T21:38:00.000Z");
+
+    // Dated timestamp in summer DST (America/Chicago CDT, UTC-5) with full month name.
+    expect(
+      codexMessageResetAt(
+        "Try again at July 1st, 2026 9:05 am.",
+        Date.parse("2026-07-01T10:00:00.000Z"),
+        "America/Chicago",
+      ),
+    ).toBe("2026-07-01T14:06:00.000Z");
+
+    // Spring-forward DST day in America/Chicago (2026-03-08, CDT UTC-5 at 3:30 AM).
+    expect(
+      codexMessageResetAt(
+        "Try again at Mar 8th, 2026 3:30 AM.",
+        Date.parse("2026-03-08T06:00:00.000Z"),
+        "America/Chicago",
+      ),
+    ).toBe("2026-03-08T08:31:00.000Z");
+
+    // 12:00 AM (midnight) and 12:00 PM (noon) plus 11:59 PM rollover across midnight.
+    expect(
+      codexMessageResetAt(
+        "Try again at Jan 2nd, 2026 12:00 AM.",
+        Date.parse("2026-01-01T23:00:00.000Z"),
+        "UTC",
+      ),
+    ).toBe("2026-01-02T00:01:00.000Z");
+    expect(
+      codexMessageResetAt(
+        "Try again at Jan 2nd, 2026 12:00 PM.",
+        Date.parse("2026-01-02T10:00:00.000Z"),
+        "UTC",
+      ),
+    ).toBe("2026-01-02T12:01:00.000Z");
+    expect(
+      codexMessageResetAt("Try again at 11:59 PM.", Date.parse("2026-11-11T23:59:30.000Z"), "UTC"),
+    ).toBe("2026-11-12T00:00:00.000Z");
+
+    // Still returns resetAt when failedAtMs is within the same minute (3:37:30 -> 3:38:00 > failedAtMs).
+    expect(
+      codexMessageResetAt("Try again at 3:37 PM.", Date.parse("2026-11-11T15:37:30.000Z"), "UTC"),
+    ).toBe("2026-11-11T15:38:00.000Z");
+
+    // Rejects timestamps not strictly after failedAtMs.
+    expect(
+      codexMessageResetAt("Try again at 3:37 PM.", Date.parse("2026-11-11T15:38:00.000Z"), "UTC"),
+    ).toBeUndefined();
+    expect(
+      codexMessageResetAt(
+        "Try again at Nov 11th, 2026 3:37 PM.",
+        Date.parse("2026-11-12T00:00:00.000Z"),
+        "UTC",
+      ),
+    ).toBeUndefined();
+
+    // Rejects invalid dates, clock values, timezones, and unrelated text.
+    expect(codexMessageResetAt("Try again in 5 minutes.", nov11MorningUtc, "UTC")).toBeUndefined();
+    expect(
+      codexMessageResetAt("Try again at Feb 30th, 2026 3:37 PM.", nov11MorningUtc, "UTC"),
+    ).toBeUndefined();
+    expect(codexMessageResetAt("Try again at 13:37 PM.", nov11MorningUtc, "UTC")).toBeUndefined();
+    expect(codexMessageResetAt("Try again at 3:60 PM.", nov11MorningUtc, "UTC")).toBeUndefined();
+    expect(
+      codexMessageResetAt("Try again at 3:37 PM.", nov11MorningUtc, "Mars/Olympus"),
+    ).toBeUndefined();
+    expect(codexMessageResetAt("Try again at 3:37 PM.", Number.NaN, "UTC")).toBeUndefined();
+
+    // Local timezone (no explicit timeZone argument).
+    const localBase = new Date(2026, 10, 11, 12, 0, 0, 0);
+    const localExpected = new Date(2026, 10, 11, 15, 38, 0, 0).toISOString();
+    expect(codexMessageResetAt("Try again at 3:37 PM.", localBase.getTime())).toBe(localExpected);
+  });
+});
+
 describe("JSON-RPC stdio transport", () => {
-  function connect() {
+  function connect(extra: { strictJsonRpc?: boolean } = {}) {
     const rpc = openJsonRpcStdio({
       ...launches,
+      ...extra,
       env: { ...process.env, CODEX_MOCK_SCENARIO: "transport" },
     });
     cleanup.push(() => rpc.close());
@@ -521,9 +1147,56 @@ describe("JSON-RPC stdio transport", () => {
     });
   });
 
-  it("closes a corrupt stream and rejects concurrent requests without exposing the frame", async () => {
-    const rpc = connect();
-    const pending = Promise.allSettled([rpc.request("ignore"), rpc.request("bad-frame")]);
+  it("closes a corrupt stream in strict mode and after consecutive stray lines without exposing the frame", async () => {
+    const strictRpc = connect({ strictJsonRpc: true });
+    const strictPending = Promise.allSettled([
+      strictRpc.request("ignore"),
+      strictRpc.request("bad-frame"),
+    ]);
+    expect(await strictPending).toEqual([
+      {
+        status: "rejected",
+        reason: expect.objectContaining({
+          message: "ACP agent sent malformed JSON on stdout",
+        }),
+      },
+      {
+        status: "rejected",
+        reason: expect.objectContaining({
+          message: "ACP agent sent malformed JSON on stdout",
+        }),
+      },
+    ]);
+
+    // Non-strict mode tolerates stray lines up to the limit and shuts down once exceeded.
+    const dir = mkdtempSync(join(tmpdir(), "codex-stray-"));
+    tempDirs.push(dir);
+    const scriptPath = join(dir, "stray.mjs");
+    writeFileSync(
+      scriptPath,
+      `
+import { createInterface } from "node:readline";
+const rl = createInterface({ input: process.stdin });
+for await (const line of rl) {
+  const { id, method } = JSON.parse(line);
+  if (method === "flood") {
+    for (let i = 0; i <= ${MAX_CONSECUTIVE_STRAY_LINES}; i++) {
+      process.stdout.write("stray private prompt line " + i + "\\n");
+    }
+  } else if (method === "ping") {
+    process.stdout.write(JSON.stringify({ id, result: "pong" }) + "\\n");
+  }
+}
+`,
+      "utf8",
+    );
+    const rpc = openJsonRpcStdio({
+      command: process.execPath,
+      args: [scriptPath],
+      requestTimeoutMs: 2_000,
+    });
+    cleanup.push(() => rpc.close());
+    const pending = Promise.allSettled([rpc.request("ignore"), rpc.request("flood")]);
     expect(await pending).toEqual([
       {
         status: "rejected",
