@@ -422,6 +422,12 @@ struct PreferencesView: View {
         ("TARS", with(.tars)),
         ("Rocky", with(.rocky) { $0.accessory = .glasses }),
         ("Pumpkin", with(.pumpkin)),
+        ("Duet Loop", AvatarConfig.wisp(
+          variant: .loop, color: "#D97757", strokeStyle: .tapered, coreStyle: .solid,
+          seed: 12, eyes: .plain, vibe: .lively)),
+        ("Starlight Orbit", AvatarConfig.wisp(
+          variant: .orbit, color: "#5B6CFF", inkColor: "#FAF8F2", strokeStyle: .smooth,
+          coreStyle: .soft, seed: 42, eyes: .spark, vibe: .calm)),
         ("Portrait", AvatarConfig(mode: .portrait, shape: nil, origin: "uploaded")),
       ]
     }()
@@ -429,8 +435,24 @@ struct PreferencesView: View {
       ScrollView {
         // Lazy, so offscreen specimens stop their animation timelines.
         LazyVStack(spacing: 24) {
-          Picker("Mode", selection: $avatar.mode) {
+          Picker(
+            "Mode",
+            selection: Binding(
+              get: { avatar.mode },
+              set: { next in
+                if next == .wisp && avatar.mode != .wisp {
+                  avatar = AvatarConfig.wisp(
+                    variant: .loop, color: "#D97757", strokeStyle: .tapered, coreStyle: .solid,
+                    seed: 12, eyes: .plain, vibe: .lively)
+                } else if next == .geometric && avatar.mode != .geometric {
+                  avatar = AvatarConfig()
+                } else {
+                  avatar.mode = next
+                }
+              })
+          ) {
             Text("Character").tag(AvatarMode.geometric)
+            Text("Wisp").tag(AvatarMode.wisp)
             Text("Portrait").tag(AvatarMode.portrait)
           }.pickerStyle(.segmented)
           Toggle("Reduced motion", isOn: $reduced)

@@ -1,4 +1,5 @@
-import type { ActivityState } from "../shared/types";
+import type { ActivityState, AvatarVibe } from "../shared/types";
+import { vibeConfig } from "./avatar-style";
 
 // Pure motion model for the avatar rig. Rendering lives in Avatar.tsx; the native
 // client mirrors these numbers in AvatarView.swift. Time is seconds since the
@@ -727,6 +728,53 @@ export function faceInk(color: string) {
 export function bodyEdge(color: string) {
   const body = luminance(color);
   return body !== null && body > 0.7 ? tint(color, -0.16) : null;
+}
+
+/** Scales a motion plan's continuous loop tempo according to the avatar's motion vibe. */
+export function vibeTempo(tempo: number, vibe?: AvatarVibe): number {
+  return tempo * vibeConfig(vibe).tempoScale;
+}
+
+/**
+ * Modulates a computed pose according to the avatar's motion vibe. `still` freezes at restingPose;
+ * `lively` (or undefined) returns the pose unchanged. Full face tumbles (`pitch`) and blinks stay crisp.
+ */
+export function applyVibePose(pose: Pose, vibe?: AvatarVibe): Pose {
+  const cfg = vibeConfig(vibe);
+  if (cfg.still) return restingPose;
+  const a = cfg.amplitude;
+  if (a === 1) return pose;
+  return {
+    ...pose,
+    yaw: pose.yaw * a,
+    lift: pose.lift * a,
+    shiftX: pose.shiftX * a,
+    roll: pose.roll * a,
+    scaleX: 1 + (pose.scaleX - 1) * a,
+    scaleY: 1 + (pose.scaleY - 1) * a,
+    gazeX: clamp(pose.gazeX * a, -1.2, 1.2),
+    gazeY: clamp(pose.gazeY * a, -1.2, 1.2),
+    symbolTilt: pose.symbolTilt * a,
+    eyeScale: 1 + (pose.eyeScale - 1) * a,
+  };
+}
+
+/**
+ * Elastic spring squash-and-stretch plus hop for tap-to-boop interactions (`boopAge` in seconds).
+ * Returns neutral `{ scaleX: 1, scaleY: 1, lift: 0 }` outside `[0, 0.65)`.
+ */
+export function boopScale(boopAge?: number): { scaleX: number; scaleY: number; lift: number } {
+  if (boopAge === undefined || !Number.isFinite(boopAge) || boopAge < 0 || boopAge >= 0.65) {
+    return { scaleX: 1, scaleY: 1, lift: 0 };
+  }
+  const decay = Math.exp(-boopAge * 7);
+  const osc = Math.sin(boopAge * 24) * decay;
+  const hop = boopAge < 0.38 ? Math.sin((Math.PI * boopAge) / 0.38) * Math.exp(-boopAge * 3) : 0;
+  return {
+    scaleX: 1 + 0.14 * osc,
+    scaleY: 1 - 0.12 * osc,
+    lift: -6 * hop,
+  };
 }
 
 /** Mixes a hex color toward white (positive) or black (negative). */

@@ -32,7 +32,7 @@ enum ActivityState: String, Codable, CaseIterable {
   var captioned: Bool { ![.idle, .done, .disconnected].contains(self) }
 }
 
-struct AvatarConfig: Codable, Equatable {
+struct AvatarConfig: Codable, Equatable, Sendable {
   var mode = AvatarMode.geometric
   var shape: AvatarShape? = .blob
   var color: String? = "#1084FE"
@@ -43,7 +43,74 @@ struct AvatarConfig: Codable, Equatable {
   var eyeSpacing: Double? = 1
   var src: String? = nil
   var origin: String? = nil
+  // Geometric customization
+  var finish: AvatarFinish? = nil
+  var accentColor: String? = nil
+  var pattern: AvatarPattern? = nil
+  var mouth: AvatarMouth? = nil
+  var eyeColor: String? = nil
+  var headwear: AvatarHeadwear? = nil
+  var eyewear: AvatarEyewear? = nil
+  var flair: AvatarFlair? = nil
+  var vibe: AvatarVibe? = nil
+  // Wisp customization
+  var variant: WispVariant? = nil
+  var inkColor: String? = nil
+  var strokeStyle: WispStrokeStyle? = nil
+  var coreStyle: WispCoreStyle? = nil
+  var seed: Int? = nil
+
   static let shapes = AvatarShape.all
+  /// Creates a wisp-mode avatar configuration without geometric or portrait fields.
+  static func wisp(
+    variant: WispVariant = .loop,
+    color: String = "#D96B43",
+    inkColor: String? = nil,
+    strokeStyle: WispStrokeStyle? = nil,
+    coreStyle: WispCoreStyle? = nil,
+    seed: Int? = nil,
+    eyes: WispEyes? = nil,
+    vibe: AvatarVibe? = nil
+  ) -> AvatarConfig {
+    AvatarConfig(
+      mode: .wisp,
+      shape: nil,
+      color: color,
+      eyes: eyes.map { AvatarEyes(rawValue: $0.rawValue) },
+      accessory: nil,
+      eyeWidth: nil,
+      eyeHeight: nil,
+      eyeSpacing: nil,
+      src: nil,
+      origin: nil,
+      vibe: vibe,
+      variant: variant,
+      inkColor: inkColor,
+      strokeStyle: strokeStyle,
+      coreStyle: coreStyle,
+      seed: seed
+    )
+  }
+  /// The wisp eyes choice read from the shared `eyes` field.
+  var effectiveWispEyes: WispEyes { WispEyes(rawValue: eyes?.rawValue ?? "none") }
+  /// Effective headwear, honoring legacy `accessory == .hat` when `headwear` is absent.
+  var effectiveHeadwear: AvatarHeadwear { AvatarStyle.effectiveHeadwear(self) }
+  /// Effective eyewear, honoring legacy `accessory == .glasses` when `eyewear` is absent.
+  var effectiveEyewear: AvatarEyewear { AvatarStyle.effectiveEyewear(self) }
+  /// Updates `headwear` and keeps the legacy `accessory` field synced for older clients.
+  mutating func setHeadwear(_ value: AvatarHeadwear) {
+    let currentEyewear = effectiveEyewear
+    headwear = value
+    if eyewear == nil && currentEyewear != .plain { eyewear = currentEyewear }
+    accessory = AvatarStyle.legacyAccessory(headwear: value, eyewear: currentEyewear)
+  }
+  /// Updates `eyewear` and keeps the legacy `accessory` field synced for older clients.
+  mutating func setEyewear(_ value: AvatarEyewear) {
+    let currentHeadwear = effectiveHeadwear
+    eyewear = value
+    if headwear == nil && currentHeadwear != .plain { headwear = currentHeadwear }
+    accessory = AvatarStyle.legacyAccessory(headwear: currentHeadwear, eyewear: value)
+  }
   /// The outline this avatar draws and morphs to. A shape this build does not know, and a mode it
   /// does not know, draw as the blob.
   var drawnShape: AvatarShape { mode == .geometric ? shape ?? .blob : .blob }
@@ -69,6 +136,8 @@ struct AvatarConfig: Codable, Equatable {
 extension AvatarConfig {
   private enum CodingKeys: String, CodingKey {
     case mode, shape, color, eyes, accessory, eyeWidth, eyeHeight, eyeSpacing, src, origin
+    case finish, accentColor, pattern, mouth, eyeColor, headwear, eyewear, flair, vibe
+    case variant, inkColor, strokeStyle, coreStyle, seed
     /// Only a retired mascot carries it, and only decoding reads it.
     case family
   }
@@ -76,7 +145,7 @@ extension AvatarConfig {
   /// server, the offline cache and saved rosters still hold them. Like `currentAvatar` in
   /// src/shared/avatar-legacy.ts, a mascot becomes the shape that took its place and keeps its
   /// color, eyes, accessory and eye tuning; a seasonal mascot's fixed face color becomes its
-  /// shape's. Its family is dropped, so the rest of the app only sees characters and portraits.
+  /// shape's. Its family is dropped, so the rest of the app only sees characters, wisps and portraits.
   init(from decoder: Decoder) throws {
     let values = try decoder.container(keyedBy: CodingKeys.self)
     mode = try values.decode(AvatarMode.self, forKey: .mode)
@@ -92,6 +161,20 @@ extension AvatarConfig {
     eyeSpacing = try values.decodeIfPresent(Double.self, forKey: .eyeSpacing)
     src = try values.decodeIfPresent(String.self, forKey: .src)
     origin = try values.decodeIfPresent(String.self, forKey: .origin)
+    finish = try values.decodeIfPresent(AvatarFinish.self, forKey: .finish)
+    accentColor = try values.decodeIfPresent(String.self, forKey: .accentColor)
+    pattern = try values.decodeIfPresent(AvatarPattern.self, forKey: .pattern)
+    mouth = try values.decodeIfPresent(AvatarMouth.self, forKey: .mouth)
+    eyeColor = try values.decodeIfPresent(String.self, forKey: .eyeColor)
+    headwear = try values.decodeIfPresent(AvatarHeadwear.self, forKey: .headwear)
+    eyewear = try values.decodeIfPresent(AvatarEyewear.self, forKey: .eyewear)
+    flair = try values.decodeIfPresent(AvatarFlair.self, forKey: .flair)
+    vibe = try values.decodeIfPresent(AvatarVibe.self, forKey: .vibe)
+    variant = try values.decodeIfPresent(WispVariant.self, forKey: .variant)
+    inkColor = try values.decodeIfPresent(String.self, forKey: .inkColor)
+    strokeStyle = try values.decodeIfPresent(WispStrokeStyle.self, forKey: .strokeStyle)
+    coreStyle = try values.decodeIfPresent(WispCoreStyle.self, forKey: .coreStyle)
+    seed = try values.decodeIfPresent(Int.self, forKey: .seed)
     guard mascot else { return }
     let family = (try? values.decodeIfPresent(String.self, forKey: .family)) ?? nil
     // A family no build ever had drew as the plain mascot head; the plain shape is the blob.
@@ -103,15 +186,64 @@ extension AvatarConfig {
   func encode(to encoder: Encoder) throws {
     var values = encoder.container(keyedBy: CodingKeys.self)
     try values.encode(mode, forKey: .mode)
-    try values.encodeIfPresent(shape, forKey: .shape)
-    try values.encodeIfPresent(color, forKey: .color)
-    try values.encodeIfPresent(eyes, forKey: .eyes)
-    try values.encodeIfPresent(accessory, forKey: .accessory)
-    try values.encodeIfPresent(eyeWidth, forKey: .eyeWidth)
-    try values.encodeIfPresent(eyeHeight, forKey: .eyeHeight)
-    try values.encodeIfPresent(eyeSpacing, forKey: .eyeSpacing)
-    try values.encodeIfPresent(src, forKey: .src)
-    try values.encodeIfPresent(origin, forKey: .origin)
+    switch mode {
+    case .wisp:
+      try values.encode(variant ?? .loop, forKey: .variant)
+      try values.encode(color ?? "#D96B43", forKey: .color)
+      try values.encodeIfPresent(inkColor, forKey: .inkColor)
+      try values.encodeIfPresent(strokeStyle, forKey: .strokeStyle)
+      try values.encodeIfPresent(coreStyle, forKey: .coreStyle)
+      try values.encodeIfPresent(seed, forKey: .seed)
+      if let eyes, WispEyes.all.contains(WispEyes(rawValue: eyes.rawValue)) {
+        try values.encode(eyes, forKey: .eyes)
+      }
+      try values.encodeIfPresent(vibe, forKey: .vibe)
+    case .portrait:
+      try values.encodeIfPresent(src, forKey: .src)
+      try values.encodeIfPresent(origin, forKey: .origin)
+    case .geometric:
+      try values.encodeIfPresent(shape, forKey: .shape)
+      try values.encodeIfPresent(color, forKey: .color)
+      try values.encodeIfPresent(eyes, forKey: .eyes)
+      try values.encodeIfPresent(accessory, forKey: .accessory)
+      try values.encodeIfPresent(eyeWidth, forKey: .eyeWidth)
+      try values.encodeIfPresent(eyeHeight, forKey: .eyeHeight)
+      try values.encodeIfPresent(eyeSpacing, forKey: .eyeSpacing)
+      try values.encodeIfPresent(finish, forKey: .finish)
+      try values.encodeIfPresent(accentColor, forKey: .accentColor)
+      try values.encodeIfPresent(pattern, forKey: .pattern)
+      try values.encodeIfPresent(mouth, forKey: .mouth)
+      try values.encodeIfPresent(eyeColor, forKey: .eyeColor)
+      try values.encodeIfPresent(headwear, forKey: .headwear)
+      try values.encodeIfPresent(eyewear, forKey: .eyewear)
+      try values.encodeIfPresent(flair, forKey: .flair)
+      try values.encodeIfPresent(vibe, forKey: .vibe)
+    default:
+      // Forward compatibility: preserve every non-nil field for unrecognized future modes.
+      try values.encodeIfPresent(shape, forKey: .shape)
+      try values.encodeIfPresent(color, forKey: .color)
+      try values.encodeIfPresent(eyes, forKey: .eyes)
+      try values.encodeIfPresent(accessory, forKey: .accessory)
+      try values.encodeIfPresent(eyeWidth, forKey: .eyeWidth)
+      try values.encodeIfPresent(eyeHeight, forKey: .eyeHeight)
+      try values.encodeIfPresent(eyeSpacing, forKey: .eyeSpacing)
+      try values.encodeIfPresent(src, forKey: .src)
+      try values.encodeIfPresent(origin, forKey: .origin)
+      try values.encodeIfPresent(finish, forKey: .finish)
+      try values.encodeIfPresent(accentColor, forKey: .accentColor)
+      try values.encodeIfPresent(pattern, forKey: .pattern)
+      try values.encodeIfPresent(mouth, forKey: .mouth)
+      try values.encodeIfPresent(eyeColor, forKey: .eyeColor)
+      try values.encodeIfPresent(headwear, forKey: .headwear)
+      try values.encodeIfPresent(eyewear, forKey: .eyewear)
+      try values.encodeIfPresent(flair, forKey: .flair)
+      try values.encodeIfPresent(vibe, forKey: .vibe)
+      try values.encodeIfPresent(variant, forKey: .variant)
+      try values.encodeIfPresent(inkColor, forKey: .inkColor)
+      try values.encodeIfPresent(strokeStyle, forKey: .strokeStyle)
+      try values.encodeIfPresent(coreStyle, forKey: .coreStyle)
+      try values.encodeIfPresent(seed, forKey: .seed)
+    }
   }
 }
 

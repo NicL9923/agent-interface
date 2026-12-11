@@ -6,10 +6,20 @@ import { mountRoot, stubMatchMedia } from "./ui-harness";
 import { Avatar, motionOwner } from "../src/components/Avatar";
 import { shapes } from "../src/components/avatar-shapes";
 import {
+  avatarEyewear,
+  avatarFinishes,
+  avatarFlairs,
+  avatarHeadwear,
+  avatarMouths,
+  avatarPatterns,
   avatarShapes,
+  wispCoreStyles,
+  wispEyes,
+  wispVariants,
   type ActivityState,
   type Avatar as AvatarConfig,
   type AvatarShape,
+  type Eyes,
 } from "../src/shared/types";
 
 const shaped = (shape: AvatarShape, patch: Partial<AvatarConfig> = {}) =>
@@ -30,9 +40,13 @@ let nextFrame = 0;
 let reduceMotion = false;
 let reportVisibility: (visible: boolean) => void = () => {};
 
-const render = (state: ActivityState, avatar?: AvatarConfig) =>
+const render = (
+  state: ActivityState,
+  avatar?: AvatarConfig,
+  extra: Partial<Parameters<typeof Avatar>[0]> = {},
+) =>
   act(async () =>
-    root.render(createElement(Avatar, { state, avatar, size: 64, name: "Ranch hand" })),
+    root.render(createElement(Avatar, { state, avatar, size: 64, name: "Ranch hand", ...extra })),
   );
 /** Advances the controlled clock, running every frame callback that was queued. */
 const advance = async (seconds: number) => {
@@ -453,5 +467,403 @@ describe("avatar shapes", () => {
     ]);
     await render("blocked", shaped("ghost", { color: "#FF6700" }));
     expect(mark().getAttribute("stroke")).toBeNull();
+  });
+});
+
+describe("wisp avatar mode", () => {
+  const wisp = (patch: Partial<Extract<AvatarConfig, { mode: "wisp" }>> = {}): AvatarConfig => ({
+    mode: "wisp",
+    variant: "loop",
+    color: "#D97757",
+    seed: 12,
+    ...patch,
+  });
+
+  it.each(wispVariants)(
+    "renders the %s wisp variant with back/front strokes and core",
+    async (variant) => {
+      reduceMotion = true;
+      await render("idle", wisp({ variant }));
+      const wrap = container.querySelector(".avatar-wrap")!;
+      expect(wrap.classList.contains("avatar-wisp")).toBe(true);
+      expect(wrap.getAttribute("data-variant")).toBe(variant);
+      expect(wrap.getAttribute("data-shape")).toBeNull();
+      expect(container.querySelector(".avatar-wisp-core")).not.toBeNull();
+      const strokes = container.querySelectorAll(".avatar-wisp-back path, .avatar-wisp-front path");
+      expect(strokes.length).toBeGreaterThan(0);
+    },
+  );
+
+  it("renders smooth, tapered, sketch, and dotted stroke styles distinctly", async () => {
+    reduceMotion = true;
+    await render("idle", wisp({ strokeStyle: "smooth" }));
+    const smoothPaths = [
+      ...container.querySelectorAll(".avatar-wisp-back path, .avatar-wisp-front path"),
+    ];
+    expect(smoothPaths.every((path) => path.getAttribute("fill") === "none")).toBe(true);
+
+    await render("idle", wisp({ strokeStyle: "tapered" }));
+    const taperedPaths = [
+      ...container.querySelectorAll(".avatar-wisp-back path, .avatar-wisp-front path"),
+    ];
+    expect(taperedPaths.length).toBeGreaterThan(0);
+    expect(taperedPaths.every((path) => path.getAttribute("fill") !== "none")).toBe(true);
+    expect(taperedPaths.every((path) => path.getAttribute("d")?.endsWith("Z"))).toBe(true);
+
+    await render("idle", wisp({ strokeStyle: "sketch" }));
+    const sketchPaths = [
+      ...container.querySelectorAll(".avatar-wisp-back path, .avatar-wisp-front path"),
+    ];
+    expect(sketchPaths.length).toBe(smoothPaths.length * 2);
+
+    await render("idle", wisp({ strokeStyle: "dotted" }));
+    const dottedPaths = [
+      ...container.querySelectorAll(".avatar-wisp-back path, .avatar-wisp-front path"),
+    ];
+    expect(dottedPaths.every((path) => path.getAttribute("stroke-dasharray") !== null)).toBe(true);
+  });
+
+  it("supports solid, soft, ring, and none core styles plus custom inkColor", async () => {
+    reduceMotion = true;
+    expect(wispCoreStyles).toEqual(["solid", "soft", "ring", "none"]);
+
+    await render("idle", wisp({ coreStyle: "solid", color: "#F4F4F4" }));
+    const solid = container.querySelector(".avatar-wisp-core")!;
+    expect(solid.getAttribute("fill")).toBe("#F4F4F4");
+    expect(solid.getAttribute("stroke")).toBe("#cdcdcd");
+
+    await render("idle", wisp({ coreStyle: "soft" }));
+    expect(container.querySelector("defs radialGradient")).not.toBeNull();
+    expect(container.querySelector(".avatar-wisp-core")!.getAttribute("fill")).toMatch(
+      /^url\(#wisp-core-/,
+    );
+
+    await render("idle", wisp({ coreStyle: "ring" }));
+    const ring = container.querySelector(".avatar-wisp-core")!;
+    expect(ring.getAttribute("fill")).toBe("none");
+    expect(ring.getAttribute("stroke")).toBe("#D97757");
+    expect(ring.getAttribute("stroke-width")).toBe("4.5");
+
+    await render("idle", wisp({ coreStyle: "none", inkColor: "#112233" }));
+    expect(container.querySelector(".avatar-wisp-core")).toBeNull();
+    const firstStroke = container.querySelector(".avatar-wisp-back path, .avatar-wisp-front path")!;
+    expect(firstStroke.getAttribute("stroke")).toBe("#112233");
+  });
+
+  it("draws optional wisp eyes across styles and happy arcs when done", async () => {
+    reduceMotion = true;
+    expect(wispEyes).toEqual(["none", "dots", "oval", "spark"]);
+
+    await render("idle", wisp({ eyes: "none" }));
+    expect(container.querySelector(".avatar-wisp-eyes")).toBeNull();
+
+    await render("idle", wisp({ eyes: "dots" }));
+    expect(container.querySelectorAll(".avatar-wisp-eyes circle")).toHaveLength(2);
+
+    await render("idle", wisp({ eyes: "oval" }));
+    expect(container.querySelectorAll(".avatar-wisp-eyes rect")).toHaveLength(2);
+
+    await render("idle", wisp({ eyes: "spark" }));
+    expect(container.querySelectorAll(".avatar-wisp-eyes path")).toHaveLength(2);
+
+    await render("done", wisp({ eyes: "dots" }));
+    expect(container.querySelectorAll(".avatar-wisp-eyes path")).toHaveLength(2);
+    expect(container.querySelector(".avatar-wisp-eyes path")!.getAttribute("d")).toBe(
+      "M-7 3 Q0 -8 7 3",
+    );
+  });
+
+  it("falls back to loop for an unknown wisp variant and renders a held prop while working", async () => {
+    reduceMotion = true;
+    await render("idle", wisp({ variant: "loop" }));
+    const loopSvg = svg();
+    await render("idle", wisp({ variant: "galaxy" as never }));
+    expect(svg()).toBe(loopSvg);
+
+    await render("working", wisp({ variant: "orbit" }), { prop: "search" });
+    expect(container.querySelector('.avatar-prop[data-prop="search"]')).not.toBeNull();
+  });
+
+  it("animates wisps during active states, stops on still/frozen states, and settles after failure", async () => {
+    await render("working", wisp({ variant: "ribbon" }));
+    const before = svg();
+    await advance(0.5);
+    expect(svg()).not.toBe(before);
+    expect(frames.size).toBeGreaterThan(0);
+
+    await render("failed", wisp({ variant: "ribbon" }));
+    await advance(1.0);
+    expect(frames.size).toBe(0);
+
+    await render("working", wisp({ variant: "ribbon", vibe: "still" }));
+    const stillSvg = svg();
+    await advance(0.5);
+    expect(svg()).toBe(stillSvg);
+    expect(frames.size).toBe(0);
+
+    await render("disconnected", wisp({ variant: "ribbon" }));
+    expect(frames.size).toBe(0);
+    expect(container.querySelector(".avatar-badge")).toBeNull();
+  });
+});
+
+describe("geometric avatar upgrades", () => {
+  it("renders flat, duotone, soft-3d, ink, and grain finishes", async () => {
+    reduceMotion = true;
+    expect(avatarFinishes).toEqual(["flat", "duotone", "soft-3d", "ink", "grain"]);
+
+    await render("idle", shaped("blob", { finish: "duotone", accentColor: "#FF309B" }));
+    expect(container.querySelector("defs linearGradient")).not.toBeNull();
+    expect(container.querySelector(".avatar-body")!.getAttribute("fill")).toMatch(
+      /^url\(#body-grad-/,
+    );
+
+    await render("idle", shaped("blob", { finish: "soft-3d" }));
+    expect(container.querySelector("defs radialGradient")).not.toBeNull();
+    expect(container.querySelector(".avatar-body")!.getAttribute("fill")).toMatch(
+      /^url\(#body-3d-/,
+    );
+    expect(container.querySelector('path[d="M24 26 Q35 15 52 17"]')).not.toBeNull();
+
+    await render("idle", shaped("blob", { finish: "ink" }));
+    const outline = container.querySelector(".avatar-ink-outline")!;
+    expect(outline.getAttribute("stroke-width")).toBe("3.2");
+
+    await render("idle", shaped("blob", { finish: "grain" }));
+    expect(container.querySelector("defs pattern")).not.toBeNull();
+    expect(container.querySelector(".avatar-grain")!.getAttribute("fill")).toMatch(/^url\(#grain-/);
+  });
+
+  it.each(avatarPatterns.filter((p) => p !== "none"))(
+    "renders clipped body pattern %s behind eyes",
+    async (pattern) => {
+      reduceMotion = true;
+      await render("idle", shaped("blob", { pattern }));
+      const patternNode = container.querySelector("svg g[clip-path] .avatar-pattern");
+      expect(patternNode).not.toBeNull();
+      expect(drawnEyes()).toHaveLength(2);
+    },
+  );
+
+  it("renders all 10 eye styles including single cyclops eye, zero eyes for none, and custom eyeColor", async () => {
+    reduceMotion = true;
+    const paired: Eyes[] = ["oval", "round", "visor", "spark", "dots", "sleepy", "cat", "pixel"];
+    for (const eyes of paired) {
+      await render("idle", shaped("blob", { eyes, eyeColor: "#223344" }));
+      expect(drawnEyes(), eyes).toHaveLength(2);
+      expect(container.querySelector("svg g[clip-path] g[fill]")!.getAttribute("fill")).toBe(
+        "#223344",
+      );
+    }
+
+    await render("idle", shaped("blob", { eyes: "cyclops" }));
+    const cyclopsEyes = drawnEyes();
+    expect(cyclopsEyes).toHaveLength(1);
+    expect(cyclopsEyes[0].x).toBeCloseTo(50, 5);
+
+    await render("idle", shaped("blob", { eyes: "none" }));
+    expect(drawnEyes()).toHaveLength(0);
+  });
+
+  it.each(avatarMouths.filter((m) => m !== "none"))(
+    "renders %s mouth inside the face",
+    async (mouth) => {
+      reduceMotion = true;
+      await render("idle", shaped("blob", { mouth }));
+      expect(container.querySelector("svg g[clip-path] .avatar-mouth")).not.toBeNull();
+    },
+  );
+
+  it("stacks headwear, eyewear, and flair simultaneously and preserves legacy accessory fallback", async () => {
+    reduceMotion = true;
+    for (const headwear of avatarHeadwear.filter((h) => h !== "none")) {
+      await render("idle", shaped("blob", { headwear }));
+      expect(
+        container.querySelector(`.avatar-headwear[data-headwear="${headwear}"]`),
+      ).not.toBeNull();
+    }
+    for (const eyewear of avatarEyewear.filter((e) => e !== "none")) {
+      await render("idle", shaped("blob", { eyewear }));
+      expect(container.querySelector(`.avatar-eyewear[data-eyewear="${eyewear}"]`)).not.toBeNull();
+    }
+    for (const flair of avatarFlairs.filter((f) => f !== "none")) {
+      await render("idle", shaped("blob", { flair }));
+      expect(
+        container.querySelectorAll(
+          ".avatar-flair-back path, .avatar-flair-front path, .avatar-flair-front circle",
+        ).length,
+      ).toBeGreaterThan(0);
+    }
+
+    // Stacked all at once: crown + monocle + sparkles + smile + blush
+    await render(
+      "idle",
+      shaped("cat", {
+        headwear: "crown",
+        eyewear: "monocle",
+        flair: "sparkles",
+        mouth: "smile",
+        pattern: "blush",
+      }),
+    );
+    expect(container.querySelector('.avatar-headwear[data-headwear="crown"]')).not.toBeNull();
+    expect(container.querySelector('.avatar-eyewear[data-eyewear="monocle"]')).not.toBeNull();
+    expect(container.querySelector(".avatar-flair-front")).not.toBeNull();
+    expect(container.querySelector(".avatar-mouth")).not.toBeNull();
+    expect(container.querySelector(".avatar-blush")).not.toBeNull();
+
+    // Legacy accessory fallback when headwear/eyewear are omitted
+    await render("idle", shaped("blob", { accessory: "hat" }));
+    expect(container.querySelector('.avatar-headwear[data-headwear="hat"]')).not.toBeNull();
+    await render("idle", shaped("blob", { accessory: "glasses" }));
+    expect(container.querySelector('.avatar-eyewear[data-eyewear="glasses"]')).not.toBeNull();
+
+    // Explicit eyewear works on cyclops too (single centered lens)
+    await render("idle", shaped("blob", { eyes: "cyclops", eyewear: "shades" }));
+    expect(container.querySelectorAll('.avatar-eyewear[data-eyewear="shades"] > g')).toHaveLength(
+      1,
+    );
+  });
+
+  it("holds completely still when vibe is still", async () => {
+    await render("working", shaped("blob", { vibe: "still" }));
+    const frozen = svg();
+    await advance(1);
+    expect(svg()).toBe(frozen);
+    expect(frames.size).toBe(0);
+  });
+});
+
+describe("interactive tap-to-boop", () => {
+  it("preserves role=img by default and switches to accessible button with click/keyboard boop when interactive", async () => {
+    await render("idle", shaped("blob"));
+    const nonInteractive = container.querySelector(".avatar-wrap")!;
+    expect(nonInteractive.getAttribute("role")).toBe("img");
+    expect(nonInteractive.getAttribute("data-interactive")).toBeNull();
+    expect(nonInteractive.getAttribute("tabindex")).toBeNull();
+
+    // After failed settles, animation stops; interactive click restarts it for the boop.
+    await render("failed", shaped("blob"), { interactive: true });
+    await advance(1.0);
+    expect(frames.size).toBe(0);
+
+    const wrap = container.querySelector<HTMLSpanElement>(".avatar-wrap")!;
+    expect(wrap.getAttribute("role")).toBe("button");
+    expect(wrap.getAttribute("tabindex")).toBe("0");
+    expect(wrap.getAttribute("data-interactive")).toBe("true");
+    expect(wrap.getAttribute("aria-label")).toBe("Ranch hand: Failed");
+
+    const beforeClick = container
+      .querySelector(".avatar-body")!
+      .parentElement!.getAttribute("transform");
+    await act(async () => {
+      wrap.click();
+    });
+    expect(frames.size).toBeGreaterThan(0);
+    await advance(0.08);
+    const midBoop = container
+      .querySelector(".avatar-body")!
+      .parentElement!.getAttribute("transform");
+    expect(midBoop).not.toBe(beforeClick);
+
+    // Boop settles cleanly after 0.65s and stops animating again.
+    await advance(0.75);
+    expect(frames.size).toBe(0);
+
+    // Space key also triggers boop on geometric avatar.
+    await act(async () => {
+      wrap.dispatchEvent(new KeyboardEvent("keydown", { key: " ", bubbles: true }));
+    });
+    expect(frames.size).toBeGreaterThan(0);
+    await advance(0.75);
+    expect(frames.size).toBe(0);
+
+    // Keyboard Space/Enter also triggers boop on a wisp avatar, emitting radial burst sparks.
+    await render(
+      "failed",
+      { mode: "wisp", variant: "loop", color: "#D97757", seed: 12 },
+      { interactive: true },
+    );
+    await advance(1.0);
+    expect(frames.size).toBe(0);
+    const sparksBefore = container.querySelectorAll(".avatar-wisp-sparks > *").length;
+    await act(async () => {
+      wrap.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    });
+    expect(frames.size).toBeGreaterThan(0);
+    await advance(0.08);
+    expect(container.querySelectorAll(".avatar-wisp-sparks > *").length).toBeGreaterThan(
+      sparksBefore,
+    );
+    await advance(0.75);
+    expect(frames.size).toBe(0);
+  });
+
+  it("renders as a plain image and skips boop motion when reduced motion, still vibe, or portrait disables interaction", async () => {
+    // Portrait bots never expose a do-nothing boop button.
+    await render(
+      "idle",
+      { mode: "portrait", src: "/api/files/p", origin: "uploaded" },
+      { interactive: true },
+    );
+    let wrap = container.querySelector<HTMLSpanElement>(".avatar-wrap")!;
+    expect(wrap.getAttribute("role")).toBe("img");
+    expect(wrap.getAttribute("tabindex")).toBeNull();
+    expect(wrap.dataset.interactive).toBeUndefined();
+
+    // Still vibe disables interactive boop role as well.
+    await render("idle", shaped("blob", { vibe: "still" }), { interactive: true });
+    wrap = container.querySelector<HTMLSpanElement>(".avatar-wrap")!;
+    expect(wrap.getAttribute("role")).toBe("img");
+    expect(wrap.getAttribute("tabindex")).toBeNull();
+
+    // Reduced motion keeps the avatar as a plain image and runs no boop frames.
+    await render("idle", shaped("blob"), { interactive: true, reducedMotion: true });
+    wrap = container.querySelector<HTMLSpanElement>(".avatar-wrap")!;
+    expect(wrap.getAttribute("role")).toBe("img");
+    expect(wrap.getAttribute("tabindex")).toBeNull();
+    const before = svg();
+    await act(async () => {
+      wrap.click();
+    });
+    await advance(0.2);
+    expect(svg()).toBe(before);
+    expect(frames.size).toBe(0);
+  });
+
+  it("drops idle wisps to the slow idle cadence after settling and reuses stroke DOM nodes", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      await render(
+        "idle",
+        { mode: "wisp", variant: "loop", color: "#D97757", seed: 12 },
+        { size: 64 },
+      );
+      const strokeNode = container.querySelector(".avatar-wisp-front path");
+      expect(strokeNode).not.toBeNull();
+      // Settle past the 0.7 s entry window into slow idle cadence.
+      await advance(0.8);
+      expect(frames.size).toBe(0);
+      // 30 ms is shorter than IDLE_FRAME_MS (83 ms), so the wisp stays asleep.
+      await act(async () => {
+        vi.advanceTimersByTime(30);
+      });
+      expect(frames.size).toBe(0);
+      // Past 83 ms, it wakes up for one slow idle frame and updates the same DOM node in place.
+      const beforeD = strokeNode!.getAttribute("d");
+      await act(async () => {
+        vi.advanceTimersByTime(60);
+      });
+      expect(frames.size).toBe(1);
+      now += 90;
+      const queued = [...frames.values()];
+      frames = new Map();
+      await act(async () => queued.forEach((callback) => callback(now)));
+      const afterNode = container.querySelector(".avatar-wisp-front path");
+      expect(afterNode).toBe(strokeNode);
+      expect(afterNode!.getAttribute("d")).not.toBe(beforeD);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

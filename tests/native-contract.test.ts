@@ -271,6 +271,15 @@ const householdAvatar = {
   eyeWidth: 1.1,
   eyeHeight: 0.9,
   eyeSpacing: 1.2,
+  finish: "duotone",
+  accentColor: "#38D6C4",
+  pattern: "blush",
+  mouth: "smile",
+  eyeColor: "#FFF9EE",
+  headwear: "sprout",
+  eyewear: "glasses",
+  flair: "sparkles",
+  vibe: "lively",
 } satisfies Avatar;
 const gardenAvatar = {
   mode: "geometric",
@@ -1907,6 +1916,17 @@ it("keeps the server responses the iOS app decodes in sync with the committed co
       model: "claude-sonnet",
       provider: "anthropic",
       shared: false,
+    });
+    await record("bot-avatar-wisp", "PUT", "/api/bots/pantry/avatar", {
+      mode: "wisp",
+      variant: "loop",
+      color: "#D97757",
+      inkColor: "#282C27",
+      strokeStyle: "tapered",
+      coreStyle: "solid",
+      seed: 42,
+      eyes: "spark",
+      vibe: "calm",
     });
   } finally {
     for (const controller of pendingSecureAborts) controller.abort();

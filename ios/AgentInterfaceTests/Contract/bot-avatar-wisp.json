@@ -1,0 +1,14 @@
+{
+  "request": "PUT /api/bots/pantry/avatar",
+  "response": {
+    "mode": "wisp",
+    "variant": "loop",
+    "color": "#D97757",
+    "inkColor": "#282C27",
+    "strokeStyle": "tapered",
+    "coreStyle": "solid",
+    "seed": 42,
+    "eyes": "spark",
+    "vibe": "calm"
+  }
+}

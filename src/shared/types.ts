@@ -111,10 +111,53 @@ export const avatarShapes = [
 ] as const;
 export type AvatarShape = (typeof avatarShapes)[number];
 export type SeasonalShape = (typeof avatarShapeGroups.seasonal)[number];
-export const avatarEyes = ["round", "oval", "visor", "spark"] as const;
+export const avatarEyes = [
+  "round",
+  "oval",
+  "visor",
+  "spark",
+  "dots",
+  "sleepy",
+  "cat",
+  "pixel",
+  "cyclops",
+  "none",
+] as const;
 export type Eyes = (typeof avatarEyes)[number];
 export const avatarAccessories = ["none", "hat", "glasses"] as const;
 export type Accessory = (typeof avatarAccessories)[number];
+export const avatarFinishes = ["flat", "duotone", "soft-3d", "ink", "grain"] as const;
+export type AvatarFinish = (typeof avatarFinishes)[number];
+export const avatarPatterns = ["none", "belly", "stripes", "spots", "split", "blush"] as const;
+export type AvatarPattern = (typeof avatarPatterns)[number];
+export const avatarMouths = ["none", "smile", "cat", "o", "mustache"] as const;
+export type AvatarMouth = (typeof avatarMouths)[number];
+export const avatarHeadwear = [
+  "none",
+  "hat",
+  "beanie",
+  "crown",
+  "headphones",
+  "sprout",
+  "halo",
+  "antenna",
+  "bow",
+] as const;
+export type AvatarHeadwear = (typeof avatarHeadwear)[number];
+export const avatarEyewear = ["none", "glasses", "shades", "monocle", "star-glasses"] as const;
+export type AvatarEyewear = (typeof avatarEyewear)[number];
+export const avatarFlairs = ["none", "loop", "sparkles", "halo-ring"] as const;
+export type AvatarFlair = (typeof avatarFlairs)[number];
+export const avatarVibes = ["calm", "lively", "energetic", "still"] as const;
+export type AvatarVibe = (typeof avatarVibes)[number];
+export const wispVariants = ["loop", "orbit", "ribbon", "scribble", "spirit", "thread"] as const;
+export type WispVariant = (typeof wispVariants)[number];
+export const wispStrokeStyles = ["smooth", "tapered", "sketch", "dotted"] as const;
+export type WispStrokeStyle = (typeof wispStrokeStyles)[number];
+export const wispCoreStyles = ["solid", "soft", "ring", "none"] as const;
+export type WispCoreStyle = (typeof wispCoreStyles)[number];
+export const wispEyes = ["none", "dots", "oval", "spark"] as const;
+export type WispEyes = (typeof wispEyes)[number];
 export type Avatar =
   | {
       mode: "geometric";
@@ -125,6 +168,26 @@ export type Avatar =
       eyeWidth?: number;
       eyeHeight?: number;
       eyeSpacing?: number;
+      finish?: AvatarFinish;
+      accentColor?: string;
+      pattern?: AvatarPattern;
+      mouth?: AvatarMouth;
+      eyeColor?: string;
+      headwear?: AvatarHeadwear;
+      eyewear?: AvatarEyewear;
+      flair?: AvatarFlair;
+      vibe?: AvatarVibe;
+    }
+  | {
+      mode: "wisp";
+      variant: WispVariant;
+      color: string;
+      inkColor?: string;
+      strokeStyle?: WispStrokeStyle;
+      coreStyle?: WispCoreStyle;
+      seed?: number;
+      eyes?: WispEyes;
+      vibe?: AvatarVibe;
     }
   | { mode: "portrait"; src: string; origin: "uploaded" | "generated" };
 export interface User {

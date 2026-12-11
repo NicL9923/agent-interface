@@ -55,7 +55,9 @@ struct BotProfileView: View {
   }
   private var header: some View {
     VStack(spacing: 8) {
-      AvatarView(avatar: bot.avatar ?? AvatarConfig(), state: state, size: 88, name: bot.name, botId: bot.id)
+      AvatarView(
+        avatar: bot.avatar ?? AvatarConfig(), state: state, size: 88, name: bot.name, botId: bot.id,
+        interactive: true)
       Text(bot.name).font(.title2.bold()).multilineTextAlignment(.center).accessibilityAddTraits(.isHeader)
       Text(Self.roleLine(bot)).font(.subheadline).foregroundStyle(Palette.muted).multilineTextAlignment(.center)
         .fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("profileRole")

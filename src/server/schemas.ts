@@ -4,7 +4,22 @@ import { legacyMascotFamilies, mascotShape } from "../shared/avatar-legacy.js";
 import { CLOCK_24H_REGEX, isValidIanaTimezone } from "../shared/main-assistant.js";
 import type { LearningSettingsUpdate } from "../shared/memory.js";
 import type { QueueEditRequest, QueueListRequest, QueueReorderRequest } from "../shared/queue.js";
-import { avatarAccessories, avatarEyes, avatarShapes } from "../shared/types.js";
+import {
+  avatarAccessories,
+  avatarEyes,
+  avatarEyewear,
+  avatarFinishes,
+  avatarFlairs,
+  avatarHeadwear,
+  avatarMouths,
+  avatarPatterns,
+  avatarShapes,
+  avatarVibes,
+  wispCoreStyles,
+  wispEyes,
+  wispStrokeStyles,
+  wispVariants,
+} from "../shared/types.js";
 import type { Avatar, BotInput, FileRef, Preferences, PreferencesPatch } from "../shared/types.js";
 import { MAX_MIME_LENGTH } from "../shared/uploads.js";
 
@@ -28,22 +43,50 @@ export const fileRef = z.object({
   url: z.string().optional(),
 });
 export const apnsToken = z.string().regex(/^(?:[0-9a-fA-F]{2}){16,256}$/);
+const hexColor = z.string().regex(/^#[0-9a-f]{6}$/i);
 const scale = z.number().min(0.6).max(1.5).optional();
 const face = {
-  color: z.string().regex(/^#[0-9a-f]{6}$/i),
+  color: hexColor,
   eyes: z.enum(avatarEyes),
   accessory: z.enum(avatarAccessories),
   eyeWidth: scale,
   eyeHeight: scale,
   eyeSpacing: scale,
 };
+const geometricExtras = {
+  finish: z.enum(avatarFinishes).optional(),
+  accentColor: hexColor.optional(),
+  pattern: z.enum(avatarPatterns).optional(),
+  mouth: z.enum(avatarMouths).optional(),
+  eyeColor: hexColor.optional(),
+  headwear: z.enum(avatarHeadwear).optional(),
+  eyewear: z.enum(avatarEyewear).optional(),
+  flair: z.enum(avatarFlairs).optional(),
+  vibe: z.enum(avatarVibes).optional(),
+};
 export const avatar = z.discriminatedUnion("mode", [
-  z.object({ mode: z.literal("geometric"), shape: z.enum(avatarShapes), ...face }),
+  z.object({
+    mode: z.literal("geometric"),
+    shape: z.enum(avatarShapes),
+    ...face,
+    ...geometricExtras,
+  }),
   // iOS builds from before mascots were retired still save one. A mascot that release could have
   // sent is stored as its shape; any other is refused like every other bad avatar.
   z
     .object({ mode: z.literal("mascot"), family: z.enum(legacyMascotFamilies), ...face })
     .transform(mascotShape),
+  z.object({
+    mode: z.literal("wisp"),
+    variant: z.enum(wispVariants),
+    color: hexColor,
+    inkColor: hexColor.optional(),
+    strokeStyle: z.enum(wispStrokeStyles).optional(),
+    coreStyle: z.enum(wispCoreStyles).optional(),
+    seed: z.number().int().min(0).max(999).optional(),
+    eyes: z.enum(wispEyes).optional(),
+    vibe: z.enum(avatarVibes).optional(),
+  }),
   z.object({
     mode: z.literal("portrait"),
     src: z.string().regex(/^\/api\/files\//),

@@ -44,6 +44,17 @@ final class AvatarArtParityTests: XCTestCase {
     var colors: [String]
     var eyes: [String]
     var accessories: [String]
+    var finishes: [String]
+    var patterns: [String]
+    var mouths: [String]
+    var headwear: [String]
+    var eyewear: [String]
+    var flairs: [String]
+    var vibes: [String]
+    var wispVariants: [String]
+    var wispStrokeStyles: [String]
+    var wispCoreStyles: [String]
+    var wispEyes: [String]
     var shapes: [String: Shape]
     var paths: [String]
   }
@@ -57,7 +68,7 @@ final class AvatarArtParityTests: XCTestCase {
 
   func testCatalogListsMatchTheWeb() throws {
     let web = try art()
-    XCTAssertEqual([AvatarMode.geometric, .portrait].map(\.rawValue), web.modes)
+    XCTAssertEqual(AvatarMode.all.map(\.rawValue), web.modes)
     XCTAssertEqual(
       AvatarCatalog.groups.map { group in
         Group(id: group.id, label: group.label, shapes: group.shapes.map { Entry(id: $0.rawValue, label: $0.label) })
@@ -72,6 +83,17 @@ final class AvatarArtParityTests: XCTestCase {
     XCTAssertEqual(AvatarConfig.colors, web.colors)
     XCTAssertEqual(AvatarEyes.all.map(\.rawValue), web.eyes)
     XCTAssertEqual(AvatarAccessory.all.map(\.rawValue), web.accessories)
+    XCTAssertEqual(AvatarFinish.all.map(\.rawValue), web.finishes)
+    XCTAssertEqual(AvatarPattern.all.map(\.rawValue), web.patterns)
+    XCTAssertEqual(AvatarMouth.all.map(\.rawValue), web.mouths)
+    XCTAssertEqual(AvatarHeadwear.all.map(\.rawValue), web.headwear)
+    XCTAssertEqual(AvatarEyewear.all.map(\.rawValue), web.eyewear)
+    XCTAssertEqual(AvatarFlair.all.map(\.rawValue), web.flairs)
+    XCTAssertEqual(AvatarVibe.all.map(\.rawValue), web.vibes)
+    XCTAssertEqual(WispVariant.all.map(\.rawValue), web.wispVariants)
+    XCTAssertEqual(WispStrokeStyle.all.map(\.rawValue), web.wispStrokeStyles)
+    XCTAssertEqual(WispCoreStyle.all.map(\.rawValue), web.wispCoreStyles)
+    XCTAssertEqual(WispEyes.all.map(\.rawValue), web.wispEyes)
   }
   func testEveryShapesOutlineAndFaceMatchTheWeb() throws {
     let web = try art()
