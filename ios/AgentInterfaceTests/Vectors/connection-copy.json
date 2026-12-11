@@ -1,0 +1,225 @@
+{
+  "comment": "Shared by tests/connection-copy.test.ts (connectionCopy, needsSetup in src/components/ConnectionPanel.tsx) and ios/AgentInterfaceTests/ConnectionStateTests.swift (ConnectionCopy). `state.connected` defaults to false; `copy.setup` is whether the state needs a person.",
+  "cases": [
+    {
+      "name": "offline",
+      "state": {
+        "code": "closed",
+        "offline": true
+      },
+      "copy": {
+        "title": "You're offline",
+        "detail": "We'll reconnect when you're back online."
+      }
+    },
+    {
+      "name": "offline with a draft",
+      "state": {
+        "code": "closed",
+        "offline": true,
+        "hasDraft": true
+      },
+      "copy": {
+        "title": "You're offline",
+        "detail": "Your draft is kept on this device. We'll reconnect when you're back online."
+      }
+    },
+    {
+      "name": "offline wins over setup",
+      "state": {
+        "code": "not_configured",
+        "offline": true,
+        "appUnavailable": true,
+        "chatOnly": true,
+        "lasting": true
+      },
+      "copy": {
+        "title": "You're offline",
+        "detail": "We'll reconnect when you're back online."
+      }
+    },
+    {
+      "name": "the runtime closed, inside the grace period",
+      "state": {
+        "code": "closed",
+        "hasDraft": true
+      },
+      "copy": {
+        "title": "Reconnecting…"
+      }
+    },
+    {
+      "name": "the runtime closed, lasting",
+      "state": {
+        "code": "closed",
+        "lasting": true
+      },
+      "copy": {
+        "title": "Your assistants aren't answering",
+        "detail": "Messages can't be sent until it's back. We'll keep trying."
+      }
+    },
+    {
+      "name": "the runtime closed, lasting, with a draft",
+      "state": {
+        "code": "closed",
+        "lasting": true,
+        "hasDraft": true
+      },
+      "copy": {
+        "title": "Your assistants aren't answering",
+        "detail": "Messages can't be sent until it's back. Your draft is kept. We'll keep trying."
+      }
+    },
+    {
+      "name": "the app unreachable, inside the grace period",
+      "state": {
+        "code": "closed",
+        "appUnavailable": true
+      },
+      "copy": {
+        "title": "Reconnecting…"
+      }
+    },
+    {
+      "name": "the app unreachable, lasting",
+      "state": {
+        "code": "closed",
+        "appUnavailable": true,
+        "lasting": true
+      },
+      "copy": {
+        "title": "Can't reach the app",
+        "detail": "We'll keep trying."
+      }
+    },
+    {
+      "name": "the app unreachable, lasting, with a draft",
+      "state": {
+        "code": "closed",
+        "appUnavailable": true,
+        "lasting": true,
+        "hasDraft": true
+      },
+      "copy": {
+        "title": "Can't reach the app",
+        "detail": "Your draft is kept. We'll keep trying."
+      }
+    },
+    {
+      "name": "a stale setup state while the app is unreachable",
+      "state": {
+        "code": "not_configured",
+        "appUnavailable": true,
+        "chatOnly": true,
+        "lasting": true
+      },
+      "copy": {
+        "title": "Can't reach the app",
+        "detail": "We'll keep trying."
+      }
+    },
+    {
+      "name": "one chat failing, inside the grace period",
+      "state": {
+        "connected": true,
+        "chatOnly": true
+      },
+      "copy": {
+        "title": "Reconnecting…"
+      }
+    },
+    {
+      "name": "one chat failing, lasting",
+      "state": {
+        "connected": true,
+        "chatOnly": true,
+        "lasting": true
+      },
+      "copy": {
+        "title": "Can't refresh this chat",
+        "detail": "New messages may not show yet. We'll keep trying."
+      }
+    },
+    {
+      "name": "one chat failing, lasting, with a draft",
+      "state": {
+        "connected": true,
+        "chatOnly": true,
+        "lasting": true,
+        "hasDraft": true
+      },
+      "copy": {
+        "title": "Can't refresh this chat",
+        "detail": "New messages may not show yet. Your draft is kept. We'll keep trying."
+      }
+    },
+    {
+      "name": "no harness set up asks for setup at once, with no word of a draft",
+      "state": {
+        "code": "not_configured",
+        "hasDraft": true
+      },
+      "copy": {
+        "title": "Set up your assistants",
+        "detail": "No assistant harness is set up on the server yet. Set one up on the computer running this app. Your assistants will appear here automatically.",
+        "setup": true
+      }
+    },
+    {
+      "name": "connected is connected, whatever code came with it",
+      "state": {
+        "connected": true,
+        "code": "not_configured",
+        "lasting": true
+      },
+      "copy": {
+        "title": "Your assistants aren't answering",
+        "detail": "Messages can't be sent until it's back. We'll keep trying."
+      }
+    },
+    {
+      "name": "a code from an older server is not a setup state",
+      "state": {
+        "code": "unauthorized",
+        "lasting": true
+      },
+      "copy": {
+        "title": "Your assistants aren't answering",
+        "detail": "Messages can't be sent until it's back. We'll keep trying."
+      }
+    },
+    {
+      "name": "an unknown code",
+      "state": {
+        "code": "something_new",
+        "lasting": true
+      },
+      "copy": {
+        "title": "Your assistants aren't answering",
+        "detail": "Messages can't be sent until it's back. We'll keep trying."
+      }
+    },
+    {
+      "name": "a code that names an Object.prototype member",
+      "state": {
+        "code": "toString",
+        "lasting": true
+      },
+      "copy": {
+        "title": "Your assistants aren't answering",
+        "detail": "Messages can't be sent until it's back. We'll keep trying."
+      }
+    },
+    {
+      "name": "no code",
+      "state": {
+        "lasting": true
+      },
+      "copy": {
+        "title": "Your assistants aren't answering",
+        "detail": "Messages can't be sent until it's back. We'll keep trying."
+      }
+    }
+  ]
+}

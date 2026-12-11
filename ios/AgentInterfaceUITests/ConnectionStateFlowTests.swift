@@ -56,7 +56,7 @@ import XCTest
     XCTAssertFalse(app.buttons["reconnectNow"].exists, "One line: the app is already retrying")
     XCTAssertFalse(app.staticTexts["connectionDetail"].exists)
     try capture("ios-2-one-line")
-    let lasting = app.staticTexts["The server isn't answering"]
+    let lasting = app.staticTexts["Your assistants aren't answering"]
     XCTAssertTrue(lasting.waitForExistence(timeout: 15), app.debugDescription)
     XCTAssertGreaterThanOrEqual(since(lostAt), 10, "Named once it lasts")
     XCTAssertEqual(app.staticTexts["connectionDetail"].label, "Messages can't be sent until it's back. We'll keep trying.",

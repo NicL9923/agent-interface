@@ -6,29 +6,12 @@ import { When } from "./When";
 import { fire } from "../app/fire";
 
 type Copy = { title: string; detail?: string; setup?: boolean };
-/** What waiting cannot fix: someone has to set the installation up or repair it. */
+/** What waiting cannot fix: someone has to set the installation up. */
 const setups: Record<string, Copy> = {
   not_configured: {
-    title: "Connect your household to its assistants",
+    title: "Set up your assistants",
     detail:
-      "Set up the connection once on the computer running this app. Your existing assistants will appear here automatically.",
-    setup: true,
-  },
-  invalid_config: {
-    title: "The connection needs a small correction",
-    detail:
-      "The saved runtime address or token is incomplete. Run setup on the computer hosting this app to correct it.",
-    setup: true,
-  },
-  unauthorized: {
-    title: "The assistant runtime didn't accept the connection",
-    detail: "The saved connection token needs to be updated. Your conversations are still saved.",
-    setup: true,
-  },
-  incompatible: {
-    title: "The assistant runtime and this app need matching versions",
-    detail:
-      "Run the connection check on the app's computer for the required version and update instructions.",
+      "No assistant harness is set up on the server yet. Set one up on the computer running this app. Your assistants will appear here automatically.",
     setup: true,
   },
 };
@@ -99,19 +82,12 @@ export function connectionCopy({
     };
   const runtime = !appUnavailable && !chatOnly;
   if (runtime && needsSetup(connection)) return setups[connection.code!]!;
-  // A server that just started is connecting for the first time; to the person every other loss is a reconnect.
-  const connecting = runtime && connection.code === "connecting";
-  if (!lasting) return { title: connecting ? "Connecting…" : "Reconnecting…" };
+  if (!lasting) return { title: "Reconnecting…" };
   if (appUnavailable) return { title: "Can't reach the app", detail: `${kept}We'll keep trying.` };
   if (chatOnly)
     return {
       title: "Can't refresh this chat",
       detail: `New messages may not show yet. ${kept}We'll keep trying.`,
-    };
-  if (connecting)
-    return {
-      title: "Connecting to your assistants",
-      detail: "Checking the connection and restoring your assistants.",
     };
   return {
     title: "Your assistants aren't answering",
@@ -167,8 +143,8 @@ export function ConnectionPanel({
           <p>On the computer running WildBots, open its project folder and run:</p>
           <SetupCommand />
           <p>
-            Setup keeps the connection token on that computer. Restart this app after saving;
-            everyone else can simply sign in.
+            Setup keeps its settings on that computer. Restart this app after saving; everyone else
+            can simply sign in.
           </p>
         </>
       )}
@@ -224,9 +200,10 @@ export function ConnectionPanel({
             <li>
               <span aria-hidden="true">2</span>
               <div>
-                <strong>Connect the app to its assistants</strong>
+                <strong>Set up the computer running this app</strong>
                 <small>
-                  Guided setup checks the address, access and compatibility before saving.
+                  Setup checks the sign-in settings before saving. The doctor also checks the
+                  database and the assistant harnesses.
                 </small>
               </div>
             </li>
