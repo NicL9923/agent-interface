@@ -128,7 +128,7 @@ describe("conversation artifacts", () => {
     expect(fetchFile).not.toHaveBeenCalled();
     await render(window("one", "p9"));
     expect(String(fetchFile.mock.calls[0][0])).toBe("/api/bots/ranch/files?before=p9");
-    // Hermes replaced the history before the first answer came back.
+    // The server replaced the history before the first answer came back.
     await render(window("two", "q4"));
     expect(String(fetchFile.mock.calls[1][0])).toBe("/api/bots/ranch/files?before=q4");
     await act(async () =>

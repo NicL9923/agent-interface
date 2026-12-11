@@ -128,7 +128,7 @@ export const Conversation = memo(function Conversation({
   botId: string;
   /** Includes the echo of a message still on its way, which is drawn as sending. */
   conversation: SavedConversation | null;
-  /** The conversation as Hermes has it, without messages still drawn from this device. */
+  /** The conversation as the server has it, without messages still drawn from this device. */
   canonical: SavedConversation | null;
   /** The saved messages with no sender that are this person's own sends; see ownSentRows. */
   ownRows: ReadonlySet<string>;
@@ -297,7 +297,7 @@ export const Conversation = memo(function Conversation({
   const liveTool = runningCall ? `${receipt(runningCall).label} · ${runningCall.name}` : undefined;
   const liveThought =
     advanced && running && !connectionShown ? latestReasoning(conversation!.messages) : undefined;
-  // The running turn's tools so far. Hermes lists only the current turn's calls while it runs.
+  // The running turn's tools so far. The server lists only the current turn's calls while it runs.
   const turnCalls = running && !connectionShown ? (conversation!.toolCalls ?? []) : [];
   const peeking = !!selected && !computerOpen && turnCalls.some((call) => usesComputer(call.name));
   // Short results of reply actions, each its own node so a repeat still reads out.
@@ -383,7 +383,7 @@ export const Conversation = memo(function Conversation({
   // A reply already playing stops only once the chat shows it is disconnected; starting one is refused at once (`tools.unavailable`).
   const speech = useReplySpeech(botId, connectionShown || talking);
   const savedReplies = useSavedItems(botId, conversation?.sessionId, connectionLost, announce);
-  // The row reads as thinking before Hermes reports the new turn (see awaitingTurn), so the failed turn's retry steps aside.
+  // The row reads as thinking before the server reports the new turn (see awaitingTurn), so the failed turn's retry steps aside.
   const startingTurn =
     activeStates.includes(state) && !activeStates.includes(canonical?.activity.state ?? "idle");
   const regenBlocked = !!echo || startingTurn || connectionLost || !chatCap.supported || running;
@@ -1063,7 +1063,7 @@ const TurnView = memo(function TurnView({
 }: TurnProps) {
   const allWork = [...block.tools.values()];
   const work = allWork.flatMap((message) => exchangeWork(message) ?? []);
-  // Keep bot messages in saved order beside ordinary replies, without changing Hermes's origin
+  // Keep bot messages in saved order beside ordinary replies, without changing the server's origin
   // classification or duplicating a tool-call row that is already conversation-visible.
   const byId = new Map([...block.messages, ...allWork].map((message) => [message.id, message]));
   const shownIds = new Set(block.messages.map((message) => message.id));
@@ -1158,9 +1158,9 @@ const TurnView = memo(function TurnView({
     const own = message.role === "user" && !scheduled;
     // A name goes above a message only where it tells the reader something: a scheduled prompt, or
     // another member of the household. The person's own words and the assistant's replies need none.
-    // A person's message with no sender, such as one a native Hermes client wrote, is theirs in a
+    // A person's message with no sender is theirs in a
     // private chat, where they are the only member. In a shared one it could be anyone's, so it is
-    // labeled rather than passed off as theirs, unless it is a send of this person's own that Hermes
+    // labeled rather than passed off as theirs, unless it is a send of this person's own that the server
     // saved without saying so, as it does a steer or a queued send (see ownSentRows).
     const label = scheduled
       ? "Scheduled"
@@ -1175,7 +1175,7 @@ const TurnView = memo(function TurnView({
         : reply
           ? ""
           : message.toolName || message.role;
-    // Accepted, it reads as any other message until Hermes's own copy takes its place.
+    // Accepted, it reads as any other message until the server's own copy takes its place.
     const delivery = outgoingId === message.id && outgoing !== "accepted" ? outgoing : undefined;
     const streaming = message.id.endsWith("-inflight");
     const progress = message.interim === true;

@@ -16,7 +16,7 @@ export function excerpt(text: string | undefined, limit = 180) {
   return `${cut.slice(0, space >= limit * 0.6 ? space : safeCut(cut, limit * 0.6)).replace(/[\s,;:.–·-]+$/, "")}…`;
 }
 
-/** A routine's name as people know it, without the "[bot:<id>] " owner tag Hermes keeps on it. */
+/** A routine's name as people know it, without the "[bot:<id>] " owner tag that routines the retired migrator imported (c33d1640, `bot-migrator.ts`) still carry. */
 export const withoutBotTag = (title: string) => title.replace(/^\[bot:[^\]\s]+\]\s*/, "");
 
 /** What happened, in one line: the reply, the decision needed, or why it stopped. */

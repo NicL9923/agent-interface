@@ -116,7 +116,7 @@ it("switches the model while resending the assistant's other settings unchanged"
   expect(document.body.querySelector(".model-popover")).toBeNull();
 });
 
-it("asks before retrying a model Hermes wants confirmed", async () => {
+it("asks before retrying a model the server wants confirmed", async () => {
   vi.mocked(write)
     .mockRejectedValueOnce(
       new ApiError("This model is expensive.", 409, "MODEL_CONFIRMATION_REQUIRED", true),

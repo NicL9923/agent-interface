@@ -1,6 +1,6 @@
 import type { Bot, Message } from "./types";
 
-/** The latest Hermes message time this person has had on screen, per chat. */
+/** The latest message time this person has had on screen, per chat. */
 export type ReadThrough = Record<string, string>;
 
 const time = (value: string | undefined) => {
@@ -18,10 +18,10 @@ export function unreadSince(lastMessageAt: string | undefined, readAt: number | 
 }
 
 /**
- * Whether home marks a chat unread. The server compares Hermes's latest message with the
+ * Whether home marks a chat unread. The server compares the chat's latest message with the
  * person's last read, but only learns about a read on the next roster refresh. A chat on
  * screen, or read through its latest message since, shows as read meanwhile. Both sides use
- * Hermes's timestamps, so a client clock running ahead cannot hide a newer message.
+ * the server's timestamps, so a client clock running ahead cannot hide a newer message.
  */
 export function isUnread(bot: Bot, shownBotId: string | undefined, readThrough: ReadThrough) {
   if (!bot.unread || bot.id === shownBotId) return false;

@@ -23,7 +23,7 @@ const args = {
     startFromOrigin: true,
   },
 };
-// Hermes's MCP tool returns {"result": "<the server's text>"}, and adds structuredContent when the server sends one.
+// A harness may wrap the MCP tool's text as {"result": "<the server's text>"}, and adds structuredContent when the server sends one.
 const call = (change: Partial<ToolCall> = {}): ToolCall => ({
   id: "c1",
   name: "mcp_t3code_t3_thread_launch",
@@ -56,7 +56,7 @@ describe("T3 Code thread launches", () => {
     expect(t3ThreadLaunch(call({ name: "mcp_t3code_t3_thread_list" }))).toBeNull();
   });
 
-  it("reads a started thread from Hermes's wrapping: title, prompt, model, workspace and its hosted link", () => {
+  it("reads a started thread from a harness's wrapping: title, prompt, model, workspace and its hosted link", () => {
     expect(t3ThreadLaunch(call())).toEqual({
       callId: "c1",
       state: "started",
@@ -68,7 +68,7 @@ describe("T3 Code thread launches", () => {
     });
   });
 
-  it("reads the answer from structuredContent when Hermes sends both, and from an object result", () => {
+  it("reads the answer from structuredContent when the server sends both, and from an object result", () => {
     const both = JSON.stringify({ result: "Started the thread.", structuredContent: answer });
     expect(t3ThreadLaunch(call({ result: both }))?.url).toBe(answer.link);
     expect(t3ThreadLaunch(call({ result: JSON.stringify({ result: answer }) }))?.url).toBe(
@@ -133,7 +133,7 @@ describe("T3 Code thread launches", () => {
     expect(
       t3ThreadLaunch(call({ status: "failed", error: "Project not found", result: undefined })),
     ).toMatchObject({ state: "failed", error: "Project not found" });
-    // Hermes's MCP wrapper reports a tool error as {"error": "..."}.
+    // A harness's MCP wrapper may report a tool error as {"error": "..."}.
     expect(
       t3ThreadLaunch(
         call({ result: JSON.stringify({ error: "Runtime mode exceeds this client's ceiling" }) }),

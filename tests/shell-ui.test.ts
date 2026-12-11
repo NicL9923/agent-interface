@@ -286,7 +286,7 @@ describe("keyboard shortcuts", () => {
     await key({ key: ".", ctrlKey: true });
     const serve = vi.mocked(api).getMockImplementation()!;
     vi.mocked(api).mockImplementation(async <T>(path: string, ...rest: unknown[]) => {
-      if (/^\/bots\/\w+\/conversation\?/.test(path)) throw new Error("Hermes is restarting.");
+      if (/^\/bots\/\w+\/conversation\?/.test(path)) throw new Error("The server is restarting.");
       return (serve as (path: string, ...rest: unknown[]) => Promise<T>)(path, ...rest);
     });
     await act(async () => FakeEventSource.notifyAll());

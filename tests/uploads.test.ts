@@ -14,7 +14,7 @@ const clipboard = (files: File[], text = "") => ({
 });
 
 describe("attachment rules", () => {
-  it("sends Markdown and CSV as plain text and refuses formats Hermes can't read", () => {
+  it("sends Markdown and CSV as plain text and refuses formats it can't read", () => {
     for (const [name, type] of [
       ["notes.md", "text/markdown"],
       ["rows.csv", "text/csv"],

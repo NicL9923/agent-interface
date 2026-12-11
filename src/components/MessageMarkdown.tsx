@@ -979,7 +979,7 @@ export const MessageMarkdown = memo(function MessageMarkdown({
 
 /**
  * Whether a block can keep its parsed output: true unless something it shows changed. The message
- * ID reaches only reply cards, so a live row saved under Hermes's own ID keeps its parsed blocks
+ * ID reaches only reply cards, so a live row saved under the server's own ID keeps its parsed blocks
  * unless one holds a card. `live` only affects unclosed card/UI fences, so settled prose blocks
  * keep their parsed output when streaming ends.
  */

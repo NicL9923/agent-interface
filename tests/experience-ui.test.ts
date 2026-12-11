@@ -273,7 +273,7 @@ it("keeps disconnected assistants named and opens their conversation to reconnec
         activity: { state: "disconnected" },
         files: [],
         attention: [],
-        error: "Could not read this Hermes conversation. Open it to reconnect.",
+        error: "Could not read this conversation. Open it to reconnect.",
       },
     ],
   });
@@ -531,7 +531,7 @@ function memoryForEditing(): ProfileMemory {
       revision: "",
       state: "applied",
       busy: false,
-      message: "Saved in Hermes. No app memory refresh is pending.",
+      message: "Saved in WildBots. No app memory refresh is pending.",
     },
     documents: [
       {
@@ -577,14 +577,14 @@ it("counts Unicode scalars and known separator overhead without guessing unknown
 it("does not announce a save on the first profile read", async () => {
   vi.mocked(api).mockResolvedValue(memoryForEditing());
   await render(createElement(MemoryPanel, { botId: "ranch" }));
-  expect(container.textContent).not.toContain("Saved in Hermes.");
+  expect(container.textContent).not.toContain("Saved in WildBots.");
   expect(container.textContent).toContain("About this profile");
 });
 it("keeps conflicted drafts selectable, confirms reload and preserves them if the reload fails", async () => {
   const memory = memoryForEditing();
   vi.mocked(api).mockResolvedValue(memory);
   vi.mocked(write).mockRejectedValueOnce(
-    new ApiError("Hermes is being upgraded. Memory edits are paused.", 409),
+    new ApiError("The server is being upgraded. Memory edits are paused.", 409),
   );
   await render(createElement(MemoryPanel, { botId: "ranch" }));
   await typeInto(container.querySelector<HTMLTextAreaElement>("textarea")!, "Keep my draft");

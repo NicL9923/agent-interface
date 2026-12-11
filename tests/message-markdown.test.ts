@@ -37,9 +37,9 @@ async function copy() {
 }
 
 describe("assistant Markdown", () => {
-  it("opens web links but shows a file path on the Hermes computer as plain text", async () => {
+  it("opens web links but shows a file path on the server's computer as plain text", async () => {
     await render(
-      "Saved to [notes.md](/home/nicolas/.hermes/profiles/testbot/notes.md). See [docs](https://example.test) or [the file](/api/files/abc).",
+      "Saved to [notes.md](/home/nicolas/wildbots/testbot/notes.md). See [docs](https://example.test) or [the file](/api/files/abc).",
     );
     const links = [...container.querySelectorAll("a")].map((link) => link.getAttribute("href"));
     expect(links).toEqual(["https://example.test", "/api/files/abc"]);

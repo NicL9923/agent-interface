@@ -23,7 +23,7 @@ import { MAX_DOWNLOAD_BYTES } from "../src/shared/uploads.js";
 import { testFiles } from "./helpers/file-signer.js";
 import { localLogin } from "./helpers/server.js";
 const origin = "http://127.0.0.1:3000";
-// This is an isolated app contract double, not evidence of Hermes integration.
+// This is an isolated app contract double, not evidence of the native runtime's behavior.
 function runtimeDouble() {
   let calls = 0,
     steers = 0,
@@ -127,7 +127,7 @@ describe("default roster detail fallback", () => {
     model: "test",
     shared: true,
     activity: "idle",
-    // Hermes's lean rows include undefined configuration keys before serialization.
+    // The runtime's lean rows include undefined configuration keys before serialization.
     instructions: undefined,
     enabledTools: undefined,
     enabledSkills: undefined,
@@ -151,7 +151,7 @@ describe("default roster detail fallback", () => {
         expect(initial.statusCode).toBe(200);
         for (const bot of botsFrom(initial)) expect(bot).toMatchObject(configuration);
 
-        // Hermes going down after the shared runtime read expires, which the bootstrap snapshot only holds briefly.
+        // The runtime going down after the shared runtime read expires, which the bootstrap snapshot only holds briefly.
         vi.setSystemTime(Date.now() + 2000);
         bots = [...bots, row("never-detailed")].map((bot) => ({
           ...bot,
@@ -159,7 +159,7 @@ describe("default roster detail fallback", () => {
           lastMessage: { text: "Current preview" },
         }));
         detail.mockImplementation(async () => {
-          throw new Error("Hermes is disconnected");
+          throw new Error("The runtime is disconnected");
         });
         // Repeat to prove a failed read never replaces the cached configuration.
         for (let attempt = 0; attempt < 2; attempt++) {
@@ -222,7 +222,7 @@ describe("default roster detail fallback", () => {
         expect((await app.inject({ url: "/api/bots/shared", headers })).statusCode).toBe(200);
         bot = { ...bot, activity: "disconnected" };
         fake.runtime.botDetail = async () => {
-          throw new Error("Hermes is disconnected");
+          throw new Error("The runtime is disconnected");
         };
         const response = await app.inject({ url, headers });
         expect(response.statusCode).toBe(200);
@@ -601,7 +601,7 @@ describe("authentication and household state", () => {
     expect((await read("/api/bots/shared/conversation?start=p0")).earlierFiles).toBe(0);
     await app.close();
   });
-  it("answers a window Hermes already cut exactly as it answers its own cut", async () => {
+  it("answers a window the runtime already cut exactly as it answers its own cut", async () => {
     const fake = runtimeDouble();
     const conversation = await fake.runtime.conversation("shared");
     const file = (n: number) => ({
@@ -624,7 +624,7 @@ describe("authentication and household state", () => {
         ...(turn % 3 === 0 ? { files: turn === 27 ? [file(turn), file(0)] : [file(turn)] } : {}),
       },
     ]).flat();
-    // The add-on's cut, as src/hermes/extension.py history_window makes it.
+    // The runtime's cut, as historyWindow makes it.
     const cut = (window: NonNullable<ConversationOptions["window"]>) => {
       const { earlier } = historyWindow(messages, {
         start: window.before ?? window.start,
@@ -775,7 +775,7 @@ describe("authentication and household state", () => {
   });
 });
 describe("safe admission, steering, and approvals", () => {
-  it.each(["a Hermes restart", "a stopped task terminal event"])(
+  it.each(["a runtime restart", "a stopped task terminal event"])(
     "keeps interruption review retryable after %s with canonical admission",
     async () => {
       const fake = runtimeDouble();
@@ -868,12 +868,12 @@ describe("safe admission, steering, and approvals", () => {
     store.submissions.receipt({
       requestId: other.requestId,
       status: "rejected",
-      message: "Images cannot be added while Hermes is working.",
+      message: "Images cannot be added while the runtime is working.",
     });
     expect((await send(other)).json()).toEqual({
       requestId: other.requestId,
       status: "rejected",
-      message: "Images cannot be added while Hermes is working.",
+      message: "Images cannot be added while the runtime is working.",
     });
     await app.close();
   });
@@ -1048,7 +1048,7 @@ it("reconciles a client-only pending ID and preserves uncertainty when the runti
   expect((await query()).json().status).toBe("uncertain");
   await app.close();
 });
-it("scopes canonical row attribution by bot because each Hermes profile can reuse row IDs", () => {
+it("scopes canonical row attribution by bot because each assistant's history can reuse row IDs", () => {
   const store = new Store(":memory:");
   store.accounts.user({ id: "one", name: "One", email: "one@example.test" });
   store.accounts.user({ id: "two", name: "Two", email: "two@example.test" });
@@ -1221,7 +1221,7 @@ it("answers HEAD without reading the file and reports a stream that fails before
   });
   const { app } = await createApp(config(), fake.runtime, { background: false });
   const headers = await login(app);
-  // The response returns either way; the stalled Hermes read must also be cancelled.
+  // The response returns either way; the stalled runtime read must also be cancelled.
   const head = await app.inject({ method: "HEAD", url: "/api/files/a.b", headers });
   expect([head.statusCode, head.headers["content-length"], head.body]).toEqual([200, "5", ""]);
   expect(cancel.mock.calls).toEqual([[undefined]]);
@@ -1300,7 +1300,7 @@ it("answers live clarification requests and directs credential requests to the o
         id: "credential",
         kind: "official",
         title: "Provider sign-in",
-        detail: "Use official Hermes",
+        detail: "Use the provider's official sign-in",
       },
     ],
   });

@@ -523,7 +523,7 @@ describe("draft sync across devices", () => {
       expect(textarea().value).toBe("Fix the gate");
       await pinging(LIVE_POLL_MS);
       expect(textarea().value).toBe("Oil the hinge");
-      // The draft's own read, which still works when Hermes, and so the conversation read, is down.
+      // The draft's own read, which still works when the server, and so the conversation read, is down.
       expect(reads()).toBe(before + 2);
       // Once the stream drops, the poll reads at its next 30-second tick.
       phone.edit("shared", "Mend the fence");

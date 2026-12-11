@@ -113,7 +113,7 @@ const avatarOf = (scope: ParentNode, size: number) =>
 const still = (avatar: Element | null | undefined) =>
   avatar?.getAttribute("data-reduced-motion") === "true";
 
-/** The server reports a change, as Hermes frames or a write would. */
+/** The server reports a change, as a streamed frame or a write would. */
 async function changed() {
   await act(async () => FakeEventSource.notifyAll());
   await advance(1500);
@@ -373,7 +373,7 @@ describe("conversation state", () => {
     });
     it("puts the turn back on top of a read that set out before it", async () => {
       await opened();
-      // The read began before Hermes saved the segment: it still holds that text as its own live tail.
+      // The read began before the server saved the segment: it still holds that text as its own live tail.
       conversation = {
         ...conversation,
         version: "b:1:5",
@@ -492,7 +492,7 @@ describe("conversation state", () => {
           if (failed || !path.startsWith("/bots/shared/conversation?"))
             return (serve as (path: string, ...rest: unknown[]) => Promise<T>)(path, ...rest);
           failed = true;
-          throw new Error("Hermes is restarting.");
+          throw new Error("The server is restarting.");
         });
       }
       /** Answers at most `limit` more conversation reads and holds the rest, so a read loop shows as a count instead of hanging. */
@@ -684,7 +684,7 @@ describe("conversation state", () => {
           },
         };
       }
-      // Opening attaches Hermes's socket to the session, whose frames send a change notice while the first read is on its way.
+      // Opening attaches the server's socket to the session, whose frames send a change notice while the first read is on its way.
       it("shows an opened chat's first read at once while the read a change notice asked for follows", async () => {
         const reads = holdReads();
         await render();
@@ -1240,7 +1240,7 @@ describe("conversation state", () => {
       container.querySelector<HTMLButtonElement>('[aria-label="Stop response"]')!.click(),
     );
     expect(write).toHaveBeenCalledWith("/bots/shared/stop", { runId: "run-one" });
-    // Hermes running a turn that has no app run leaves nothing to name; the server then stops what runs, if anything.
+    // A turn running with no app run leaves nothing to name; the server then stops what runs, if anything.
     vi.mocked(write).mockClear();
     conversation = { ...conversation, activity: { state: "working" } };
     await changed();
@@ -1309,7 +1309,7 @@ describe("conversation state", () => {
     expect(container.querySelector(".tool-count")?.textContent).toBe("1");
   });
 
-  // A native Hermes client writes user rows that carry no sender. Only a chat nobody else can write in may call them the viewer's.
+  // A user row can carry no sender. Only a chat nobody else can write in may call it the viewer's.
   it.each([
     ["a shared assistant", { shared: true }, "Household member"],
     [
@@ -1334,7 +1334,7 @@ describe("conversation state", () => {
         {
           id: "native",
           role: "user",
-          text: "Sent from a Hermes desktop",
+          text: "Sent from another device",
           createdAt: "2026-10-07T12:01:00Z",
         },
         { id: "theirs", role: "user", text: "Sent by Two", sender: { id: "two", name: "Two" } },
@@ -1356,10 +1356,10 @@ describe("conversation state", () => {
     }
   });
 
-  // Hermes saves a steer and a queued send without their sender, so once the sent echo leaves, the row must still read as the viewer's own.
+  // The server saves a steer and a queued send without their sender, so once the sent echo leaves, the row must still read as the viewer's own.
   describe("the viewer's own sends in a shared chat", () => {
     const words = "My saved server draft";
-    // A running chat offers guidance, which Hermes steers into the work or queues.
+    // A running chat offers guidance, which the server steers into the work or queues.
     const guidanceButton = () =>
       container.querySelector<HTMLButtonElement>('[aria-label="Send guidance"]')!;
     const labels = () =>
@@ -1803,14 +1803,14 @@ describe("conversation state", () => {
       }
     });
 
-    it("keeps a steer unlabeled when Hermes's copy replaces its echo, and labels another member's same words", async () => {
+    it("keeps a steer unlabeled when the server's copy replaces its echo, and labels another member's same words", async () => {
       working();
       const requestId = await sendWith({ steered: true });
       expect(labels()).toEqual([`${requestId}:`]);
       expect(container.querySelector(".message-steered")?.textContent).toBe(
         "Added to the current task",
       );
-      // Hermes saves the steer, with no sender, at its next tool batch; the echo gives way to this row.
+      // The server saves the steer, with no sender, at its next tool batch; the echo gives way to this row.
       working({ id: "steer-row", role: "user", text: words });
       await changed();
       expect(labels()).toEqual(["steer-row:"]);
@@ -1823,7 +1823,7 @@ describe("conversation state", () => {
       expect(labels()).toEqual(["steer-row:", "kim-row:Household member"]);
     });
 
-    it("keeps a queued send unlabeled in the row Hermes saved when its turn starts", async () => {
+    it("keeps a queued send unlabeled in the row the server saved when its turn starts", async () => {
       working();
       const requestId = await sendWith({ turn: "queued" });
       expect(labels()).toEqual([`${requestId}:`]);
@@ -1851,7 +1851,7 @@ describe("conversation state", () => {
       expect(labels()).toEqual(["older-row:Household member", "steer-row:"]);
     });
 
-    it("reads a copy that arrived before Hermes answered as the viewer's once it accepts the send", async () => {
+    it("reads a copy that arrived before the server answered as the viewer's once it accepts the send", async () => {
       let finish!: (answer: unknown) => void;
       vi.mocked(write).mockImplementation(async <T>(path: string) =>
         path === "/bots/shared/messages"
@@ -1884,7 +1884,7 @@ describe("conversation state", () => {
       conversation = {
         ...conversation,
         activity: { state: "done" },
-        messages: [{ id: "native", role: "user", text: "From a Hermes desktop" }],
+        messages: [{ id: "native", role: "user", text: "From another device" }],
       };
       let sharing = true;
       vi.mocked(api).mockImplementation(async <T>(path: string) =>
@@ -1999,7 +1999,7 @@ describe("conversation state", () => {
     }
   });
 
-  it("shows a sent message at once and hands its place to Hermes's copy", async () => {
+  it("shows a sent message at once and hands its place to the server's copy", async () => {
     conversation = { ...conversation, activity: { state: "idle" } };
     let finish!: (receipt: { requestId: string; status: "accepted" }) => void;
     vi.mocked(write).mockImplementation(async <T>(path: string) =>
@@ -2064,7 +2064,7 @@ describe("conversation state", () => {
     await typeInto(textarea, text);
   };
 
-  it("keeps the same words typed again right after Hermes accepts them", async () => {
+  it("keeps the same words typed again right after the server accepts them", async () => {
     conversation = { ...conversation, activity: { state: "idle" } };
     try {
       vi.mocked(write).mockImplementation(async <T>(path: string, value?: unknown) =>
@@ -2359,10 +2359,10 @@ describe("conversation state", () => {
         "letter.docx can't be attached",
       );
       expect(uploads.map((upload) => upload.file.name)).toEqual(["trail.png"]);
-      await act(async () => uploads[0]!.fail(new Error("Hermes is restarting.")));
+      await act(async () => uploads[0]!.fail(new Error("The server is restarting.")));
       expect(chips()[0]!.className).toContain("attachment-failed");
       expect(container.querySelector(".attachment-error")?.textContent).toContain(
-        "trail.png didn't upload. Hermes is restarting. Retry or remove it to send.",
+        "trail.png didn't upload. The server is restarting. Retry or remove it to send.",
       );
       expect(sendButton().disabled).toBe(true);
       await act(async () =>
@@ -3144,7 +3144,7 @@ describe("conversation state", () => {
     expect(container.textContent).toContain("Found it");
   });
 
-  it("preserves separate historical tool results and files when Hermes reuses a call ID", async () => {
+  it("preserves separate historical tool results and files when the server reuses a call ID", async () => {
     conversation = {
       ...conversation,
       activity: { state: "done" },
@@ -3272,7 +3272,7 @@ describe("conversation state", () => {
       name: "terminal",
       arguments: '{"command":"pwd"}',
       status: "completed" as const,
-      result: "/home/hermes",
+      result: "/home/ranch",
       startedAt: "2026-09-30T12:00:00Z",
       completedAt: "2026-09-30T12:00:01Z",
     };
@@ -3289,7 +3289,7 @@ describe("conversation state", () => {
         {
           id: "tool-result",
           role: "tool",
-          text: "/home/hermes",
+          text: "/home/ranch",
           toolName: "terminal",
           toolCall: call,
         },
@@ -3329,7 +3329,7 @@ describe("conversation state", () => {
     expect(completed.open).toBe(false);
     expect(completed.textContent).toContain("Completed");
     expect(completed.textContent).toContain('{"command":"pwd"}');
-    expect(completed.textContent).toContain("/home/hermes");
+    expect(completed.textContent).toContain("/home/ranch");
     expect(completed.querySelectorAll("time")).toHaveLength(2);
     expect(container.querySelector('[data-tool-call-id="call-2"]')?.textContent).toContain(
       "File is missing.",
@@ -3386,13 +3386,13 @@ describe("conversation state", () => {
     ).toContain("Last seen running");
   });
 
-  it("loads a saved server draft while Hermes is down and never overwrites it with an empty draft", async () => {
+  it("loads a saved server draft while the chat cannot be read and never overwrites it with an empty draft", async () => {
     let resolveDraft!: (value: typeof savedDraft) => void;
     const draftResponse = new Promise<typeof savedDraft>((resolve) => {
       resolveDraft = resolve;
     });
     vi.mocked(api).mockImplementation(async <T>(path: string) => {
-      if (path.startsWith("/bots/shared/conversation?")) throw new Error("Hermes is unavailable");
+      if (path.startsWith("/bots/shared/conversation?")) throw new Error("Server unavailable");
       return (path === "/bootstrap?roster=lean" ? bootstrap : await draftResponse) as T;
     });
     await render();
@@ -3507,7 +3507,7 @@ describe("reply announcements", () => {
     expect(announcement()).toBe("Shared replied: Checking. All clear.");
   });
 
-  it("reads the finished reply when Hermes swaps its in-flight row for saved rows with new IDs", async () => {
+  it("reads the finished reply when the server swaps its in-flight row for saved rows with new IDs", async () => {
     hold(settled);
     await render();
     const prompt = message("u2", "user", "Status?");

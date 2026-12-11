@@ -97,8 +97,8 @@ export function assertCredentialPolicy(
 }
 
 /**
- * Refuses a bot in a group chat its credential may not serve. A Hermes bot has no registry credential: Hermes
- * owns its sign-in. A native bot without a credential cannot run at all, so it is refused too.
+ * Refuses a bot in a group chat its credential may not serve. A bot without a credential cannot run at all,
+ * so it is refused too.
  */
 export function assertGroupChatAllowed(
   bot: Pick<ManagedBotRecord, "name" | "harness" | "ownerId" | "ownerOsUser" | "shared">,

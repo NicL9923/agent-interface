@@ -303,11 +303,11 @@ describe("a failed conversation read", () => {
     expect(shown()).toBe(true);
   });
 
-  // The server's own word that Hermes is unreachable can be one request that timed out, with Hermes and
+  // The server's own word that the runtime is unreachable can be one request that timed out, with the runtime and
   // every other chat fine. It used to show the whole app as disconnected at once.
-  it("waits out a failure the server blames on Hermes like any other", async () => {
+  it("waits out a failure the server blames on the runtime like any other", async () => {
     await opened();
-    failure = new ApiError("The Hermes operation could not be completed", 502, "unreachable");
+    failure = new ApiError("The runtime operation could not be completed", 502, "unreachable");
     await read();
     expect(shown()).toBe(false);
     await advance(OUTAGE_GRACE_MS);
@@ -380,7 +380,7 @@ describe("a failed conversation read", () => {
       await advance(0);
     };
 
-    // The app and Hermes answer bootstrap, so the failure is this chat's alone. The list of assistants
+    // The app and the runtime answer bootstrap, so the failure is this chat's alone. The list of assistants
     // is the roster's news: it neither dims the open one nor says "Reconnecting" under it.
     it("shows a chat whose own reads fail in that chat alone", async () => {
       await opened();
@@ -396,11 +396,11 @@ describe("a failed conversation read", () => {
       );
     });
 
-    // A failed read asks bootstrap what is down. While Hermes is down the server lists its rows as
+    // A failed read asks bootstrap what is down. While the runtime is down the server lists its rows as
     // disconnected, and those must not dim anything before the loss shows.
-    it("shows every assistant as disconnected once bootstrap says Hermes is down, and not before the loss shows", async () => {
+    it("shows every assistant as disconnected once bootstrap says the runtime is down, and not before the loss shows", async () => {
       await opened();
-      failure = new ApiError("The Hermes operation could not be completed", 502, "unreachable");
+      failure = new ApiError("The runtime operation could not be completed", 502, "unreachable");
       boot = {
         ...boot,
         bots: boot.bots.map((bot) => ({ ...bot, activity: "disconnected" as const })),
@@ -421,10 +421,10 @@ describe("a failed conversation read", () => {
     });
 
     // Who is on the roster is the server's word, outage or not. It filters its last roster for each
-    // member even while Hermes is down, so an assistant another member made private goes at once.
+    // member even while the runtime is down, so an assistant another member made private goes at once.
     it("takes the server's roster during an outage, so an assistant made private goes at once", async () => {
       await opened();
-      failure = new ApiError("The Hermes operation could not be completed", 502, "unreachable");
+      failure = new ApiError("The runtime operation could not be completed", 502, "unreachable");
       boot = {
         ...boot,
         bots: [{ ...boot.bots[0]!, activity: "disconnected" }],
@@ -438,7 +438,7 @@ describe("a failed conversation read", () => {
       expect(rows.some((row) => row.includes("Other"))).toBe(false);
     });
 
-    // A roster read can fail while Hermes stays connected. The server then lists its last roster with
+    // A roster read can fail while the runtime stays connected. The server then lists its last roster with
     // every row marked disconnected, which says the roster is stale, not that anything changed.
     it("keeps what each assistant was doing when the server could not refresh the roster", async () => {
       await opened();
@@ -472,13 +472,13 @@ describe("a failed conversation read", () => {
     it("keeps no word of a recovery behind another warning to say once that warning is gone", async () => {
       await opened();
       const healthy = boot;
-      failure = new ApiError("The Hermes operation could not be completed", 502, "unreachable");
+      failure = new ApiError("The runtime operation could not be completed", 502, "unreachable");
       boot = { ...boot, connection: { connected: false, code: "unreachable" } };
       await read();
       await advance(OUTAGE_GRACE_MS);
       await advance(OUTAGE_LASTING_MS - OUTAGE_GRACE_MS);
       expect(says()).toBe("Your assistants aren't answering");
-      // Hermes is back; this chat's reads still fail.
+      // The runtime is back; this chat's reads still fail.
       boot = healthy;
       await rosterChanged();
       expect(says()).toBe("Can't refresh this chat");
@@ -525,7 +525,7 @@ describe("a failed conversation read", () => {
       // decides. The open chat's own read still says what its assistant is doing.
       await advance(4_000);
       expect(dimmedInList()).toEqual(new Set(["Other"]));
-      // Hermes still answers, so the app itself reports no loss.
+      // The runtime still answers, so the app itself reports no loss.
       expect(container.querySelector(".home-sync")).toBeNull();
     });
 

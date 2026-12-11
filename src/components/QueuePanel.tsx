@@ -42,7 +42,7 @@ type Focus = { id: string; control: "edit" | "up" | "down" };
 
 /**
  * Messages sent during a turn on a harness without native steering wait here for the next turn. The
- * panel appears above the message box only while at least one waits, and never for a Hermes bot.
+ * panel appears above the message box only while at least one waits, and only for a bot with queue management.
  */
 export function QueuePanel({
   boot,

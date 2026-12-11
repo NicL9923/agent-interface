@@ -45,7 +45,7 @@ export async function installDiscoveryRoutes(
     // the scoped routine reader and contribute separately, including script previews.
     // Both run at once, each reading at most four assistants or routines at a time.
     const native = mapLimit(bots, 4, async (bot) => {
-      // Without the add-on's search, each assistant reads as unavailable rather than failing the route.
+      // When the runtime's search fails, the assistant reads as unavailable rather than failing the route.
       try {
         return (await experience()({ operation: "search", profile: bot.id, query: q })).map(
           (hit) => ({ ...hit, botName: bot.name }),
@@ -190,7 +190,7 @@ export async function installDiscoveryRoutes(
           : undefined;
         if (body.messageId && !target)
           throw httpError(404, "The saved reply is no longer in this history page.");
-        // A progress line has an ID only this app made up, which Hermes cannot find again to reopen it.
+        // A progress line has an ID only this app made up, which the runtime cannot find again to reopen it.
         if (target?.interim)
           throw httpError(400, "A progress line cannot be saved. Save the reply it came before.");
       } else {

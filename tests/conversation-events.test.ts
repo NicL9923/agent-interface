@@ -1004,7 +1004,7 @@ describe("conversation change stream", () => {
     expect(s.watchers.get("shared")?.size ?? 0).toBe(0);
   });
 
-  it("sends a notice when Hermes reports a change, one per burst of streamed frames", async () => {
+  it("sends a notice when the runtime reports a change, one per burst of streamed frames", async () => {
     const s = await setup();
     const events = await stream(`${s.base}/api/bots/shared/events`, s.cookie);
     expect(events.response.status).toBe(200);
@@ -1395,7 +1395,7 @@ describe("roster compatibility and household events", () => {
 
   it("lets the bootstrap that follows a roster notice reuse the evaluation's read", async () => {
     const s = await setup();
-    // Copies, as Hermes answers: a held read must not change because the double's rows did.
+    // Copies, as the runtime answers: a held read must not change because the double's rows did.
     s.runtime.listBots = vi.fn(async () => s.bots.map((bot) => ({ ...bot })));
     const events = await stream(`${s.base}/api/events`, s.cookie);
     await events.until(() => events.text.includes("retry"));

@@ -6,7 +6,7 @@ import type { Message, Preferences } from "./types.js";
  * conversation's turns, and which runs a delivered scheduled message already shows. Pure, so the
  * web and its tests share one rule; the iOS app mirrors it in RoutineRuns.swift.
  */
-// "stopped" was cancelled on request and "missed" never ran while Hermes was off: neither succeeded nor failed.
+// "stopped" was cancelled on request and "missed" never ran while the server was off: neither succeeded nor failed.
 export const routineRunStatuses = [
   "succeeded",
   "failed",
@@ -24,7 +24,7 @@ export interface RoutineRun {
   startedAt?: string;
   finishedAt?: string;
   status: RoutineRunStatus;
-  /** It ran, but Hermes could not deliver its output. */
+  /** It ran, but its output could not be delivered. */
   deliveryFailed?: boolean;
   error?: string;
   preview?: string;
@@ -32,11 +32,11 @@ export interface RoutineRun {
 }
 export interface RoutineRunPage {
   runs: RoutineRun[];
-  /** Routines whose history Hermes could not read this time. Their runs are missing, not absent. */
+  /** Routines whose history the server could not read this time. Their runs are missing, not absent. */
   unavailable: string[];
 }
 
-/** Any status an add-on did not name, or named in a newer way, reads as unknown. */
+/** Any status the server did not name, or named in a newer way, reads as unknown. */
 export const runStatus = (value: unknown): RoutineRunStatus =>
   routineRunStatuses.includes(value as RoutineRunStatus) ? (value as RoutineRunStatus) : "unknown";
 
@@ -123,7 +123,8 @@ export function runsInWindow(
     .sort((a, b) => runTime(a) - runTime(b));
 }
 
-// Hermes names its job in both delivery forms; a bot's job name may carry its "[bot:profile] " prefix.
+// Both delivery forms name the routine. The `[Cronjob …]` form and a "[bot:profile] " name prefix remain for
+// routines and history the retired migrator imported (c33d1640, `bot-migrator.ts`).
 export const CRON_PROMPT_PREFIX = /^\[Cronjob "([^\n]+)" output [—-] scheduled job/u;
 export const CRON_DELIVERY_PREFIX = /^\[Cron delivery: ([^\n\]]+)\]/u;
 export const formatCronDeliveryPrefix = (routineName: string) => `[Cron delivery: ${routineName}]`;

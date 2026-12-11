@@ -68,7 +68,7 @@ export function mainIneligibleReason(
   return "Visible to the whole household because it has no recorded owner.";
 }
 
-/** The Hermes schedule for checking in every `hours` hours: an interval, so no timezone is involved. */
+/** The routine schedule for checking in every `hours` hours: an interval, so no timezone is involved. */
 export const checkInSchedule = (hours: number) => `every ${hours}h`;
 
 /** Whether this many hours is a frequency the server accepts. */

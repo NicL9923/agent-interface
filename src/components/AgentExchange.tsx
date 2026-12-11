@@ -120,7 +120,7 @@ function exchange(message: Message, recipient: string, bots: Bot[], currentBotId
     }
   }
   // A reply inherits the sender's origin, but travels back to that sender. Prefer a stable handle
-  // over a display name when Hermes supplies one. Resolve only against this person's roster.
+  // over a display name when the server supplies one. Resolve only against this person's roster.
   const partner = exchangePartner(
     message,
     incoming

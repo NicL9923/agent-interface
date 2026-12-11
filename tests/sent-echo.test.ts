@@ -66,7 +66,7 @@ describe("sent message echo", () => {
     });
   });
 
-  it("says a steered message joined the running task before Hermes's copy arrives, and an unknown one says nothing", () => {
+  it("says a steered message joined the running task before the server's copy arrives, and an unknown one says nothing", () => {
     const steered = step(sending, { receipt: { ...accepted, steered: true } })!;
     expect(withEchoes(conversation(), [steered])!.messages.at(-1)!.steered).toBe(true);
     for (const receipt of [accepted, { ...accepted, steered: false }]) {
@@ -88,7 +88,7 @@ describe("sent message echo", () => {
     expect(step(sending, { receipt })).toBeNull();
   });
 
-  it("stays after acceptance until Hermes's copy arrives by request or row ID", () => {
+  it("stays after acceptance until the server's copy arrives by request or row ID", () => {
     const kept = step(sending, { receipt: accepted })!;
     expect(kept).toMatchObject({ status: "accepted", messageId: "row-9", acceptedAt: 1000 });
     for (const id of ["req", "row-9"]) {
@@ -263,7 +263,7 @@ describe("sent message echo", () => {
     expect(steps(echoes, { conversation: conversation(undefined, "done") })).toEqual([]);
   });
 
-  it("shows the same words sent twice until Hermes has each", () => {
+  it("shows the same words sent twice until the server has each", () => {
     const first = { ...sending, status: "accepted" as const };
     const second = { ...first, request: { ...first.request, requestId: "req-2" } };
     expect(
@@ -274,9 +274,9 @@ describe("sent message echo", () => {
   });
 });
 
-describe("the assistant thinking before Hermes reports the turn", () => {
+describe("the assistant thinking before the server reports the turn", () => {
   const acceptedEcho = step(sending, { receipt: accepted })!;
-  it("shows while a message sent to an idle chat is on its way, and after Hermes accepts it until the turn shows", () => {
+  it("shows while a message sent to an idle chat is on its way, and after the server accepts it until the turn shows", () => {
     expect(awaitingTurn([sending], conversation(), 1000)).toBe(true);
     expect(awaitingTurn([acceptedEcho], conversation(), 1000)).toBe(true);
     // A finished or failed turn before it does not count as work: the new message starts another.
@@ -288,7 +288,7 @@ describe("the assistant thinking before Hermes reports the turn", () => {
   it.each<[string, SentEcho[], SavedConversation | null]>([
     ["no conversation is loaded", [sending], null],
     ["nothing was sent", [], conversation()],
-    ["Hermes reports the turn's own work", [sending], conversation(undefined, "working")],
+    ["The server reports the turn's own work", [sending], conversation(undefined, "working")],
     [
       "the message went to another assistant",
       [{ ...sending, request: { ...request, botId: "other" } }],
@@ -296,12 +296,12 @@ describe("the assistant thinking before Hermes reports the turn", () => {
     ],
     ["it ended without a receipt", [step(sending, { pending: request })!], conversation()],
     [
-      "Hermes steered it into the running task",
+      "The server steered it into the running task",
       [step(sending, { receipt: { ...accepted, steered: true } })!],
       conversation(),
     ],
     [
-      "Hermes put it into the running turn",
+      "The server put it into the running turn",
       [step(sending, { receipt: { ...accepted, steered: false, turn: "joined" } })!],
       conversation(),
     ],
@@ -318,7 +318,7 @@ describe("the assistant thinking before Hermes reports the turn", () => {
     ],
     ["its turn already showed work", [{ ...acceptedEcho, ran: true }], conversation()],
     [
-      "Hermes's copy is in the chat with a reply after it",
+      "The server's copy is in the chat with a reply after it",
       [acceptedEcho],
       conversation([
         { id: "a", role: "assistant", text: "Hi" },
@@ -339,11 +339,11 @@ describe("the assistant thinking before Hermes reports the turn", () => {
     { id: "a", role: "assistant", text: "Hi" },
     { id: "row-9", role: "user", text: "Hello there" },
   ]);
-  it("stays while Hermes's copy is in the chat before the turn's report, and only for the handoff bound", () => {
+  it("stays while the server's copy is in the chat before the turn's report, and only for the handoff bound", () => {
     const kept = step(acceptedEcho, { receipt: accepted, conversation: copied, now: 2000 })!;
     expect(kept).toMatchObject({ copiedAt: 2000 });
     expect(awaitingTurn([kept], copied, 2000)).toBe(true);
-    // The copy is Hermes's, so the echo is not drawn a second time.
+    // The copy is the server's, so the echo is not drawn a second time.
     expect(withEchoes(copied, [kept])).toBe(copied);
     expect(
       step(kept, { receipt: accepted, conversation: copied, now: 2000 + COPY_HANDOFF_MS - 1 }),
@@ -365,7 +365,7 @@ describe("the assistant thinking before Hermes reports the turn", () => {
         { receipt: accepted, conversation: copied, now: 2000 },
       ),
     ).toBeNull();
-    // Only a message Hermes accepted hands off: one still on its way leaves with its copy, as before.
+    // Only a message the server accepted hands off: one still on its way leaves with its copy, as before.
     expect(
       step(sending, {
         pending: request,
@@ -391,7 +391,7 @@ describe("the assistant thinking before Hermes reports the turn", () => {
     state: "done" | "failed" | "interrupted",
     version?: string,
   ): SavedConversation => ({ ...copied, activity: { state }, ...(version ? { version } : {}) });
-  // While Hermes admits a message it has saved the copy and not opened the run, so that read reports the turn before.
+  // While the server admits a message it has saved the copy and not opened the run, so that read reports the turn before.
   // What the chat showed at the send cannot tell the two apart: a cached chat or one not yet loaded shows something else.
   it.each<[string, SavedConversation | null]>([
     ["an idle chat", conversation()],
@@ -470,7 +470,7 @@ describe("the assistant thinking before Hermes reports the turn", () => {
     ).toBeNull();
   });
 
-  // Hermes's answer says what became of the turn. A typed stop phrase admitted nothing and Hermes saved nothing.
+  // The server's answer says what became of the turn. A typed stop phrase admitted nothing and the server saved nothing.
   it("leaves at once when a typed stop phrase admitted nothing, and a joined message reads as no steer of its own", () => {
     expect(step(sending, { receipt: { ...accepted, turn: "none" } })).toBeNull();
     expect(
@@ -483,10 +483,10 @@ describe("the assistant thinking before Hermes reports the turn", () => {
         now: 1000,
       }),
     ).toEqual([]);
-    // Joined text goes into the running turn, but Hermes's copy does not say so, so the echo does not either.
+    // Joined text goes into the running turn, but the server's copy does not say so, so the echo does not either.
     const joined = step(sending, { receipt: { ...accepted, steered: false, turn: "joined" } })!;
     expect(withEchoes(conversation(), [joined])!.messages.at(-1)).not.toHaveProperty("steered");
-    // Joined, its copy hands nothing off: the running turn's row is already Hermes's.
+    // Joined, its copy hands nothing off: the running turn's row is already the server's.
     expect(step(joined, { receipt: accepted, conversation: copied, now: 2000 })).toBeNull();
   });
 
@@ -531,7 +531,7 @@ describe("the assistant thinking before Hermes reports the turn", () => {
       })!;
       return awaitingTurn([kept], settled("failed", version), 2100);
     };
-    // Only a started turn's answer orders reads by admission. Unknown and an older add-on's answer keep
+    // Only a started turn's answer orders reads by admission. Unknown and an answer without a turn keep
     // the rule before: a read later than the copy's ends the row. A queued turn's answer does not, see below.
     for (const turn of ["unknown", undefined] as const)
       expect(
@@ -545,7 +545,7 @@ describe("the assistant thinking before Hermes reports the turn", () => {
   });
 });
 
-describe("a send Hermes queued behind a turn the chat did not show", () => {
+describe("a send the server queued behind a turn the chat did not show", () => {
   const queued: SubmissionReceipt = { ...accepted, turn: "queued", admittedVersion: "b:0:7" };
   const queuedEcho = step(sending, { receipt: queued })!;
   const copied = conversation([
@@ -557,7 +557,7 @@ describe("a send Hermes queued behind a turn the chat did not show", () => {
     version?: string,
   ): SavedConversation => ({ ...copied, activity: { state }, ...(version ? { version } : {}) });
 
-  // Hermes saves a queued row at accept, so the copy shows while the turn it queued behind still runs, and that
+  // The server saves a queued row at accept, so the copy shows while the turn it queued behind still runs, and that
   // turn's settle is not this one's. Nothing in the report says which turn it belongs to.
   it("keeps the row through the settle of the turn it queued behind, in the copy's read and every read after it", () => {
     expect(queuedEcho).toMatchObject({ turn: "queued", admittedVersion: "b:0:7" });
@@ -637,7 +637,7 @@ describe("the person's own sends, kept after their echo leaves", () => {
   });
   const send = (words: string, requestId = "req") =>
     step(null, { pending: { ...request, requestId, text: words }, sending: true });
-  /** The send as the app records it when Hermes accepts it. */
+  /** The send as the app records it when the server accepts it. */
   const recorded = (
     words: string,
     requestId = "req",
@@ -647,7 +647,7 @@ describe("the person's own sends, kept after their echo leaves", () => {
   const recordedFrom = (echo: SentEcho, receipt: SubmissionReceipt, sends: OwnSend[] = []) =>
     nextSends(sends, [echo], [echo], { receipt, sender, conversation: null });
 
-  it("records a send when Hermes accepts it, from the echo it had until then", () => {
+  it("records a send when the server accepts it, from the echo it had until then", () => {
     expect(recorded("Avoid flights", "req", { steered: true })).toEqual([
       {
         requestId: "req",
@@ -661,7 +661,7 @@ describe("the person's own sends, kept after their echo leaves", () => {
   });
 
   it.each<[string, SubmissionReceipt | null]>([
-    ["a send Hermes refused", { requestId: "req", status: "rejected" }],
+    ["a send the server refused", { requestId: "req", status: "rejected" }],
     ["a send that ended without a receipt", null],
     ["a typed stop phrase, which admitted nothing", accept({ turn: "none" })],
     ["another request's receipt", accept({ requestId: "older" })],
@@ -754,7 +754,7 @@ describe("the person's own sends, kept after their echo leaves", () => {
       );
     });
 
-    it("lets a row Hermes named for the send, or one it bound to the viewer, take the claim before a no-sender row", () => {
+    it("lets a row the server named for the send, or one it bound to the viewer, take the claim before a no-sender row", () => {
       const sends = recorded("Avoid flights");
       const bound = conversation([
         { id: "a", role: "assistant", text: "Hi" },
@@ -800,7 +800,7 @@ describe("the person's own sends, kept after their echo leaves", () => {
 
   describe("a send restored after a reload, before the chat was read", () => {
     // The page reloads while the outcome is unknown: the pending send comes back while the conversation is
-    // still null, so its echo has no anchor, and Hermes then queues it with no row ID.
+    // still null, so its echo has no anchor, and the server then queues it with no row ID.
     const restored = (receipt: Partial<SubmissionReceipt> = {}) => {
       const echo = step(null, {
         pending: { ...request, text: "Thanks" },
@@ -821,7 +821,7 @@ describe("the person's own sends, kept after their echo leaves", () => {
       ).toEqual(new Set());
     });
 
-    it("still claims the row Hermes named for it", () => {
+    it("still claims the row the server named for it", () => {
       const sends = restored({ messageId: "row-9" });
       expect([
         ...ownSentRows(sends, saved([user("older", "Thanks"), user("row-9", "Thanks, then")])),
@@ -829,7 +829,7 @@ describe("the person's own sends, kept after their echo leaves", () => {
     });
   });
 
-  describe("a send Hermes never saves under its own words", () => {
+  describe("a send the server never saves under its own words", () => {
     const working = conversation([{ id: "a", role: "assistant", text: "Hi" }], "working");
     const settled = (rows: Message[]) =>
       conversation([{ id: "a", role: "assistant", text: "Hi" }, ...rows], "done");
@@ -862,7 +862,7 @@ describe("the person's own sends, kept after their echo leaves", () => {
     };
 
     it("ends its record with its echo, so it cannot claim another member's identical words later", () => {
-      // Hermes wrote both steers as one row, so neither echo finds its copy and both leave when the work ends.
+      // The server wrote both steers as one row, so neither echo finds its copy and both leave when the work ends.
       const state = afterJoined([user("joined", "Avoid flights\nUse trains")]);
       expect(state.echoes).toEqual([]);
       expect(state.sends).toEqual([]);

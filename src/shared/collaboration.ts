@@ -6,10 +6,10 @@ export interface RoutineResult {
   startedAt?: string;
   preview?: string;
   previewOnly: boolean;
-  /** Older add-ons omit these; read a missing status as "unknown". */
+  /** Read a missing status as "unknown". */
   status?: import("./routine-runs.js").RoutineRunStatus;
   finishedAt?: string;
-  /** The run finished but Hermes could not deliver its output. */
+  /** The run finished but its output could not be delivered. */
   deliveryFailed?: boolean;
   error?: string;
 }
@@ -59,9 +59,8 @@ export interface GroupAction {
   approval?: { request_id?: string; description?: string; command?: string };
 }
 /**
- * One assistant's live work in a room, from Hermes `groups.state`. `status` is queued, running or stopping.
- * `round_index` is 0-based. `tool` is the tool it is in now, reported only by the process running the turn.
- * Older Hermes versions send no activity.
+ * One assistant's live work in a room, from the server's `groups.state`. `status` is queued, running or stopping.
+ * `round_index` is 0-based. `tool` is the tool it is in now, when reported.
  */
 export interface GroupMemberActivity {
   member_id: string;
@@ -99,10 +98,10 @@ export const RESERVED_GROUP_HANDLES = ["all", "everyone"] as const;
 export function isReservedGroupHandle(handle: string): boolean {
   return (RESERVED_GROUP_HANDLES as readonly string[]).includes(handle.trim().toLowerCase());
 }
-/** Hermes's limits for room settings (gateway/hosted_room_context.py). Notes count UTF-8 bytes. */
+/** Room setting limits, from GROUP_LIMITS. Notes count UTF-8 bytes. */
 export const GROUP_PURPOSE_MAX = GROUP_LIMITS.maxPurpose;
 export const GROUP_NOTES_MAX_BYTES = GROUP_LIMITS.maxNotesBytes;
-/** A room ID a routine can name as `room:<id>` (cron/scheduler_delivery_room.py). */
+/** A room ID a routine can name as `room:<id>`. */
 export const routineRoomId = /^[A-Za-z0-9][A-Za-z0-9._:-]*$/;
 export interface GroupDriverStatus {
   running: boolean;
@@ -110,13 +109,13 @@ export interface GroupDriverStatus {
   blocked: boolean;
   pending_actions: GroupAction[];
   member_activity?: GroupMemberActivity[];
-  /** How many rounds a discussion may take. Older Hermes versions omit it. */
+  /** How many rounds a discussion may take. */
   max_rounds?: number | null;
 }
 export interface GroupState {
   room: GroupRoom;
   driver_status?: GroupDriverStatus;
-  /** Absent from Hermes versions without room settings, and for a disbanded room. */
+  /** Absent for a disbanded room. */
   context?: GroupContext;
 }
 export interface GroupPage {
@@ -130,7 +129,7 @@ export interface GroupCatalog {
   canSend: boolean;
   reason?: string;
   rooms: GroupRoom[];
-  /** Hermes saves a room's purpose, shared notes and lead. Older servers omit it. */
+  /** The server saves a room's purpose, shared notes and lead. Older servers omit it. */
   settings?: boolean;
   /** Routines can post their results in a group chat. Older servers omit it. */
   routineDelivery?: boolean;
@@ -209,7 +208,7 @@ export function routineRoomChoices(
   );
 }
 
-// Hermes's own Bot Mode envelopes. Display hints only, never authority.
+// Envelopes the server writes when one assistant messages another. Display hints only, never authority.
 // App-attributed human messages deliberately bypass this fallback.
 export function agentEnvelope(
   message: Pick<Message, "role" | "text" | "sender">,

@@ -10,7 +10,7 @@ export const GROUP_SAFETY_POLL_MS = 15_000;
 export const GROUP_WAKE_COALESCE_MS = 25;
 /** Open watches one person may hold, across tabs and devices. A household needs a few at most. */
 export const GROUP_WATCHES_PER_PERSON = 8;
-/** Rooms polled at once for everyone, so the server's reads of Hermes stay bounded. */
+/** Rooms polled at once for everyone, so the server's reads of the runtime stay bounded. */
 export const GROUP_WATCHED_ROOMS = 24;
 type Listener = (state: GroupState) => void;
 type Room = {
@@ -44,7 +44,7 @@ export function fingerprint(state: GroupState): string {
 /**
  * Watches group rooms for open app event streams: one watcher per room, only while someone watches it.
  * When the runtime exposes `watchGroup`, room changes trigger an immediate coalesced state read with a
- * slower safety-net poll; otherwise it polls on `interval`, slowing down while Hermes fails. Callers can
+ * slower safety-net poll; otherwise it polls on `interval`, slowing down while the runtime fails. Callers can
  * also call `notify(roomId)` after local HTTP group mutations for instant wakeups. Listeners hear each
  * change to the room's latest event or driver status. Watches beyond a person's share, or a room beyond
  * the total, are refused with a 429 before anything is polled.
@@ -163,7 +163,7 @@ export class GroupWatch {
       room.polling = false;
     }
     const stopped = () => room.generation !== generation || this.rooms.get(roomId) !== room;
-    // The last watcher left while Hermes answered.
+    // The last watcher left while the runtime answered.
     if (stopped()) return;
     if (state?.room) {
       const seen = fingerprint(state);

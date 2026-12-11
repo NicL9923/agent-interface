@@ -514,7 +514,7 @@
     background: color-mix(in srgb, var(--danger) 12%, transparent);
   }
 
-  /* A file the assistant named by its path on the Hermes computer: readable, but not a link that leads nowhere. */
+  /* A file the assistant named by its path on the server's computer: readable, but not a link that leads nowhere. */
   .markdown-local-file {
     text-decoration: underline dotted;
     text-underline-offset: 3px;

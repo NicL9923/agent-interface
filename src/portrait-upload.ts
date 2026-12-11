@@ -1,4 +1,4 @@
-// Match the native portrait picker. Hermes stores portraits up to 2 MB.
+// Match the native portrait picker.
 export const MAX_PORTRAIT_INPUT_BYTES = 15 * 1024 * 1024;
 export const MAX_PORTRAIT_BYTES = 2_000_000;
 export const PORTRAIT_INPUT_ERROR = "Choose a PNG, JPEG, or WebP portrait no larger than 15 MB.";

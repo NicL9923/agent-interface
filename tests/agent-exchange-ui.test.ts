@@ -54,7 +54,7 @@ it("shows an inherited bot reply as a reply to the originating bot", async () =>
   });
   expect(container.textContent).toContain("Ranch hand → Planner");
   expect(container.querySelector(".message-text")?.textContent).toBe("The gate is closed.");
-  expect(container.textContent).not.toContain("Waiting for Hermes");
+  expect(container.textContent).not.toContain("Waiting for delivery confirmation.");
 });
 
 const incoming: Message = {

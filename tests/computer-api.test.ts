@@ -29,7 +29,7 @@ function terminalDouble(live: string[] = []) {
   const double = {
     ended,
     available: true,
-    target: "hermes@vps · /workspace",
+    target: "ranch@vps · /workspace",
     reason: undefined as string | undefined,
     isAvailable: async () => double.available,
     getReason: async () => double.reason,
@@ -351,11 +351,11 @@ it("lets every household member use the desktop but only terminal administrators
   expect((await open(native)).json()).toEqual({
     error: "The system terminal is limited to household administrators.",
   });
-  expect(await terminal(s.one)).toEqual({ available: true, target: "hermes@vps · /workspace" });
+  expect(await terminal(s.one)).toEqual({ available: true, target: "ranch@vps · /workspace" });
   const ticket = await open(s.one);
   expect(ticket.statusCode).toBe(200);
   expect(ticket.json()).toEqual(
-    expect.objectContaining({ sessionId: shellId("one"), target: "hermes@vps · /workspace" }),
+    expect.objectContaining({ sessionId: shellId("one"), target: "ranch@vps · /workspace" }),
   );
 });
 
@@ -550,7 +550,7 @@ it("opens the shell for an administrator in the iOS app only after confirming th
   // Never confirmed, then confirmed too long ago: the app is asked to confirm, not refused.
   expect(await terminal()).toEqual({
     available: true,
-    target: "hermes@vps · /workspace",
+    target: "ranch@vps · /workspace",
     confirmationRequired: true,
   });
   expect((await open()).json()).toEqual({
@@ -563,11 +563,11 @@ it("opens the shell for an administrator in the iOS app only after confirming th
   s.store.accounts.confirmSession(sessionHash(s.one), Date.now());
   expect((await open()).statusCode).toBe(401);
   s.store.accounts.confirmNativeSession(native.hash, Date.now() - 2 * 3600000 + 60000);
-  expect(await terminal()).toEqual({ available: true, target: "hermes@vps · /workspace" });
+  expect(await terminal()).toEqual({ available: true, target: "ranch@vps · /workspace" });
   const ticket = await open();
   expect(ticket.statusCode).toBe(200);
   expect(ticket.json()).toEqual(
-    expect.objectContaining({ sessionId: shellId("one"), target: "hermes@vps · /workspace" }),
+    expect.objectContaining({ sessionId: shellId("one"), target: "ranch@vps · /workspace" }),
   );
   // Ending works with the bearer too, and only for the member's own shell.
   const end = (sessionId: string) =>

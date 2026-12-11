@@ -427,7 +427,7 @@ describe("avatar shapes", () => {
     reduceMotion = true;
     await render("idle", shaped("blob"));
     const oval = svg();
-    // Hermes metadata is not checked on the way in: a style from a newer release, the name of a
+    // Stored avatars are not checked on the way in: a style from a newer release, the name of a
     // property every object inherits, and no style at all.
     for (const eyes of ["laser", "constructor", undefined]) {
       await render("idle", shaped("blob", { eyes } as Partial<AvatarConfig>));
@@ -437,8 +437,8 @@ describe("avatar shapes", () => {
   });
 
   it("draws a shape it does not have as the blob instead of failing", async () => {
-    // A newer release's shape, and the name of a property every object inherits, which Hermes
-    // metadata could hold and a plain lookup would find.
+    // A newer release's shape, and the name of a property every object inherits, which a stored
+    // avatar could hold and a plain lookup would find.
     for (const shape of ["tesseract", "constructor", "toString"]) {
       await render("idle", shaped(shape as AvatarShape));
       expect(body()).toBe(shapes.blob.path);

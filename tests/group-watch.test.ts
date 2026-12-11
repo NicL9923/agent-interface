@@ -112,7 +112,7 @@ describe("group room watcher", () => {
     expect(groupRequest).toHaveBeenCalledTimes(calls);
   });
 
-  it("backs off while Hermes fails and returns to the normal pace once it answers", async () => {
+  it("backs off while the runtime fails and returns to the normal pace once it answers", async () => {
     vi.useFakeTimers();
     let failing = true;
     const at: number[] = [];
@@ -419,7 +419,7 @@ describe("watching a group chat on the app event stream", () => {
     let delay = true;
     const s = await setup({
       watch,
-      // The assistant access check reads Hermes's roster before the stream opens.
+      // The assistant access check reads the runtime's roster before the stream opens.
       listBots: async () => {
         if (delay) {
           delay = false;

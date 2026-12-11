@@ -5,7 +5,7 @@ import { useMenu } from "./use-menu";
 
 /**
  * Home's + button. It opens a small menu of what can be made: an assistant, or a group chat
- * when Hermes can host one. Without the group choice there is nothing to pick from, so the
+ * when the server can host one. Without the group choice there is nothing to pick from, so the
  * button makes an assistant at once.
  */
 export function NewMenu({

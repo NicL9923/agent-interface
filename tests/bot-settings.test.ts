@@ -206,17 +206,17 @@ describe("skills in Behavior", () => {
   });
 });
 
-it("keeps required skills enabled when Hermes reports them disabled", async () => {
+it("keeps required skills enabled when the server reports them disabled", async () => {
   await open();
   serve("/bots/shared/skills", [
     {
       id: "required",
       name: "required",
-      description: "Required by Hermes",
+      description: "Required by the harness",
       required: true,
       enabled: false,
     },
-    { id: "optional", name: "optional", description: "Hermes profile skill", enabled: false },
+    { id: "optional", name: "optional", description: "Profile skill", enabled: false },
   ]);
   await click("Behavior");
   const required = checkbox("required");
@@ -367,7 +367,7 @@ describe("harness", () => {
     expect(vi.mocked(write).mock.calls[0][1]).toMatchObject({ harness: "claude-code" });
   });
 
-  it("starts a new assistant on the first available native harness, without Hermes", async () => {
+  it("starts a new assistant on the first available native harness", async () => {
     await render({ bot: "new", bootstrap: native });
     await typeInto(container.querySelector<HTMLInputElement>("#create-name")!, "Ranch hand");
     await click("Next");
@@ -1255,7 +1255,7 @@ describe("creating an assistant", () => {
     let avatarFails = true;
     vi.mocked(write).mockImplementation(async <T>(path: string) => {
       if (path === "/bots") return created as T;
-      if (avatarFails) throw new Error("Hermes is restarting.");
+      if (avatarFails) throw new Error("The server is restarting.");
       return {} as T;
     });
     await type("Ranch hand");
@@ -1275,7 +1275,7 @@ describe("creating an assistant", () => {
     let avatarFails = true;
     vi.mocked(write).mockImplementation(async <T>(path: string) => {
       if (path === "/bots") return created as T;
-      if (avatarFails) throw new Error("Hermes is restarting.");
+      if (avatarFails) throw new Error("The server is restarting.");
       return {} as T;
     });
     await toRole();
@@ -1284,7 +1284,7 @@ describe("creating an assistant", () => {
     expect(onSaved).toHaveBeenCalled();
     expect(title()).toBe("Ranch hand");
     expect(container.querySelector(".avatar-failure")?.textContent).toContain(
-      "Ranch hand was created, but its avatar didn't save: Hermes is restarting.",
+      "Ranch hand was created, but its avatar didn't save: The server is restarting.",
     );
     // Now it exists, so its sections appear, opened on the Profile that holds its avatar.
     expect(

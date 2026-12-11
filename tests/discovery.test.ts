@@ -314,7 +314,7 @@ it("does not lose an accessible update when another member’s bot is revoked fr
   expect(store.notifications.outbox()).toHaveLength(0);
 });
 
-it("labels familiar routine results and keeps unfamiliar Hermes outcomes visible", () => {
+it("labels familiar routine results and keeps unfamiliar outcomes visible", () => {
   expect(routineResultLabel("delivery_failed")).toBe("Delivery failed");
   expect(routineResultLabel("ok")).toBe("Succeeded");
   expect(routineResultLabel("error")).toBe("Failed");

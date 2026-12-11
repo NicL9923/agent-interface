@@ -55,7 +55,7 @@ describe("what the connection notice says", () => {
     expect(connectionCopy({ connection: down("connecting"), lasting: true }).title).toBe(
       "Connecting to your assistants",
     );
-    // The app being unreachable says nothing about Hermes, whatever the last answer said of it.
+    // The app being unreachable says nothing about the runtime, whatever the last answer said of it.
     expect(connectionCopy({ connection: down("connecting"), appUnavailable: true }).title).toBe(
       "Reconnecting…",
     );
@@ -69,7 +69,7 @@ describe("what the connection notice says", () => {
     expect(connectionCopy({ ...everything, liveOnly: true }).title).toBe(
       "Live updates are delayed",
     );
-    // What bootstrap last said of Hermes is stale while the app cannot be reached.
+    // What bootstrap last said of the runtime is stale while the app cannot be reached.
     expect(connectionCopy(everything).title).toBe("Can't reach the app");
   });
 
@@ -79,7 +79,7 @@ describe("what the connection notice says", () => {
     expect(copy.title).toBe("The assistant runtime didn't accept the connection");
   });
 
-  it("treats a code it does not know, or none, as Hermes not answering", () => {
+  it("treats a code it does not know, or none, as the runtime not answering", () => {
     for (const code of ["something_new", undefined]) {
       expect(needsSetup(down(code))).toBe(false);
       expect(connectionCopy({ connection: down(code), lasting: true }).title).toBe(
@@ -88,7 +88,7 @@ describe("what the connection notice says", () => {
     }
   });
 
-  it("needs setup only while Hermes is down for a reason a person must fix", () => {
+  it("needs setup only while the runtime is down for a reason a person must fix", () => {
     expect(needsSetup(down("not_configured"))).toBe(true);
     expect(needsSetup(down("unreachable"))).toBe(false);
     // Connected is connected, whatever code came with it.

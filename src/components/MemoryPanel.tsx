@@ -9,7 +9,7 @@ import { SettingsConfirmation } from "./SettingsConfirmation";
 import { Icon } from "./Icon";
 import type { MemoryDocument, MemoryEntry, ProfileMemory } from "../shared/experience";
 
-/** Hermes counts Unicode scalars and includes its entry delimiter. Infer only known overhead. */
+/** The server counts Unicode scalars. Infer only known overhead between entries. */
 export function memoryDraftSize(
   document: MemoryDocument,
   entries: MemoryEntry[],

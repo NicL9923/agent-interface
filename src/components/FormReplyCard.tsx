@@ -18,7 +18,7 @@ import { Icon } from "./Icon";
 
 /**
  * What this browser keeps for one form: the answers as the person left them, which attempt they
- * are on, and whether that attempt is on its way, sent, or caught by a Hermes restart. A checking
+ * are on, and whether that attempt is on its way, sent, or caught by a server restart. A checking
  * attempt keeps the exact request ID it went under. `elsewhere` marks an attempt another tab or
  * device sent, whose answers this one never saw.
  */
@@ -68,7 +68,7 @@ const restore = (card: FormCard, answers: FormAnswers): FormAnswers => {
   );
 };
 /** How far a record has got within its attempt. Only its own request's refusal moves one back. */
-// A Hermes restart turns an accepted request into an interrupted one and never the reverse, so
+// A server restart turns an accepted request into an interrupted one and never the reverse, so
 // interrupted is the later word on a request.
 const progress: Record<Saved["state"], number> = {
   editing: 0,
@@ -144,7 +144,7 @@ const refused = "WildBots didn't take your answers.";
 const unconfirmed =
   "WildBots hasn't confirmed your answers yet. They're being checked and won't be sent twice.";
 /**
- * Attempts checked on open. Each attempt past the first exists only because Hermes refused the one
+ * Attempts checked on open. Each attempt past the first exists only because the server refused the one
  * before, so a real form never comes near this. Stopping here is still safe: Send uses this
  * attempt's ID, which the server admits at most once.
  */
@@ -154,9 +154,9 @@ const lookupLimit = 100;
  * A form the assistant asked the person to fill in. Send posts the answers as the person's own
  * message through the message box's admission path, never reading or changing the draft. The
  * request ID comes from the person, message, card and attempt, so every tab and device sends the
- * same request and the server admits it once. An answer that may have reached Hermes is checked by
- * that ID until a receipt settles it. Only a refusal from Hermes moves the form to a new attempt on
- * its own. A Hermes restart marks an admitted request interrupted, so the answers may have arrived:
+ * same request and the server admits it once. An answer that may have reached the server is checked by
+ * that ID until a receipt settles it. Only a refusal from the server moves the form to a new attempt on
+ * its own. A server restart marks an admitted request interrupted, so the answers may have arrived:
  * the person checks the conversation and chooses to send them again.
  */
 export function FormReplyCard({
@@ -227,7 +227,7 @@ export function FormReplyCard({
     };
   }, [recovering, first, personKey, botId, messageId, cardId]);
 
-  // Attempts run in order and each one only after Hermes refused the one before, so the lookup
+  // Attempts run in order and each one only after the server refused the one before, so the lookup
   // skips refusals until the first attempt that was not refused, which tells where the form stands.
   const looking = status === "looking";
   useEffect(() => {
@@ -397,7 +397,7 @@ export function FormReplyCard({
           setError("");
           save({ attempt, answers, state: "checking", requestId: from.id, elsewhere: true });
         } else if (cause instanceof ApiError && cause.status < 500) {
-          // Refused before Hermes saw it, so this attempt's ID is still free.
+          // Refused before the server saw it, so this attempt's ID is still free.
           setStatus("editing");
           setError(cause.message || refused);
           save({ attempt, answers, state: "editing" }, { owns: from.id });

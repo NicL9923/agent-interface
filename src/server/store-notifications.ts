@@ -30,7 +30,7 @@ export const maxDeliveryAttempts = 12;
 export const presenceTtl = 45000;
 /** What a client reports about a chat: reading it, gone after reading it, or still open but unattended. */
 export type ChatPresence = "active" | "left" | "idle";
-// Discovery lags Hermes by a poll, or longer after an outage, so Hermes's own timestamp says
+// Discovery lags the runtime by a poll, or longer after an outage, so the runtime's own timestamp says
 // when the reply could first be read. One from a clock running ahead falls back to discovery.
 function eventTime(occurredAt: string | undefined, discovered: number) {
   const occurred = Date.parse(occurredAt ?? "");

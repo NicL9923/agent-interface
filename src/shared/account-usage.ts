@@ -1,7 +1,7 @@
 /**
  * Subscription limits and credits for the provider accounts the household's assistants run on.
- * Hermes reads them from each provider (`agent/account_usage.py`) through the add-on; the app adds
- * which assistants share each account.
+ * The server reads them from each provider (src/server/provider-usage.ts) and adds which assistants
+ * share each account.
  */
 
 /** One allowance, such as a 5-hour session or a weekly limit. */
@@ -15,7 +15,7 @@ export interface UsageWindow {
   scope: "account" | "model";
 }
 
-/** What the add-on reports for one provider account. */
+/** What the server reads for one provider account. */
 export interface AccountSnapshot {
   /** One-way digest of the provider and the credential. Never the credential. */
   key: string;
@@ -28,7 +28,7 @@ export interface AccountSnapshot {
   unavailableReason: string | null;
   /** ChatGPT resets the person can spend to restore the session and weekly limits now. */
   bankedResets: number;
-  /** One-way digest of the account Hermes identified, so two credentials for one account show once. */
+  /** One-way digest of the account the provider identified, so two credentials for one account show once. */
   identity: string | null;
   /** A failed read worth trying again soon, rather than an answer to keep. */
   transient?: boolean;

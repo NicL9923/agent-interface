@@ -210,7 +210,7 @@ export async function installVaultRoutes(
   apiRoute(app, "POST /bots/:id/secure-requests/:requestId", { body: answer }, (req, body) => {
     const params = z.object({ id, requestId: id }).strict().parse(req.params);
     const payload = body as SecureRequestAnswer;
-    // Hermes binds a login the assistant asked for by address to the member whose task asked.
+    // The runtime binds a login the assistant asked for by address to the member whose task asked.
     return request(signedIn(req).id, {
       operation: "answer",
       profile: params.id,

@@ -23,6 +23,6 @@
 
 - Server tests run the real Fastify app with the in-memory store and a fake runtime that
   throws on unconfigured methods; UI tests mock only the client API module.
-- Past guard/boundary misses to keep covered: upgrade restore-or-restart, delivery pruning,
+- Past guard/boundary misses to keep covered: delivery pruning,
   live-activity filters, and offline rejection-reason tests for service auth, bot access,
   and routine room visibility.
