@@ -474,8 +474,7 @@ private struct MarkdownLinks: ViewModifier {
     if url.path.hasPrefix("/api/files/"), let store, let origin = store.api?.baseURL,
       url.host == nil || url.host == origin.host && url.scheme == origin.scheme && url.port == origin.port
     {
-      let id = String(url.path.dropFirst("/api/files/".count)).removingPercentEncoding ?? ""
-      guard !id.isEmpty, !id.contains("/") else { return .discarded }
+      guard let id = Markdown.managedFileId(url) else { return .discarded }
       store.open(
         store.conversation?.files.first { $0.id == id }
           ?? FileRef(id: id, name: "Download", mime: "application/octet-stream"))

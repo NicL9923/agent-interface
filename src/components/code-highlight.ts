@@ -56,10 +56,58 @@ hljs.registerAliases(["jsonc", "json5"], { languageName: "json" });
 
 /** Larger blocks stay plain, so one long paste cannot stall typing in the composer. */
 const MAX_LENGTH = 100_000;
+/**
+ * highlight.js has no time limit, and some grammars backtrack on dense punctuation far faster
+ * than the code grows: a 4 KB line of `[](` takes 1 s in the Markdown grammar and 100 KB of
+ * `${\`` lines 12 s in the shell one. So a block highlights in pieces of at most CHUNK
+ * characters, which take tens of milliseconds at worst; a line longer than MAX_LINE stays plain,
+ * as editors skip tokenizing long lines (VS Code's `editor.maxTokenizationLineLength`); and once
+ * BUDGET_MS have passed, the rest of the block stays plain. Ordinary 100 KB code takes about 70 ms.
+ */
+export const HIGHLIGHT_LIMITS = { CHUNK: 2_000, MAX_LINE: 1_000, BUDGET_MS: 150 };
 const results = new Map<string, string>();
+
+const escapes: Record<string, string> = {
+  "&": "&amp;",
+  "<": "&lt;",
+  ">": "&gt;",
+  '"': "&quot;",
+  "'": "&#x27;",
+};
+const escapeHtml = (value: string) => value.replace(/[&<>"']/g, (c) => escapes[c]);
+
+/**
+ * A block cut into pieces to highlight one at a time, each up to CHUNK characters. Past half a
+ * chunk, a piece ends before a blank or unindented line, which a multi-line string or comment
+ * rarely spans, so a cut seldom shows. A line over MAX_LINE is a plain piece of its own.
+ */
+export function highlightPieces(code: string): { text: string; plain: boolean }[] {
+  const { CHUNK, MAX_LINE } = HIGHLIGHT_LIMITS;
+  const pieces: { text: string; plain: boolean }[] = [];
+  let lines: string[] = [];
+  let size = 0;
+  const flush = () => {
+    if (lines.length) pieces.push({ text: lines.join("\n"), plain: false });
+    lines = [];
+    size = 0;
+  };
+  for (const line of code.split("\n")) {
+    if (line.length > MAX_LINE) {
+      flush();
+      pieces.push({ text: line, plain: true });
+      continue;
+    }
+    if (size + line.length > CHUNK || (size >= CHUNK / 2 && /^(?:\S|\s*$)/.test(line))) flush();
+    lines.push(line);
+    size += line.length + 1;
+  }
+  flush();
+  return pieces;
+}
+
 /**
  * The block as highlighted HTML, or null for a language not registered here. highlight.js escapes
- * the code itself, so the result is safe to set as markup.
+ * the code itself, and plain pieces are escaped here, so the result is safe to set as markup.
  */
 export function highlight(code: string, language: string): string | null {
   const name = language.toLowerCase();
@@ -67,7 +115,14 @@ export function highlight(code: string, language: string): string | null {
   const key = `${name}\n${code}`;
   let html = results.get(key);
   if (html === undefined) {
-    html = hljs.highlight(code, { language: name, ignoreIllegals: true }).value;
+    const started = performance.now();
+    html = highlightPieces(code)
+      .map(({ text, plain }) =>
+        plain || performance.now() - started > HIGHLIGHT_LIMITS.BUDGET_MS
+          ? escapeHtml(text)
+          : hljs.highlight(text, { language: name, ignoreIllegals: true }).value,
+      )
+      .join("\n");
     // Recently shown blocks stay ready, so a transcript that remounts paints them highlighted.
     if (results.size >= 200) results.delete(results.keys().next().value!);
     results.set(key, html);

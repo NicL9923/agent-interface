@@ -49,6 +49,16 @@ export type Block =
   | { type: "table"; align: Align[]; head: Inline[][]; rows: Inline[][][] }
   | { type: "footnotes"; items: Block[][] };
 
+/**
+ * The deepest a reply nests, counted separately for containers (quotes, lists, list items,
+ * footnotes) and for inline spans (emphasis, links, images). A marker past it reads as literal
+ * text, so no reply can overflow the stack. 100 is markdown-it's default `maxNesting` and comrak's
+ * `MAX_LIST_DEPTH`.
+ */
+export const MAX_NESTING = 100;
+/** Balanced parentheses a link destination may nest, as cmark-gfm and pulldown-cmark allow. */
+const MAX_LINK_PARENS = 32;
+
 export interface ParseOptions {
   /** Whether `$…$` and `$$…$$` read as math. Defaults to true. */
   math?: boolean;
@@ -89,14 +99,9 @@ const ATTRIBUTE =
   "(?:\\s+[a-zA-Z_:][a-zA-Z0-9:._-]*(?:\\s*=\\s*(?:[^\"'=<>`\\x00-\\x20]+|'[^']*'|\"[^\"]*\"))?)";
 const OPENTAG = "<" + TAGNAME + ATTRIBUTE + "*\\s*/?>";
 const CLOSETAG = "</" + TAGNAME + "\\s*[>]";
-const reHtmlTag = new RegExp(
-  "^(?:" +
-    OPENTAG +
-    "|" +
-    CLOSETAG +
-    "|<!-->|<!--->|<!--[\\s\\S]*?-->|[<][?][\\s\\S]*?[?][>]|<![A-Za-z]+[^>]*>|<!\\[CDATA\\[[\\s\\S]*?\\]\\]>)",
-  "i",
-);
+// Comments, processing instructions, declarations and CDATA are found by `parseHtmlTag`, which
+// remembers where none closes so unclosed openers cannot rescan the rest of the paragraph.
+const reHtmlTag = new RegExp("^(?:" + OPENTAG + "|" + CLOSETAG + ")", "i");
 const reHtmlBlockOpen = [
   /./,
   /^<(?:script|pre|textarea|style)(?:\s|>|$)/i,
@@ -271,6 +276,10 @@ interface BNode {
   startLine: number;
   endLine: number;
   content: string;
+  /** Containers around this node, counting itself if it is one. */
+  depth: number;
+  /** The last line `addLine` added, kept apart so reading it never flattens `content`. */
+  lastLine?: string;
   level?: number;
   listData?: ListData;
   fenced?: boolean;
@@ -294,6 +303,7 @@ const node = (type: BlockType, startLine: number): BNode => ({
   startLine,
   endLine: startLine,
   content: "",
+  depth: 0,
 });
 const lastChild = (block: BNode) => block.children[block.children.length - 1] as BNode | undefined;
 const isContainer = (type: BlockType) =>
@@ -440,16 +450,20 @@ class BlockParser {
     this.indented = this.indent >= 4;
   }
   addLine() {
+    let tab = "";
     if (this.partiallyConsumedTab) {
       this.offset += 1;
-      this.tip.content += " ".repeat(4 - (this.column % 4));
+      tab = " ".repeat(4 - (this.column % 4));
     }
-    this.tip.content += this.currentLine.slice(this.offset) + "\n";
+    const line = tab + this.currentLine.slice(this.offset);
+    this.tip.lastLine = line;
+    this.tip.content += line + "\n";
   }
   addChild(type: BlockType): BNode {
     while (!canContain(this.tip.type, type)) this.finalize(this.tip, this.lineNumber - 1);
     const child = node(type, this.lineNumber);
     child.parent = this.tip;
+    child.depth = this.tip.depth + (isContainer(type) ? 1 : 0);
     this.tip.children.push(child);
     this.tip = child;
     return child;
@@ -544,8 +558,10 @@ class BlockParser {
     const line = this.currentLine;
     const rest = line.slice(this.nextNonspace);
     const c = rest.charAt(0);
+    // Room for one more container inside this one; past the cap a marker is literal text.
+    const room = MAX_NESTING - container.depth;
     if (!this.indented) {
-      if (c === ">") {
+      if (c === ">" && room >= 1) {
         this.advanceNextNonspace();
         this.advanceOffset(1, false);
         if (/[ \t]/.test(line.charAt(this.offset))) this.advanceOffset(1, true);
@@ -609,7 +625,7 @@ class BlockParser {
           }
         }
       }
-      if (c === "[" && (match = reFootnoteDef.exec(rest))) {
+      if (c === "[" && room >= 1 && (match = reFootnoteDef.exec(rest))) {
         this.advanceNextNonspace();
         this.advanceOffset(match[0].length, true);
         this.closeUnmatchedBlocks();
@@ -619,15 +635,15 @@ class BlockParser {
       }
       if (container.type === "paragraph" && /[|:-]/.test(c)) {
         const align = delimiterRow(rest);
-        const lines = container.content.replace(/\n$/, "").split("\n");
-        const header = lines[lines.length - 1];
+        // Only the paragraph's last line is the header, so the rest of it is never split or copied.
+        const header = container.lastLine ?? "";
         const head = align && splitTableRow(header);
         if (align && head && head.length === align.length) {
           this.closeUnmatchedBlocks();
-          container.content = lines
-            .slice(0, -1)
-            .map((text) => text + "\n")
-            .join("");
+          container.content = container.content.slice(
+            0,
+            Math.max(0, container.content.length - header.length - 1),
+          );
           const parent = container.parent!;
           if (container.content) this.finalize(container, this.lineNumber - 2);
           else parent.children.pop();
@@ -667,7 +683,11 @@ class BlockParser {
         return 2;
       }
     }
-    if (!this.indented || container.type === "list") {
+    // A new item needs room for itself, and for its list unless it joins this one.
+    if (
+      (!this.indented || container.type === "list") &&
+      room >= (container.type === "list" ? 1 : 2)
+    ) {
       const data = this.parseListMarker(container);
       if (data) {
         this.closeUnmatchedBlocks();
@@ -975,11 +995,36 @@ function parseReference(
   return parser.parseReference(text);
 }
 
+/** Where each scan to the end of a paragraph or line already failed, so it never runs again. */
+interface ScanMemo {
+  /** No `$$` starts at or after this index. */
+  displayMath: number;
+  /** A `$` opener before this index found no closer on its line, and neither will one after it. */
+  inlineMath: number;
+  /** End of the current run of plain text characters. */
+  textEnd: number;
+  /** No closer for an HTML comment, `<?`, `<!X` or `<![CDATA[` at or after these indexes. */
+  comment: number;
+  instruction: number;
+  declaration: number;
+  cdata: number;
+}
+const freshMemo = (): ScanMemo => ({
+  displayMath: Infinity,
+  inlineMath: -1,
+  textEnd: -1,
+  comment: Infinity,
+  instruction: Infinity,
+  declaration: Infinity,
+  cdata: Infinity,
+});
+
 class InlineParser {
   subject = "";
   pos = 0;
   delimiters: Delimiter | null = null;
   brackets: Bracket | null = null;
+  memo = freshMemo();
   constructor(
     private refmap: Map<string, { destination: string; title: string }>,
     private footnotes: Map<string, unknown>,
@@ -1006,6 +1051,7 @@ class InlineParser {
     this.pos = 0;
     this.delimiters = null;
     this.brackets = null;
+    this.memo = freshMemo();
     while (this.pos < this.subject.length) this.parseInline(root);
     this.processEmphasis(null);
     return root;
@@ -1064,8 +1110,15 @@ class InlineParser {
   }
 
   parseString(block: INode) {
-    let found = this.match(this.math ? /^[^\n`[\]\\!<&*_~$]+/ : /^[^\n`[\]\\!<&*_~]+/);
-    if (found === null) return false;
+    // A run of plain text ends at the same place wherever in it a scan starts, so it is found once.
+    if (this.memo.textEnd <= this.pos) {
+      const run = this.math ? reTextRun : reTextRunNoMath;
+      run.lastIndex = this.pos;
+      this.memo.textEnd = run.test(this.subject) ? run.lastIndex : this.pos;
+    }
+    if (this.memo.textEnd === this.pos) return false;
+    let found = this.subject.slice(this.pos, this.memo.textEnd);
+    this.pos = this.memo.textEnd;
     // Stop before a URL literal, so its own `_`, `*` and `~` never pair with emphasis outside it.
     reUrlStart.lastIndex = 1;
     let start: RegExpExecArray | null;
@@ -1084,6 +1137,10 @@ class InlineParser {
   parseUrlLiteral(block: INode) {
     const before = this.pos ? this.subject[this.pos - 1] : "";
     if (before && !urlBoundary.test(before)) return false;
+    // The domain is short; checking it first keeps an invalid one from scanning to the next space.
+    reDomainHere.lastIndex = this.pos;
+    const head = reDomainHere.exec(this.subject);
+    if (!head || !/[A-Za-z0-9]/.test(head[0].replace(/^(?:https?:\/\/|www\.)/i, ""))) return false;
     const found = reUrlLiteral.exec(this.subject.slice(this.pos));
     if (!found) return false;
     const text = trimAutolink(found[0]);
@@ -1156,7 +1213,8 @@ class InlineParser {
     const subject = this.subject;
     const start = this.pos;
     if (subject.startsWith("$$", start)) {
-      const end = subject.indexOf("$$", start + 2);
+      const end = start + 2 >= this.memo.displayMath ? -1 : subject.indexOf("$$", start + 2);
+      if (end < 0) this.memo.displayMath = start + 2;
       if (end < 0 || !subject.slice(start + 2, end).trim()) return false;
       const math = inode("math", subject.slice(start + 2, end).trim());
       math.display = true;
@@ -1166,9 +1224,15 @@ class InlineParser {
     }
     const after = subject.charAt(start + 1);
     if (!after || /\s|\$/.test(after)) return false;
-    for (let index = start + 1; index < subject.length; index++) {
+    // Whether a `$` closes does not depend on where its opener was, and the escapes a scan skips
+    // agree once it passes this opener; so after one scan fails, every opener up to its end fails.
+    if (start < this.memo.inlineMath) return false;
+    for (let index = start + 1; index <= subject.length; index++) {
       const c = subject[index];
-      if (c === "\n") return false;
+      if (c === "\n" || c === undefined) {
+        this.memo.inlineMath = index;
+        return false;
+      }
       if (c === "\\") {
         index++;
         continue;
@@ -1296,6 +1360,8 @@ class InlineParser {
       openerNode.value = openerNode.value.slice(0, openerNode.value.length - used);
       closerNode.value = closerNode.value.slice(0, closerNode.value.length - used);
       const wrapper = inode(cc === "~" ? "delete" : used === 1 ? "emphasis" : "strong");
+      // Its markers, should it nest too deep to show and read as literal text.
+      wrapper.value = cc.repeat(used);
       let tmp = openerNode.next;
       while (tmp && tmp !== closerNode) {
         const next = tmp.next;
@@ -1360,23 +1426,27 @@ class InlineParser {
     const braces = this.match(reLinkDestinationBraces);
     if (braces !== null) return normalizeUri(unescapeString(braces.slice(1, -1)));
     if (this.peek() === "<") return null;
+    const subject = this.subject;
     const start = this.pos;
+    let pos = start;
     let open = 0;
-    let c: string;
-    while ((c = this.peek()) !== "") {
-      if (c === "\\" && reEscapable.test(this.subject.charAt(this.pos + 1))) {
-        this.pos += 2;
-      } else if (c === "(") {
-        this.pos += 1;
+    while (pos < subject.length) {
+      const code = subject.charCodeAt(pos);
+      if (code === 92 && reEscapable.test(subject.charAt(pos + 1))) pos += 2;
+      else if (code === 40) {
+        // CommonMark lets parsers bound this; without a bound, every unclosed `[a](b` rescans the rest.
+        if (open >= MAX_LINK_PARENS) return null;
+        pos += 1;
         open += 1;
-      } else if (c === ")") {
+      } else if (code === 41) {
         if (open < 1) break;
-        this.pos += 1;
+        pos += 1;
         open -= 1;
-      } else if (reWhitespaceChar.test(c) || c.charCodeAt(0) < 0x20) break;
-      else this.pos += 1;
+      } else if (code <= 0x20) break; // ASCII whitespace and control characters
+      else pos += 1;
     }
-    if (this.pos === start && c !== ")") return null;
+    this.pos = pos;
+    if (pos === start && subject.charAt(pos) !== ")") return null;
     if (open !== 0) return null;
     return normalizeUri(unescapeString(this.subject.slice(start, this.pos)));
   }
@@ -1516,7 +1586,37 @@ class InlineParser {
 
   /** Raw inline HTML is recognized so it can be dropped: replies never render it. */
   parseHtmlTag() {
+    const subject = this.subject;
+    const pos = this.pos;
+    if (subject.startsWith("<!--", pos)) {
+      if (subject.startsWith("<!-->", pos)) return this.skip(5);
+      if (subject.startsWith("<!--->", pos)) return this.skip(6);
+      return this.skipPast("comment", "-->", pos + 4);
+    }
+    if (subject.startsWith("<?", pos)) return this.skipPast("instruction", "?>", pos + 2);
+    if (subject.slice(pos, pos + 9).toUpperCase() === "<![CDATA[")
+      return this.skipPast("cdata", "]]>", pos + 9);
+    if (subject.startsWith("<!", pos) && /[A-Za-z]/.test(subject.charAt(pos + 2)))
+      return this.skipPast("declaration", ">", pos + 3);
     return this.match(reHtmlTag) !== null;
+  }
+  skip(count: number) {
+    this.pos += count;
+    return true;
+  }
+  /** Moves past the first `closer` at or after `from`, remembering when there is none. */
+  skipPast(
+    kind: "comment" | "instruction" | "declaration" | "cdata",
+    closer: string,
+    from: number,
+  ) {
+    const end = from >= this.memo[kind] ? -1 : this.subject.indexOf(closer, from);
+    if (end < 0) {
+      this.memo[kind] = Math.min(this.memo[kind], from);
+      return false;
+    }
+    this.pos = end + closer.length;
+    return true;
   }
 
   parseEntity(block: INode) {
@@ -1529,6 +1629,7 @@ class InlineParser {
   parseReference(text: string): number {
     this.subject = text;
     this.pos = 0;
+    this.memo = freshMemo();
     const startpos = this.pos;
     const labelLength = this.parseLinkLabel();
     if (labelLength === 0) return 0;
@@ -1584,35 +1685,41 @@ const reUrlLiteral = /^(?:https?:\/\/|www\.)[^\s<]*/i;
 const reUrlStart = /https?:\/\/|www\./gi;
 const urlBoundary = /[\s*_~(]/;
 const reDomain = /^(?:https?:\/\/|www\.)[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*/i;
+const reDomainHere = /(?:https?:\/\/|www\.)[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*/iy;
+const reTextRun = /[^\n`[\]\\!<&*_~$]+/y;
+const reTextRunNoMath = /[^\n`[\]\\!<&*_~]+/y;
 
 function trimAutolink(url: string): string {
-  let value = url;
+  // Counted once and kept current, so a long tail of `)` or entities trims in linear time.
+  let open = 0,
+    close = 0;
+  for (let index = 0; index < url.length; index++) {
+    const code = url.charCodeAt(index);
+    if (code === 40) open++;
+    else if (code === 41) close++;
+  }
+  let end = url.length;
   for (;;) {
-    const last = value[value.length - 1];
+    const last = url[end - 1];
     if (last && "?!.,:*_~'\"".includes(last)) {
-      value = value.slice(0, -1);
+      end--;
       continue;
     }
-    if (last === ")") {
-      let open = 0,
-        close = 0;
-      for (const c of value) {
-        if (c === "(") open++;
-        else if (c === ")") close++;
-      }
-      if (close > open) {
-        value = value.slice(0, -1);
-        continue;
-      }
+    if (last === ")" && close > open) {
+      end--;
+      close--;
+      continue;
     }
     if (last === ";") {
-      const entity = /&[A-Za-z0-9]+;$/.exec(value);
-      if (entity) {
-        value = value.slice(0, entity.index);
+      // A trailing entity reference, `&name;`, is not part of the link.
+      let amp = end - 2;
+      while (amp >= 0 && asciiAlphanumeric(url.charCodeAt(amp))) amp--;
+      if (amp >= 0 && amp < end - 2 && url[amp] === "&") {
+        end = amp;
         continue;
       }
     }
-    return value;
+    return url.slice(0, end);
   }
 }
 
@@ -1643,9 +1750,61 @@ function autolinkEmails(value: string): Inline[] | null {
 // ---------------------------------------------------------------------------------------------
 // Conversion to the public tree
 
+/**
+ * Inline content as the Markdown it came from, closely enough to read: what a span nested past
+ * `MAX_NESTING` shows. It walks with its own stack, as anything this deep must.
+ */
+function literalSource(parent: INode): string {
+  let text = "";
+  const stack: (INode | string)[] = [];
+  const pushChildren = (node: INode) => {
+    for (let child = node.last; child; child = child.prev) stack.push(child);
+  };
+  pushChildren(parent);
+  while (stack.length) {
+    const item = stack.pop()!;
+    if (typeof item === "string") {
+      text += item;
+      continue;
+    }
+    switch (item.type) {
+      case "text":
+        text += item.value;
+        break;
+      case "softbreak":
+      case "hardbreak":
+        text += "\n";
+        break;
+      case "code":
+        text += "`" + item.value + "`";
+        break;
+      case "math":
+        text += item.display ? `$$${item.value}$$` : `$${item.value}$`;
+        break;
+      case "emphasis":
+      case "strong":
+      case "delete":
+        text += item.value;
+        stack.push(item.value);
+        pushChildren(item);
+        break;
+      case "link":
+      case "image":
+        text += item.type === "image" ? "![" : "[";
+        stack.push(`](${item.href ?? ""})`);
+        pushChildren(item);
+        break;
+      default:
+        break;
+    }
+  }
+  return text;
+}
+
 class Converter {
   inline: InlineParser;
   footnoteOrder: string[] = [];
+  footnoteIndex = new Map<string, number>();
   constructor(private parser: BlockParser) {
     this.inline = new InlineParser(parser.refmap, parser.footnotes, parser.math);
   }
@@ -1654,7 +1813,8 @@ class Converter {
     return this.children(this.inline.parse(content), false);
   }
 
-  children(parent: INode, inLink: boolean): Inline[] {
+  children(parent: INode, inLink: boolean, depth = 0): Inline[] {
+    if (depth >= MAX_NESTING) return [{ type: "text", value: literalSource(parent) }];
     const result: Inline[] = [];
     for (let child = parent.first; child; child = child.next) {
       switch (child.type) {
@@ -1678,18 +1838,18 @@ class Converter {
         case "emphasis":
         case "strong":
         case "delete":
-          result.push({ type: child.type, children: this.children(child, inLink) });
+          result.push({ type: child.type, children: this.children(child, inLink, depth + 1) });
           break;
         case "link":
           if (inLink && child.literal) {
-            result.push(...this.children(child, true));
+            result.push(...this.children(child, true, depth + 1));
             break;
           }
           result.push({
             type: "link",
             href: child.href ?? "",
             ...(child.title ? { title: child.title } : {}),
-            children: this.children(child, true),
+            children: this.children(child, true, depth + 1),
           });
           break;
         case "image":
@@ -1697,12 +1857,15 @@ class Converter {
             type: "image",
             src: child.href ?? "",
             ...(child.title ? { title: child.title } : {}),
-            alt: plainText(this.children(child, true)),
+            alt: plainText(this.children(child, true, depth + 1)),
           });
           break;
         case "footnoteRef": {
-          let index = this.footnoteOrder.indexOf(child.label!);
-          if (index < 0) index = this.footnoteOrder.push(child.label!) - 1;
+          let index = this.footnoteIndex.get(child.label!);
+          if (index === undefined) {
+            index = this.footnoteOrder.push(child.label!) - 1;
+            this.footnoteIndex.set(child.label!, index);
+          }
           result.push({ type: "footnoteRef", index: index + 1 });
           break;
         }
