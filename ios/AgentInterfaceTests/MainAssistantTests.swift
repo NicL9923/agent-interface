@@ -79,9 +79,8 @@ import XCTest
     }
   }
 
-  /// A refusal that comes after the server saved the change carries what it saved, as when Hermes
-  /// hasn't removed a check-in yet; the screen shows that, and the reason still reaches the person.
-  func testARefusalAfterTheServerSavedShowsWhatItSavedAndKeepsTheReason() async throws {
+  /// A failed preference save reaches the person with its reason and leaves the screen as it was.
+  func testAFailedPreferenceSaveKeepsTheReasonAndChangesNothing() async throws {
     let server = FakeServer()
     let store = AppStore(); store.api = server.api()
     defer {
@@ -99,19 +98,14 @@ import XCTest
     func refused(_ work: () async throws -> Void) async -> String? {
       do { try await work(); return nil } catch { return error.localizedDescription }
     }
-    server.reply = .init(status: 502, body: #"{"error":"Check-ins are off, but Hermes hasn't removed the routine yet.","code":"check_in_removal_pending","preferences":{\#(base),"mainBotId":"sage","checkIns":{"enabled":false,"everyHours":2,"timezone":"America/Chicago"}}}"#)
+    server.reply = .init(status: 502, body: #"{"error":"The operation could not be completed"}"#)
     let checkInsReason = await refused { try await store.setCheckIns(enabled: false) }
-    XCTAssertEqual(checkInsReason, "Check-ins are off, but Hermes hasn't removed the routine yet.")
-    XCTAssertEqual(store.bootstrap?.preferences.checkIns?.enabled, false)
-    server.reply = .init(status: 502, body: #"{"error":"Your previous main assistant still has a check-in in Hermes.","code":"main_clear_pending","preferences":{\#(base)}}"#)
-    let clearReason = await refused { try await store.setMainAssistant(nil) }
-    XCTAssertEqual(clearReason, "Your previous main assistant still has a check-in in Hermes.")
-    XCTAssertNil(store.bootstrap?.preferences.mainBotId)
-    // A refusal that saved nothing changes nothing.
+    XCTAssertEqual(checkInsReason, "The operation could not be completed")
+    XCTAssertEqual(store.bootstrap?.preferences.checkIns?.enabled, true, "A failed save changes nothing on screen")
     server.reply = .init(status: 409, body: #"{"error":"Sage can't be your main assistant yet.","code":"main_routine_busy"}"#)
     let busyReason = await refused { try await store.setMainAssistant("sage") }
     XCTAssertEqual(busyReason, "Sage can't be your main assistant yet.")
-    XCTAssertNil(store.bootstrap?.preferences.mainBotId)
+    XCTAssertEqual(store.bootstrap?.preferences.mainBotId, "sage")
   }
 
   func testTheSwitcherLeadsWithTheMainAssistantAndAsksItWithTypedWords() throws {

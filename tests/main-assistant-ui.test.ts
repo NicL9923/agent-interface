@@ -230,44 +230,25 @@ describe("in the main assistant's details", () => {
       ),
     );
   };
-  it("applies returned preferences on error and shows server refusal messages", async () => {
-    await details({ mainBotId: "sage" });
-    const cleared = { ...boot.preferences, mainBotId: undefined };
-    vi.mocked(write).mockRejectedValueOnce(
-      new ApiError("Could not clear main assistant cleanly.", 502, undefined, undefined, {
-        preferences: cleared,
-      }),
-    );
-    await act(async () => button("Main").click());
-    expect(apply).toHaveBeenCalledWith(cleared);
-    expect(container.textContent).toContain("Could not clear main assistant cleanly.");
+  it("shows the server's refusal and changes nothing on screen", async () => {
     await details({
       mainBotId: "sage",
       checkIns: { enabled: true, everyHours: 2, timezone: "America/Chicago" },
     });
-    const off = {
-      ...boot.preferences,
-      mainBotId: "sage",
-      checkIns: { enabled: false, everyHours: 2, timezone: "America/Chicago" },
-    };
     vi.mocked(write).mockRejectedValueOnce(
-      new ApiError("Check-ins are off, but cleanup failed.", 502, undefined, undefined, {
-        preferences: off,
-      }),
+      new ApiError("The operation could not be completed", 502),
     );
-    apply.mockClear();
     await act(async () =>
       container.querySelector<HTMLInputElement>('.main-check-ins [role="switch"]')!.click(),
     );
-    expect(apply).toHaveBeenCalledWith(off);
-    expect(container.textContent).toContain("Check-ins are off, but cleanup failed.");
-    // A refusal that saved nothing changes nothing on screen.
+    expect(container.textContent).toContain("The operation could not be completed");
+    expect(apply).not.toHaveBeenCalled();
     vi.mocked(write).mockRejectedValueOnce(
       new ApiError("Sage can't be your main assistant.", 409, "main_not_personal"),
     );
-    apply.mockClear();
     await details({});
     await act(async () => button("Make main").click());
+    expect(container.textContent).toContain("Sage can't be your main assistant.");
     expect(apply).not.toHaveBeenCalled();
   });
   it("makes or clears the main assistant in one action, and only offers it on the member's own", async () => {

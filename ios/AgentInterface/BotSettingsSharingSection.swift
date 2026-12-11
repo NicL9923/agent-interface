@@ -169,11 +169,7 @@ extension BotSettingsView {
             savedCapabilities[kind] = Set(ids)
           }
         } catch {
-          // Sharing may have ended it being main before the runtime refused; the error carries what was saved.
-          if store.scope == startedScope, store.api === save.api {
-            store.applySavedPreferences(from: error)
-            if refresh { await store.refreshBootstrap() }
-          }
+          if store.scope == startedScope, store.api === save.api, refresh { await store.refreshBootstrap() }
           throw error
         }
         guard store.scope == startedScope, store.api === save.api else { return }
