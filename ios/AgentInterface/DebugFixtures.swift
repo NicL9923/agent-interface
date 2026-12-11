@@ -785,7 +785,7 @@
           status = 503; object = ["error": "Fixture: the app server is unreachable"]
         } else if ProcessInfo.processInfo.environment["AGENT_INTERFACE_UI_DISCONNECTED"] == "1" {
           // A fresh installation whose Hermes connection was never set up.
-          object = (object as! [String: Any]).merging(["bots": [], "connection": ["connected": false, "code": "not_configured", "detail": "Fixture: Hermes is not configured."]]) { $1 }
+          object = (object as! [String: Any]).merging(["bots": [], "connection": ["connected": false, "code": "not_configured", "detail": "Fixture: no assistant harness is set up."]]) { $1 }
         }
       } else if path.hasSuffix("/conversation") {
         if let delayMs = Double(ProcessInfo.processInfo.environment["AGENT_INTERFACE_UI_CONVERSATION_DELAY_MS"] ?? ""), delayMs > 0 {
@@ -991,7 +991,7 @@
       } else if path.hasSuffix("/memory") || path.hasSuffix("/memory/memory") {
         if method == "PATCH" { Self.memoryEntries = (body["entries"] as? [[String: Any]] ?? []).enumerated().map { index, entry in var entry = entry; if entry["id"] == nil { entry["id"] = "m-new-\(index)" }; return entry } }
         if method == "DELETE" { Self.memoryEntries.removeAll { $0["id"] as? String == body["entryId"] as? String } }
-        object = ["botId": "ranch", "profile": "default", "scope": "profile", "owner": "Hermes", "documents": [["target": "memory", "label": "Memory", "revision": "fixture-revision", "enabled": true, "entries": Self.memoryEntries, "charLimit": 2200, "charCount": 42]], "notice": "Explicit simulator fixture. Saved edits refresh at the next safe turn boundary without changing chat history."]
+        object = ["botId": "ranch", "profile": "default", "scope": "profile", "owner": "WildBots", "documents": [["target": "memory", "label": "Memory", "revision": "fixture-revision", "enabled": true, "entries": Self.memoryEntries, "charLimit": 2200, "charCount": 42]], "notice": "Explicit simulator fixture. Saved edits refresh at the next safe turn boundary without changing chat history."]
       } else if path.contains("/cards/") && path.hasSuffix("/state") {
         if method == "PUT" { Self.cardState = body }
         object = Self.cardState

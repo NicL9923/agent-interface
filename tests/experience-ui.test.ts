@@ -292,7 +292,7 @@ it("preserves another document's draft and original revision when saving profile
     botId: "ranch",
     profile: "ranch",
     scope: "profile",
-    owner: "Hermes",
+    owner: "WildBots",
     notice: "Existing conversations keep their snapshot.",
     documents: [
       {
@@ -525,7 +525,7 @@ function memoryForEditing(): ProfileMemory {
     botId: "ranch",
     profile: "ranch",
     scope: "profile",
-    owner: "Hermes",
+    owner: "WildBots",
     notice: "Shared profile.",
     refresh: {
       revision: "",

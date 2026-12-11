@@ -126,7 +126,7 @@ final class ExperienceTests: XCTestCase {
     do { _ = try await api.transcribe(botId: "ranch", audio: Data(repeating: 0, count: 8 * 1024 * 1024 + 1)); XCTFail("Oversized audio must be refused before network upload") } catch { XCTAssertEqual((error as? APIError)?.status, 400) }
   }
   func testProfileMemoryAndUncertainRunDecodeActualServerContracts() throws {
-    let memory = try JSONDecoder().decode(ProfileMemory.self, from: Data(#"{"botId":"ranch","profile":"default","scope":"profile","owner":"Hermes","documents":[{"target":"memory","label":"Memory","revision":"rev1","enabled":true,"entries":[{"id":"m1","text":"Weeknight dinners under 30 minutes"}],"charLimit":2200,"charCount":42}],"notice":"Edits apply to new sessions."}"#.utf8))
+    let memory = try JSONDecoder().decode(ProfileMemory.self, from: Data(#"{"botId":"ranch","profile":"default","scope":"profile","owner":"WildBots","documents":[{"target":"memory","label":"Memory","revision":"rev1","enabled":true,"entries":[{"id":"m1","text":"Weeknight dinners under 30 minutes"}],"charLimit":2200,"charCount":42}],"notice":"Edits apply to new sessions."}"#.utf8))
     XCTAssertEqual(memory.profile, "default"); XCTAssertEqual(memory.documents.first?.entries.first?.id, "m1")
     let receipt = RoutineRunReceipt(requestId: UUID().uuidString, routineId: "morning", botId: "ranch", status: "uncertain", message: "Check receipt before retrying", startedAt: "2026-10-01T12:00:00Z")
     let decoded = try JSONDecoder().decode(RoutineRunReceipt.self, from: JSONEncoder().encode(receipt))
@@ -147,8 +147,8 @@ final class ExperienceTests: XCTestCase {
 
   func testSavingOneMemoryDocumentPreservesUnsavedRevisionForCAS() {
     let document = MemoryDocument(target: "memory", label: "Memory", revision: "original-memory", enabled: true, entries: [], charLimit: 2200, charCount: 0)
-    var original = ProfileMemory(botId: "ranch", profile: "default", scope: "profile", owner: "Hermes", documents: [document, MemoryDocument(target: "user", label: "About you", revision: "original-user", enabled: true, entries: [], charLimit: 1400, charCount: 0)], notice: "")
-    let updated = ProfileMemory(botId: "ranch", profile: "default", scope: "profile", owner: "Hermes", documents: [MemoryDocument(target: "memory", label: "Memory", revision: "saved-memory", enabled: true, entries: [], charLimit: 2200, charCount: 0), MemoryDocument(target: "user", label: "About you", revision: "concurrent-user", enabled: true, entries: [], charLimit: 1400, charCount: 0)], notice: "")
+    var original = ProfileMemory(botId: "ranch", profile: "default", scope: "profile", owner: "WildBots", documents: [document, MemoryDocument(target: "user", label: "About you", revision: "original-user", enabled: true, entries: [], charLimit: 1400, charCount: 0)], notice: "")
+    let updated = ProfileMemory(botId: "ranch", profile: "default", scope: "profile", owner: "WildBots", documents: [MemoryDocument(target: "memory", label: "Memory", revision: "saved-memory", enabled: true, entries: [], charLimit: 2200, charCount: 0), MemoryDocument(target: "user", label: "About you", revision: "concurrent-user", enabled: true, entries: [], charLimit: 1400, charCount: 0)], notice: "")
     original.acceptSavedDocument("memory", from: updated)
     XCTAssertEqual(original.documents[0].revision, "saved-memory")
     XCTAssertEqual(original.documents[1].revision, "original-user")
