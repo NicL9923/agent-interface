@@ -32,7 +32,7 @@ vi.mock("../src/client-api", async (original) =>
 let root: Root, container: HTMLDivElement, boot: Bootstrap, conversation: Conversation;
 let authConfig: { localDevAuth: boolean; googleClientId?: string };
 let pendingBootstrap: Promise<Bootstrap> | undefined;
-let hermesDown: boolean;
+let runtimeDown: boolean;
 beforeEach(() => {
   vi.useFakeTimers();
   vi.clearAllMocks();
@@ -76,13 +76,13 @@ beforeEach(() => {
   };
   authConfig = { localDevAuth: false };
   pendingBootstrap = undefined;
-  hermesDown = false;
+  runtimeDown = false;
   vi.mocked(api).mockImplementation(async <T>(path: string) => {
     if (path === "/bootstrap?roster=lean")
       return (await (pendingBootstrap ?? Promise.resolve(boot))) as T;
     if (path === "/auth/config") return authConfig as T;
     if (path.startsWith("/bots/shared/conversation?")) {
-      if (hermesDown) throw new Error("Hermes unavailable");
+      if (runtimeDown) throw new Error("The operation could not be completed");
       return conversation as T;
     }
     if (path === "/bots/shared/draft")
@@ -642,7 +642,7 @@ describe("setup and recovery interface", () => {
       await returnTo();
       expect(reads()).toBe(initial + 1);
       failing = false;
-      hermesDown = true;
+      runtimeDown = true;
       boot = { ...boot, bots: [], connection: { connected: false, code: "unreachable" } };
       await returnTo();
       expect(reads()).toBe(initial + 2);

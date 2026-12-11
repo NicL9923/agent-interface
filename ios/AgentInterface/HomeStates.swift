@@ -155,7 +155,7 @@ struct ChangeServerButton: View {
 }
 
 /// The web's full connection panel: what is wrong, the steps to fix it, and the setup command.
-struct HermesConnectionPanel: View {
+struct ConnectionPanel: View {
   var connection: RuntimeStatus?
   var offline: Bool
   var appUnavailable: Bool
@@ -236,7 +236,7 @@ struct HomeEmptyDetail: View {
       Group {
         // Shown once the household's loss is, as the notice is.
         if store.appOutage.shown {
-          HermesConnectionPanel(connection: store.bootstrap?.connection, offline: store.deviceOffline,
+          ConnectionPanel(connection: store.bootstrap?.connection, offline: store.deviceOffline,
             appUnavailable: store.appUnavailable, busy: checking) {
               checking = true
               Task { await store.reconnect(); checking = false }

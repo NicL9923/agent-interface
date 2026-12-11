@@ -14,7 +14,7 @@ import { advance, mountRoot, type Mount } from "./ui-harness";
 // it never mentions a draft that does not exist, it says one line until a loss lasts, and the most
 // certain fact wins when several are true at once.
 const down = (code?: string): RuntimeStatus => ({ connected: false, code }) as RuntimeStatus;
-const hermes = { connection: down("unreachable") };
+const runtime = { connection: down("closed") };
 const app = { connection: down("unreachable"), appUnavailable: true };
 const chat = { connection: { connected: true } as RuntimeStatus, chatOnly: true };
 const offline = { connection: down("unreachable"), offline: true };
@@ -23,7 +23,7 @@ describe("what the connection notice says", () => {
   it.each([
     ["offline", offline, "Your draft is kept on this device. "],
     ["the app unreachable", { ...app, lasting: true }, "Your draft is kept. "],
-    ["Hermes not answering", { ...hermes, lasting: true }, "Your draft is kept. "],
+    ["the runtime closed", { ...runtime, lasting: true }, "Your draft is kept. "],
     ["one chat failing", { ...chat, lasting: true }, "Your draft is kept. "],
   ])("says the draft is kept only when there is one: %s", (_name, state, sentence) => {
     const without = connectionCopy(state).detail!;
@@ -41,9 +41,9 @@ describe("what the connection notice says", () => {
   });
 
   it("says one line with no reason until a loss lasts, then names what is down", () => {
-    for (const state of [hermes, app, chat])
+    for (const state of [runtime, app, chat])
       expect(connectionCopy({ ...state, hasDraft: true })).toEqual({ title: "Reconnecting…" });
-    expect(connectionCopy({ ...hermes, lasting: true }).title).toBe(
+    expect(connectionCopy({ ...runtime, lasting: true }).title).toBe(
       "Your assistants aren't answering",
     );
     expect(connectionCopy({ ...app, lasting: true }).title).toBe("Can't reach the app");

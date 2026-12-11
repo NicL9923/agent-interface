@@ -572,10 +572,10 @@
       switch UIConnectionLoss.now {
       case .app?, .offline?:
         client?.urlProtocol(self, didFailWithError: URLError(UIConnectionLoss.now == .offline ? .notConnectedToInternet : .cannotConnectToHost)); return
-      case .chat?, .hermes?:
+      case .chat?, .runtime?:
         guard path.hasSuffix("/conversation") else { break }
-        // What the server answers when one Hermes call times out, or Hermes is gone.
-        let data = try! JSONSerialization.data(withJSONObject: ["error": "Hermes timed out. Try again.", "code": "unreachable"])
+        // What the server answers when a runtime call fails: a 502 with its generic message.
+        let data = try! JSONSerialization.data(withJSONObject: ["error": "The operation could not be completed"])
         client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: 502, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: data); client?.urlProtocolDidFinishLoading(self); return
       default: break
@@ -777,8 +777,8 @@
         if ProcessInfo.processInfo.environment["AGENT_INTERFACE_UI_APP_UPDATE"] == "1" {
           object = (object as! [String: Any]).merging(["nativeApp": ["latestBuild": 999, "updateUrl": "https://testflight.apple.com/join/FIXTURE"]]) { $1 }
         }
-        if UIConnectionLoss.now == .hermes, var bootstrap = object as? [String: Any] {
-          bootstrap["connection"] = ["connected": false, "code": "unreachable", "address": "ws://hermes.fixture.invalid:8642", "detail": "Fixture: Hermes stopped answering."]
+        if UIConnectionLoss.now == .runtime, var bootstrap = object as? [String: Any] {
+          bootstrap["connection"] = ["connected": false, "code": "closed"]
           object = bootstrap
         }
         if ProcessInfo.processInfo.environment["AGENT_INTERFACE_UI_OUTAGE"] == "1" {
@@ -1667,13 +1667,13 @@
   }
   /// A connection the fixture loses on cue, for the connection-state UI tests and screenshots.
   /// `AGENT_INTERFACE_UI_LOSE_CONNECTION` names it: `app` (requests never reach the server),
-  /// `offline` (the device has no network, as `NetworkReachability` then says too), `hermes`
-  /// (bootstrap finds Hermes down and conversation reads answer 502) or `chat` (only conversation
-  /// reads fail, as one timed-out Hermes call answers). It is lost from `AGENT_INTERFACE_UI_LOSE_AT`,
+  /// `offline` (the device has no network, as `NetworkReachability` then says too), `runtime`
+  /// (bootstrap finds the assistant runtime closed and conversation reads answer 502) or `chat`
+  /// (only conversation reads fail, as one failed runtime call answers). It is lost from `AGENT_INTERFACE_UI_LOSE_AT`,
   /// seconds since 1970 on the shared simulator clock, and comes back after
   /// `AGENT_INTERFACE_UI_LOSE_FOR` seconds when that is set.
   enum UIConnectionLoss: String, Sendable {
-    case app, offline, hermes, chat
+    case app, offline, runtime, chat
     nonisolated static var now: UIConnectionLoss? {
       let environment = ProcessInfo.processInfo.environment
       guard environment["AGENT_INTERFACE_UI_FIXTURE"] == "1",

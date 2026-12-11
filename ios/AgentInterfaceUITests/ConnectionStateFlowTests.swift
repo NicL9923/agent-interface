@@ -44,7 +44,7 @@ import XCTest
   private var card: (XCUIApplication) -> XCUIElement { { $0.descendants(matching: .any)["connectionCard"] } }
 
   func testAHermesLossWaitsThenSaysOneLineThenNamesWhatIsDown() throws {
-    let (app, lostAt) = launch("hermes")
+    let (app, lostAt) = launch("runtime")
     _ = openChat(app, before: lostAt)
     // The chat reads every 1.5 seconds, so the loss is found within that and shows 3 seconds later.
     sleep(until: lostAt.addingTimeInterval(1.5))

@@ -679,7 +679,7 @@ struct BotListView: View {
   /// Home while there are no assistants: the setup panel if Hermes is out of reach, else the web's empty list.
   @ViewBuilder private var emptyHome: some View {
     if lost {
-      HermesConnectionPanel(connection: store.bootstrap?.connection, offline: store.deviceOffline,
+      ConnectionPanel(connection: store.bootstrap?.connection, offline: store.deviceOffline,
         appUnavailable: store.appUnavailable, busy: checkingConnection) {
           checkingConnection = true
           Task { await store.reconnect(); checkingConnection = false }
