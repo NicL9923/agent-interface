@@ -454,11 +454,16 @@ export function createTurnEngine({
     }
   }
 
-  function tryResumeFallback(turn: ActiveTurn): boolean {
+  /**
+   * Retries a turn on a fresh session with history when its resumed session failed before any
+   * output. `driverResumeFailed` covers a session the coordinator sees as live whose driver had
+   * to resume the provider session itself (such as Antigravity's hidden respawn) and failed.
+   */
+  function tryResumeFallback(turn: ActiveTurn, driverResumeFailed = false): boolean {
     if (
       isClosed() ||
       turn.stopping ||
-      !turn.resumedSession ||
+      !(turn.resumedSession || driverResumeFailed) ||
       turn.resumeFallbackAttempted ||
       turn.reply.text ||
       turn.tools.size ||
@@ -505,7 +510,8 @@ export function createTurnEngine({
       return;
     }
     if (event.type === "turn.failed" || event.stopReason === "error") {
-      if (tryResumeFallback(turn)) return;
+      if (tryResumeFallback(turn, event.type === "turn.failed" && event.resumeFailed === true))
+        return;
       const failureMessage = event.type === "turn.failed" ? event.message : undefined;
       const target = launchPolicy.fallbackAfterFailure(
         turn.bot,

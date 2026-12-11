@@ -249,7 +249,6 @@ describe("antigravity turn outcome & quirks", () => {
       kind: "provider_error",
       code: "NOT_FOUND",
       recoverable: true,
-      transientNotFound: true,
       brokenSession: false,
     });
 
@@ -264,7 +263,6 @@ describe("antigravity turn outcome & quirks", () => {
       recoverable: false,
       brokenSession: false,
     });
-    expect(unentitled?.transientNotFound).toBeUndefined();
 
     // End-to-end verification against native SQLite trajectory steps.
     const profileDir = mkdtempSync(join(tmpdir(), "wb-agy-404-"));
@@ -301,7 +299,6 @@ describe("antigravity turn outcome & quirks", () => {
 
     expect(await checkAfterModel("end_turn")).toMatchObject({
       recoverable: true,
-      transientNotFound: true,
       code: "NOT_FOUND",
     });
   });

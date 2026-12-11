@@ -23,11 +23,20 @@ export const USAGE_REFRESH_MS = 15_000;
 /** Answers nobody has asked for in this long are dropped, so removed assistants and replaced credentials do not pile up. */
 export const USAGE_FORGET_MS = 10 * 60_000;
 
-type Entry<T> = { pending?: Promise<T>; value?: T; settledAt?: number; lifetime?: number };
+type Entry<T> = {
+  pending?: Promise<T>;
+  value?: T;
+  settledAt?: number;
+  lifetime?: number;
+  /** `value` is an older good answer kept over a failed load, until the retry after `lifetime`. */
+  held?: boolean;
+};
 
 /**
  * Remembers loads by key. A load still running is always shared, however long it takes; a settled answer
- * is fresh for its own lifetime, counted from when it settled. A failed load is forgotten.
+ * is fresh for its own lifetime, counted from when it settled. A failed load is forgotten. A load that
+ * settles on an answer `failed` rejects keeps the older good answer for the failed answer's lifetime,
+ * reported as `refreshing` until a later load replaces it.
  *
  * `seed` supplies an answer kept elsewhere, such as the database, for a key this has not loaded since it
  * started, and `settled` hears each answer a load settles on, to keep it there.
@@ -39,6 +48,7 @@ class Kept<T> {
     private keep: {
       seed?: (key: string) => { value: T; settledAt: number } | undefined;
       settled?: (key: string, value: T, settledAt: number) => void;
+      failed?: (value: T) => boolean;
     } = {},
   ) {}
   /**
@@ -65,7 +75,7 @@ class Kept<T> {
       entry?.settledAt !== undefined &&
       this.now() - entry.settledAt < Math.min(maxAge, entry.lifetime!)
     )
-      return { value: entry.value!, refreshing: false };
+      return { value: entry.value!, refreshing: entry.held === true };
     const pending = entry?.pending ?? this.start(key, entry, load, lifetime);
     if (entry?.value !== undefined && stale(entry.value))
       return { value: entry.value, refreshing: true };
@@ -82,8 +92,16 @@ class Kept<T> {
     this.entries.set(key, { pending, value: entry?.value });
     pending.then(
       (value) => {
-        if (this.entries.get(key)?.pending !== pending) return;
+        const current = this.entries.get(key);
+        if (current?.pending !== pending) return;
         const settledAt = this.now();
+        const { failed } = this.keep;
+        const kept = current.value;
+        if (failed?.(value) && kept !== undefined && !failed(kept)) {
+          // A failed read never replaces a good one; retry once the failed read's lifetime passes.
+          this.entries.set(key, { value: kept, settledAt, lifetime: lifetime(value), held: true });
+          return;
+        }
         this.entries.set(key, { value, settledAt, lifetime: lifetime(value) });
         this.keep.settled?.(key, value, settledAt);
       },
@@ -132,6 +150,7 @@ export async function installAccountUsageRoutes(
       const kept = store.usage.accountSnapshot(key);
       return kept && { value: kept.snapshot, settledAt: kept.settledAt };
     },
+    failed: (value) => value.transient === true,
     settled: (key, value, settledAt) => {
       if (value.transient) return;
       // A background refresh has no request to fail; a full disk only costs the next restart its head start.

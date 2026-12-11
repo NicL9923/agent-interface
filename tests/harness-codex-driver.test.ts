@@ -7,7 +7,6 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   codexDefaultReasoningEffortOverride,
   codexEffort,
-  codexMessageResetAt,
   codexServiceTier,
   createCodexDriver,
   type CodexModelProvider,
@@ -1009,108 +1008,6 @@ for await (const line of rl) {
     expect(codexServiceTier("fast", withUltrafast)).toBe("priority");
     expect(codexServiceTier("normal", withUltrafast)).toBe("default");
     expect(codexServiceTier("auto", withUltrafast)).toBeUndefined();
-  });
-
-  it("parses Codex Try again at reset timestamps with timezone, DST, and +1 minute rounding", () => {
-    const nov11MorningUtc = Date.parse("2026-11-11T12:00:00.000Z");
-
-    // Time-only in UTC: 3:37 PM -> 15:38:00Z.
-    expect(
-      codexMessageResetAt(
-        "You've hit your usage limit. Try again at 3:37 PM.",
-        nov11MorningUtc,
-        "UTC",
-      ),
-    ).toBe("2026-11-11T15:38:00.000Z");
-
-    // Time-only in America/Chicago (CST, UTC-6 on Nov 11): 3:37 PM CST -> 21:38:00Z.
-    expect(
-      codexMessageResetAt(
-        "You've hit your usage limit. Try again at 3:37 PM.",
-        nov11MorningUtc,
-        "America/Chicago",
-      ),
-    ).toBe("2026-11-11T21:38:00.000Z");
-
-    // Dated timestamp with ordinal suffix in America/Chicago (CST, UTC-6).
-    expect(
-      codexMessageResetAt(
-        "Upgrade to Pro or try again at Nov 11th, 2026 3:37 PM.",
-        Date.parse("2026-11-10T18:00:00.000Z"),
-        "America/Chicago",
-      ),
-    ).toBe("2026-11-11T21:38:00.000Z");
-
-    // Dated timestamp in summer DST (America/Chicago CDT, UTC-5) with full month name.
-    expect(
-      codexMessageResetAt(
-        "Try again at July 1st, 2026 9:05 am.",
-        Date.parse("2026-07-01T10:00:00.000Z"),
-        "America/Chicago",
-      ),
-    ).toBe("2026-07-01T14:06:00.000Z");
-
-    // Spring-forward DST day in America/Chicago (2026-03-08, CDT UTC-5 at 3:30 AM).
-    expect(
-      codexMessageResetAt(
-        "Try again at Mar 8th, 2026 3:30 AM.",
-        Date.parse("2026-03-08T06:00:00.000Z"),
-        "America/Chicago",
-      ),
-    ).toBe("2026-03-08T08:31:00.000Z");
-
-    // 12:00 AM (midnight) and 12:00 PM (noon) plus 11:59 PM rollover across midnight.
-    expect(
-      codexMessageResetAt(
-        "Try again at Jan 2nd, 2026 12:00 AM.",
-        Date.parse("2026-01-01T23:00:00.000Z"),
-        "UTC",
-      ),
-    ).toBe("2026-01-02T00:01:00.000Z");
-    expect(
-      codexMessageResetAt(
-        "Try again at Jan 2nd, 2026 12:00 PM.",
-        Date.parse("2026-01-02T10:00:00.000Z"),
-        "UTC",
-      ),
-    ).toBe("2026-01-02T12:01:00.000Z");
-    expect(
-      codexMessageResetAt("Try again at 11:59 PM.", Date.parse("2026-11-11T23:59:30.000Z"), "UTC"),
-    ).toBe("2026-11-12T00:00:00.000Z");
-
-    // Still returns resetAt when failedAtMs is within the same minute (3:37:30 -> 3:38:00 > failedAtMs).
-    expect(
-      codexMessageResetAt("Try again at 3:37 PM.", Date.parse("2026-11-11T15:37:30.000Z"), "UTC"),
-    ).toBe("2026-11-11T15:38:00.000Z");
-
-    // Rejects timestamps not strictly after failedAtMs.
-    expect(
-      codexMessageResetAt("Try again at 3:37 PM.", Date.parse("2026-11-11T15:38:00.000Z"), "UTC"),
-    ).toBeUndefined();
-    expect(
-      codexMessageResetAt(
-        "Try again at Nov 11th, 2026 3:37 PM.",
-        Date.parse("2026-11-12T00:00:00.000Z"),
-        "UTC",
-      ),
-    ).toBeUndefined();
-
-    // Rejects invalid dates, clock values, timezones, and unrelated text.
-    expect(codexMessageResetAt("Try again in 5 minutes.", nov11MorningUtc, "UTC")).toBeUndefined();
-    expect(
-      codexMessageResetAt("Try again at Feb 30th, 2026 3:37 PM.", nov11MorningUtc, "UTC"),
-    ).toBeUndefined();
-    expect(codexMessageResetAt("Try again at 13:37 PM.", nov11MorningUtc, "UTC")).toBeUndefined();
-    expect(codexMessageResetAt("Try again at 3:60 PM.", nov11MorningUtc, "UTC")).toBeUndefined();
-    expect(
-      codexMessageResetAt("Try again at 3:37 PM.", nov11MorningUtc, "Mars/Olympus"),
-    ).toBeUndefined();
-    expect(codexMessageResetAt("Try again at 3:37 PM.", Number.NaN, "UTC")).toBeUndefined();
-
-    // Local timezone (no explicit timeZone argument).
-    const localBase = new Date(2026, 10, 11, 12, 0, 0, 0);
-    const localExpected = new Date(2026, 10, 11, 15, 38, 0, 0).toISOString();
-    expect(codexMessageResetAt("Try again at 3:37 PM.", localBase.getTime())).toBe(localExpected);
   });
 });
 

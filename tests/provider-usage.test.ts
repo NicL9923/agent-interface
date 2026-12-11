@@ -5,7 +5,9 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  readdirSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -689,6 +691,57 @@ process.exit(1);
       ]);
     }
   });
+
+  it.each([
+    ["usage-home", ["usage-home"]],
+    [".gemini", ["usage-home", ".gemini"]],
+    ["antigravity-cli", ["usage-home", ".gemini", "antigravity-cli"]],
+  ])(
+    "refuses to stage the Antigravity OAuth token through a symlinked %s directory",
+    async (_name, linked) => {
+      const dir = makeTempDir("agy-usage-symlink-");
+      const profileDir = join(dir, "profile");
+      mkdirSync(join(profileDir, "antigravity-acp"), { recursive: true });
+      writeFileSync(join(profileDir, "antigravity-acp", "antigravity-oauth-token"), "tok-secret");
+      // Something with write access to the profile pointed one staged directory elsewhere.
+      const outside = join(dir, "outside");
+      mkdirSync(outside);
+      mkdirSync(join(profileDir, ...linked.slice(0, -1)), { recursive: true });
+      symlinkSync(outside, join(profileDir, ...linked));
+      const ranPath = join(dir, "agy-ran");
+      const fakeAgy = makeFakeNodeCli(
+        dir,
+        "agy",
+        `
+import { writeFileSync } from "node:fs";
+writeFileSync(${JSON.stringify(ranPath)}, process.env.HOME || "");
+process.stdout.write(JSON.stringify({ status: "SUCCESS", command: { name: "usage", data: { groups: [] } } }));
+`,
+      );
+      const result = await probeNativeAccountUsage(
+        {
+          harness: "antigravity",
+          vendor: "google",
+          source: "cli_login",
+          env: { GEMINI_HOME: profileDir },
+        },
+        { agyCommand: fakeAgy, now: () => Date.parse("2026-12-11T00:00:00Z") },
+      );
+      expect(result).toEqual({
+        windows: [],
+        unavailableReason: "Sign in with Google to see Antigravity limits.",
+      });
+      // The token never landed outside the profile, and agy never ran against that home.
+      const leaked = (path: string): boolean =>
+        readdirSync(path, { withFileTypes: true }).some((entry) =>
+          entry.isDirectory()
+            ? leaked(join(path, entry.name))
+            : entry.name.startsWith("antigravity-oauth-token"),
+        );
+      expect(leaked(outside)).toBe(false);
+      expect(existsSync(ranPath)).toBe(false);
+    },
+  );
 
   it("probes OpenRouter credit limits", async () => {
     const fetchMock = vi.fn(
