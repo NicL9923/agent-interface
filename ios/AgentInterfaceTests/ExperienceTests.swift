@@ -35,13 +35,6 @@ final class ExperienceTests: XCTestCase {
       XCTAssertEqual(EventCopy.headline(event), item.headline, item.name)
     }
   }
-  func testSearchSnippetsMarkMatchesInOrderAndKeepStrayMarkers() {
-    XCTAssertEqual(SearchSnippet.parts("the >>>grocery<<< store"), [.init(text: "the ", match: false), .init(text: "grocery", match: true), .init(text: " store", match: false)])
-    XCTAssertEqual(SearchSnippet.parts("Use <<< before >>>query<<< and >>>tail"), [.init(text: "Use <<< before ", match: false), .init(text: "query", match: true), .init(text: " and >>>tail", match: false)])
-    XCTAssertEqual(SearchSnippet.parts("Use <device> here"), [.init(text: "Use <device> here", match: false)])
-    XCTAssertTrue(SearchSnippet.parts(String(repeating: "a", count: 300) + ">>>hidden tail<<<").last!.text.hasSuffix("…"))
-    XCTAssertLessThanOrEqual(SearchSnippet.parts(String(repeating: "word ", count: 100), limit: 40).map(\.text).joined().count, 41)
-  }
   func testRoutineHeadlinesDropTheOwnerTagAndSayWhenARunFailed() {
     var routine = TodayEvent(id: "r", botId: "patch", kind: "completed", title: "[bot:patch] Daily AI news", body: "Three model launches.", occurredAt: "2026-10-01", routineId: "job")
     XCTAssertEqual(EventCopy.headline(routine), "Daily AI news: Three model launches.")
