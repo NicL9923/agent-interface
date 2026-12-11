@@ -6,7 +6,6 @@ import {
   readFileSync,
   rmSync,
   readdirSync,
-  statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -400,7 +399,7 @@ rl.on("line", (line) => {
     }
   });
 
-  it("stages Antigravity OAuth token into usage-home, cleans env, and returns proactive windows", async () => {
+  it("stages Antigravity OAuth token into a private temporary home, cleans env, and returns proactive windows", async () => {
     const dir = makeTempDir("agy-usage-proactive-");
     const profileDir = join(dir, "profile");
     const acpDir = join(profileDir, "antigravity-acp");
@@ -412,15 +411,21 @@ rl.on("line", (line) => {
       dir,
       "agy",
       `
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-const stagedPath = join(process.env.HOME || "", ".gemini", "antigravity-cli", "antigravity-oauth-token");
+const cliDir = join(process.env.HOME || "", ".gemini", "antigravity-cli");
+const stagedPath = join(cliDir, "antigravity-oauth-token");
 writeFileSync(
   ${JSON.stringify(capturePath)},
   JSON.stringify({
     argv: process.argv.slice(2),
     stagedToken: readFileSync(stagedPath, "utf8"),
+    modes: {
+      home: statSync(process.env.HOME || "").mode & 0o777,
+      cliDir: statSync(cliDir).mode & 0o777,
+      token: statSync(stagedPath).mode & 0o777,
+    },
     env: {
       HOME: process.env.HOME,
       USERPROFILE: process.env.USERPROFILE,
@@ -505,16 +510,22 @@ process.stdout.write(
       ],
     });
 
-    const expectedUsageHome = join(profileDir, "usage-home");
     const captured = JSON.parse(readFileSync(capturePath, "utf8")) as {
       argv: string[];
       stagedToken: string;
+      modes: { home: number; cliDir: number; token: number };
       env: Record<string, string | undefined>;
     };
     expect(captured.argv).toEqual(["usage", "--json"]);
     expect(captured.stagedToken).toBe("oauth-token-fixture");
-    expect(captured.env.HOME).toBe(expectedUsageHome);
-    expect(captured.env.USERPROFILE).toBe(expectedUsageHome);
+    const usageHome = captured.env.HOME ?? "";
+    expect(usageHome.startsWith(join(tmpdir(), "agy-usage-"))).toBe(true);
+    expect(usageHome.startsWith(profileDir)).toBe(false);
+    expect(captured.env.USERPROFILE).toBe(usageHome);
+    expect(captured.modes).toEqual({ home: 0o700, cliDir: 0o700, token: 0o600 });
+    // The staged copy is deleted once the probe ends, and nothing is staged in the profile.
+    expect(existsSync(usageHome)).toBe(false);
+    expect(existsSync(join(profileDir, "usage-home"))).toBe(false);
     expect(captured.env.SSH_CONNECTION).toBeTruthy();
     expect(captured.env.AGY_ACP_FORCE_FILE_STORAGE).toBe("1");
     expect(captured.env.AGY_CLI_DISABLE_AUTO_UPDATE).toBe("true");
@@ -535,11 +546,6 @@ process.stdout.write(
     ]) {
       expect(captured.env[stripped], `expected ${stripped} to be stripped`).toBeUndefined();
     }
-
-    const cliDir = join(expectedUsageHome, ".gemini", "antigravity-cli");
-    const destToken = join(cliDir, "antigravity-oauth-token");
-    expect(statSync(cliDir).mode & 0o777).toBe(0o700);
-    expect(statSync(destToken).mode & 0o777).toBe(0o600);
   });
 
   it("handles Antigravity sign-in prompt, older CLI without usage subcommand, and reactive quota fallback", async () => {
@@ -639,15 +645,11 @@ process.exit(1);
     );
     expect(brokenNoHit).toEqual({ windows: [], transient: true });
 
-    // Removing the source token also clears the staged usage-home copy so signed-out accounts stay clean.
-    const stagedToken = join(
-      profileDir,
-      "usage-home",
-      ".gemini",
-      "antigravity-cli",
-      "antigravity-oauth-token",
-    );
-    expect(existsSync(stagedToken)).toBe(true);
+    // A copy left in the profile by older builds is removed, so signed-out accounts stay clean.
+    const legacyCliDir = join(profileDir, "usage-home", ".gemini", "antigravity-cli");
+    const stagedToken = join(legacyCliDir, "antigravity-oauth-token");
+    mkdirSync(legacyCliDir, { recursive: true });
+    writeFileSync(stagedToken, "tok-old-copy");
     rmSync(join(profileDir, "antigravity-acp", "antigravity-oauth-token"));
     const afterSignOut = await probeNativeAccountUsage(
       {
@@ -660,6 +662,7 @@ process.exit(1);
     );
     expect(afterSignOut.unavailableReason).toBe("Sign in with Google to see Antigravity limits.");
     expect(existsSync(stagedToken)).toBe(false);
+    expect(existsSync(join(profileDir, "usage-home"))).toBe(false);
 
     // Restore token for reactive-hit fallback assertions across old CLI, error, and ENOENT.
     writeFileSync(join(profileDir, "antigravity-acp", "antigravity-oauth-token"), "tok-test");
@@ -697,15 +700,24 @@ process.exit(1);
     [".gemini", ["usage-home", ".gemini"]],
     ["antigravity-cli", ["usage-home", ".gemini", "antigravity-cli"]],
   ])(
-    "refuses to stage the Antigravity OAuth token through a symlinked %s directory",
+    "a symlinked legacy %s directory cannot steer the Antigravity token write or cleanup",
     async (_name, linked) => {
       const dir = makeTempDir("agy-usage-symlink-");
       const profileDir = join(dir, "profile");
       mkdirSync(join(profileDir, "antigravity-acp"), { recursive: true });
       writeFileSync(join(profileDir, "antigravity-acp", "antigravity-oauth-token"), "tok-secret");
-      // Something with write access to the profile pointed one staged directory elsewhere.
+      // Something with write access to the profile pointed one legacy directory elsewhere, and
+      // put files named like the token there.
       const outside = join(dir, "outside");
-      mkdirSync(outside);
+      const victims = [
+        join(outside, "antigravity-oauth-token"),
+        join(outside, "antigravity-cli", "antigravity-oauth-token"),
+        join(outside, ".gemini", "antigravity-cli", "antigravity-oauth-token"),
+      ];
+      for (const victim of victims) {
+        mkdirSync(join(victim, ".."), { recursive: true });
+        writeFileSync(victim, "victim");
+      }
       mkdirSync(join(profileDir, ...linked.slice(0, -1)), { recursive: true });
       symlinkSync(outside, join(profileDir, ...linked));
       const ranPath = join(dir, "agy-ran");
@@ -713,9 +725,87 @@ process.exit(1);
         dir,
         "agy",
         `
-import { writeFileSync } from "node:fs";
-writeFileSync(${JSON.stringify(ranPath)}, process.env.HOME || "");
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+const token = readFileSync(join(process.env.HOME || "", ".gemini", "antigravity-cli", "antigravity-oauth-token"), "utf8");
+writeFileSync(${JSON.stringify(ranPath)}, JSON.stringify({ home: process.env.HOME, token }));
 process.stdout.write(JSON.stringify({ status: "SUCCESS", command: { name: "usage", data: { groups: [] } } }));
+`,
+      );
+      await probeNativeAccountUsage(
+        {
+          harness: "antigravity",
+          vendor: "google",
+          source: "cli_login",
+          env: { GEMINI_HOME: profileDir },
+        },
+        { agyCommand: fakeAgy, now: () => Date.parse("2026-12-11T00:00:00Z") },
+      );
+      // agy still ran, from a private home outside both the profile and the link target.
+      const ran = JSON.parse(readFileSync(ranPath, "utf8")) as { home: string; token: string };
+      expect(ran.token).toBe("tok-secret");
+      expect(ran.home.startsWith(profileDir)).toBe(false);
+      expect(ran.home.startsWith(outside)).toBe(false);
+      // Nothing outside was written or deleted.
+      for (const victim of victims) expect(readFileSync(victim, "utf8")).toBe("victim");
+      const files = (path: string): string[] =>
+        readdirSync(path, { withFileTypes: true }).flatMap((entry) =>
+          entry.isDirectory() ? files(join(path, entry.name)) : [join(path, entry.name)],
+        );
+      expect(files(outside).sort()).toEqual([...victims].sort());
+    },
+  );
+
+  it("refuses an Antigravity OAuth token that is a symlink", async () => {
+    const dir = makeTempDir("agy-usage-token-link-");
+    const profileDir = join(dir, "profile");
+    mkdirSync(join(profileDir, "antigravity-acp"), { recursive: true });
+    const elsewhere = join(dir, "not-a-token");
+    writeFileSync(elsewhere, "some other secret");
+    symlinkSync(elsewhere, join(profileDir, "antigravity-acp", "antigravity-oauth-token"));
+    const ranPath = join(dir, "agy-ran");
+    const fakeAgy = makeFakeNodeCli(
+      dir,
+      "agy",
+      `
+import { writeFileSync } from "node:fs";
+writeFileSync(${JSON.stringify(ranPath)}, "ran");
+`,
+    );
+    const result = await probeNativeAccountUsage(
+      {
+        harness: "antigravity",
+        vendor: "google",
+        source: "cli_login",
+        env: { GEMINI_HOME: profileDir },
+      },
+      { agyCommand: fakeAgy, now: () => Date.parse("2026-12-11T00:00:00Z") },
+    );
+    expect(result).toEqual({
+      windows: [],
+      unavailableReason: "Sign in with Google to see Antigravity limits.",
+    });
+    expect(existsSync(ranPath)).toBe(false);
+  });
+
+  it("deletes the staged Antigravity home when agy fails or times out", async () => {
+    const dir = makeTempDir("agy-usage-dispose-");
+    const profileDir = join(dir, "profile");
+    mkdirSync(join(profileDir, "antigravity-acp"), { recursive: true });
+    writeFileSync(join(profileDir, "antigravity-acp", "antigravity-oauth-token"), "tok");
+    const homes: string[] = [];
+    for (const [name, body] of [
+      ["agy-fail", "process.exit(1);"],
+      ["agy-hang", "setTimeout(() => {}, 60_000);"],
+    ] as const) {
+      const homePath = join(dir, `${name}-home`);
+      const fakeAgy = makeFakeNodeCli(
+        dir,
+        name,
+        `
+import { writeFileSync } from "node:fs";
+writeFileSync(${JSON.stringify(homePath)}, process.env.HOME || "");
+${body}
 `,
       );
       const result = await probeNativeAccountUsage(
@@ -725,23 +815,17 @@ process.stdout.write(JSON.stringify({ status: "SUCCESS", command: { name: "usage
           source: "cli_login",
           env: { GEMINI_HOME: profileDir },
         },
-        { agyCommand: fakeAgy, now: () => Date.parse("2026-12-11T00:00:00Z") },
+        { agyCommand: fakeAgy, timeoutMs: 1_500, now: () => Date.parse("2026-12-11T00:00:00Z") },
       );
-      expect(result).toEqual({
-        windows: [],
-        unavailableReason: "Sign in with Google to see Antigravity limits.",
-      });
-      // The token never landed outside the profile, and agy never ran against that home.
-      const leaked = (path: string): boolean =>
-        readdirSync(path, { withFileTypes: true }).some((entry) =>
-          entry.isDirectory()
-            ? leaked(join(path, entry.name))
-            : entry.name.startsWith("antigravity-oauth-token"),
-        );
-      expect(leaked(outside)).toBe(false);
-      expect(existsSync(ranPath)).toBe(false);
-    },
-  );
+      expect(result).toEqual({ windows: [], transient: true });
+      homes.push(readFileSync(homePath, "utf8"));
+    }
+    expect(new Set(homes).size).toBe(2);
+    for (const home of homes) {
+      expect(home.startsWith(join(tmpdir(), "agy-usage-"))).toBe(true);
+      expect(existsSync(home)).toBe(false);
+    }
+  });
 
   it("probes OpenRouter credit limits", async () => {
     const fetchMock = vi.fn(
