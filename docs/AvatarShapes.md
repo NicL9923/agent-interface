@@ -1,7 +1,10 @@
 # Avatar shapes
 
-Every drawn avatar is one flat silhouette with two eyes. The app has 54 shapes in four picker
-groups, shared by web and iOS. Legacy mascot characters map to current shapes automatically.
+Every character avatar (`mode: "geometric"`) is one silhouette with customizable finishes, patterns,
+10 eye styles, optional mouths, layered headwear/eyewear/flair, and motion vibes. The app has 54
+shapes in four picker groups, plus a sibling `mode: "wisp"` for parametric calligraphic loop and
+ribbon avatars (`src/components/avatar-wisp.ts`, mirrored in `ios/AgentInterface/AvatarWisp.swift`),
+shared by web and iOS. Legacy mascot characters map to current shapes automatically.
 
 ## Where the shapes come from
 

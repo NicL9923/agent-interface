@@ -167,6 +167,7 @@ export function BotDetails({
             size={88}
             name={bot.name}
             botId={bot.id}
+            interactive
           />
           <h2 id={titleId} tabIndex={-1}>
             {bot.name}

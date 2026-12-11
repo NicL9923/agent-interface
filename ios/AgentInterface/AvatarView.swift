@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 extension Color {
   init(hex: String) {
@@ -719,6 +720,12 @@ enum AvatarMotion {
     case .oval: 5.5
     case .round: 7.5
     case .visor, .spark: 10
+    case .dots: 4.5
+    case .sleepy: 8
+    case .cat: 7.5
+    case .pixel: 6
+    case .cyclops: 14
+    case .none: 0
     default: 5.5
     }
   }
@@ -730,16 +737,17 @@ enum AvatarMotion {
     // Tuned eyes stop growing at the edge of the part the face sits on. A visor at full width and
     // spacing fits the blob, but on a paint brush it would run past the bristles and be cut off.
     let widest = eyeHalfWidth(eyes) * face.scale * eyeWidth
-    let spread = face.spacing / 2 * eyeSpacing
-    let fit = min(1, (face.radius - 1) / (spread + widest))
+    let spread = eyes == .cyclops ? 0 : face.spacing / 2 * eyeSpacing
+    let fit = widest > 0 ? min(1, (face.radius - 1) / (spread + widest)) : 1
     let eyeOffset = spread * fit
     let center = project(pose.gazeX * 2 * reach, yaw: pose.yaw, radius: face.radius)
-    let eyes = [-1.0, 1.0].map { direction in
+    let directions = eyes == .cyclops ? [0.0] : [-1.0, 1.0]
+    let eyesList = directions.map { direction in
       let p = project(direction * eyeOffset + pose.gazeX * 4 * reach, yaw: pose.yaw, radius: face.radius)
       return FaceRig.Eye(direction: direction, x: face.cx + p.x, projection: p)
     }
     return FaceRig(
-      eyeY: face.cy + pose.gazeY * 3 * reach + (state == .waiting ? 2 * reach : 0), eyes: eyes,
+      eyeY: face.cy + pose.gazeY * 3 * reach + (state == .waiting ? 2 * reach : 0), eyes: eyesList,
       center: center, centerX: face.cx + center.x, roll: pitchEyes(pose.pitch, radius: face.radius),
       hatX: face.cx, hatY: face.top + 15 * face.hat, hatScale: face.hat, fit: fit)
   }
@@ -885,33 +893,46 @@ enum AvatarMotion {
     var prop: AvatarProp? = nil
     /// Seconds since the prop last changed, which drives its pop-in. Still avatars report 1.
     var propAge = 1.0
+    /// Whether this frame was computed in a still / frozen state.
+    var still = false
+    /// Elapsed seconds into an active tap-to-boop interaction, or nil when not booping.
+    var boopAge: Double? = nil
   }
   /// `prop` is the tool the caller wants held and `propSince` when it last changed. `cue` comes
   /// from `AvatarConductor`; without one the avatar counts from its own state change and plays
   /// no named gestures.
   static func frame(
     _ snapshot: Snapshot, at date: Date, still: Bool, prop: AvatarProp? = nil,
-    propSince: Date = .distantPast, cue: Cue? = nil
+    propSince: Date = .distantPast, cue: Cue? = nil, vibe: AvatarVibe? = nil,
+    boopAge: Double? = nil
   ) -> Frame {
     let state = snapshot.state
     let held = state == .working ? prop : nil
-    if still {
+    let effectiveStill = still || AvatarStyle.vibeConfig(vibe).still
+    if effectiveStill {
       return Frame(
         t: 0, pose: restingPose, expression: expression(for: state, at: .infinity),
-        morph: morphTarget(state), trailLevel: 0, sweep: 0, prop: held)
+        morph: morphTarget(state), trailLevel: 0, sweep: 0, prop: held, still: true, boopAge: nil)
     }
     let since = cue?.since ?? snapshot.since.timeIntervalSinceReferenceDate
-    let plan = cue?.plan ?? soloPlan
+    var plan = cue?.plan ?? soloPlan
+    plan.tempo = vibeTempo(plan.tempo, vibe: vibe)
     let t = max(0, date.timeIntervalSinceReferenceDate - since)
-    let pose = self.pose(state, t, reduce: false, prop: held, plan: plan)
+    let rawPose = self.pose(state, t, reduce: false, prop: held, plan: plan)
+    var pose = applyVibePose(rawPose, vibe: vibe)
+    let boop = boopScale(boopAge)
+    pose.scaleX *= boop.scaleX
+    pose.scaleY *= boop.scaleY
+    pose.lift += boop.lift
     let carry = snapshot.carry * (1 - smoothstep(t / 0.6))
     return Frame(
       t: t, clock: motionClock(t, plan), pose: pose,
       expression: expression(from: snapshot.expression, toward: state, after: t, plan: plan),
       morph: morph(from: snapshot.morph, toward: state, after: t),
-      trailLevel: max(pose.trails, carry),
-      sweep: pose.trails >= carry ? pose.sweep : snapshot.carrySweep + t * 7,
-      prop: held, propAge: max(0, date.timeIntervalSince(propSince)))
+      trailLevel: max(rawPose.trails, carry),
+      sweep: rawPose.trails >= carry ? rawPose.sweep : snapshot.carrySweep + t * 7,
+      prop: held, propAge: max(0, date.timeIntervalSince(propSince)),
+      still: false, boopAge: boopAge)
   }
   static func next(
     _ snapshot: Snapshot, to state: ActivityState, at date: Date, still: Bool,
@@ -1145,9 +1166,39 @@ private enum AvatarArt {
   static let hatCrown = AvatarPathData.hatCrown.path
   static let hatBand = AvatarPathData.hatBand.path
   static let hatBrim = AvatarPathData.hatBrim.path
+  static let beanieDome = AvatarPathData.beanieDome.path
+  static let beanieCuff = AvatarPathData.beanieCuff.path
+  static let beanieRibs = AvatarPathData.beanieRibs.path
+  static let crownBody = AvatarPathData.crownBody.path
+  static let crownBand = AvatarPathData.crownBand.path
+  static let headphonesOuterBand = AvatarPathData.headphonesOuterBand.path
+  static let headphonesInnerBand = AvatarPathData.headphonesInnerBand.path
+  static let sproutStem = AvatarPathData.sproutStem.path
+  static let sproutLeafLeft = AvatarPathData.sproutLeafLeft.path
+  static let sproutLeafRight = AvatarPathData.sproutLeafRight.path
+  static let antennaBase = AvatarPathData.antennaBase.path
+  static let antennaStem = AvatarPathData.antennaStem.path
+  static let bowLeft = AvatarPathData.bowLeft.path
+  static let bowRight = AvatarPathData.bowRight.path
+  static let shadesLens = AvatarPathData.shadesLens.path
+  static let shadesGlint = AvatarPathData.shadesGlint.path
+  static let monocleChain = AvatarPathData.monocleChain.path
+  static let starLens = AvatarPathData.starLens.path
+  static let sleepyEyeLower = AvatarPathData.sleepyEyeLower.path
+  static let sleepyEyeLid = AvatarPathData.sleepyEyeLid.path
+  static let catEye = AvatarPathData.catEye.path
+  static let mouthSmile = AvatarPathData.mouthSmile.path
+  static let mouthCat = AvatarPathData.mouthCat.path
+  static let mouthMustache = AvatarPathData.mouthMustache.path
+  static let soft3dHighlight = AvatarPathData.soft3dHighlight.path
+  static let patternSplit = AvatarPathData.patternSplit.path
   static let bang = AvatarPathData.bang.path
   static let spark = AvatarPathData.spark.path
   static let happyEye = AvatarPathData.happyEye.path
+  static let unitCircle = circle(0, 0, 1)
+  static let grainShadowA = grainGrid(dx: 2, dy: 2, r: 1.0)
+  static let grainHighlight = grainGrid(dx: 6, dy: 6, r: 0.9)
+  static let grainShadowB = grainGrid(dx: 6, dy: 2, r: 0.6)
   static let trailColors = ["#ff729d", "#85bcfb", "#b790fc", "#92d899"].map { Color(hex: $0) }
   static let trailOrbits: [(Double, Double, Double)] = [
     (58, 13, -0.24), (56, 16, 0.16), (60, 11, 0.38), (54, 18, -0.48),
@@ -1157,6 +1208,15 @@ private enum AvatarArt {
   }
   static func ellipse(_ x: Double, _ y: Double, _ rx: Double, _ ry: Double) -> Path {
     Path(ellipseIn: CGRect(x: x - rx, y: y - ry, width: rx * 2, height: ry * 2))
+  }
+  private static func grainGrid(dx: Double, dy: Double, r: Double) -> Path {
+    var path = Path()
+    for y in stride(from: 0.0, to: 104.0, by: 8.0) {
+      for x in stride(from: 0.0, to: 104.0, by: 8.0) {
+        path.addEllipse(in: CGRect(x: x + dx - r, y: y + dy - r, width: r * 2, height: r * 2))
+      }
+    }
+    return path
   }
 }
 
@@ -1240,7 +1300,7 @@ private enum AvatarPropArt {
   }
 }
 
-/// Draws one frame of a drawn avatar, a silhouette with eyes, in the web's 116-unit viewBox.
+/// Draws one frame of a drawn avatar (geometric character or whimsical wisp) in the web's 116-unit viewBox.
 struct AvatarArtwork {
   var avatar: AvatarConfig
   var state: ActivityState
@@ -1251,38 +1311,214 @@ struct AvatarArtwork {
   var size: Double = 48
 
   func draw(_ root: GraphicsContext) {
+    if avatar.mode == .wisp {
+      drawWisp(root)
+    } else {
+      drawGeometric(root)
+    }
+  }
+
+  private func roundStroke(_ width: Double) -> StrokeStyle {
+    StrokeStyle(lineWidth: width, lineCap: .round, lineJoin: .round)
+  }
+
+  private func drawWispStrokes(_ context: GraphicsContext, strokes: [WispStroke], color: Color) {
+    for stroke in strokes {
+      guard stroke.points.count >= 2 else { continue }
+      if stroke.taper {
+        let poly = AvatarWisp.taperedRibbonPolygon(stroke.points, maxWidth: stroke.width)
+        guard poly.count >= 3 else { continue }
+        var path = Path()
+        path.addLines(poly.map(\.cgPoint))
+        path.closeSubpath()
+        context.fill(path, with: .color(color.opacity(stroke.opacity)))
+      } else {
+        var path = Path()
+        path.addLines(stroke.points.map(\.cgPoint))
+        if stroke.closed { path.closeSubpath() }
+        let dash: [CGFloat] =
+          stroke.dashed ? (stroke.dash?.map { CGFloat($0) } ?? [1.5, 5.2]) : []
+        let style = StrokeStyle(
+          lineWidth: stroke.width, lineCap: .round, lineJoin: .round, dash: dash)
+        context.stroke(path, with: .color(color.opacity(stroke.opacity)), style: style)
+      }
+    }
+  }
+
+  private func drawSparks(
+    _ context: GraphicsContext, sparks: [WispSpark], starColor: Color, dotColor: Color
+  ) {
+    for spark in sparks {
+      if spark.kind == .star {
+        var star = context
+        star.translateBy(x: spark.x, y: spark.y)
+        let s = spark.r / 10
+        star.scaleBy(x: s, y: s)
+        star.fill(AvatarArt.spark, with: .color(starColor.opacity(spark.opacity)))
+      } else {
+        context.fill(
+          AvatarArt.circle(spark.x, spark.y, spark.r),
+          with: .color(dotColor.opacity(spark.opacity)))
+      }
+    }
+  }
+
+  private func drawHeldProp(_ root: GraphicsContext) {
+    // A held prop pops in when Hermes starts a new kind of tool. It sits outside the body's
+    // transform, so the avatar sways and looks at it while the prop keeps its own motion.
+    guard let prop = frame.prop else { return }
+    var held = root
+    held.opacity = AvatarMotion.smoothstep(frame.propAge / 0.2)
+    guard held.opacity > 0.001 else { return }
+    held.drawLayerIfTranslucent { context in
+      AvatarPropArt.draw(
+        context, prop: prop, t: frame.clock, grow: AvatarMotion.popIn(frame.propAge / 0.4))
+    }
+  }
+
+  private func drawWisp(_ root: GraphicsContext) {
+    let colorHex = avatar.color ?? "#D96B43"
+    let variant = avatar.variant ?? .loop
+    let strokeStyle = avatar.strokeStyle ?? .smooth
+    let coreStyle = avatar.coreStyle ?? .solid
+    let wispEyeStyle = avatar.effectiveWispEyes
+    let wispInkHex = avatar.inkColor ?? AvatarStyle.defaultWispInk(colorHex)
+    let wispInk = Color(hex: wispInkHex)
+    let wispEdge = AvatarMotion.bodyEdge(colorHex)
+    let isStill = frame.still || AvatarStyle.vibeConfig(avatar.vibe).still
+    let wisp = AvatarWisp.wispFrame(
+      variant: variant, seed: avatar.seed ?? 0, state: state, t: frame.t, still: isStill,
+      strokeStyle: strokeStyle, vibe: avatar.vibe, boopAge: frame.boopAge)
+
+    var scene = root
+    if wisp.shakeX != 0 { scene.translateBy(x: wisp.shakeX, y: 0) }
+
+    drawWispStrokes(scene, strokes: wisp.backStrokes, color: wispInk)
+
+    if coreStyle != .plain {
+      var coreCtx = scene
+      coreCtx.opacity = wisp.core.opacity
+      coreCtx.translateBy(x: wisp.core.cx, y: wisp.core.cy)
+      coreCtx.rotate(by: .degrees(wisp.core.rotation))
+      coreCtx.drawLayerIfTranslucent { layer in
+        switch coreStyle {
+        case .solid:
+          let ellipse = AvatarArt.ellipse(0, 0, wisp.core.rx, wisp.core.ry)
+          layer.fill(ellipse, with: .color(bodyColor))
+          if let wispEdge {
+            layer.stroke(
+              ellipse, with: .color(Color(hex: wispEdge)), style: StrokeStyle(lineWidth: 2.2))
+          }
+        case .soft:
+          var soft = layer
+          soft.scaleBy(x: wisp.core.rx * 1.18, y: wisp.core.ry * 1.18)
+          let gradient = Gradient(stops: [
+            .init(
+              color: Color(hex: AvatarStyle.deriveHighlightColor(colorHex)).opacity(0.98),
+              location: 0),
+            .init(color: bodyColor.opacity(0.88), location: 0.58),
+            .init(color: bodyColor.opacity(0), location: 1),
+          ])
+          soft.fill(
+            AvatarArt.unitCircle,
+            with: .radialGradient(
+              gradient, center: CGPoint(x: -0.16, y: -0.24), startRadius: 0, endRadius: 1.16))
+        case .ring:
+          let ellipse = AvatarArt.ellipse(0, 0, wisp.core.rx, wisp.core.ry)
+          layer.stroke(ellipse, with: .color(bodyColor), style: StrokeStyle(lineWidth: 4.5))
+        default:
+          break
+        }
+      }
+    }
+
+    if wispEyeStyle != .plain {
+      let wispEyeInk =
+        (coreStyle == .solid || coreStyle == .soft)
+        ? Color(hex: AvatarMotion.faceInk(colorHex)) : wispInk
+      let eyeSpacing = min(wisp.core.rx * 0.44, 10.5)
+      let wispEyeScale = min(wisp.core.rx / 24, 1) * wisp.eyeOffset.scale
+      let eyeBlink = max(wisp.eyeOffset.blink, 0.08)
+      for direction in [-1.0, 1.0] {
+        var eyeCtx = scene
+        eyeCtx.opacity = wisp.core.opacity
+        eyeCtx.translateBy(
+          x: wisp.core.cx + wisp.eyeOffset.x + direction * eyeSpacing,
+          y: wisp.core.cy + wisp.eyeOffset.y)
+        if wisp.eyeOffset.happy > 0.5 {
+          let s = wispEyeScale * 0.52
+          eyeCtx.scaleBy(x: s, y: s)
+          eyeCtx.stroke(AvatarArt.happyEye, with: .color(wispEyeInk), style: roundStroke(4.5))
+        } else {
+          eyeCtx.scaleBy(x: wispEyeScale, y: wispEyeScale * eyeBlink)
+          if wispEyeStyle == .dots {
+            eyeCtx.fill(AvatarArt.circle(0, 0, 3.4), with: .color(wispEyeInk))
+          } else if wispEyeStyle == .oval {
+            eyeCtx.fill(
+              Path(
+                roundedRect: CGRect(x: -3.4, y: -6.2, width: 6.8, height: 12.4), cornerRadius: 3.4,
+                style: .circular), with: .color(wispEyeInk))
+          } else if wispEyeStyle == .spark {
+            eyeCtx.scaleBy(x: 0.6, y: 0.6)
+            eyeCtx.fill(AvatarArt.spark, with: .color(wispEyeInk))
+          }
+        }
+      }
+    }
+
+    drawWispStrokes(scene, strokes: wisp.frontStrokes, color: wispInk)
+
+    if !wisp.sparks.isEmpty {
+      let dotSparkColor = wispEdge != nil ? wispInk : bodyColor
+      drawSparks(scene, sparks: wisp.sparks, starColor: wispInk, dotColor: dotSparkColor)
+    }
+
+    drawHeldProp(root)
+  }
+
+  private func drawGeometric(_ root: GraphicsContext) {
     let pose = frame.pose
     let face = frame.expression
     let bang = frame.morph.bang
     let symbolic = bang
     let colorHex = avatar.color ?? "#1084FE"
     let color = Color(hex: colorHex)
-    let eyes = avatar.eyes ?? .oval
-    let accessory = avatar.accessory ?? .plain
+    let rawEyes = avatar.eyes ?? .oval
+    let style: AvatarEyes = AvatarEyes.all.contains(rawEyes) ? rawEyes : .oval
+    let finish = avatar.finish ?? .flat
+    let pattern = avatar.pattern ?? .plain
+    let mouth = avatar.mouth ?? .plain
+    let headwear = avatar.effectiveHeadwear
+    let eyewear = avatar.effectiveEyewear
+    let flair = avatar.flair ?? .plain
+    let accentHex = avatar.accentColor ?? AvatarStyle.deriveAccentColor(colorHex)
+    let highlightHex = AvatarStyle.deriveHighlightColor(colorHex)
+    let shadowHex = AvatarStyle.deriveShadowColor(colorHex)
+    let accentColor = Color(hex: accentHex)
+    let highlightColor = Color(hex: highlightHex)
+    let shadowColor = Color(hex: shadowHex)
     let anchor = AvatarGeometry.face(for: avatar)
     let edge = AvatarMotion.bodyEdge(colorHex)
     let ink = Color(hex: AvatarMotion.faceInk(colorHex))
+    let eyeInk = Color(hex: avatar.eyeColor ?? AvatarMotion.faceInk(colorHex))
     let eyeScale = anchor.scale
     let eyeWidth = avatar.eyeWidth ?? 1
     let eyeHeight = avatar.eyeHeight ?? 1
+    let eyeSpacing = avatar.eyeSpacing ?? 1
     let rig = AvatarMotion.faceRig(
-      anchor, pose: pose, state: state, eyes: eyes, eyeWidth: eyeWidth, eyeSpacing: avatar.eyeSpacing ?? 1)
+      anchor, pose: pose, state: state, eyes: style, eyeWidth: eyeWidth, eyeSpacing: eyeSpacing)
     let fit = rig.fit
     let eyeY = rig.eyeY
-    let center = rig.center
     let open = max(face.open * pose.blink * eyeHeight * eyeScale, 0.04)
     // A pitched face rolls everything painted on it around the sphere.
     let roll = rig.roll
     // Dots replace pills outright; other eye styles shrink toward a dot instead.
-    let drawsPill = ![.spark, .visor, .round].contains(eyes)
+    let drawsPill = style == .oval
     let dotShrink = drawsPill ? 1 + 0.12 * face.dot : 1 - 0.3 * face.dot
     let pillHeight = 25 - 14 * face.dot
-    let round = StrokeStyle(lineWidth: 1, lineCap: .round, lineJoin: .round)
-    func stroke(_ width: Double) -> StrokeStyle {
-      var style = round
-      style.lineWidth = width
-      return style
-    }
+    let isStill = frame.still || AvatarStyle.vibeConfig(avatar.vibe).still
+    let flairData =
+      flair != .plain ? AvatarWisp.flairStrokes(flair, t: frame.clock, still: isStill) : nil
 
     let bodyOpacity = 1 - AvatarMotion.smoothstep(symbolic)
     if bodyOpacity > 0.001 {
@@ -1316,106 +1552,129 @@ struct AvatarArtwork {
               for run in front ? arc.front : arc.back {
                 var path = Path()
                 path.addLines(run)
-                context.stroke(path, with: .color(AvatarArt.trailColors[i]), style: stroke(3))
+                context.stroke(path, with: .color(AvatarArt.trailColors[i]), style: roundStroke(3))
               }
             }
           }
         }
         trails(front: false)
+        if let flairData, !flairData.back.isEmpty {
+          drawWispStrokes(layer, strokes: flairData.back, color: accentColor)
+        }
         // Nonzero filling leaves a hole, such as a mug's handle, wound against the outside open.
-        layer.fill(body, with: .color(bodyColor))
+        drawGeometricBodyFill(
+          layer, finish: finish, accentColor: accentColor, highlightColor: highlightColor,
+          shadowColor: shadowColor)
 
-        var faceLayer = layer
-        faceLayer.clip(to: body)
-        // The clip stays on the body while the painted face rolls beneath it.
-        faceLayer.translateBy(x: 0, y: anchor.cy + roll.y)
-        faceLayer.scaleBy(x: 1, y: roll.scale)
-        faceLayer.translateBy(x: 0, y: -anchor.cy)
-        for placed in roll.visible ? rig.eyes : [] {
-          let p = placed.projection
-          guard p.visible else { continue }
-          let side = -placed.direction
-          // Near eyes read a little larger as the face turns, and a pop of surprise grows both.
-          let grow = AvatarMotion.perspective(p.scale) * pose.eyeScale * dotShrink * fit
-          var eye = faceLayer
-          eye.translateBy(x: placed.x, y: eyeY)
-          if face.happy < 0.999 {
-            var shape = eye
-            shape.opacity = 1 - face.happy
-            let squint = 1 + (1 - min(face.open, 1)) * 0.4
-            let widthScale = p.scale * eyeWidth * eyeScale * grow * squint
-            shape.scaleBy(x: widthScale, y: open * grow)
-            if eyes == .spark {
-              shape.fill(AvatarArt.spark, with: .color(ink))
-            } else if eyes == .visor {
-              shape.fill(
-                Path(
-                  roundedRect: CGRect(x: -10, y: -4.5, width: 20, height: 9), cornerRadius: 4.5,
-                  style: .circular), with: .color(ink))
-            } else if eyes == .round {
-              shape.fill(AvatarArt.circle(0, 0, 7.5), with: .color(ink))
-            } else {
-              shape.rotate(by: .degrees(face.tilt * side))
-              shape.fill(
-                Path(
-                  roundedRect: CGRect(x: -5.5, y: -pillHeight / 2, width: 11, height: pillHeight),
-                  cornerRadius: 5.5,
-                  style: .circular), with: .color(ink))
+        var clippedBody = layer
+        clippedBody.clip(to: body)
+        if finish == .grain {
+          clippedBody.fill(AvatarArt.grainShadowA, with: .color(shadowColor.opacity(0.2)))
+          clippedBody.fill(AvatarArt.grainHighlight, with: .color(highlightColor.opacity(0.22)))
+          clippedBody.fill(AvatarArt.grainShadowB, with: .color(shadowColor.opacity(0.14)))
+        }
+        if finish == .soft3D {
+          clippedBody.stroke(
+            AvatarArt.soft3dHighlight, with: .color(highlightColor.opacity(0.38)),
+            style: roundStroke(4.5))
+        }
+        drawGeometricPattern(clippedBody, pattern: pattern, anchor: anchor, accentColor: accentColor)
+
+        if roll.visible {
+          var faceLayer = clippedBody
+          // The clip stays on the body while the painted face rolls beneath it.
+          faceLayer.translateBy(x: 0, y: anchor.cy + roll.y)
+          faceLayer.scaleBy(x: 1, y: roll.scale)
+          faceLayer.translateBy(x: 0, y: -anchor.cy)
+
+          if pattern == .blush {
+            let cheekSpread = (anchor.spacing / 2) * eyeSpacing * fit + 7 * eyeScale * fit
+            let reach = anchor.radius / AvatarMotion.faceRadius
+            let blushColor = Color(hex: "#FF7A9E").opacity(0.4)
+            for direction in [-1.0, 1.0] {
+              let p = AvatarMotion.project(
+                direction * cheekSpread + pose.gazeX * 3.5 * reach, yaw: pose.yaw,
+                radius: anchor.radius)
+              guard p.visible else { continue }
+              faceLayer.fill(
+                AvatarArt.ellipse(
+                  anchor.cx + p.x, eyeY + 11 * eyeScale * fit,
+                  7.5 * eyeScale * p.scale * fit, 4.6 * eyeScale * fit),
+                with: .color(blushColor))
             }
           }
-          if face.happy > 0.01 {
-            var arc = eye
-            arc.opacity = face.happy
-            arc.scaleBy(x: p.scale * eyeWidth * eyeScale * fit, y: eyeScale * fit)
-            arc.stroke(AvatarArt.happyEye, with: .color(ink), style: stroke(4.5))
+
+          if style != .none {
+            for placed in rig.eyes {
+              let p = placed.projection
+              guard p.visible else { continue }
+              let side = style == .cyclops ? 1.0 : -placed.direction
+              // Near eyes read a little larger as the face turns, and a pop of surprise grows both.
+              let grow = AvatarMotion.perspective(p.scale) * pose.eyeScale * dotShrink * fit
+              var eye = faceLayer
+              eye.translateBy(x: placed.x, y: eyeY)
+              if face.happy < 0.999 {
+                var shape = eye
+                shape.opacity = 1 - face.happy
+                let squint = 1 + (1 - min(face.open, 1)) * 0.4
+                let widthScale = p.scale * eyeWidth * eyeScale * grow * squint
+                shape.scaleBy(x: widthScale, y: open * grow)
+                drawGeometricEyeShape(
+                  shape, style: style, side: side, face: face, pillHeight: pillHeight,
+                  eyeInk: eyeInk)
+              }
+              if face.happy > 0.01 {
+                var arc = eye
+                arc.opacity = face.happy
+                let happyBoost = style == .cyclops ? 1.35 : 1.0
+                arc.scaleBy(
+                  x: p.scale * eyeWidth * eyeScale * fit * happyBoost,
+                  y: eyeScale * fit * happyBoost)
+                arc.stroke(AvatarArt.happyEye, with: .color(eyeInk), style: roundStroke(4.5))
+              }
+            }
           }
-          if accessory == .glasses {
-            eye.stroke(
-              AvatarArt.ellipse(0, 0, 12.5 * eyeScale * p.scale * fit, 12.5 * eyeScale * fit),
-              with: .color(ink), lineWidth: 2.5)
-          }
+
+          drawGeometricMouth(
+            faceLayer, mouth: mouth, style: style, rig: rig, eyeScale: eyeScale, fit: fit,
+            face: face, pose: pose, eyeInk: eyeInk)
+          drawGeometricEyewear(
+            faceLayer, eyewear: eyewear, style: style, rig: rig, eyeScale: eyeScale, fit: fit,
+            ink: ink)
         }
-        if accessory == .glasses && center.visible && roll.visible {
-          var bridge = Path()
-          bridge.move(to: CGPoint(x: rig.centerX - 4 * center.scale, y: eyeY - 2))
-          bridge.addQuadCurve(
-            to: CGPoint(x: rig.centerX + 4 * center.scale, y: eyeY - 2),
-            control: CGPoint(x: rig.centerX, y: eyeY - 5))
-          faceLayer.stroke(bridge, with: .color(ink), style: stroke(2.5))
-        }
-        if let edge {
+
+        if finish == .ink {
+          layer.stroke(
+            body, with: .color(Color(hex: AvatarStyle.defaultWispInk(colorHex))),
+            style: StrokeStyle(lineWidth: 3.2, lineJoin: .round))
+        } else if let edge {
           layer.stroke(body, with: .color(Color(hex: edge)), style: StrokeStyle(lineWidth: 2.2))
         }
-        if accessory == .hat {
-          var hat = layer
-          hat.translateBy(x: rig.hatX, y: rig.hatY)
-          hat.scaleBy(x: rig.hatScale, y: rig.hatScale)
-          hat.fill(AvatarArt.hatCrown, with: .color(Color(hex: "#3a2f28")))
-          hat.fill(AvatarArt.hatBand, with: .color(Color(hex: "#b48156")))
-          hat.fill(AvatarArt.hatBrim, with: .color(Color(hex: "#302925")))
+
+        if headwear != .plain {
+          drawGeometricHeadwear(
+            layer, headwear: headwear, rig: rig, accentColor: accentColor,
+            highlightColor: highlightColor, shadowColor: shadowColor)
         }
         if size >= 40 && pose.ticks > 0.01 {
           var marks = layer
           marks.opacity = min(pose.ticks, 1)
           marks.stroke(
-            AvatarMotion.tickPath(level: pose.ticks, side: pose.tickSide, top: anchor.top), with: .color(bodyColor),
-            style: stroke(4.2))
+            AvatarMotion.tickPath(level: pose.ticks, side: pose.tickSide, top: anchor.top),
+            with: .color(bodyColor), style: roundStroke(4.2))
+        }
+        if let flairData {
+          if !flairData.front.isEmpty {
+            drawWispStrokes(layer, strokes: flairData.front, color: accentColor)
+          }
+          if !flairData.sparks.isEmpty {
+            drawSparks(layer, sparks: flairData.sparks, starColor: accentColor, dotColor: accentColor)
+          }
         }
         trails(front: true)
       }
     }
-    // A held prop pops in when Hermes starts a new kind of tool. It sits outside the body's
-    // transform, so the avatar sways and looks at it while the prop keeps its own motion.
-    if let prop = frame.prop {
-      var held = root
-      held.opacity = AvatarMotion.smoothstep(frame.propAge / 0.2)
-      if held.opacity > 0.001 {
-        held.drawLayerIfTranslucent { context in
-          AvatarPropArt.draw(
-            context, prop: prop, t: frame.clock, grow: AvatarMotion.popIn(frame.propAge / 0.4))
-        }
-      }
-    }
+    drawHeldProp(root)
     if bang > 0.01 {
       var symbol = root
       symbol.opacity = AvatarMotion.smoothstep(bang)
@@ -1428,9 +1687,291 @@ struct AvatarArtwork {
       symbol.drawLayerIfTranslucent { context in
         for mark in [AvatarArt.bang, AvatarArt.circle(50, 79, 7.5)] {
           context.fill(mark, with: .color(color))
-          if let edge { context.stroke(mark, with: .color(Color(hex: edge)), style: StrokeStyle(lineWidth: 2.2)) }
+          if let edge {
+            context.stroke(mark, with: .color(Color(hex: edge)), style: StrokeStyle(lineWidth: 2.2))
+          }
         }
       }
+    }
+  }
+
+  private func drawGeometricBodyFill(
+    _ layer: GraphicsContext, finish: AvatarFinish, accentColor: Color, highlightColor: Color,
+    shadowColor: Color
+  ) {
+    switch finish {
+    case .duotone:
+      let bounds = body.boundingRect
+      layer.fill(
+        body,
+        with: .linearGradient(
+          Gradient(colors: [bodyColor, accentColor]),
+          startPoint: CGPoint(x: bounds.minX, y: bounds.minY),
+          endPoint: CGPoint(x: bounds.maxX, y: bounds.maxY)))
+    case .soft3D:
+      let bounds = body.boundingRect
+      let center = CGPoint(x: bounds.minX + bounds.width * 0.34, y: bounds.minY + bounds.height * 0.28)
+      let radius = max(bounds.width, bounds.height) * 0.72
+      layer.fill(
+        body,
+        with: .radialGradient(
+          Gradient(stops: [
+            .init(color: highlightColor, location: 0),
+            .init(color: bodyColor, location: 0.56),
+            .init(color: shadowColor, location: 1),
+          ]),
+          center: center, startRadius: 0, endRadius: radius))
+    default:
+      layer.fill(body, with: .color(bodyColor))
+    }
+  }
+
+  private func drawGeometricPattern(
+    _ context: GraphicsContext, pattern: AvatarPattern, anchor: AvatarCatalog.Face,
+    accentColor: Color
+  ) {
+    switch pattern {
+    case .belly:
+      context.fill(
+        AvatarArt.ellipse(anchor.cx, 80, 28, 22), with: .color(accentColor.opacity(0.55)))
+    case .stripes:
+      let fill = GraphicsContext.Shading.color(accentColor.opacity(0.42))
+      for y in [24.0, 48.0, 72.0] {
+        context.fill(
+          Path(
+            roundedRect: CGRect(x: -4, y: y, width: 108, height: 9), cornerRadius: 4.5,
+            style: .circular), with: fill)
+      }
+    case .spots:
+      let fill = GraphicsContext.Shading.color(accentColor.opacity(0.48))
+      for spot in [(22.0, 26.0, 7.5), (78.0, 28.0, 6.0), (18.0, 68.0, 8.5), (82.0, 70.0, 7.0), (52.0, 84.0, 6.5)] {
+        context.fill(AvatarArt.circle(spot.0, spot.1, spot.2), with: fill)
+      }
+    case .split:
+      context.fill(AvatarArt.patternSplit, with: .color(accentColor.opacity(0.65)))
+    default:
+      break
+    }
+  }
+
+  private func drawGeometricEyeShape(
+    _ shape: GraphicsContext, style: AvatarEyes, side: Double, face: AvatarMotion.Expression,
+    pillHeight: Double, eyeInk: Color
+  ) {
+    switch style {
+    case .spark:
+      shape.fill(AvatarArt.spark, with: .color(eyeInk))
+    case .visor:
+      shape.fill(
+        Path(
+          roundedRect: CGRect(x: -10, y: -4.5, width: 20, height: 9), cornerRadius: 4.5,
+          style: .circular), with: .color(eyeInk))
+    case .round:
+      shape.fill(AvatarArt.circle(0, 0, 7.5), with: .color(eyeInk))
+    case .dots:
+      shape.fill(AvatarArt.circle(0, 0, 4.2), with: .color(eyeInk))
+    case .sleepy:
+      shape.fill(AvatarArt.sleepyEyeLower, with: .color(eyeInk))
+      shape.stroke(AvatarArt.sleepyEyeLid, with: .color(eyeInk), style: roundStroke(2.8))
+    case .cat:
+      var catCtx = shape
+      if side < 0 { catCtx.scaleBy(x: -1, y: 1) }
+      catCtx.fill(AvatarArt.catEye, with: .color(eyeInk))
+    case .pixel:
+      shape.fill(
+        Path(
+          roundedRect: CGRect(x: -5.5, y: -6.5, width: 11, height: 13), cornerRadius: 1,
+          style: .circular), with: .color(eyeInk))
+      shape.fill(Path(CGRect(x: -3, y: -4, width: 3, height: 3)), with: .color(bodyColor))
+    case .cyclops:
+      shape.fill(AvatarArt.circle(0, 0, 13.5), with: .color(eyeInk))
+      shape.fill(AvatarArt.circle(0, 0, 7.2), with: .color(bodyColor))
+      shape.fill(AvatarArt.circle(0, 0, 4.2), with: .color(eyeInk))
+      shape.fill(AvatarArt.circle(-2.4, -2.4, 1.8), with: .color(bodyColor))
+    default:
+      var ovalCtx = shape
+      ovalCtx.rotate(by: .degrees(face.tilt * side))
+      ovalCtx.fill(
+        Path(
+          roundedRect: CGRect(x: -5.5, y: -pillHeight / 2, width: 11, height: pillHeight),
+          cornerRadius: 5.5, style: .circular), with: .color(eyeInk))
+    }
+  }
+
+  private func drawGeometricMouth(
+    _ faceLayer: GraphicsContext, mouth: AvatarMouth, style: AvatarEyes, rig: AvatarMotion.FaceRig,
+    eyeScale: Double, fit: Double, face: AvatarMotion.Expression, pose: AvatarMotion.Pose,
+    eyeInk: Color
+  ) {
+    guard mouth != .plain, rig.center.visible else { return }
+    let mouthY = rig.eyeY + (style == .cyclops ? 18 : 13.5) * eyeScale * fit
+    let smileBoost = 1 + 0.14 * face.happy + 0.12 * (pose.eyeScale - 1)
+    var mouthCtx = faceLayer
+    mouthCtx.translateBy(x: rig.centerX, y: mouthY)
+    mouthCtx.scaleBy(x: rig.center.scale * eyeScale * fit, y: eyeScale * fit)
+    switch mouth {
+    case .smile:
+      mouthCtx.scaleBy(x: smileBoost, y: smileBoost)
+      mouthCtx.stroke(AvatarArt.mouthSmile, with: .color(eyeInk), style: roundStroke(2.8))
+    case .cat:
+      mouthCtx.scaleBy(x: smileBoost, y: smileBoost)
+      mouthCtx.stroke(AvatarArt.mouthCat, with: .color(eyeInk), style: roundStroke(2.6))
+    case .o:
+      mouthCtx.fill(
+        AvatarArt.ellipse(0, 0, 3.6 * smileBoost, 4.6 * smileBoost), with: .color(eyeInk))
+    case .mustache:
+      mouthCtx.scaleBy(x: smileBoost, y: 1)
+      mouthCtx.fill(AvatarArt.mouthMustache, with: .color(eyeInk))
+    default:
+      break
+    }
+  }
+
+  private func drawGeometricEyewear(
+    _ faceLayer: GraphicsContext, eyewear: AvatarEyewear, style: AvatarEyes,
+    rig: AvatarMotion.FaceRig, eyeScale: Double, fit: Double, ink: Color
+  ) {
+    guard eyewear != .plain else { return }
+    let lensScale = style == .cyclops ? eyeScale * fit * 1.25 : eyeScale * fit
+    let targets =
+      eyewear == .monocle && style != .cyclops ? rig.eyes.filter { $0.direction > 0 } : rig.eyes
+    for placed in targets {
+      let p = placed.projection
+      guard p.visible else { continue }
+      var lensCtx = faceLayer
+      lensCtx.translateBy(x: placed.x, y: rig.eyeY)
+      switch eyewear {
+      case .glasses:
+        lensCtx.stroke(
+          AvatarArt.ellipse(0, 0, 12.5 * lensScale * p.scale, 12.5 * lensScale),
+          with: .color(ink), lineWidth: 2.5)
+      case .shades:
+        lensCtx.scaleBy(x: p.scale * lensScale, y: lensScale)
+        lensCtx.fill(AvatarArt.shadesLens, with: .color(Color(hex: "#1F2329")))
+        lensCtx.stroke(
+          AvatarArt.shadesLens, with: .color(Color(hex: "#14171C")),
+          style: StrokeStyle(lineWidth: 2))
+        lensCtx.stroke(
+          AvatarArt.shadesGlint, with: .color(.white.opacity(0.38)), style: roundStroke(1.6))
+      case .monocle:
+        let ring = AvatarArt.ellipse(0, 0, 13 * lensScale * p.scale, 13 * lensScale)
+        lensCtx.fill(ring, with: .color(Color(hex: "#FFF8DC").opacity(0.18)))
+        lensCtx.stroke(
+          ring, with: .color(Color(hex: "#E0A82E")), style: StrokeStyle(lineWidth: 2.6))
+        var chainCtx = lensCtx
+        chainCtx.scaleBy(x: p.scale * lensScale, y: lensScale)
+        chainCtx.stroke(
+          AvatarArt.monocleChain, with: .color(Color(hex: "#E0A82E")), style: roundStroke(1.8))
+      case .starGlasses:
+        lensCtx.scaleBy(x: p.scale * lensScale, y: lensScale)
+        lensCtx.fill(AvatarArt.starLens, with: .color(Color(hex: "#FFE45E").opacity(0.22)))
+        lensCtx.stroke(
+          AvatarArt.starLens, with: .color(Color(hex: "#F5B82E")),
+          style: StrokeStyle(lineWidth: 2.2, lineJoin: .round))
+      default:
+        break
+      }
+    }
+    guard style != .cyclops, rig.center.visible else { return }
+    let cx = rig.centerX
+    let cs = rig.center.scale
+    let eyeY = rig.eyeY
+    switch eyewear {
+    case .glasses:
+      var bridge = Path()
+      bridge.move(to: CGPoint(x: cx - 4 * cs, y: eyeY - 2))
+      bridge.addQuadCurve(
+        to: CGPoint(x: cx + 4 * cs, y: eyeY - 2), control: CGPoint(x: cx, y: eyeY - 5))
+      faceLayer.stroke(bridge, with: .color(ink), style: roundStroke(2.5))
+    case .shades:
+      var bridge = Path()
+      bridge.move(to: CGPoint(x: cx - 6 * cs, y: eyeY - 5 * lensScale))
+      bridge.addLine(to: CGPoint(x: cx + 6 * cs, y: eyeY - 5 * lensScale))
+      faceLayer.stroke(bridge, with: .color(Color(hex: "#14171C")), style: roundStroke(3.2))
+    case .starGlasses:
+      var bridge = Path()
+      bridge.move(to: CGPoint(x: cx - 5 * cs, y: eyeY - 2))
+      bridge.addQuadCurve(
+        to: CGPoint(x: cx + 5 * cs, y: eyeY - 2), control: CGPoint(x: cx, y: eyeY - 5))
+      faceLayer.stroke(bridge, with: .color(Color(hex: "#F5B82E")), style: roundStroke(2.4))
+    default:
+      break
+    }
+  }
+
+  private func drawGeometricHeadwear(
+    _ layer: GraphicsContext, headwear: AvatarHeadwear, rig: AvatarMotion.FaceRig,
+    accentColor: Color, highlightColor: Color, shadowColor: Color
+  ) {
+    var hat = layer
+    hat.translateBy(x: rig.hatX, y: rig.hatY)
+    hat.scaleBy(x: rig.hatScale, y: rig.hatScale)
+    switch headwear {
+    case .hat:
+      hat.fill(AvatarArt.hatCrown, with: .color(Color(hex: "#3a2f28")))
+      hat.fill(AvatarArt.hatBand, with: .color(Color(hex: "#b48156")))
+      hat.fill(AvatarArt.hatBrim, with: .color(Color(hex: "#302925")))
+    case .beanie:
+      hat.fill(AvatarArt.circle(0, -25, 5.5), with: .color(accentColor))
+      hat.fill(AvatarArt.beanieDome, with: .color(accentColor))
+      hat.fill(AvatarArt.beanieCuff, with: .color(shadowColor))
+      hat.stroke(
+        AvatarArt.beanieRibs, with: .color(highlightColor.opacity(0.6)), style: roundStroke(1.6))
+    case .crown:
+      hat.fill(AvatarArt.crownBody, with: .color(Color(hex: "#F4B942")))
+      hat.stroke(
+        AvatarArt.crownBody, with: .color(Color(hex: "#C58B1B")),
+        style: StrokeStyle(lineWidth: 1.6, lineJoin: .round))
+      hat.fill(AvatarArt.crownBand, with: .color(Color(hex: "#E09F24")))
+      hat.fill(AvatarArt.circle(0, -10, 2.6), with: .color(accentColor))
+      hat.fill(AvatarArt.circle(-11, -6, 1.8), with: .color(Color(hex: "#FFF4C8")))
+      hat.fill(AvatarArt.circle(11, -6, 1.8), with: .color(Color(hex: "#FFF4C8")))
+    case .headphones:
+      hat.stroke(
+        AvatarArt.headphonesOuterBand, with: .color(Color(hex: "#34383F")),
+        style: roundStroke(5.5))
+      hat.stroke(AvatarArt.headphonesInnerBand, with: .color(accentColor), style: roundStroke(2.2))
+      hat.fill(
+        Path(
+          roundedRect: CGRect(x: -41, y: 18, width: 11, height: 22), cornerRadius: 5.5,
+          style: .circular), with: .color(Color(hex: "#2A2D33")))
+      hat.fill(
+        Path(
+          roundedRect: CGRect(x: -39, y: 21, width: 4, height: 16), cornerRadius: 2,
+          style: .circular), with: .color(accentColor))
+      hat.fill(
+        Path(
+          roundedRect: CGRect(x: 30, y: 18, width: 11, height: 22), cornerRadius: 5.5,
+          style: .circular), with: .color(Color(hex: "#2A2D33")))
+      hat.fill(
+        Path(
+          roundedRect: CGRect(x: 35, y: 21, width: 4, height: 16), cornerRadius: 2,
+          style: .circular), with: .color(accentColor))
+    case .sprout:
+      hat.stroke(
+        AvatarArt.sproutStem, with: .color(Color(hex: "#3B8C52")), style: roundStroke(3.2))
+      hat.fill(AvatarArt.sproutLeafLeft, with: .color(Color(hex: "#52B76A")))
+      hat.fill(AvatarArt.sproutLeafRight, with: .color(Color(hex: "#6BCB77")))
+    case .halo:
+      let halo = AvatarArt.ellipse(0, -19, 22, 6.2)
+      hat.stroke(halo, with: .color(Color(hex: "#F7C948")), style: StrokeStyle(lineWidth: 4))
+      hat.stroke(
+        halo, with: .color(Color(hex: "#FFF4C2").opacity(0.85)),
+        style: StrokeStyle(lineWidth: 1.4))
+    case .antenna:
+      hat.fill(AvatarArt.antennaBase, with: .color(Color(hex: "#4A5260")))
+      hat.stroke(
+        AvatarArt.antennaStem, with: .color(Color(hex: "#4A5260")), style: roundStroke(3))
+      let bulb = AvatarArt.circle(0, -22, 5)
+      hat.fill(bulb, with: .color(Color(hex: "#FFCE45")))
+      hat.stroke(bulb, with: .color(Color(hex: "#4A5260")), style: StrokeStyle(lineWidth: 1.6))
+      hat.fill(AvatarArt.circle(-1.5, -23.5, 1.4), with: .color(Color(hex: "#FFFDF5")))
+    case .bow:
+      hat.fill(AvatarArt.bowLeft, with: .color(Color(hex: "#FF5D8F")))
+      hat.fill(AvatarArt.bowRight, with: .color(Color(hex: "#FF5D8F")))
+      hat.fill(AvatarArt.circle(0, -5, 4.5), with: .color(Color(hex: "#E03E72")))
+    default:
+      break
     }
   }
 }
@@ -1473,6 +2014,8 @@ struct AvatarView: View {
   /// A tool to hold while working, such as a magnifying glass during a search. Portraits and
   /// other states ignore it, as on the web.
   var prop: AvatarProp?
+  /// When true, tapping a non-portrait avatar triggers a playful elastic boop and light haptic.
+  var interactive: Bool
   @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
   @Environment(\.scenePhase) private var scenePhase
   @Environment(\.colorScheme) private var scheme
@@ -1481,6 +2024,7 @@ struct AvatarView: View {
   @State private var morphAt = Date.distantPast
   @State private var colorFrom: String?
   @State private var colorAt = Date.distantPast
+  @State private var boopAt: Date?
   @State private var visible = true
   @State private var settling = true
   /// Whether this idle avatar drew its last frame with nothing but slow loops ahead of it.
@@ -1497,7 +2041,8 @@ struct AvatarView: View {
 
   init(
     avatar: AvatarConfig = AvatarConfig(), state: ActivityState = .idle, size: CGFloat = 48,
-    name: String? = nil, botId: String? = nil, forceReducedMotion: Bool = false, prop: AvatarProp? = nil
+    name: String? = nil, botId: String? = nil, forceReducedMotion: Bool = false,
+    prop: AvatarProp? = nil, interactive: Bool = false
   ) {
     self.avatar = avatar
     self.state = state
@@ -1507,6 +2052,7 @@ struct AvatarView: View {
     self.botId = botId
     self.forceReducedMotion = forceReducedMotion
     self.prop = prop
+    self.interactive = interactive
     _snapshot = State(initialValue: .entering(state, at: Date()))
     // An avatar that never moves has no entry to settle.
     _settling = State(initialValue: !forceReducedMotion)
@@ -1514,6 +2060,7 @@ struct AvatarView: View {
 
   private var reduceMotion: Bool { systemReduceMotion || forceReducedMotion }
   private var portrait: Bool { avatar.mode == .portrait }
+  private var vibeStill: Bool { !portrait && AvatarStyle.vibeConfig(avatar.vibe).still }
   private var heldProp: AvatarProp? { portrait ? nil : prop }
   /// Who the conductor sees: the conductor keeps different bots from gesturing alike.
   private var owner: String { AvatarView.motionOwner(botId: botId, name: botName, instance: instance) }
@@ -1535,10 +2082,23 @@ struct AvatarView: View {
         now: date.timeIntervalSinceReferenceDate)
   }
   private var geometry: AvatarShape { avatar.drawnShape }
-  private var colorHex: String { avatar.color ?? "#1084FE" }
+  private var colorHex: String { avatar.color ?? (avatar.mode == .wisp ? "#D96B43" : "#1084FE") }
   private var frozen: Bool { AvatarMotion.frozenStates.contains(state) }
   private func still(_ state: ActivityState) -> Bool {
-    reduceMotion || !visible || portrait || AvatarMotion.frozenStates.contains(state)
+    reduceMotion || !visible || portrait || vibeStill || AvatarMotion.frozenStates.contains(state)
+  }
+  private func boopAge(at date: Date, isStill: Bool) -> Double? {
+    guard !isStill, let boopAt else { return nil }
+    let age = date.timeIntervalSince(boopAt)
+    return age >= 0 && age < 0.7 ? age : nil
+  }
+  private func triggerBoop() {
+    guard interactive, !portrait, !still(state) else { return }
+    boopAt = Date()
+    changes += 1
+    if !reduceMotion {
+      UIImpactFeedbackGenerator(style: .light).impactOccurred()
+    }
   }
   /// A lost connection is the app's state, said once by the connection notice: its assistants
   /// only dim, without a badge, as on the web.
@@ -1559,22 +2119,24 @@ struct AvatarView: View {
   }
 
   var body: some View {
-    ZStack(alignment: .bottomTrailing) {
-      if portrait { portraitView } else { drawing }
-      if showsBadge {
-        // Frozen states arrive without the pop, matching their stillness.
-        badge.id(state).transition(
-          reduceMotion || frozen ? .identity : .scale(scale: 0.3).combined(with: .opacity))
+    boopInteraction(
+      ZStack(alignment: .bottomTrailing) {
+        if portrait { portraitView } else { drawing }
+        if showsBadge {
+          // Frozen states arrive without the pop, matching their stillness.
+          badge.id(state).transition(
+            reduceMotion || frozen ? .identity : .scale(scale: 0.3).combined(with: .opacity))
+        }
       }
-    }
-    .frame(width: size, height: size)
-    .animation(
-      reduceMotion ? nil : .spring(response: 0.36, dampingFraction: 0.55), value: state)
-    .saturation(Self.dim(state).saturation).opacity(Self.dim(state).opacity)
-    // Losing and regaining the connection eases in and out over 400 ms, as the web's filter does.
-    .animation(reduceMotion ? nil : .timingCurve(0.22, 1, 0.36, 1, duration: 0.4), value: state == .disconnected)
-    .accessibilityElement(children: .ignore).accessibilityAddTraits(.isImage)
-    .accessibilityLabel("\(name): \(state.label)")
+      .frame(width: size, height: size)
+      .animation(
+        reduceMotion ? nil : .spring(response: 0.36, dampingFraction: 0.55), value: state)
+      .saturation(Self.dim(state).saturation).opacity(Self.dim(state).opacity)
+      // Losing and regaining the connection eases in and out over 400 ms, as the web's filter does.
+      .animation(reduceMotion ? nil : .timingCurve(0.22, 1, 0.36, 1, duration: 0.4), value: state == .disconnected)
+      .accessibilityElement(children: .ignore)
+      .accessibilityLabel("\(name): \(state.label)")
+    )
     .onAppear { visible = true }
     .onDisappear { visible = false }
     .onChange(of: state) { old, new in
@@ -1596,6 +2158,7 @@ struct AvatarView: View {
       colorAt = Date()
       changes += 1
     }
+    .onChange(of: avatar.vibe) { changes += 1 }
     .task(id: changes) {
       // An avatar that never moves has nothing to settle until something about it changes.
       if forceReducedMotion && changes == 0 { return }
@@ -1606,21 +2169,44 @@ struct AvatarView: View {
     }
   }
 
+  /// Attaches tap-to-boop and button accessibility traits only when `interactive` and not a
+  /// portrait, leaving all other avatars as plain images with no gesture recognizer overhead.
+  @ViewBuilder private func boopInteraction<V: View>(_ content: V) -> some View {
+    if interactive && !portrait {
+      content
+        .contentShape(Rectangle())
+        .onTapGesture { triggerBoop() }
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction { triggerBoop() }
+    } else {
+      content
+        .accessibilityAddTraits(.isImage)
+    }
+  }
+
   private var drawing: some View {
     let paused = AvatarMotion.timelinePaused(
-      state, reduceMotion: reduceMotion, visible: visible, active: scenePhase == .active,
-      settling: settling)
+      state, reduceMotion: reduceMotion || vibeStill, visible: visible,
+      active: scenePhase == .active, settling: settling)
     let interval = AvatarMotion.frameInterval(
-      size: Double(size), lowPower: power.enabled, quiet: idleQuiet && state == .idle && !settling)
+      size: Double(size), lowPower: power.enabled,
+      quiet: avatar.mode != .wisp && idleQuiet && state == .idle && !settling)
     return TimelineView(.animation(minimumInterval: interval, paused: paused)) { timeline in
       let date = paused ? Date() : timeline.date
       let isStill = still(state)
       let current = cue(snapshot, still: isStill, at: date)
+      let currentBoopAge = boopAge(at: date, isStill: isStill)
       let frame = AvatarMotion.frame(
-        snapshot, at: date, still: isStill, prop: heldProp, propSince: propSince, cue: current)
+        snapshot, at: date, still: isStill, prop: heldProp, propSince: propSince, cue: current,
+        vibe: avatar.vibe, boopAge: currentBoopAge)
       // Judged over the wait for the next slow frame, with room for that frame to run late.
-      let quiet = state == .idle && !settling
-        && current.map { AvatarMotion.idleQuietAt(frame.t, $0.plan, ahead: AvatarMotion.idleFrame + 0.02) } == true
+      let quiet: Bool = {
+        guard avatar.mode != .wisp, state == .idle, !settling, currentBoopAge == nil,
+          var plan = current?.plan
+        else { return false }
+        plan.tempo = AvatarMotion.vibeTempo(plan.tempo, vibe: avatar.vibe)
+        return AvatarMotion.idleQuietAt(frame.t, plan, ahead: AvatarMotion.idleFrame + 0.02)
+      }()
       let artwork = AvatarArtwork(
         avatar: avatar, state: state, frame: frame,
         body: bodyPath(at: date), bodyColor: bodyColor(at: date),
@@ -1651,7 +2237,9 @@ struct AvatarView: View {
     AvatarGeometry.body(geometry, from: morphFrom, progress: morphProgress(date))
   }
   private var changeAnimates: Bool {
-    Self.animatesChange(state: state, reduceMotion: reduceMotion, visible: visible, active: scenePhase == .active)
+    Self.animatesChange(
+      state: state, reduceMotion: reduceMotion || vibeStill, visible: visible,
+      active: scenePhase == .active)
   }
   /// Whether a new shape or color moves into place: only while frames will come to carry it. A
   /// frozen, hidden or reduced-motion avatar draws only when something changes, so a morph it began

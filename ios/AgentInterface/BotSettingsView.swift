@@ -125,9 +125,14 @@ struct BotSettingsView: View {
   @State var initialized = false
   @State var detailState: DetailLoadState = .idle
   @State var avatar = AvatarConfig()
-  @State var lastDrawn = AvatarConfig()
+  @State var lastGeometric = AvatarConfig()
+  @State var lastWisp = AvatarConfig.wisp(
+    variant: .loop, color: "#D97757", strokeStyle: .tapered, coreStyle: .solid,
+    seed: 12, eyes: .plain, vibe: .lively)
   @State var lastPortrait: AvatarConfig?
   @State var previewState: ActivityState = .idle
+  @State var previewProp: AvatarProp? = nil
+  @State var selectedShapeGroup: String = AvatarCatalog.groups.first?.id ?? "classic"
   @State var path: [SettingsRoute] = []
   /// A page change normally clears the last message; creation's avatar failure keeps its own.
   @State var keepMessages = false
@@ -174,10 +179,15 @@ struct BotSettingsView: View {
       if keepMessages { keepMessages = false } else { error = nil; notice = nil }
     }
     .interactiveDismissDisabled(dirty || busy || memorySaving)
-    .onChange(of: avatar) { _, value in
-      if value.mode != .portrait {
-        lastDrawn = value
-      } else if !(value.src ?? "").isEmpty {
+    .onChange(of: avatar) { oldValue, value in
+      if value.mode == .geometric {
+        lastGeometric = value
+        if oldValue.mode != .geometric || oldValue.shape != value.shape {
+          selectedShapeGroup = Self.shapeGroupId(for: value.shape ?? .blob)
+        }
+      } else if value.mode == .wisp {
+        lastWisp = value
+      } else if value.mode == .portrait && !(value.src ?? "").isEmpty {
         lastPortrait = value
       }
     }
@@ -254,7 +264,14 @@ struct BotSettingsView: View {
         savedForm = form
         avatar = bot?.avatar ?? AvatarConfig()
         savedAvatar = avatar
-        if avatar.mode != .portrait { lastDrawn = avatar } else { lastPortrait = avatar }
+        if avatar.mode == .geometric {
+          lastGeometric = avatar
+          selectedShapeGroup = Self.shapeGroupId(for: avatar.shape ?? .blob)
+        } else if avatar.mode == .wisp {
+          lastWisp = avatar
+        } else if avatar.mode == .portrait && !(avatar.src ?? "").isEmpty {
+          lastPortrait = avatar
+        }
       }
   }
 

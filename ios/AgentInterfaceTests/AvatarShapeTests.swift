@@ -341,6 +341,115 @@ final class AvatarShapeTests: XCTestCase {
     XCTAssertGreaterThan(saturated.fill, 0)
     XCTAssertEqual(saturated.edge, 0, "A saturated mark has no outline")
   }
+
+  func testWispAvatarRoundTripsWithoutGeometricOrPortraitFields() throws {
+    let wisp = AvatarConfig.wisp(
+      variant: .orbit, color: "#5B6CFF", inkColor: "#FAF8F2", strokeStyle: .tapered,
+      coreStyle: .soft, seed: 42, eyes: .spark, vibe: .calm)
+    let encoded = try JSONEncoder().encode(wisp)
+    let object = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+    XCTAssertEqual(object["mode"] as? String, "wisp")
+    XCTAssertEqual(object["variant"] as? String, "orbit")
+    XCTAssertEqual(object["color"] as? String, "#5B6CFF")
+    XCTAssertEqual(object["inkColor"] as? String, "#FAF8F2")
+    XCTAssertEqual(object["strokeStyle"] as? String, "tapered")
+    XCTAssertEqual(object["coreStyle"] as? String, "soft")
+    XCTAssertEqual(object["seed"] as? Int, 42)
+    XCTAssertEqual(object["eyes"] as? String, "spark")
+    XCTAssertEqual(object["vibe"] as? String, "calm")
+    for forbidden in [
+      "shape", "accessory", "eyeWidth", "eyeHeight", "eyeSpacing", "src", "origin",
+      "finish", "accentColor", "pattern", "mouth", "eyeColor", "headwear", "eyewear", "flair",
+    ] {
+      XCTAssertNil(object[forbidden], "Wisp payload must omit \(forbidden)")
+    }
+    let decoded = try JSONDecoder().decode(AvatarConfig.self, from: encoded)
+    XCTAssertEqual(decoded, wisp)
+    XCTAssertEqual(decoded.effectiveWispEyes, .spark)
+
+    // Switching a geometric avatar with geometric-only eyes (e.g. visor) to wisp omits invalid wisp eyes.
+    var switched = AvatarConfig(shape: .rocket, color: "#1084FE", eyes: .visor, accessory: .hat)
+    switched.mode = .wisp
+    let switchedObject = try XCTUnwrap(
+      JSONSerialization.jsonObject(with: JSONEncoder().encode(switched)) as? [String: Any])
+    XCTAssertEqual(switchedObject["mode"] as? String, "wisp")
+    XCTAssertEqual(switchedObject["variant"] as? String, "loop")
+    XCTAssertNil(switchedObject["eyes"])
+    XCTAssertNil(switchedObject["shape"])
+    XCTAssertNil(switchedObject["accessory"])
+  }
+
+  func testEnrichedGeometricAvatarRoundTripsEveryField() throws {
+    let enriched = AvatarConfig(
+      mode: .geometric, shape: .cat, color: "#FF9800", eyes: .cat, accessory: .glasses,
+      eyeWidth: 1.15, eyeHeight: 0.95, eyeSpacing: 1.1, finish: .duotone, accentColor: "#A58F00",
+      pattern: .blush, mouth: .cat, eyeColor: "#FFF9EE", headwear: .beanie, eyewear: .glasses,
+      flair: .sparkles, vibe: .energetic)
+    let encoded = try JSONEncoder().encode(enriched)
+    let object = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+    XCTAssertEqual(object["mode"] as? String, "geometric")
+    XCTAssertEqual(object["finish"] as? String, "duotone")
+    XCTAssertEqual(object["accentColor"] as? String, "#A58F00")
+    XCTAssertEqual(object["pattern"] as? String, "blush")
+    XCTAssertEqual(object["mouth"] as? String, "cat")
+    XCTAssertEqual(object["eyeColor"] as? String, "#FFF9EE")
+    XCTAssertEqual(object["headwear"] as? String, "beanie")
+    XCTAssertEqual(object["eyewear"] as? String, "glasses")
+    XCTAssertEqual(object["flair"] as? String, "sparkles")
+    XCTAssertEqual(object["vibe"] as? String, "energetic")
+    for forbidden in ["variant", "inkColor", "strokeStyle", "coreStyle", "seed", "src", "origin"] {
+      XCTAssertNil(object[forbidden], "Geometric payload must omit \(forbidden)")
+    }
+    let decoded = try JSONDecoder().decode(AvatarConfig.self, from: encoded)
+    XCTAssertEqual(decoded, enriched)
+  }
+
+  func testLegacyAccessoryMapsToEffectiveHeadwearAndEyewearAndStaysSynced() throws {
+    let legacyHat = try decode(##"{"mode":"geometric","shape":"blob","color":"#1084FE","eyes":"oval","accessory":"hat"}"##)
+    XCTAssertEqual(legacyHat.effectiveHeadwear, .hat)
+    XCTAssertEqual(legacyHat.effectiveEyewear, .plain)
+
+    var legacyGlasses = try decode(##"{"mode":"geometric","shape":"blob","color":"#1084FE","eyes":"oval","accessory":"glasses"}"##)
+    XCTAssertEqual(legacyGlasses.effectiveHeadwear, .plain)
+    XCTAssertEqual(legacyGlasses.effectiveEyewear, .glasses)
+
+    // Adding a hat on top of legacy glasses preserves the glasses while syncing legacy accessory to hat.
+    legacyGlasses.setHeadwear(.hat)
+    XCTAssertEqual(legacyGlasses.effectiveHeadwear, .hat)
+    XCTAssertEqual(legacyGlasses.effectiveEyewear, .glasses)
+    XCTAssertEqual(legacyGlasses.accessory, .hat)
+
+    // Replacing headwear with a non-legacy item falls back to legacy glasses when eyewear is glasses.
+    legacyGlasses.setHeadwear(.crown)
+    XCTAssertEqual(legacyGlasses.effectiveHeadwear, .crown)
+    XCTAssertEqual(legacyGlasses.accessory, .glasses)
+
+    // Switching eyewear to a non-legacy item clears legacy accessory to none.
+    legacyGlasses.setEyewear(.shades)
+    XCTAssertEqual(legacyGlasses.effectiveEyewear, .shades)
+    XCTAssertEqual(legacyGlasses.accessory, .plain)
+  }
+
+  func testUnknownFutureAvatarModePreservesEveryField() throws {
+    let json = ##"{"mode":"hologram","shape":"blob","color":"#1084FE","variant":"loop","seed":77,"finish":"soft-3d","src":"/api/files/holo"}"##
+    let decoded = try decode(json)
+    XCTAssertEqual(decoded.mode.rawValue, "hologram")
+    XCTAssertEqual(decoded.drawnShape, .blob)
+    XCTAssertEqual(decoded.variant, .loop)
+    XCTAssertEqual(decoded.seed, 77)
+    XCTAssertEqual(decoded.finish, .soft3D)
+    XCTAssertEqual(decoded.src, "/api/files/holo")
+
+    let reencoded = try JSONEncoder().encode(decoded)
+    let object = try XCTUnwrap(JSONSerialization.jsonObject(with: reencoded) as? [String: Any])
+    XCTAssertEqual(object["mode"] as? String, "hologram")
+    XCTAssertEqual(object["shape"] as? String, "blob")
+    XCTAssertEqual(object["color"] as? String, "#1084FE")
+    XCTAssertEqual(object["variant"] as? String, "loop")
+    XCTAssertEqual(object["seed"] as? Int, 77)
+    XCTAssertEqual(object["finish"] as? String, "soft-3d")
+    XCTAssertEqual(object["src"] as? String, "/api/files/holo")
+  }
 }
 
 /// The real avatar view in a window, so a test reads the pixels a person sees: its timeline, its

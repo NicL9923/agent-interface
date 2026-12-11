@@ -270,6 +270,15 @@ const householdAvatar = {
   eyeWidth: 1.1,
   eyeHeight: 0.9,
   eyeSpacing: 1.2,
+  finish: "duotone",
+  accentColor: "#38D6C4",
+  pattern: "blush",
+  mouth: "smile",
+  eyeColor: "#FFF9EE",
+  headwear: "sprout",
+  eyewear: "glasses",
+  flair: "sparkles",
+  vibe: "lively",
 } satisfies Avatar;
 const gardenAvatar = {
   mode: "geometric",

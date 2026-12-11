@@ -9,11 +9,33 @@ import { legacyMascots } from "../src/shared/avatar-legacy";
 import {
   avatarAccessories,
   avatarEyes,
+  avatarEyewear,
+  avatarFinishes,
+  avatarFlairs,
+  avatarHeadwear,
+  avatarMouths,
+  avatarPatterns,
   avatarShapeGroups,
   avatarShapes,
+  avatarVibes,
+  wispCoreStyles,
+  wispEyes,
+  wispStrokeStyles,
+  wispVariants,
   type Accessory,
   type Avatar,
+  type AvatarEyewear,
+  type AvatarFinish,
+  type AvatarFlair,
+  type AvatarHeadwear,
+  type AvatarMouth,
+  type AvatarPattern,
+  type AvatarVibe,
   type Eyes,
+  type WispCoreStyle,
+  type WispEyes,
+  type WispStrokeStyle,
+  type WispVariant,
 } from "../src/shared/types.js";
 
 // The iOS app draws the same catalog. This test writes two files for it from the web's: the
@@ -29,13 +51,60 @@ const instruction =
   "If the avatar change is intended, run `UPDATE_AVATAR_ART=1 pnpm exec vitest run tests/avatar-art-parity.test.ts`, commit both files it writes, and match AvatarPathData.swift until AvatarArtParityTests passes on the Mac mini.";
 
 // Listing every key of a Record makes the compiler reject a list that misses a new member.
-const modes = Object.keys({ geometric: 0, portrait: 0 } satisfies Record<Avatar["mode"], 0>);
+const modes = Object.keys({
+  geometric: 0,
+  wisp: 0,
+  portrait: 0,
+} satisfies Record<Avatar["mode"], 0>);
 const eyes: Eyes[] = ["oval", ...avatarEyes.filter((e) => e !== "oval")];
 const accessories: Accessory[] = [...avatarAccessories];
+const finishes: AvatarFinish[] = [...avatarFinishes];
+const patterns: AvatarPattern[] = [...avatarPatterns];
+const mouths: AvatarMouth[] = [...avatarMouths];
+const headwear: AvatarHeadwear[] = [...avatarHeadwear];
+const eyewear: AvatarEyewear[] = [...avatarEyewear];
+const flairs: AvatarFlair[] = [...avatarFlairs];
+const vibes: AvatarVibe[] = [...avatarVibes];
+const variants: WispVariant[] = [...wispVariants];
+const strokeStyles: WispStrokeStyle[] = [...wispStrokeStyles];
+const coreStyles: WispCoreStyle[] = [...wispCoreStyles];
+const wispEyeList: WispEyes[] = [...wispEyes];
 const complete = <T extends string>(list: T[], all: Record<T, 0>) =>
   expect([...list].sort()).toEqual(Object.keys(all).sort());
-complete(eyes, { round: 0, oval: 0, visor: 0, spark: 0 });
+complete(eyes, {
+  round: 0,
+  oval: 0,
+  visor: 0,
+  spark: 0,
+  dots: 0,
+  sleepy: 0,
+  cat: 0,
+  pixel: 0,
+  cyclops: 0,
+  none: 0,
+});
 complete(accessories, { none: 0, hat: 0, glasses: 0 });
+complete(finishes, { flat: 0, duotone: 0, "soft-3d": 0, ink: 0, grain: 0 });
+complete(patterns, { none: 0, belly: 0, stripes: 0, spots: 0, split: 0, blush: 0 });
+complete(mouths, { none: 0, smile: 0, cat: 0, o: 0, mustache: 0 });
+complete(headwear, {
+  none: 0,
+  hat: 0,
+  beanie: 0,
+  crown: 0,
+  headphones: 0,
+  sprout: 0,
+  halo: 0,
+  antenna: 0,
+  bow: 0,
+});
+complete(eyewear, { none: 0, glasses: 0, shades: 0, monocle: 0, "star-glasses": 0 });
+complete(flairs, { none: 0, loop: 0, sparkles: 0, "halo-ring": 0 });
+complete(vibes, { calm: 0, lively: 0, energetic: 0, still: 0 });
+complete(variants, { loop: 0, orbit: 0, ribbon: 0, scribble: 0, spirit: 0, thread: 0 });
+complete(strokeStyles, { smooth: 0, tapered: 0, sketch: 0, dotted: 0 });
+complete(coreStyles, { solid: 0, soft: 0, ring: 0, none: 0 });
+complete(wispEyeList, { none: 0, dots: 0, oval: 0, spark: 0 });
 
 /** Fixed path strings in a web component. Template strings that vary with motion are left out. */
 function literalPaths(component: string) {
@@ -59,6 +128,17 @@ function catalog() {
     colors: [...avatarColors],
     eyes,
     accessories,
+    finishes,
+    patterns,
+    mouths,
+    headwear,
+    eyewear,
+    flairs,
+    vibes,
+    wispVariants: variants,
+    wispStrokeStyles: strokeStyles,
+    wispCoreStyles: coreStyles,
+    wispEyes: wispEyeList,
     // One line per shape: its outline, then where its face sits.
     shapes: Object.fromEntries(avatarShapes.map((shape) => [shape, shapes[shape]])),
     // Every fixed path the web draws apart from the outlines above, which are keyed by name.

@@ -1,16 +1,26 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { stateLabels } from "../shared/activity-sentence";
-import type { ActivityState, Avatar as AvatarConfig, AvatarShape, Eyes } from "../shared/types";
+import {
+  wispVariants,
+  type ActivityState,
+  type Avatar as AvatarConfig,
+  type AvatarShape,
+  type Eyes,
+} from "../shared/types";
 import {
   FACE_RADIUS,
+  IDLE_FRAME_MS,
   animatesAt,
+  applyVibePose,
   approach,
   avatarPose,
   bodyEdge,
+  boopScale,
   expressionFor,
   faceInk,
   frozenStates,
   hash,
+  idleQuietAt,
   motionClock,
   motionSeed,
   orbitArcs,
@@ -19,16 +29,32 @@ import {
   popIn,
   project,
   propMotion,
-  IDLE_FRAME_MS,
-  idleQuietAt,
   ringOffset,
   smoothstep,
   soloPlan,
   tickMarks,
+  vibeTempo,
   type AvatarProp,
   type Expression,
   type MotionPlan,
 } from "./avatar-motion";
+import {
+  defaultWispInk,
+  deriveAccentColor,
+  deriveHighlightColor,
+  deriveShadowColor,
+  effectiveEyewear,
+  effectiveHeadwear,
+  vibeConfig,
+} from "./avatar-style";
+import {
+  flairStrokes,
+  pointsToSvgPath,
+  taperedRibbonPolygon,
+  wispFrame,
+  type WispSpark,
+  type WispStroke,
+} from "./avatar-wisp";
 import { startFrames } from "./avatar-frames";
 import "./avatar.css";
 import { shapes } from "./avatar-shapes";
@@ -64,6 +90,10 @@ export const defaultAvatar: Extract<AvatarConfig, { mode: "geometric" }> = {
   accessory: "none",
 };
 
+const SPARK_PATH = "M0 -10 L3.2 -3.2 L10 0 L3.2 3.2 L0 10 L-3.2 3.2 L-10 0 L-3.2 -3.2Z";
+const HAPPY_EYE_PATH = "M-7 3 Q0 -8 7 3";
+const BOOP_DURATION = 0.65;
+
 /**
  * A shape's outline and face. A shape this release does not have still draws, as the blob: one a
  * newer release saved, or anything else assistant metadata holds, such as the name of a property
@@ -71,7 +101,18 @@ export const defaultAvatar: Extract<AvatarConfig, { mode: "geometric" }> = {
  */
 const artOf = (shape: AvatarShape) => (Object.hasOwn(shapes, shape) ? shapes[shape] : shapes.blob);
 /** Half the width of each eye style at full size, in avatar units. */
-const eyeHalfWidths: Record<Eyes, number> = { oval: 5.5, round: 7.5, visor: 10, spark: 10 };
+const eyeHalfWidths: Record<Eyes, number> = {
+  oval: 5.5,
+  round: 7.5,
+  visor: 10,
+  spark: 10,
+  dots: 4.5,
+  sleepy: 8,
+  cat: 7.5,
+  pixel: 6,
+  cyclops: 14,
+  none: 0,
+};
 const trailColors = ["#ff729d", "#85bcfb", "#b790fc", "#92d899"];
 const trailOrbits = [
   [58, 13, -0.24],
@@ -129,6 +170,65 @@ function ownerPlan(owner: string): MotionPlan {
   return { phase: hash(seed + 17), tempo: 0.92 + 0.16 * hash(seed + 29) };
 }
 
+function renderWispStrokes(strokes: readonly WispStroke[], strokeColor: string, prefix: string) {
+  return strokes.map((stroke) => {
+    if (stroke.taper) {
+      const poly = taperedRibbonPolygon(stroke.points, stroke.width);
+      if (poly.length === 0) return null;
+      const d = pointsToSvgPath(poly, true);
+      return (
+        <path
+          key={`${prefix}:taper:${stroke.width.toFixed(2)}:${d}`}
+          d={d}
+          fill={strokeColor}
+          opacity={stroke.opacity}
+        />
+      );
+    }
+    const d = pointsToSvgPath(stroke.points, stroke.closed);
+    return (
+      <path
+        key={`${prefix}:stroke:${stroke.width.toFixed(2)}:${stroke.opacity.toFixed(2)}:${d}`}
+        d={d}
+        fill="none"
+        stroke={strokeColor}
+        strokeWidth={stroke.width}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        strokeDasharray={
+          stroke.dashed ? (stroke.dash ? stroke.dash.join(" ") : "1.5 5.2") : undefined
+        }
+        opacity={stroke.opacity}
+      />
+    );
+  });
+}
+
+function renderSparks(
+  sparks: readonly WispSpark[],
+  starFill: string,
+  dotFill: string,
+  prefix: string,
+) {
+  return sparks.map((spark) => {
+    const x = spark.x.toFixed(2);
+    const y = spark.y.toFixed(2);
+    const r = spark.r.toFixed(2);
+    const key = `${prefix}:${spark.kind ?? "dot"}:${x}:${y}:${r}:${spark.opacity.toFixed(2)}`;
+    return spark.kind === "star" ? (
+      <path
+        key={key}
+        d={SPARK_PATH}
+        fill={starFill}
+        opacity={spark.opacity}
+        transform={`translate(${x} ${y}) scale(${(spark.r / 10).toFixed(3)})`}
+      />
+    ) : (
+      <circle key={key} cx={x} cy={y} r={r} fill={dotFill} opacity={spark.opacity} />
+    );
+  });
+}
+
 export function Avatar({
   avatar = defaultAvatar,
   state = "idle",
@@ -139,6 +239,7 @@ export function Avatar({
   showState = false,
   offline = false,
   prop,
+  interactive = false,
 }: {
   avatar?: AvatarConfig;
   state?: ActivityState;
@@ -150,9 +251,12 @@ export function Avatar({
   offline?: boolean;
   /** A tool to hold while working, such as a magnifying glass during a search. */
   prop?: AvatarProp;
+  /** When true, clicking or pressing Enter/Space triggers a playful elastic boop. */
+  interactive?: boolean;
 }) {
   const wrapper = useRef<HTMLSpanElement>(null);
   const [visible, setVisible] = useState(true);
+  const [boopTick, setBoopTick] = useState(0);
   useEffect(() => {
     const element = wrapper.current;
     if (!element || typeof IntersectionObserver === "undefined") return;
@@ -168,7 +272,10 @@ export function Avatar({
   const label = name ?? "Assistant";
   const statusLabel = state === "disconnected" && offline ? "Offline" : stateLabels[state];
   const owner = motionOwner(botId, name, id);
-  const basePlan = ownerPlan(owner);
+  const vibe = avatar.mode === "portrait" ? undefined : avatar.vibe;
+  const vibeSettings = vibeConfig(vibe);
+  const rawPlan = ownerPlan(owner);
+  const basePlan: MotionPlan = { ...rawPlan, tempo: vibeTempo(rawPlan.tempo, vibe) };
   const initialClock = {
     state,
     since: 0,
@@ -181,6 +288,7 @@ export function Avatar({
     now: 0,
     prop,
     propSince: 0,
+    boopAt: null as number | null,
   };
   const [snapshot, setSnapshot] = useState(() => ({
     motion: initialClock,
@@ -192,7 +300,12 @@ export function Avatar({
   const motion = useRef(initialClock);
   const expression = useRef<Expression>(expressionFor(state, 0));
   const morph = useRef(morphTargets(state));
-  const still = reduce || !visible || avatar.mode === "portrait" || frozenStates.includes(state);
+  const still =
+    reduce ||
+    !visible ||
+    avatar.mode === "portrait" ||
+    frozenStates.includes(state) ||
+    vibeSettings.still;
   useLayoutEffect(() => {
     const now = performance.now();
     if (motion.current.since === 0) {
@@ -225,10 +338,12 @@ export function Avatar({
         sweep: 0,
         carry: 0,
         carrySweep: 0,
+        boopAt: null,
       };
       return;
     }
-    const plan = ownerPlan(owner);
+    const owned = ownerPlan(owner);
+    const plan: MotionPlan = { ...owned, tempo: vibeTempo(owned.tempo, vibe) };
     let last = performance.now();
     return startFrames({
       advance: (now) => {
@@ -236,13 +351,24 @@ export function Avatar({
         last = now;
         const clock = motion.current;
         const t = Math.max(0, (now - clock.since) / 1000);
+        const boopAge = clock.boopAt !== null ? (now - clock.boopAt) / 1000 : undefined;
+        const booping = boopAge !== undefined && boopAge >= 0 && boopAge < BOOP_DURATION;
+        const nextBoopAt = booping ? clock.boopAt : null;
+
+        if (avatar.mode === "wisp") {
+          motion.current = { ...clock, elapsed: t, now, plan, boopAt: nextBoopAt };
+          const wispAnimating = state === "failed" ? t < 0.65 : !frozenStates.includes(state);
+          if (!wispAnimating && !booping) return null;
+          return size >= 56 ? 0 : 24;
+        }
+
         const trail = trailsAt(
           avatarPose(state, t, false, clock.prop, plan),
           t,
           clock.carry,
           clock.carrySweep,
         );
-        motion.current = { ...clock, elapsed: t, now, plan, ...trail };
+        motion.current = { ...clock, elapsed: t, now, plan, ...trail, boopAt: nextBoopAt };
         expression.current = approach(expression.current, expressionFor(state, t, plan), dt);
         const targets = morphTargets(state);
         const k = 1 - Math.exp(-dt / 0.13);
@@ -250,8 +376,11 @@ export function Avatar({
           bang: morph.current.bang + (targets.bang - morph.current.bang) * k,
         };
         const settling = Math.abs(targets.bang - morph.current.bang) > 0.002 || t < 0.7;
-        if (!animatesAt(state, t, plan) && !settling) return null;
-        return state === "idle" && !settling && idleQuietAt(t, plan, (IDLE_FRAME_MS + 20) / 1000)
+        if (!animatesAt(state, t, plan) && !settling && !booping) return null;
+        return state === "idle" &&
+          !settling &&
+          !booping &&
+          idleQuietAt(t, plan, (IDLE_FRAME_MS + 20) / 1000)
           ? IDLE_FRAME_MS
           : size >= 56
             ? 0
@@ -264,7 +393,15 @@ export function Avatar({
           morph: morph.current,
         }),
     });
-  }, [state, still, size, owner]);
+  }, [state, still, size, owner, avatar.mode, vibe, boopTick]);
+
+  const triggerBoop = () => {
+    if (reduce || still) return;
+    const now = performance.now();
+    motion.current = { ...motion.current, boopAt: now, now };
+    setBoopTick((tick) => tick + 1);
+    setSnapshot((prev) => ({ ...prev, motion: motion.current }));
+  };
 
   // A state that has not committed yet renders from its first frame.
   const clock = snapshot.motion;
@@ -272,135 +409,13 @@ export function Avatar({
   const t = still || fresh ? 0 : clock.elapsed;
   const plan = still || fresh ? soloPlan : clock.plan;
   const held = state === "working" && avatar.mode !== "portrait" ? prop : undefined;
-  const pose = avatarPose(state, t, still, held, plan);
-  const { level: trailLevel, sweep } = still
-    ? { level: 0, sweep: 0 }
-    : fresh
-      ? trailsAt(pose, 0, clock.level, clock.sweep)
-      : trailsAt(pose, t, clock.carry, clock.carrySweep);
-  const face = still ? expressionFor(state, Infinity) : snapshot.expression;
-  const { bang } = still ? morphTargets(state) : snapshot.morph;
-  const symbolic = bang;
+  const rawBoopAge =
+    !still && clock.boopAt !== null ? (clock.now - clock.boopAt) / 1000 : undefined;
+  const activeBoopAge =
+    rawBoopAge !== undefined && rawBoopAge >= 0 && rawBoopAge < BOOP_DURATION
+      ? rawBoopAge
+      : undefined;
 
-  const color = avatar.mode === "portrait" ? "#1084FE" : avatar.color;
-  const eyes = avatar.mode === "portrait" ? "oval" : avatar.eyes;
-  const accessory = avatar.mode === "portrait" ? "none" : avatar.accessory;
-  const art = artOf(avatar.mode === "geometric" ? avatar.shape : "blob");
-  const anchor = art.face;
-  const bodyPath = art.path;
-  const ink = faceInk(color);
-  const edge = bodyEdge(color);
-  const eyeScale = anchor.scale;
-  const faceX = anchor.cx ?? 50;
-  // The face turns on a sphere as wide as the part it sits on, and a glance travels in proportion.
-  const faceRadius = anchor.radius ?? FACE_RADIUS;
-  const reach = faceRadius / FACE_RADIUS;
-  const eyeWidth = avatar.mode === "portrait" ? 1 : (avatar.eyeWidth ?? 1);
-  const eyeHeight = avatar.mode === "portrait" ? 1 : (avatar.eyeHeight ?? 1);
-  const eyeSpacing = avatar.mode === "portrait" ? 1 : (avatar.eyeSpacing ?? 1);
-  const eyeY = anchor.cy + pose.gazeY * 3 * reach + (state === "waiting" ? 2 * reach : 0);
-  // Tuned eyes stop growing at the edge of the part the face sits on. A visor at full width and
-  // spacing fits the blob, but on a paint brush it would run past the bristles and be cut off.
-  // An eye style this release does not have is drawn as the oval, so it is as wide as one.
-  const style = Object.hasOwn(eyeHalfWidths, eyes) ? eyes : "oval";
-  const widest = eyeHalfWidths[style] * eyeScale * eyeWidth;
-  const spread = ((anchor.spacing ?? 30 * eyeScale) / 2) * eyeSpacing;
-  const fit = Math.min(1, (faceRadius - 1) / (spread + widest));
-  const eyeOffset = spread * fit;
-  const center = project(pose.gazeX * 2 * reach, pose.yaw, faceRadius);
-  const open = Math.max(face.open * pose.blink * eyeHeight * eyeScale, 0.04);
-  // A pitched face rolls everything painted on it around the sphere.
-  const roll = pitchEyes(pose.pitch, faceRadius);
-  // Dots replace pills outright; other eye styles shrink toward a dot instead.
-  const pill = eyes !== "spark" && eyes !== "visor" && eyes !== "round";
-  const dotShrink = pill ? 1 + 0.12 * face.dot : 1 - 0.3 * face.dot;
-  const trailArcs =
-    trailLevel > 0.01
-      ? trailOrbits.map(([rx, ry, tilt], i) => orbitArcs(-sweep - i * 0.9, 1.5, rx, ry, tilt))
-      : [];
-  const trailLayer = (part: "back" | "front") =>
-    trailLevel > 0.01 && (
-      <g fill="none" strokeWidth="3" strokeLinecap="round" opacity={trailLevel * 0.9}>
-        {trailArcs.map((arcs, i) =>
-          arcs[part].map((d) => (
-            <path key={`${trailColors[i]}:${d}`} d={d} stroke={trailColors[i]} />
-          )),
-        )}
-      </g>
-    );
-  const eyeShape = (side: number) => {
-    if (eyes === "spark")
-      return <path d="M0 -10 L3.2 -3.2 L10 0 L3.2 3.2 L0 10 L-3.2 3.2 L-10 0 L-3.2 -3.2Z" />;
-    if (eyes === "visor") return <rect x="-10" y="-4.5" width="20" height="9" rx="4.5" />;
-    if (eyes === "round") return <circle r="7.5" />;
-    const height = 25 - 14 * face.dot;
-    return (
-      <rect
-        x="-5.5"
-        y={-height / 2}
-        width="11"
-        height={height}
-        rx="5.5"
-        transform={`rotate(${face.tilt * side})`}
-      />
-    );
-  };
-  const eyesLayer = [-1, 1].map((direction) => {
-    const p = project(direction * eyeOffset + pose.gazeX * 4 * reach, pose.yaw, faceRadius);
-    if (!p.visible) return null;
-    const side = -direction;
-    // Near eyes read a little larger as the face turns, and a pop of surprise grows both.
-    const size = perspective(p.scale) * pose.eyeScale * dotShrink * fit;
-    return (
-      <g key={direction} transform={`translate(${faceX + p.x} ${eyeY})`}>
-        <g
-          opacity={1 - face.happy}
-          transform={`scale(${p.scale * eyeWidth * eyeScale * size * (1 + (1 - Math.min(face.open, 1)) * 0.4)} ${open * size})`}
-        >
-          {eyeShape(side)}
-        </g>
-        {face.happy > 0.01 && (
-          <path
-            d="M-7 3 Q0 -8 7 3"
-            fill="none"
-            stroke={ink}
-            strokeWidth="4.5"
-            strokeLinecap="round"
-            opacity={face.happy}
-            transform={`scale(${p.scale * eyeWidth * eyeScale * fit} ${eyeScale * fit})`}
-          />
-        )}
-        {accessory === "glasses" && (
-          <ellipse
-            rx={12.5 * eyeScale * p.scale * fit}
-            ry={12.5 * eyeScale * fit}
-            fill="none"
-            stroke={ink}
-            strokeWidth="2.5"
-          />
-        )}
-      </g>
-    );
-  });
-  const glassesBridge = accessory === "glasses" && center.visible && (
-    <path
-      d={`M${faceX + center.x - 4 * center.scale} ${eyeY - 2} Q${faceX + center.x} ${eyeY - 5} ${faceX + center.x + 4 * center.scale} ${eyeY - 2}`}
-      fill="none"
-      stroke={ink}
-      strokeWidth="2.5"
-      strokeLinecap="round"
-    />
-  );
-  const hat = accessory === "hat" && (
-    <g transform={`translate(${faceX} ${anchor.top + 15 * anchor.hat}) scale(${anchor.hat})`}>
-      <path d="M-20 -2 Q-21 -20 -10 -21 Q0 -16 10 -21 Q21 -20 20 -2Z" fill="#3a2f28" />
-      <path d="M-20.3 -7 Q0 -3 20.3 -7 L20 -2 Q0 2 -20 -2Z" fill="#b48156" />
-      <path
-        d="M-37 -4 Q-34 5 0 5 Q34 5 37 -4 Q38 -8 33 -6 Q0 2 -33 -6 Q-38 -8 -37 -4Z"
-        fill="#302925"
-      />
-    </g>
-  );
   // A held prop pops in when the assistant starts a new kind of tool.
   const propAge = still ? 1 : clock.prop !== prop ? 0 : (clock.now - clock.propSince) / 1000;
   const heldProp = held && (
@@ -408,28 +423,7 @@ export function Avatar({
       <PropArt prop={held} t={motionClock(t, plan)} grow={popIn(propAge / 0.4)} />
     </g>
   );
-  // Emphasis marks are lost at list sizes, so only larger avatars draw them.
-  const ticks = size >= 40 && pose.ticks > 0.01 && (
-    <g
-      fill="none"
-      stroke={color}
-      strokeWidth="4.2"
-      strokeLinecap="round"
-      opacity={Math.min(pose.ticks, 1)}
-      className="avatar-ticks"
-    >
-      {tickMarks(pose.ticks, pose.tickSide, anchor.top).map((d) => (
-        <path key={d} d={d} />
-      ))}
-    </g>
-  );
-  const bodyScale = 1 - 0.45 * symbolic;
-  const bodyTransform = [
-    `translate(${pose.shiftX} ${pose.lift})`,
-    `rotate(${pose.roll} 50 60)`,
-    `translate(50 94) scale(${pose.scaleX * (1 - 0.3 * bang)} ${pose.scaleY}) translate(-50 -94)`,
-    `translate(50 50) scale(${bodyScale}) translate(-50 -50)`,
-  ].join(" ");
+
   // A portrait's ring turns at this bot's own offset and pace.
   const ring = avatar.mode === "portrait" ? ringOffset(owner) : null;
   // A lost connection is the app's state, said once by the connection notice: its assistants only dim.
@@ -438,6 +432,828 @@ export function Avatar({
     (avatar.mode === "portrait"
       ? state !== "idle" && state !== "thinking" && state !== "working"
       : ["failed", "interrupted", "done"].includes(state));
+
+  const interactiveProps = interactive
+    ? {
+        role: "button" as const,
+        tabIndex: 0,
+        "data-interactive": "true",
+        onClick: triggerBoop,
+        onKeyDown: (event: React.KeyboardEvent<HTMLSpanElement>) => {
+          if (event.key === "Enter" || event.key === " ") {
+            event.preventDefault();
+            triggerBoop();
+          }
+        },
+      }
+    : {
+        role: "img" as const,
+      };
+
+  const renderWispSvg = () => {
+    if (avatar.mode !== "wisp") return null;
+    const variant = (wispVariants as readonly string[]).includes(avatar.variant)
+      ? avatar.variant
+      : "loop";
+    const strokeStyle = avatar.strokeStyle ?? "smooth";
+    const coreStyle = avatar.coreStyle ?? "solid";
+    const wispEyeStyle = avatar.eyes ?? "none";
+    const wispInk = avatar.inkColor ?? defaultWispInk(avatar.color);
+    const wispEdge = bodyEdge(avatar.color);
+    const frame = wispFrame({
+      variant,
+      seed: avatar.seed ?? 0,
+      state,
+      t,
+      still,
+      strokeStyle,
+      vibe: avatar.vibe,
+      boopAge: activeBoopAge,
+    });
+    const coreTransform = `rotate(${frame.core.rotation.toFixed(2)} ${frame.core.cx.toFixed(2)} ${frame.core.cy.toFixed(2)})`;
+    const wispEyeInk =
+      coreStyle === "solid" || coreStyle === "soft" ? faceInk(avatar.color) : wispInk;
+    const eyeSpacing = Math.min(frame.core.rx * 0.44, 10.5);
+    const wispEyeScale = Math.min(frame.core.rx / 24, 1) * frame.eyeOffset.scale;
+    const eyeBlink = Math.max(frame.eyeOffset.blink, 0.08);
+    const dotSparkFill = wispEdge ? wispInk : avatar.color;
+
+    return (
+      <svg viewBox="-8 -8 116 116" aria-hidden="true" className="avatar-svg">
+        {coreStyle === "soft" && (
+          <defs>
+            <radialGradient id={`wisp-core-${id}`} cx="42%" cy="38%" r="58%">
+              <stop offset="0%" stopColor={deriveHighlightColor(avatar.color)} stopOpacity="0.98" />
+              <stop offset="58%" stopColor={avatar.color} stopOpacity="0.88" />
+              <stop offset="100%" stopColor={avatar.color} stopOpacity="0" />
+            </radialGradient>
+          </defs>
+        )}
+        <g
+          className="avatar-wisp-scene"
+          transform={frame.shakeX ? `translate(${frame.shakeX.toFixed(2)} 0)` : undefined}
+        >
+          <g className="avatar-wisp-back">
+            {renderWispStrokes(frame.backStrokes, wispInk, "wisp-back")}
+          </g>
+          {coreStyle === "solid" && (
+            <ellipse
+              className="avatar-wisp-core"
+              cx={frame.core.cx.toFixed(2)}
+              cy={frame.core.cy.toFixed(2)}
+              rx={frame.core.rx.toFixed(2)}
+              ry={frame.core.ry.toFixed(2)}
+              transform={coreTransform}
+              fill={avatar.color}
+              stroke={wispEdge ?? undefined}
+              strokeWidth={wispEdge ? 2.2 : undefined}
+              opacity={frame.core.opacity}
+            />
+          )}
+          {coreStyle === "soft" && (
+            <ellipse
+              className="avatar-wisp-core"
+              cx={frame.core.cx.toFixed(2)}
+              cy={frame.core.cy.toFixed(2)}
+              rx={(frame.core.rx * 1.18).toFixed(2)}
+              ry={(frame.core.ry * 1.18).toFixed(2)}
+              transform={coreTransform}
+              fill={`url(#wisp-core-${id})`}
+              opacity={frame.core.opacity}
+            />
+          )}
+          {coreStyle === "ring" && (
+            <ellipse
+              className="avatar-wisp-core"
+              cx={frame.core.cx.toFixed(2)}
+              cy={frame.core.cy.toFixed(2)}
+              rx={frame.core.rx.toFixed(2)}
+              ry={frame.core.ry.toFixed(2)}
+              transform={coreTransform}
+              fill="none"
+              stroke={avatar.color}
+              strokeWidth="4.5"
+              opacity={frame.core.opacity}
+            />
+          )}
+          {wispEyeStyle !== "none" && (
+            <g className="avatar-wisp-eyes" opacity={frame.core.opacity}>
+              {[-1, 1].map((direction) => {
+                const ex = frame.core.cx + frame.eyeOffset.x + direction * eyeSpacing;
+                const ey = frame.core.cy + frame.eyeOffset.y;
+                if (frame.eyeOffset.happy > 0.5) {
+                  return (
+                    <path
+                      key={direction}
+                      d={HAPPY_EYE_PATH}
+                      fill="none"
+                      stroke={wispEyeInk}
+                      strokeWidth="4.5"
+                      strokeLinecap="round"
+                      transform={`translate(${ex.toFixed(2)} ${ey.toFixed(2)}) scale(${(wispEyeScale * 0.52).toFixed(3)})`}
+                    />
+                  );
+                }
+                return (
+                  <g
+                    key={direction}
+                    transform={`translate(${ex.toFixed(2)} ${ey.toFixed(2)}) scale(${wispEyeScale.toFixed(3)} ${(wispEyeScale * eyeBlink).toFixed(3)})`}
+                  >
+                    {wispEyeStyle === "dots" && <circle r="3.4" fill={wispEyeInk} />}
+                    {wispEyeStyle === "oval" && (
+                      <rect
+                        x="-3.4"
+                        y="-6.2"
+                        width="6.8"
+                        height="12.4"
+                        rx="3.4"
+                        fill={wispEyeInk}
+                      />
+                    )}
+                    {wispEyeStyle === "spark" && (
+                      <path d={SPARK_PATH} fill={wispEyeInk} transform="scale(0.6)" />
+                    )}
+                  </g>
+                );
+              })}
+            </g>
+          )}
+          <g className="avatar-wisp-front">
+            {renderWispStrokes(frame.frontStrokes, wispInk, "wisp-front")}
+          </g>
+          {frame.sparks.length > 0 && (
+            <g className="avatar-wisp-sparks">
+              {renderSparks(frame.sparks, wispInk, dotSparkFill, "wisp-spark")}
+            </g>
+          )}
+        </g>
+        {heldProp}
+      </svg>
+    );
+  };
+
+  const renderGeometricSvg = () => {
+    const rawPose = avatarPose(state, t, still, held, plan);
+    const vibePose = applyVibePose(rawPose, vibe);
+    const boop = still ? { scaleX: 1, scaleY: 1, lift: 0 } : boopScale(activeBoopAge);
+    const pose = {
+      ...vibePose,
+      scaleX: vibePose.scaleX * boop.scaleX,
+      scaleY: vibePose.scaleY * boop.scaleY,
+      lift: vibePose.lift + boop.lift,
+    };
+    const { level: trailLevel, sweep } = still
+      ? { level: 0, sweep: 0 }
+      : fresh
+        ? trailsAt(rawPose, 0, clock.level, clock.sweep)
+        : trailsAt(rawPose, t, clock.carry, clock.carrySweep);
+    const face = still ? expressionFor(state, Infinity) : snapshot.expression;
+    const { bang } = still ? morphTargets(state) : snapshot.morph;
+    const symbolic = bang;
+
+    const geo = avatar.mode === "geometric" ? avatar : defaultAvatar;
+    const color = geo.color;
+    const eyes = geo.eyes;
+    const finish = geo.finish ?? "flat";
+    const pattern = geo.pattern ?? "none";
+    const mouth = geo.mouth ?? "none";
+    const headwear = effectiveHeadwear(geo);
+    const eyewear = effectiveEyewear(geo);
+    const flair = geo.flair ?? "none";
+    const accent = geo.accentColor ?? deriveAccentColor(color);
+    const highlight = deriveHighlightColor(color);
+    const shadow = deriveShadowColor(color);
+    const art = artOf(geo.shape);
+    const anchor = art.face;
+    const bodyPath = art.path;
+    const ink = faceInk(color);
+    const eyeInk = geo.eyeColor ?? ink;
+    const edge = bodyEdge(color);
+    const eyeScale = anchor.scale;
+    const faceX = anchor.cx ?? 50;
+    // The face turns on a sphere as wide as the part it sits on, and a glance travels in proportion.
+    const faceRadius = anchor.radius ?? FACE_RADIUS;
+    const reach = faceRadius / FACE_RADIUS;
+    const eyeWidth = geo.eyeWidth ?? 1;
+    const eyeHeight = geo.eyeHeight ?? 1;
+    const eyeSpacing = geo.eyeSpacing ?? 1;
+    const eyeY = anchor.cy + pose.gazeY * 3 * reach + (state === "waiting" ? 2 * reach : 0);
+    // Tuned eyes stop growing at the edge of the part the face sits on. A visor at full width and
+    // spacing fits the blob, but on a paint brush it would run past the bristles and be cut off.
+    // An eye style this release does not have is drawn as the oval, so it is as wide as one.
+    const style: Eyes = Object.hasOwn(eyeHalfWidths, eyes) ? eyes : "oval";
+    const widest = eyeHalfWidths[style] * eyeScale * eyeWidth;
+    const spread = style === "cyclops" ? 0 : ((anchor.spacing ?? 30 * eyeScale) / 2) * eyeSpacing;
+    const fit = widest > 0 ? Math.min(1, (faceRadius - 1) / (spread + widest)) : 1;
+    const eyeOffset = spread * fit;
+    const center = project(pose.gazeX * 2 * reach, pose.yaw, faceRadius);
+    const open = Math.max(face.open * pose.blink * eyeHeight * eyeScale, 0.04);
+    // A pitched face rolls everything painted on it around the sphere.
+    const roll = pitchEyes(pose.pitch, faceRadius);
+    // Dots replace pills outright; other eye styles shrink toward a dot instead.
+    const pill = style === "oval";
+    const dotShrink = pill ? 1 + 0.12 * face.dot : 1 - 0.3 * face.dot;
+    const trailArcs =
+      trailLevel > 0.01
+        ? trailOrbits.map(([rx, ry, tilt], i) => orbitArcs(-sweep - i * 0.9, 1.5, rx, ry, tilt))
+        : [];
+    const trailLayer = (part: "back" | "front") =>
+      trailLevel > 0.01 && (
+        <g fill="none" strokeWidth="3" strokeLinecap="round" opacity={trailLevel * 0.9}>
+          {trailArcs.map((arcs, i) =>
+            arcs[part].map((d) => (
+              <path key={`${trailColors[i]}:${d}`} d={d} stroke={trailColors[i]} />
+            )),
+          )}
+        </g>
+      );
+
+    const flairData = flair !== "none" ? flairStrokes(flair, motionClock(t, plan), still) : null;
+    const flairBack = flairData && flairData.back.length > 0 && (
+      <g className="avatar-flair-back">{renderWispStrokes(flairData.back, accent, "flair-back")}</g>
+    );
+    const flairFront = flairData && (flairData.front.length > 0 || flairData.sparks.length > 0) && (
+      <g className="avatar-flair-front">
+        {renderWispStrokes(flairData.front, accent, "flair-front")}
+        {renderSparks(flairData.sparks, accent, accent, "flair-spark")}
+      </g>
+    );
+
+    const bodyFill =
+      finish === "duotone"
+        ? `url(#body-grad-${id})`
+        : finish === "soft-3d"
+          ? `url(#body-3d-${id})`
+          : color;
+
+    const patternLayer =
+      pattern === "belly" ? (
+        <ellipse
+          className="avatar-pattern"
+          cx={faceX}
+          cy="80"
+          rx="28"
+          ry="22"
+          fill={accent}
+          opacity="0.55"
+        />
+      ) : pattern === "stripes" ? (
+        <g className="avatar-pattern" fill={accent} opacity="0.42">
+          <rect x="-4" y="24" width="108" height="9" rx="4.5" />
+          <rect x="-4" y="48" width="108" height="9" rx="4.5" />
+          <rect x="-4" y="72" width="108" height="9" rx="4.5" />
+        </g>
+      ) : pattern === "spots" ? (
+        <g className="avatar-pattern" fill={accent} opacity="0.48">
+          <circle cx="22" cy="26" r="7.5" />
+          <circle cx="78" cy="28" r="6" />
+          <circle cx="18" cy="68" r="8.5" />
+          <circle cx="82" cy="70" r="7" />
+          <circle cx="52" cy="84" r="6.5" />
+        </g>
+      ) : pattern === "split" ? (
+        <path
+          className="avatar-pattern"
+          d="M58 -6 L108 -6 L108 108 L40 108Z"
+          fill={accent}
+          opacity="0.65"
+        />
+      ) : null;
+
+    const cheekSpread =
+      ((anchor.spacing ?? 30 * eyeScale) / 2) * eyeSpacing * fit + 7 * eyeScale * fit;
+    const blushLayer = pattern === "blush" && (
+      <g className="avatar-pattern avatar-blush">
+        {[-1, 1].map((direction) => {
+          const p = project(
+            direction * cheekSpread + pose.gazeX * 3.5 * reach,
+            pose.yaw,
+            faceRadius,
+          );
+          if (!p.visible) return null;
+          return (
+            <ellipse
+              key={direction}
+              cx={faceX + p.x}
+              cy={eyeY + 11 * eyeScale * fit}
+              rx={7.5 * eyeScale * p.scale * fit}
+              ry={4.6 * eyeScale * fit}
+              fill="#FF7A9E"
+              opacity="0.4"
+            />
+          );
+        })}
+      </g>
+    );
+
+    const eyeShape = (side: number) => {
+      if (style === "spark") return <path d={SPARK_PATH} />;
+      if (style === "visor") return <rect x="-10" y="-4.5" width="20" height="9" rx="4.5" />;
+      if (style === "round") return <circle r="7.5" />;
+      if (style === "dots") return <circle r="4.2" />;
+      if (style === "sleepy")
+        return (
+          <g>
+            <path d="M-7.5 -1 C-7.5 6.2 7.5 6.2 7.5 -1Z" />
+            <path
+              d="M-8.5 -1.5 H8.5"
+              fill="none"
+              stroke={eyeInk}
+              strokeWidth="2.8"
+              strokeLinecap="round"
+            />
+          </g>
+        );
+      if (style === "cat")
+        return (
+          <path
+            d="M-7.5 -2 Q1 -8.5 7.5 2 Q-1 8 -7.5 -2Z"
+            transform={side < 0 ? "scale(-1 1)" : undefined}
+          />
+        );
+      if (style === "pixel")
+        return (
+          <g>
+            <rect x="-5.5" y="-6.5" width="11" height="13" rx="1" />
+            <rect x="-3" y="-4" width="3" height="3" fill={color} />
+          </g>
+        );
+      if (style === "cyclops")
+        return (
+          <g>
+            <circle r="13.5" />
+            <circle r="7.2" fill={color} />
+            <circle r="4.2" />
+            <circle cx="-2.4" cy="-2.4" r="1.8" fill={color} />
+          </g>
+        );
+      const height = 25 - 14 * face.dot;
+      return (
+        <rect
+          x="-5.5"
+          y={-height / 2}
+          width="11"
+          height={height}
+          rx="5.5"
+          transform={`rotate(${face.tilt * side})`}
+        />
+      );
+    };
+
+    const eyesLayer =
+      style === "none"
+        ? null
+        : style === "cyclops"
+          ? (() => {
+              const p = project(pose.gazeX * 4 * reach, pose.yaw, faceRadius);
+              if (!p.visible) return null;
+              const eyeMag = perspective(p.scale) * pose.eyeScale * dotShrink * fit;
+              return (
+                <g key="cyclops" transform={`translate(${faceX + p.x} ${eyeY})`}>
+                  <g
+                    opacity={1 - face.happy}
+                    transform={`scale(${p.scale * eyeWidth * eyeScale * eyeMag * (1 + (1 - Math.min(face.open, 1)) * 0.4)} ${open * eyeMag})`}
+                  >
+                    {eyeShape(1)}
+                  </g>
+                  {face.happy > 0.01 && (
+                    <path
+                      d={HAPPY_EYE_PATH}
+                      fill="none"
+                      stroke={eyeInk}
+                      strokeWidth="4.5"
+                      strokeLinecap="round"
+                      opacity={face.happy}
+                      transform={`scale(${p.scale * eyeWidth * eyeScale * fit * 1.35} ${eyeScale * fit * 1.35})`}
+                    />
+                  )}
+                </g>
+              );
+            })()
+          : [-1, 1].map((direction) => {
+              const p = project(
+                direction * eyeOffset + pose.gazeX * 4 * reach,
+                pose.yaw,
+                faceRadius,
+              );
+              if (!p.visible) return null;
+              const side = -direction;
+              // Near eyes read a little larger as the face turns, and a pop of surprise grows both.
+              const eyeMag = perspective(p.scale) * pose.eyeScale * dotShrink * fit;
+              return (
+                <g key={direction} transform={`translate(${faceX + p.x} ${eyeY})`}>
+                  <g
+                    opacity={1 - face.happy}
+                    transform={`scale(${p.scale * eyeWidth * eyeScale * eyeMag * (1 + (1 - Math.min(face.open, 1)) * 0.4)} ${open * eyeMag})`}
+                  >
+                    {eyeShape(side)}
+                  </g>
+                  {face.happy > 0.01 && (
+                    <path
+                      d={HAPPY_EYE_PATH}
+                      fill="none"
+                      stroke={eyeInk}
+                      strokeWidth="4.5"
+                      strokeLinecap="round"
+                      opacity={face.happy}
+                      transform={`scale(${p.scale * eyeWidth * eyeScale * fit} ${eyeScale * fit})`}
+                    />
+                  )}
+                </g>
+              );
+            });
+
+    const mouthY = eyeY + (style === "cyclops" ? 18 : 13.5) * eyeScale * fit;
+    const smileBoost = 1 + 0.14 * face.happy + 0.12 * (pose.eyeScale - 1);
+    const mouthLayer = mouth !== "none" && center.visible && (
+      <g
+        className="avatar-mouth"
+        transform={`translate(${faceX + center.x} ${mouthY}) scale(${center.scale * eyeScale * fit} ${eyeScale * fit})`}
+      >
+        {mouth === "smile" && (
+          <path
+            d="M-7 -1 Q0 6.5 7 -1"
+            fill="none"
+            stroke={eyeInk}
+            strokeWidth="2.8"
+            strokeLinecap="round"
+            transform={`scale(${smileBoost.toFixed(3)} ${smileBoost.toFixed(3)})`}
+          />
+        )}
+        {mouth === "cat" && (
+          <path
+            d="M-8 0 Q-4 5.5 0 0.5 Q4 5.5 8 0"
+            fill="none"
+            stroke={eyeInk}
+            strokeWidth="2.6"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            transform={`scale(${smileBoost.toFixed(3)} ${smileBoost.toFixed(3)})`}
+          />
+        )}
+        {mouth === "o" && <ellipse rx={3.6 * smileBoost} ry={4.6 * smileBoost} fill={eyeInk} />}
+        {mouth === "mustache" && (
+          <path
+            d="M0 -1 C-3 -4.5 -9 -4.5 -12 -0.5 C-14 2 -11 5 -7.5 3.5 C-4.5 2.2 -2 2 0 1 C2 2 4.5 2.2 7.5 3.5 C11 5 14 2 12 -0.5 C9 -4.5 3 -4.5 0 -1Z"
+            fill={eyeInk}
+            transform={`scale(${smileBoost.toFixed(3)} 1)`}
+          />
+        )}
+      </g>
+    );
+
+    const lensScale = style === "cyclops" ? eyeScale * fit * 1.25 : eyeScale * fit;
+    const eyewearTargets =
+      style === "cyclops"
+        ? [{ key: "center", p: project(pose.gazeX * 4 * reach, pose.yaw, faceRadius) }]
+        : (eyewear === "monocle" ? [1] : [-1, 1]).map((direction) => ({
+            key: String(direction),
+            p: project(direction * eyeOffset + pose.gazeX * 4 * reach, pose.yaw, faceRadius),
+          }));
+    const eyewearLayer = eyewear !== "none" && (
+      <g className="avatar-eyewear" data-eyewear={eyewear}>
+        {eyewearTargets.map(({ key, p }) => {
+          if (!p.visible) return null;
+          return (
+            <g key={key} transform={`translate(${faceX + p.x} ${eyeY})`}>
+              {eyewear === "glasses" && (
+                <ellipse
+                  rx={12.5 * lensScale * p.scale}
+                  ry={12.5 * lensScale}
+                  fill="none"
+                  stroke={ink}
+                  strokeWidth="2.5"
+                />
+              )}
+              {eyewear === "shades" && (
+                <g transform={`scale(${p.scale * lensScale} ${lensScale})`}>
+                  <path
+                    d="M-13 -7 H13 Q14 7 6 9 H-6 Q-14 7 -13 -7Z"
+                    fill="#1F2329"
+                    stroke="#14171C"
+                    strokeWidth="2"
+                  />
+                  <path
+                    d="M-8 -4 L-3 3 M-4 -4 L0 2"
+                    fill="none"
+                    stroke="#FFFFFF"
+                    strokeWidth="1.6"
+                    strokeLinecap="round"
+                    opacity="0.38"
+                  />
+                </g>
+              )}
+              {eyewear === "monocle" && (
+                <g>
+                  <ellipse
+                    rx={13 * lensScale * p.scale}
+                    ry={13 * lensScale}
+                    fill="#FFF8DC"
+                    fillOpacity="0.18"
+                    stroke="#E0A82E"
+                    strokeWidth="2.6"
+                  />
+                  <path
+                    d="M12 4 Q16 15 11 25"
+                    fill="none"
+                    stroke="#E0A82E"
+                    strokeWidth="1.8"
+                    strokeLinecap="round"
+                    transform={`scale(${p.scale * lensScale} ${lensScale})`}
+                  />
+                </g>
+              )}
+              {eyewear === "star-glasses" && (
+                <path
+                  d="M0 -14 L3.8 -4.8 L13.6 -4.4 L5.9 1.8 L8.5 11.4 L0 5.8 L-8.5 11.4 L-5.9 1.8 L-13.6 -4.4 L-3.8 -4.8Z"
+                  fill="#FFE45E"
+                  fillOpacity="0.22"
+                  stroke="#F5B82E"
+                  strokeWidth="2.2"
+                  strokeLinejoin="round"
+                  transform={`scale(${p.scale * lensScale} ${lensScale})`}
+                />
+              )}
+            </g>
+          );
+        })}
+        {style !== "cyclops" && center.visible && eyewear === "glasses" && (
+          <path
+            d={`M${faceX + center.x - 4 * center.scale} ${eyeY - 2} Q${faceX + center.x} ${eyeY - 5} ${faceX + center.x + 4 * center.scale} ${eyeY - 2}`}
+            fill="none"
+            stroke={ink}
+            strokeWidth="2.5"
+            strokeLinecap="round"
+          />
+        )}
+        {style !== "cyclops" && center.visible && eyewear === "shades" && (
+          <path
+            d={`M${faceX + center.x - 6 * center.scale} ${eyeY - 5 * lensScale} H${faceX + center.x + 6 * center.scale}`}
+            fill="none"
+            stroke="#14171C"
+            strokeWidth="3.2"
+            strokeLinecap="round"
+          />
+        )}
+        {style !== "cyclops" && center.visible && eyewear === "star-glasses" && (
+          <path
+            d={`M${faceX + center.x - 5 * center.scale} ${eyeY - 2} Q${faceX + center.x} ${eyeY - 5} ${faceX + center.x + 5 * center.scale} ${eyeY - 2}`}
+            fill="none"
+            stroke="#F5B82E"
+            strokeWidth="2.4"
+            strokeLinecap="round"
+          />
+        )}
+      </g>
+    );
+
+    const headwearLayer = headwear !== "none" && (
+      <g
+        className="avatar-headwear"
+        data-headwear={headwear}
+        transform={`translate(${faceX} ${anchor.top + 15 * anchor.hat}) scale(${anchor.hat})`}
+      >
+        {headwear === "hat" && (
+          <>
+            <path d="M-20 -2 Q-21 -20 -10 -21 Q0 -16 10 -21 Q21 -20 20 -2Z" fill="#3a2f28" />
+            <path d="M-20.3 -7 Q0 -3 20.3 -7 L20 -2 Q0 2 -20 -2Z" fill="#b48156" />
+            <path
+              d="M-37 -4 Q-34 5 0 5 Q34 5 37 -4 Q38 -8 33 -6 Q0 2 -33 -6 Q-38 -8 -37 -4Z"
+              fill="#302925"
+            />
+          </>
+        )}
+        {headwear === "beanie" && (
+          <>
+            <circle cx="0" cy="-25" r="5.5" fill={accent} />
+            <path d="M-22 -2 C-22 -20 -12 -24 0 -24 C12 -24 22 -20 22 -2Z" fill={accent} />
+            <path d="M-24 -6 Q0 -10 24 -6 L23 2 Q0 -2 -23 2Z" fill={shadow} />
+            <path
+              d="M-13 -5 V0 M-4 -6 V-1 M5 -6 V-1 M14 -5 V0"
+              fill="none"
+              stroke={highlight}
+              strokeWidth="1.6"
+              strokeLinecap="round"
+              opacity="0.6"
+            />
+          </>
+        )}
+        {headwear === "crown" && (
+          <>
+            <path
+              d="M-20 0 L-23 -19 L-10 -9 L0 -23 L10 -9 L23 -19 L20 0Z"
+              fill="#F4B942"
+              stroke="#C58B1B"
+              strokeWidth="1.6"
+              strokeLinejoin="round"
+            />
+            <path d="M-20 0 Q0 3 20 0 L19 -5 Q0 -2 -19 -5Z" fill="#E09F24" />
+            <circle cx="0" cy="-10" r="2.6" fill={accent} />
+            <circle cx="-11" cy="-6" r="1.8" fill="#FFF4C8" />
+            <circle cx="11" cy="-6" r="1.8" fill="#FFF4C8" />
+          </>
+        )}
+        {headwear === "headphones" && (
+          <>
+            <path
+              d="M-34 26 C-36 -18 36 -18 34 26"
+              fill="none"
+              stroke="#34383F"
+              strokeWidth="5.5"
+              strokeLinecap="round"
+            />
+            <path
+              d="M-31 18 C-30 -12 30 -12 31 18"
+              fill="none"
+              stroke={accent}
+              strokeWidth="2.2"
+              strokeLinecap="round"
+            />
+            <rect x="-41" y="18" width="11" height="22" rx="5.5" fill="#2A2D33" />
+            <rect x="-39" y="21" width="4" height="16" rx="2" fill={accent} />
+            <rect x="30" y="18" width="11" height="22" rx="5.5" fill="#2A2D33" />
+            <rect x="35" y="21" width="4" height="16" rx="2" fill={accent} />
+          </>
+        )}
+        {headwear === "sprout" && (
+          <>
+            <path
+              d="M0 1 Q-1 -9 0 -17"
+              fill="none"
+              stroke="#3B8C52"
+              strokeWidth="3.2"
+              strokeLinecap="round"
+            />
+            <path d="M0 -13 C-6 -24 -18 -23 -19 -14 C-13 -9 -4 -9 0 -13Z" fill="#52B76A" />
+            <path d="M0 -15 C6 -25 18 -24 19 -15 C13 -10 4 -10 0 -15Z" fill="#6BCB77" />
+          </>
+        )}
+        {headwear === "halo" && (
+          <>
+            <ellipse
+              cx="0"
+              cy="-19"
+              rx="22"
+              ry="6.2"
+              fill="none"
+              stroke="#F7C948"
+              strokeWidth="4"
+            />
+            <ellipse
+              cx="0"
+              cy="-19"
+              rx="22"
+              ry="6.2"
+              fill="none"
+              stroke="#FFF4C2"
+              strokeWidth="1.4"
+              opacity="0.85"
+            />
+          </>
+        )}
+        {headwear === "antenna" && (
+          <>
+            <path d="M-7 0 Q0 -4 7 0Z" fill="#4A5260" />
+            <path
+              d="M0 -1 V-19"
+              fill="none"
+              stroke="#4A5260"
+              strokeWidth="3"
+              strokeLinecap="round"
+            />
+            <circle cx="0" cy="-22" r="5" fill="#FFCE45" stroke="#4A5260" strokeWidth="1.6" />
+            <circle cx="-1.5" cy="-23.5" r="1.4" fill="#FFFDF5" />
+          </>
+        )}
+        {headwear === "bow" && (
+          <>
+            <path d="M-2 -6 C-11 -16 -22 -14 -21 -5 C-20 3 -9 2 -2 -4Z" fill="#FF5D8F" />
+            <path d="M2 -6 C11 -16 22 -14 21 -5 C20 3 9 2 2 -4Z" fill="#FF5D8F" />
+            <circle cx="0" cy="-5" r="4.5" fill="#E03E72" />
+          </>
+        )}
+      </g>
+    );
+
+    // Emphasis marks are lost at list sizes, so only larger avatars draw them.
+    const ticks = size >= 40 && pose.ticks > 0.01 && (
+      <g
+        fill="none"
+        stroke={color}
+        strokeWidth="4.2"
+        strokeLinecap="round"
+        opacity={Math.min(pose.ticks, 1)}
+        className="avatar-ticks"
+      >
+        {tickMarks(pose.ticks, pose.tickSide, anchor.top).map((d) => (
+          <path key={d} d={d} />
+        ))}
+      </g>
+    );
+    const bodyScale = 1 - 0.45 * symbolic;
+    const bodyTransform = [
+      `translate(${pose.shiftX} ${pose.lift})`,
+      `rotate(${pose.roll} 50 60)`,
+      `translate(50 94) scale(${pose.scaleX * (1 - 0.3 * bang)} ${pose.scaleY}) translate(-50 -94)`,
+      `translate(50 50) scale(${bodyScale}) translate(-50 -50)`,
+    ].join(" ");
+
+    return (
+      <svg viewBox="-8 -8 116 116" aria-hidden="true" className="avatar-svg">
+        <defs>
+          <clipPath id={`face-${id}`}>
+            <path d={bodyPath} />
+          </clipPath>
+          {finish === "duotone" && (
+            <linearGradient id={`body-grad-${id}`} x1="0%" y1="0%" x2="100%" y2="100%">
+              <stop offset="0%" stopColor={color} />
+              <stop offset="100%" stopColor={accent} />
+            </linearGradient>
+          )}
+          {finish === "soft-3d" && (
+            <radialGradient id={`body-3d-${id}`} cx="34%" cy="28%" r="72%" fx="30%" fy="24%">
+              <stop offset="0%" stopColor={highlight} />
+              <stop offset="56%" stopColor={color} />
+              <stop offset="100%" stopColor={shadow} />
+            </radialGradient>
+          )}
+          {finish === "grain" && (
+            <pattern id={`grain-${id}`} width="8" height="8" patternUnits="userSpaceOnUse">
+              <circle cx="2" cy="2" r="1" fill={shadow} opacity="0.2" />
+              <circle cx="6" cy="6" r="0.9" fill={highlight} opacity="0.22" />
+              <circle cx="6" cy="2" r="0.6" fill={shadow} opacity="0.14" />
+            </pattern>
+          )}
+        </defs>
+        <g opacity={1 - smoothstep(symbolic)} transform={bodyTransform}>
+          {trailLayer("back")}
+          {flairBack}
+          <path d={bodyPath} fill={bodyFill} className="avatar-body" />
+          {finish === "grain" && (
+            <path d={bodyPath} fill={`url(#grain-${id})`} className="avatar-grain" />
+          )}
+          <g clipPath={`url(#face-${id})`}>
+            {finish === "soft-3d" && (
+              <path
+                d="M24 26 Q35 15 52 17"
+                fill="none"
+                stroke={highlight}
+                strokeWidth="4.5"
+                strokeLinecap="round"
+                opacity="0.38"
+              />
+            )}
+            {patternLayer}
+            {roll.visible && (
+              <g
+                transform={
+                  pose.pitch
+                    ? `translate(0 ${anchor.cy + roll.y}) scale(1 ${roll.scale}) translate(0 ${-anchor.cy})`
+                    : undefined
+                }
+              >
+                {blushLayer}
+                <g fill={eyeInk}>{eyesLayer}</g>
+                {mouthLayer}
+                {eyewearLayer}
+              </g>
+            )}
+          </g>
+          {edge && finish !== "ink" && (
+            <path d={bodyPath} fill="none" stroke={edge} strokeWidth="2.2" />
+          )}
+          {finish === "ink" && (
+            <path
+              d={bodyPath}
+              fill="none"
+              stroke={defaultWispInk(color)}
+              strokeWidth="3.2"
+              strokeLinejoin="round"
+              className="avatar-ink-outline"
+            />
+          )}
+          {headwearLayer}
+          {ticks}
+          {flairFront}
+          {trailLayer("front")}
+        </g>
+        {heldProp}
+        {/* The symbol stands in for the body, so a very light one keeps the body's soft edge. */}
+        <g fill={color} stroke={edge ?? undefined} strokeWidth={edge ? 2.2 : undefined}>
+          {bang > 0.01 && (
+            <g
+              opacity={smoothstep(bang)}
+              transform={`translate(50 50) rotate(${pose.symbolTilt} 0 30) scale(${0.4 + 0.6 * bang}) translate(-50 -50)`}
+            >
+              <path d="M42.5 21 Q50 12 57.5 21 L54.5 61 Q50 68 45.5 61Z" />
+              <circle cx="50" cy="79" r="7.5" />
+            </g>
+          )}
+        </g>
+      </svg>
+    );
+  };
+
   return (
     <span
       ref={wrapper}
@@ -453,9 +1269,10 @@ export function Avatar({
       }}
       data-state={state}
       data-shape={avatar.mode === "geometric" ? avatar.shape : undefined}
+      data-variant={avatar.mode === "wisp" ? avatar.variant : undefined}
       data-reduced-motion={reduce}
-      role="img"
       aria-label={`${label}: ${statusLabel}`}
+      {...interactiveProps}
     >
       {avatar.mode === "portrait" ? (
         <>
@@ -473,49 +1290,10 @@ export function Avatar({
             }}
           />
         </>
+      ) : avatar.mode === "wisp" ? (
+        renderWispSvg()
       ) : (
-        <svg viewBox="-8 -8 116 116" aria-hidden="true" className="avatar-svg">
-          <defs>
-            <clipPath id={`face-${id}`}>
-              <path d={bodyPath} />
-            </clipPath>
-          </defs>
-          <g opacity={1 - smoothstep(symbolic)} transform={bodyTransform}>
-            {trailLayer("back")}
-            <path d={bodyPath} fill={color} className="avatar-body" />
-            <g clipPath={`url(#face-${id})`}>
-              {roll.visible && (
-                <g
-                  transform={
-                    pose.pitch
-                      ? `translate(0 ${anchor.cy + roll.y}) scale(1 ${roll.scale}) translate(0 ${-anchor.cy})`
-                      : undefined
-                  }
-                >
-                  <g fill={ink}>{eyesLayer}</g>
-                  {glassesBridge}
-                </g>
-              )}
-            </g>
-            {edge && <path d={bodyPath} fill="none" stroke={edge} strokeWidth="2.2" />}
-            {hat}
-            {ticks}
-            {trailLayer("front")}
-          </g>
-          {heldProp}
-          {/* The symbol stands in for the body, so a very light one keeps the body's soft edge. */}
-          <g fill={color} stroke={edge ?? undefined} strokeWidth={edge ? 2.2 : undefined}>
-            {bang > 0.01 && (
-              <g
-                opacity={smoothstep(bang)}
-                transform={`translate(50 50) rotate(${pose.symbolTilt} 0 30) scale(${0.4 + 0.6 * bang}) translate(-50 -50)`}
-              >
-                <path d="M42.5 21 Q50 12 57.5 21 L54.5 61 Q50 68 45.5 61Z" />
-                <circle cx="50" cy="79" r="7.5" />
-              </g>
-            )}
-          </g>
-        </svg>
+        renderGeometricSvg()
       )}
       {badge && (
         <span className="avatar-badge" aria-hidden="true" key={state}>
@@ -600,10 +1378,10 @@ function PropArt({ prop, t, grow }: { prop: AvatarProp; t: number; grow: number 
         </g>
       </>
     );
-  const size = prop === "search" ? 1.3 : 1;
+  const propSize = prop === "search" ? 1.3 : 1;
   return (
     <g
-      transform={`translate(${x.toFixed(2)} ${y.toFixed(2)}) rotate(${rotate.toFixed(2)}) scale(${(grow * size).toFixed(3)})`}
+      transform={`translate(${x.toFixed(2)} ${y.toFixed(2)}) rotate(${rotate.toFixed(2)}) scale(${(grow * propSize).toFixed(3)})`}
     >
       {art}
     </g>

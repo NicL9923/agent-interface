@@ -7,7 +7,7 @@
       "maxTotalGzipBytes": 427000
     },
     "src/BotSettings.tsx": {
-      "maxTotalGzipBytes": 186000
+      "maxTotalGzipBytes": 205000
     },
     "src/components/ComputerPanel.tsx": {
       "maxTotalGzipBytes": 111000
@@ -25,7 +25,7 @@
       "maxTotalGzipBytes": 220000
     },
     "src/app/CommandPalette.tsx": {
-      "maxTotalGzipBytes": 121000
+      "maxTotalGzipBytes": 138000
     },
     "src/components/code-highlight.ts": {
       "maxTotalGzipBytes": 42000
