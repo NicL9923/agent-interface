@@ -102,7 +102,7 @@ extension BotSettingsView {
             VStack(alignment: .leading, spacing: 4) {
               Text(item.name).font(.headline)
               let description = item.description.trimmingCharacters(in: .whitespacesAndNewlines)
-              if !description.isEmpty && !["required by hermes", "hermes profile skill"].contains(description.lowercased()) {
+              if !description.isEmpty {
                 Text(description).font(.footnote).foregroundStyle(Palette.muted)
               }
             }
