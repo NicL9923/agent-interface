@@ -3,6 +3,8 @@
  * See the MIT license notice in codex-driver.ts.
  */
 import { spawn, type SpawnOptionsWithoutStdio } from "node:child_process";
+import { homedir } from "node:os";
+import { stripVTControlCharacters } from "node:util";
 import {
   HARNESS_PROCESS_GRACE_MS,
   filterHarnessEnv,
@@ -27,6 +29,7 @@ export class JsonRpcError extends Error {
   constructor(
     readonly code: number,
     message: string,
+    readonly peerMessage?: string,
   ) {
     super(message);
     this.name = "JsonRpcError";
@@ -64,8 +67,102 @@ interface PendingRequest {
 
 const MAX_LINE_BYTES = 128 * 1024 * 1024;
 const STDERR_TAIL_BYTES = 8 * 1024;
+const STDERR_EXCERPT_MAX_CHARS = 1024;
 const EXIT_GRACE_MS = 250;
 const CLOSE_PROCESS_TIMEOUT_MS = EXIT_GRACE_MS + HARNESS_PROCESS_GRACE_MS * 2 + 1_000;
+export const MAX_CONSECUTIVE_STRAY_LINES = 100;
+
+const ACTIONABLE_ERROR_LINE = /\b(?:[A-Za-z]*Error|fatal)(?:\[[^\]]+\])?:/i;
+
+function trimLoneSurrogates(text: string): string {
+  return text.replace(/^[\uDC00-\uDFFF]/, "").replace(/[\uD800-\uDBFF]$/, "");
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function safeHomeDir(): string | undefined {
+  try {
+    return homedir();
+  } catch {
+    return undefined;
+  }
+}
+
+/** Redacts credentials, Google sign-in URLs, ANSI control sequences, and home paths from stderr diagnostics. */
+export function sanitizeStderrExcerpt(text: string, homeDir?: string): string {
+  let out = stripVTControlCharacters(text);
+  out = out.replace(/https:\/\/accounts\.google\.com[^\s'")\]>]*/gi, "[REDACTED]");
+  out = out.replace(
+    /\b(Authorization["']?\s*[:=]\s*["']?Basic)\s+[^\s'",;)}\]]+/gi,
+    "$1 [REDACTED]",
+  );
+  out = out.replace(/\b(Bearer)\s+[^\s'",;)}\]]+/gi, "$1 [REDACTED]");
+  out = out.replace(/\b(x-api-key["']?\s*[:=]\s*["']?)[^\s'",;)}\]]+/gi, "$1[REDACTED]");
+  out = out.replace(/\b(api[_-]?key["']?\s*[:=]\s*["']?)[^\s'",;)}\]]+/gi, "$1[REDACTED]");
+  out = out.replace(
+    /\b(?:sk-[A-Za-z0-9_-]{8,}|AIza[0-9A-Za-z_-]{20,}|gh[pousr]_[A-Za-z0-9_]{8,}|github_pat_[A-Za-z0-9_]{8,}|xox[A-Za-z0-9-]{8,})/g,
+    "[REDACTED]",
+  );
+  const homes = [
+    ...new Set(
+      [homeDir, process.env.HOME, safeHomeDir()]
+        .filter((value): value is string => Boolean(value))
+        .map((value) => value.replace(/[/\\]+$/, ""))
+        .filter((value) => value.length > 0 && value !== "/"),
+    ),
+  ].sort((a, b) => b.length - a.length);
+  for (const home of homes) {
+    const pattern = new RegExp(`${escapeRegExp(home)}(?=$|[/\\\\\\s:'"),;\\]>])`, "g");
+    out = out.replace(pattern, "~");
+  }
+  return trimLoneSurrogates(out);
+}
+
+/** Extracts the most actionable sanitized stderr line(s), safely clipped without splitting surrogate pairs. */
+export function stderrExcerpt(
+  raw: string | Buffer,
+  maxChars = STDERR_EXCERPT_MAX_CHARS,
+  homeDir?: string,
+): string {
+  if (maxChars <= 0) return "";
+  const decoded = typeof raw === "string" ? raw : raw.toString("utf8");
+  const lines = stripVTControlCharacters(decoded)
+    .split(/\r?\n/)
+    .map((line) => trimLoneSurrogates(line.trim()))
+    .filter(Boolean);
+  if (lines.length === 0) return "";
+
+  let end = lines.length;
+  let hasRustBacktraceNote = false;
+  while (end > 0 && /^note:\s*/i.test(lines[end - 1]!)) {
+    if (/RUST_BACKTRACE/i.test(lines[end - 1]!)) hasRustBacktraceNote = true;
+    end -= 1;
+  }
+  const activeLines = hasRustBacktraceNote && end > 0 ? lines.slice(0, end) : lines;
+
+  let selected: string | undefined;
+  const last = activeLines[activeLines.length - 1]!;
+  const prev = activeLines.length >= 2 ? activeLines[activeLines.length - 2] : undefined;
+  if (prev && /\bpanicked at\b/i.test(prev)) {
+    selected = `${prev} ${last}`;
+  } else if (/\bpanicked at\b/i.test(last)) {
+    selected = last;
+  } else {
+    for (let i = activeLines.length - 1; i >= 0; i -= 1) {
+      if (ACTIONABLE_ERROR_LINE.test(activeLines[i]!)) {
+        selected = activeLines[i]!;
+        break;
+      }
+    }
+    selected ??= last;
+  }
+
+  const sanitized = sanitizeStderrExcerpt(selected, homeDir);
+  if (sanitized.length <= maxChars) return sanitized;
+  return trimLoneSurrogates(sanitized.slice(0, maxChars));
+}
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -107,6 +204,8 @@ export function openJsonRpcStdio(options: StdioOptions) {
   let writeQueue = Promise.resolve();
   let stopping: Error | undefined;
   let intentional = false;
+  let consecutiveStrayLines = 0;
+  const stopListeners = new Set<(reason: Error) => void>();
   let exitGrace: NodeJS.Timeout | undefined;
   let terminateTimer: NodeJS.Timeout | undefined;
   let killTimer: NodeJS.Timeout | undefined;
@@ -120,7 +219,7 @@ export function openJsonRpcStdio(options: StdioOptions) {
   function diagnostics(message: string) {
     if (!stderrTail.length) return new Error(message);
     if (options.exposeDiagnostics) {
-      const tail = stderrTail.toString("utf8").slice(-4096).trim();
+      const tail = stderrExcerpt(stderrTail);
       return new Error(tail ? `${message}: ${tail}` : message);
     }
     // A peer can echo arbitrary inputs on stderr or in RPC errors. Only expose the byte count.
@@ -129,8 +228,12 @@ export function openJsonRpcStdio(options: StdioOptions) {
 
   function signalProcess(signal: NodeJS.Signals) {
     try {
-      if (ownProcessGroup && child.pid !== undefined) process.kill(-child.pid, signal);
-      else child.kill(signal);
+      const pid = child.pid;
+      if (ownProcessGroup && typeof pid === "number" && Number.isSafeInteger(pid) && pid > 1) {
+        process.kill(-pid, signal);
+      } else {
+        child.kill(signal);
+      }
     } catch {
       // The process group may already be gone.
     }
@@ -140,6 +243,8 @@ export function openJsonRpcStdio(options: StdioOptions) {
     if (stopping) return;
     stopping = reason;
     intentional = expected;
+    for (const listener of stopListeners) listener(reason);
+    stopListeners.clear();
     for (const request of pending.values()) request.reject(reason);
     for (const controller of incoming.values()) controller.abort();
     incoming.clear();
@@ -184,6 +289,29 @@ export function openJsonRpcStdio(options: StdioOptions) {
     options.onClose?.(reason, !intentional);
   }
 
+  function preferProcessExit(fallback: () => Error): Promise<Error> {
+    if (stopping) return Promise.resolve(stopping);
+    return new Promise<Error>((resolve) => {
+      const finishWait = (reason: Error) => {
+        clearTimeout(timer);
+        stopListeners.delete(onStop);
+        child.off("close", onClose);
+        resolve(reason);
+      };
+      const onStop = (reason: Error) => finishWait(reason);
+      const onClose = () => finishWait(stopping ?? exitReason());
+      const timer = setTimeout(() => {
+        finishWait(
+          stopping ??
+            (child.exitCode !== null || child.signalCode !== null ? exitReason() : fallback()),
+        );
+      }, EXIT_GRACE_MS);
+      timer.unref?.();
+      stopListeners.add(onStop);
+      child.once("close", onClose);
+    });
+  }
+
   function send(message: object, shouldSend = () => true): Promise<boolean> {
     // Only one write may be buffered by the stream. A canceled queued RPC never sends its frame.
     const write = writeQueue.then(
@@ -192,8 +320,13 @@ export function openJsonRpcStdio(options: StdioOptions) {
           if (stopping) return reject(stopping);
           if (!shouldSend()) return resolve(false);
           child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`, (error) => {
-            if (error) reject(diagnostics("Could not write to JSON-RPC process"));
-            else resolve(true);
+            if (error) {
+              void preferProcessExit(() => diagnostics("Could not write to JSON-RPC process")).then(
+                reject,
+              );
+            } else {
+              resolve(true);
+            }
           });
         }),
     );
@@ -292,65 +425,88 @@ export function openJsonRpcStdio(options: StdioOptions) {
     controller?.abort();
   }
 
+  function noteStrayLine(strictMessage: string) {
+    if (options.strictJsonRpc) {
+      shutdown(diagnostics(strictMessage));
+      return;
+    }
+    consecutiveStrayLines += 1;
+    if (consecutiveStrayLines > MAX_CONSECUTIVE_STRAY_LINES) {
+      shutdown(diagnostics("Invalid JSON-RPC message from process"));
+    }
+  }
+
   function dispatch(line: string) {
     if (!line.trim()) return;
     let message: unknown;
     try {
       message = JSON.parse(line);
     } catch {
-      shutdown(
-        diagnostics(
-          options.strictJsonRpc
-            ? "ACP agent sent malformed JSON on stdout"
-            : "Invalid JSON-RPC message from process",
-        ),
-      );
+      noteStrayLine("ACP agent sent malformed JSON on stdout");
       return;
     }
-    try {
-      // Codex app-server elides the version field. Accept that framing alongside JSON-RPC 2.0 unless strict.
-      if (
-        !isObject(message) ||
-        (options.strictJsonRpc
-          ? message.jsonrpc !== "2.0"
-          : message.jsonrpc !== undefined && message.jsonrpc !== "2.0")
-      )
-        throw new Error();
-      const { id, method, params } = message;
-      if (typeof method === "string") {
-        if (isId(id)) {
-          void handleRequest({ id, method, params }).catch(() => {
-            if (!stopping) shutdown(diagnostics("Could not respond to JSON-RPC server request"));
-          });
-        } else if (id === undefined) {
-          options.onNotification?.({ method, params });
-        } else {
-          throw new Error();
-        }
-      } else if (typeof id === "number") {
-        const request = pending.get(id);
-        if (!request) return;
-        if (isObject(message.error) && typeof message.error.code === "number")
-          request.reject(
-            new JsonRpcError(
-              message.error.code,
-              options.exposeDiagnostics && typeof message.error.message === "string"
-                ? message.error.message
-                : `JSON-RPC ${request.method} failed (${message.error.code})`,
-            ),
-          );
-        else if (
-          Object.hasOwn(message, "result") &&
-          (!options.strictJsonRpc || !Object.hasOwn(message, "error"))
-        )
-          request.resolve(message.result);
-        else throw new Error();
-      } else {
-        throw new Error();
-      }
-    } catch {
-      shutdown(diagnostics("Invalid JSON-RPC message from process"));
+    // Codex app-server elides the version field. Accept that framing alongside JSON-RPC 2.0 unless strict.
+    if (
+      !isObject(message) ||
+      (options.strictJsonRpc
+        ? message.jsonrpc !== "2.0"
+        : message.jsonrpc !== undefined && message.jsonrpc !== "2.0")
+    ) {
+      noteStrayLine("Invalid JSON-RPC message from process");
+      return;
     }
+    const { id, method, params } = message;
+    if (typeof method === "string") {
+      if (isId(id)) {
+        consecutiveStrayLines = 0;
+        void handleRequest({ id, method, params }).catch(() => {
+          if (!stopping) shutdown(diagnostics("Could not respond to JSON-RPC server request"));
+        });
+        return;
+      }
+      if (id === undefined) {
+        consecutiveStrayLines = 0;
+        try {
+          options.onNotification?.({ method, params });
+        } catch {
+          shutdown(diagnostics("Invalid JSON-RPC message from process"));
+        }
+        return;
+      }
+      noteStrayLine("Invalid JSON-RPC message from process");
+      return;
+    }
+    if (typeof id === "number") {
+      const hasValidError = isObject(message.error) && typeof message.error.code === "number";
+      const hasValidResult =
+        Object.hasOwn(message, "result") &&
+        (!options.strictJsonRpc || !Object.hasOwn(message, "error"));
+      if (!hasValidError && !hasValidResult) {
+        noteStrayLine("Invalid JSON-RPC message from process");
+        return;
+      }
+      consecutiveStrayLines = 0;
+      const request = pending.get(id);
+      if (!request) return;
+      if (hasValidError) {
+        const errorObj = message.error as Record<string, unknown>;
+        const code = errorObj.code as number;
+        const peerMessage = typeof errorObj.message === "string" ? errorObj.message : undefined;
+        request.reject(
+          new JsonRpcError(
+            code,
+            options.exposeDiagnostics && peerMessage !== undefined
+              ? peerMessage
+              : `JSON-RPC ${request.method} failed (${code})`,
+            peerMessage,
+          ),
+        );
+      } else {
+        request.resolve(message.result);
+      }
+      return;
+    }
+    noteStrayLine("Invalid JSON-RPC message from process");
   }
 
   child.stdout.on("data", (chunk: Buffer) => {
