@@ -51,7 +51,7 @@ async function setup() {
         botName: "Shared",
         sessionId: "history",
         title: "Dinners",
-        snippet: "## **>>>Dinner<<<** plan\\n- tacos",
+        snippet: "## **Dinner** plan\\n- tacos",
       },
     ],
     history,
@@ -117,8 +117,8 @@ it("searches only visible profiles and includes routine results without copying 
   const response = await s.app.inject({ url: "/api/search?q=dinners", headers: s.headers });
   expect(response.statusCode).toBe(200);
   expect(response.json().hits).toHaveLength(2);
-  // Snippets arrive as plain words that keep the runtime's match markers, for web and iOS alike.
-  expect(response.json().hits[0].snippet).toBe(">>>Dinner<<< plan tacos");
+  // Snippets arrive as plain words, for web and iOS alike.
+  expect(response.json().hits[0].snippet).toBe("Dinner plan tacos");
   expect(s.experienceRequest).toHaveBeenCalledWith({
     operation: "search",
     profile: "shared",
@@ -347,7 +347,7 @@ it("redacts a hidden assistant named only where flattening would drop it, such a
             botName: "Shared",
             sessionId: "history",
             title: "Ledger",
-            snippet: "[Ledger](https://private.example.test) balance: >>>42<<<",
+            snippet: "[Ledger](https://private.example.test) balance: 42",
           },
         ]
       : original(input as never)) as never);

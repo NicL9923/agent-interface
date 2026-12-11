@@ -102,7 +102,7 @@ extension BotSettingsView {
             VStack(alignment: .leading, spacing: 4) {
               Text(item.name).font(.headline)
               let description = item.description.trimmingCharacters(in: .whitespacesAndNewlines)
-              if !description.isEmpty && !["required by hermes", "hermes profile skill"].contains(description.lowercased()) {
+              if !description.isEmpty {
                 Text(description).font(.footnote).foregroundStyle(Palette.muted)
               }
             }
@@ -110,7 +110,7 @@ extension BotSettingsView {
           if item.required == true || installed != nil {
             VStack(alignment: .leading, spacing: 6) {
               control
-              if item.required == true { Text("Required").font(.footnote).foregroundStyle(Palette.muted) }
+              if item.required == true { Text("Required by WildBots").font(.footnote).foregroundStyle(Palette.muted) }
               if let installed { installedSkillActions(installed) }
             }
           } else { control }

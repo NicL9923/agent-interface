@@ -278,7 +278,7 @@ describe("retry a failed turn", () => {
               requestId: (body as { requestId: string }).requestId,
               status: "accepted",
               turn: "none",
-              message: "Hermes ended its voice chat. Nothing was sent to the assistant.",
+              message: "Voice chat ended. Nothing was sent to the assistant.",
             }
           : {}) as T,
     );
@@ -287,7 +287,7 @@ describe("retry a failed turn", () => {
     await posted(1);
     await advance(0);
     expect(container.querySelector(".retry-refused")?.textContent).toContain(
-      "WildBots didn't take the retry. Hermes ended its voice chat. Nothing was sent to the assistant.",
+      "WildBots didn't take the retry. Voice chat ended. Nothing was sent to the assistant.",
     );
     expect(buttonText("Retry")).toBeUndefined();
     expect(textarea().value).toBe("My saved draft");

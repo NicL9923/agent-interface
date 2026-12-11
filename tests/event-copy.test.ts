@@ -1,63 +1,46 @@
-import { expect, it } from "vitest";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { describe, expect, it } from "vitest";
 import {
   digestCopy,
   eventHeadline,
   excerpt,
   notificationCopy,
+  type Outcome,
+  outcomeTitle,
   withoutBotTag,
 } from "../src/shared/event-copy";
 
-it("titles task notifications with the assistant and quotes what happened", () => {
-  expect(
-    notificationCopy(
-      {
-        kind: "completed",
-        title: "Hermes completed",
-        body: "Tailscale is up on the NAS. Run tailscale status to confirm.",
-      },
-      "Nic's Chief",
-    ),
-  ).toEqual({
-    title: "Nic's Chief",
-    body: "Tailscale is up on the NAS. Run tailscale status to confirm.",
+// The iOS app asserts the same vectors in ExperienceTests, so its copy of the rules cannot drift.
+const vectors = JSON.parse(
+  readFileSync(
+    fileURLToPath(new URL("../ios/AgentInterfaceTests/Vectors/event-copy.json", import.meta.url)),
+    "utf8",
+  ),
+) as Record<"outcomes" | "legacy" | "other", EventCase[]>;
+type EventCase = {
+  name: string;
+  botName?: string;
+  event: Parameters<typeof eventHeadline>[0];
+  title: string;
+  headline: string;
+};
+
+describe("event copy vectors", () => {
+  it.each(
+    [...vectors.outcomes, ...vectors.legacy, ...vectors.other].map((item) => [item.name, item]),
+  )("%s", (_, item) => {
+    expect(eventHeadline(item.event)).toBe(item.headline);
+    expect(notificationCopy(item.event, item.botName)).toEqual({
+      title: item.title,
+      body: item.headline,
+    });
   });
-  expect(
-    eventHeadline({
-      kind: "approval",
-      title: "Approval requested",
-      body: "curl -H 'Authorization: Bearer SYNTHETIC_SECRET'",
-    }),
-  ).toBe("Needs your approval to continue.");
-  expect(
-    eventHeadline({ kind: "failed", title: "Hermes failed", body: "Provider rate limit" }),
-  ).toBe("Couldn't finish: Provider rate limit");
-});
 
-it("says something specific when the server recorded no text", () => {
-  expect(eventHeadline({ kind: "completed", title: "Hermes completed" })).toBe(
-    "Finished. Open the chat for the reply.",
-  );
-  expect(eventHeadline({ kind: "approval", title: "Approval requested" })).toBe(
-    "Needs your approval to continue.",
-  );
-  expect(notificationCopy({ kind: "completed", title: "Hermes completed" }).title).toBe(
-    "Assistant",
-  );
-});
-
-it("keeps meaningful titles, such as routine results, in the body", () => {
-  expect(
-    notificationCopy(
-      {
-        kind: "completed",
-        title: "Trail options are ready",
-        body: "Three loops under five miles.",
-      },
-      "Trail scout",
-    ),
-  ).toEqual({
-    title: "Trail scout",
-    body: "Trail options are ready: Three loops under five miles.",
+  it("are the titles the turn engine writes for each outcome", () => {
+    expect(vectors.outcomes.length).toBeGreaterThan(0);
+    for (const { botName, event } of vectors.outcomes)
+      expect(outcomeTitle(event.kind as Outcome, botName!)).toBe(event.title);
   });
 });
 
@@ -88,16 +71,10 @@ it("names routines without their owner tag and says when a run did not finish", 
     "Daily AI news stopped before finishing.",
   );
   // A restart's own title already explains it, so it reads as written.
-  expect(
-    eventHeadline({ kind: "interrupted", title: "Hermes restarted. Review before retrying." }),
-  ).toBe("Hermes restarted. Review before retrying.");
+  expect(eventHeadline({ kind: "interrupted", title: "Restarted. Review before retrying." })).toBe(
+    "Restarted. Review before retrying.",
+  );
   expect(withoutBotTag("Weekly [bot:patch] recap")).toBe("Weekly [bot:patch] recap");
-});
-
-it("keeps custom approval titles out of notifications, as the chat does", () => {
-  expect(
-    notificationCopy({ kind: "approval", title: "Run deploy --token SYNTHETIC_SECRET" }),
-  ).toEqual({ title: "Assistant", body: "Needs your approval to continue." });
 });
 
 it("digests name one assistant once and several beside what each said", () => {

@@ -292,7 +292,7 @@ import XCTest
   }
 
   func testTheReceiptDecodesItsTurnAndAdmittedVersionAndLeavesThemNilWhenAbsent() throws {
-    let full = try JSONDecoder().decode(Receipt.self, from: Data(#"{"requestId":"r","status":"accepted","turn":"none","admittedVersion":"12:3","message":"The voice chat ended."}"#.utf8))
+    let full = try JSONDecoder().decode(Receipt.self, from: Data(#"{"requestId":"r","status":"accepted","turn":"none","admittedVersion":"12:3","message":"Voice chat ended."}"#.utf8))
     XCTAssertEqual(full.turn, "none"); XCTAssertEqual(full.admittedVersion, "12:3")
     XCTAssertTrue(full.admittedNothing); XCTAssertFalse(full.admitted)
     let older = try JSONDecoder().decode(Receipt.self, from: Data(#"{"requestId":"r","status":"accepted"}"#.utf8))

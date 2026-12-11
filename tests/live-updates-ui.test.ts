@@ -381,7 +381,7 @@ describe("live updates and the connection notice", () => {
     await live();
     const healthy = boot;
     const cut = household();
-    boot = { ...boot, connection: { connected: false, code: "unreachable" } };
+    boot = { ...boot, connection: { connected: false, code: "closed" } };
     await act(async () => cut.drop());
     await act(async () => window.dispatchEvent(new Event("online")));
     await pinging(13_000, cut);

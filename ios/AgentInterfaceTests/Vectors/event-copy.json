@@ -1,0 +1,523 @@
+{
+  "comment": "Shared by tests/event-copy.test.ts and ios/AgentInterfaceTests/ExperienceTests.swift. `title` is the notification title (web and server only); `headline` is the Today and notification line on both platforms. `outcomes` are titles the turn engine writes, generated from src/shared/event-copy.ts outcomeTitle.",
+  "outcomes": [
+    {
+      "name": "completed reply from Household",
+      "botName": "Household",
+      "event": {
+        "kind": "completed",
+        "title": "Household replied",
+        "body": "Checked the raised beds."
+      },
+      "title": "Household",
+      "headline": "Checked the raised beds."
+    },
+    {
+      "name": "completed reply from Household without text",
+      "botName": "Household",
+      "event": {
+        "kind": "completed",
+        "title": "Household replied"
+      },
+      "title": "Household",
+      "headline": "Finished. Open the chat for the reply."
+    },
+    {
+      "name": "failed reply from Household",
+      "botName": "Household",
+      "event": {
+        "kind": "failed",
+        "title": "Reply failed",
+        "body": "Checked the raised beds."
+      },
+      "title": "Household",
+      "headline": "Couldn't finish: Checked the raised beds."
+    },
+    {
+      "name": "failed reply from Household without text",
+      "botName": "Household",
+      "event": {
+        "kind": "failed",
+        "title": "Reply failed"
+      },
+      "title": "Household",
+      "headline": "Couldn't finish. Open the chat to see what happened."
+    },
+    {
+      "name": "interrupted reply from Household",
+      "botName": "Household",
+      "event": {
+        "kind": "interrupted",
+        "title": "Reply interrupted",
+        "body": "Checked the raised beds."
+      },
+      "title": "Household",
+      "headline": "Checked the raised beds."
+    },
+    {
+      "name": "interrupted reply from Household without text",
+      "botName": "Household",
+      "event": {
+        "kind": "interrupted",
+        "title": "Reply interrupted"
+      },
+      "title": "Household",
+      "headline": "Stopped before finishing. Review it before retrying."
+    },
+    {
+      "name": "completed reply from Nic's Chief",
+      "botName": "Nic's Chief",
+      "event": {
+        "kind": "completed",
+        "title": "Nic's Chief replied",
+        "body": "Checked the raised beds."
+      },
+      "title": "Nic's Chief",
+      "headline": "Checked the raised beds."
+    },
+    {
+      "name": "completed reply from Nic's Chief without text",
+      "botName": "Nic's Chief",
+      "event": {
+        "kind": "completed",
+        "title": "Nic's Chief replied"
+      },
+      "title": "Nic's Chief",
+      "headline": "Finished. Open the chat for the reply."
+    },
+    {
+      "name": "failed reply from Nic's Chief",
+      "botName": "Nic's Chief",
+      "event": {
+        "kind": "failed",
+        "title": "Reply failed",
+        "body": "Checked the raised beds."
+      },
+      "title": "Nic's Chief",
+      "headline": "Couldn't finish: Checked the raised beds."
+    },
+    {
+      "name": "failed reply from Nic's Chief without text",
+      "botName": "Nic's Chief",
+      "event": {
+        "kind": "failed",
+        "title": "Reply failed"
+      },
+      "title": "Nic's Chief",
+      "headline": "Couldn't finish. Open the chat to see what happened."
+    },
+    {
+      "name": "interrupted reply from Nic's Chief",
+      "botName": "Nic's Chief",
+      "event": {
+        "kind": "interrupted",
+        "title": "Reply interrupted",
+        "body": "Checked the raised beds."
+      },
+      "title": "Nic's Chief",
+      "headline": "Checked the raised beds."
+    },
+    {
+      "name": "interrupted reply from Nic's Chief without text",
+      "botName": "Nic's Chief",
+      "event": {
+        "kind": "interrupted",
+        "title": "Reply interrupted"
+      },
+      "title": "Nic's Chief",
+      "headline": "Stopped before finishing. Review it before retrying."
+    },
+    {
+      "name": "completed reply from Ma$ter (v2)",
+      "botName": "Ma$ter (v2)",
+      "event": {
+        "kind": "completed",
+        "title": "Ma$ter (v2) replied",
+        "body": "Checked the raised beds."
+      },
+      "title": "Ma$ter (v2)",
+      "headline": "Checked the raised beds."
+    },
+    {
+      "name": "completed reply from Ma$ter (v2) without text",
+      "botName": "Ma$ter (v2)",
+      "event": {
+        "kind": "completed",
+        "title": "Ma$ter (v2) replied"
+      },
+      "title": "Ma$ter (v2)",
+      "headline": "Finished. Open the chat for the reply."
+    },
+    {
+      "name": "failed reply from Ma$ter (v2)",
+      "botName": "Ma$ter (v2)",
+      "event": {
+        "kind": "failed",
+        "title": "Reply failed",
+        "body": "Checked the raised beds."
+      },
+      "title": "Ma$ter (v2)",
+      "headline": "Couldn't finish: Checked the raised beds."
+    },
+    {
+      "name": "failed reply from Ma$ter (v2) without text",
+      "botName": "Ma$ter (v2)",
+      "event": {
+        "kind": "failed",
+        "title": "Reply failed"
+      },
+      "title": "Ma$ter (v2)",
+      "headline": "Couldn't finish. Open the chat to see what happened."
+    },
+    {
+      "name": "interrupted reply from Ma$ter (v2)",
+      "botName": "Ma$ter (v2)",
+      "event": {
+        "kind": "interrupted",
+        "title": "Reply interrupted",
+        "body": "Checked the raised beds."
+      },
+      "title": "Ma$ter (v2)",
+      "headline": "Checked the raised beds."
+    },
+    {
+      "name": "interrupted reply from Ma$ter (v2) without text",
+      "botName": "Ma$ter (v2)",
+      "event": {
+        "kind": "interrupted",
+        "title": "Reply interrupted"
+      },
+      "title": "Ma$ter (v2)",
+      "headline": "Stopped before finishing. Review it before retrying."
+    },
+    {
+      "name": "completed reply from A.*B+?",
+      "botName": "A.*B+?",
+      "event": {
+        "kind": "completed",
+        "title": "A.*B+? replied",
+        "body": "Checked the raised beds."
+      },
+      "title": "A.*B+?",
+      "headline": "Checked the raised beds."
+    },
+    {
+      "name": "completed reply from A.*B+? without text",
+      "botName": "A.*B+?",
+      "event": {
+        "kind": "completed",
+        "title": "A.*B+? replied"
+      },
+      "title": "A.*B+?",
+      "headline": "Finished. Open the chat for the reply."
+    },
+    {
+      "name": "failed reply from A.*B+?",
+      "botName": "A.*B+?",
+      "event": {
+        "kind": "failed",
+        "title": "Reply failed",
+        "body": "Checked the raised beds."
+      },
+      "title": "A.*B+?",
+      "headline": "Couldn't finish: Checked the raised beds."
+    },
+    {
+      "name": "failed reply from A.*B+? without text",
+      "botName": "A.*B+?",
+      "event": {
+        "kind": "failed",
+        "title": "Reply failed"
+      },
+      "title": "A.*B+?",
+      "headline": "Couldn't finish. Open the chat to see what happened."
+    },
+    {
+      "name": "interrupted reply from A.*B+?",
+      "botName": "A.*B+?",
+      "event": {
+        "kind": "interrupted",
+        "title": "Reply interrupted",
+        "body": "Checked the raised beds."
+      },
+      "title": "A.*B+?",
+      "headline": "Checked the raised beds."
+    },
+    {
+      "name": "interrupted reply from A.*B+? without text",
+      "botName": "A.*B+?",
+      "event": {
+        "kind": "interrupted",
+        "title": "Reply interrupted"
+      },
+      "title": "A.*B+?",
+      "headline": "Stopped before finishing. Review it before retrying."
+    },
+    {
+      "name": "completed reply from [bot:x] Scout",
+      "botName": "[bot:x] Scout",
+      "event": {
+        "kind": "completed",
+        "title": "[bot:x] Scout replied",
+        "body": "Checked the raised beds."
+      },
+      "title": "[bot:x] Scout",
+      "headline": "Checked the raised beds."
+    },
+    {
+      "name": "completed reply from [bot:x] Scout without text",
+      "botName": "[bot:x] Scout",
+      "event": {
+        "kind": "completed",
+        "title": "[bot:x] Scout replied"
+      },
+      "title": "[bot:x] Scout",
+      "headline": "Finished. Open the chat for the reply."
+    },
+    {
+      "name": "failed reply from [bot:x] Scout",
+      "botName": "[bot:x] Scout",
+      "event": {
+        "kind": "failed",
+        "title": "Reply failed",
+        "body": "Checked the raised beds."
+      },
+      "title": "[bot:x] Scout",
+      "headline": "Couldn't finish: Checked the raised beds."
+    },
+    {
+      "name": "failed reply from [bot:x] Scout without text",
+      "botName": "[bot:x] Scout",
+      "event": {
+        "kind": "failed",
+        "title": "Reply failed"
+      },
+      "title": "[bot:x] Scout",
+      "headline": "Couldn't finish. Open the chat to see what happened."
+    },
+    {
+      "name": "interrupted reply from [bot:x] Scout",
+      "botName": "[bot:x] Scout",
+      "event": {
+        "kind": "interrupted",
+        "title": "Reply interrupted",
+        "body": "Checked the raised beds."
+      },
+      "title": "[bot:x] Scout",
+      "headline": "Checked the raised beds."
+    },
+    {
+      "name": "interrupted reply from [bot:x] Scout without text",
+      "botName": "[bot:x] Scout",
+      "event": {
+        "kind": "interrupted",
+        "title": "Reply interrupted"
+      },
+      "title": "[bot:x] Scout",
+      "headline": "Stopped before finishing. Review it before retrying."
+    },
+    {
+      "name": "completed reply from Café 🤠",
+      "botName": "Café 🤠",
+      "event": {
+        "kind": "completed",
+        "title": "Café 🤠 replied",
+        "body": "Checked the raised beds."
+      },
+      "title": "Café 🤠",
+      "headline": "Checked the raised beds."
+    },
+    {
+      "name": "completed reply from Café 🤠 without text",
+      "botName": "Café 🤠",
+      "event": {
+        "kind": "completed",
+        "title": "Café 🤠 replied"
+      },
+      "title": "Café 🤠",
+      "headline": "Finished. Open the chat for the reply."
+    },
+    {
+      "name": "failed reply from Café 🤠",
+      "botName": "Café 🤠",
+      "event": {
+        "kind": "failed",
+        "title": "Reply failed",
+        "body": "Checked the raised beds."
+      },
+      "title": "Café 🤠",
+      "headline": "Couldn't finish: Checked the raised beds."
+    },
+    {
+      "name": "failed reply from Café 🤠 without text",
+      "botName": "Café 🤠",
+      "event": {
+        "kind": "failed",
+        "title": "Reply failed"
+      },
+      "title": "Café 🤠",
+      "headline": "Couldn't finish. Open the chat to see what happened."
+    },
+    {
+      "name": "interrupted reply from Café 🤠",
+      "botName": "Café 🤠",
+      "event": {
+        "kind": "interrupted",
+        "title": "Reply interrupted",
+        "body": "Checked the raised beds."
+      },
+      "title": "Café 🤠",
+      "headline": "Checked the raised beds."
+    },
+    {
+      "name": "interrupted reply from Café 🤠 without text",
+      "botName": "Café 🤠",
+      "event": {
+        "kind": "interrupted",
+        "title": "Reply interrupted"
+      },
+      "title": "Café 🤠",
+      "headline": "Stopped before finishing. Review it before retrying."
+    }
+  ],
+  "legacy": [
+    {
+      "name": "stored Hermes completed event",
+      "event": {
+        "kind": "completed",
+        "title": "Hermes completed",
+        "body": "Provider rate limit"
+      },
+      "title": "Assistant",
+      "headline": "Provider rate limit"
+    },
+    {
+      "name": "stored Hermes failed event",
+      "event": {
+        "kind": "failed",
+        "title": "Hermes failed",
+        "body": "Provider rate limit"
+      },
+      "title": "Assistant",
+      "headline": "Couldn't finish: Provider rate limit"
+    },
+    {
+      "name": "stored Hermes interrupted event",
+      "event": {
+        "kind": "interrupted",
+        "title": "Hermes interrupted",
+        "body": "Provider rate limit"
+      },
+      "title": "Assistant",
+      "headline": "Provider rate limit"
+    }
+  ],
+  "other": [
+    {
+      "name": "a renamed assistant's stored reply still reads as a reply",
+      "botName": "Ranch hand",
+      "event": {
+        "kind": "completed",
+        "title": "Household replied",
+        "body": "Fed the goats."
+      },
+      "title": "Ranch hand",
+      "headline": "Fed the goats."
+    },
+    {
+      "name": "a reply title without a roster name names the assistant from the title",
+      "event": {
+        "kind": "completed",
+        "title": "Household replied",
+        "body": "Fed the goats."
+      },
+      "title": "Household",
+      "headline": "Fed the goats."
+    },
+    {
+      "name": "a failure title on a completed event is not an outcome title",
+      "event": {
+        "kind": "completed",
+        "title": "Reply failed",
+        "body": "Fed the goats."
+      },
+      "title": "Reply failed",
+      "headline": "Reply failed: Fed the goats."
+    },
+    {
+      "name": "a bare replied is not an outcome title",
+      "event": {
+        "kind": "completed",
+        "title": "replied",
+        "body": "Fed the goats."
+      },
+      "title": "replied",
+      "headline": "replied: Fed the goats."
+    },
+    {
+      "name": "a routine whose name ends in replied keeps its name",
+      "botName": "Patch",
+      "event": {
+        "kind": "completed",
+        "title": "[bot:patch] Who replied",
+        "body": "Two emails.",
+        "routineId": "job"
+      },
+      "title": "Patch",
+      "headline": "Who replied: Two emails."
+    },
+    {
+      "name": "a failed routine says it could not finish",
+      "botName": "Patch",
+      "event": {
+        "kind": "failed",
+        "title": "[bot:patch] Daily AI news",
+        "body": "Provider rate limit",
+        "routineId": "job"
+      },
+      "title": "Patch",
+      "headline": "Daily AI news couldn't finish: Provider rate limit"
+    },
+    {
+      "name": "a stopped routine says it stopped",
+      "event": {
+        "kind": "interrupted",
+        "title": "Daily AI news",
+        "routineId": "job"
+      },
+      "title": "Daily AI news",
+      "headline": "Daily AI news stopped before finishing."
+    },
+    {
+      "name": "a custom title stays in the body",
+      "botName": "Trail scout",
+      "event": {
+        "kind": "completed",
+        "title": "Trail options are ready",
+        "body": "Three loops under five miles."
+      },
+      "title": "Trail scout",
+      "headline": "Trail options are ready: Three loops under five miles."
+    },
+    {
+      "name": "an approval keeps its details in the chat",
+      "botName": "Household",
+      "event": {
+        "kind": "approval",
+        "title": "Run deploy --token SYNTHETIC_SECRET",
+        "body": "curl secret"
+      },
+      "title": "Household",
+      "headline": "Needs your approval to continue."
+    },
+    {
+      "name": "an approval without a roster name never uses its own title",
+      "event": {
+        "kind": "approval",
+        "title": "Run deploy --token SYNTHETIC_SECRET"
+      },
+      "title": "Assistant",
+      "headline": "Needs your approval to continue."
+    }
+  ]
+}

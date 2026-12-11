@@ -74,7 +74,7 @@ export interface ProfileMemory {
   botId: string;
   profile: string;
   scope: "profile";
-  owner: "WildBots" | "Hermes";
+  owner: "WildBots";
   documents: MemoryDocument[];
   notice: string;
   refresh?: {

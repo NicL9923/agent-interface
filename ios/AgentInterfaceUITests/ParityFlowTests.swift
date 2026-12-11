@@ -413,7 +413,7 @@ import UIKit
   }
   func testHomeWithoutARuntimeShowsSetupPanelAndExplainsBlockedCreate() {
     let app = launch(["DISCONNECTED"])
-    XCTAssertTrue(app.staticTexts["Set up an assistant runtime"].waitForExistence(timeout: 10), app.debugDescription)
+    XCTAssertTrue(app.staticTexts["Set up your assistants"].waitForExistence(timeout: 10), app.debugDescription)
     XCTAssertTrue(app.staticTexts["Pick up with your assistants"].exists)
     XCTAssertTrue(app.buttons["Check connection"].exists)
     app.tapNewAssistant()

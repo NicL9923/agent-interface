@@ -602,26 +602,16 @@ export function markdownPlain(markdown: string, cut = false): string {
   return oneLine(blockWords(blocks, false)) || oneLine(blockWords(blocks, true));
 }
 
-/**
- * A search snippet as plain words that keep its >>>match<<< markers, so every client marks
- * the same words. A snippet can quote stored JSON, so its escaped line breaks become real ones.
- */
+/** A search snippet as plain words. A snippet can quote stored JSON, so its escaped line breaks become real ones. */
 export function snippetPlain(snippet: string): string {
-  // The markers stand in as private-use characters while parsing, so the input's own are removed first.
   // Each pattern matches one escape at a time, so a long run of backslashes is read once.
-  // Entity spellings of them are removed too.
   const text = snippet
     .slice(0, READ_CHARS * 2)
-    .replace(/[\uE000\uE001]|&#(?:x0*e00[01]|0*5734[45]);/gi, "")
     .replace(/\\n/g, "\n")
     .replace(/\\[rt]/g, " ")
-    .replace(/\\"/g, '"')
-    .replaceAll(">>>", "\uE000")
-    .replaceAll("<<<", "\uE001");
-  // A snippet cut above may end inside a block, whatever length the markers leave it.
-  return markdownPlain(text, snippet.length > READ_CHARS * 2)
-    .replaceAll("\uE000", ">>>")
-    .replaceAll("\uE001", "<<<");
+    .replace(/\\"/g, '"');
+  // A snippet cut above may end inside a block.
+  return markdownPlain(text, snippet.length > READ_CHARS * 2);
 }
 
 /** A saved reply's title: the first line a person reads in it, cut at a word. */

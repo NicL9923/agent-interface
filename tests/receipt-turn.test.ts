@@ -149,7 +149,7 @@ describe("the admission's turn on a receipt", () => {
   ] as const)(
     "keeps the sender's draft and its photo only when a typed stop admitted nothing (turn $turn)",
     async ({ turn, kept }) => {
-      const message = "Hermes ended its voice chat. Nothing was sent to the assistant.";
+      const message = "Voice chat ended. Nothing was sent to the assistant.";
       const submit = vi.fn(async (input: Submission): Promise<SubmissionReceipt> => ({
         requestId: input.requestId,
         status: "accepted",
@@ -216,7 +216,7 @@ describe("the admission's turn on a receipt", () => {
           requestId,
           status: "accepted",
           runId: "run",
-          ...(saved ? { turn: saved, message: "Hermes ended its voice chat." } : {}),
+          ...(saved ? { turn: saved, message: "Voice chat ended." } : {}),
         }),
       });
       await app.inject({

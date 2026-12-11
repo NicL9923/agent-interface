@@ -165,7 +165,7 @@ import XCTest
   func testDockSortsByUrgencyWhateverOrderStatesArrive() {
     let items = DockItem.items(connectionLost: true, uncertain: true, receiptStatus: "rejected", receiptMessage: nil, receiptTurn: nil,
       interrupted: true, decisions: 2, holdsText: true)
-    XCTAssertEqual(items, [.connection, .uncertainSend, .rejected("Hermes did not accept this message. Your draft is saved."),
+    XCTAssertEqual(items, [.connection, .uncertainSend, .rejected("WildBots did not accept this message. Your draft is saved."),
       .interruptionReview, .decisions(2), .heldText])
     XCTAssertEqual(DockItem.items(connectionLost: false, uncertain: false, receiptStatus: "interrupted", receiptMessage: nil, receiptTurn: nil,
       interrupted: false, decisions: 1, holdsText: false), [.interruptedSubmission, .decisions(1)])

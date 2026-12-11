@@ -32,7 +32,7 @@ vi.mock("../src/client-api", async (original) =>
 let root: Root, container: HTMLDivElement, boot: Bootstrap, conversation: Conversation;
 let authConfig: { localDevAuth: boolean; googleClientId?: string };
 let pendingBootstrap: Promise<Bootstrap> | undefined;
-let hermesDown: boolean;
+let runtimeDown: boolean;
 beforeEach(() => {
   vi.useFakeTimers();
   vi.clearAllMocks();
@@ -76,13 +76,13 @@ beforeEach(() => {
   };
   authConfig = { localDevAuth: false };
   pendingBootstrap = undefined;
-  hermesDown = false;
+  runtimeDown = false;
   vi.mocked(api).mockImplementation(async <T>(path: string) => {
     if (path === "/bootstrap?roster=lean")
       return (await (pendingBootstrap ?? Promise.resolve(boot))) as T;
     if (path === "/auth/config") return authConfig as T;
     if (path.startsWith("/bots/shared/conversation?")) {
-      if (hermesDown) throw new Error("Hermes unavailable");
+      if (runtimeDown) throw new Error("The operation could not be completed");
       return conversation as T;
     }
     if (path === "/bots/shared/draft")
@@ -542,7 +542,7 @@ describe("setup and recovery interface", () => {
   // Nothing is waited out when there is nothing to wait for. A grace period here would show the
   // "create an assistant" welcome for three seconds first.
   it("shows a household whose first bootstrap finds the runtime down at once, with its reason", async () => {
-    boot = { ...boot, bots: [], connection: { connected: false, code: "unreachable" } };
+    boot = { ...boot, bots: [], connection: { connected: false, code: "closed" } };
     history.replaceState(null, "", "/");
     await renderApp();
     const notice = container.querySelector('[aria-label="Assistant connection"]')!;
@@ -554,12 +554,10 @@ describe("setup and recovery interface", () => {
   it("shows a connection that now needs a person at once, with the check it needs", async () => {
     await renderApp();
     expect(container.querySelector('[aria-label="Assistant connection"]')).toBeNull();
-    boot = { ...boot, connection: { connected: false, code: "unauthorized" } };
+    boot = { ...boot, connection: { connected: false, code: "not_configured" } };
     await act(async () => window.dispatchEvent(new Event("online")));
     const notice = container.querySelector('[aria-label="Assistant connection"]')!;
-    expect(notice.querySelector("h2")!.textContent).toBe(
-      "The assistant runtime didn't accept the connection",
-    );
+    expect(notice.querySelector("h2")!.textContent).toBe("Set up your assistants");
     expect(button("Check connection", notice)).toBeDefined();
   });
 
@@ -642,8 +640,8 @@ describe("setup and recovery interface", () => {
       await returnTo();
       expect(reads()).toBe(initial + 1);
       failing = false;
-      hermesDown = true;
-      boot = { ...boot, bots: [], connection: { connected: false, code: "unreachable" } };
+      runtimeDown = true;
+      boot = { ...boot, bots: [], connection: { connected: false, code: "closed" } };
       await returnTo();
       expect(reads()).toBe(initial + 2);
       await returnTo();
@@ -674,7 +672,7 @@ describe("setup and recovery interface", () => {
       await renderApp();
       const initial = reads();
       const healthy = boot;
-      boot = { ...boot, bots: [], connection: { connected: false, code: "unreachable" } };
+      boot = { ...boot, bots: [], connection: { connected: false, code: "closed" } };
       await act(async () => window.dispatchEvent(new Event("online")));
       expect(reads()).toBe(initial + 1);
       boot = healthy;
@@ -740,7 +738,7 @@ describe("setup and recovery interface", () => {
       it("reads again after a bootstrap that answered but found the runtime down", async () => {
         await renderApp();
         const initial = reads();
-        boot = { ...boot, bots: [], connection: { connected: false, code: "unreachable" } };
+        boot = { ...boot, bots: [], connection: { connected: false, code: "closed" } };
         await online();
         await advance(BOOTSTRAP_RETRY_MS[0] - 1);
         expect(reads()).toBe(initial + 1);

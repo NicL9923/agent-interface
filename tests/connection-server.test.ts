@@ -236,7 +236,7 @@ describe("connection recovery API", () => {
       const { app, runtime } = await installation({
         status: vi.fn(async () => ({
           connected,
-          code: connected ? ("ready" as const) : ("unreachable" as const),
+          code: connected ? ("ready" as const) : ("closed" as const),
         })),
         listBots: vi.fn(async () => rows(connected ? "idle" : "disconnected")),
       });

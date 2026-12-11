@@ -482,7 +482,7 @@ enum RetryTurn {
     return [hex.prefix(8), hex.dropFirst(8).prefix(4), hex.dropFirst(12).prefix(4), hex.dropFirst(16).prefix(4), hex.dropFirst(20)]
       .map(String.init).joined(separator: "-")
   }
-  static let refusedNotice = "The server didn't take the retry."
+  static let refusedNotice = "WildBots didn't take the retry."
   static let checkingNotice = "Checking whether the retry arrived…"
   static let unconfirmedNotice = "The server hasn't confirmed the retry yet. It's being checked and won't be sent again. If it never arrives, send the message again from the message box."
 }

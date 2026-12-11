@@ -572,10 +572,10 @@
       switch UIConnectionLoss.now {
       case .app?, .offline?:
         client?.urlProtocol(self, didFailWithError: URLError(UIConnectionLoss.now == .offline ? .notConnectedToInternet : .cannotConnectToHost)); return
-      case .chat?, .hermes?:
+      case .chat?, .runtime?:
         guard path.hasSuffix("/conversation") else { break }
-        // A failed conversation read with code `unreachable`, as the retired runtime's timeouts answered.
-        let data = try! JSONSerialization.data(withJSONObject: ["error": "Hermes timed out. Try again.", "code": "unreachable"])
+        // What the server answers when a runtime call fails: a 502 with its generic message.
+        let data = try! JSONSerialization.data(withJSONObject: ["error": "The operation could not be completed"])
         client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: 502, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: data); client?.urlProtocolDidFinishLoading(self); return
       default: break
@@ -699,7 +699,7 @@
         let saved: [[String: Any]] = [["id":"history-saved","role":"assistant","text":"Fixture saved reply: brisket on Sunday."]]
         if ProcessInfo.processInfo.environment["AGENT_INTERFACE_UI_MISSING_SEARCH_TARGET"] == "1",
           URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems?.contains(where: { $0.name == "messageId" }) == true {
-          status = 404; object = ["error":"The original message is no longer available in Hermes."]
+          status = 404; object = ["error":"The original message is no longer available."]
         } else {
           object = ["botId":"ranch","sessionId":"history-1","offset":0,"hasMore":false,"messages":lead + filler + saved]
         }
@@ -737,7 +737,7 @@
         }
         if ProcessInfo.processInfo.environment["AGENT_INTERFACE_UI_LIVE_VOICE"] == "off", var bootstrap = object as? [String: Any],
           var capabilities = bootstrap["capabilities"] as? [String: Any] {
-          capabilities["liveVoice"] = ["supported": false, "reason": "Enable the wildbots-voice plugin in Hermes."]
+          capabilities["liveVoice"] = ["supported": false, "reason": "Configure OPENAI_API_KEY or XAI_API_KEY for live voice."]
           bootstrap["capabilities"] = capabilities; object = bootstrap
         }
         if Self.designFixture?["approvalSupported"] as? Bool == false {
@@ -749,7 +749,7 @@
         if Self.designFixture?["retrySupported"] as? Bool == false {
           var bootstrap = object as! [String: Any]
           var capabilities = bootstrap["capabilities"] as! [String: Any]
-          capabilities["idempotency"] = ["supported": false, "reason": "This Hermes connection cannot look up requests."]
+          capabilities["idempotency"] = ["supported": false, "reason": "This connection cannot look up requests."]
           bootstrap["capabilities"] = capabilities; object = bootstrap
         }
         if Self.designFixture?["settingsSupported"] as? Bool == false {
@@ -777,15 +777,15 @@
         if ProcessInfo.processInfo.environment["AGENT_INTERFACE_UI_APP_UPDATE"] == "1" {
           object = (object as! [String: Any]).merging(["nativeApp": ["latestBuild": 999, "updateUrl": "https://testflight.apple.com/join/FIXTURE"]]) { $1 }
         }
-        if UIConnectionLoss.now == .hermes, var bootstrap = object as? [String: Any] {
-          bootstrap["connection"] = ["connected": false, "code": "unreachable", "address": "ws://hermes.fixture.invalid:8642", "detail": "Fixture: Hermes stopped answering."]
+        if UIConnectionLoss.now == .runtime, var bootstrap = object as? [String: Any] {
+          bootstrap["connection"] = ["connected": false, "code": "closed"]
           object = bootstrap
         }
         if ProcessInfo.processInfo.environment["AGENT_INTERFACE_UI_OUTAGE"] == "1" {
           status = 503; object = ["error": "Fixture: the app server is unreachable"]
         } else if ProcessInfo.processInfo.environment["AGENT_INTERFACE_UI_DISCONNECTED"] == "1" {
           // A fresh installation with no harness set up (`not_configured`).
-          object = (object as! [String: Any]).merging(["bots": [], "connection": ["connected": false, "code": "not_configured", "detail": "Fixture: Hermes is not configured."]]) { $1 }
+          object = (object as! [String: Any]).merging(["bots": [], "connection": ["connected": false, "code": "not_configured", "detail": "Fixture: no assistant harness is set up."]]) { $1 }
         }
       } else if path.hasSuffix("/conversation") {
         if let delayMs = Double(ProcessInfo.processInfo.environment["AGENT_INTERFACE_UI_CONVERSATION_DELAY_MS"] ?? ""), delayMs > 0 {
@@ -991,7 +991,7 @@
       } else if path.hasSuffix("/memory") || path.hasSuffix("/memory/memory") {
         if method == "PATCH" { Self.memoryEntries = (body["entries"] as? [[String: Any]] ?? []).enumerated().map { index, entry in var entry = entry; if entry["id"] == nil { entry["id"] = "m-new-\(index)" }; return entry } }
         if method == "DELETE" { Self.memoryEntries.removeAll { $0["id"] as? String == body["entryId"] as? String } }
-        object = ["botId": "ranch", "profile": "default", "scope": "profile", "owner": "Hermes", "documents": [["target": "memory", "label": "Memory", "revision": "fixture-revision", "enabled": true, "entries": Self.memoryEntries, "charLimit": 2200, "charCount": 42]], "notice": "Explicit simulator fixture. Saved edits refresh at the next safe turn boundary without changing chat history."]
+        object = ["botId": "ranch", "profile": "default", "scope": "profile", "owner": "WildBots", "documents": [["target": "memory", "label": "Memory", "revision": "fixture-revision", "enabled": true, "entries": Self.memoryEntries, "charLimit": 2200, "charCount": 42]], "notice": "Explicit simulator fixture. Saved edits refresh at the next safe turn boundary without changing chat history."]
       } else if path.contains("/cards/") && path.hasSuffix("/state") {
         if method == "PUT" { Self.cardState = body }
         object = Self.cardState
@@ -1011,15 +1011,15 @@
         object = ["botId": "ranch", "schedule": body["schedule"] ?? "0 7 * * *", "timezone": "America/Chicago", "nextRuns": ["2026-10-02T12:00:00Z", "2026-10-03T12:00:00Z", "2026-10-04T12:00:00Z"], "kind": "cron"]
       } else if path == "/api/integrations" {
         object = ["profile": "ranch", "canManage": true, "connections": [
-          ["id": "workspace", "name": "Google Workspace", "category": "productivity", "owner": "Hermes", "profile": "ranch", "account": "test@localhost.invalid", "status": Self.integrationDisconnected ? "not_connected" : Self.integrationChecked ? "connected" : "configured", "detail": "Explicit simulator fixture. Credentials are configured; permissions are checked separately.", "permissions": [["id": "drive", "name": "Drive", "granted": NSNull()]], "actions": ["connect": true, "check": true, "disconnect": !Self.integrationDisconnected], "setup": [], "capabilities": [], "botIds": ["ranch"]],
-          ["id": "github", "name": "GitHub", "category": "development", "owner": "Hermes", "profile": "ranch", "status": "expired", "detail": "This fixture account needs to sign in again.", "permissions": [], "actions": ["connect": true, "check": true, "disconnect": false], "setup": [], "capabilities": [], "botIds": ["ranch"]]
+          ["id": "workspace", "name": "Google Workspace", "category": "productivity", "owner": "WildBots", "profile": "ranch", "account": "test@localhost.invalid", "status": Self.integrationDisconnected ? "not_connected" : Self.integrationChecked ? "connected" : "configured", "detail": "Explicit simulator fixture. Credentials are configured; permissions are checked separately.", "permissions": [["id": "drive", "name": "Drive", "granted": NSNull()]], "actions": ["connect": true, "check": true, "disconnect": !Self.integrationDisconnected], "setup": [], "capabilities": [], "botIds": ["ranch"]],
+          ["id": "github", "name": "GitHub", "category": "development", "owner": "WildBots", "profile": "ranch", "status": "expired", "detail": "This fixture account needs to sign in again.", "permissions": [], "actions": ["connect": true, "check": true, "disconnect": false], "setup": [], "capabilities": [], "botIds": ["ranch"]]
         ]]
       } else if path.hasPrefix("/api/integrations/") && path.hasSuffix("/disconnect") {
         Self.integrationDisconnected = true
         object = ["kind": "instructions", "status": "approved", "message": "Removed this profile's local Google grant."]
       } else if path.hasPrefix("/api/integrations/") && path.hasSuffix("/check") {
         Self.integrationChecked = true
-        object = ["id": "workspace", "name": "Google Workspace", "category": "productivity", "owner": "Hermes", "profile": "ranch", "status": "connected", "detail": "Fixture check passed.", "permissions": [], "actions": ["connect": true, "check": true, "disconnect": false], "setup": [], "capabilities": [], "botIds": ["ranch"]]
+        object = ["id": "workspace", "name": "Google Workspace", "category": "productivity", "owner": "WildBots", "profile": "ranch", "status": "connected", "detail": "Fixture check passed.", "permissions": [], "actions": ["connect": true, "check": true, "disconnect": false], "setup": [], "capabilities": [], "botIds": ["ranch"]]
       } else if path == "/api/computer" {
         let unavailable = ProcessInfo.processInfo.environment["AGENT_INTERFACE_UI_COMPUTER_UNAVAILABLE"] == "1"
         object = ["available": !unavailable, "running": !unavailable, "browserReady": !unavailable, "label": "Fixture host",
@@ -1087,7 +1087,7 @@
         let id = body["requestId"] as? String ?? UUID().uuidString
         // `turn: none`, as the retired runtime answered a typed stop phrase: accepted, but nothing was admitted or saved.
         if ProcessInfo.processInfo.environment["AGENT_INTERFACE_UI_STOP_PHRASE"] == "1" {
-          let receipt: [String: Any] = ["requestId": id, "status": "accepted", "turn": "none", "message": "Hermes ended its voice chat. Nothing was sent to the assistant."]
+          let receipt: [String: Any] = ["requestId": id, "status": "accepted", "turn": "none", "message": "Voice chat ended. Nothing was sent to the assistant."]
           Self.receipts[id] = receipt
           object = receipt
         } else {
@@ -1667,13 +1667,13 @@
   }
   /// A connection the fixture loses on cue, for the connection-state UI tests and screenshots.
   /// `AGENT_INTERFACE_UI_LOSE_CONNECTION` names it: `app` (requests never reach the server),
-  /// `offline` (the device has no network, as `NetworkReachability` then says too), `hermes`
-  /// (bootstrap finds the runtime not connected and conversation reads answer 502) or `chat` (only
-  /// conversation reads fail). It is lost from `AGENT_INTERFACE_UI_LOSE_AT`,
+  /// `offline` (the device has no network, as `NetworkReachability` then says too), `runtime`
+  /// (bootstrap finds the assistant runtime closed and conversation reads answer 502) or `chat`
+  /// (only conversation reads fail, as one failed runtime call answers). It is lost from `AGENT_INTERFACE_UI_LOSE_AT`,
   /// seconds since 1970 on the shared simulator clock, and comes back after
   /// `AGENT_INTERFACE_UI_LOSE_FOR` seconds when that is set.
   enum UIConnectionLoss: String, Sendable {
-    case app, offline, hermes, chat
+    case app, offline, runtime, chat
     nonisolated static var now: UIConnectionLoss? {
       let environment = ProcessInfo.processInfo.environment
       guard environment["AGENT_INTERFACE_UI_FIXTURE"] == "1",

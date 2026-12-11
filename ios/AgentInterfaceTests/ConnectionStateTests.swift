@@ -263,79 +263,32 @@ final class ReadRetryTests: XCTestCase {
 
 // What the connection notice says, from the web's tests/connection-copy.test.ts.
 final class ConnectionCopyTests: XCTestCase {
-  private func down(_ code: String?) -> RuntimeStatus { RuntimeStatus(connected: false, code: code) }
-  private var up: RuntimeStatus { RuntimeStatus(connected: true) }
 
-  func testSaysTheDraftIsKeptOnlyWhenThereIsOne() {
-    let cases: [(String, (Bool) -> ConnectionCopy, String)] = [
-      ("offline", { .of(connection: self.down("unreachable"), offline: true, hasDraft: $0) }, "Your draft is kept on this device. "),
-      ("the app unreachable", { .of(connection: self.down("unreachable"), appUnavailable: true, lasting: true, hasDraft: $0) }, "Your draft is kept. "),
-      ("the runtime not answering", { .of(connection: self.down("unreachable"), lasting: true, hasDraft: $0) }, "Your draft is kept. "),
-      ("one chat failing", { .of(connection: self.up, chatOnly: true, lasting: true, hasDraft: $0) }, "Your draft is kept. "),
-    ]
-    for (name, copy, sentence) in cases {
-      let without = copy(false).detail ?? ""
-      XCTAssertFalse(without.localizedCaseInsensitiveContains("draft"), name)
-      // The same notice with the one sentence added, so nothing else changes with it.
-      XCTAssertEqual(copy(true).detail?.replacingOccurrences(of: sentence, with: ""), without, name)
+  /// Asserts `Vectors/connection-copy.json`, which tests/connection-copy.test.ts checks against the
+  /// web's `connectionCopy`, so the two copies of the notice cannot drift.
+  func testSaysWhatTheWebSaysForEveryConnectionState() throws {
+    struct Case: Decodable {
+      struct State: Decodable {
+        var connected: Bool?; var code: String?; var offline: Bool?; var appUnavailable: Bool?
+        var chatOnly: Bool?; var lasting: Bool?; var hasDraft: Bool?
+      }
+      struct Copy: Decodable { var title: String; var detail: String?; var setup: Bool? }
+      var name: String; var state: State; var copy: Copy
     }
-  }
-
-  func testNeverMentionsADraftWhereNoneIsAtStake() {
-    let setup = ConnectionCopy.of(connection: down("unauthorized"), hasDraft: true)
-    let connecting = ConnectionCopy.of(connection: down("connecting"), lasting: true, hasDraft: true)
-    XCTAssertFalse("\(setup.detail ?? "") \(connecting.detail ?? "")".localizedCaseInsensitiveContains("draft"))
-  }
-
-  func testSaysOneLineWithNoReasonUntilALossLastsThenNamesWhatIsDown() {
-    for copy in [ConnectionCopy.of(connection: down("unreachable"), hasDraft: true),
-                 .of(connection: down("unreachable"), appUnavailable: true, hasDraft: true),
-                 .of(connection: up, chatOnly: true, hasDraft: true)] {
-      XCTAssertEqual(copy, ConnectionCopy(title: "Reconnecting…"))
+    struct Vectors: Decodable { var cases: [Case] }
+    let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Vectors/connection-copy.json")
+    let vectors = try JSONDecoder().decode(Vectors.self, from: Data(contentsOf: url))
+    XCTAssertFalse(vectors.cases.isEmpty)
+    for item in vectors.cases {
+      let state = item.state
+      let connection = RuntimeStatus(connected: state.connected ?? false, code: state.code)
+      let copy = ConnectionCopy.of(connection: connection, offline: state.offline ?? false, appUnavailable: state.appUnavailable ?? false,
+        chatOnly: state.chatOnly ?? false, lasting: state.lasting ?? false, hasDraft: state.hasDraft ?? false)
+      XCTAssertEqual(copy, ConnectionCopy(title: item.copy.title, detail: item.copy.detail, setup: item.copy.setup ?? false), item.name)
+      if state.offline != true && state.appUnavailable != true && state.chatOnly != true {
+        XCTAssertEqual(ConnectionCopy.needsSetup(connection), item.copy.setup ?? false, item.name)
+      }
     }
-    XCTAssertEqual(ConnectionCopy.of(connection: down("unreachable"), lasting: true),
-      ConnectionCopy(title: "The server isn't answering", detail: "Messages can't be sent until it's back. We'll keep trying."))
-    XCTAssertEqual(ConnectionCopy.of(connection: down("unreachable"), appUnavailable: true, lasting: true),
-      ConnectionCopy(title: "Can't reach the app", detail: "We'll keep trying."))
-    XCTAssertEqual(ConnectionCopy.of(connection: up, chatOnly: true, lasting: true),
-      ConnectionCopy(title: "Can't refresh this chat", detail: "New messages may not show yet. We'll keep trying."))
-  }
-
-  func testCallsAServerThatJustStartedConnectingNotReconnecting() {
-    XCTAssertEqual(ConnectionCopy.of(connection: down("connecting")), ConnectionCopy(title: "Connecting…"))
-    XCTAssertEqual(ConnectionCopy.of(connection: down("connecting"), lasting: true).title, "Connecting to the server")
-    // The app being unreachable says nothing about the runtime, whatever the last answer said of it.
-    XCTAssertEqual(ConnectionCopy.of(connection: down("connecting"), appUnavailable: true).title, "Reconnecting…")
-  }
-
-  func testLetsTheMostCertainFactWinOfflineThenTheAppThenTheChat() {
-    let everything = { (offline: Bool) in
-      ConnectionCopy.of(connection: self.down("unauthorized"), offline: offline, appUnavailable: true, chatOnly: true, lasting: true)
-    }
-    XCTAssertEqual(everything(true).title, "You're offline")
-    XCTAssertFalse(everything(true).setup, "Setup steps don't help someone who is offline")
-    // What bootstrap last said of the runtime is stale while the app cannot be reached.
-    XCTAssertEqual(everything(false).title, "Can't reach the app")
-  }
-
-  func testAsksForSetupAtOnceWithoutWaitingForTheLossToLast() {
-    let copy = ConnectionCopy.of(connection: down("unauthorized"))
-    XCTAssertTrue(copy.setup)
-    XCTAssertEqual(copy.title, "The server didn't accept the connection")
-  }
-
-  func testTreatsACodeItDoesNotKnowOrNoneAsTheServerNotAnswering() {
-    for code in ["something_new", "reconnecting", nil] {
-      XCTAssertFalse(ConnectionCopy.needsSetup(down(code)))
-      XCTAssertEqual(ConnectionCopy.of(connection: down(code), lasting: true).title, "The server isn't answering", code ?? "no code")
-    }
-  }
-
-  func testNeedsSetupOnlyWhileTheRuntimeIsDownForAReasonAPersonMustFix() {
-    XCTAssertTrue(ConnectionCopy.needsSetup(down("not_configured")))
-    XCTAssertFalse(ConnectionCopy.needsSetup(down("unreachable")))
-    // Connected is connected, whatever code came with it.
-    XCTAssertFalse(ConnectionCopy.needsSetup(RuntimeStatus(connected: true, code: "unauthorized")))
     XCTAssertFalse(ConnectionCopy.needsSetup(nil))
   }
 
@@ -443,11 +396,11 @@ final class ConnectionCopyTests: XCTestCase {
   }
 
   func testASetupProblemShowsAtOnceAndOtherRuntimeLossesWait() async throws {
-    let setup = try store(connection: #"{"connected":false,"code":"unauthorized"}"#)
+    let setup = try store(connection: #"{"connected":false,"code":"not_configured"}"#)
     XCTAssertTrue(setup.appOutage.shown)
-    XCTAssertEqual(setup.connectionCopy(hasDraft: false).title, "The server didn't accept the connection")
-    let unreachable = try store(connection: #"{"connected":false,"code":"unreachable"}"#)
-    XCTAssertFalse(unreachable.appOutage.shown); XCTAssertTrue(unreachable.appOutage.pending)
+    XCTAssertEqual(setup.connectionCopy(hasDraft: false).title, "Set up your assistants")
+    let closed = try store(connection: #"{"connected":false,"code":"closed"}"#)
+    XCTAssertFalse(closed.appOutage.shown); XCTAssertTrue(closed.appOutage.pending)
   }
 
   func testAnOfflineDeviceWaitsItsGracePeriodThenSaysSo() async throws {

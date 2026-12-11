@@ -44,7 +44,7 @@ import XCTest
   private var card: (XCUIApplication) -> XCUIElement { { $0.descendants(matching: .any)["connectionCard"] } }
 
   func testARuntimeLossWaitsThenSaysOneLineThenNamesWhatIsDown() throws {
-    let (app, lostAt) = launch("hermes")
+    let (app, lostAt) = launch("runtime")
     _ = openChat(app, before: lostAt)
     // The chat reads every 1.5 seconds, so the loss is found within that and shows 3 seconds later.
     sleep(until: lostAt.addingTimeInterval(1.5))
@@ -56,7 +56,7 @@ import XCTest
     XCTAssertFalse(app.buttons["reconnectNow"].exists, "One line: the app is already retrying")
     XCTAssertFalse(app.staticTexts["connectionDetail"].exists)
     try capture("ios-2-one-line")
-    let lasting = app.staticTexts["The server isn't answering"]
+    let lasting = app.staticTexts["Your assistants aren't answering"]
     XCTAssertTrue(lasting.waitForExistence(timeout: 15), app.debugDescription)
     XCTAssertGreaterThanOrEqual(since(lostAt), 10, "Named once it lasts")
     XCTAssertEqual(app.staticTexts["connectionDetail"].label, "Messages can't be sent until it's back. We'll keep trying.",

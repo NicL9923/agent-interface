@@ -307,7 +307,7 @@ describe("a failed conversation read", () => {
   // every other chat fine. It used to show the whole app as disconnected at once.
   it("waits out a failure the server blames on the runtime like any other", async () => {
     await opened();
-    failure = new ApiError("The runtime operation could not be completed", 502, "unreachable");
+    failure = new ApiError("The operation could not be completed", 502);
     await read();
     expect(shown()).toBe(false);
     await advance(OUTAGE_GRACE_MS);
@@ -400,11 +400,11 @@ describe("a failed conversation read", () => {
     // disconnected, and those must not dim anything before the loss shows.
     it("shows every assistant as disconnected once bootstrap says the runtime is down, and not before the loss shows", async () => {
       await opened();
-      failure = new ApiError("The runtime operation could not be completed", 502, "unreachable");
+      failure = new ApiError("The operation could not be completed", 502);
       boot = {
         ...boot,
         bots: boot.bots.map((bot) => ({ ...bot, activity: "disconnected" as const })),
-        connection: { connected: false, code: "unreachable" },
+        connection: { connected: false, code: "closed" },
       };
       await read();
       await advance(OUTAGE_GRACE_MS - 1);
@@ -424,11 +424,11 @@ describe("a failed conversation read", () => {
     // member even while the runtime is down, so an assistant another member made private goes at once.
     it("takes the server's roster during an outage, so an assistant made private goes at once", async () => {
       await opened();
-      failure = new ApiError("The runtime operation could not be completed", 502, "unreachable");
+      failure = new ApiError("The operation could not be completed", 502);
       boot = {
         ...boot,
         bots: [{ ...boot.bots[0]!, activity: "disconnected" }],
-        connection: { connected: false, code: "unreachable" },
+        connection: { connected: false, code: "closed" },
       };
       await read();
       const rows = [...container.querySelectorAll('[aria-label="Assistants"] button')].map(
@@ -472,8 +472,8 @@ describe("a failed conversation read", () => {
     it("keeps no word of a recovery behind another warning to say once that warning is gone", async () => {
       await opened();
       const healthy = boot;
-      failure = new ApiError("The runtime operation could not be completed", 502, "unreachable");
-      boot = { ...boot, connection: { connected: false, code: "unreachable" } };
+      failure = new ApiError("The operation could not be completed", 502);
+      boot = { ...boot, connection: { connected: false, code: "closed" } };
       await read();
       await advance(OUTAGE_GRACE_MS);
       await advance(OUTAGE_LASTING_MS - OUTAGE_GRACE_MS);

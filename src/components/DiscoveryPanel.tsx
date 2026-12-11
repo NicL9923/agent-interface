@@ -23,7 +23,7 @@ import {
 import { ActionReceipt } from "./ActionReceipt";
 import { MessageMarkdown } from "./MessageMarkdown";
 import { isActivityMessage, isBotHandoffTool, messageOrigin } from "../shared/message-origin";
-import { withoutBotTag } from "../shared/event-copy";
+import { excerpt, withoutBotTag } from "../shared/event-copy";
 import { Icon } from "./Icon";
 import {
   HISTORY_PAGE_SIZE,
@@ -31,7 +31,6 @@ import {
   SEARCH_DEBOUNCE_MS,
   SEARCH_MIN_CHARS,
   SEARCH_QUERY_LIMIT,
-  snippetParts,
 } from "../shared/discovery";
 import { When } from "./When";
 import { cn } from "../lib/utils";
@@ -568,21 +567,7 @@ export function DiscoveryPanel({
                           </>
                         )}
                       </small>
-                      <small className="discovery-snippet [&_mark]:rounded-[2px] [&_mark]:bg-[color-mix(in_srgb,var(--attention)_30%,transparent)] [&_mark]:text-inherit">
-                        {(() => {
-                          let offset = 0;
-                          return snippetParts(hit.snippet).map((part) => {
-                            const start = offset;
-                            offset += part.text.length;
-                            const key = `${start}:${part.match ? "m" : "t"}`;
-                            return part.match ? (
-                              <mark key={key}>{part.text}</mark>
-                            ) : (
-                              <span key={key}>{part.text}</span>
-                            );
-                          });
-                        })()}
-                      </small>
+                      <small className="discovery-snippet">{excerpt(hit.snippet, 300)}</small>
                     </span>
                     <span aria-hidden="true">›</span>
                   </button>
