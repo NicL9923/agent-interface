@@ -11,6 +11,7 @@ import {
   validateHeadnetVaultUrl,
   type HeadnetVaultConfig,
 } from "./headnet-vault.js";
+import { parseAllowedPrivateHostPattern } from "./net/safe-http.js";
 export interface HarnessFallbackConfig {
   harness: NativeHarnessKind;
   model: string;
@@ -31,6 +32,7 @@ export interface ComputerDesktopConfig {
   geometry: string;
   vncBin?: string;
   chromeBin?: string;
+  allowedPrivateHosts?: string[];
 }
 export interface Config {
   production: boolean;
@@ -153,6 +155,7 @@ export const CONFIG_ENV_SPECS = [
   { key: "COMPUTER_GEOMETRY", section: "computer" },
   { key: "COMPUTER_VNC_BIN", section: "computer" },
   { key: "COMPUTER_CHROME_BIN", section: "computer" },
+  { key: "COMPUTER_ALLOWED_PRIVATE_HOSTS", section: "computer" },
 
   // Native agent harnesses & fallback
   { key: "WILDBOTS_WORKSPACE_ROOT", section: "harness" },
@@ -262,6 +265,24 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     const geometry = env.COMPUTER_GEOMETRY?.trim() || "1280x800";
     if (!/^\d{3,4}x\d{3,4}$/.test(geometry))
       throw new Error("COMPUTER_GEOMETRY must be WIDTHxHEIGHT such as 1280x800");
+    const rawAllowedPrivateHosts = (env.COMPUTER_ALLOWED_PRIVATE_HOSTS ?? "")
+      .split(",")
+      .map((entry) => entry.trim())
+      .filter(Boolean);
+    const allowedPrivateHosts = [
+      ...new Set(
+        rawAllowedPrivateHosts.map((entry) => {
+          try {
+            return parseAllowedPrivateHostPattern(entry);
+          } catch (error) {
+            throw new Error(
+              `COMPUTER_ALLOWED_PRIVATE_HOSTS: ${error instanceof Error ? error.message : String(error)}`,
+              { cause: error },
+            );
+          }
+        }),
+      ),
+    ];
     config.computerDesktop = {
       stateDirectory,
       vncPort,
@@ -270,6 +291,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       geometry,
       ...(env.COMPUTER_VNC_BIN?.trim() ? { vncBin: env.COMPUTER_VNC_BIN.trim() } : {}),
       ...(env.COMPUTER_CHROME_BIN?.trim() ? { chromeBin: env.COMPUTER_CHROME_BIN.trim() } : {}),
+      ...(allowedPrivateHosts.length ? { allowedPrivateHosts } : {}),
     };
   }
   if (config.macLinkKey !== undefined && !/^[A-Za-z0-9_-]{43}$/.test(config.macLinkKey))

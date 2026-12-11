@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { WebSocketServer, type WebSocket } from "ws";
+import { loadConfig } from "../src/server/config.js";
 import {
   CdpClient,
   TcpRfbBridge,
@@ -103,12 +104,23 @@ async function fakeChrome(
   return { commands, cdpPort, vncPort };
 }
 
-const lookup: DnsLookup = async (host) =>
-  host === "internal.example.test"
-    ? [{ address: "10.0.0.42", family: 4 }]
-    : [{ address: "93.184.216.34", family: 4 }];
+const lookup: DnsLookup = async (host) => {
+  if (host === "internal.example.test") return [{ address: "10.0.0.42", family: 4 }];
+  if (
+    host === "comet-pro-kvm.mesh.wildflowersranch.com" ||
+    host === "other.mesh.wildflowersranch.com" ||
+    host === "mesh.wildflowersranch.com" ||
+    host === "evilmesh.wildflowersranch.com"
+  ) {
+    return [{ address: "100.100.0.5", family: 4 }];
+  }
+  return [{ address: "93.184.216.34", family: 4 }];
+};
 
-function computerFor(chrome: { cdpPort: number; vncPort: number }) {
+function computerFor(
+  chrome: { cdpPort: number; vncPort: number },
+  options: { allowedPrivateHosts?: string[]; lookup?: DnsLookup } = {},
+) {
   const computer = createNativeComputerService(
     {
       stateDirectory: "/tmp/fake-computer-guards",
@@ -116,11 +128,12 @@ function computerFor(chrome: { cdpPort: number; vncPort: number }) {
       cdpPort: chrome.cdpPort,
       display: ":99",
       geometry: "1280x800",
+      ...(options.allowedPrivateHosts ? { allowedPrivateHosts: options.allowedPrivateHosts } : {}),
     },
     {
       externalProcesses: true,
       botName: (id) => (id === "secret-bot" ? "Personal Helper" : id),
-      lookup,
+      lookup: options.lookup ?? lookup,
     },
   );
   cleanups.push(() => computer.close());
@@ -184,6 +197,133 @@ describe("shared browser address guard", () => {
     await expect(
       assertSafeBrowserUrlAsync("https://public.example.test/app", false, lookup),
     ).resolves.toBe("https://public.example.test/app");
+  });
+
+  it("allows exact, wildcard, and IP-literal private hosts when allowlisted", async () => {
+    await expect(
+      assertSafeBrowserUrlAsync(
+        "https://comet-pro-kvm.mesh.wildflowersranch.com/",
+        { allowedPrivateHosts: ["comet-pro-kvm.mesh.wildflowersranch.com"] },
+        lookup,
+      ),
+    ).resolves.toBe("https://comet-pro-kvm.mesh.wildflowersranch.com/");
+    await expect(
+      assertSafeBrowserUrlAsync(
+        "https://comet-pro-kvm.mesh.wildflowersranch.com/",
+        { allowedPrivateHosts: ["*.mesh.wildflowersranch.com"] },
+        lookup,
+      ),
+    ).resolves.toBe("https://comet-pro-kvm.mesh.wildflowersranch.com/");
+    await expect(
+      assertSafeBrowserUrlAsync("https://100.100.0.5/", { allowedPrivateHosts: ["100.100.0.5"] }),
+    ).resolves.toBe("https://100.100.0.5/");
+    await expect(
+      assertSafeBrowserUrlAsync("http://[fd12:3456::1]/", {
+        allowedPrivateHosts: ["fd12:3456:0:0::1"],
+      }),
+    ).resolves.toBe("http://[fd12:3456::1]/");
+  });
+
+  it.each([
+    [
+      "wildcard apex mismatch",
+      "https://mesh.wildflowersranch.com/",
+      ["*.mesh.wildflowersranch.com"],
+    ],
+    [
+      "wildcard sibling domain mismatch",
+      "https://evilmesh.wildflowersranch.com/",
+      ["*.mesh.wildflowersranch.com"],
+    ],
+    ["unlisted IP neighbor", "https://100.100.0.6/", ["100.100.0.5"]],
+    ["IPv4-mapped IPv6 literal", "http://[::ffff:100.100.0.5]/", ["100.100.0.5"]],
+    ["loopback even when passed directly", "http://127.0.0.1:9222/", ["127.0.0.1"]],
+    ["localhost even when passed directly", "http://localhost:3000/", ["localhost"]],
+    ["metadata even when passed directly", "http://169.254.169.254/", ["169.254.169.254"]],
+  ])("refuses %s under private host allowlist", async (_label, url, allowedPrivateHosts) => {
+    await expect(assertSafeBrowserUrlAsync(url, { allowedPrivateHosts }, lookup)).rejects.toThrow(
+      "The shared browser cannot navigate to local or private network addresses.",
+    );
+  });
+
+  it.each([
+    ["IPv4 loopback", ["127.0.0.1"]],
+    ["IPv6 loopback", ["::1"]],
+    ["IPv4-mapped loopback", ["::ffff:127.0.0.1"]],
+    ["mixed CGNAT and loopback", ["100.100.0.5", "127.0.0.1"]],
+    ["cloud metadata", ["169.254.169.254"]],
+    ["Alibaba metadata in CGNAT range", ["100.100.100.200"]],
+  ])("still blocks an allowlisted hostname when DNS returns %s", async (_label, addresses) => {
+    const answers: DnsLookup = async () =>
+      addresses.map((address) => ({ address, family: address.includes(":") ? 6 : 4 }));
+    await expect(
+      assertSafeBrowserUrlAsync(
+        "https://comet-pro-kvm.mesh.wildflowersranch.com/",
+        { allowedPrivateHosts: ["*.mesh.wildflowersranch.com"] },
+        answers,
+      ),
+    ).rejects.toThrow("The shared browser cannot navigate to local or private network addresses.");
+  });
+});
+
+describe("COMPUTER_ALLOWED_PRIVATE_HOSTS config parsing", () => {
+  const desktopEnv = {
+    LOCAL_DEV_AUTH: "true",
+    APP_DATABASE: ":memory:",
+    COMPUTER_DESKTOP_ENABLED: "true",
+    COMPUTER_DESKTOP_DIR: "/tmp/wildbots-computer-test",
+  };
+
+  it("normalizes, canonicalizes, and deduplicates valid entries", () => {
+    const cfg = loadConfig({
+      ...desktopEnv,
+      COMPUTER_ALLOWED_PRIVATE_HOSTS:
+        " Comet-Pro-KVM.mesh.wildflowersranch.com. , *.MESH.wildflowersranch.com., *.lan, 100.100.0.5, fd12:3456:0:0::1, [FD12:3456::1], comet-pro-kvm.mesh.wildflowersranch.com ",
+    });
+    expect(cfg.computerDesktop?.allowedPrivateHosts).toEqual([
+      "comet-pro-kvm.mesh.wildflowersranch.com",
+      "*.mesh.wildflowersranch.com",
+      "*.lan",
+      "100.100.0.5",
+      "fd12:3456::1",
+    ]);
+    expect(loadConfig(desktopEnv).computerDesktop?.allowedPrivateHosts).toBeUndefined();
+  });
+
+  it.each([
+    ["localhost", /loopback/i],
+    ["foo.localhost", /loopback/i],
+    ["*.localhost", /non-localhost/i],
+    ["127.0.0.1", /loopback/i],
+    ["::1", /loopback/i],
+    ["[::1]", /loopback/i],
+    ["0x7f000001", /loopback/i],
+    ["2130706433", /loopback/i],
+    ["169.254.169.254", /always blocked/i],
+    ["metadata.google.internal", /always blocked/i],
+    ["100.100.100.200", /always blocked/i],
+    ["0.0.0.0", /always blocked/i],
+    ["fe80::1", /always blocked/i],
+    ["fd00:ec2::254", /always blocked/i],
+    ["*", /wildcards/i],
+    ["*.", /wildcard/i],
+    ["*.com", /too broad/i],
+    ["*.io", /too broad/i],
+    ["*.*.mesh.wildflowersranch.com", /wildcard/i],
+    ["foo.*.wildflowersranch.com", /wildcards/i],
+    ["*.100.100.0.5", /wildcard/i],
+    ["https://comet-pro-kvm.mesh.wildflowersranch.com", /without scheme|omit/i],
+    ["comet-pro-kvm.mesh.wildflowersranch.com:8443", /port/i],
+    ["comet-pro-kvm.mesh.wildflowersranch.com/path", /path/i],
+    ["::ffff:100.100.0.5", /IPv4-mapped/i],
+    ["0x64640005", /dotted-quad/i],
+  ])("rejects unsafe or malformed entry %s", (entry, expectedReason) => {
+    expect(() =>
+      loadConfig({
+        ...desktopEnv,
+        COMPUTER_ALLOWED_PRIVATE_HOSTS: entry,
+      }),
+    ).toThrow(expectedReason);
   });
 });
 
@@ -269,6 +409,137 @@ describe("shared browser navigation", () => {
     });
     expect(result.isError).toBe(true);
     expect(chrome.commands.some((c) => c.method === "Page.navigate")).toBe(false);
+  });
+
+  it("skips malformed programmatic allowlist patterns and fails closed when none match", async () => {
+    await expect(
+      assertSafeBrowserUrlAsync(
+        "https://comet-pro-kvm.mesh.wildflowersranch.com/",
+        { allowedPrivateHosts: ["*", "*.com", "https://bad.example"] },
+        lookup,
+      ),
+    ).rejects.toThrow("The shared browser cannot navigate to local or private network addresses.");
+    await expect(
+      assertSafeBrowserUrlAsync(
+        "https://comet-pro-kvm.mesh.wildflowersranch.com/",
+        { allowedPrivateHosts: ["*", "comet-pro-kvm.mesh.wildflowersranch.com"] },
+        lookup,
+      ),
+    ).resolves.toBe("https://comet-pro-kvm.mesh.wildflowersranch.com/");
+  });
+
+  it("allows navigating to an allowlisted Headnet KVM host and redirects across allowlisted or SSO hops", async () => {
+    const chrome = await fakeChrome((method, params, ws) => {
+      if (method === "Page.navigate" && params.url !== "about:blank") {
+        ws.send(
+          JSON.stringify({
+            method: "Fetch.requestPaused",
+            params: {
+              requestId: "hop-1",
+              request: { url: "https://public.example.test/sso" },
+              resourceType: "Document",
+            },
+          }),
+        );
+        ws.send(
+          JSON.stringify({
+            method: "Fetch.requestPaused",
+            params: {
+              requestId: "hop-2",
+              request: { url: "https://other.mesh.wildflowersranch.com/callback" },
+              resourceType: "Document",
+            },
+          }),
+        );
+      }
+      if (method === "Runtime.evaluate") {
+        return {
+          result: {
+            value: JSON.stringify({
+              url: "https://other.mesh.wildflowersranch.com/callback",
+              title: "KVM",
+            }),
+          },
+        };
+      }
+      return undefined;
+    });
+    const { tools } = computerFor(chrome, {
+      allowedPrivateHosts: ["*.mesh.wildflowersranch.com"],
+    });
+    const result = await tools.callTool(botCtx, "browser_navigate", {
+      url: "https://comet-pro-kvm.mesh.wildflowersranch.com/",
+    });
+    expect(result.isError).toBeUndefined();
+    expect(JSON.stringify(result)).toContain("https://other.mesh.wildflowersranch.com/callback");
+    expect(chrome.commands).toContainEqual({
+      method: "Fetch.continueRequest",
+      params: { requestId: "hop-1" },
+    });
+    expect(chrome.commands).toContainEqual({
+      method: "Fetch.continueRequest",
+      params: { requestId: "hop-2" },
+    });
+  });
+
+  it.each([
+    ["an unlisted RFC1918 host", "https://internal.example.test/admin"],
+    ["loopback CDP", "http://127.0.0.1:9222/json/list"],
+    ["cloud metadata", "http://169.254.169.254/latest/meta-data/"],
+  ])("blocks redirects from an allowlisted private host to %s", async (_label, redirectTarget) => {
+    const chrome = await redirectingChrome(
+      redirectTarget,
+      "https://comet-pro-kvm.mesh.wildflowersranch.com/",
+    );
+    const { tools } = computerFor(chrome, {
+      allowedPrivateHosts: ["*.mesh.wildflowersranch.com"],
+    });
+    const result = await tools.callTool(botCtx, "browser_navigate", {
+      url: "https://comet-pro-kvm.mesh.wildflowersranch.com/",
+    });
+    expect(result.isError).toBe(true);
+    expect(JSON.stringify(result)).toContain("local or private network");
+    expect(chrome.commands).toContainEqual({
+      method: "Fetch.failRequest",
+      params: { requestId: "redirect-1", errorReason: "BlockedByClient" },
+    });
+  });
+
+  it("blocks a public page from HTTP-redirecting into an allowlisted private host", async () => {
+    const chrome = await redirectingChrome(
+      "https://comet-pro-kvm.mesh.wildflowersranch.com/reboot",
+      "https://public.example.test/ok",
+    );
+    const { tools } = computerFor(chrome, {
+      allowedPrivateHosts: ["*.mesh.wildflowersranch.com"],
+    });
+    const result = await tools.callTool(botCtx, "browser_navigate", {
+      url: "https://public.example.test/start",
+    });
+    expect(result.isError).toBe(true);
+    expect(JSON.stringify(result)).toContain("local or private network");
+    expect(chrome.commands).toContainEqual({
+      method: "Fetch.failRequest",
+      params: { requestId: "redirect-1", errorReason: "BlockedByClient" },
+    });
+  });
+
+  it("blocks a public page from script-redirecting into an allowlisted private host", async () => {
+    const chrome = await redirectingChrome(
+      "https://public.example.test/ok",
+      "https://comet-pro-kvm.mesh.wildflowersranch.com/reboot",
+    );
+    const { tools } = computerFor(chrome, {
+      allowedPrivateHosts: ["*.mesh.wildflowersranch.com"],
+    });
+    const result = await tools.callTool(botCtx, "browser_navigate", {
+      url: "https://public.example.test/start",
+    });
+    expect(result.isError).toBe(true);
+    expect(chrome.commands).toContainEqual({
+      method: "Page.navigate",
+      params: { url: "about:blank" },
+    });
   });
 
   it("reports the controlling bot's id with its display name", async () => {
