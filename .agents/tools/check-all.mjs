@@ -517,6 +517,12 @@ export function findBun(env = process.env, home = env.HOME || homedir()) {
   return null;
 }
 
+// podman caps a container at 2048 tasks by default, and the cgroup counts every thread. WebKit's thread pools grow
+// with the host's CPU count, so four workers on a 32-thread host peaked at 2842 tasks. At the cap a web process
+// cannot start a thread, aborts with std::system_error "Resource temporarily unavailable", and Playwright reports
+// "Page crashed" for every test that worker had left. 16384 leaves over 5x headroom yet still stops a runaway.
+export const CONTAINER_PIDS_LIMIT = 16_384;
+
 export function containerCommand(podman, root, image, name, timeoutSec, argv) {
   return [
     podman,
@@ -530,6 +536,7 @@ export function containerCommand(podman, root, image, name, timeoutSec, argv) {
     "--security-opt",
     "label=disable",
     "--ipc=host",
+    `--pids-limit=${CONTAINER_PIDS_LIMIT}`,
     "-v",
     `${root}:${root}`,
     "-w",

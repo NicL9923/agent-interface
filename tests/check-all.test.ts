@@ -293,6 +293,8 @@ if [[ "$1" == "run" ]]; then echo "  2 passed (2s)"; fi
     const logged = readFileSync(callsLog, "utf8");
     expect(logged).toContain("pnpm run test:e2e --project=chromium");
     expect(logged).toContain("./node_modules/.bin/playwright test --project=webkit");
+    // podman's default 2048-task cap starves WebKit's threads and crashes pages mid-suite.
+    expect(logged).toMatch(/^podman run .*--pids-limit=16384 /m);
     expect(logged).toContain("podman rm --force --ignore --time 5 check-all-webkit-");
   });
 
