@@ -37,10 +37,8 @@ type Entry<T> = {
   value?: T;
   settledAt?: number;
   lifetime?: number;
-  /** `value` is an older good answer kept over a failed load, until the retry after `lifetime`. */
-  held?: boolean;
-  /** When the run of failed loads that `value` stands in for began. */
-  heldSince?: number;
+  /** Preserve the most recent failure so the hold can expire inside the retry window. */
+  held?: { since: number; failure: T };
 };
 
 /**
@@ -82,13 +80,18 @@ class Kept<T> {
         this.entries.set(key, entry);
       }
     }
+    const now = this.now();
+    const held = entry?.held;
+    const expired = held && now - held.since >= USAGE_HELD_MS;
     if (
       entry?.settledAt !== undefined &&
-      this.now() - entry.settledAt < Math.min(maxAge, entry.lifetime!)
-    )
-      return { value: entry.value!, refreshing: entry.held === true };
+      now - entry.settledAt < Math.min(maxAge, entry.lifetime!)
+    ) {
+      if (expired) return { value: held.failure, refreshing: false };
+      return { value: entry.value!, refreshing: Boolean(entry.held) };
+    }
     const pending = entry?.pending ?? this.start(key, entry, load, lifetime);
-    if (entry?.value !== undefined && stale(entry.value))
+    if (!expired && entry?.value !== undefined && stale(entry.value))
       return { value: entry.value, refreshing: true };
     return pending;
   }
@@ -104,7 +107,7 @@ class Kept<T> {
       const settledAt = this.now();
       const { failed } = this.keep;
       const kept = current.value;
-      const heldSince = current.heldSince ?? settledAt;
+      const heldSince = current.held?.since ?? settledAt;
       if (
         failed?.(value) &&
         kept !== undefined &&
@@ -116,8 +119,7 @@ class Kept<T> {
           value: kept,
           settledAt,
           lifetime: lifetime(value),
-          held: true,
-          heldSince,
+          held: { since: heldSince, failure: value },
         });
         return { value: kept, refreshing: true };
       }
@@ -133,7 +135,7 @@ class Kept<T> {
     this.entries.set(key, {
       pending,
       value: entry?.value,
-      ...(entry?.heldSince !== undefined ? { heldSince: entry.heldSince } : {}),
+      ...(entry?.held ? { held: entry.held } : {}),
     });
     return pending;
   }

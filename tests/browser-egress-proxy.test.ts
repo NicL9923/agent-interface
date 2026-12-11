@@ -331,6 +331,30 @@ describe("browser egress proxy robustness", () => {
     expect(statusOf(await tunnelRequest(proxy.port, "public.example:443"))).toBe(200);
   });
 
+  it("answers 502 for an invalid upstream status and still serves the next request", async () => {
+    let first = true;
+    const upstream = createTcpServer((socket) => {
+      socket.once("data", () => {
+        const status = first ? "000 Broken" : "200 OK";
+        first = false;
+        socket.end(`HTTP/1.1 ${status}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
+      });
+    });
+    upstream.listen(0, "127.0.0.1");
+    await once(upstream, "listening");
+    cleanups.push(() => new Promise<void>((resolve) => upstream.close(() => resolve())));
+    const { proxy } = await startProxy((upstream.address() as AddressInfo).port);
+    const get = () =>
+      rawExchange(
+        proxy.port,
+        "GET http://public.example/ HTTP/1.1\r\nHost: public.example\r\nConnection: close\r\n\r\n",
+      );
+    const invalid = await get();
+    expect(statusOf(invalid)).toBe(502);
+    expect(invalid).toContain("The destination host sent an invalid response.");
+    expect(statusOf(await get())).toBe(200);
+  });
+
   it("never echoes the requested target back in a refusal", async () => {
     const upstream = await startUpstream();
     const { proxy } = await startProxy(upstream.port);

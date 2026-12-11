@@ -498,6 +498,28 @@ it("returns the same held reading on a failed explicit refresh and the next back
   expect(s.probeCalls.filter((id) => id === "cred-codex")).toHaveLength(2);
 });
 
+it("expires a held reading during the retry window without probing again early", async () => {
+  const s = await setup({ probes: { "cred-codex": weekly(40) } });
+  const reads = () => s.probeCalls.filter((id) => id === "cred-codex").length;
+  await s.get();
+  s.advance(USAGE_REFRESH_MS);
+  s.probes["cred-codex"] = { windows: [], transient: true };
+  await s.get("?refresh=1");
+  s.advance(USAGE_HELD_MS - 1);
+  const last = (await s.get("?refresh=1")).json() as Overview;
+  expect(codex(last).windows[0]?.usedPercent).toBe(40);
+  expect(last.refreshing).toBe(true);
+  s.advance(1);
+  const expired = (await s.get("?refresh=1")).json() as Overview;
+  expect(codex(expired).windows).toEqual([]);
+  expect(expired).not.toHaveProperty("refreshing");
+  expect(reads()).toBe(3);
+  s.advance(USAGE_REFRESH_MS);
+  s.probes["cred-codex"] = weekly(72);
+  expect(codex((await s.get()).json() as Overview).windows[0]?.usedPercent).toBe(72);
+  expect(reads()).toBe(4);
+});
+
 it("shows the failure once reads have failed for five minutes, so a signed-out account stops looking current", async () => {
   const s = await setup({ probes: { "cred-codex": weekly(40) } });
   const reads = () => s.probeCalls.filter((id) => id === "cred-codex").length;
@@ -518,9 +540,8 @@ it("shows the failure once reads have failed for five minutes, so a signed-out a
 
   // The failure that lands exactly five minutes after the first one takes its place.
   s.advance(USAGE_REFRESH_MS + 1);
-  await s.get();
-  await vi.waitFor(() => expect(reads()).toBe(4));
   const old = (await s.get()).json() as Overview;
+  expect(reads()).toBe(4);
   expect(old).not.toHaveProperty("refreshing");
   expect(codex(old).windows).toEqual([]);
 

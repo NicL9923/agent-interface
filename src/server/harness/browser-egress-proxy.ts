@@ -183,6 +183,7 @@ export async function startBrowserEgressProxy(
   let closing = false;
 
   const track = (socket: Duplex) => {
+    if (sockets.has(socket)) return;
     // A reset on any socket must never surface as an uncaught 'error' event.
     socket.on("error", () => {});
     sockets.add(socket);
@@ -290,6 +291,7 @@ export async function startBrowserEgressProxy(
     req.on("error", () => {});
     res.on("error", () => {});
     const fail = (status: number, reason: string) => {
+      if (res.destroyed || res.writableEnded) return;
       if (res.headersSent) {
         res.destroy();
         return;
@@ -319,25 +321,43 @@ export async function startBrowserEgressProxy(
         else fail(502, "Proxy error.");
         return;
       }
-      const headers = endToEndHeaders(req.rawHeaders, ["host"]);
-      const upstreamReq = http.request({
-        method: req.method,
-        path: target.path,
-        headers: ["Host", target.hostHeader, ...headers],
-        setHost: false,
-        // No `agent`: with an agent (even `agent: false`) Node ignores `createConnection` and
-        // dials the request's own host, which here would be the default `localhost`.
-        createConnection: () => socket,
-      });
+      let upstreamReq: http.ClientRequest;
+      try {
+        const headers = endToEndHeaders(req.rawHeaders, ["host"]);
+        upstreamReq = http.request({
+          method: req.method,
+          path: target.path,
+          headers: ["Host", target.hostHeader, ...headers],
+          setHost: false,
+          // No `agent`: with an agent (even `agent: false`) Node ignores `createConnection` and
+          // dials the request's own host, which here would be the default `localhost`.
+          createConnection: () => socket,
+        });
+      } catch {
+        socket.destroy();
+        fail(400, "Malformed proxy request.");
+        return;
+      }
       upstreamReq.on("error", () => fail(502, "The destination host closed the connection."));
       upstreamReq.on("response", (upstreamRes) => {
         upstreamRes.on("error", () => res.destroy());
-        const status = upstreamRes.statusCode ?? 502;
-        res.writeHead(
-          status,
-          upstreamRes.statusMessage || http.STATUS_CODES[status] || "Unknown",
-          endToEndHeaders(upstreamRes.rawHeaders),
-        );
+        // The HTTP parser can accept a status (such as 000) that writeHead rejects.
+        // Keep upstream protocol errors local to this exchange.
+        const invalidResponse = () => {
+          upstreamRes.destroy();
+          fail(502, "The destination host sent an invalid response.");
+        };
+        const status = upstreamRes.statusCode;
+        if (!status || status < 200 || status > 599) return invalidResponse();
+        try {
+          res.writeHead(
+            status,
+            http.STATUS_CODES[status] ?? "Unknown",
+            endToEndHeaders(upstreamRes.rawHeaders),
+          );
+        } catch {
+          return invalidResponse();
+        }
         upstreamRes.pipe(res);
       });
       res.once("close", () => {
