@@ -14,9 +14,26 @@ final class ExperienceTests: XCTestCase {
     var custom = approval; custom.title = "A custom approval with secret-token=123"
     XCTAssertEqual(EventCopy.headline(custom), "Needs your approval to continue.")
     // The server reads Markdown into words, so literal marks such as __init__ stay as written.
-    let result = TodayEvent(id: "r", botId: "b", kind: "completed", title: "Hermes completed", body: "Done\n Call __init__ with **kwargs.", occurredAt: "2026-10-01")
+    let result = TodayEvent(id: "r", botId: "b", kind: "completed", title: "Household replied", body: "Done\n Call __init__ with **kwargs.", occurredAt: "2026-10-01")
     XCTAssertEqual(EventCopy.headline(result), "Done Call __init__ with **kwargs.")
     XCTAssertEqual(EventCopy.excerpt(String(repeating: "word ", count: 100)).suffix(1), "…")
+  }
+  /// Asserts `Vectors/event-copy.json`, which tests/event-copy.test.ts checks against the web and the
+  /// server's outcome titles, so the two copies of the headline rules cannot drift.
+  func testTodayHeadlinesMatchTheWebForEveryOutcomeTitle() throws {
+    struct Case: Decodable {
+      struct Event: Decodable { var kind: String; var title: String; var body: String?; var routineId: String? }
+      var name: String; var event: Event; var headline: String
+    }
+    struct Vectors: Decodable { var outcomes: [Case]; var legacy: [Case]; var other: [Case] }
+    let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Vectors/event-copy.json")
+    let vectors = try JSONDecoder().decode(Vectors.self, from: Data(contentsOf: url))
+    let cases = vectors.outcomes + vectors.legacy + vectors.other
+    XCTAssertGreaterThan(vectors.outcomes.count, 0)
+    for item in cases {
+      let event = TodayEvent(id: "e", botId: "b", kind: item.event.kind, title: item.event.title, body: item.event.body, occurredAt: "2026-10-01", routineId: item.event.routineId)
+      XCTAssertEqual(EventCopy.headline(event), item.headline, item.name)
+    }
   }
   func testSearchSnippetsMarkMatchesInOrderAndKeepStrayMarkers() {
     XCTAssertEqual(SearchSnippet.parts("the >>>grocery<<< store"), [.init(text: "the ", match: false), .init(text: "grocery", match: true), .init(text: " store", match: false)])

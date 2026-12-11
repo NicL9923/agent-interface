@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { excerpt } from "../../shared/event-copy.js";
+import { excerpt, outcomeTitle } from "../../shared/event-copy.js";
 import type { ManagedBotRecord } from "../../shared/harness.js";
 import type { QueueItem } from "../../shared/queue.js";
 import type {
@@ -222,12 +222,7 @@ export function createTurnEngine({
     sessionId?: string,
     body?: string,
   ) {
-    const title =
-      kind === "completed"
-        ? `${bot.name} replied`
-        : kind === "failed"
-          ? "Reply failed"
-          : "Reply interrupted";
+    const title = outcomeTitle(kind, bot.name);
     const event: RuntimeEvent = {
       id: eventId(runId),
       botId: bot.id,
