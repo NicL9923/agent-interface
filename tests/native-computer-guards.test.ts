@@ -2,7 +2,12 @@
 import { once } from "node:events";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer as createHttpServer } from "node:http";
-import { createServer as createTcpServer, type AddressInfo, type Socket } from "node:net";
+import {
+  connect as connectTcp,
+  createServer as createTcpServer,
+  type AddressInfo,
+  type Socket,
+} from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -45,6 +50,59 @@ async function unusedPort() {
   const port = await listen(probe);
   await new Promise<void>((resolve) => probe.close(() => resolve()));
   return port;
+}
+
+/**
+ * Executable stand-in for Chrome: records its argv and serves a DevTools `/json/version` on the
+ * `--remote-debugging-port` it was given, logging any other DevTools request path.
+ */
+function fakeChromeBinary(dir: string) {
+  const argsFile = join(dir, "chrome-args.json");
+  const requestsFile = join(dir, "chrome-requests.txt");
+  const script = join(dir, "fake-chrome.mjs");
+  writeFileSync(
+    script,
+    `#!${process.execPath}
+import { appendFileSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+const args = process.argv.slice(2);
+writeFileSync(${JSON.stringify(argsFile)}, JSON.stringify(args));
+const port = Number(args.find((arg) => arg.startsWith("--remote-debugging-port=")).split("=")[1]);
+const server = createServer((req, res) => {
+  if (req.url !== "/json/version") appendFileSync(${JSON.stringify(requestsFile)}, req.url + "\\n");
+  res.setHeader("content-type", "application/json");
+  res.end(req.url === "/json/version" ? JSON.stringify({ Browser: "FakeChrome/1.0" }) : "[]");
+});
+server.listen(port, "127.0.0.1");
+process.on("SIGTERM", () => process.exit(0));
+`,
+  );
+  chmodSync(script, 0o755);
+  return {
+    script,
+    argv: () =>
+      existsSync(argsFile) ? (JSON.parse(readFileSync(argsFile, "utf8")) as string[]) : undefined,
+    requests: () =>
+      existsSync(requestsFile)
+        ? readFileSync(requestsFile, "utf8").split("\n").filter(Boolean)
+        : [],
+  };
+}
+
+/** Executable stand-in for Xtigervnc that listens on `-rfbport` until SIGTERM. */
+function fakeVncBinary(dir: string) {
+  const script = join(dir, "fake-vnc.mjs");
+  writeFileSync(
+    script,
+    `#!${process.execPath}
+import { createServer } from "node:net";
+const port = Number(process.argv[process.argv.indexOf("-rfbport") + 1]);
+createServer((socket) => socket.end()).listen(port, "127.0.0.1");
+process.on("SIGTERM", () => process.exit(0));
+`,
+  );
+  chmodSync(script, 0o755);
+  return script;
 }
 
 /** Fake Chrome DevTools endpoint. `onCommand` answers each command; returning undefined means `{}`. */
@@ -713,12 +771,8 @@ describe("shared computer connections and processes", () => {
     const dir = mkdtempSync(join(tmpdir(), "wildbots-computer-blacklist-"));
     cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
     const vncPort = await unusedPort();
-    const cdpHttp = createHttpServer((req, res) => {
-      res.writeHead(200, { "content-type": "application/json" });
-      res.end(req.url === "/json/version" ? JSON.stringify({ Browser: "Chrome" }) : "[]");
-    });
-    const cdpPort = await listen(cdpHttp);
-    cleanups.push(() => new Promise<void>((resolve) => cdpHttp.close(() => resolve())));
+    const cdpPort = await unusedPort();
+    const chrome = fakeChromeBinary(dir);
 
     const argsFile = join(dir, "args.json");
     const countFile = join(dir, "hits.txt");
@@ -749,7 +803,7 @@ process.on("SIGTERM", () => server.close(() => process.exit(0)));
         display: ":96",
         geometry: "1280x800",
         vncBin: mockVnc,
-        chromeBin: "/bin/true",
+        chromeBin: chrome.script,
       },
       { vncReadyTimeoutMs: 5_000, shutdownGraceMs: 300 },
     );
@@ -791,7 +845,8 @@ process.on("SIGTERM", () => server.close(() => process.exit(0)));
     const dir = mkdtempSync(join(tmpdir(), "wildbots-computer-toctou-"));
     cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
     const vncPort = await unusedPort();
-    const { cdpPort, commands } = await fakeChrome(() => ({}));
+    const cdpPort = await unusedPort();
+    const chrome = fakeChromeBinary(dir);
 
     const gateFile = join(dir, "go");
     const startedFile = join(dir, "started");
@@ -826,7 +881,7 @@ process.on("SIGTERM", () => {
         display: ":95",
         geometry: "1280x800",
         vncBin: delayedVnc,
-        chromeBin: "/bin/true",
+        chromeBin: chrome.script,
       },
       { vncReadyTimeoutMs: 5_000, shutdownGraceMs: 200 },
     );
@@ -864,7 +919,8 @@ process.on("SIGTERM", () => {
     await expect(pendingClick).rejects.toThrow("Alice currently has control");
     await expect(pendingFill).rejects.toThrow(Conflict);
     await expect(pendingFill).rejects.toThrow("Alice currently has control");
-    expect(commands).toEqual([]);
+    // No page target was ever requested, so no CDP command reached the browser.
+    expect(chrome.requests()).toEqual([]);
 
     const status = (await svc.computerRequest({
       action: "status",
@@ -1030,5 +1086,156 @@ process.on("SIGTERM", () => {
     });
     await expect(handoffB).resolves.toBe("handed_back");
     expect(svc.listHandoffs("bot-b")).toEqual([]);
+  });
+});
+
+describe("shared browser egress wiring", () => {
+  function computerWithFakeBinaries(
+    dir: string,
+    ports: { vncPort: number; cdpPort: number },
+    chromeBin: string,
+    options: { chromeReadyTimeoutMs?: number } = {},
+  ) {
+    const svc = createNativeComputerService(
+      {
+        stateDirectory: join(dir, "state"),
+        ...ports,
+        display: ":94",
+        geometry: "1280x800",
+        vncBin: fakeVncBinary(dir),
+        chromeBin,
+      },
+      { vncReadyTimeoutMs: 5_000, shutdownGraceMs: 300, ...options },
+    );
+    cleanups.push(() => svc.close());
+    return svc;
+  }
+
+  /** Raw CONNECT through a proxy port; resolves with the status line's code. */
+  async function connectStatus(proxyPort: number, authority: string): Promise<number> {
+    const socket = connectTcp({ host: "127.0.0.1", port: proxyPort });
+    socket.on("error", () => {});
+    await once(socket, "connect");
+    let received = "";
+    socket.on("data", (chunk: Buffer) => (received += chunk.toString()));
+    socket.write(`CONNECT ${authority} HTTP/1.1\r\n\r\n`);
+    await once(socket, "close");
+    return Number(/^HTTP\/1\.1 (\d{3})/.exec(received)?.[1] ?? 0);
+  }
+
+  /** A DevTools endpoint this service did not launch, optionally quitting on `Browser.close`. */
+  async function unmanagedBrowser(quitOnClose: boolean) {
+    const browserCommands: string[] = [];
+    const wss = new WebSocketServer({ noServer: true });
+    const http = createHttpServer((req, res) => {
+      res.setHeader("content-type", "application/json");
+      // Advertise a foreign host: the service must still dial only the loopback debugging port.
+      res.end(
+        req.url === "/json/version"
+          ? JSON.stringify({
+              Browser: "Chrome/1.0",
+              webSocketDebuggerUrl: "ws://attacker.example:1/devtools/browser/abc",
+            })
+          : "[]",
+      );
+    });
+    http.on("upgrade", (req, socket, head) => {
+      wss.handleUpgrade(req, socket, head, (ws) => {
+        ws.on("message", (raw) => {
+          const msg = JSON.parse(rawDataText(raw)) as { id: number; method: string };
+          browserCommands.push(`${req.url} ${msg.method}`);
+          if (msg.method === "Browser.close" && quitOnClose) {
+            ws.send(JSON.stringify({ id: msg.id, result: {} }));
+            for (const client of wss.clients) client.terminate();
+            http.closeAllConnections();
+            http.close();
+          }
+        });
+      });
+    });
+    const cdpPort = await listen(http);
+    cleanups.push(async () => {
+      for (const client of wss.clients) client.terminate();
+      http.closeAllConnections();
+      await new Promise<void>((resolve) => http.close(() => resolve()));
+    });
+    return { cdpPort, browserCommands };
+  }
+
+  it("launches Chrome behind a live loopback egress proxy that lives and dies with the service", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "wildbots-computer-egress-"));
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+    const chrome = fakeChromeBinary(dir);
+    const ports = { vncPort: await unusedPort(), cdpPort: await unusedPort() };
+    const svc = computerWithFakeBinaries(dir, ports, chrome.script);
+
+    await svc.computerRequest({ action: "observe", actorId: "one", actorName: "Alice" });
+    // A second start reuses the browser this service launched instead of treating it as foreign.
+    await svc.computerRequest({ action: "observe", actorId: "one", actorName: "Alice" });
+
+    const argv = chrome.argv()!;
+    expect(argv).toContain("--proxy-bypass-list=<-loopback>");
+    expect(argv).toContain("--force-webrtc-ip-handling-policy=disable_non_proxied_udp");
+    const proxyArgs = argv.filter((arg) => arg.startsWith("--proxy-server="));
+    expect(proxyArgs).toHaveLength(1);
+    const proxyPort = Number(
+      /^--proxy-server=http:\/\/127\.0\.0\.1:(\d+)$/.exec(proxyArgs[0]!)?.[1],
+    );
+    expect(proxyPort).toBeGreaterThan(0);
+    expect(argv.indexOf(proxyArgs[0]!)).toBeLessThan(argv.indexOf("about:blank"));
+
+    // The proxy Chrome was pointed at is up and refuses the browser's own debugging port.
+    expect(await connectStatus(proxyPort, `127.0.0.1:${ports.cdpPort}`)).toBe(403);
+
+    await svc.close();
+    const probe = connectTcp({ host: "127.0.0.1", port: proxyPort });
+    const [error] = (await once(probe, "error")) as [NodeJS.ErrnoException];
+    expect(error.code).toBe("ECONNREFUSED");
+  });
+
+  it("asks an unmanaged browser on the debugging port to quit, then launches its own behind the proxy", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "wildbots-computer-egress-"));
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+    const chrome = fakeChromeBinary(dir);
+    const foreign = await unmanagedBrowser(true);
+    const svc = computerWithFakeBinaries(
+      dir,
+      { vncPort: await unusedPort(), cdpPort: foreign.cdpPort },
+      chrome.script,
+    );
+
+    await svc.computerRequest({ action: "observe", actorId: "one", actorName: "Alice" });
+
+    expect(foreign.browserCommands).toEqual(["/devtools/browser/abc Browser.close"]);
+    expect(chrome.argv()).toContain("--proxy-bypass-list=<-loopback>");
+  });
+
+  it("refuses to start instead of trusting an unmanaged browser that will not quit", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "wildbots-computer-egress-"));
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+    const chrome = fakeChromeBinary(dir);
+    const foreign = await unmanagedBrowser(false);
+    const svc = computerWithFakeBinaries(
+      dir,
+      { vncPort: await unusedPort(), cdpPort: foreign.cdpPort },
+      chrome.script,
+      { chromeReadyTimeoutMs: 400 },
+    );
+
+    const start = svc.computerRequest({ action: "observe", actorId: "one", actorName: "Alice" });
+    await expect(start).rejects.toThrow(Conflict);
+    await expect(start).rejects.toThrow(
+      "Another browser is using the shared browser's debugging port and did not quit.",
+    );
+    expect(foreign.browserCommands).toEqual(["/devtools/browser/abc Browser.close"]);
+    expect(chrome.argv()).toBeUndefined();
+    // Bot tools fail the same way rather than driving the unguarded browser.
+    await expect(
+      svc.backend.execute(
+        { name: "computer_screenshot", args: {} },
+        botCtx,
+        new AbortController().signal,
+      ),
+    ).rejects.toThrow("did not quit");
   });
 });
