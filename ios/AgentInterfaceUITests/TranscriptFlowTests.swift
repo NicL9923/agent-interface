@@ -44,7 +44,7 @@ import XCTest
     app.buttons["sendMessage"].tapWhenReady()
     let notice = app.staticTexts["sendNotAdmitted"]
     XCTAssertTrue(notice.waitForExistence(timeout: 10), app.debugDescription)
-    XCTAssertEqual(notice.label, "Hermes ended its voice chat. Nothing was sent to the assistant.")
+    XCTAssertEqual(notice.label, "Voice chat ended. Nothing was sent to the assistant.")
     XCTAssertTrue(composer.wait(until: "value == %@", "stop"), "The words are still in the draft: \(composer.value ?? "")")
     XCTAssertFalse(app.staticTexts["stop"].exists, "No sent copy of them is drawn in the transcript")
   }
@@ -106,7 +106,7 @@ import XCTest
     retry.tapWhenReady()
     let refused = app.staticTexts["retryRefused"]
     XCTAssertTrue(refused.waitForExistence(timeout: 10))
-    XCTAssertEqual(refused.label, "The server didn't take the retry. The gate service is offline.")
+    XCTAssertEqual(refused.label, "WildBots didn't take the retry. The gate service is offline.")
     XCTAssertTrue(retry.waitForDisappearance(), "A refused retry stays refused")
     XCTAssertEqual(composer.value as? String, "My note", "Nothing changes the draft by itself")
     try capture(app, "retry-refused")

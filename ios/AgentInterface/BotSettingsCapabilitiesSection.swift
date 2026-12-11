@@ -110,7 +110,7 @@ extension BotSettingsView {
           if item.required == true || installed != nil {
             VStack(alignment: .leading, spacing: 6) {
               control
-              if item.required == true { Text("Required").font(.footnote).foregroundStyle(Palette.muted) }
+              if item.required == true { Text("Required by WildBots").font(.footnote).foregroundStyle(Palette.muted) }
               if let installed { installedSkillActions(installed) }
             }
           } else { control }

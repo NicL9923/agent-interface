@@ -11,6 +11,7 @@ import {
   talkPersona,
   talkProgress,
 } from "../src/server/talk.js";
+import { outcomeTitle } from "../src/shared/event-copy.js";
 import type {
   Bot,
   Conversation,
@@ -267,7 +268,7 @@ const event = (kind: "completed" | "interrupted", runId = "run-talk") => ({
   botId: "ranch",
   runId,
   kind,
-  title: `Hermes ${kind}`,
+  title: outcomeTitle(kind, "Ranch"),
   occurredAt: new Date().toISOString(),
 });
 const ask = (
@@ -902,8 +903,8 @@ describe("talk answer states", () => {
   });
   it("answers a typed stop's receipt with its message, never as a missing request", () => {
     expect(
-      talkAnswer({ ...accepted, turn: "none", message: "Hermes ended its voice chat." }, run([])),
-    ).toEqual({ state: "refused", text: "Hermes ended its voice chat." });
+      talkAnswer({ ...accepted, turn: "none", message: "Voice chat ended." }, run([])),
+    ).toEqual({ state: "refused", text: "Voice chat ended." });
     expect(talkAnswer({ ...accepted, turn: "none" }, run([]))).toEqual({
       state: "refused",
       text: "Voice chat ended. Nothing was sent to the assistant.",

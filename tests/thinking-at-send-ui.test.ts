@@ -463,13 +463,13 @@ describe("the assistant's thinking row from the moment a message is sent", () =>
     await act(async () =>
       sent!.resolve({
         turn: "none",
-        message: "Hermes ended its voice chat. Nothing was sent to the assistant.",
+        message: "Voice chat ended. Nothing was sent to the assistant.",
       }),
     );
     expect(row()).toBeNull();
     expect(echo()).toBeUndefined();
     expect(container.querySelector(".composer-area [role='status']")?.textContent).toBe(
-      "Hermes ended its voice chat. Nothing was sent to the assistant.",
+      "Voice chat ended. Nothing was sent to the assistant.",
     );
     expect(container.querySelector("textarea")!.value).toBe("Feed the horses");
     // A reload finds the words too, no longer marked as the copy on its way.
@@ -486,7 +486,7 @@ describe("the assistant's thinking row from the moment a message is sent", () =>
       status: "accepted",
       runId: "run",
       turn: "none",
-      message: "Hermes ended its voice chat. Nothing was sent to the assistant.",
+      message: "Voice chat ended. Nothing was sent to the assistant.",
     });
     await act(async () => sent!.reject(new ApiError("Hermes is unavailable.", 503)));
     await waitForUi(() =>
@@ -494,7 +494,7 @@ describe("the assistant's thinking row from the moment a message is sent", () =>
     );
     expect(echo()).toBeUndefined();
     expect(container.querySelector(".composer-area [role='status']")?.textContent).toBe(
-      "Hermes ended its voice chat. Nothing was sent to the assistant.",
+      "Voice chat ended. Nothing was sent to the assistant.",
     );
     // A reload finds the words too, no longer marked as the copy on its way.
     expect(localRead<Draft>(draftKey("one", "shared"))).toMatchObject({ text: "Feed the horses" });

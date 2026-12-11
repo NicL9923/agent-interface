@@ -179,12 +179,12 @@ import Foundation
 
     func testASendThatAdmittedNothingKeepsTheDraftAndTheQuietCueAndSaysWhy() async throws {
         let server = NativeMockServer(), value = try store(server); defer { clean(server, value) }
-        server.answerSends(["turn": "none", "message": "Hermes ended its voice chat."])
+        server.answerSends(["turn": "none", "message": "Voice chat ended."])
         value.updateDraft(Draft(text: "Send this", attachments: []))
         await value.send()
         XCTAssertNil(value.pending)
         XCTAssertEqual(value.receipt?.turn, "none")
-        XCTAssertEqual(value.receipt?.message, "Hermes ended its voice chat.")
+        XCTAssertEqual(value.receipt?.message, "Voice chat ended.")
         XCTAssertEqual(value.draft.text, "Send this", "No copy is coming, so the words stay in the draft")
         XCTAssertFalse(value.sendingDraft, "The draft is the person's again")
         XCTAssertFalse(value.draft.isSentCopy, "It is no longer marked as text that was sent, as for a refusal")
@@ -193,7 +193,7 @@ import Foundation
         XCTAssertEqual(value.transcript?.messages.contains { $0.id == value.receipt?.requestId }, false)
         XCTAssertEqual(DockItem.items(connectionLost: false, uncertain: false, receiptStatus: value.receipt?.status,
             receiptMessage: value.receipt?.message, receiptTurn: value.receipt?.turn, interrupted: false, decisions: 0, holdsText: false),
-            [.notAdmitted("Hermes ended its voice chat.")])
+            [.notAdmitted("Voice chat ended.")])
         // Typing again is ordinary: the next message is a new request.
         value.editComposer { $0.text = "Send this, please" }
         server.answerSends([:])

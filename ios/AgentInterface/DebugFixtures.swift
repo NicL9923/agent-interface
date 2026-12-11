@@ -699,7 +699,7 @@
         let saved: [[String: Any]] = [["id":"history-saved","role":"assistant","text":"Fixture saved reply: brisket on Sunday."]]
         if ProcessInfo.processInfo.environment["AGENT_INTERFACE_UI_MISSING_SEARCH_TARGET"] == "1",
           URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems?.contains(where: { $0.name == "messageId" }) == true {
-          status = 404; object = ["error":"The original message is no longer available in Hermes."]
+          status = 404; object = ["error":"The original message is no longer available."]
         } else {
           object = ["botId":"ranch","sessionId":"history-1","offset":0,"hasMore":false,"messages":lead + filler + saved]
         }
@@ -737,7 +737,7 @@
         }
         if ProcessInfo.processInfo.environment["AGENT_INTERFACE_UI_LIVE_VOICE"] == "off", var bootstrap = object as? [String: Any],
           var capabilities = bootstrap["capabilities"] as? [String: Any] {
-          capabilities["liveVoice"] = ["supported": false, "reason": "Enable the wildbots-voice plugin in Hermes."]
+          capabilities["liveVoice"] = ["supported": false, "reason": "Configure OPENAI_API_KEY or XAI_API_KEY for live voice."]
           bootstrap["capabilities"] = capabilities; object = bootstrap
         }
         if Self.designFixture?["approvalSupported"] as? Bool == false {
@@ -749,7 +749,7 @@
         if Self.designFixture?["retrySupported"] as? Bool == false {
           var bootstrap = object as! [String: Any]
           var capabilities = bootstrap["capabilities"] as! [String: Any]
-          capabilities["idempotency"] = ["supported": false, "reason": "This Hermes connection cannot look up requests."]
+          capabilities["idempotency"] = ["supported": false, "reason": "This connection cannot look up requests."]
           bootstrap["capabilities"] = capabilities; object = bootstrap
         }
         if Self.designFixture?["settingsSupported"] as? Bool == false {
@@ -1011,15 +1011,15 @@
         object = ["botId": "ranch", "schedule": body["schedule"] ?? "0 7 * * *", "timezone": "America/Chicago", "nextRuns": ["2026-10-02T12:00:00Z", "2026-10-03T12:00:00Z", "2026-10-04T12:00:00Z"], "kind": "cron"]
       } else if path == "/api/integrations" {
         object = ["profile": "ranch", "canManage": true, "connections": [
-          ["id": "workspace", "name": "Google Workspace", "category": "productivity", "owner": "Hermes", "profile": "ranch", "account": "test@localhost.invalid", "status": Self.integrationDisconnected ? "not_connected" : Self.integrationChecked ? "connected" : "configured", "detail": "Explicit simulator fixture. Credentials are configured; permissions are checked separately.", "permissions": [["id": "drive", "name": "Drive", "granted": NSNull()]], "actions": ["connect": true, "check": true, "disconnect": !Self.integrationDisconnected], "setup": [], "capabilities": [], "botIds": ["ranch"]],
-          ["id": "github", "name": "GitHub", "category": "development", "owner": "Hermes", "profile": "ranch", "status": "expired", "detail": "This fixture account needs to sign in again.", "permissions": [], "actions": ["connect": true, "check": true, "disconnect": false], "setup": [], "capabilities": [], "botIds": ["ranch"]]
+          ["id": "workspace", "name": "Google Workspace", "category": "productivity", "owner": "WildBots", "profile": "ranch", "account": "test@localhost.invalid", "status": Self.integrationDisconnected ? "not_connected" : Self.integrationChecked ? "connected" : "configured", "detail": "Explicit simulator fixture. Credentials are configured; permissions are checked separately.", "permissions": [["id": "drive", "name": "Drive", "granted": NSNull()]], "actions": ["connect": true, "check": true, "disconnect": !Self.integrationDisconnected], "setup": [], "capabilities": [], "botIds": ["ranch"]],
+          ["id": "github", "name": "GitHub", "category": "development", "owner": "WildBots", "profile": "ranch", "status": "expired", "detail": "This fixture account needs to sign in again.", "permissions": [], "actions": ["connect": true, "check": true, "disconnect": false], "setup": [], "capabilities": [], "botIds": ["ranch"]]
         ]]
       } else if path.hasPrefix("/api/integrations/") && path.hasSuffix("/disconnect") {
         Self.integrationDisconnected = true
         object = ["kind": "instructions", "status": "approved", "message": "Removed this profile's local Google grant."]
       } else if path.hasPrefix("/api/integrations/") && path.hasSuffix("/check") {
         Self.integrationChecked = true
-        object = ["id": "workspace", "name": "Google Workspace", "category": "productivity", "owner": "Hermes", "profile": "ranch", "status": "connected", "detail": "Fixture check passed.", "permissions": [], "actions": ["connect": true, "check": true, "disconnect": false], "setup": [], "capabilities": [], "botIds": ["ranch"]]
+        object = ["id": "workspace", "name": "Google Workspace", "category": "productivity", "owner": "WildBots", "profile": "ranch", "status": "connected", "detail": "Fixture check passed.", "permissions": [], "actions": ["connect": true, "check": true, "disconnect": false], "setup": [], "capabilities": [], "botIds": ["ranch"]]
       } else if path == "/api/computer" {
         let unavailable = ProcessInfo.processInfo.environment["AGENT_INTERFACE_UI_COMPUTER_UNAVAILABLE"] == "1"
         object = ["available": !unavailable, "running": !unavailable, "browserReady": !unavailable, "label": "Fixture host",
@@ -1087,7 +1087,7 @@
         let id = body["requestId"] as? String ?? UUID().uuidString
         // A typed stop phrase that ended Hermes's voice chat: accepted, but nothing was admitted or saved.
         if ProcessInfo.processInfo.environment["AGENT_INTERFACE_UI_STOP_PHRASE"] == "1" {
-          let receipt: [String: Any] = ["requestId": id, "status": "accepted", "turn": "none", "message": "Hermes ended its voice chat. Nothing was sent to the assistant."]
+          let receipt: [String: Any] = ["requestId": id, "status": "accepted", "turn": "none", "message": "Voice chat ended. Nothing was sent to the assistant."]
           Self.receipts[id] = receipt
           object = receipt
         } else {

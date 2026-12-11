@@ -44,7 +44,7 @@ enum DockItem: Hashable, Comparable {
     if connectionLost { items.append(.connection) }
     if uncertain { items.append(.uncertainSend) }
     if receiptStatus == "rejected" {
-      items.append(.rejected(receiptMessage?.isEmpty == false ? receiptMessage! : "Hermes did not accept this message. Your draft is saved."))
+      items.append(.rejected(receiptMessage?.isEmpty == false ? receiptMessage! : "WildBots did not accept this message. Your draft is saved."))
     }
     if receiptStatus == "accepted" && receiptTurn == "none" {
       items.append(.notAdmitted(receiptMessage?.isEmpty == false ? receiptMessage! : Self.notAdmittedMessage))
@@ -56,7 +56,7 @@ enum DockItem: Hashable, Comparable {
     return items.sorted()
   }
   /// What the dock says when the receipt carries no message of its own, as on the web.
-  static let notAdmittedMessage = "Hermes ended its voice chat. Nothing was sent to the assistant."
+  static let notAdmittedMessage = "Voice chat ended. Nothing was sent to the assistant."
   static func decisionsLabel(_ count: Int) -> String { count == 1 ? "1 decision waiting" : "\(count) decisions waiting" }
 }
 
