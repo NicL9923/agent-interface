@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { HIGHLIGHT_LIMITS, highlight, highlightPieces } from "../src/components/code-highlight";
 
 const fill = (unit: string, length: number) =>
@@ -56,19 +56,89 @@ export async function loadUser(id: string, options: { fresh?: boolean } = {}) {
 
 `;
 
-  // About 35 ms, a quarter of the budget, so a loaded machine still highlights all of it; 99 KB
-  // takes about 70 ms.
+  afterEach(() => vi.restoreAllMocks());
+
+  // About 35 ms on this machine, a quarter of the budget; 99 KB takes about 55 ms. The clock is
+  // held still here, so a loaded machine cannot spend the budget and leave the tail plain.
   it("highlights the whole of a 50 KB file", () => {
+    vi.spyOn(performance, "now").mockReturnValue(0);
     const code = snippet.repeat(Math.floor(50_000 / snippet.length));
-    highlight(snippet, "typescript"); // compiles the grammar, as the first block on a page does
     const html = highlight(code, "typescript");
     expect(text(html!)).toBe(code);
-    // The last function is highlighted too: the budget did not cut the file short.
+    // The last function is highlighted too: no cut left a piece plain or in the wrong state.
     const tail = html!.slice(html!.lastIndexOf("Loads a user"));
     expect(tail).toContain('<span class="hljs-keyword">export</span>');
     expect(tail).toContain(
       '<span class="hljs-comment">/* The server sends dates as ISO strings. */</span>',
     );
+  });
+
+  it("leaves the rest of a block plain once the time budget is spent", () => {
+    // Each look at the clock finds 100 ms gone, so the budget runs out after the first piece.
+    let now = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => (now += 100) - 100);
+    const code = "const spent = 1;\n" + snippet.repeat(Math.floor(10_000 / snippet.length));
+    const html = highlight(code, "typescript")!;
+    expect(text(html)).toBe(code);
+    const [first, ...rest] = highlightPieces(code);
+    expect(rest.length).toBeGreaterThan(1);
+    expect(html.startsWith('<span class="hljs-keyword">const</span> spent')).toBe(true);
+    expect(html.slice(html.length - rest.at(-1)!.text.length)).toBe(rest.at(-1)!.text);
+    expect(first.plain).toBe(false);
+  });
+
+  // The first cut is due at the blank or unindented line inside the string or comment. Its
+  // closing quotes then opened a string that swallowed the code after it.
+  it.each([
+    [
+      "a Python docstring with a blank line",
+      "python",
+      'def f():\n    """Summary.\n\n    Longer text.\n    """\n    return "ok"\ndef g(): return 1',
+      "\n    Longer text.",
+      '<span class="hljs-keyword">return</span> <span class="hljs-string">&quot;ok&quot;</span>\n<span class="hljs-keyword">def</span>',
+    ],
+    [
+      "an unindented SQL string in Python",
+      "python",
+      'query = """\nSELECT *\nFROM t\n"""\ncount = 1',
+      "SELECT *",
+      '&quot;&quot;&quot;</span>\ncount = <span class="hljs-number">1</span>',
+    ],
+    [
+      "a block comment with a blank line",
+      "typescript",
+      "/* One.\n\nTwo.\n*/\nconst a = 1;",
+      "\nTwo.",
+      '*/</span>\n<span class="hljs-keyword">const</span> a = <span class="hljs-number">1</span>;',
+    ],
+  ])("keeps %s in one piece when a cut falls inside it", (_, language, tail, inside, expected) => {
+    vi.spyOn(performance, "now").mockReturnValue(0);
+    // Just under half a chunk of top-level lines, so the tail's first line still joins them.
+    const lead = "x = 1\n".repeat((HIGHLIGHT_LIMITS.CHUNK / 2 - 4) / 6);
+    const code = lead + tail;
+    expect(highlightPieces(code)[1].text.startsWith(inside)).toBe(true);
+    const html = highlight(code, language)!;
+    expect(text(html)).toBe(code);
+    expect(html).toContain(expected);
+  });
+
+  it("stops joining at the size limit, so one endless string cannot become one huge piece", () => {
+    vi.spyOn(performance, "now").mockReturnValue(0);
+    const code = '"""\n' + "plain words in a long string\n".repeat(1_000);
+    const original = HIGHLIGHT_LIMITS.JOINED;
+    try {
+      HIGHLIGHT_LIMITS.JOINED = 3_000;
+      const html = highlight(code, "python")!;
+      expect(text(html)).toBe(code);
+      // The string takes the next piece with it once, then the limit ends the joining: one span,
+      // longer than a single piece and no longer than the limit, and plain words after it.
+      const spans = [...html.matchAll(/<span class="hljs-string">([^<]*)<\/span>/g)];
+      expect(spans).toHaveLength(1);
+      expect(spans[0][1].length).toBeGreaterThan(HIGHLIGHT_LIMITS.CHUNK);
+      expect(spans[0][1].length).toBeLessThanOrEqual(3_000);
+    } finally {
+      HIGHLIGHT_LIMITS.JOINED = original;
+    }
   });
 
   it("highlights a small block in one piece, as before", () => {

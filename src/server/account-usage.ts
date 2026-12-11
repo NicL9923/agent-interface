@@ -22,10 +22,17 @@ export const USAGE_KEPT_MS = 60_000;
 export const USAGE_REFRESH_MS = 15_000;
 /** Answers nobody has asked for in this long are dropped, so removed assistants and replaced credentials do not pile up. */
 export const USAGE_FORGET_MS = 10 * 60_000;
+/**
+ * A good read stands in for failed ones only until it is this old. Every way a probe fails looks the
+ * same here, a signed-out login included, so past this the failure shows instead of old numbers.
+ */
+export const USAGE_HELD_MS = 5 * 60_000;
 
 type Entry<T> = {
   pending?: Promise<T>;
   value?: T;
+  /** When a load settled on `value`. */
+  valueAt?: number;
   settledAt?: number;
   lifetime?: number;
   /** `value` is an older good answer kept over a failed load, until the retry after `lifetime`. */
@@ -36,7 +43,7 @@ type Entry<T> = {
  * Remembers loads by key. A load still running is always shared, however long it takes; a settled answer
  * is fresh for its own lifetime, counted from when it settled. A failed load is forgotten. A load that
  * settles on an answer `failed` rejects keeps the older good answer for the failed answer's lifetime,
- * reported as `refreshing` until a later load replaces it.
+ * reported as `refreshing` until a later load replaces it or the good answer is USAGE_HELD_MS old.
  *
  * `seed` supplies an answer kept elsewhere, such as the database, for a key this has not loaded since it
  * started, and `settled` hears each answer a load settles on, to keep it there.
@@ -67,7 +74,7 @@ class Kept<T> {
     if (!entry && this.keep.seed) {
       const seeded = this.keep.seed(key);
       if (seeded) {
-        entry = { ...seeded, lifetime: lifetime(seeded.value) };
+        entry = { ...seeded, valueAt: seeded.settledAt, lifetime: lifetime(seeded.value) };
         this.entries.set(key, entry);
       }
     }
@@ -89,20 +96,31 @@ class Kept<T> {
   ) {
     const pending = load();
     // The older answer stays, for stale reads while this runs.
-    this.entries.set(key, { pending, value: entry?.value });
+    this.entries.set(key, { pending, value: entry?.value, valueAt: entry?.valueAt });
     pending.then(
       (value) => {
         const current = this.entries.get(key);
         if (current?.pending !== pending) return;
         const settledAt = this.now();
         const { failed } = this.keep;
-        const kept = current.value;
-        if (failed?.(value) && kept !== undefined && !failed(kept)) {
-          // A failed read never replaces a good one; retry once the failed read's lifetime passes.
-          this.entries.set(key, { value: kept, settledAt, lifetime: lifetime(value), held: true });
+        const { value: kept, valueAt } = current;
+        if (
+          failed?.(value) &&
+          kept !== undefined &&
+          !failed(kept) &&
+          settledAt - valueAt! < USAGE_HELD_MS
+        ) {
+          // A failed read does not replace a recent good one; retry once the failed read's lifetime passes.
+          this.entries.set(key, {
+            value: kept,
+            valueAt,
+            settledAt,
+            lifetime: lifetime(value),
+            held: true,
+          });
           return;
         }
-        this.entries.set(key, { value, settledAt, lifetime: lifetime(value) });
+        this.entries.set(key, { value, valueAt: settledAt, settledAt, lifetime: lifetime(value) });
         this.keep.settled?.(key, value, settledAt);
       },
       () => {

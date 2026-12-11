@@ -1359,12 +1359,13 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     const counter = join(dir, "resume-count.txt");
     const inflight = join(dir, "resume-inflight");
     const overlap = join(dir, "resume-overlap");
+    const prompts = join(dir, "prompt-count.txt");
     writeFileSync(counter, "0");
     const script = writeMockAcpScript(
       dir,
       "stale-respawn.mjs",
       `
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 const send = (msg) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...msg }) + "\\n");
 let activePromptId = null;
@@ -1393,6 +1394,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     else reply({ result: { configOptions: [] } });
   } else if (msg.method === "session/prompt") {
     activePromptId = msg.id;
+    appendFileSync(${JSON.stringify(prompts)}, "p");
   } else if (msg.method === "session/cancel") {
     if (activePromptId !== null) {
       const id = activePromptId;
@@ -1427,7 +1429,8 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       // t3 starts while t2's respawn is still in flight.
       await session.startTurn({ turnId: "t3", text: "third" });
       await t2;
-      await new Promise((resolve) => setTimeout(resolve, 600));
+      // Done once t3's own respawn has resumed and its prompt has reached the new process.
+      await vi.waitFor(() => expect(readFileSync(prompts, "utf8")).toBe("pp"), { timeout: 10_000 });
       expect(events.filter((e) => e.type === "turn.failed")).toEqual([]);
       expect(events.filter((e) => e.type === "session.closed")).toEqual([]);
       // t3 waited for t2's respawn, then retried once on its own: two resumes, never overlapping.

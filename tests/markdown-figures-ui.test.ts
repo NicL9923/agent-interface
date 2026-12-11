@@ -220,6 +220,8 @@ describe("Mermaid SVG sanitizing", () => {
       "gitGraph\n  commit\n  branch dev\n  commit\n  checkout main\n  merge dev",
       "xychart-beta\n  x-axis [jan, feb]\n  bar [5000, 6000]\n  line [5000, 6000]",
       "architecture-beta\n  group api(cloud)[API]\n  service db(database)[Database] in api",
+      // A described diagram points its root at its title and description for screen readers.
+      "flowchart LR\n  accTitle: Deploy steps\n  accDescr: Build, then ship\n  A --> B",
     ];
     // Elements and attributes as a list, so anything the sanitizer drops shows as a difference.
     const shape = (markup: string) => {

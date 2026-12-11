@@ -54,8 +54,10 @@ const ALLOWED_TAGS = new Set([
 /** Attributes a diagram draws with, by name as written; anything else, such as a handler, goes. */
 const ALLOWED_ATTRIBUTES = new Set([
   "alignment-baseline",
+  "aria-describedby",
   "aria-hidden",
   "aria-label",
+  "aria-labelledby",
   "aria-roledescription",
   "class",
   "clip-path",

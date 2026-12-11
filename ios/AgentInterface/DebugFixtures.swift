@@ -741,7 +741,7 @@
             uniqueKeysWithValues: CapabilityKey.allCases.map { ($0.rawValue, ["supported": true]) }),
         ]
         if ProcessInfo.processInfo.environment["AGENT_INTERFACE_UI_CAPTURE_SURVIVAL"] == "share-offline", var bootstrap = object as? [String: Any] {
-          bootstrap["connection"] = ["connected": false, "code": "unreachable"]
+          bootstrap["connection"] = ["connected": false, "code": "closed"]
           object = bootstrap
         }
         if ProcessInfo.processInfo.environment["AGENT_INTERFACE_UI_LIVE_VOICE"] == "off", var bootstrap = object as? [String: Any],

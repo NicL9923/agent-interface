@@ -63,8 +63,10 @@ const MAX_LENGTH = 100_000;
  * characters, which take tens of milliseconds at worst; a line longer than MAX_LINE stays plain,
  * as editors skip tokenizing long lines (VS Code's `editor.maxTokenizationLineLength`); and once
  * BUDGET_MS have passed, the rest of the block stays plain. Ordinary 100 KB code takes about 70 ms.
+ * A piece that ends inside a string or comment is highlighted again together with the next one,
+ * up to JOINED characters, so a docstring that spans a cut still reads as one string.
  */
-export const HIGHLIGHT_LIMITS = { CHUNK: 2_000, MAX_LINE: 1_000, BUDGET_MS: 150 };
+export const HIGHLIGHT_LIMITS = { CHUNK: 2_000, MAX_LINE: 1_000, BUDGET_MS: 150, JOINED: 8_000 };
 const results = new Map<string, string>();
 
 const escapes: Record<string, string> = {
@@ -78,8 +80,9 @@ const escapeHtml = (value: string) => value.replace(/[&<>"']/g, (c) => escapes[c
 
 /**
  * A block cut into pieces to highlight one at a time, each up to CHUNK characters. Past half a
- * chunk, a piece ends before a blank or unindented line, which a multi-line string or comment
- * rarely spans, so a cut seldom shows. A line over MAX_LINE is a plain piece of its own.
+ * chunk, a piece ends before a blank or unindented line, where most code is between statements;
+ * `highlight` joins the pieces a multi-line string or comment does span. A line over MAX_LINE is
+ * a plain piece of its own.
  */
 export function highlightPieces(code: string): { text: string; plain: boolean }[] {
   const { CHUNK, MAX_LINE } = HIGHLIGHT_LIMITS;
@@ -116,13 +119,32 @@ export function highlight(code: string, language: string): string | null {
   let html = results.get(key);
   if (html === undefined) {
     const started = performance.now();
-    html = highlightPieces(code)
-      .map(({ text, plain }) =>
-        plain || performance.now() - started > HIGHLIGHT_LIMITS.BUDGET_MS
-          ? escapeHtml(text)
-          : hljs.highlight(text, { language: name, ignoreIllegals: true }).value,
-      )
-      .join("\n");
+    const spent = () => performance.now() - started > HIGHLIGHT_LIMITS.BUDGET_MS;
+    const run = (text: string) => hljs.highlight(text, { language: name, ignoreIllegals: true });
+    const pieces = highlightPieces(code);
+    const parts: string[] = [];
+    for (let at = 0; at < pieces.length;) {
+      let { text, plain } = pieces[at++];
+      if (plain || spent()) {
+        parts.push(escapeHtml(text));
+        continue;
+      }
+      let result = run(text);
+      // highlight.js reports the mode a piece ended in; only the language itself has no parent.
+      // Inside any other, the next piece would start in the wrong state, so the two go together.
+      while (
+        (result._top as { parent?: unknown } | undefined)?.parent &&
+        at < pieces.length &&
+        !pieces[at].plain &&
+        text.length + pieces[at].text.length < HIGHLIGHT_LIMITS.JOINED &&
+        !spent()
+      ) {
+        text += "\n" + pieces[at++].text;
+        result = run(text);
+      }
+      parts.push(result.value);
+    }
+    html = parts.join("\n");
     // Recently shown blocks stay ready, so a transcript that remounts paints them highlighted.
     if (results.size >= 200) results.delete(results.keys().next().value!);
     results.set(key, html);
