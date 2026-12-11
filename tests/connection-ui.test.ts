@@ -101,7 +101,7 @@ afterEach(() => {
 async function renderApp() {
   await act(async () => root.render(createElement(App)));
 }
-// The server reports a change, as Hermes frames or a write would.
+// The server reports a change, as a streamed frame or a write would.
 async function changed() {
   await act(async () => FakeEventSource.notifyAll());
   await advance(1500);
@@ -541,7 +541,7 @@ describe("setup and recovery interface", () => {
 
   // Nothing is waited out when there is nothing to wait for. A grace period here would show the
   // "create an assistant" welcome for three seconds first.
-  it("shows a household whose first bootstrap finds Hermes down at once, with its reason", async () => {
+  it("shows a household whose first bootstrap finds the runtime down at once, with its reason", async () => {
     boot = { ...boot, bots: [], connection: { connected: false, code: "unreachable" } };
     history.replaceState(null, "", "/");
     await renderApp();
@@ -630,7 +630,7 @@ describe("setup and recovery interface", () => {
       expect(reads()).toBe(initial + 1);
     });
 
-    it("does not hold back the next look after a read that failed or found Hermes down", async () => {
+    it("does not hold back the next look after a read that failed or found the runtime down", async () => {
       const original = vi.mocked(api).getMockImplementation()!;
       let failing = true;
       vi.mocked(api).mockImplementation(async <T>(path: string, init?: RequestInit) => {
@@ -670,7 +670,7 @@ describe("setup and recovery interface", () => {
       expect(reads()).toBe(initial + 2);
     });
 
-    it("reads on the next focus after a read that found Hermes down, even right after an earlier success", async () => {
+    it("reads on the next focus after a read that found the runtime down, even right after an earlier success", async () => {
       await renderApp();
       const initial = reads();
       const healthy = boot;
@@ -720,7 +720,7 @@ describe("setup and recovery interface", () => {
         expect(reads()).toBe(expected + 1);
       });
 
-      it("stops once a read finds Hermes connected, and starts the waits over for the next loss", async () => {
+      it("stops once a read finds the runtime connected, and starts the waits over for the next loss", async () => {
         failable();
         await renderApp();
         const initial = reads();
@@ -737,7 +737,7 @@ describe("setup and recovery interface", () => {
         expect(reads()).toBe(initial + 4);
       });
 
-      it("reads again after a bootstrap that answered but found Hermes down", async () => {
+      it("reads again after a bootstrap that answered but found the runtime down", async () => {
         await renderApp();
         const initial = reads();
         boot = { ...boot, bots: [], connection: { connected: false, code: "unreachable" } };
@@ -748,7 +748,7 @@ describe("setup and recovery interface", () => {
         expect(reads()).toBe(initial + 2);
       });
 
-      // Hermes answers, but the server could not refresh its roster and says so by marking the rows.
+      // The runtime answers, but the server could not refresh its roster and says so by marking the rows.
       it("reads again after a bootstrap whose roster the server could not refresh", async () => {
         await renderApp();
         const initial = reads();
@@ -785,7 +785,7 @@ describe("setup and recovery interface", () => {
         expect(reads()).toBe(initial + 1);
       });
 
-      it("drops the retry it was waiting for when another read finds Hermes connected first", async () => {
+      it("drops the retry it was waiting for when another read finds the runtime connected first", async () => {
         failable();
         await renderApp();
         const initial = reads();
@@ -948,7 +948,7 @@ describe("setup and recovery interface", () => {
       ).toHaveLength(2);
       await act(async () => finish());
       expect(container.textContent).not.toContain("Old account");
-      // The composer is free while the message sends; the draft keeps it until Hermes answers.
+      // The composer is free while the message sends; the draft keeps it until the runtime answers.
       expect(container.querySelector("textarea")?.value).toBe("");
       expect(container.querySelector(".message-sending")?.textContent).toContain(
         "Second member draft",
@@ -1187,7 +1187,7 @@ it("lets the next sign-in send after signing out while a send was unanswered", a
   expect(container.querySelector(".sign-in")).not.toBeNull();
   await act(async () => button("Enter local workspace").click());
   await advance(2500);
-  expect(container.textContent).not.toContain("Checking whether Hermes accepted your message");
+  expect(container.textContent).not.toContain("Checking whether your last message arrived");
   expect(container.querySelector("textarea")?.value).toBe("My unsent draft");
   expect(container.querySelector<HTMLButtonElement>('[aria-label="Send message"]')?.disabled).toBe(
     false,

@@ -150,7 +150,7 @@ beforeEach(() => {
         "GET /mac/devices": { available: false, reason: "Not in this test.", devices: [] },
       };
       if (call in empty) return respond({ status: 200, body: empty[call] });
-      // A send Hermes takes, and the draft saves around it.
+      // A send the server takes, and the draft saves around it.
       if (/^POST \/bots\/[^/]+\/messages$/.test(call))
         return respond({
           status: 200,

@@ -195,7 +195,7 @@ describe("a reply that grows across reads", () => {
     );
   });
 
-  // Hermes saves a row under one id and rewrites it as the text streams in.
+  // The server saves a row under one id and rewrites it as the text streams in.
   it("reads a held row as it ended up, with the rows before it, when it grew in place while the assistant worked", () => {
     const one = announced(
       { lastId: "q" },

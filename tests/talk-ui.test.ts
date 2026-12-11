@@ -283,15 +283,15 @@ describe("live talk", () => {
     expect(talkLive()).toBe(false);
   });
 
-  it("shows Hermes's reason when the session cannot be minted, and a network failure plainly", async () => {
+  it("shows the server's reason when the session cannot be minted, and a network failure plainly", async () => {
     write.mockRejectedValueOnce(
-      new ApiError("Sign in to ChatGPT in Hermes to use live voice.", 409),
+      new ApiError("Sign in to ChatGPT in WildBots to use live voice.", 409),
     );
     const mount = mountRoot();
     await mount.render(createElement(Harness, { botId: "ranch" }));
     await act(async () => talk.start());
     expect(mount.container.querySelector('[role="alert"]')?.textContent).toContain(
-      "Sign in to ChatGPT in Hermes",
+      "Sign in to ChatGPT in WildBots",
     );
     expect(stopTrack).toHaveBeenCalled();
     write.mockResolvedValueOnce(session);
@@ -330,7 +330,7 @@ describe("voice picker", () => {
   });
 
   it("puts the previous voice back when saving fails", async () => {
-    write.mockRejectedValueOnce(new Error("Hermes is offline."));
+    write.mockRejectedValueOnce(new Error("The server is offline."));
     const mount = mountRoot();
     await mount.render(
       createElement(VoicePicker, {
@@ -347,7 +347,7 @@ describe("voice picker", () => {
       true,
     );
     expect(mount.container.querySelector('[role="alert"]')?.textContent).toContain(
-      "Hermes is offline.",
+      "The server is offline.",
     );
   });
 

@@ -1,10 +1,10 @@
-/** How often open household streams have Hermes's room catalog checked, at most. */
+/** How often open household streams have the runtime's room catalog checked, at most. */
 export const GROUP_CATALOG_POLL_MS = 30_000;
 /** The soonest a write through the app checks again after the last check, so a burst of sends shares one. */
 export const GROUP_CATALOG_WRITE_FLOOR_MS = 1_000;
 
 /**
- * One read of Hermes's room catalog for the people watching. It answers each person's catalog as
+ * One read of the runtime's room catalog for the people watching. It answers each person's catalog as
  * `GET /api/groups` would, reduced to what home shows, for any person, including one who starts
  * watching later.
  */
@@ -33,7 +33,7 @@ export class GroupCatalogWatch {
   private last = -Infinity;
   /** Advances when the last viewer leaves, so a read that was running then changes nothing. */
   private generation = 0;
-  /** The Hermes read in flight, kept across generations so a reconnect never starts a second one. */
+  /** The runtime read in flight, kept across generations so a reconnect never starts a second one. */
   private inflight?: Promise<unknown>;
   constructor(
     private readonly read: CatalogRead,
@@ -129,7 +129,7 @@ export class GroupCatalogWatch {
     try {
       project = await reading;
     } catch {
-      /* Hermes or its catalog is unavailable: keep what was seen and try at the next check. */
+      /* The runtime or its catalog is unavailable: keep what was seen and try at the next check. */
     } finally {
       if (this.inflight === reading) this.inflight = undefined;
     }

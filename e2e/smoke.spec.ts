@@ -320,7 +320,7 @@ test("the assistant shows it is thinking from the moment a message is sent, in t
     .click();
   await page.getByRole("textbox", { name: "Message Trail Cook" }).fill("Echo: howdy partner");
   // Every activity row node the page inserts, the status line's words each time they change, and whether the row
-  // showed while the message still read as sending, before Hermes answered.
+  // showed while the message still read as sending, before the server answered.
   await page.evaluate(() => {
     const marks = { rows: 0, said: [] as string[], whileSending: false };
     (window as unknown as { marks: typeof marks }).marks = marks;

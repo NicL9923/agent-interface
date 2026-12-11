@@ -16,7 +16,7 @@ declare module "fastify" {
 // A personal assistant with a recorded owner is private: for anyone else it does not
 // exist anywhere in WildBots. Shared assistants and older personal ones without a
 // recorded owner stay open to every household member, who may also change them.
-// Hermes itself is household-wide, so this hides an assistant; it is not an account boundary.
+// The runtime itself is household-wide, so this hides an assistant; it is not an account boundary.
 type Presentation = { shared?: boolean; ownerId?: string };
 export const visible = (bot: Presentation, userId: string | undefined) =>
   bot.shared !== false || !bot.ownerId || bot.ownerId === userId;
@@ -114,13 +114,13 @@ export class Roster {
   note(bots: unknown) {
     if (!Array.isArray(bots)) return;
     this.latest = bots as Bot[];
-    // A disconnected Hermes reports its last roster as disconnected; it proves nothing.
+    // A runtime with no harness to run them reports every assistant disconnected; it proves nothing.
     if (!bots.some((bot) => bot?.activity !== "disconnected")) return;
     this.bots = bots;
     this.at = Date.now();
     this.store?.presentations.rememberNames(bots as Bot[]);
   }
-  /** After this app creates, renames or deletes an assistant, the next check reads Hermes again. */
+  /** After this app creates, renames or deletes an assistant, the next check reads the runtime again. */
   forget() {
     this.at = 0;
   }

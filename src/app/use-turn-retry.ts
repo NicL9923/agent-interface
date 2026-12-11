@@ -39,7 +39,7 @@ export function useTurnRetry({
   userId?: string;
   canonical: SavedConversation | null;
   blocked: boolean;
-  /** Hermes can look up a request by its ID, which sending the same request again relies on. */
+  /** The server can look up a request by its ID, which sending the same request again relies on. */
   resendable: boolean;
   report: (message: string) => void;
 }) {
@@ -76,8 +76,8 @@ export function useTurnRetry({
     local?.state !== "sending" &&
     (local?.state === "checking" || claim?.status === "uncertain");
   const followed = local?.requestId ?? claim?.requestId;
-  // A refused retry keeps its ID, which Hermes refuses again, so the message box sends it anew. So does one that a
-  // typed stop phrase used to end Hermes's voice chat: Hermes answers that ID the same way, and nothing reached the assistant.
+  // A refused retry keeps its ID, which the server refuses again, so the message box sends it anew. So does one that a
+  // typed stop phrase used to end voice chat: the server answers that ID the same way, and nothing reached the assistant.
   const outcome = local?.state === "settled" ? local.receipt : claim;
   const refusal =
     target &&
@@ -116,7 +116,7 @@ export function useTurnRetry({
       settle(forTurn, await apiRequest("POST /bots/:id/messages", { params: { id: botId }, body }));
     } catch (cause) {
       const shown = turnRef.current === forTurn;
-      // Only a first attempt the server refused outright never reached Hermes. Anything else may
+      // Only a first attempt the server refused outright was never admitted. Anything else may
       // have, so it is checked by its ID.
       if (!again && (!requestId || (cause instanceof ApiError && cause.status < 500))) {
         record(forTurn, null);

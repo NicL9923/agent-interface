@@ -17,7 +17,7 @@ export interface ReplyWatch {
   /** An unsaved reply already read, or already there on load, until its saved rows arrive. */
   heard?: { text: string; turn?: string };
 }
-// Hermes shows the unsaved tail of a reply as a message that is replaced by saved rows with new IDs.
+// The server shows the unsaved tail of a reply as a message that is replaced by saved rows with new IDs.
 const saved = (message: Message) => !message.id.endsWith("-inflight");
 const speakable = (message: Message) => isConversationReply(message) && !!message.text.trim();
 /** Markdown read aloud as written would spell out its symbols, so keep only the words. */

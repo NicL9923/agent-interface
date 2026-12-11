@@ -33,7 +33,7 @@ it("titles task notifications with the assistant and quotes what happened", () =
   ).toBe("Couldn't finish: Provider rate limit");
 });
 
-it("says something specific when Hermes recorded no text", () => {
+it("says something specific when the server recorded no text", () => {
   expect(eventHeadline({ kind: "completed", title: "Hermes completed" })).toBe(
     "Finished. Open the chat for the reply.",
   );

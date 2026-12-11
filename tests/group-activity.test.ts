@@ -72,7 +72,7 @@ it("finds who could read a routine post that cannot see its assistant", () => {
   expect(roomLeaks(of("mine"), room(["open", "mine"]), of)).toBe(false);
   // Someone else's personal assistant in the room lets its owner in, who cannot see "mine".
   expect(roomLeaks(of("mine"), room(["open", "theirs"]), of)).toBe(true);
-  // An error naming any room someone cannot open is replaced whole, since Hermes repeats the profile elsewhere.
+  // An error naming any room someone cannot open is replaced whole, since the server repeats the profile elsewhere.
   expect(
     redactRooms("room:a: no live Group Chat with that id on this machine", new Set(["a"])),
   ).toBe("room:a: no live Group Chat with that id on this machine");
@@ -153,11 +153,11 @@ it("keeps the single-assistant working sentence for every state", () => {
   expect(activityAction("idle", undefined, { offline: true })).toBe("offline");
 });
 
-it("words the composer hint for attention, older Hermes and a lead", () => {
+it("words the composer hint for attention, a room working between turns and a lead", () => {
   expect(groupStatus({ ...driver([]), blocked: true }, undefined, members)).toBe(
     "Discussion needs attention.",
   );
-  // Older Hermes says only that the room is working.
+  // A working room with no member's turn under way says only that it is working.
   expect(
     groupStatus(
       { running: true, working: true, blocked: false, pending_actions: [] },

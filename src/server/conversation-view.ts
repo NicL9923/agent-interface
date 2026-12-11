@@ -17,7 +17,7 @@ export function shownMessages(
 ): Message[] {
   return messages
     .map((message) => {
-      // Attribution augments the canonical Hermes history, never stores a transcript.
+      // Attribution augments the runtime's canonical history, never stores a transcript.
       const attribution =
         store.submissions.submissionForMessage(botId, message.id) ??
         store.submissions.submission(message.id);

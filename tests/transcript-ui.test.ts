@@ -238,7 +238,7 @@ describe("retry a failed turn", () => {
     );
   });
 
-  it("offers Retry again with the same ID after the server refused it outright, and not after Hermes refused it", async () => {
+  it("offers Retry again with the same ID after the server refused it outright, and not after a rejected receipt", async () => {
     let refuse = true;
     vi.mocked(write).mockImplementation(async <T>(path: string, body: unknown) => {
       if (path !== "/bots/shared/messages") return {} as T;
@@ -265,12 +265,12 @@ describe("retry a failed turn", () => {
     expect(container.querySelector(".retry-refused")?.textContent).toContain(
       "WildBots didn't take the retry. The attachment is gone.",
     );
-    // Hermes keeps refusing that ID, so the message box sends it anew.
+    // The server keeps refusing that ID, so the message box sends it anew.
     expect(buttonText("Retry")).toBeUndefined();
   });
 
-  // Hermes answers that ID the same way again, so the retry reads as not taken, with Hermes's reason.
-  it("explains a retry that a typed stop phrase used to end Hermes's voice chat, as Hermes took nothing", async () => {
+  // The server answers that ID the same way again, so the retry reads as not taken, with the server's reason.
+  it("explains a retry that a typed stop phrase used to end voice chat, as the server took nothing", async () => {
     vi.mocked(write).mockImplementation(
       async <T>(path: string, body: unknown) =>
         (path === "/bots/shared/messages"
@@ -425,12 +425,12 @@ describe("retry a failed turn", () => {
     expect(lookups).toEqual([]);
   });
 
-  it("explains an unconfirmed retry without offering to resend it when Hermes cannot look requests up", async () => {
+  it("explains an unconfirmed retry without offering to resend it when the server cannot look requests up", async () => {
     receipts(() => "uncertain");
     lost();
     bootstrap.capabilities = {
       ...bootstrap.capabilities,
-      idempotency: { supported: false, reason: "This Hermes can't look up requests." },
+      idempotency: { supported: false, reason: "This server can't look up requests." },
     };
     try {
       await render();
@@ -1339,7 +1339,7 @@ describe("turn work", () => {
       messages: [
         prompt("q", "Check it", { createdAt: "2026-10-01T16:00:00Z" }),
         { id: "t", role: "tool", text: "", toolCall: call },
-        // Hermes files a subagent's result as a user row; it is still this turn's work.
+        // The server files a subagent's result as a user row; it is still this turn's work.
         {
           id: "s",
           role: "user",
@@ -2055,7 +2055,7 @@ describe("send anchor", () => {
     conversation = { ...conversation, messages: [prompt("q", "Question"), answer("a", "Reply")] };
     await act(async () => root.render(createElement(Harness)));
     await act(async () => hook.history.anchorSend("request-1"));
-    // Hermes's copy has its own ID; it is this person's first message since the send.
+    // The server's copy has its own ID; it is this person's first message since the send.
     const own = [...conversation.messages, prompt("mine", "My new question")];
     await show(own);
     expect(top("mine")).toBe(24);
@@ -2164,7 +2164,7 @@ describe("live work", () => {
 });
 
 describe("T3 Code threads", () => {
-  // As Hermes records an MCP call to T3 Code's t3_thread_launch: the tool's text wrapped as {"result": ...}.
+  // As a harness records an MCP call to T3 Code's t3_thread_launch: the tool's text wrapped as {"result": ...}.
   const launch = (
     status: "running" | "completed" | "failed",
     extra: Partial<ToolCall> = {},
@@ -2435,7 +2435,7 @@ describe("form replies", () => {
     expect((messagesWritten()[0][1] as { requestId: string }).requestId).toBe(await formId(100));
   });
 
-  it("treats a Hermes restart as maybe arrived, and sends again only when the person says so", async () => {
+  it("treats a server restart as maybe arrived, and sends again only when the person says so", async () => {
     receipts(new Map([[await formId(0), "interrupted"]]));
     accept();
     await render();
@@ -2908,7 +2908,7 @@ describe("form replies", () => {
     ]);
   });
 
-  it("moves to a new attempt only after Hermes refuses one", async () => {
+  it("moves to a new attempt only after the server refuses one", async () => {
     let status = "rejected";
     vi.mocked(write).mockImplementation(
       async <T>(path: string, body: unknown) =>
@@ -2916,7 +2916,7 @@ describe("form replies", () => {
           ? {
               requestId: (body as { requestId: string }).requestId,
               status,
-              message: "Hermes is busy.",
+              message: "The server is busy.",
             }
           : {}) as T,
     );
@@ -2925,7 +2925,7 @@ describe("form replies", () => {
     await send();
     await waitForUi(() =>
       expect(card().querySelector('[role="alert"]')?.textContent).toBe(
-        "WildBots didn't take your answers. Hermes is busy.",
+        "WildBots didn't take your answers. The server is busy.",
       ),
     );
     status = "accepted";

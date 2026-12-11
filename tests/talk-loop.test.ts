@@ -163,10 +163,10 @@ describe("talk tool loop", () => {
   });
 
   it("answers a failed send once, and an empty request without asking", async () => {
-    const s = setup([new Error("Hermes is being upgraded.")]);
+    const s = setup([new Error("The runtime is being upgraded.")]);
     s.call();
     await s.settle();
-    expect(JSON.stringify(s.sent[0])).toContain("Hermes is being upgraded.");
+    expect(JSON.stringify(s.sent[0])).toContain("The runtime is being upgraded.");
     const empty = setup([]);
     empty.call({ request: "  " });
     await empty.settle();
@@ -282,7 +282,7 @@ describe("talk progress narration", () => {
     const s = setup([
       line("n1", "Checking the forecast."),
       line("n2", "Now the radar."),
-      new Error("Hermes restarted."),
+      new Error("The runtime restarted."),
     ]);
     s.call();
     await s.settle();
@@ -297,13 +297,13 @@ describe("talk progress narration", () => {
   it("does not tell a spoken request that its draft is saved when the app refuses it during an upgrade", async () => {
     const s = setup([
       new Error(
-        "Hermes is being upgraded. Your draft is saved; send it after the update finishes.",
+        "The runtime is being upgraded. Your draft is saved; send it after the update finishes.",
       ),
     ]);
     s.call();
     await s.settle();
     const said = s.items().join("\n");
-    expect(said).toContain("could not reach Ranch Hand: Hermes is being upgraded.");
+    expect(said).toContain("could not reach Ranch Hand: The runtime is being upgraded.");
     expect(said).not.toContain("draft");
   });
   it("reports at most the newest 500 lines heard, so a long run never makes its own next ask invalid", async () => {

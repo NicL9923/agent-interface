@@ -62,8 +62,8 @@ export function SharingField({
 }
 
 /**
- * The harness that runs this assistant's turns. Simple view leaves it out while Hermes is the only
- * choice, as it is on a server from before harnesses, so nothing new appears there to decide.
+ * The harness that runs this assistant's turns. Simple view leaves it out while fewer than two
+ * harnesses are available, so nothing new appears there to decide.
  */
 export function HarnessField({
   form,

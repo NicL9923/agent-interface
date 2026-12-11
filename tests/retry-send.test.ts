@@ -276,7 +276,7 @@ describe("retrying a failed turn", () => {
         await app.inject({ url: "/api/bots/shared/conversation?turns=20", headers })
       ).json();
       expect(page.retry).toEqual({ ...first, retryOf: "u2" });
-      // Hermes ran the retried message as a new one, which failed in its own run.
+      // The server ran the retried message as a new one, which failed in its own run.
       const again = [...history, { id: "u3", role: "user" as const, text: "Order more feed" }];
       read.mockImplementation(async (botId: string) =>
         conversationFixture({
@@ -358,7 +358,7 @@ describe("retrying a failed turn", () => {
       });
     });
 
-    it("keeps an unconfirmed retry unsent when Hermes cannot look requests up, whoever reviews it", async () => {
+    it("keeps an unconfirmed retry unsent when the server cannot look requests up, whoever reviews it", async () => {
       let supported = true;
       const submit = vi.fn(async (input: Submission) => ({
         requestId: input.requestId,

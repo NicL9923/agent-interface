@@ -225,7 +225,7 @@ export function installPushRoutes(
         armedAt = Date.now();
       requireOwnScope(body.scope, userId);
       const armed = [...new Set(body.botIds)].filter((botId) => visibleTo(store, botId, userId));
-      // The next worker pass replays the current state; a Hermes outage must not fail a saved registration.
+      // The next worker pass replays the current state; a runtime outage must not fail a saved registration.
       store.devices.registerLiveActivity(
         userId,
         session,

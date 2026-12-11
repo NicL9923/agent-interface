@@ -190,10 +190,10 @@ it("filters provider groups by search and shows an empty search result", async (
 });
 
 it("keeps a saved model after a catalog failure and retries without replacing the selection", async () => {
-  vi.mocked(api).mockRejectedValueOnce(new Error("Hermes unavailable"));
+  vi.mocked(api).mockRejectedValueOnce(new Error("The server is unavailable"));
   await render("retired-model");
   expect(container.textContent).toContain("retired-model");
-  expect(container.textContent).toContain("Hermes unavailable");
+  expect(container.textContent).toContain("The server is unavailable");
   await act(async () => button("Retry loading models").click());
   expect(container.textContent).toContain("Your saved model is kept");
   expect(onChange).not.toHaveBeenCalled();

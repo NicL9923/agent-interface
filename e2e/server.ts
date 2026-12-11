@@ -69,7 +69,7 @@ const seedMessages = () =>
   ]);
 
 /**
- * The Trail Cook streams its reply through a tool call, as Hermes does: words arrive as live growth, the reply so
+ * The Trail Cook streams its reply through a tool call, as the turn engine does: words arrive as live growth, the reply so
  * far is saved as a segment before the tool, and after each change to the turn's structure a read must land
  * before live text resumes. A read is a client's conversation read or, for `?inflight=3` streams, the server's
  * own turn read, which takes TURN_READ_MS. The real runtime's turn reads are covered in tests/live-turn-*.test.ts.

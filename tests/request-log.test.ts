@@ -113,7 +113,7 @@ describe("request log", () => {
   it("logs a thrown 5xx once, through the error handler, and not again here", async () => {
     const s = await setup({
       listBots: async () => {
-        throw new Error("Hermes offline");
+        throw new Error("The runtime is offline");
       },
     });
     const headers = await localLogin(s.app, origin);

@@ -146,7 +146,7 @@ describe("placing runs among turns", () => {
 });
 
 describe("runs a delivery already shows", () => {
-  it("reads the routine name from both Hermes delivery forms", () => {
+  it("reads the routine name from both delivery forms", () => {
     expect(
       deliveredRoutineName({
         text: '[Cronjob "[bot:ranch] Morning Brief" output — scheduled job, not the user. Review it, act on anything that needs action, and summarize for the chat.]\n\nRain',
@@ -379,7 +379,7 @@ async function fixture() {
     ],
   };
   const routineResults = vi.fn(async (_botId: string, routineId: string) => {
-    if (routineId === "broken") throw new Error("Hermes refused");
+    if (routineId === "broken") throw new Error("The runtime refused");
     return results[routineId] ?? [];
   });
   const runtime = fakeRuntime({
@@ -465,7 +465,7 @@ describe("GET /api/bots/:botId/routine-runs", () => {
       ).statusCode,
     ).toBe(400);
   });
-  it("refuses someone else's personal assistant and a signed-out reader without reading Hermes", async () => {
+  it("refuses someone else's personal assistant and a signed-out reader without reading the runtime", async () => {
     const s = await fixture();
     expect(
       (await s.app.inject({ url: "/api/bots/private-bot/routine-runs", headers: s.headers }))

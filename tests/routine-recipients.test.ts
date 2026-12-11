@@ -2,7 +2,7 @@ import { expect, it } from "vitest";
 import { Store } from "../src/server/store.js";
 import type { RuntimeEvent } from "../src/shared/types.js";
 
-// Hermes lets two assistants hold jobs with one ID, so routine recipients are kept by assistant and routine.
+// Routine recipients are kept by assistant and routine ID, so two assistants holding routines with one ID stay apart.
 function setup() {
   const store = new Store(":memory:");
   for (const id of ["alice", "bob", "carol"])
@@ -58,7 +58,7 @@ it("moves the earlier recipients, kept by routine ID alone, to every assistant h
   store.routines.routineRecipients("private", "dup", ["alice"]);
   expect(store.routines.getRoutineRecipients("shared", "dup")).toEqual(["bob", "carol"]);
   expect(store.routines.getRoutineRecipients("third", "dup")).toEqual([]);
-  // An ID Hermes no longer lists waits; moving twice changes nothing.
+  // An ID the runtime no longer lists waits; moving twice changes nothing.
   expect(store.routines.getRoutineRecipients("shared", "gone")).toEqual(["bob"]);
   store.routines.adoptLegacyRecipients([{ id: "dup", botId: "third" }]);
   expect(store.routines.getRoutineRecipients("third", "dup")).toEqual([]);

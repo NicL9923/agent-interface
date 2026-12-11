@@ -4,8 +4,8 @@ import { onAccountEnd } from "./account-epoch";
 
 /**
  * Whether a message this person sends closes the request, so the assistant reads it instead.
- * Hermes leaves a login the assistant asked for by address with the member whose task asked;
- * anyone else's message waits until they answer or cancel it. See src/hermes/vault.py close_for_chat.
+ * The server leaves a login the assistant asked for by address with the member whose task asked;
+ * anyone else's message waits until they answer or cancel it.
  */
 export function messageCloses(request: AttentionRequest, userId: string) {
   if (request.kind === "official") return false;
@@ -32,7 +32,7 @@ export function waitingPlaceholder(conversation: Conversation | undefined | null
 }
 
 /**
- * A request this tab just settled, shown as one line after Hermes stops listing it, so the
+ * A request this tab just settled, shown as one line after the server stops listing it, so the
  * outcome stays visible a moment instead of vanishing with the card. Never holds entered values.
  */
 export interface SettledRequest {
@@ -52,7 +52,7 @@ onAccountEnd(() => {
   settled.clear();
   publish();
 });
-/** How long a receipt stays after it settles, if Hermes already stopped listing the request. */
+/** How long a receipt stays after it settles, if the server already stopped listing the request. */
 export const RECEIPT_MS = 2500;
 
 export function rememberSettled(botId: string, requestId: string, text: string) {

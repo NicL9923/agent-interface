@@ -37,7 +37,7 @@ production accounts or measure how often Nicolas uses each feature.
 | Routines and scheduler execution                                               | Hermes                        | Durable scheduling, missed runs, time zones, overlapping runs and delivery |
 | Discord and provider authentication                                            | External Hermes configuration | Not exercised against live accounts by this audit                          |
 
-The [Runtime interface](../src/shared/types.ts) and injected server dependency
+The [Runtime interface](../../src/shared/types.ts) and injected server dependency
 provide a useful place for a replacement experiment. The existing app does not
 need a framework for arbitrary runtimes or changes to either client's API.
 

@@ -500,10 +500,10 @@ describe("documentation budget and Markdown link guard", () => {
     const driftedHosting = [
       "# Hosting",
       "",
-      "Legacy `HERMES_GATEWAY_URL` and `REMOVED_APP_FLAG=true` are no longer supported.",
+      "Legacy `OLD_GATEWAY_URL` and `REMOVED_APP_FLAG=true` are no longer supported.",
     ].join("\n");
     expect(validateDocEnvVars(driftedHosting, keys)).toEqual([
-      'docs/Hosting.md:3: unknown env var "HERMES_GATEWAY_URL" is not defined in src/server/config.ts.',
+      'docs/Hosting.md:3: unknown env var "OLD_GATEWAY_URL" is not defined in src/server/config.ts.',
       'docs/Hosting.md:3: unknown env var "REMOVED_APP_FLAG" is not defined in src/server/config.ts.',
     ]);
 
@@ -517,7 +517,7 @@ describe("documentation budget and Markdown link guard", () => {
         rootDir: driftedRepo,
         config: { budgets: { "docs/Hosting.md": 200 }, excluded: [] },
       }),
-    ).toThrow(/docs\/Hosting\.md:3: unknown env var "HERMES_GATEWAY_URL"/);
+    ).toThrow(/docs\/Hosting\.md:3: unknown env var "OLD_GATEWAY_URL"/);
   });
 
   it("passes on the real repository with scripts/doc-budget.json", () => {

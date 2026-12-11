@@ -160,7 +160,7 @@ it("rejects traversal, extra commands and client-controlled callback origins bef
   });
 });
 
-it("explains a missing integration add-on without attempting a connection change", async () => {
+it("explains a runtime without integrations without attempting a connection change", async () => {
   const s = await setup();
   delete s.runtime.integrationRequest;
   const response = await s.app.inject({ url: "/api/integrations?profile=ranch", headers: s.admin });

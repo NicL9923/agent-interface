@@ -582,7 +582,7 @@ describe("logging", () => {
     const lines: string[] = [];
     const failing = runtime({
       listBots: async () => {
-        throw new Error("Hermes offline");
+        throw new Error("The runtime is offline");
       },
     });
     const { app } = await setup({ LOG_LEVEL: "info" }, { runtime: failing.value, lines });
@@ -599,7 +599,7 @@ describe("logging", () => {
         msg: "Request failed",
         route: "GET /api/bots",
         status: 502,
-        error: expect.objectContaining({ type: "Error", message: "Hermes offline" }),
+        error: expect.objectContaining({ type: "Error", message: "The runtime is offline" }),
       }),
       expect.objectContaining({
         level: 40,
@@ -624,7 +624,7 @@ describe("logging", () => {
   it("never logs extra properties or causes from upstream errors", async () => {
     const lines: string[] = [];
     const leaky = Object.assign(
-      new Error("Hermes rejected the request", { cause: new Error("private cause text") }),
+      new Error("The runtime rejected the request", { cause: new Error("private cause text") }),
       { rpcCode: -32000, rpcMessage: "private request text" },
     );
     const failing = runtime({
@@ -637,7 +637,7 @@ describe("logging", () => {
     expect((await app.inject({ url: "/api/bots", headers })).statusCode).toBe(502);
     expect(JSON.parse(lines[0]).error).toMatchObject({
       type: "Error",
-      message: "Hermes rejected the request",
+      message: "The runtime rejected the request",
     });
     for (const secret of ["private request text", "private cause text", "-32000"])
       expect(lines.join("")).not.toContain(secret);
@@ -650,7 +650,7 @@ describe("logging", () => {
     };
     const tracker = new FailureTracker(
       { info: record, warn: record, error: record },
-      "Hermes event discovery",
+      "WildBots event discovery",
     );
     tracker.failure(new Error("offline"), 0);
     tracker.failure(new Error("offline"), 9 * minute);
@@ -659,9 +659,9 @@ describe("logging", () => {
     tracker.success(16 * minute);
     tracker.success(17 * minute);
     expect(messages).toEqual([
-      "Hermes event discovery failed",
-      "Hermes event discovery is still failing",
-      "Hermes event discovery recovered",
+      "WildBots event discovery failed",
+      "WildBots event discovery is still failing",
+      "WildBots event discovery recovered",
     ]);
     expect(tracker).toMatchObject({
       consecutiveFailures: 0,

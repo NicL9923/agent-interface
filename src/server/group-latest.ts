@@ -5,7 +5,7 @@ import { markdownPlain } from "../shared/plain-text.js";
 
 /** Events read back from a room's end to find its newest message. Driver notices in between rarely pass a handful. */
 export const LATEST_LOOKBACK = 30;
-/** Rooms read from Hermes at once while the previews fill in. */
+/** Rooms read from the runtime at once while the previews fill in. */
 export const LATEST_READS_AT_ONCE = 4;
 /** The longest preview sent to home. The row shows two lines at most. */
 export const LATEST_TEXT_CHARS = 160;
@@ -58,7 +58,7 @@ export function previewOf(
 type Read = (roomId: string, since: number) => Promise<GroupPage>;
 
 /**
- * The newest message of each room, read from Hermes only when the room's `latest_seq` moves.
+ * The newest message of each room, read from the runtime only when the room's `latest_seq` moves.
  * Home and the household stream's catalog check read it often, so a quiet household costs no log reads, a new room costs one,
  * and a cold start costs one per room, a few at a time. A failed read leaves that room without
  * a preview until the next catalog read tries again.
@@ -68,7 +68,7 @@ export class GroupLatestCache {
   private readonly reading = new Map<string, Promise<void>>();
   constructor(private readonly read: Read) {}
   /**
-   * Brings these rooms' previews up to date and forgets rooms gone from Hermes's whole catalog.
+   * Brings these rooms' previews up to date and forgets rooms gone from the runtime's whole catalog.
    * `rooms` is what this viewer may see; `catalog` is every room, so one viewer's filter never
    * evicts a room only someone else can see.
    */

@@ -95,7 +95,7 @@ export function receipt(call: ToolCall) {
   return { label, failed, text, links };
 }
 
-/** Keep unfamiliar Hermes statuses visible rather than guessing their outcome. */
+/** Keep unfamiliar statuses visible rather than guessing their outcome. */
 export function routineResultLabel(status: string): string {
   const labels: Record<string, string> = {
     ok: "Succeeded",

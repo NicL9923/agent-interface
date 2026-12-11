@@ -143,7 +143,7 @@ it("opens the profile menu with how close the nearest account is to a limit, and
 });
 
 it("keeps a plain description in the menu when the accounts cannot be read", async () => {
-  vi.mocked(api).mockRejectedValue(new ApiError("Hermes is offline", 502));
+  vi.mocked(api).mockRejectedValue(new ApiError("The server is offline", 502));
   await act(async () =>
     root.render(
       createElement(AccountMenu, {

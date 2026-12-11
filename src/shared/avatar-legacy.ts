@@ -62,7 +62,7 @@ export const mascotShape = (mascot: LegacyMascotAvatar) => shaped(mascot) as Geo
 
 /**
  * A stored avatar as this release draws it. Mascot avatars outlive the release that retired them:
- * in Hermes profile metadata, in this app's store and in rosters saved on devices. Every place
+ * in this app's store and in rosters saved on devices. Every place
  * that reads a stored avatar passes it through here, and it is lenient because a reader has to
  * draw something: a family this app never had becomes the blob, as it once drew the plain mascot.
  * Anything that is not a mascot, valid or not, comes back unchanged.

@@ -11,7 +11,7 @@ export interface LiveActivityRegistration {
   userId: string;
   token: string;
   environment: "sandbox" | "production";
-  /** Assistants the app just sent to, shown as starting until Hermes reports them. */
+  /** Assistants the app just sent to, shown as starting until the runtime reports them. */
   armed: string[];
   armedAt: number;
   /** What the worker last saw, which carries each row's start time. */
@@ -22,7 +22,7 @@ export interface LiveActivityRegistration {
   failures: number;
 }
 
-/** One assistant's run an activity showed. A run Hermes had not named yet has no `runId`. */
+/** One assistant's run an activity showed. A run the runtime had not named yet has no `runId`. */
 export interface CoveredRun {
   botId: string;
   runId?: string;

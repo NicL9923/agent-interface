@@ -146,7 +146,7 @@ it("retains a discovered completion until admission attribution arrives, even af
   expect(store.events.cursor()).toBe("advanced");
   store.close();
 });
-it("delivers an existing outbox while Hermes is offline", async () => {
+it("delivers an existing outbox while the runtime is offline", async () => {
   const store = storeWithUsers();
   store.submissions.participate("run", "one");
   store.events.recordEvents([event], "cursor");
@@ -156,7 +156,7 @@ it("delivers an existing outbox while Hermes is offline", async () => {
   });
   const runtime = fakeRuntime({
     capabilities: async () => {
-      throw new Error("Hermes offline");
+      throw new Error("The runtime is offline");
     },
   });
   let deliveries = 0;
@@ -482,7 +482,7 @@ it("lists explicit routine recipients without adding bot followers", () => {
 const day = 86400000;
 const offline = fakeRuntime({
   capabilities: async () => {
-    throw new Error("Hermes offline");
+    throw new Error("The runtime is offline");
   },
 });
 const household = () => loadConfig({ HOUSEHOLD_EMAILS: "one@example.test,two@example.test" });

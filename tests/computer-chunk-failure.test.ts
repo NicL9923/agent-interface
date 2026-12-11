@@ -50,7 +50,7 @@ const computer = (available: boolean) => ({
   label: "Family VPS",
   reason: "off",
   control: { kind: "idle" },
-  terminal: { available: true, target: "nicolas@hermes" },
+  terminal: { available: true, target: "nicolas@ranch" },
 });
 beforeEach(() => {
   vi.useFakeTimers();
@@ -100,7 +100,7 @@ describe("retired terminal and desktop chunks", () => {
     vi.mocked(write).mockResolvedValue({
       path: "/api/computer/terminal/ws?ticket=t",
       sessionId: "shell",
-      target: "nicolas@hermes",
+      target: "nicolas@ranch",
       expiresAt: "future",
     } as never);
     await open();

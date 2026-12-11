@@ -633,7 +633,7 @@ describe("push-to-start", () => {
     expect(covered()).toEqual(["kitchen"]);
   });
 
-  it("does not reopen an activity the app dismissed before any pass, even through a Hermes outage", async () => {
+  it("does not reopen an activity the app dismissed before any pass, even through a runtime outage", async () => {
     registerStart();
     set("kitchen", "working");
     const token = "one".repeat(32).slice(0, 64);
@@ -641,7 +641,7 @@ describe("push-to-start", () => {
     store.devices.dismissLiveActivity("one", "one-device", token);
     const roster = live["runtime"].listBots;
     live["runtime"].listBots = async () => {
-      throw new Error("Hermes is restarting");
+      throw new Error("The runtime is restarting");
     };
     await expect(tick(ARMED_MS)).rejects.toThrow("restarting");
     live["runtime"].listBots = roster;
@@ -706,7 +706,7 @@ describe("push-to-start", () => {
     expect(starts()).toHaveLength(1);
   });
 
-  it("keeps a covered run's name through a conversation Hermes cannot read, so the next run still starts", async () => {
+  it("keeps a covered run's name through a conversation the runtime cannot read, so the next run still starts", async () => {
     registerStart();
     set("kitchen", "working", { runId: "run-1" });
     const token = "one".repeat(32).slice(0, 64);
@@ -715,7 +715,7 @@ describe("push-to-start", () => {
     await tick();
     const read = live["runtime"].conversation;
     live["runtime"].conversation = async (botId, options) => {
-      if (botId === "kitchen") throw new Error("Hermes could not read the conversation");
+      if (botId === "kitchen") throw new Error("The runtime could not read the conversation");
       return read(botId, options);
     };
     await tick(5_000);
@@ -739,7 +739,7 @@ describe("push-to-start", () => {
     await tick();
     const read = live["runtime"].conversation;
     live["runtime"].conversation = async (botId, options) => {
-      if (botId === "kitchen") throw new Error("Hermes could not read the conversation");
+      if (botId === "kitchen") throw new Error("The runtime could not read the conversation");
       return read(botId, options);
     };
     await tick(5_000);
@@ -762,7 +762,7 @@ describe("push-to-start", () => {
     await tick();
     const read = live["runtime"].conversation;
     live["runtime"].conversation = async (botId, options) => {
-      if (botId === "kitchen") throw new Error("Hermes could not read the conversation");
+      if (botId === "kitchen") throw new Error("The runtime could not read the conversation");
       return read(botId, options);
     };
     set("garden", "working", { runId: "run-g" });
@@ -786,7 +786,7 @@ describe("push-to-start", () => {
     store.devices.dismissLiveActivity("one", "one-device", token);
     const read = live["runtime"].conversation;
     live["runtime"].conversation = async (botId, options) => {
-      if (botId === "kitchen") throw new Error("Hermes could not read the conversation");
+      if (botId === "kitchen") throw new Error("The runtime could not read the conversation");
       return read(botId, options);
     };
     await tick();
@@ -812,7 +812,7 @@ describe("push-to-start", () => {
     store.devices.dismissLiveActivity("one", "one-device", token);
     const read = live["runtime"].conversation;
     live["runtime"].conversation = async (botId, options) => {
-      if (botId === "kitchen") throw new Error("Hermes could not read the conversation");
+      if (botId === "kitchen") throw new Error("The runtime could not read the conversation");
       return read(botId, options);
     };
     await tick();
@@ -824,7 +824,7 @@ describe("push-to-start", () => {
     ]);
   });
 
-  it("treats a run Hermes names after it was covered as the same work", async () => {
+  it("treats a run the runtime names after it was covered as the same work", async () => {
     registerStart();
     set("kitchen", "working");
     const token = "one".repeat(32).slice(0, 64);
@@ -877,7 +877,7 @@ describe("push-to-start", () => {
     expect(store.devices.liveActivityStarts("sandbox", clock)).toHaveLength(0);
   });
 
-  it("re-reads the registration after waiting on Hermes, so a takeover, the app's own start or a new activity wins", async () => {
+  it("re-reads the registration after waiting on the runtime, so a takeover, the app's own start or a new activity wins", async () => {
     registerStart();
     set("kitchen", "working");
     const roster = live["runtime"].listBots;
