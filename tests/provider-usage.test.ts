@@ -1,6 +1,7 @@
 import {
   chmodSync,
   existsSync,
+  linkSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -756,37 +757,49 @@ process.stdout.write(JSON.stringify({ status: "SUCCESS", command: { name: "usage
     },
   );
 
-  it("refuses an Antigravity OAuth token that is a symlink", async () => {
-    const dir = makeTempDir("agy-usage-token-link-");
-    const profileDir = join(dir, "profile");
-    mkdirSync(join(profileDir, "antigravity-acp"), { recursive: true });
-    const elsewhere = join(dir, "not-a-token");
-    writeFileSync(elsewhere, "some other secret");
-    symlinkSync(elsewhere, join(profileDir, "antigravity-acp", "antigravity-oauth-token"));
-    const ranPath = join(dir, "agy-ran");
-    const fakeAgy = makeFakeNodeCli(
-      dir,
-      "agy",
-      `
+  it.each(["token symlink", "token hard link", "directory symlink"])(
+    "refuses an Antigravity OAuth %s",
+    async (part) => {
+      const dir = makeTempDir("agy-usage-token-link-");
+      const profileDir = join(dir, "profile");
+      const acp = join(profileDir, "antigravity-acp");
+      const elsewhere = join(dir, "other-account");
+      const name = "antigravity-oauth-token";
+      mkdirSync(elsewhere);
+      writeFileSync(join(elsewhere, name), "some other secret");
+      if (part !== "directory symlink") {
+        mkdirSync(acp, { recursive: true });
+        const link = part === "token symlink" ? symlinkSync : linkSync;
+        link(join(elsewhere, name), join(acp, name));
+      } else {
+        mkdirSync(profileDir);
+        symlinkSync(elsewhere, acp);
+      }
+      const ranPath = join(dir, "agy-ran");
+      const fakeAgy = makeFakeNodeCli(
+        dir,
+        "agy",
+        `
 import { writeFileSync } from "node:fs";
 writeFileSync(${JSON.stringify(ranPath)}, "ran");
 `,
-    );
-    const result = await probeNativeAccountUsage(
-      {
-        harness: "antigravity",
-        vendor: "google",
-        source: "cli_login",
-        env: { GEMINI_HOME: profileDir },
-      },
-      { agyCommand: fakeAgy, now: () => Date.parse("2026-12-11T00:00:00Z") },
-    );
-    expect(result).toEqual({
-      windows: [],
-      unavailableReason: "Sign in with Google to see Antigravity limits.",
-    });
-    expect(existsSync(ranPath)).toBe(false);
-  });
+      );
+      const result = await probeNativeAccountUsage(
+        {
+          harness: "antigravity",
+          vendor: "google",
+          source: "cli_login",
+          env: { GEMINI_HOME: profileDir },
+        },
+        { agyCommand: fakeAgy, now: () => Date.parse("2026-12-11T00:00:00Z") },
+      );
+      expect(result).toEqual({
+        windows: [],
+        unavailableReason: "Sign in with Google to see Antigravity limits.",
+      });
+      expect(existsSync(ranPath)).toBe(false);
+    },
+  );
 
   it("deletes the staged Antigravity home when agy fails or times out", async () => {
     const dir = makeTempDir("agy-usage-dispose-");

@@ -65,9 +65,6 @@ const DEFAULT_CHROME_BINS = [
 const DEFAULT_VNC_BIN = "/usr/bin/Xtigervnc";
 const BLOCKED_BROWSER_HOST_MESSAGE =
   "The shared browser cannot navigate to local or private network addresses.";
-const UNMANAGED_BROWSER_MESSAGE =
-  "Another browser is using the shared browser's debugging port and did not quit. Stop it so the shared browser can restart behind its network guard.";
-
 export interface BrowserUrlPolicy {
   allowPrivateHosts?: boolean;
   allowedPrivateHosts?: readonly string[];
@@ -320,8 +317,11 @@ export function createNativeComputerService(
   const isManagedVncAlive = () =>
     Boolean(vncReady && vncProc && vncProc.exitCode === null && vncProc.signalCode === null);
   let chromeProc: ChildProcess | undefined;
+  let chromeReady = false;
   const isManagedChromeAlive = () =>
-    Boolean(chromeProc && chromeProc.exitCode === null && chromeProc.signalCode === null);
+    Boolean(
+      chromeReady && chromeProc && chromeProc.exitCode === null && chromeProc.signalCode === null,
+    );
   let egressProxy: BrowserEgressProxy | undefined;
   let control: ControlLease = { kind: "idle" };
   let botQueue: Promise<void> = Promise.resolve();
@@ -451,7 +451,13 @@ export function createNativeComputerService(
         const profileDir = join(cfg.stateDirectory, "browser-profile");
         mkdirSync(profileDir, { recursive: true, mode: 0o700 });
 
-        if (!isManagedVncAlive() && !(yield* fromPromise(() => isTcpPortOpen(cfg.vncPort)))) {
+        if (!isManagedVncAlive()) {
+          if (yield* fromPromise(() => isTcpPortOpen(cfg.vncPort)))
+            return yield* Effect.fail(
+              new Conflict(
+                "The shared display port is already in use. Stop the other process before starting the shared display.",
+              ),
+            );
           if (closed)
             return yield* Effect.fail(new Conflict("The shared desktop service is closed."));
           const proc = yield* acquireProcess(
@@ -511,20 +517,14 @@ export function createNativeComputerService(
         if (cdp && chromeBin && !isManagedChromeAlive()) {
           if (closed)
             return yield* Effect.fail(new Conflict("The shared desktop service is closed."));
-          // Fail closed: a browser this service did not launch (an orphan from an earlier server
-          // process, or anything else on the port) has no egress proxy, and Chrome's profile lock
-          // would hand our launch to it, dropping the proxy flags. Ask it to quit and launch ours.
-          if (yield* fromPromise(() => cdp.isReady())) {
-            yield* fromPromise(() => cdp.closeBrowser());
-            const gone = yield* waitForEffect(
-              async () => !(await cdp.isReady()),
-              chromeReadyTimeoutMs,
-              () => closed,
+          // Never adopt or shut down another browser. Even a non-CDP listener can prevent
+          // Chrome from binding its debugging port while the browser process stays alive.
+          if (yield* fromPromise(() => isTcpPortOpen(cfg.cdpPort)))
+            return yield* Effect.fail(
+              new Conflict(
+                "The shared browser's debugging port is already in use. Stop the other process before starting the shared browser.",
+              ),
             );
-            if (closed)
-              return yield* Effect.fail(new Conflict("The shared desktop service is closed."));
-            if (!gone) return yield* Effect.fail(new Conflict(UNMANAGED_BROWSER_MESSAGE));
-          }
           if (!egressProxy) {
             const proxy = yield* acquireBrowserEgressProxy({
               allowPrivateHosts,
@@ -575,6 +575,7 @@ export function createNativeComputerService(
             { graceMs: shutdownGraceMs },
           );
           proc.on("error", () => {});
+          chromeReady = false;
           chromeProc = proc;
           proc.once("exit", () => {
             if (chromeProc === proc) chromeProc = undefined;
@@ -586,8 +587,9 @@ export function createNativeComputerService(
           );
           if (closed)
             return yield* Effect.fail(new Conflict("The shared desktop service is closed."));
-          if (!ready)
+          if (!ready || proc.exitCode !== null || proc.signalCode !== null)
             return yield* Effect.fail(new Conflict("Could not start the shared browser."));
+          chromeReady = true;
         }
 
         if (closed)
@@ -631,7 +633,9 @@ export function createNativeComputerService(
         options.externalProcesses
           ? isTcpPortOpen(config.vncPort)
           : Promise.resolve(isManagedVncAlive()),
-        cdp ? cdp.isReady() : Promise.resolve(false),
+        cdp && (options.externalProcesses || isManagedChromeAlive())
+          ? cdp.isReady()
+          : Promise.resolve(false),
       ]);
       const reportedControl: ComputerStatus["control"] =
         control.kind === "human"
@@ -745,6 +749,8 @@ export function createNativeComputerService(
   function connectComputerDisplay(attachment: ComputerAttachment): TcpRfbBridge {
     if (!config || !configured)
       throw new Conflict("The shared desktop is not configured on this host.");
+    if (closed || (!options.externalProcesses && !isManagedVncAlive()))
+      throw new Conflict("The shared display is no longer running.");
     const bridge = new TcpRfbBridge("127.0.0.1", config.vncPort);
     const viewerId = attachment.viewerId;
     if (viewerId) {

@@ -1,17 +1,7 @@
 import { execFile, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { constants as fsConstants } from "node:fs";
-import {
-  lstat,
-  mkdir,
-  mkdtemp,
-  open,
-  rm,
-  rmdir,
-  unlink,
-  writeFile,
-  type FileHandle,
-} from "node:fs/promises";
+import { mkdir, mkdtemp, open, rm, rmdir, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
@@ -683,50 +673,62 @@ function buildAntigravityUsageEnv(
   return cleanEnv;
 }
 
-/** Reads a regular file without following a symlink at the final component (no lstat-then-read gap). */
-async function readRegularFileNoFollow(path: string): Promise<Buffer | undefined> {
-  let handle: FileHandle | undefined;
+/**
+ * Hold each directory open and address its children through the open directory's identity.
+ * A later rename or symlink substitution cannot redirect a token read or legacy unlink.
+ * Darwin's /dev/fd does not support child paths, so use its volume/file-ID namespace.
+ */
+async function withProfileDirectory<T>(
+  path: string,
+  action: (dir: string) => Promise<T>,
+): Promise<T> {
+  const dir = await open(
+    path,
+    fsConstants.O_RDONLY | fsConstants.O_DIRECTORY | fsConstants.O_NOFOLLOW,
+  );
   try {
-    handle = await open(
-      path,
-      fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK,
-    );
-    if (!(await handle.stat()).isFile()) return undefined;
-    return await handle.readFile();
-  } catch {
-    return undefined;
+    if (process.platform === "darwin") {
+      const { dev, ino } = await dir.stat({ bigint: true });
+      return await action(`/.vol/${dev}/${ino}`);
+    }
+    return await action(`/proc/self/fd/${dir.fd}`);
   } finally {
-    await handle?.close().catch(() => undefined);
+    await dir.close();
   }
 }
 
-/**
- * Removes the token copy that older builds kept at `<profile>/usage-home`, walking only real
- * directories and deleting only the known file and empty directories, so a symlink planted
- * anywhere in that tree cannot steer a delete outside the profile.
- */
+const AGY_TOKEN = "antigravity-oauth-token";
+
+async function readUsageToken(profileDir: string): Promise<Buffer | undefined> {
+  return withProfileDirectory(join(profileDir, "antigravity-acp"), async (dir) => {
+    const token = await open(
+      join(dir, AGY_TOKEN),
+      fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK,
+    );
+    try {
+      const info = await token.stat();
+      if (!info.isFile() || info.nlink !== 1) return undefined;
+      return await token.readFile();
+    } finally {
+      await token.close();
+    }
+  });
+}
+
+/** Only remove the old token and empty directories. unlink never follows a final symlink. */
 async function removeLegacyUsageHomeToken(profileDir: string): Promise<void> {
   const levels = ["usage-home", ".gemini", "antigravity-cli"];
-  const dirs: string[] = [];
-  let current = profileDir;
-  for (const part of levels) {
-    current = join(current, part);
-    const info = await lstat(current).catch(() => undefined);
-    if (!info?.isDirectory()) return;
-    dirs.push(current);
-  }
-  const token = join(current, "antigravity-oauth-token");
-  const info = await lstat(token).catch(() => undefined);
-  if (info && !info.isDirectory()) await unlink(token).catch(() => undefined);
-  for (const dir of dirs.reverse()) {
-    if (
-      !(await rmdir(dir).then(
-        () => true,
-        () => false,
-      ))
-    )
+  async function clean(parent: string, depth: number): Promise<void> {
+    const part = levels[depth];
+    if (!part) {
+      await unlink(join(parent, AGY_TOKEN));
       return;
+    }
+    const path = join(parent, part);
+    await withProfileDirectory(path, (dir) => clean(dir, depth + 1));
+    await rmdir(path);
   }
+  await clean(profileDir, 0);
 }
 
 interface StagedUsageHome {
@@ -740,17 +742,18 @@ interface StagedUsageHome {
  * agent can write in the profile decides where the token lands, and no copy stays at rest.
  */
 async function stageAntigravityUsageHome(profileDir: string): Promise<StagedUsageHome | undefined> {
-  await removeLegacyUsageHomeToken(profileDir).catch(() => undefined);
-  const tokenBytes = await readRegularFileNoFollow(
-    join(profileDir, "antigravity-acp", "antigravity-oauth-token"),
-  );
+  const tokenBytes = await withProfileDirectory(profileDir, async (root) => {
+    // Missing legacy paths and non-empty directories are normal.
+    await removeLegacyUsageHomeToken(root).catch(() => undefined);
+    return readUsageToken(root);
+  });
   if (!tokenBytes) return undefined;
   const home = await mkdtemp(join(tmpdir(), "agy-usage-"));
   const dispose = () => rm(home, { recursive: true, force: true }).catch(() => undefined);
   try {
     const cliDir = join(home, ".gemini", "antigravity-cli");
     await mkdir(cliDir, { recursive: true, mode: 0o700 });
-    await writeFile(join(cliDir, "antigravity-oauth-token"), tokenBytes, {
+    await writeFile(join(cliDir, AGY_TOKEN), tokenBytes, {
       mode: 0o600,
       flag: "wx",
     });

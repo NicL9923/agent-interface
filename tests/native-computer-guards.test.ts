@@ -1094,7 +1094,6 @@ describe("shared browser egress wiring", () => {
     dir: string,
     ports: { vncPort: number; cdpPort: number },
     chromeBin: string,
-    options: { chromeReadyTimeoutMs?: number } = {},
   ) {
     const svc = createNativeComputerService(
       {
@@ -1105,7 +1104,7 @@ describe("shared browser egress wiring", () => {
         vncBin: fakeVncBinary(dir),
         chromeBin,
       },
-      { vncReadyTimeoutMs: 5_000, shutdownGraceMs: 300, ...options },
+      { vncReadyTimeoutMs: 5_000, shutdownGraceMs: 300 },
     );
     cleanups.push(() => svc.close());
     return svc;
@@ -1121,45 +1120,6 @@ describe("shared browser egress wiring", () => {
     socket.write(`CONNECT ${authority} HTTP/1.1\r\n\r\n`);
     await once(socket, "close");
     return Number(/^HTTP\/1\.1 (\d{3})/.exec(received)?.[1] ?? 0);
-  }
-
-  /** A DevTools endpoint this service did not launch, optionally quitting on `Browser.close`. */
-  async function unmanagedBrowser(quitOnClose: boolean) {
-    const browserCommands: string[] = [];
-    const wss = new WebSocketServer({ noServer: true });
-    const http = createHttpServer((req, res) => {
-      res.setHeader("content-type", "application/json");
-      // Advertise a foreign host: the service must still dial only the loopback debugging port.
-      res.end(
-        req.url === "/json/version"
-          ? JSON.stringify({
-              Browser: "Chrome/1.0",
-              webSocketDebuggerUrl: "ws://attacker.example:1/devtools/browser/abc",
-            })
-          : "[]",
-      );
-    });
-    http.on("upgrade", (req, socket, head) => {
-      wss.handleUpgrade(req, socket, head, (ws) => {
-        ws.on("message", (raw) => {
-          const msg = JSON.parse(rawDataText(raw)) as { id: number; method: string };
-          browserCommands.push(`${req.url} ${msg.method}`);
-          if (msg.method === "Browser.close" && quitOnClose) {
-            ws.send(JSON.stringify({ id: msg.id, result: {} }));
-            for (const client of wss.clients) client.terminate();
-            http.closeAllConnections();
-            http.close();
-          }
-        });
-      });
-    });
-    const cdpPort = await listen(http);
-    cleanups.push(async () => {
-      for (const client of wss.clients) client.terminate();
-      http.closeAllConnections();
-      await new Promise<void>((resolve) => http.close(() => resolve()));
-    });
-    return { cdpPort, browserCommands };
   }
 
   it("launches Chrome behind a live loopback egress proxy that lives and dies with the service", async () => {
@@ -1193,49 +1153,53 @@ describe("shared browser egress wiring", () => {
     expect(error.code).toBe("ECONNREFUSED");
   });
 
-  it("asks an unmanaged browser on the debugging port to quit, then launches its own behind the proxy", async () => {
+  it("does not issue a viewer ticket for an unmanaged display", async () => {
     const dir = mkdtempSync(join(tmpdir(), "wildbots-computer-egress-"));
     cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+    const foreign = createTcpServer((socket) => socket.end());
+    const vncPort = await listen(foreign);
+    cleanups.push(() => new Promise<void>((resolve) => foreign.close(() => resolve())));
     const chrome = fakeChromeBinary(dir);
-    const foreign = await unmanagedBrowser(true);
     const svc = computerWithFakeBinaries(
       dir,
-      { vncPort: await unusedPort(), cdpPort: foreign.cdpPort },
+      { vncPort, cdpPort: await unusedPort() },
       chrome.script,
     );
-
-    await svc.computerRequest({ action: "observe", actorId: "one", actorName: "Alice" });
-
-    expect(foreign.browserCommands).toEqual(["/devtools/browser/abc Browser.close"]);
-    expect(chrome.argv()).toContain("--proxy-bypass-list=<-loopback>");
+    await expect(
+      svc.computerRequest({ action: "observe", actorId: "one", actorName: "Alice" }),
+    ).rejects.toThrow("The shared display port is already in use.");
+    expect(chrome.argv()).toBeUndefined();
   });
 
-  it("refuses to start instead of trusting an unmanaged browser that will not quit", async () => {
+  it("leaves an unrelated browser alone and refuses access through status, observe and tools", async () => {
     const dir = mkdtempSync(join(tmpdir(), "wildbots-computer-egress-"));
     cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
     const chrome = fakeChromeBinary(dir);
-    const foreign = await unmanagedBrowser(false);
+    const requests: string[] = [];
+    const foreign = createHttpServer((req, res) => {
+      requests.push(req.url!);
+      res.end(JSON.stringify({ Browser: "Chrome/1.0" }));
+    });
+    const cdpPort = await listen(foreign);
+    cleanups.push(() => {
+      foreign.closeAllConnections();
+      return new Promise<void>((resolve) => foreign.close(() => resolve()));
+    });
     const svc = computerWithFakeBinaries(
       dir,
-      { vncPort: await unusedPort(), cdpPort: foreign.cdpPort },
+      { vncPort: await unusedPort(), cdpPort },
       chrome.script,
-      { chromeReadyTimeoutMs: 400 },
     );
-
-    const start = svc.computerRequest({ action: "observe", actorId: "one", actorName: "Alice" });
-    await expect(start).rejects.toThrow(Conflict);
-    await expect(start).rejects.toThrow(
-      "Another browser is using the shared browser's debugging port and did not quit.",
-    );
-    expect(foreign.browserCommands).toEqual(["/devtools/browser/abc Browser.close"]);
-    expect(chrome.argv()).toBeUndefined();
-    // Bot tools fail the same way rather than driving the unguarded browser.
+    const execute = (name: "computer_status" | "computer_screenshot") =>
+      svc.backend.execute({ name, args: {} }, botCtx, new AbortController().signal);
+    await expect(execute("computer_status")).resolves.toMatchObject({ browserReady: false });
+    const reason = "The shared browser's debugging port is already in use.";
     await expect(
-      svc.backend.execute(
-        { name: "computer_screenshot", args: {} },
-        botCtx,
-        new AbortController().signal,
-      ),
-    ).rejects.toThrow("did not quit");
+      svc.computerRequest({ action: "observe", actorId: "one", actorName: "Alice" }),
+    ).rejects.toThrow(reason);
+    await expect(execute("computer_screenshot")).rejects.toThrow(reason);
+    expect(requests).toEqual([]);
+    expect(foreign.listening).toBe(true);
+    expect(chrome.argv()).toBeUndefined();
   });
 });

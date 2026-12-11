@@ -44,45 +44,6 @@ export class CdpClient {
     }
   }
 
-  /**
-   * Asks the browser answering on this port to quit with the browser-level `Browser.close`
-   * command. Always dials this client's loopback port, whatever host the endpoint advertises.
-   * Best effort: callers confirm the port actually went quiet with `isReady()`.
-   */
-  async closeBrowser(timeoutMs = 3_000): Promise<void> {
-    let path: string;
-    try {
-      const response = await fetch(`http://127.0.0.1:${this.port}/json/version`, {
-        signal: AbortSignal.timeout(1500),
-      });
-      if (!response.ok) return;
-      const info = (await response.json()) as { webSocketDebuggerUrl?: unknown };
-      if (typeof info.webSocketDebuggerUrl !== "string") return;
-      path = new URL(info.webSocketDebuggerUrl).pathname;
-    } catch {
-      return;
-    }
-    if (!path.startsWith("/devtools/browser/")) return;
-    const socket = new WebSocket(`ws://127.0.0.1:${this.port}${path}`, {
-      handshakeTimeout: timeoutMs,
-    });
-    socket.on("error", () => {});
-    await new Promise<void>((resolve) => {
-      const finish = () => {
-        clearTimeout(timer);
-        socket.terminate();
-        resolve();
-      };
-      const timer = setTimeout(finish, timeoutMs);
-      timer.unref();
-      socket.once("open", () => socket.send(JSON.stringify({ id: 1, method: "Browser.close" })));
-      // Chrome may drop the socket while quitting instead of answering.
-      socket.on("message", finish);
-      socket.once("close", finish);
-      socket.once("error", finish);
-    });
-  }
-
   private async pageTargetUrl(signal?: AbortSignal): Promise<string> {
     const response = await fetch(`http://127.0.0.1:${this.port}/json/list`, {
       signal: signal

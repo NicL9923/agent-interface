@@ -485,6 +485,19 @@ it("keeps showing the last good read after a failed background read, and asks ag
   expect(reads()).toBe(3);
 });
 
+it("returns the same held reading on a failed explicit refresh and the next background read", async () => {
+  const s = await setup({ probes: { "cred-codex": weekly(40) } });
+  await s.get();
+  s.advance(USAGE_REFRESH_MS);
+  s.probes["cred-codex"] = { windows: [], transient: true };
+  for (const query of ["?refresh=1", ""]) {
+    const body = (await s.get(query)).json() as Overview;
+    expect(codex(body).windows[0]?.usedPercent).toBe(40);
+    expect(body.refreshing).toBe(true);
+  }
+  expect(s.probeCalls.filter((id) => id === "cred-codex")).toHaveLength(2);
+});
+
 it("shows the failure once reads have failed for five minutes, so a signed-out account stops looking current", async () => {
   const s = await setup({ probes: { "cred-codex": weekly(40) } });
   const reads = () => s.probeCalls.filter((id) => id === "cred-codex").length;
