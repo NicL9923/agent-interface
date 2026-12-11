@@ -216,6 +216,30 @@
              ["id": "reply-\(turn)", "role": "assistant", "text": "Fixture answer \(turn).\n\n" + Array(repeating: "A line of synthetic history so each turn takes some room.", count: 4).joined(separator: "\n\n")]]
           }
         }
+        if environment["AGENT_INTERFACE_UI_RICH_HISTORY"] == "1" {
+          // Mixed-height turns (tall code/table/work turns first, short one-line replies last) so
+          // LazyVStack estimated heights overshoot sharply on open.
+          let codeBlock = "```swift\n" + (1...45).map { "let line\($0) = computeStep(\($0), label: \"ranch-check-\($0)\")" }.joined(separator: "\n") + "\n```"
+          let tableBlock = "| Section | Status | Notes |\n| --- | --- | --- |\n" + (1...12).map { "| Gate \($0) | Ready | Checked morning voltage and latch |" }.joined(separator: "\n")
+          FixtureProtocol.messages = (1...30).flatMap { turn -> [[String: Any]] in
+            let isTall = turn <= 20
+            var rows: [[String: Any]] = [["id": "rich-prompt-\(turn)", "role": "user", "text": "Rich question \(turn)"]]
+            if isTall && turn.isMultiple(of: 3) {
+              rows.append(["id": "rich-tool-\(turn)", "role": "tool", "text": "Tool check \(turn) done.",
+                "toolCall": ["id": "rich-call-\(turn)", "name": "fixture_inspect", "status": "completed", "result": "Checked fence line \(turn)."]])
+            }
+            let replyText: String
+            if turn == 30 {
+              replyText = "Final rich answer 30."
+            } else if isTall {
+              replyText = "### Report \(turn)\n\n" + (turn.isMultiple(of: 2) ? codeBlock : tableBlock) + "\n\nSummary for turn \(turn)."
+            } else {
+              replyText = "Ok. Noted \(turn)."
+            }
+            rows.append(["id": "rich-reply-\(turn)", "role": "assistant", "text": replyText])
+            return rows
+          }
+        }
         if environment["AGENT_INTERFACE_UI_MIXED_TOOL"] == "1" {
           FixtureProtocol.preferences["presentation"] = "advanced"
           FixtureProtocol.messages = [
@@ -764,6 +788,9 @@
           object = (object as! [String: Any]).merging(["bots": [], "connection": ["connected": false, "code": "not_configured", "detail": "Fixture: Hermes is not configured."]]) { $1 }
         }
       } else if path.hasSuffix("/conversation") {
+        if let delayMs = Double(ProcessInfo.processInfo.environment["AGENT_INTERFACE_UI_CONVERSATION_DELAY_MS"] ?? ""), delayMs > 0 {
+          Self.lock.unlock(); Thread.sleep(forTimeInterval: delayMs / 1000); Self.lock.lock()
+        }
         object = [
           "botId": path.components(separatedBy: "/")[3], "messages": Self.messages,
           // The streamed reply's run stays active until its saved copy lands, so the live reply applies.

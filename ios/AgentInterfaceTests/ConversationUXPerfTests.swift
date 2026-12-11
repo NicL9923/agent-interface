@@ -86,6 +86,44 @@ import XCTest
     XCTAssertEqual(scroll.mode, .following(jumpingUntil: nil))
   }
 
+  func testTranscriptEndDistinguishesBlankOvershootFromShortAndTallEnd() {
+    // Tall chat sitting flush at the bottom (maxOffset = 2200, top = -2200 -> remaining = 0).
+    XCTAssertEqual(TranscriptEnd.classify(top: -2200, height: 3000, viewport: 800), .atEnd)
+    XCTAssertTrue(TranscriptEnd.classify(top: -2200, height: 3000, viewport: 800).isAtLatest)
+    // Rounding jitter within 2pt stays atEnd.
+    XCTAssertEqual(TranscriptEnd.classify(top: -2201.5, height: 3000, viewport: 800), .atEnd)
+    XCTAssertEqual(TranscriptEnd.classify(top: -2198, height: 3000, viewport: 800), .atEnd)
+    // Overshoot past the real content end into blank space MUST NOT read as atLatest.
+    XCTAssertEqual(TranscriptEnd.classify(top: -2800, height: 3000, viewport: 800), .pastEnd)
+    XCTAssertFalse(TranscriptEnd.classify(top: -2800, height: 3000, viewport: 800).isAtLatest)
+    XCTAssertEqual(TranscriptEnd.classify(top: -2202.5, height: 3000, viewport: 800), .pastEnd)
+    // Short chat resting cleanly at the top (height <= viewport, top = 0 -> remaining = 0) is atEnd, never pastEnd.
+    XCTAssertEqual(TranscriptEnd.classify(top: 0, height: 250, viewport: 800), .atEnd)
+    XCTAssertTrue(TranscriptEnd.classify(top: 0, height: 250, viewport: 800).isAtLatest)
+    // Pull-to-refresh on a short chat (top > 100) stays atEnd so the jump pill never flashes.
+    XCTAssertEqual(TranscriptEnd.classify(top: 140, height: 250, viewport: 800), .atEnd)
+    XCTAssertTrue(TranscriptEnd.classify(top: 140, height: 250, viewport: 800).isAtLatest)
+    // Short chat overshot downward into blank space IS pastEnd.
+    XCTAssertEqual(TranscriptEnd.classify(top: -400, height: 250, viewport: 800), .pastEnd)
+    XCTAssertFalse(TranscriptEnd.classify(top: -400, height: 250, viewport: 800).isAtLatest)
+    // Bottom rubber-band bounce (.pastEnd) suppresses the jump pill while scrolling or on iOS 17,
+    // but reports not-at-latest when idle on iOS 18+ so blank overshoot is caught.
+    XCTAssertFalse(TranscriptEnd.pastEnd.showsAtLatest(scrollIdle: true, tracksScrollPhase: true))
+    XCTAssertTrue(TranscriptEnd.pastEnd.showsAtLatest(scrollIdle: false, tracksScrollPhase: true))
+    XCTAssertTrue(TranscriptEnd.pastEnd.showsAtLatest(scrollIdle: true, tracksScrollPhase: false))
+    // Near and away bands above the bottom.
+    XCTAssertEqual(TranscriptEnd.classify(top: -2150, height: 3000, viewport: 800), .near)
+    XCTAssertTrue(TranscriptEnd.classify(top: -2150, height: 3000, viewport: 800).isAtLatest)
+    XCTAssertEqual(TranscriptEnd.classify(top: -2100.5, height: 3000, viewport: 800), .near)
+    XCTAssertEqual(TranscriptEnd.classify(top: -2100, height: 3000, viewport: 800), .away)
+    XCTAssertFalse(TranscriptEnd.classify(top: -2100, height: 3000, viewport: 800).isAtLatest)
+
+    let bookkeeping = TranscriptScrollBookkeeping()
+    _ = bookkeeping.move(to: TranscriptMetrics(top: -2800, height: 3000))
+    XCTAssertEqual(bookkeeping.remainingToEnd(viewport: 800), -600)
+    XCTAssertEqual(bookkeeping.endPosition(viewport: 800), .pastEnd)
+  }
+
   // MARK: Question answers
 
   func testWritingYourOwnAnswerTicksLikeAChoice() {
