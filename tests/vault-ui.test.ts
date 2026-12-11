@@ -66,7 +66,7 @@ const vault: ProfileVault = {
   botId: "ranch",
   profile: "ranch",
   scope: "profile",
-  owner: "Hermes",
+  owner: "WildBots",
   notice: "Native profile scope",
   items: [
     {

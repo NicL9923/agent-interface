@@ -65,7 +65,7 @@ const empty: [RegExp, unknown][] = [
   [
     /^\/bots\/[^/]+\/automation$/,
     {
-      owner: "Hermes",
+      owner: "WildBots",
       goals: { ...unsupported, goal: null },
       tasks: { ...unsupported, items: [] },
       triggers: { ...unsupported, items: [], platformEnabled: false },
@@ -74,7 +74,7 @@ const empty: [RegExp, unknown][] = [
   ],
   [
     /^\/bots\/[^/]+\/vault$/,
-    { scope: "profile", owner: "Hermes", notice: "", items: [], sources: [] },
+    { scope: "profile", owner: "WildBots", notice: "", items: [], sources: [] },
   ],
   [/^\/integrations$/, { canManage: false, connections: [] }],
   [/^\/routines$/, []],
@@ -452,15 +452,13 @@ describe("making an assistant personal", () => {
     );
   });
 
-  it("reloads what the server saved when sharing returns updated preferences", async () => {
+  it("shows why sharing failed and reloads nothing", async () => {
     await open({
       bot: { ...bot, id: "mine", shared: false, ownerId: "one" },
       bootstrap: { ...bootstrap, preferences: { ...bootstrap.preferences, mainBotId: "mine" } },
     });
     vi.mocked(write).mockRejectedValueOnce(
-      new ApiError("Could not finish sharing this assistant.", 502, undefined, undefined, {
-        preferences: { ...bootstrap.preferences, mainBotId: undefined },
-      }),
+      new ApiError("Could not finish sharing this assistant.", 502),
     );
     await act(async () => checkbox("Shared with your household").click());
     await click("Save changes");
@@ -470,7 +468,7 @@ describe("making an assistant personal", () => {
       expect.objectContaining({ shared: true, confirmMainCleared: true }),
       "PATCH",
     );
-    expect(onSaved).toHaveBeenCalledTimes(1);
+    expect(onSaved).not.toHaveBeenCalled();
     expect(container.textContent).toContain("Could not finish sharing this assistant.");
   });
 
@@ -1413,7 +1411,7 @@ async function openMemoryForEditing() {
     botId: "shared",
     profile: "shared",
     scope: "profile" as const,
-    owner: "Hermes",
+    owner: "WildBots",
     notice: "Shared profile.",
     documents: [
       {

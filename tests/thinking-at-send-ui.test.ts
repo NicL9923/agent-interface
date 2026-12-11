@@ -488,7 +488,7 @@ describe("the assistant's thinking row from the moment a message is sent", () =>
       turn: "none",
       message: "Voice chat ended. Nothing was sent to the assistant.",
     });
-    await act(async () => sent!.reject(new ApiError("Hermes is unavailable.", 503)));
+    await act(async () => sent!.reject(new ApiError("The server is unavailable.", 503)));
     await waitForUi(() =>
       expect(container.querySelector("textarea")!.value).toBe("Feed the horses"),
     );

@@ -53,7 +53,7 @@ it("names the assistant and quotes the reply in queued notifications", () => {
     [
       {
         ...event,
-        title: "Hermes completed",
+        title: "Nic's Chief replied",
         body: "**Tailscale is up** on the NAS.\n\nRun `tailscale __status__`.",
       },
     ],

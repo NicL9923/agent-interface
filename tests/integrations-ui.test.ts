@@ -22,7 +22,7 @@ const connection = (overrides: Partial<IntegrationConnection> = {}): Integration
   id: "workspace",
   name: "Google Workspace",
   category: "productivity",
-  owner: "Hermes",
+  owner: "WildBots",
   profile: "bot",
   account: "one@example.test",
   status: "configured",

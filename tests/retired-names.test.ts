@@ -39,6 +39,19 @@ const allowed: Record<string, { count: number; reason: string }> = {
     count: 1,
     reason: "`hermes-import` is an actor value stored on imported memory entries.",
   },
+  "src/shared/event-copy.ts": {
+    count: 1,
+    reason:
+      "Recognizes event titles stored before the native runtime; rows expire after 2026-12-26.",
+  },
+  "ios/AgentInterface/ExperienceViews.swift": {
+    count: 1,
+    reason: "Mirrors event-copy.ts's stored legacy event titles; remove with it after 2026-12-26.",
+  },
+  "ios/AgentInterfaceTests/Vectors/event-copy.json": {
+    count: 6,
+    reason: "Vectors proving both platforms still read the stored legacy event titles.",
+  },
   "tests/store-migrations.test.ts": {
     count: 26,
     reason: "Builds pre-native databases to prove store-database.ts migrates them.",
@@ -127,6 +140,9 @@ describe("retired runtime names", () => {
       "src/server/harness/process-spawn.ts: no longer names it; remove the entry.",
       "src/server/store-database.ts: allowed 6 but only 1 remain; lower the entry.",
       "src/shared/memory.ts: no longer names it; remove the entry.",
+      "src/shared/event-copy.ts: no longer names it; remove the entry.",
+      "ios/AgentInterface/ExperienceViews.swift: no longer names it; remove the entry.",
+      "ios/AgentInterfaceTests/Vectors/event-copy.json: no longer names it; remove the entry.",
       "tests/store-migrations.test.ts: no longer names it; remove the entry.",
       "tests/system-terminal.test.ts: no longer names it; remove the entry.",
     ]);
