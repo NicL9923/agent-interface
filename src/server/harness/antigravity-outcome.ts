@@ -11,20 +11,29 @@ import { isQuotaOrRateLimitMessage } from "./driver.js";
 const ERROR_STEP_TYPE = 17;
 /** CORTEX_STEP_TYPE_PLANNER_RESPONSE: the model answered within this turn. */
 const PLANNER_RESPONSE_STEP_TYPE = 15;
+/** CORTEX_STEP_STATUS_DONE in the native trajectory. */
+const DONE_STEP_STATUS = 3;
+/** Protobuf field numbers in exa.cortex_pb CortexStep / PlannerResponse. */
+const STEP_PLANNER_RESPONSE_FIELD = 20;
+const PLANNER_TOOL_CALLS_FIELD = 7;
 /** The harness error text leads the payload; a Go stack trace follows it. */
 const MAX_ERROR_PAYLOAD_BYTES = 16_384;
+/** Upper bound when decoding a planner step payload to inspect tool calls. */
+const MAX_PLANNER_PAYLOAD_BYTES = 1024 * 1024;
 const NATIVE_SESSION_ID = /^[\w-]+$/;
 
 const API_ERROR =
   /Error (\d{3}), Message: ((?:(?!, Status: |Error \d{3}, Message: ).)+), Status: ([A-Z_]+|\d{3}[^,\n]*)/s;
 const STATUS_ERROR = /(?<![A-Z_])([A-Z_]+) \(code (\d{3})\): (\P{Cc}+)/u;
 const ERROR_JSON_START = /\{\s*"error"\s*:/g;
-const QUOTA_EXHAUSTED = /\breason:QUOTA_EXHAUSTED\b/;
+const QUOTA_EXHAUSTED = /\breason"?\s*:\s*"?QUOTA_EXHAUSTED\b/;
 const INVALID_THINKING_SIGNATURE =
   /\bmessages\.\d+\.content\.\d+(?:\.thinking\.signature: Field required|: Invalid `signature` in `thinking` block)/;
-const RESET_TIMESTAMP = /\bquotaResetTimeStamp:([^\s\]]+)/;
-const RESET_DELAY = /\bquotaResetDelay:((?:\d+(?:\.\d+)?(?:ns|us|µs|μs|ms|h|m|s))+)(?=[\s\]])/;
-const RETRY_DELAY = /\bretryDelay:((?:\d+(?:\.\d+)?(?:ns|us|µs|μs|ms|h|m|s))+)(?=[\s\]])/;
+const RESET_TIMESTAMP = /\bquotaResetTimeStamp"?\s*:\s*"?([^\s\]",}]+)/;
+const RESET_DELAY =
+  /\bquotaResetDelay"?\s*:\s*"?((?:\d+(?:\.\d+)?(?:ns|us|µs|μs|ms|h|m|s))+)(?=[\s\]",}])/;
+const RETRY_DELAY =
+  /\bretryDelay"?\s*:\s*"?((?:\d+(?:\.\d+)?(?:ns|us|µs|μs|ms|h|m|s))+)(?=[\s\]",}])/;
 const RESETS_IN = /\bResets in ((?:\d+(?:\.\d+)?(?:ns|us|µs|μs|ms|h|m|s))+)(?!\w|\.\d)/;
 const GO_DURATION_PART = /(\d+(?:\.\d+)?)(ns|us|µs|μs|ms|h|m|s)/g;
 const GO_DURATION_UNIT_MS: Record<string, number> = {
@@ -42,6 +51,7 @@ export interface AntigravityLastStep {
   readonly type: number;
   readonly payload: Uint8Array | null;
   readonly reachedModel: boolean;
+  readonly plannerFinal?: boolean;
 }
 
 export interface AntigravityTurnFailure {
@@ -50,8 +60,102 @@ export interface AntigravityTurnFailure {
   readonly code?: string;
   readonly resetAt?: string;
   readonly verificationUrl?: string;
+  readonly transientNotFound?: boolean;
   readonly brokenSession: boolean;
   readonly recoverable: boolean;
+}
+
+export type AntigravityOutcomeCheckOptions =
+  | number
+  | {
+      readonly nowMs?: number;
+      readonly retired?: boolean;
+    };
+
+export type AntigravityOutcomeResult = AntigravityTurnFailure | "completed" | undefined;
+
+export interface AntigravityOutcomeChecker {
+  (
+    stopReason: string | undefined,
+    options?: number | { readonly nowMs?: number; readonly retired?: false },
+  ): Promise<AntigravityTurnFailure | undefined>;
+  (
+    stopReason: string | undefined,
+    options: { readonly nowMs?: number; readonly retired: true },
+  ): Promise<AntigravityOutcomeResult>;
+  (
+    stopReason: string | undefined,
+    options?: AntigravityOutcomeCheckOptions,
+  ): Promise<AntigravityOutcomeResult>;
+}
+
+/**
+ * Decodes length-delimited fields from a protobuf wire message, skipping varints and fixed fields.
+ * Throws on malformed, truncated, or unsupported wire types so callers never mistake corrupt bytes
+ * for valid proof.
+ */
+function readProtoLengthDelimitedFields(bytes: Uint8Array): Array<readonly [number, Uint8Array]> {
+  const fields: Array<readonly [number, Uint8Array]> = [];
+  let offset = 0;
+  const readVarint = (): number => {
+    let value = 0;
+    for (let shift = 0; shift < 64; shift += 7) {
+      const byte = bytes[offset++];
+      if (byte === undefined) throw new Error("Truncated varint");
+      if (shift === 63 && byte > 1) throw new Error("Overlong varint");
+      value += (byte & 0x7f) * 2 ** shift;
+      if (byte < 0x80) return value;
+    }
+    throw new Error("Overlong varint");
+  };
+  while (offset < bytes.length) {
+    const key = readVarint();
+    const wire = key % 8;
+    const field = Math.floor(key / 8);
+    if (field <= 0 || !Number.isSafeInteger(field)) throw new Error("Invalid field number");
+    if (wire === 0) {
+      readVarint();
+    } else if (wire === 1) {
+      if (offset + 8 > bytes.length) throw new Error("Truncated 64-bit field");
+      offset += 8;
+    } else if (wire === 5) {
+      if (offset + 4 > bytes.length) throw new Error("Truncated 32-bit field");
+      offset += 4;
+    } else if (wire === 2) {
+      const length = readVarint();
+      if (!Number.isSafeInteger(length) || length < 0 || offset + length > bytes.length) {
+        throw new Error("Truncated length-delimited field");
+      }
+      fields.push([field, bytes.subarray(offset, offset + length)]);
+      offset += length;
+    } else {
+      throw new Error("Unsupported wire type");
+    }
+  }
+  return fields;
+}
+
+/**
+ * Inspects a binary protobuf `CortexStep` payload (`step_format === 0`) for a `planner_response`
+ * (field 20) and reports whether it contains any `tool_calls` (field 7). Returns `undefined` when
+ * the payload is malformed or lacks a `planner_response` message.
+ */
+export function antigravityPlannerStepHasToolCalls(payload: Uint8Array): boolean | undefined {
+  try {
+    const topFields = readProtoLengthDelimitedFields(payload);
+    let sawPlannerResponse = false;
+    for (const [field, value] of topFields) {
+      if (field !== STEP_PLANNER_RESPONSE_FIELD) continue;
+      sawPlannerResponse = true;
+      const plannerFields = readProtoLengthDelimitedFields(value);
+      for (const [plannerField] of plannerFields) {
+        if (plannerField === PLANNER_TOOL_CALLS_FIELD) return true;
+      }
+    }
+    return sawPlannerResponse ? false : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /** Records the latest observed Antigravity quota reset per profile dir so Usage can surface it. */
@@ -92,11 +196,15 @@ export function resetAntigravityQuotaHit(profileDir?: string): void {
   else observedQuotaResets.delete(profileDir);
 }
 
-export function parseAntigravityResetAt(text: string, nowMs = Date.now()): string | undefined {
+export function parseAntigravityResetAt(
+  text: string,
+  nowMs: number | null = Date.now(),
+): string | undefined {
   const timestamp = RESET_TIMESTAMP.exec(text)?.[1];
   if (timestamp !== undefined && Number.isFinite(Date.parse(timestamp))) {
     return new Date(Date.parse(timestamp)).toISOString();
   }
+  if (nowMs === null) return undefined;
   const delay =
     RESET_DELAY.exec(text)?.[1] ?? RETRY_DELAY.exec(text)?.[1] ?? RESETS_IN.exec(text)?.[1];
   if (!delay) return undefined;
@@ -107,8 +215,8 @@ export function parseAntigravityResetAt(text: string, nowMs = Date.now()): strin
   return delayMs > 0 ? new Date(nowMs + delayMs).toISOString() : undefined;
 }
 
-function formatResetSuffix(resetAt: string | undefined, nowMs: number): string {
-  if (!resetAt) return "";
+function formatResetSuffix(resetAt: string | undefined, nowMs: number | null): string {
+  if (!resetAt || nowMs === null) return "";
   const ms = Date.parse(resetAt) - nowMs;
   if (!Number.isFinite(ms) || ms <= 0) return "";
   const totalSeconds = Math.ceil(ms / 1000);
@@ -188,7 +296,7 @@ function verificationUrlFrom(text: string): string | undefined {
 export function evaluateAntigravityTurnOutcome(
   stopReason: string | undefined,
   step: AntigravityLastStep | undefined,
-  nowMs = Date.now(),
+  nowMs: number | null = Date.now(),
 ): AntigravityTurnFailure | undefined {
   const errorText =
     step?.type === ERROR_STEP_TYPE
@@ -251,13 +359,17 @@ export function evaluateAntigravityTurnOutcome(
 
   const [, httpStatus, message, status] = apiError;
   const rateLimited = httpStatus === "429" || isQuotaOrRateLimitMessage(status);
+  // A 404 before the model answered indicates an unknown/unentitled model; after, a transient edge error.
+  const transientNotFound = httpStatus === "404" && step?.reachedModel === true;
+  const unentitledNotFound = httpStatus === "404" && step?.reachedModel !== true;
   return {
     kind: rateLimited ? "usage_limit" : "provider_error",
     message: `${message!.trim()}${rateLimited ? formatResetSuffix(resetAt, nowMs) : ""}`,
     code: status,
     ...(resetAt ? { resetAt } : {}),
+    ...(transientNotFound ? { transientNotFound: true } : {}),
     brokenSession: false,
-    recoverable: true,
+    recoverable: !unentitledNotFound,
   };
 }
 
@@ -306,11 +418,21 @@ function readSteps<T>(file: string, fn: (db: DatabaseSync) => T): T | undefined 
 export async function watchAntigravityPromptOutcome(
   profileDirectory: string | undefined,
   sessionId: string,
-): Promise<
-  (stopReason: string | undefined, nowMs?: number) => Promise<AntigravityTurnFailure | undefined>
-> {
-  const typedOnly = async (stopReason: string | undefined, nowMs = Date.now()) =>
-    evaluateAntigravityTurnOutcome(stopReason, undefined, nowMs);
+): Promise<AntigravityOutcomeChecker> {
+  const resolveOptions = (options?: AntigravityOutcomeCheckOptions) => {
+    const opts = typeof options === "number" ? { nowMs: options } : options;
+    const retired = opts?.retired === true;
+    const nowMs = retired ? null : (opts?.nowMs ?? Date.now());
+    return { retired, nowMs };
+  };
+
+  const typedOnly = (async (
+    stopReason: string | undefined,
+    options?: AntigravityOutcomeCheckOptions,
+  ): Promise<AntigravityOutcomeResult> => {
+    const { nowMs } = resolveOptions(options);
+    return evaluateAntigravityTurnOutcome(stopReason, undefined, nowMs);
+  }) as AntigravityOutcomeChecker;
 
   if (!profileDirectory || !NATIVE_SESSION_ID.test(sessionId)) return typedOnly;
 
@@ -343,33 +465,78 @@ export async function watchAntigravityPromptOutcome(
       }) ?? -1)
     : -1;
 
-  return async (stopReason: string | undefined, nowMs = Date.now()) => {
+  return (async (
+    stopReason: string | undefined,
+    options?: AntigravityOutcomeCheckOptions,
+  ): Promise<AntigravityOutcomeResult> => {
+    const { retired, nowMs } = resolveOptions(options);
     const after = await resolveSafeManagedPath(root, segments, "file");
     const sameFile =
       after !== undefined &&
       (before === undefined || (after.dev === before.dev && after.ino === before.ino));
     const step = sameFile
       ? readSteps(after.path, (db): AntigravityLastStep | undefined => {
+          const columns = new Set(
+            (
+              db.prepare("SELECT name FROM pragma_table_info('steps')").all() as {
+                name?: unknown;
+              }[]
+            )
+              .map((col) => col.name)
+              .filter((name): name is string => typeof name === "string"),
+          );
+          const hasStatus = columns.has("status");
+          const hasFormat = columns.has("step_format");
           const row = db
             .prepare(
-              `SELECT step_type AS type, substr(step_payload, 1, ?) AS payload
+              `SELECT idx, step_type AS type,
+                 ${hasStatus ? "status" : "NULL"} AS status,
+                 ${hasFormat ? "step_format" : "NULL"} AS format,
+                 substr(step_payload, 1, ?) AS payload
                FROM steps WHERE idx > ? ORDER BY idx DESC LIMIT 1`,
             )
             .get(MAX_ERROR_PAYLOAD_BYTES, startIndex) as
-            | { type?: unknown; payload?: unknown }
+            | {
+                idx?: unknown;
+                type?: unknown;
+                status?: unknown;
+                format?: unknown;
+                payload?: unknown;
+              }
             | undefined;
-          if (typeof row?.type !== "number") return undefined;
+          if (typeof row?.type !== "number" || typeof row.idx !== "number") return undefined;
           const reachedModel =
             db
               .prepare("SELECT 1 FROM steps WHERE idx > ? AND step_type = ? LIMIT 1")
               .get(startIndex, PLANNER_RESPONSE_STEP_TYPE) !== undefined;
+          const status = typeof row.status === "number" ? row.status : null;
+          let plannerFinal = row.type === PLANNER_RESPONSE_STEP_TYPE && status === DONE_STEP_STATUS;
+          if (plannerFinal && hasFormat) {
+            if (row.format !== 0) {
+              plannerFinal = false;
+            } else {
+              const fullRow = db
+                .prepare(
+                  "SELECT step_payload FROM steps WHERE idx = ? AND length(step_payload) <= ?",
+                )
+                .get(row.idx, MAX_PLANNER_PAYLOAD_BYTES) as { step_payload?: unknown } | undefined;
+              plannerFinal =
+                fullRow?.step_payload instanceof Uint8Array &&
+                antigravityPlannerStepHasToolCalls(fullRow.step_payload) === false;
+            }
+          }
           return {
             type: row.type,
             payload: row.payload instanceof Uint8Array ? row.payload : null,
             reachedModel,
+            plannerFinal,
           };
         })
       : undefined;
-    return evaluateAntigravityTurnOutcome(stopReason, step, nowMs);
-  };
+    const failure = evaluateAntigravityTurnOutcome(stopReason, step, nowMs);
+    if (retired && failure === undefined && step?.plannerFinal === true) {
+      return "completed";
+    }
+    return failure;
+  }) as AntigravityOutcomeChecker;
 }

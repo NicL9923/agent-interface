@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  antigravityPlannerStepHasToolCalls,
   evaluateAntigravityTurnOutcome,
   getAntigravityQuotaHit,
   parseAntigravityResetAt,
@@ -12,6 +13,53 @@ import {
   watchAntigravityPromptOutcome,
 } from "../src/server/harness/antigravity-outcome.js";
 import { extractAntigravityInlineError } from "../src/server/harness/antigravity-driver.js";
+
+function encodeVarint(value: number): Uint8Array {
+  const out: number[] = [];
+  let v = value;
+  while (v >= 0x80) {
+    out.push((v & 0x7f) | 0x80);
+    v = Math.floor(v / 128);
+  }
+  out.push(v);
+  return Uint8Array.from(out);
+}
+
+function encodeTag(field: number, wireType: number): Uint8Array {
+  return encodeVarint(field * 8 + wireType);
+}
+
+function encodeLengthDelimited(field: number, payload: Uint8Array): Uint8Array {
+  return Buffer.concat([encodeTag(field, 2), encodeVarint(payload.length), payload]);
+}
+
+function encodePlannerStep(
+  options: { withToolCalls?: boolean; splitMerge?: boolean } = {},
+): Uint8Array {
+  const responseText = encodeLengthDelimited(1, Buffer.from("Done."));
+  const toolCall = encodeLengthDelimited(7, encodeLengthDelimited(2, Buffer.from("run_command")));
+  // Include a varint (field 2, wire 0), fixed64 (field 3, wire 1), and fixed32 (field 4, wire 5)
+  // to prove non-length-delimited wire types are skipped cleanly.
+  const scalars = Buffer.concat([
+    encodeTag(2, 0),
+    encodeVarint(42),
+    encodeTag(3, 1),
+    Buffer.alloc(8),
+    encodeTag(4, 5),
+    Buffer.alloc(4),
+  ]);
+  if (options.splitMerge) {
+    return Buffer.concat([
+      scalars,
+      encodeLengthDelimited(20, responseText),
+      encodeLengthDelimited(20, options.withToolCalls ? toolCall : responseText),
+    ]);
+  }
+  const plannerBody = options.withToolCalls
+    ? Buffer.concat([responseText, toolCall])
+    : responseText;
+  return Buffer.concat([scalars, encodeLengthDelimited(20, plannerBody)]);
+}
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -137,5 +185,237 @@ describe("antigravity turn outcome & quirks", () => {
         "⚠️ You have reached your Antigravity quota for this period. Resets in 10m.",
       ),
     ).toContain("reached your Antigravity quota");
+  });
+
+  it("matches JSON-formatted QUOTA_EXHAUSTED, quotaResetTimeStamp, quotaResetDelay, and retryDelay", () => {
+    const now = Date.parse("2026-11-29T12:00:00.000Z");
+
+    const jsonQuota = evaluateAntigravityTurnOutcome(
+      "end_turn",
+      {
+        type: 17,
+        payload: Buffer.from(
+          JSON.stringify({
+            error: {
+              code: 429,
+              status: "RESOURCE_EXHAUSTED",
+              details: [
+                {
+                  reason: "QUOTA_EXHAUSTED",
+                  metadata: { quotaResetDelay: "2m30s" },
+                },
+              ],
+            },
+          }),
+        ),
+        reachedModel: false,
+      },
+      now,
+    );
+    expect(jsonQuota).toMatchObject({
+      kind: "usage_limit",
+      code: "QUOTA_EXHAUSTED",
+      resetAt: "2026-11-29T12:02:30.000Z",
+      recoverable: true,
+    });
+    expect(jsonQuota?.message).toContain("Resets in 3m.");
+
+    expect(
+      parseAntigravityResetAt(
+        '{"reason": "QUOTA_EXHAUSTED", "quotaResetTimeStamp": "2026-11-29T14:00:00Z"}',
+        now,
+      ),
+    ).toBe("2026-11-29T14:00:00.000Z");
+    expect(parseAntigravityResetAt('{"retryDelay":"45s"}', now)).toBe("2026-11-29T12:00:45.000Z");
+    expect(parseAntigravityResetAt("quotaResetDelay:4m30sfoo", now)).toBeUndefined();
+    expect(parseAntigravityResetAt('{"quotaResetDelay":"2m30s"}', null)).toBeUndefined();
+    expect(parseAntigravityResetAt('{"quotaResetTimeStamp":"2026-11-29T14:00:00Z"}', null)).toBe(
+      "2026-11-29T14:00:00.000Z",
+    );
+  });
+
+  it("uses reachedModel to distinguish transient edge 404 from unentitled/unknown model 404", async () => {
+    const errorPayload = Buffer.from(
+      "Error 404, Message: Requested entity was not found., Status: NOT_FOUND",
+    );
+
+    expect(
+      evaluateAntigravityTurnOutcome("end_turn", {
+        type: 17,
+        payload: errorPayload,
+        reachedModel: true,
+      }),
+    ).toMatchObject({
+      kind: "provider_error",
+      code: "NOT_FOUND",
+      recoverable: true,
+      transientNotFound: true,
+      brokenSession: false,
+    });
+
+    const unentitled = evaluateAntigravityTurnOutcome("end_turn", {
+      type: 17,
+      payload: errorPayload,
+      reachedModel: false,
+    });
+    expect(unentitled).toMatchObject({
+      kind: "provider_error",
+      code: "NOT_FOUND",
+      recoverable: false,
+      brokenSession: false,
+    });
+    expect(unentitled?.transientNotFound).toBeUndefined();
+
+    // End-to-end verification against native SQLite trajectory steps.
+    const profileDir = mkdtempSync(join(tmpdir(), "wb-agy-404-"));
+    dirs.push(profileDir);
+    const convDir = join(profileDir, "antigravity-acp", "conversations");
+    mkdirSync(convDir, { recursive: true });
+    const dbPath = join(convDir, "sess_404.db");
+    const db = new DatabaseSync(dbPath);
+    db.exec("CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, step_payload BLOB)");
+
+    const checkBeforeModel = await watchAntigravityPromptOutcome(profileDir, "sess_404");
+    db.prepare("INSERT INTO steps (idx, step_type, step_payload) VALUES (?, ?, ?)").run(
+      0,
+      17,
+      errorPayload,
+    );
+    expect(await checkBeforeModel("end_turn")).toMatchObject({
+      recoverable: false,
+      code: "NOT_FOUND",
+    });
+
+    const checkAfterModel = await watchAntigravityPromptOutcome(profileDir, "sess_404");
+    db.prepare("INSERT INTO steps (idx, step_type, step_payload) VALUES (?, ?, ?)").run(
+      1,
+      15,
+      encodePlannerStep(),
+    );
+    db.prepare("INSERT INTO steps (idx, step_type, step_payload) VALUES (?, ?, ?)").run(
+      2,
+      17,
+      errorPayload,
+    );
+    db.close();
+
+    expect(await checkAfterModel("end_turn")).toMatchObject({
+      recoverable: true,
+      transientNotFound: true,
+      code: "NOT_FOUND",
+    });
+  });
+
+  it("decodes protobuf planner_response tool calls safely and rejects malformed wire payloads", () => {
+    expect(antigravityPlannerStepHasToolCalls(encodePlannerStep({ withToolCalls: false }))).toBe(
+      false,
+    );
+    expect(antigravityPlannerStepHasToolCalls(encodePlannerStep({ withToolCalls: true }))).toBe(
+      true,
+    );
+    expect(
+      antigravityPlannerStepHasToolCalls(
+        encodePlannerStep({ withToolCalls: true, splitMerge: true }),
+      ),
+    ).toBe(true);
+    // Missing planner_response field 20.
+    expect(
+      antigravityPlannerStepHasToolCalls(encodeLengthDelimited(5, Buffer.from("metadata"))),
+    ).toBeUndefined();
+    // Truncated varint, truncated length-delimited field, and unsupported wire type 3.
+    expect(antigravityPlannerStepHasToolCalls(Uint8Array.from([0x80]))).toBeUndefined();
+    expect(
+      antigravityPlannerStepHasToolCalls(Uint8Array.from([0xa2, 0x01, 0x05, 0x01])),
+    ).toBeUndefined();
+    expect(antigravityPlannerStepHasToolCalls(Uint8Array.from([0x0b]))).toBeUndefined();
+  });
+
+  it("detects silent completed prompts only for retired DONE planner responses without tool calls", async () => {
+    const profileDir = mkdtempSync(join(tmpdir(), "wb-agy-planner-final-"));
+    dirs.push(profileDir);
+    const convDir = join(profileDir, "antigravity-acp", "conversations");
+    mkdirSync(convDir, { recursive: true });
+    const dbPath = join(convDir, "sess_final.db");
+    const db = new DatabaseSync(dbPath);
+    db.exec(
+      "CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, step_format INTEGER, step_payload BLOB)",
+    );
+
+    // 1. DONE binary protobuf planner response without tool calls -> "completed" when retired, undefined otherwise.
+    const checkFinal = await watchAntigravityPromptOutcome(profileDir, "sess_final");
+    db.prepare(
+      "INSERT INTO steps (idx, step_type, status, step_format, step_payload) VALUES (?, ?, ?, ?, ?)",
+    ).run(0, 15, 3, 0, encodePlannerStep({ withToolCalls: false }));
+    expect(await checkFinal("end_turn")).toBeUndefined();
+    expect(await checkFinal("end_turn", { retired: true })).toBe("completed");
+
+    // 2. DONE planner response WITH tool calls -> not final (still waiting on tools).
+    const checkWithTools = await watchAntigravityPromptOutcome(profileDir, "sess_final");
+    db.prepare(
+      "INSERT INTO steps (idx, step_type, status, step_format, step_payload) VALUES (?, ?, ?, ?, ?)",
+    ).run(1, 15, 3, 0, encodePlannerStep({ withToolCalls: true }));
+    expect(await checkWithTools("end_turn", { retired: true })).toBeUndefined();
+
+    // 3. In-progress planner response (status != 3) -> not final.
+    const checkRunning = await watchAntigravityPromptOutcome(profileDir, "sess_final");
+    db.prepare(
+      "INSERT INTO steps (idx, step_type, status, step_format, step_payload) VALUES (?, ?, ?, ?, ?)",
+    ).run(2, 15, 2, 0, encodePlannerStep({ withToolCalls: false }));
+    expect(await checkRunning("end_turn", { retired: true })).toBeUndefined();
+
+    // 4. Non-protobuf step_format (!= 0) -> not proven final.
+    const checkNonProto = await watchAntigravityPromptOutcome(profileDir, "sess_final");
+    db.prepare(
+      "INSERT INTO steps (idx, step_type, status, step_format, step_payload) VALUES (?, ?, ?, ?, ?)",
+    ).run(3, 15, 3, 1, Buffer.from("{}"));
+    expect(await checkNonProto("end_turn", { retired: true })).toBeUndefined();
+
+    // 5. Retired check on an error step omits relative quotaResetDelay but preserves absolute quotaResetTimeStamp.
+    const checkRelErr = await watchAntigravityPromptOutcome(profileDir, "sess_final");
+    db.prepare(
+      "INSERT INTO steps (idx, step_type, status, step_format, step_payload) VALUES (?, ?, ?, ?, ?)",
+    ).run(
+      4,
+      17,
+      3,
+      0,
+      Buffer.from(
+        'Error 429, Message: Quota exhausted., Status: RESOURCE_EXHAUSTED {"reason":"QUOTA_EXHAUSTED","quotaResetDelay":"5m"}',
+      ),
+    );
+    const relOutcome = await checkRelErr("end_turn", { retired: true });
+    expect(relOutcome).toMatchObject({ kind: "usage_limit", code: "RESOURCE_EXHAUSTED" });
+    expect(typeof relOutcome === "object" && relOutcome?.resetAt).toBeUndefined();
+
+    const checkAbsErr = await watchAntigravityPromptOutcome(profileDir, "sess_final");
+    db.prepare(
+      "INSERT INTO steps (idx, step_type, status, step_format, step_payload) VALUES (?, ?, ?, ?, ?)",
+    ).run(
+      5,
+      17,
+      3,
+      0,
+      Buffer.from(
+        'Error 429, Message: Quota exhausted., Status: RESOURCE_EXHAUSTED {"reason":"QUOTA_EXHAUSTED","quotaResetTimeStamp":"2026-11-29T15:30:00Z"}',
+      ),
+    );
+    expect(await checkAbsErr("end_turn", { retired: true })).toMatchObject({
+      kind: "usage_limit",
+      resetAt: "2026-11-29T15:30:00.000Z",
+    });
+    db.close();
+
+    // 6. Older schema with status column but no step_format column still detects DONE planner response.
+    const legacyDbPath = join(convDir, "sess_legacy.db");
+    const legacyDb = new DatabaseSync(legacyDbPath);
+    legacyDb.exec(
+      "CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, step_payload BLOB)",
+    );
+    const checkLegacy = await watchAntigravityPromptOutcome(profileDir, "sess_legacy");
+    legacyDb
+      .prepare("INSERT INTO steps (idx, step_type, status, step_payload) VALUES (?, ?, ?, ?)")
+      .run(0, 15, 3, Buffer.from("plain"));
+    legacyDb.close();
+    expect(await checkLegacy("end_turn", { retired: true })).toBe("completed");
   });
 });

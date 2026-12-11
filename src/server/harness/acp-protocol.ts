@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
-import { normalizeModelImageMime, sanitizeUsage } from "./driver.js";
+import { imageMimeTypeFromBytes, normalizeModelImageMime, sanitizeUsage } from "./driver.js";
 import type { HarnessAttachment, HarnessEvent, HarnessMcpServerSpec } from "./driver.js";
 import { AcpRpcError, acpRecord } from "./json-rpc-stdio.js";
 
@@ -74,8 +74,10 @@ export function isUnsupportedAcpOption(error: unknown): boolean {
 export async function acpAttachmentBlock(attachment: HarnessAttachment): Promise<AcpObject> {
   const imageMime = normalizeModelImageMime(attachment.mime);
   if (imageMime) {
-    const data = await readFile(attachment.path, "base64");
-    return { type: "image", mimeType: imageMime, data };
+    const bytes = await readFile(attachment.path);
+    const sniffed = imageMimeTypeFromBytes(bytes);
+    const mimeType = (sniffed ? normalizeModelImageMime(sniffed) : undefined) ?? imageMime;
+    return { type: "image", mimeType, data: bytes.toString("base64") };
   }
   return {
     type: "resource_link",
