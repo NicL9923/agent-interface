@@ -23,27 +23,29 @@ export const USAGE_REFRESH_MS = 15_000;
 /** Answers nobody has asked for in this long are dropped, so removed assistants and replaced credentials do not pile up. */
 export const USAGE_FORGET_MS = 10 * 60_000;
 /**
- * A good read stands in for failed ones only until it is this old. Every way a probe fails looks the
- * same here, a signed-out login included, so past this the failure shows instead of old numbers.
+ * A good read stands in for failed ones only until reads have been failing this long. Every way a probe
+ * fails looks the same here, a signed-out login included, so past this the failure shows instead of old
+ * numbers. It counts from the first failure, not from the good read, so one blip after an idle stretch
+ * or a restart keeps the old numbers.
  */
 export const USAGE_HELD_MS = 5 * 60_000;
 
+type Reading<T> = { value: T; refreshing: boolean };
+
 type Entry<T> = {
-  pending?: Promise<T>;
+  pending?: Promise<Reading<T>>;
   value?: T;
-  /** When a load settled on `value`. */
-  valueAt?: number;
   settledAt?: number;
   lifetime?: number;
-  /** `value` is an older good answer kept over a failed load, until the retry after `lifetime`. */
-  held?: boolean;
+  /** Preserve the most recent failure so the hold can expire inside the retry window. */
+  held?: { since: number; failure: T };
 };
 
 /**
  * Remembers loads by key. A load still running is always shared, however long it takes; a settled answer
  * is fresh for its own lifetime, counted from when it settled. A failed load is forgotten. A load that
  * settles on an answer `failed` rejects keeps the older good answer for the failed answer's lifetime,
- * reported as `refreshing` until a later load replaces it or the good answer is USAGE_HELD_MS old.
+ * reported as `refreshing` until a later load replaces it or loads have failed for USAGE_HELD_MS.
  *
  * `seed` supplies an answer kept elsewhere, such as the database, for a key this has not loaded since it
  * started, and `settled` hears each answer a load settles on, to keep it there.
@@ -69,24 +71,29 @@ class Kept<T> {
     load: () => Promise<T>,
     lifetime: (value: T) => number = () => USAGE_KEPT_MS,
     stale: (value: T) => boolean = () => false,
-  ): Promise<{ value: T; refreshing: boolean }> {
+  ): Promise<Reading<T>> {
     let entry = this.entries.get(key);
     if (!entry && this.keep.seed) {
       const seeded = this.keep.seed(key);
       if (seeded) {
-        entry = { ...seeded, valueAt: seeded.settledAt, lifetime: lifetime(seeded.value) };
+        entry = { ...seeded, lifetime: lifetime(seeded.value) };
         this.entries.set(key, entry);
       }
     }
+    const now = this.now();
+    const held = entry?.held;
+    const expired = held && now - held.since >= USAGE_HELD_MS;
     if (
       entry?.settledAt !== undefined &&
-      this.now() - entry.settledAt < Math.min(maxAge, entry.lifetime!)
-    )
-      return { value: entry.value!, refreshing: entry.held === true };
+      now - entry.settledAt < Math.min(maxAge, entry.lifetime!)
+    ) {
+      if (expired) return { value: held.failure, refreshing: false };
+      return { value: entry.value!, refreshing: Boolean(entry.held) };
+    }
     const pending = entry?.pending ?? this.start(key, entry, load, lifetime);
-    if (entry?.value !== undefined && stale(entry.value))
+    if (!expired && entry?.value !== undefined && stale(entry.value))
       return { value: entry.value, refreshing: true };
-    return { value: await pending, refreshing: false };
+    return pending;
   }
   private start(
     key: string,
@@ -94,39 +101,42 @@ class Kept<T> {
     load: () => Promise<T>,
     lifetime: (value: T) => number,
   ) {
-    const pending = load();
+    const pending: Promise<Reading<T>> = load().then((value) => {
+      const current = this.entries.get(key);
+      if (current?.pending !== pending) return { value, refreshing: false };
+      const settledAt = this.now();
+      const { failed } = this.keep;
+      const kept = current.value;
+      const heldSince = current.held?.since ?? settledAt;
+      if (
+        failed?.(value) &&
+        kept !== undefined &&
+        !failed(kept) &&
+        settledAt - heldSince < USAGE_HELD_MS
+      ) {
+        // A failed read does not replace a recent good one; retry once the failed read's lifetime passes.
+        this.entries.set(key, {
+          value: kept,
+          settledAt,
+          lifetime: lifetime(value),
+          held: { since: heldSince, failure: value },
+        });
+        return { value: kept, refreshing: true };
+      }
+      this.entries.set(key, { value, settledAt, lifetime: lifetime(value) });
+      this.keep.settled?.(key, value, settledAt);
+      return { value, refreshing: false };
+    });
+    // Background readers can return the stale answer without awaiting this load.
+    void pending.catch(() => {
+      if (this.entries.get(key)?.pending === pending) this.entries.delete(key);
+    });
     // The older answer stays, for stale reads while this runs.
-    this.entries.set(key, { pending, value: entry?.value, valueAt: entry?.valueAt });
-    pending.then(
-      (value) => {
-        const current = this.entries.get(key);
-        if (current?.pending !== pending) return;
-        const settledAt = this.now();
-        const { failed } = this.keep;
-        const { value: kept, valueAt } = current;
-        if (
-          failed?.(value) &&
-          kept !== undefined &&
-          !failed(kept) &&
-          settledAt - valueAt! < USAGE_HELD_MS
-        ) {
-          // A failed read does not replace a recent good one; retry once the failed read's lifetime passes.
-          this.entries.set(key, {
-            value: kept,
-            valueAt,
-            settledAt,
-            lifetime: lifetime(value),
-            held: true,
-          });
-          return;
-        }
-        this.entries.set(key, { value, valueAt: settledAt, settledAt, lifetime: lifetime(value) });
-        this.keep.settled?.(key, value, settledAt);
-      },
-      () => {
-        if (this.entries.get(key)?.pending === pending) this.entries.delete(key);
-      },
-    );
+    this.entries.set(key, {
+      pending,
+      value: entry?.value,
+      ...(entry?.held ? { held: entry.held } : {}),
+    });
     return pending;
   }
   prune() {

@@ -61,6 +61,14 @@ import XCTest
     let (top, bottom) = band()
     XCTAssertTrue(element.canTap && element.frame.minY >= top && element.frame.maxY <= bottom, "\(element) never showed clear of the bars")
   }
+  /// The shape picker shows one group's tiles at a time, as on the web, so a tile outside the open
+  /// group does not exist until its tab is chosen.
+  private func openShapeGroup(_ app: XCUIApplication, _ label: String) {
+    let tab = app.segmentedControls["avatarShapeGroup"].buttons[label]
+    reveal(app, tab)
+    tab.tap()
+    XCTAssertTrue(tab.wait(until: "selected == true"), "The \(label) shape group opens")
+  }
   private func waitFor(_ format: String, _ element: XCUIElement, timeout: TimeInterval = 5) {
     expectation(for: NSPredicate(format: format), evaluatedWith: element)
     waitForExpectations(timeout: timeout)
@@ -150,6 +158,7 @@ import XCTest
     XCTAssertFalse(app.buttons["creationNext"].isEnabled)
     let name = app.textFields["Name"]
     name.typeWhenFocused("Barn cat\n")
+    openShapeGroup(app, "Creatures")
     let fox = app.buttons["avatarTile.shape.fox"]
     reveal(app, fox)
     fox.tap()
@@ -167,6 +176,7 @@ import XCTest
     created.tap()
     app.openAssistantSettings("Barn cat")
     app.selectSettingsTab("Profile")
+    // Profile opens on the saved shape's group, so the fox shows without choosing Creatures again.
     let savedFox = app.buttons["avatarTile.shape.fox"]
     reveal(app, savedFox)
     XCTAssertTrue(savedFox.wait(until: "selected == true"), "The look chosen while creating is the saved avatar")

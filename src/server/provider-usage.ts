@@ -1,6 +1,8 @@
 import { execFile, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { chmod, lstat, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { constants as fsConstants } from "node:fs";
+import { mkdir, mkdtemp, open, rm, rmdir, unlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { promisify } from "node:util";
@@ -671,46 +673,95 @@ function buildAntigravityUsageEnv(
   return cleanEnv;
 }
 
-async function stageAntigravityUsageHome(profileDir: string): Promise<string | undefined> {
-  const tokenPath = join(profileDir, "antigravity-acp", "antigravity-oauth-token");
-  const usageHome = join(profileDir, "usage-home");
-  const cliDir = join(usageHome, ".gemini", "antigravity-cli");
-  const destPath = join(cliDir, "antigravity-oauth-token");
-  let tokenBytes: Buffer;
+/**
+ * Hold each directory open and address its children through the open directory's identity.
+ * A later rename or symlink substitution cannot redirect a token read or legacy unlink.
+ * Darwin's /dev/fd does not support child paths, so use its volume/file-ID namespace.
+ */
+async function withProfileDirectory<T>(
+  path: string,
+  action: (dir: string) => Promise<T>,
+): Promise<T> {
+  const dir = await open(
+    path,
+    fsConstants.O_RDONLY | fsConstants.O_DIRECTORY | fsConstants.O_NOFOLLOW,
+  );
   try {
-    const info = await lstat(tokenPath);
-    if (!info.isFile() || info.isSymbolicLink()) {
-      await rm(destPath, { force: true }).catch(() => undefined);
-      return undefined;
+    if (process.platform === "darwin") {
+      const { dev, ino } = await dir.stat({ bigint: true });
+      return await action(`/.vol/${dev}/${ino}`);
     }
-    tokenBytes = await readFile(tokenPath);
-  } catch {
-    await rm(destPath, { force: true }).catch(() => undefined);
-    return undefined;
+    return await action(`/proc/self/fd/${dir.fd}`);
+  } finally {
+    await dir.close();
   }
-  // Create each staged directory one level at a time and refuse a symlink at any level, so the
-  // token can only land inside the profile.
-  let current = profileDir;
-  for (const part of ["usage-home", ".gemini", "antigravity-cli"]) {
-    current = join(current, part);
-    await mkdir(current, { mode: 0o700 }).catch((error: NodeJS.ErrnoException) => {
-      if (error.code !== "EEXIST") throw error;
+}
+
+const AGY_TOKEN = "antigravity-oauth-token";
+
+async function readUsageToken(profileDir: string): Promise<Buffer | undefined> {
+  return withProfileDirectory(join(profileDir, "antigravity-acp"), async (dir) => {
+    const token = await open(
+      join(dir, AGY_TOKEN),
+      fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK,
+    );
+    try {
+      const info = await token.stat();
+      if (!info.isFile() || info.nlink !== 1) return undefined;
+      return await token.readFile();
+    } finally {
+      await token.close();
+    }
+  });
+}
+
+/** Only remove the old token and empty directories. unlink never follows a final symlink. */
+async function removeLegacyUsageHomeToken(profileDir: string): Promise<void> {
+  const levels = ["usage-home", ".gemini", "antigravity-cli"];
+  async function clean(parent: string, depth: number): Promise<void> {
+    const part = levels[depth];
+    if (!part) {
+      await unlink(join(parent, AGY_TOKEN));
+      return;
+    }
+    const path = join(parent, part);
+    await withProfileDirectory(path, (dir) => clean(dir, depth + 1));
+    await rmdir(path);
+  }
+  await clean(profileDir, 0);
+}
+
+interface StagedUsageHome {
+  home: string;
+  dispose(): Promise<void>;
+}
+
+/**
+ * Copies the account's ACP token into a fresh private HOME for one `agy usage` run. The home is a
+ * new 0700 `mkdtemp` directory outside the profile and is deleted after the run, so nothing an
+ * agent can write in the profile decides where the token lands, and no copy stays at rest.
+ */
+async function stageAntigravityUsageHome(profileDir: string): Promise<StagedUsageHome | undefined> {
+  const tokenBytes = await withProfileDirectory(profileDir, async (root) => {
+    // Missing legacy paths and non-empty directories are normal.
+    await removeLegacyUsageHomeToken(root).catch(() => undefined);
+    return readUsageToken(root);
+  });
+  if (!tokenBytes) return undefined;
+  const home = await mkdtemp(join(tmpdir(), "agy-usage-"));
+  const dispose = () => rm(home, { recursive: true, force: true }).catch(() => undefined);
+  try {
+    const cliDir = join(home, ".gemini", "antigravity-cli");
+    await mkdir(cliDir, { recursive: true, mode: 0o700 });
+    await writeFile(join(cliDir, AGY_TOKEN), tokenBytes, {
+      mode: 0o600,
+      flag: "wx",
     });
-    if (!(await lstat(current)).isDirectory()) {
-      throw new Error(`Refusing to stage the Antigravity token through ${current}`);
-    }
-  }
-  await chmod(cliDir, 0o700).catch(() => undefined);
-  const tmpPath = `${destPath}.${randomUUID()}.tmp`;
-  try {
-    await writeFile(tmpPath, tokenBytes, { mode: 0o600, flag: "wx" });
-    await chmod(tmpPath, 0o600).catch(() => undefined);
-    await rename(tmpPath, destPath);
   } catch (error) {
-    await rm(tmpPath, { force: true }).catch(() => undefined);
+    await dispose();
     throw error;
   }
-  return usageHome;
+  return { home, dispose };
 }
 
 function classifyAntigravityStderr(
@@ -744,15 +795,36 @@ async function probeAntigravityUsage(
   options?: { now?: () => number; agyCommand?: string; isolatedProfile?: boolean },
 ): Promise<ProviderUsageProbeResult> {
   const now = options?.now ?? Date.now;
-  let usageHome: string | undefined;
+  let staged: StagedUsageHome | undefined;
   try {
-    usageHome = await stageAntigravityUsageHome(profileDir);
+    staged = await stageAntigravityUsageHome(profileDir);
   } catch {
-    usageHome = undefined;
+    staged = undefined;
   }
+  try {
+    return await runAntigravityUsageProbe(profileDir, baseEnv, timeoutMs, staged?.home, {
+      now,
+      ...(options?.agyCommand !== undefined ? { agyCommand: options.agyCommand } : {}),
+      ...(options?.isolatedProfile !== undefined
+        ? { isolatedProfile: options.isolatedProfile }
+        : {}),
+    });
+  } finally {
+    await staged?.dispose();
+  }
+}
+
+async function runAntigravityUsageProbe(
+  profileDir: string,
+  baseEnv: NodeJS.ProcessEnv,
+  timeoutMs: number,
+  usageHome: string | undefined,
+  options: { now: () => number; agyCommand?: string; isolatedProfile?: boolean },
+): Promise<ProviderUsageProbeResult> {
+  const now = options.now;
   // Never fall back to the server's real HOME for an isolated GEMINI_HOME account, or host
   // credentials/Keychain quotas would bleed onto another account's card.
-  if (options?.isolatedProfile && !usageHome) {
+  if (options.isolatedProfile && !usageHome) {
     return (
       antigravityQuotaHitResult(profileDir, now()) ?? {
         windows: [],
@@ -761,7 +833,7 @@ async function probeAntigravityUsage(
     );
   }
   const cleanEnv = buildAntigravityUsageEnv(baseEnv, usageHome);
-  const command = options?.agyCommand ?? "agy";
+  const command = options.agyCommand ?? "agy";
   try {
     const { stdout, stderr } = await execFileAsync(command, ["usage", "--json"], {
       env: cleanEnv,

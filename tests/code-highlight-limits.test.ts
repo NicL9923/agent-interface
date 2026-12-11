@@ -20,6 +20,15 @@ const text = (html: string) =>
     .replace(/&#x27;/g, "'")
     .replace(/&amp;/g, "&");
 
+// The escaping highlight() gives plain pieces.
+const escaped = (value: string) =>
+  value
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#x27;");
+
 describe("highlighting hostile code", () => {
   // Each took from 1 s to past a minute before blocks were highlighted in bounded pieces; after,
   // each stops near the 150 ms budget. The bound leaves room for a loaded machine.
@@ -83,8 +92,22 @@ export async function loadUser(id: string, options: { fresh?: boolean } = {}) {
     const [first, ...rest] = highlightPieces(code);
     expect(rest.length).toBeGreaterThan(1);
     expect(html.startsWith('<span class="hljs-keyword">const</span> spent')).toBe(true);
-    expect(html.slice(html.length - rest.at(-1)!.text.length)).toBe(rest.at(-1)!.text);
     expect(first.plain).toBe(false);
+    // Every piece after the first is plain escaped text: no keyword in them got a span.
+    expect(html.endsWith("\n" + escaped(rest.map((piece) => piece.text).join("\n")))).toBe(true);
+  });
+
+  it("stops joining a piece that ends inside a string once the time budget is spent", () => {
+    // The first piece ends inside a docstring, so it would take the next piece with it, but the
+    // clock runs out first: the next piece stays plain rather than being highlighted again.
+    let now = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => (now += 100) - 100);
+    const lead = "x = 1\n".repeat((HIGHLIGHT_LIMITS.CHUNK / 2 - 4) / 6);
+    const code = lead + 'def f():\n    """Summary.\n\n    Longer text.\n    """\n    return "ok"';
+    const html = highlight(code, "python")!;
+    expect(text(html)).toBe(code);
+    const [, ...rest] = highlightPieces(code);
+    expect(html.endsWith("\n" + escaped(rest.map((piece) => piece.text).join("\n")))).toBe(true);
   });
 
   // The first cut is due at the blank or unindented line inside the string or comment. Its
@@ -110,6 +133,20 @@ export async function loadUser(id: string, options: { fresh?: boolean } = {}) {
       "/* One.\n\nTwo.\n*/\nconst a = 1;",
       "\nTwo.",
       '*/</span>\n<span class="hljs-keyword">const</span> a = <span class="hljs-number">1</span>;',
+    ],
+    [
+      "a template literal with a blank line",
+      "typescript",
+      "const s = `one\n\ntwo\n`;\nconst a = 1;",
+      "\ntwo",
+      '`</span>;\n<span class="hljs-keyword">const</span> a = <span class="hljs-number">1</span>;',
+    ],
+    [
+      "a fenced code block in Markdown",
+      "markdown",
+      "```js\nconst a = 1;\n\nconst b = 2;\n```\n# Title",
+      "const a = 1;",
+      '```</span>\n<span class="hljs-section"># Title</span>',
     ],
   ])("keeps %s in one piece when a cut falls inside it", (_, language, tail, inside, expected) => {
     vi.spyOn(performance, "now").mockReturnValue(0);
