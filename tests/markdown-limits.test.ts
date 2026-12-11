@@ -9,6 +9,7 @@ import {
 } from "../src/components/MessageMarkdown";
 import { MAX_NESTING, parseMarkdown } from "../src/components/markdown-parser";
 import { blockHtml } from "../src/components/markdown-render";
+import { quietConsoleErrors } from "./act-guard";
 import { mountRoot } from "./ui-harness";
 
 // KaTeX is a lazily loaded chunk; this stands in for a typesetter that throws on one formula, the
@@ -91,7 +92,7 @@ describe("a message that fails to render", () => {
   it("shows its own text and leaves the other messages rendered", async () => {
     await loadMath();
     const { container, render } = mountRoot();
-    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    const errors = quietConsoleErrors();
     await render(
       createElement(
         "div",
@@ -114,7 +115,7 @@ describe("a message that fails to render", () => {
   it("renders Markdown again once the text changes to something that renders", async () => {
     await loadMath();
     const { container, render } = mountRoot();
-    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    const errors = quietConsoleErrors();
     await render(createElement(StreamingMarkdown, { text: "Live $\\boom$", live: true }));
     errors.mockRestore();
     expect(container.querySelector(".markdown-fallback")?.textContent).toBe("Live $\\boom$");
