@@ -63,7 +63,7 @@ import XCTest
     XCTAssertEqual(String(decoding: try JSONEncoder().encode(MainChoice(botId: "sage")), as: UTF8.self), #"{"botId":"sage"}"#)
   }
 
-  func testReadsHermesIntervalDisplayAndLabelsFrequencies() {
+  func testReadsIntervalSchedulesAndLabelsFrequencies() {
     XCTAssertEqual(MainAssistant.scheduleMinutes("every 120m"), 120)
     XCTAssertEqual(MainAssistant.scheduleMinutes("every 2h"), 120)
     XCTAssertNil(MainAssistant.scheduleMinutes("0 7 * * *"))
@@ -79,8 +79,8 @@ import XCTest
     }
   }
 
-  /// A refusal that comes after the server saved the change carries what it saved, as when Hermes
-  /// hasn't removed a check-in yet; the screen shows that, and the reason still reaches the person.
+  /// A refusal that comes after the server saved the change carries what it saved; the screen shows
+  /// that, and the reason still reaches the person.
   func testARefusalAfterTheServerSavedShowsWhatItSavedAndKeepsTheReason() async throws {
     let server = FakeServer()
     let store = AppStore(); store.api = server.api()

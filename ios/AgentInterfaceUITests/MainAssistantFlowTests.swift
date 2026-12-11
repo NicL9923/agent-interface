@@ -1,7 +1,7 @@
 import XCTest
 
 /// The main assistant on home, in its card and in a chat. Debug fixtures stand in for the server;
-/// they establish native behavior, not Hermes check-in runs or the add-on's hand-off gate.
+/// they establish native behavior, not real check-in runs or hand-offs.
 @MainActor final class MainAssistantFlowTests: XCTestCase {
   override func setUp() { continueAfterFailure = false }
   private func launch(_ main: String, theme: String = "light") -> XCUIApplication {

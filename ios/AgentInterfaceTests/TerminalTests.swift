@@ -60,7 +60,7 @@ import XCTest
     XCTAssertEqual(Coordinator.event(type: "failed", body: ["reason": "invalid_ticket"]), .failed("invalid_ticket"))
     XCTAssertEqual(Coordinator.event(type: "ended", body: [:]), .ended)
     XCTAssertEqual(Coordinator.event(type: "focus", body: [:]), .focus)
-    XCTAssertEqual(Coordinator.event(type: "error", body: ["message": "Hermes is being maintained."]), .error("Hermes is being maintained."))
+    XCTAssertEqual(Coordinator.event(type: "error", body: ["message": "The terminal is being maintained."]), .error("The terminal is being maintained."))
     XCTAssertNil(Coordinator.event(type: "error", body: ["message": 7]), "An error without text has nothing to show")
     XCTAssertNil(Coordinator.event(type: "zoom", body: [:]), "The desktop's messages mean nothing here")
   }

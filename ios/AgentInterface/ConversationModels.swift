@@ -89,7 +89,7 @@ struct Message: Codable, Identifiable, Equatable {
   var toolName: String?
   var toolCall: ToolCall?
   var origin: MessageOrigin?
-  /// The add-on admitted this person's message into the task already running. Nil when unknown.
+  /// The server steered this person's message into the task already running. Nil when unknown.
   var steered: Bool? = nil
   /// A progress line the assistant wrote before using tools, such as "I'll check the forecast first". It is the
   /// assistant talking but never the answer, as the web's `interim`. Nil on every other message.

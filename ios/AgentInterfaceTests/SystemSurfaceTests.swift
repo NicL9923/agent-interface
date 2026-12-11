@@ -170,7 +170,7 @@ import XCTest
     let account = NotificationActions.accountMarker("one")
     let picture = try XCTUnwrap(NotificationSenders.avatarURL(account: account, botId: "kitchen", root: root))
     XCTAssertTrue(FileManager.default.fileExists(atPath: picture.path))
-    // Hermes is down and the server's cached roster lists only Garden.
+    // The runtime is not connected and the roster lists only Garden.
     var down = try bootstrap(connected: false)
     down.bots = down.bots.filter { $0.id == "garden" }
     down.bots[0].activity = .disconnected
@@ -179,7 +179,7 @@ import XCTest
     XCTAssertEqual(WidgetSnapshotStore.read(from: url), written, "The widgets keep Kitchen, with the snapshot's real age")
     XCTAssertEqual(index.calls, [], "Spotlight and Siri's names keep it")
     XCTAssertTrue(FileManager.default.fileExists(atPath: picture.path), "Its notification picture stays")
-    // Hermes answers without Kitchen: that is the word.
+    // A connected roster without Kitchen: that is the word.
     var up = try bootstrap()
     up.bots = up.bots.filter { $0.id == "garden" }
     store.bootstrap = up

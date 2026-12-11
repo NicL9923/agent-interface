@@ -25,7 +25,7 @@ enum EventCopy {
     return String(cut.prefix(max(lastSpace, Int(Double(limit) * 0.6))))
       .trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: ",;:.–·-"))) + "…"
   }
-  /// A routine's name as people know it, without the "[bot:<id>] " owner tag Hermes keeps on it.
+  /// A routine's name as people know it, without the "[bot:<id>] " tag the retired migrator left on routines it imported.
   static func withoutBotTag(_ title: String) -> String {
     title.replacingOccurrences(of: #"^\[bot:[^\]\s]+\]\s*"#, with: "", options: .regularExpression)
   }
@@ -618,7 +618,7 @@ struct MemoryDocument: Decodable, Identifiable {
   func drafts() -> [MemoryDraft] { entries.map(MemoryDraft.init) }
   func isChanged(_ drafts: [MemoryDraft]) -> Bool { drafts.map { MemoryEntry(id: $0.entryId, text: $0.text) } != entries }
 }
-/// A memory entry being edited. A new entry has no Hermes id until it is saved.
+/// A memory entry being edited. A new entry has no server id until it is saved.
 struct MemoryDraft: Identifiable, Equatable {
   var id = UUID().uuidString
   var entryId = ""
@@ -650,7 +650,7 @@ struct MemorySave: Encodable {
 struct MemoryForget: Encodable { var revision: String; var entryId: String }
 struct MemoryForgetRequest: Identifiable { var document: MemoryDocument; var entryId: String; var id: String { document.target + entryId } }
 extension MemoryDocument {
-  /// Hermes counts Unicode scalars and its delimiter. Infer only consistent server overhead.
+  /// The server counts each entry's Unicode scalars with no separator. Infer only consistent server overhead.
   func draftSize(_ items: [MemoryDraft]) -> Int? {
     let texts = items.map { $0.text.trimmingCharacters(in: .whitespacesAndNewlines) }
     let size = texts.reduce(0) { $0 + $1.unicodeScalars.count }
@@ -881,7 +881,7 @@ struct MemoryDrawer: View {
 struct RoutineTemplate: Decodable, Identifiable { var id: String; var name: String; var prompt: String; var schedule: String; var description: String }
 struct SchedulePreview: Decodable {
   var botId: String; var schedule: String; var timezone: String; var nextRuns: [String]; var kind: String
-  /// Full run date and time in the Hermes profile's timezone, which decides when the schedule fires, like the web.
+  /// Full run date and time in the routine's timezone, which decides when the schedule fires, like the web.
   func label(_ run: String, locale: Locale = .current) -> String {
     guard let date = ServerDate.parse(run) else { return run }
     let zone = TimeZone(identifier: timezone)

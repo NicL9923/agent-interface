@@ -9,7 +9,7 @@ extension AppStore {
   }
   func saveOfflineLibrary(immediately: Bool = false) {
     guard !sessionExpired, offlineSavedAt == nil, let bootstrap, let url = offlineURL else { return }
-    // An assistant a cached roster left out keeps its saved chat, and its row for the next launch.
+    // An assistant an unconfirmed roster left out keeps its saved chat, and its row for the next launch.
     let allowed = Set(knownBots.map(\.id))
     let ids = Array(recentChats.filter { allowed.contains($0) }.suffix(OfflineLibrary.maximumChats))
     let chats = conversationCache.filter { ids.contains($0.key) }
@@ -31,7 +31,7 @@ extension AppStore {
     restoredRosterAt = nil
   }
   /// Where the composer records for this assistant. A change ends the recording, so it stays the same for
-  /// one a cached roster left out, and goes when a connected roster says it left.
+  /// one an unconfirmed roster left out, and goes when a connected roster says it left.
   func voiceRecordingURL(botId: String) -> URL? {
     guard !sessionExpired, knownBot(botId) != nil else { return nil }
     let key = "\(scope ?? ""):\(api?.baseURL.absoluteString ?? ""):\(botId)"
@@ -41,7 +41,7 @@ extension AppStore {
     voiceRecordingURLs[key] = (token, url)
     return url
   }
-  /// Where an assistant's recording is kept, listed or not, so one a cached roster left out is still
+  /// Where an assistant's recording is kept, listed or not, so one an unconfirmed roster left out is still
   /// deleted when a connected roster says it left.
   func voiceClipURL(botId: String) -> URL? {
     let name = SHA256.hash(data: Data(botId.utf8)).map { String(format: "%02x", $0) }.joined()

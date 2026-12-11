@@ -258,7 +258,7 @@ import XCTest
     XCTAssertEqual(sending.delivery, SentEcho.Delivery(id: "req", status: .sending))
   }
 
-  func testASteeredSendSaysSoBeforeHermessCopyArrivesAndAnUnknownOneSaysNothing() throws {
+  func testASteeredSendSaysSoBeforeTheServersCopyArrivesAndAnUnknownOneSaysNothing() throws {
     var steered = accepted; steered.steered = true
     let echo = try XCTUnwrap(step(sending, receipt: steered))
     XCTAssertEqual(SentEcho.transcript(conversation(), [echo])?.messages.last?.steered, true)
@@ -268,7 +268,7 @@ import XCTest
     }
   }
 
-  func testAMessageHermesPutIntoTheRunningTurnIsGuidanceLikeASteer() throws {
+  func testAJoinedTurnReceiptIsGuidanceLikeASteer() throws {
     var joined = accepted; joined.turn = "joined"
     let echo = try XCTUnwrap(step(sending, receipt: joined))
     XCTAssertTrue(echo.steered)
@@ -279,7 +279,7 @@ import XCTest
     }
   }
 
-  func testATypedStopPhraseLeavesNoEchoBecauseHermesAdmittedNothing() throws {
+  func testATypedStopPhraseLeavesNoEchoBecauseNothingWasAdmitted() throws {
     var none = accepted; none.turn = "none"
     XCTAssertNil(step(sending, receipt: none), "Accepted, but no copy is coming")
     // Only an accepted receipt can say so; the others leave for their own reasons, as before.
@@ -292,7 +292,7 @@ import XCTest
   }
 
   func testTheReceiptDecodesItsTurnAndAdmittedVersionAndLeavesThemNilWhenAbsent() throws {
-    let full = try JSONDecoder().decode(Receipt.self, from: Data(#"{"requestId":"r","status":"accepted","turn":"none","admittedVersion":"12:3","message":"Hermes ended its voice chat."}"#.utf8))
+    let full = try JSONDecoder().decode(Receipt.self, from: Data(#"{"requestId":"r","status":"accepted","turn":"none","admittedVersion":"12:3","message":"The voice chat ended."}"#.utf8))
     XCTAssertEqual(full.turn, "none"); XCTAssertEqual(full.admittedVersion, "12:3")
     XCTAssertTrue(full.admittedNothing); XCTAssertFalse(full.admitted)
     let older = try JSONDecoder().decode(Receipt.self, from: Data(#"{"requestId":"r","status":"accepted"}"#.utf8))
@@ -320,7 +320,7 @@ import XCTest
     }
   }
 
-  func testStaysAfterAcceptanceUntilHermessCopyArrivesByRequestOrRowID() throws {
+  func testStaysAfterAcceptanceUntilTheServersCopyArrivesByRequestOrRowID() throws {
     let kept = try XCTUnwrap(step(sending, receipt: accepted))
     XCTAssertEqual(kept.status, .accepted)
     XCTAssertEqual(kept.messageId, "row-9")
@@ -422,7 +422,7 @@ import XCTest
     XCTAssertEqual(steps(echoes, state: .done), [])
   }
 
-  func testShowsTheSameWordsSentTwiceUntilHermesHasEach() throws {
+  func testShowsTheSameWordsSentTwiceUntilTheServerHasEach() throws {
     var first = try XCTUnwrap(step(nil, pending: request, sending: true))
     first.status = .accepted
     var second = first

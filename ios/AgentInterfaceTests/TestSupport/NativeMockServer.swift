@@ -15,7 +15,7 @@ final class NativeMockServer: FakeHost, @unchecked Sendable {
     private var delayed: [String: () -> Void] = [:]
     private var currentUser = "one"
     private var messageStatus = 200
-    /// Fields added to an accepted send's receipt, as the add-on's `turn` and a message.
+    /// Fields added to an accepted send's receipt, such as `turn` and a message.
     private var sendReceiptExtras: [String: Any] = [:]
     private var uploadStatus = 200
     private var pushAvailable = true
@@ -28,22 +28,21 @@ final class NativeMockServer: FakeHost, @unchecked Sendable {
     private var bootstrapCode: String?
     private var offline = false
     private var connected = true
-    /// The server could list only its last roster, as after a roster read that failed with the backend connected.
+    /// Rows marked `disconnected` with the runtime connected, as for an assistant whose harness has no driver.
     private var rosterStale = false
     func staleRoster(_ value: Bool = true) { lock.withLock { rosterStale = value } }
     private var conversationStatus = 200
     private var botHidden = false
     private var extraBot = false
     func addFamilyBot() { lock.withLock { extraBot = true } }
-    /// While the backend is down, the server lists its last roster, filtered for this member, with every row
-    /// marked `disconnected`. Without this the down roster is empty, as when the server has none.
+    /// While the runtime is not connected, the server lists the roster, filtered for this member, with every row
+    /// marked `disconnected`. Without this the roster is empty, as from an installation with no assistants.
     private var listedWhileDown = false
     func listWhileDown() { lock.withLock { listedWhileDown = true } }
     /// The roster lists no one, as when this member's last assistant was made private.
     private var noOneListed = false
     func listNoOne(_ value: Bool = true) { lock.withLock { noOneListed = value } }
-    /// Family's owner made it private: it leaves this member's roster. Also what the server's cached roster
-    /// says when that cache missed Family, as after a read a change overtook.
+    /// Family's owner made it private: it leaves this member's roster.
     private var familyHidden = false
     func hideFamilyBot(_ value: Bool = true) { lock.withLock { familyHidden = value } }
     private var assistantsChanged = 0

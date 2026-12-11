@@ -458,7 +458,7 @@ struct ComputerView: View {
     }
   }
   /// The server's status changed. Losing control elsewhere ends it here at once; an unavailable
-  /// status, as when Hermes could not be read, only stops input until the desktop is back.
+  /// status, as when the shared desktop is not configured, only stops input until the desktop is back.
   func statusChanged(_ status: ComputerStatus?) {
     guard let status else { return }
     unavailable = !status.available
@@ -620,13 +620,13 @@ final class WeakScriptHandler: NSObject, WKScriptMessageHandler {
 #endif
 
 /// An assistant asking a person to take over the household computer. Its reason and the step it
-/// asks for are the assistant's own words. Hermes settles it when the person hands back.
+/// asks for are the assistant's own words. The server settles it when the person hands back.
 struct ComputerHandoff: Codable, Equatable {
   var epoch: String
   var sessionId: String
   var reason: String
   var whatToDo: String
-  /// Tools that act on the household computer, across Hermes and native MCP prefixes.
+  /// Tools that act on the household computer, under any harness's MCP prefix.
   static func usesComputer(_ tool: String?) -> Bool {
     guard let tool else { return false }
     return tool.range(of: #"(?:^|[:/._-])(?:computer|browser)_"#, options: [.regularExpression, .caseInsensitive]) != nil

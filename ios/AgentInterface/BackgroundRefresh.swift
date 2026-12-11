@@ -107,8 +107,8 @@ import WidgetKit
     let startEpoch = CriticalAlarmManager.shared.currentEpoch
     do {
       let bootstrap: Bootstrap = try await api.get("/bootstrap?roster=lean")
-      // An outage, or a roster from the server's cache, keeps the last good snapshot, as the open app does:
-      // a cached roster can be stale either way.
+      // An outage, or an unconfirmed roster (`servedFromCache`), keeps the last good snapshot, as the open
+      // app does.
       guard !Task.isCancelled, !bootstrap.servedFromCache else { return false }
       // Signed out or into another account while this read was out: it is not theirs to show.
       guard let current = client(), current.baseURL == api.baseURL, current.token == token else { return false }

@@ -21,7 +21,7 @@ import XCTest
     let page = try JSONDecoder().decode(RoutineRunPage.self, from: Data(json.utf8))
     XCTAssertEqual(page.runs.map(\.status), [.succeeded, .failed, .unknown, .unknown])
     XCTAssertEqual(page.unavailable, ["broken"])
-    XCTAssertNotNil(RoutineRunRules.time(page.runs[0]), "Hermes's microsecond timestamps parse")
+    XCTAssertNotNil(RoutineRunRules.time(page.runs[0]), "Microsecond timestamps with an offset parse")
     XCTAssertEqual(RoutineRunRules.label(page.runs[0]), "Finished, not delivered")
     XCTAssertTrue(RoutineRunRules.flagged(page.runs[0]))
     XCTAssertEqual(RoutineRunRules.label(page.runs[1]), "Failed")

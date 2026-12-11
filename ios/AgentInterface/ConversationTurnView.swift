@@ -1,7 +1,7 @@
 import CryptoKit
 import SwiftUI
 
-/// Whether Hermes is reachable, for rows that show "Last seen running".
+/// Whether the server is reachable, for rows that show "Last seen running".
 private struct TranscriptConnectedKey: EnvironmentKey { static let defaultValue = true }
 /// The open assistant's name, for agent exchanges. An environment value, so a roster change that
 /// keeps the name renders no message again.

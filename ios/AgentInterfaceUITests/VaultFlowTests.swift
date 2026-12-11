@@ -78,7 +78,7 @@ import XCTest
     capture(app, name: "Native secure login request")
     XCTAssertTrue(app.staticTexts["secure.replyHint"].exists, "The card says a message replaces the request")
     app.buttons["secure.submit"].tap()
-    // The outcome stays as one line after Hermes moves on to the next request.
+    // The outcome stays as one line after the server moves on to the next request.
     XCTAssertTrue(app.descendants(matching: .any)["settledReceipt"].waitForExistence(timeout: 5), app.debugDescription)
     XCTAssertTrue(app.secureTextFields["secure.value"].waitForExistence(timeout: 5))
     XCTAssertTrue(app.staticTexts["Enter the fixture verification code."].waitForExistence(timeout: 5))

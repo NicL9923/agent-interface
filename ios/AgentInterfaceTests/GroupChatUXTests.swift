@@ -1,7 +1,7 @@
 import XCTest
 @testable import AgentInterface
 
-/// Group chat rules behind the room's feel: thread counts read once per update, the members Hermes reports,
+/// Group chat rules behind the room's feel: thread counts read once per update, the members the server reports,
 /// the optimistic send, opening a long room at its latest messages, following the end, and the paused draft save.
 @MainActor final class GroupChatUXTests: XCTestCase {
   private let room = GroupRoom(room_id: "room-1", name: "Supper", members: [
@@ -51,7 +51,7 @@ import XCTest
 
   // MARK: Live members
 
-  func testRoomNamesAndSuggestsTheMembersHermesReportsNotTheOnesHomeListed() throws {
+  func testRoomNamesAndSuggestsTheMembersTheServerReportsNotTheOnesHomeListed() throws {
     let newcomer = GroupMember(member_id: "cook", profile: "cook", handle: "kitchen", display_name: "Kitchen companion")
     let live = GroupState(room: GroupRoom(room_id: "room-1", name: "Supper", members: room.members + [newcomer]), driver_status: nil)
     XCTAssertEqual(GroupConversationView.members(nil, room: room), room.members, "Home's list stands in until the first read")

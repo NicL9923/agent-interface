@@ -316,7 +316,7 @@ final class ChatBubblesTests: XCTestCase {
       (try groupEvent("member", "message.user", mixed, who: #""sender":{"id":"two","name":"Second test member"}"#), false),
       (try groupEvent("bot", "message.member", mixed, who: #""actor":{"kind":"member","id":"kitchen"}"#), false),
       (try groupEvent("routine", "message.user", mixed, who: #""actor":{"kind":"user","id":"cron:job","display_name":"[bot:ranch] Morning brief"}"#), false),
-      // A message a native Hermes client wrote names its author only as the actor.
+      // A message with no sender names its author only as the actor.
       (try groupEvent("native", "message.user", mixed, who: #""actor":{"kind":"user","id":"me"}"#), true),
     ]
     for (event, own) in rows {

@@ -318,7 +318,8 @@ struct T3Thread: Equatable, Identifiable {
       return text
     }
   }
-  /// T3 Code's answer inside Hermes's or MCP's wrapping: the first object that names a thread, at most three layers down.
+  /// T3 Code's answer inside a `result`, `structuredContent` or MCP text-block wrapping: the first object
+  /// that names a thread, at most three layers down.
   private static func answer(_ text: String?) -> [String: Any]? {
     answerValue(json(text), depth: 0)
   }
@@ -634,7 +635,7 @@ struct EmailDraftCardView: View {
 /// when the copy that owns the checking request learns the server refused it outright, and at the
 /// same point a record that only knows the answers went elsewhere never replaces one that holds them.
 enum FormRecords {
-  // A Hermes restart turns an accepted request into an interrupted one and never the reverse.
+  // A server restart turns an accepted request into an interrupted one and never the reverse.
   private static let progress = ["editing": 0, "checking": 1, "sent": 2, "interrupted": 3]
   /// A mounted copy may miss a delayed acceptance in storage. Restore the same attempt's known
   /// answers before editing again, treating the mounted copy as stale even if it knew answers.
@@ -709,7 +710,7 @@ struct FormReplyCardView: View {
   @State private var bot: String?
   private static let refused = "The server didn't take your answers."
   private static let unconfirmed = "The server hasn't confirmed your answers yet. They're being checked and won't be sent twice."
-  /// Attempts checked on open; each one past the first exists only because Hermes refused the one before.
+  /// Attempts checked on open; each one past the first exists only because the server refused the one before.
   private static let lookupLimit = 100
 
   private var botId: String { bot ?? store?.selectedBotId ?? "" }
@@ -957,7 +958,7 @@ struct FormReplyCardView: View {
         elsewhere = true; pending = Pending(id: from.id, attempt: from.attempt, answers: from.answers, elsewhere: true); status = .checking
         save(SavedFormReply(attempt: from.attempt, answers: from.answers, state: "checking", requestId: from.id, elsewhere: true))
       } else if let failure = failure as? APIError, (400..<500).contains(failure.status) {
-        // Refused before Hermes saw it, so this attempt's ID is still free.
+        // Refused outright by the server, so this attempt's ID is still free.
         status = .editing; error = failure.message.isEmpty ? Self.refused : failure.message
         save(SavedFormReply(attempt: from.attempt, answers: from.answers, state: "editing"), owns: from.id)
       } else {

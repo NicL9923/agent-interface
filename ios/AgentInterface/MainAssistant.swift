@@ -41,7 +41,7 @@ enum MainAssistant {
     return "Visible to the whole household because it has no recorded owner."
   }
   static func frequencyLabel(_ hours: Int) -> String { hours == 1 ? "Every hour" : "Every \(hours) hours" }
-  /// Minutes between runs from Hermes's display, "every 120m", or nil for any other schedule.
+  /// Minutes between runs from an interval schedule, such as the check-in's "every 2h", or nil for any other schedule.
   static func scheduleMinutes(_ schedule: String) -> Int? {
     let pattern = /^(?:every\s+)?(\d+)\s*(m|min|minutes?|h|hr|hours?)$/.ignoresCase()
     guard let match = schedule.trimmingCharacters(in: .whitespaces).wholeMatch(of: pattern), let count = Int(match.1) else { return nil }
@@ -83,8 +83,8 @@ extension AppStore {
     let saved: Preferences = try await applyingSaved(currentGeneration) { try await savingPreferences { try await api.write("/preferences/main", MainChoice(botId: botId), method: "PUT") } }
     if currentGeneration == generation { bootstrap?.preferences = saved }
   }
-  /// Applies the preferences a failed request reports the server saved first, as when Hermes hasn't
-  /// removed a check-in yet, so the screen shows what was saved beside the error. True when it did.
+  /// Applies the preferences a failed request reports the server saved first (`HttpError.preferences`),
+  /// so the screen shows what was saved beside the error. True when it did.
   @discardableResult func applySavedPreferences(from error: Error, generation expected: UUID? = nil) -> Bool {
     struct Saved: Decodable { var preferences: Preferences }
     guard let body = (error as? APIError)?.body, let saved = try? JSONDecoder().decode(Saved.self, from: body),

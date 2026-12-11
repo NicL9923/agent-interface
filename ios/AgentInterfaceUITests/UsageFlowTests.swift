@@ -1,7 +1,7 @@
 import XCTest
 
 /// The profile menu on home and the Usage sheet it opens. Debug fixtures stand in for the server
-/// and Hermes; they establish native behavior, not a provider's real limits.
+/// and its harnesses; they establish native behavior, not a provider's real limits.
 @MainActor final class UsageFlowTests: XCTestCase {
   override func setUp() { continueAfterFailure = false }
   private func launch(dark: Bool = false) -> XCUIApplication {

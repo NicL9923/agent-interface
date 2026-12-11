@@ -372,7 +372,7 @@ struct Bot: Codable, Identifiable, Equatable {
   var modelName: String? = nil
   var provider: String?
   var enabledMcpServers: [String]?
-  /// Every MCP server configured for the profile, enabled or not. Only the detail read sends it; older servers omit it.
+  /// Every MCP server configured for the assistant, enabled or not. Only the detail read sends it; older servers omit it.
   var availableMcpServers: [String]? = nil
   var shared: Bool
   var ownerId: String?
@@ -502,9 +502,9 @@ struct Bootstrap: Codable, Equatable {
 }
 
 extension Bootstrap {
-  /// Whether `bots` is not a fresh live roster: rows marked `disconnected` are the server's cache,
-  /// which can be stale in either direction. An assistant such a roster leaves out has not been
-  /// shown to leave. Read on the lean roster only: a full roster's detail rows are not marked.
+  /// Whether `bots` is unconfirmed: the runtime is not connected, or a row is `disconnected` because the
+  /// server is closing or that assistant's harness has no driver. An assistant such a roster leaves out
+  /// has not been shown to leave. Read on the lean roster only: a full roster's detail rows are not marked.
   var servedFromCache: Bool {
     !connection.connected || bots.contains { $0.activity == .disconnected }
   }

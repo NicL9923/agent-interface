@@ -9,7 +9,7 @@ struct OfflineLibrary: Codable {
   var conversations: [String: Conversation]
   var selected: String?
   var capturedAt: [String: Date]
-  /// Assistants a cached roster left out, on their last rows (`AppStore.unconfirmedDepartures`), so a
+  /// Assistants an unconfirmed roster left out, on their last rows (`AppStore.unconfirmedDepartures`), so a
   /// launch keeps their chats until a connected roster says they left. A library from before omits it.
   var departed: [String: Bot]?
   init(savedAt: Date, bootstrap: Bootstrap, conversations: [String: Conversation], selected: String? = nil,

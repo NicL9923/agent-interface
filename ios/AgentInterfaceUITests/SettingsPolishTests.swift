@@ -1,7 +1,7 @@
 import XCTest
 
-/// Settings' home sections and follow lists, the two-step New assistant flow, and Hermes release
-/// dates, against the Debug-only transport. Set AGENT_INTERFACE_SCREENSHOT_DIR to keep PNGs.
+/// Settings' home sections and follow lists, the two-step New assistant flow, and Settings saves,
+/// against the Debug-only transport. Set AGENT_INTERFACE_SCREENSHOT_DIR to keep PNGs.
 @MainActor final class SettingsPolishTests: XCTestCase {
   override func setUp() async throws { continueAfterFailure = false }
   private func launch(_ switches: [String] = [], presentation: String? = nil, values: [String: String] = [:]) -> XCUIApplication {

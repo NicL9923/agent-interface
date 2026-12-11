@@ -16,10 +16,10 @@ enum HomeConnectionStatus: Equatable {
 extension AppStore {
   /// A saved sign-in whose first household read has not finished: the web's "Connecting to your household" screen.
   var connectingToHousehold: Bool { api?.token != nil && bootstrap == nil && !sessionExpired }
-  /// The web's `connectionLost`: Hermes or the app cannot be reached, or the device is offline.
+  /// The web's `connectionLost`: the app cannot be reached, its runtime is not connected, or the device is offline.
   /// An expired sign-in is a different state with its own prompt.
   func connectionLost(offline: Bool) -> Bool { offline || (!connected && !sessionExpired) }
-  /// The household as a whole: Hermes and the app answer and the sign-in holds. Unlike
+  /// The household as a whole: the app answers, its runtime is connected and the sign-in holds. Unlike
   /// `connected`, a chat still showing its saved copy does not count, so home goes live as
   /// soon as the roster does, even when the last chat opened has not been reopened yet.
   var householdConnected: Bool { bootstrap?.connection.connected == true && !appUnavailable && !sessionExpired }
@@ -224,7 +224,7 @@ struct HermesConnectionPanel: View {
   }
 }
 
-/// The detail pane when there are no assistants: the setup panel while Hermes is out of reach,
+/// The detail pane when there are no assistants: the setup panel while the connection is lost,
 /// otherwise the web's empty home.
 struct HomeEmptyDetail: View {
   var create: () -> Void

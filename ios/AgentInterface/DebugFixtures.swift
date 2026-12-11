@@ -5,7 +5,7 @@
   import UserNotifications
 
   /// UI test transport only. Shipping Release builds contain no fixture transport.
-  /// Simulator results validate native interaction, not Hermes or APNs execution.
+  /// Simulator results validate native interaction, not the server's harnesses or APNs execution.
   @MainActor enum DebugFixtures {
     /// Direct simulator captures can open a settings page without XCTest navigation.
     static var captureSettingsTab: String? {
@@ -159,7 +159,7 @@
           ]
         }
         if environment["AGENT_INTERFACE_UI_UNKNOWN_SENDER"] == "1" {
-          // A message a native Hermes client wrote carries no sender; this person's own sends name them.
+          // A row saved without a sender, as the retired runtime saved some; this person's own sends name them.
           FixtureProtocol.messages = [
             ["id": "unknown-native", "role": "user", "text": "Fixture note from a native client"],
             ["id": "unknown-native-reply", "role": "assistant", "text": "Noted the native note."],
@@ -179,7 +179,7 @@
              "payload": ["text": "Brisket, if the smoker is free.", "thread_id": "thread-1", "member_id": "kitchen"]],
           ]
           if environment["AGENT_INTERFACE_UI_GROUP_WORKING"] == "1" {
-            // A routine's post, as Hermes writes one for `deliver: room:<id>`.
+            // A routine's post, as the server writes one for `deliver: room:<id>`.
             FixtureProtocol.groupEvents.append(["event_id": "cron-post:1", "seq": 3, "kind": "message.user", "created_at": 1_790_000_120,
               "actor": ["kind": "user", "id": "cron:fixture-job", "display_name": "[bot:ranch] Morning brief"],
               "payload": ["text": "Fixture routine post: the smoker is free Sunday.", "thread_id": "cron-1"]])
@@ -418,7 +418,7 @@
       if !terminalConfirmed && ProcessInfo.processInfo.environment["AGENT_INTERFACE_UI_TERMINAL_CONFIRMED"] != "1" { status["confirmationRequired"] = true }
       return status
     }
-    /// Room settings, from Hermes versions that have them: on with AGENT_INTERFACE_UI_GROUP=1.
+    /// Room settings, which the server always sends: on with AGENT_INTERFACE_UI_GROUP=1.
     nonisolated(unsafe) static var groupContext: [String: Any]? = ProcessInfo.processInfo.environment["AGENT_INTERFACE_UI_GROUP"] == "1"
       ? ["purpose": "", "notes": "", "routing": "everyone", "lead_member_id": ""] : nil
     static var groupState: [String: Any] {
@@ -566,7 +566,7 @@
       Self.lock.lock()
       defer { Self.lock.unlock() }
       let path = request.url!.path
-      // A send that Hermes never answers, so the message stays on its way.
+      // A send that the server never answers, so the message stays on its way.
       if ProcessInfo.processInfo.environment["AGENT_INTERFACE_UI_SEND_HOLD"] == "1", request.httpMethod == "POST", path.hasSuffix("/messages") { return }
       // A connection lost on cue; see `UIConnectionLoss`.
       switch UIConnectionLoss.now {
@@ -574,7 +574,7 @@
         client?.urlProtocol(self, didFailWithError: URLError(UIConnectionLoss.now == .offline ? .notConnectedToInternet : .cannotConnectToHost)); return
       case .chat?, .hermes?:
         guard path.hasSuffix("/conversation") else { break }
-        // What the server answers when one Hermes call times out, or Hermes is gone.
+        // A failed conversation read with code `unreachable`, as the retired runtime's timeouts answered.
         let data = try! JSONSerialization.data(withJSONObject: ["error": "Hermes timed out. Try again.", "code": "unreachable"])
         client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: 502, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: data); client?.urlProtocolDidFinishLoading(self); return
@@ -784,7 +784,7 @@
         if ProcessInfo.processInfo.environment["AGENT_INTERFACE_UI_OUTAGE"] == "1" {
           status = 503; object = ["error": "Fixture: the app server is unreachable"]
         } else if ProcessInfo.processInfo.environment["AGENT_INTERFACE_UI_DISCONNECTED"] == "1" {
-          // A fresh installation whose Hermes connection was never set up.
+          // A fresh installation with no harness set up (`not_configured`).
           object = (object as! [String: Any]).merging(["bots": [], "connection": ["connected": false, "code": "not_configured", "detail": "Fixture: Hermes is not configured."]]) { $1 }
         }
       } else if path.hasSuffix("/conversation") {
@@ -1050,7 +1050,7 @@
       } else if path.contains("/computer-handoffs/"), method == "POST" {
         object = ["status": Self.handoffOpen ? "ok" : "expired"]; Self.handoffOpen = false
       } else if path == "/api/computer/control", method == "POST" {
-        // Handing back answers an open handoff, as the add-on's lease watcher does.
+        // Handing back answers an open handoff, as the server does.
         if body["action"] as? String == "release" { Self.handoffOpen = false }
         Self.computerControl = body["action"] as? String == "take" ? ["kind": "human", "name": "Local test member", "mine": true] : ["kind": "idle"]
         object = ["available": true, "running": true, "browserReady": true, "label": "Fixture host", "reason": NSNull(),
@@ -1066,7 +1066,7 @@
       } else if path.hasSuffix("/messages"), let retryOf = body["retryOf"] as? String {
         // A retry repeats the person's message and, this time, the assistant answers. The draft stays.
         let id = body["requestId"] as? String ?? UUID().uuidString
-        // "refused": Hermes refuses the retry, which the conversation then records as its claim.
+        // "refused": the server refuses the retry, which the conversation then records as its claim.
         if ProcessInfo.processInfo.environment["AGENT_INTERFACE_UI_RETRY"] == "refused" || Self.designFixture?["retryMode"] as? String == "refused" {
           let receipt: [String: Any] = ["requestId": id, "status": "rejected", "message": "The gate service is offline."]
           Self.retryClaim = receipt.merging(["retryOf": retryOf]) { $1 }
@@ -1085,7 +1085,7 @@
         }
       } else if path.hasSuffix("/messages") {
         let id = body["requestId"] as? String ?? UUID().uuidString
-        // A typed stop phrase that ended Hermes's voice chat: accepted, but nothing was admitted or saved.
+        // `turn: none`, as the retired runtime answered a typed stop phrase: accepted, but nothing was admitted or saved.
         if ProcessInfo.processInfo.environment["AGENT_INTERFACE_UI_STOP_PHRASE"] == "1" {
           let receipt: [String: Any] = ["requestId": id, "status": "accepted", "turn": "none", "message": "Hermes ended its voice chat. Nothing was sent to the assistant."]
           Self.receipts[id] = receipt
@@ -1139,7 +1139,7 @@
           status = 503
           object = ["error": "Catalog unavailable for this test"]
         } else if method == "GET" {
-          // With the automation fixture, one catalog skill is also Hermes's installed ranch/fences skill.
+          // With the automation fixture, one catalog skill is also the assistant's installed ranch/fences skill.
           object = path.hasSuffix("/skills") && ProcessInfo.processInfo.environment["AGENT_INTERFACE_UI_AUTOMATION"] == "1"
             ? Self.items + [["id": "ranch/fences", "name": "ranch/fences", "description": "Fixture pasture inspection instructions", "enabled": true]]
             : Self.items
@@ -1444,7 +1444,7 @@
       client?.urlProtocol(self, didLoad: data)
       client?.urlProtocolDidFinishLoading(self)
     }
-    /// Design-only Memory transport. Mutations use the same whole-document revision contract as Hermes.
+    /// Design-only Memory transport. Mutations use the same whole-document revision contract as the server.
     /// Called under the fixture lock; the legacy experience fixture remains separate.
     private static func memoryResponse(path: String, method: String, body: [String: Any]) -> (status: Int, object: [String: Any]) {
       let fixture = designFixture!, mode = fixture["mode"] as? String ?? "loaded"
@@ -1668,8 +1668,8 @@
   /// A connection the fixture loses on cue, for the connection-state UI tests and screenshots.
   /// `AGENT_INTERFACE_UI_LOSE_CONNECTION` names it: `app` (requests never reach the server),
   /// `offline` (the device has no network, as `NetworkReachability` then says too), `hermes`
-  /// (bootstrap finds Hermes down and conversation reads answer 502) or `chat` (only conversation
-  /// reads fail, as one timed-out Hermes call answers). It is lost from `AGENT_INTERFACE_UI_LOSE_AT`,
+  /// (bootstrap finds the runtime not connected and conversation reads answer 502) or `chat` (only
+  /// conversation reads fail). It is lost from `AGENT_INTERFACE_UI_LOSE_AT`,
   /// seconds since 1970 on the shared simulator clock, and comes back after
   /// `AGENT_INTERFACE_UI_LOSE_FOR` seconds when that is set.
   enum UIConnectionLoss: String, Sendable {

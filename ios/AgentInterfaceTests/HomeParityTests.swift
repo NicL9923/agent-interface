@@ -53,7 +53,7 @@ import XCTest
     api.token = token
     value.api = api
     if bootstrap {
-      let capabilities = setup ? #"{"botConfiguration":{"supported":true}}"# : #"{"botConfiguration":{"supported":false,"reason":"Hermes is too old for assistant setup."}}"#
+      let capabilities = setup ? #"{"botConfiguration":{"supported":true}}"# : #"{"botConfiguration":{"supported":false,"reason":"This server can't set up assistants."}}"#
       let json = #"{"user":{"id":"one","name":"One","email":"one@example.test"},"household":[],"preferences":{"presentation":"simple","theme":"system","favorites":[],"sections":[],"followBots":[]},"bots":[],"capabilities":\#(capabilities),"connection":{"connected":\#(connected)},"csrfToken":null}"#
       value.bootstrap = try JSONDecoder().decode(Bootstrap.self, from: Data(json.utf8))
     }
@@ -67,7 +67,7 @@ import XCTest
     expired.sessionExpired = true
     XCTAssertFalse(expired.connectingToHousehold)
   }
-  @MainActor func testConnectionLostCoversHermesTheAppAndTheDeviceButNotAnExpiredSignIn() throws {
+  @MainActor func testConnectionLostCoversTheRuntimeTheAppAndTheDeviceButNotAnExpiredSignIn() throws {
     XCTAssertFalse(try store().connectionLost(offline: false))
     XCTAssertTrue(try store().connectionLost(offline: true), "Offline counts even before a request fails")
     XCTAssertTrue(try store(connected: false).connectionLost(offline: false))
@@ -144,7 +144,7 @@ import XCTest
   @MainActor func testBlockedAssistantSetupAlwaysSaysWhy() throws {
     XCTAssertNil(try store().assistantSetupBlock)
     XCTAssertEqual(try store(connected: false).assistantSetupBlock, "Assistant setup is unavailable while the server is disconnected.")
-    XCTAssertEqual(try store(setup: false).assistantSetupBlock, "Hermes is too old for assistant setup.")
+    XCTAssertEqual(try store(setup: false).assistantSetupBlock, "This server can't set up assistants.")
   }
   @MainActor func testOneMinuteClockUpdatesEveryLabelAtOnce() {
     var current = Date(timeIntervalSince1970: 1_000)
@@ -182,7 +182,7 @@ import XCTest
     XCTAssertEqual(GroupConversationView.assistantName(unknown, in: room), "gone", "The web shows the actor id when no member matches")
   }
 
-  @MainActor func testGroupCreationKeepsItsRequestUntilHermesAnswersAndSendsAssistantsInPickOrder() async throws {
+  @MainActor func testGroupCreationKeepsItsRequestUntilTheServerAnswersAndSendsAssistantsInPickOrder() async throws {
     let server = FakeServer()
     let scope = "home-parity-\(UUID().uuidString)"
     defer { GroupCreation.clear(scope: scope) }
@@ -196,9 +196,9 @@ import XCTest
     server.reply = .init(body: #"{"room":{"room_id":"room-1","name":"Gate planning","members":[]}}"#)
     let room = try await GroupCreation.submit(GroupCreation.pending(scope: scope)!, api: api, scope: scope)
     XCTAssertEqual(room.name, "Gate planning")
-    XCTAssertNil(GroupCreation.pending(scope: scope), "Hermes answered, so the saved request is done")
+    XCTAssertNil(GroupCreation.pending(scope: scope), "The server answered, so the saved request is done")
     let bodies = server.bodies.compactMap { try? JSONDecoder().decode(GroupCreate.self, from: $0) }
-    XCTAssertEqual(bodies.map(\.requestId), ["request-1", "request-1"], "The retry reuses the request ID so Hermes cannot make a second room")
+    XCTAssertEqual(bodies.map(\.requestId), ["request-1", "request-1"], "The retry reuses the request ID so the server cannot make a second room")
     XCTAssertEqual(bodies.last?.botIds, ["zed", "alpha", "mid"])
   }
 }

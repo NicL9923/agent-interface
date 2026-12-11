@@ -127,7 +127,7 @@ extension XCUIApplication {
     profileMenu.tapWhenReady(timeout: timeout)
     profileMenuItem("Settings").tapWhenReady(timeout: 5)
   }
-  /// Home's New button: a menu of New assistant and New group chat while Hermes can host groups, else
+  /// Home's New button: a menu of New assistant and New group chat while the server can host groups, else
   /// the New assistant button itself. True once either is on screen.
   func newAssistantReady(timeout: TimeInterval) -> Bool {
     buttons["newMenu"].waitForExistence(timeout: timeout) || buttons["New assistant"].exists

@@ -2,7 +2,7 @@ import AppIntents
 import Foundation
 import SwiftUI
 
-/// Opens an assistant's chat and starts live Talk, or a voice message where Hermes offers no live
+/// Opens an assistant's chat and starts live Talk, or a voice message where the server offers no live
 /// Talk: the action behind the Talk to assistant control in Control Center, on the Lock Screen and
 /// on the Action button. It is built into both the app and the widget extension, as controls that
 /// open the app must be.
