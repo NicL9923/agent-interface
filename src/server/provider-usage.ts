@@ -1,10 +1,14 @@
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { chmod, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
+import { promisify } from "node:util";
 import type { CredentialSource, NativeHarnessKind } from "../shared/harness.js";
 import type { UsageWindow } from "../shared/account-usage.js";
 import { defaultAntigravityProfileDir } from "./harness/antigravity-driver.js";
 import { createClaudeJsonlFramer } from "./harness/claude-driver.js";
+import { resolveLinuxCaBundlePath } from "./harness/driver.js";
 import { getAntigravityQuotaHit } from "./harness/antigravity-outcome.js";
 import { openJsonRpcStdio } from "./harness/json-rpc-stdio.js";
 import { VENDOR_KEY_PROBES } from "./provider-methods.js";
@@ -26,10 +30,61 @@ export interface ProviderUsageAccountTarget {
   unsetEnv?: string[];
 }
 
+const execFileAsync = promisify(execFile);
+
 const SESSION_MINS = 5 * 60;
 const WEEK_MINS = 7 * 24 * 60;
 const MONTH_MINS = 30 * 24 * 60;
 const PROBE_TIMEOUT_MS = 8_000;
+
+const CODEX_PLAN_LABELS: Record<string, string> = {
+  free: "Free",
+  go: "Go",
+  plus: "Plus",
+  pro: "Pro",
+  prolite: "Pro 100",
+  promax: "Pro 500",
+  self_serve_business_prolite: "Business Premium",
+  self_serve_business_usage_based: "Business",
+  team: "Business",
+  business: "Business",
+  ent26: "Enterprise",
+  enterprise_cbp_automation: "Enterprise",
+  enterprise_cbp_usage_based: "Enterprise",
+  enterprise: "Enterprise",
+  edu_plus: "Edu",
+  edu_pro: "Edu",
+  edu: "Edu",
+};
+
+const CLAUDE_PROBE_ARGS = [
+  "--print",
+  "--input-format",
+  "stream-json",
+  "--output-format",
+  "stream-json",
+  "--verbose",
+  "--no-session-persistence",
+  "--settings",
+  JSON.stringify({ disableAllHooks: true }),
+  "--mcp-config",
+  JSON.stringify({ mcpServers: {} }),
+  "--strict-mcp-config",
+] as const;
+
+const ANTIGRAVITY_STRIPPED_ENV_KEYS = new Set([
+  "GEMINI_API_KEY",
+  "GOOGLE_API_KEY",
+  "GOOGLE_APPLICATION_CREDENTIALS",
+  "GOOGLE_GENAI_USE_VERTEXAI",
+  "GCLOUD_PROJECT",
+  "CLOUDSDK_CORE_PROJECT",
+  "AGY_ACP_CCPA_PROJECT",
+  "AGY_ACP_ENABLE_OAUTH",
+  "GEMINI_HOME",
+  "CHROME_CRASHPAD_PIPE_NAME",
+  "ELECTRON_RUN_AS_NODE",
+]);
 
 function clampPercent(value: number): number {
   if (!Number.isFinite(value)) return 0;
@@ -47,10 +102,23 @@ function isoFromString(value: unknown): string | null {
   return Number.isFinite(parsed) ? new Date(parsed).toISOString() : null;
 }
 
+function isoFromAntigravityResetTime(value: unknown): string | null {
+  if (typeof value !== "string" || !value.trim()) return null;
+  const parsed = Date.parse(value);
+  if (!Number.isFinite(parsed) || parsed <= 0) return null;
+  return new Date(parsed).toISOString();
+}
+
 function formatPlanName(raw: unknown): string | null {
   if (typeof raw !== "string" || !raw.trim()) return null;
   const clean = raw.trim().replace(/[_-]+/g, " ");
   return clean.replace(/\b[a-z]/g, (ch) => ch.toUpperCase());
+}
+
+function formatCodexPlanName(raw: unknown): string | null {
+  if (typeof raw !== "string" || !raw.trim()) return null;
+  const mapped = CODEX_PLAN_LABELS[raw.trim().toLowerCase()];
+  return mapped ?? formatPlanName(raw);
 }
 
 function buildProbeEnv(
@@ -75,6 +143,7 @@ export function parseCodexRateLimitsResponse(raw: unknown): ProviderUsageProbeRe
   const response = raw as {
     rateLimits?: Record<string, unknown> | null;
     rateLimitsByLimitId?: Record<string, Record<string, unknown>> | null;
+    rateLimitResetCredits?: { availableCount?: unknown } | null;
     resetCredits?: { availableCount?: unknown } | null;
   };
   const snapshot =
@@ -89,7 +158,8 @@ export function parseCodexRateLimitsResponse(raw: unknown): ProviderUsageProbeRe
     return { windows: [] };
   }
   const planType = typeof snapshot.planType === "string" ? snapshot.planType : undefined;
-  const isMonthlyPlan = planType === "free" || planType === "go";
+  const normalizedPlan = planType?.trim().toLowerCase();
+  const isMonthlyPlan = normalizedPlan === "free" || normalizedPlan === "go";
   const windows: UsageWindow[] = [];
 
   const positions = [
@@ -138,15 +208,15 @@ export function parseCodexRateLimitsResponse(raw: unknown): ProviderUsageProbeRe
     });
   }
 
+  const resetCredits = response.rateLimitResetCredits ?? response.resetCredits;
   const bankedResets =
-    typeof response.resetCredits?.availableCount === "number" &&
-    Number.isFinite(response.resetCredits.availableCount)
-      ? Math.max(0, Math.floor(response.resetCredits.availableCount))
+    typeof resetCredits?.availableCount === "number" && Number.isFinite(resetCredits.availableCount)
+      ? Math.max(0, Math.floor(resetCredits.availableCount))
       : 0;
 
   return {
     windows,
-    plan: formatPlanName(planType),
+    plan: formatCodexPlanName(planType),
     bankedResets,
   };
 }
@@ -179,7 +249,11 @@ export function parseClaudeUsageResponse(raw: unknown): ProviderUsageProbeResult
   }
   const rl = response.rate_limits;
   const windows: UsageWindow[] = [];
-  if (rl.five_hour && typeof rl.five_hour.utilization === "number") {
+  if (
+    rl.five_hour &&
+    typeof rl.five_hour.utilization === "number" &&
+    Number.isFinite(rl.five_hour.utilization)
+  ) {
     windows.push({
       label: "Session",
       usedPercent: clampPercent(rl.five_hour.utilization),
@@ -188,7 +262,11 @@ export function parseClaudeUsageResponse(raw: unknown): ProviderUsageProbeResult
       scope: "account",
     });
   }
-  if (rl.seven_day && typeof rl.seven_day.utilization === "number") {
+  if (
+    rl.seven_day &&
+    typeof rl.seven_day.utilization === "number" &&
+    Number.isFinite(rl.seven_day.utilization)
+  ) {
     windows.push({
       label: "Weekly",
       usedPercent: clampPercent(rl.seven_day.utilization),
@@ -205,7 +283,11 @@ export function parseClaudeUsageResponse(raw: unknown): ProviderUsageProbeResult
         utilization?: unknown;
         resets_at?: unknown;
       };
-      if (typeof scoped.display_name !== "string" || typeof scoped.utilization !== "number")
+      if (
+        typeof scoped.display_name !== "string" ||
+        typeof scoped.utilization !== "number" ||
+        !Number.isFinite(scoped.utilization)
+      )
         continue;
       windows.push({
         label: `Weekly · ${scoped.display_name}`,
@@ -220,22 +302,33 @@ export function parseClaudeUsageResponse(raw: unknown): ProviderUsageProbeResult
   if (
     rl.spend?.enabled &&
     typeof rl.spend.used?.amount_minor === "number" &&
+    Number.isFinite(rl.spend.used.amount_minor) &&
     typeof rl.spend.limit?.amount_minor === "number" &&
+    Number.isFinite(rl.spend.limit.amount_minor) &&
     rl.spend.limit.amount_minor > 0 &&
     rl.spend.used.currency === rl.spend.limit.currency &&
     rl.spend.used.exponent === rl.spend.limit.exponent
   ) {
     spendPercent = clampPercent((rl.spend.used.amount_minor / rl.spend.limit.amount_minor) * 100);
   } else if (rl.extra_usage?.is_enabled === true) {
-    if (
-      typeof rl.extra_usage.used_credits === "number" &&
+    const monthlyLimit =
       typeof rl.extra_usage.monthly_limit === "number" &&
-      rl.extra_usage.monthly_limit > 0
+      Number.isFinite(rl.extra_usage.monthly_limit)
+        ? rl.extra_usage.monthly_limit
+        : undefined;
+    if (monthlyLimit === 0) {
+      // Zero spend cap: omit Monthly spend window rather than emitting a broken or NaN window.
+    } else if (
+      typeof rl.extra_usage.used_credits === "number" &&
+      Number.isFinite(rl.extra_usage.used_credits) &&
+      monthlyLimit !== undefined &&
+      monthlyLimit > 0
     ) {
-      spendPercent = clampPercent(
-        (rl.extra_usage.used_credits / rl.extra_usage.monthly_limit) * 100,
-      );
-    } else if (typeof rl.extra_usage.utilization === "number") {
+      spendPercent = clampPercent((rl.extra_usage.used_credits / monthlyLimit) * 100);
+    } else if (
+      typeof rl.extra_usage.utilization === "number" &&
+      Number.isFinite(rl.extra_usage.utilization)
+    ) {
       spendPercent = clampPercent(rl.extra_usage.utilization);
     }
   }
@@ -247,6 +340,77 @@ export function parseClaudeUsageResponse(raw: unknown): ProviderUsageProbeResult
       detail: null,
       scope: "account",
     });
+  }
+  return { windows };
+}
+
+export function parseAntigravityUsageOutput(stdout: string): ProviderUsageProbeResult {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(stdout);
+  } catch {
+    return { windows: [], transient: true };
+  }
+  if (!parsed || typeof parsed !== "object") {
+    return { windows: [], transient: true };
+  }
+  const response = parsed as {
+    status?: unknown;
+    command?: {
+      name?: unknown;
+      data?: {
+        groups?: unknown;
+      } | null;
+    } | null;
+  };
+  if (
+    response.status !== "SUCCESS" ||
+    response.command?.name !== "usage" ||
+    !Array.isArray(response.command.data?.groups)
+  ) {
+    return { windows: [], transient: true };
+  }
+  const windows: UsageWindow[] = [];
+  for (const rawGroup of response.command.data.groups) {
+    if (!rawGroup || typeof rawGroup !== "object") continue;
+    const group = rawGroup as { name?: unknown; buckets?: unknown };
+    if (!Array.isArray(group.buckets)) continue;
+    const groupName =
+      typeof group.name === "string" && group.name.trim() ? group.name.trim() : "Antigravity";
+    for (const rawBucket of group.buckets) {
+      if (!rawBucket || typeof rawBucket !== "object") continue;
+      const bucket = rawBucket as {
+        id?: unknown;
+        name?: unknown;
+        window?: unknown;
+        remaining_fraction?: unknown;
+        reset_time?: unknown;
+      };
+      if (
+        typeof bucket.remaining_fraction !== "number" ||
+        !Number.isFinite(bucket.remaining_fraction)
+      ) {
+        continue;
+      }
+      const windowLabel =
+        bucket.window === "5h"
+          ? "5-hour"
+          : bucket.window === "weekly"
+            ? "Weekly"
+            : typeof bucket.name === "string" && bucket.name.trim()
+              ? bucket.name.trim()
+              : "Quota";
+      windows.push({
+        label: `${groupName} · ${windowLabel}`,
+        usedPercent: clampPercent((1 - bucket.remaining_fraction) * 100),
+        resetsAt: isoFromAntigravityResetTime(bucket.reset_time),
+        detail: null,
+        scope: "account",
+      });
+    }
+  }
+  if (windows.length === 0) {
+    return { windows: [], transient: true };
   }
   return { windows };
 }
@@ -278,26 +442,37 @@ async function probeCodexUsage(
   }
 }
 
+function buildClaudeProbeEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const probeEnv: NodeJS.ProcessEnv = {
+    ...env,
+    ENABLE_CLAUDEAI_MCP_SERVERS: "false",
+    CLAUDE_CODE_AUTO_CONNECT_IDE: "0",
+    CLAUDE_CODE_IDE_SKIP_AUTO_INSTALL: "1",
+  };
+  delete probeEnv.FORCE_CODE_TERMINAL;
+  return probeEnv;
+}
+
 async function probeClaudeUsage(
   env: NodeJS.ProcessEnv,
   timeoutMs: number,
+  claudeCommand = "claude",
 ): Promise<ProviderUsageProbeResult> {
   return await new Promise<ProviderUsageProbeResult>((resolve) => {
-    const child = spawn(
-      "claude",
-      ["--print", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"],
-      {
-        stdio: ["pipe", "pipe", "ignore"],
-        env,
-        windowsHide: true,
-      },
-    );
+    const child = spawn(claudeCommand, [...CLAUDE_PROBE_ARGS], {
+      stdio: ["pipe", "pipe", "ignore"],
+      env: buildClaudeProbeEnv(env),
+      windowsHide: true,
+    });
     let settled = false;
+    let killTimer: ReturnType<typeof setTimeout> | undefined;
     const initId = `init-${randomUUID()}`;
     const usageId = `usage-${randomUUID()}`;
     let plan: string | null = null;
     const decoder = new StringDecoder("utf8");
     const frame = createClaudeJsonlFramer();
+
+    child.stdin.on("error", () => undefined);
 
     const finish = (result: ProviderUsageProbeResult) => {
       if (settled) return;
@@ -308,10 +483,22 @@ async function probeClaudeUsage(
       } catch {
         /* Already closed. */
       }
-      try {
-        child.kill("SIGTERM");
-      } catch {
-        /* Already exited. */
+      if (child.exitCode === null && child.signalCode === null && (child.pid ?? 0) > 1) {
+        try {
+          child.kill("SIGTERM");
+        } catch {
+          /* Already exited. */
+        }
+        killTimer = setTimeout(() => {
+          if (child.exitCode === null && child.signalCode === null) {
+            try {
+              child.kill("SIGKILL");
+            } catch {
+              /* Already exited. */
+            }
+          }
+        }, 500);
+        killTimer.unref?.();
       }
       resolve(result);
     };
@@ -366,8 +553,14 @@ async function probeClaudeUsage(
       }
     });
 
-    child.on("error", () => finish({ windows: [], transient: true }));
-    child.on("exit", () => finish({ windows: [], ...(plan ? { plan } : {}), transient: true }));
+    child.on("error", () => {
+      clearTimeout(killTimer);
+      finish({ windows: [], transient: true });
+    });
+    child.on("exit", () => {
+      clearTimeout(killTimer);
+      finish({ windows: [], ...(plan ? { plan } : {}), transient: true });
+    });
 
     sendControl(initId, { subtype: "initialize" });
   });
@@ -435,9 +628,153 @@ async function probeOpenRouterUsage(
   }
 }
 
+function antigravityQuotaHitResult(
+  profileDir: string,
+  nowMs: number,
+): ProviderUsageProbeResult | undefined {
+  const hit = getAntigravityQuotaHit(profileDir, nowMs);
+  if (!hit) return undefined;
+  return {
+    windows: [
+      {
+        label: "Quota",
+        usedPercent: 100,
+        resetsAt: hit.resetAt ?? null,
+        detail: null,
+        scope: "account",
+      },
+    ],
+  };
+}
+
+function buildAntigravityUsageEnv(
+  baseEnv: NodeJS.ProcessEnv,
+  usageHome: string | undefined,
+): NodeJS.ProcessEnv {
+  const cleanEnv: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(baseEnv)) {
+    if (value === undefined) continue;
+    if (ANTIGRAVITY_STRIPPED_ENV_KEYS.has(key) || key.startsWith("GOOGLE_CLOUD_")) continue;
+    cleanEnv[key] = value;
+  }
+  cleanEnv.SSH_CONNECTION = baseEnv.SSH_CONNECTION || "127.0.0.1 0 127.0.0.1 0";
+  cleanEnv.AGY_ACP_FORCE_FILE_STORAGE = "1";
+  cleanEnv.AGY_CLI_DISABLE_AUTO_UPDATE = "true";
+  if (usageHome) {
+    cleanEnv.HOME = usageHome;
+    cleanEnv.USERPROFILE = usageHome;
+  }
+  const caBundle = resolveLinuxCaBundlePath(cleanEnv);
+  if (caBundle) {
+    cleanEnv.SSL_CERT_FILE = caBundle;
+  }
+  return cleanEnv;
+}
+
+async function stageAntigravityUsageHome(profileDir: string): Promise<string | undefined> {
+  const tokenPath = join(profileDir, "antigravity-acp", "antigravity-oauth-token");
+  let tokenBytes: Buffer;
+  try {
+    tokenBytes = await readFile(tokenPath);
+  } catch {
+    return undefined;
+  }
+  const usageHome = join(profileDir, "usage-home");
+  const cliDir = join(usageHome, ".gemini", "antigravity-cli");
+  await mkdir(cliDir, { recursive: true, mode: 0o700 });
+  await chmod(cliDir, 0o700).catch(() => undefined);
+  const destPath = join(cliDir, "antigravity-oauth-token");
+  const tmpPath = `${destPath}.${randomUUID()}.tmp`;
+  try {
+    await writeFile(tmpPath, tokenBytes, { mode: 0o600 });
+    await chmod(tmpPath, 0o600).catch(() => undefined);
+    await rename(tmpPath, destPath);
+  } catch (error) {
+    await rm(tmpPath, { force: true }).catch(() => undefined);
+    throw error;
+  }
+  return usageHome;
+}
+
+function classifyAntigravityStderr(
+  stderr: string,
+  profileDir: string,
+  nowMs: number,
+): ProviderUsageProbeResult | undefined {
+  if (/please sign in/i.test(stderr)) {
+    return (
+      antigravityQuotaHitResult(profileDir, nowMs) ?? {
+        windows: [],
+        unavailableReason: "Sign in with Google to see Antigravity limits.",
+      }
+    );
+  }
+  if (/unexpected argument ["']usage["']/i.test(stderr)) {
+    return (
+      antigravityQuotaHitResult(profileDir, nowMs) ?? {
+        windows: [],
+        unavailableReason: "Update Antigravity to 1.5.22 or newer to see limits.",
+      }
+    );
+  }
+  return undefined;
+}
+
+async function probeAntigravityUsage(
+  profileDir: string,
+  baseEnv: NodeJS.ProcessEnv,
+  timeoutMs: number,
+  options?: { now?: () => number; agyCommand?: string },
+): Promise<ProviderUsageProbeResult> {
+  const now = options?.now ?? Date.now;
+  let usageHome: string | undefined;
+  try {
+    usageHome = await stageAntigravityUsageHome(profileDir);
+  } catch {
+    usageHome = undefined;
+  }
+  const cleanEnv = buildAntigravityUsageEnv(baseEnv, usageHome);
+  const command = options?.agyCommand ?? "agy";
+  try {
+    const { stdout, stderr } = await execFileAsync(command, ["usage", "--json"], {
+      env: cleanEnv,
+      timeout: timeoutMs,
+      killSignal: "SIGKILL",
+      maxBuffer: 256 * 1024,
+      windowsHide: true,
+    });
+    const parsed = parseAntigravityUsageOutput(String(stdout ?? ""));
+    if (parsed.windows.length > 0) {
+      return parsed;
+    }
+    const classified = classifyAntigravityStderr(String(stderr ?? ""), profileDir, now());
+    if (classified) return classified;
+    return antigravityQuotaHitResult(profileDir, now()) ?? { windows: [], transient: true };
+  } catch (error) {
+    const execErr = error as { stderr?: unknown };
+    const stderr =
+      typeof execErr?.stderr === "string"
+        ? execErr.stderr
+        : Buffer.isBuffer(execErr?.stderr)
+          ? execErr.stderr.toString("utf8")
+          : "";
+    const classified = classifyAntigravityStderr(stderr, profileDir, now());
+    if (classified) return classified;
+    return antigravityQuotaHitResult(profileDir, now()) ?? { windows: [], transient: true };
+  }
+}
+
+export interface ProbeNativeAccountUsageOptions {
+  timeoutMs?: number;
+  fetchImpl?: typeof fetch;
+  now?: () => number;
+  agyCommand?: string;
+  claudeCommand?: string;
+}
+
 export async function probeNativeAccountUsage(
   target: ProviderUsageAccountTarget,
-  options?: { timeoutMs?: number; fetchImpl?: typeof fetch; now?: () => number },
+  options?: ProbeNativeAccountUsageOptions,
 ): Promise<ProviderUsageProbeResult> {
   const timeoutMs = options?.timeoutMs ?? PROBE_TIMEOUT_MS;
   const now = options?.now ?? Date.now;
@@ -446,28 +783,22 @@ export async function probeNativeAccountUsage(
     return probeCodexUsage(buildProbeEnv(target.env, target.unsetEnv), timeoutMs);
   }
   if (target.harness === "claude-code" && target.source === "cli_login") {
-    return probeClaudeUsage(buildProbeEnv(target.env, target.unsetEnv), timeoutMs);
+    return probeClaudeUsage(
+      buildProbeEnv(target.env, target.unsetEnv),
+      timeoutMs,
+      options?.claudeCommand,
+    );
   }
   if (target.vendor === "openrouter" && target.env?.OPENROUTER_API_KEY) {
     return probeOpenRouterUsage(target.env.OPENROUTER_API_KEY, timeoutMs, options?.fetchImpl);
   }
   if (target.harness === "antigravity" && target.source === "cli_login") {
-    const profileDir = target.env?.GEMINI_HOME?.trim() || defaultAntigravityProfileDir(process.env);
-    const hit = getAntigravityQuotaHit(profileDir, now());
-    if (hit) {
-      return {
-        windows: [
-          {
-            label: "Quota",
-            usedPercent: 100,
-            resetsAt: hit.resetAt ?? null,
-            detail: null,
-            scope: "account",
-          },
-        ],
-      };
-    }
-    return { windows: [] };
+    const baseEnv = buildProbeEnv(target.env, target.unsetEnv);
+    const profileDir = target.env?.GEMINI_HOME?.trim() || defaultAntigravityProfileDir(baseEnv);
+    return probeAntigravityUsage(profileDir, baseEnv, timeoutMs, {
+      now,
+      ...(options?.agyCommand !== undefined ? { agyCommand: options.agyCommand } : {}),
+    });
   }
   return { windows: [] };
 }

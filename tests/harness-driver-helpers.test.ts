@@ -19,6 +19,7 @@ import {
   acpUsageEvent,
   isUnsupportedAcpOption,
 } from "../src/server/harness/acp-protocol.js";
+import { imageMimeTypeFromBytes, resolveLinuxCaBundlePath } from "../src/server/harness/driver.js";
 import { createJsonlFramer } from "../src/server/harness/jsonl-framer.js";
 import { AcpRpcError } from "../src/server/harness/json-rpc-stdio.js";
 import { createModelCache } from "../src/server/harness/model-cache.js";
@@ -216,8 +217,11 @@ describe("acp-protocol helpers", () => {
     const dir = await mkdtemp(join(tmpdir(), "acp-proto-test-"));
     dirs.push(dir);
     const pngPath = join(dir, "dot.png");
+    const mislabeledJpegPath = join(dir, "photo.png");
     const txtPath = join(dir, "note.txt");
+    const jpegBytes = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]);
     await writeFile(pngPath, Buffer.from("abc"));
+    await writeFile(mislabeledJpegPath, jpegBytes);
     await writeFile(txtPath, "hello");
     expect(
       await acpAttachmentBlock({ id: "a1", name: "dot.png", mime: "image/png", path: pngPath }),
@@ -225,6 +229,18 @@ describe("acp-protocol helpers", () => {
       type: "image",
       mimeType: "image/png",
       data: Buffer.from("abc").toString("base64"),
+    });
+    expect(
+      await acpAttachmentBlock({
+        id: "a1b",
+        name: "photo.png",
+        mime: "image/png",
+        path: mislabeledJpegPath,
+      }),
+    ).toEqual({
+      type: "image",
+      mimeType: "image/jpeg",
+      data: jpegBytes.toString("base64"),
     });
     expect(
       await acpAttachmentBlock({ id: "a2", name: "note.txt", mime: "text/plain", path: txtPath }),
@@ -268,5 +284,111 @@ describe("acp-protocol helpers", () => {
     });
     expect(acpUsageEvent("t1", {})).toBeUndefined();
     expect(acpUsageEvent("t1", null)).toBeUndefined();
+  });
+});
+
+describe("imageMimeTypeFromBytes", () => {
+  it.each([
+    {
+      label: "PNG magic header",
+      bytes: new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00]),
+      expected: "image/png",
+    },
+    {
+      label: "JPEG magic header",
+      bytes: new Uint8Array([0xff, 0xd8, 0xff, 0xdb]),
+      expected: "image/jpeg",
+    },
+    {
+      label: "GIF87a magic header",
+      bytes: new Uint8Array([0x47, 0x49, 0x46, 0x38, 0x37, 0x61]),
+      expected: "image/gif",
+    },
+    {
+      label: "GIF89a magic header",
+      bytes: new Uint8Array([0x47, 0x49, 0x46, 0x38, 0x39, 0x61]),
+      expected: "image/gif",
+    },
+    {
+      label: "WebP RIFF header",
+      bytes: new Uint8Array([
+        0x52, 0x49, 0x46, 0x46, 0x24, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50,
+      ]),
+      expected: "image/webp",
+    },
+    {
+      label: "RIFF WAVE (non-WebP)",
+      bytes: new Uint8Array([
+        0x52, 0x49, 0x46, 0x46, 0x24, 0x00, 0x00, 0x00, 0x57, 0x41, 0x56, 0x45,
+      ]),
+      expected: undefined,
+    },
+    {
+      label: "plain text bytes",
+      bytes: Buffer.from("hello world"),
+      expected: undefined,
+    },
+    {
+      label: "empty buffer",
+      bytes: new Uint8Array([]),
+      expected: undefined,
+    },
+    {
+      label: "truncated PNG header (7 bytes)",
+      bytes: new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a]),
+      expected: undefined,
+    },
+    {
+      label: "truncated JPEG header (2 bytes)",
+      bytes: new Uint8Array([0xff, 0xd8]),
+      expected: undefined,
+    },
+    {
+      label: "truncated WebP header (11 bytes)",
+      bytes: new Uint8Array([0x52, 0x49, 0x46, 0x46, 0x24, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42]),
+      expected: undefined,
+    },
+  ])("detects $label", ({ bytes, expected }) => {
+    expect(imageMimeTypeFromBytes(bytes)).toBe(expected);
+  });
+});
+
+describe("resolveLinuxCaBundlePath", () => {
+  it("returns undefined off Linux or when SSL_CERT_FILE/SSL_CERT_DIR is already configured", () => {
+    const alwaysExists = () => true;
+    expect(resolveLinuxCaBundlePath({}, "darwin", alwaysExists)).toBeUndefined();
+    expect(resolveLinuxCaBundlePath({}, "win32", alwaysExists)).toBeUndefined();
+    expect(
+      resolveLinuxCaBundlePath({ SSL_CERT_FILE: "/custom/ca.pem" }, "linux", alwaysExists),
+    ).toBeUndefined();
+    expect(resolveLinuxCaBundlePath({ SSL_CERT_FILE: "" }, "linux", alwaysExists)).toBeUndefined();
+    expect(
+      resolveLinuxCaBundlePath({ SSL_CERT_DIR: "/custom/certs" }, "linux", alwaysExists),
+    ).toBeUndefined();
+  });
+
+  it("prefers an existing absolute NIX_SSL_CERT_FILE and otherwise selects the first existing system bundle", () => {
+    expect(
+      resolveLinuxCaBundlePath(
+        { NIX_SSL_CERT_FILE: "/nix/store/ca-bundle.crt" },
+        "linux",
+        (path) => path === "/nix/store/ca-bundle.crt" || path === "/etc/ssl/certs/ca-bundle.crt",
+      ),
+    ).toBe("/nix/store/ca-bundle.crt");
+
+    // Relative NIX_SSL_CERT_FILE is ignored even if exists() returns true.
+    expect(
+      resolveLinuxCaBundlePath(
+        { NIX_SSL_CERT_FILE: "relative/ca.crt" },
+        "linux",
+        (path) => path === "relative/ca.crt" || path === "/etc/ssl/certs/ca-certificates.crt",
+      ),
+    ).toBe("/etc/ssl/certs/ca-certificates.crt");
+
+    expect(
+      resolveLinuxCaBundlePath({}, "linux", (path) => path === "/etc/pki/tls/certs/ca-bundle.crt"),
+    ).toBe("/etc/pki/tls/certs/ca-bundle.crt");
+
+    expect(resolveLinuxCaBundlePath({}, "linux", () => false)).toBeUndefined();
   });
 });

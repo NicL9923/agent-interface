@@ -51,9 +51,14 @@ import {
   parseAntigravityResetAt,
   recordAntigravityQuotaHit,
   watchAntigravityPromptOutcome,
-  type AntigravityTurnFailure,
+  type AntigravityOutcomeChecker,
 } from "./antigravity-outcome.js";
-import { checkVendorKey, isQuotaOrRateLimitMessage, reasoningInfo } from "./driver.js";
+import {
+  checkVendorKey,
+  isQuotaOrRateLimitMessage,
+  reasoningInfo,
+  resolveLinuxCaBundlePath,
+} from "./driver.js";
 import type {
   HarnessAuthContext,
   HarnessDriver,
@@ -69,14 +74,22 @@ const DEFAULT_MODEL = "gemini-4-neon";
 const DEFAULT_MODEL_NAME = "Gemini 4 Neon";
 const DEFAULT_MAX_RATE_LIMIT_RETRIES = 2;
 const DEFAULT_LOG_POLL_INTERVAL_MS = 500;
+const DEFAULT_UNSETTLED_REPLY_VERIFY_GRACE_MS = 10_000;
+const DEFAULT_UNREQUESTED_CANCEL_GRACE_MS = 3_000;
+const DEFAULT_CANCEL_SETTLE_GRACE_MS = 1_000;
 const MAX_LOG_CHUNK_BYTES = 64 * 1024;
 const INLINE_ERROR_BANNER = /^⚠\uFE0F?\s+(.+)$/s;
 const INLINE_ERROR_DETAIL =
   /^(?:UNAVAILABLE|INTERNAL|DEADLINE_EXCEEDED|PERMISSION_DENIED|UNAUTHENTICATED|FAILED_PRECONDITION|ABORTED|INVALID_ARGUMENT|DATA_LOSS|OVERLOADED)\b|\(code\s+(?:4\d\d|5\d\d)\)|\bHTTP\s+(?:4\d\d|5\d\d)\b/i;
 const RETRY_QUOTA_LINE =
   /Run:\s+attempt\s+(\d+)\s+failed\s+\(.*(?:ResourceExhausted|RESOURCE_EXHAUSTED|HTTP\s+429|code\s+429).*?\),\s*retrying\s+in\b/i;
-const MINIMUM_VERSION = [1, 5, 0] as const;
-const OPEN_MODEL_ACCESS_VERSION = [1, 5, 1] as const;
+const MINIMUM_VERSION = [1, 5, 1] as const;
+const ELICITATION_METHODS = new Set([
+  "elicitation/create",
+  "session/elicitation",
+  "_session/elicitation",
+]);
+const QUESTION_ID_NUMERIC = /^q(\d+)$/;
 const REMOVED_ENV_KEYS = new Set([
   "GEMINI_API_KEY",
   "GOOGLE_API_KEY",
@@ -89,6 +102,8 @@ const REMOVED_ENV_KEYS = new Set([
   "CLOUDSDK_CORE_PROJECT",
   "AGY_ACP_CCPA_PROJECT",
   "AGY_ACP_ENABLE_OAUTH",
+  "CHROME_CRASHPAD_PIPE_NAME",
+  "ELECTRON_RUN_AS_NODE",
   "DISPLAY",
   "WAYLAND_DISPLAY",
 ]);
@@ -113,6 +128,12 @@ export interface AntigravityDriverOptions {
   maxRateLimitRetries?: number;
   /** Poll interval (ms) for checking the per-session ACP log during silent turns. Default 500ms. */
   logPollIntervalMs?: number;
+  /** Grace window (ms) after `usage_update` with assistant text to verify a silent completed prompt against SQLite. Default 10s (0 disables). */
+  unsettledReplyVerifyGraceMs?: number;
+  /** Grace window (ms) after an unrequested `stopReason: "cancelled"` to wait for an unexpected process exit. Default 3s (0 disables). */
+  unrequestedCancelGraceMs?: number;
+  /** Grace window (ms) after explicit `interrupt()` sends `session/cancel` before recycling a wedged prompt. Default 1s. */
+  cancelSettleGraceMs?: number;
 }
 
 /** Default Antigravity profile directory (`WILDBOTS_ANTIGRAVITY_GEMINI_DIR`, `GEMINI_HOME`, or `~/.gemini`). */
@@ -164,20 +185,16 @@ function supportsSystemPromptAppend(initialized: AcpObject): boolean {
   return systemPrompt?.append === true;
 }
 
-async function initialize(client: AcpStdio, version?: string) {
-  const parsed = parseVersion(version);
-  const clientInfo =
-    parsed === undefined || compareVersions(parsed, OPEN_MODEL_ACCESS_VERSION) >= 0
-      ? { name: "wildbots", title: "WildBots", version: "0.1.0" }
-      : { name: "zed", version: "0.0.0" };
+async function initialize(client: AcpStdio) {
   const response = acpRecord(
     await client.request("initialize", {
       protocolVersion: 1,
       clientCapabilities: {
         fs: { readTextFile: false, writeTextFile: false },
         terminal: false,
+        elicitation: { form: {} },
       },
-      clientInfo,
+      clientInfo: { name: "wildbots", title: "WildBots", version: "0.1.0" },
     }),
   );
   if (response?.protocolVersion !== 1 && response?.protocolVersion !== 2) {
@@ -215,18 +232,29 @@ async function setupSession(
   const baseParams: AcpObject = { cwd: spec.cwd, mcpServers, ...meta };
   let result: unknown;
   if (spec.resumeSessionId) {
-    // Prefer session/resume (agy 1.5+), falling back to session/load when the runtime lacks it.
-    try {
-      result = await client.request("session/resume", {
-        ...baseParams,
-        sessionId: spec.resumeSessionId,
-      });
-    } catch (error) {
-      if (!isUnsupportedAcpOption(error)) throw error;
+    const capabilities = acpRecord(initialized.agentCapabilities);
+    const sessionCapabilities = acpRecord(capabilities?.sessionCapabilities);
+    const advertisesResume = sessionCapabilities?.resume != null;
+    const advertisesLoad = capabilities?.loadSession === true;
+    if (!advertisesResume && advertisesLoad) {
       result = await client.request("session/load", {
         ...baseParams,
         sessionId: spec.resumeSessionId,
       });
+    } else {
+      // Prefer session/resume (agy 1.5+), falling back to session/load when the runtime lacks it.
+      try {
+        result = await client.request("session/resume", {
+          ...baseParams,
+          sessionId: spec.resumeSessionId,
+        });
+      } catch (error) {
+        if (!isUnsupportedAcpOption(error)) throw error;
+        result = await client.request("session/load", {
+          ...baseParams,
+          sessionId: spec.resumeSessionId,
+        });
+      }
     }
   } else {
     result = await client.request("session/new", baseParams);
@@ -311,6 +339,7 @@ async function configureSession(
 interface ActiveTurn {
   id: string;
   abort: AbortController;
+  settled: ReturnType<typeof deferred<void>>;
   tools: Map<string, AcpObject>;
   text: string[];
   pendingText: string;
@@ -318,10 +347,12 @@ interface ActiveTurn {
   sent: boolean;
   cancelling: boolean;
   logWatcher?: ReturnType<typeof setInterval>;
+  unsettledReplyTimer?: ReturnType<typeof setTimeout>;
+  wakeUnrequestedCancelGrace?: () => void;
   logOffset: number;
   logRemainder: string;
   rateLimitRetries: number;
-  checkOutcome?: (stopReason: string | undefined) => Promise<AntigravityTurnFailure | undefined>;
+  checkOutcome?: AntigravityOutcomeChecker;
 }
 
 type ReplyToQuestion = (answers?: Record<string, string>) => void;
@@ -375,46 +406,369 @@ function matchPermissionOption(
   return { outcome: ACP_CANCELLED };
 }
 
-function modelsFromSetup(setup: AcpObject): ModelProvider["models"] {
+function wrapElicitationResult(method: string, response: AcpObject): AcpObject {
+  return method === "elicitation/create" ? response : { action: response };
+}
+
+type ElicitationChoiceOption = { readonly value: string; readonly label: string };
+type ElicitationField =
+  | { readonly kind: "text" }
+  | { readonly kind: "number"; readonly integer: boolean }
+  | { readonly kind: "boolean" }
+  | { readonly kind: "choice"; readonly options: ElicitationChoiceOption[] }
+  | {
+      readonly kind: "multiChoice";
+      readonly options: ElicitationChoiceOption[];
+      readonly minItems: number;
+      readonly maxItems: number;
+    };
+
+function parseElicitationEnumOptions(entries: unknown): ElicitationChoiceOption[] | undefined {
+  if (
+    !Array.isArray(entries) ||
+    entries.length === 0 ||
+    !entries.every((value): value is string => typeof value === "string")
+  ) {
+    return undefined;
+  }
+  return entries.map((value) => ({ value, label: value.trim() || value }));
+}
+
+function parseElicitationTitledOptions(entries: unknown): ElicitationChoiceOption[] | undefined {
+  if (!Array.isArray(entries) || entries.length === 0) return undefined;
+  const result: ElicitationChoiceOption[] = [];
+  for (const entry of entries) {
+    const record = acpRecord(entry);
+    const value = acpString(record?.const);
+    if (value === undefined) return undefined;
+    const label = acpString(record?.title)?.trim() || value.trim() || value;
+    result.push({ value, label });
+  }
+  return result;
+}
+
+function parseElicitationField(property: AcpObject): ElicitationField | undefined {
+  switch (property.type) {
+    case "string": {
+      if ((property.enum ?? property.oneOf ?? undefined) === undefined) {
+        return { kind: "text" };
+      }
+      const options = Array.isArray(property.oneOf)
+        ? parseElicitationTitledOptions(property.oneOf)
+        : parseElicitationEnumOptions(property.enum);
+      return options ? { kind: "choice", options } : undefined;
+    }
+    case "array": {
+      const items = acpRecord(property.items);
+      const options =
+        items?.type === "string"
+          ? parseElicitationEnumOptions(items.enum)
+          : Array.isArray(items?.anyOf)
+            ? parseElicitationTitledOptions(items.anyOf)
+            : Array.isArray(items?.oneOf)
+              ? parseElicitationTitledOptions(items.oneOf)
+              : undefined;
+      if (!options) return undefined;
+      const minItems =
+        typeof property.minItems === "number" && Number.isFinite(property.minItems)
+          ? Math.max(0, Math.trunc(property.minItems))
+          : 0;
+      const maxItems =
+        typeof property.maxItems === "number" && Number.isFinite(property.maxItems)
+          ? Math.trunc(property.maxItems)
+          : Infinity;
+      if (maxItems <= 0 || minItems > maxItems) return undefined;
+      return { kind: "multiChoice", options, minItems, maxItems };
+    }
+    case "boolean":
+      return { kind: "boolean" };
+    case "number":
+    case "integer":
+      return { kind: "number", integer: property.type === "integer" };
+    default:
+      return undefined;
+  }
+}
+
+function matchElicitationOption(
+  options: readonly ElicitationChoiceOption[],
+  candidate: string,
+): ElicitationChoiceOption | undefined {
+  const exact = options.find((option) => option.value === candidate);
+  if (exact) return exact;
+  const byLabel = options.find((option) => option.label === candidate);
+  if (byLabel) return byLabel;
+  const trimmed = candidate.trim();
+  if (!trimmed) return undefined;
+  return options.find((option) => option.value === trimmed || option.label === trimmed);
+}
+
+function decodeMultiChoiceItems(
+  raw: string,
+  options: readonly ElicitationChoiceOption[],
+): string[] {
+  const trimmed = raw.trim();
+  if (!trimmed) return [];
+  if (trimmed.startsWith("[")) {
+    try {
+      const parsed: unknown = JSON.parse(trimmed);
+      if (
+        Array.isArray(parsed) &&
+        parsed.every((item): item is string => typeof item === "string")
+      ) {
+        return parsed.map((item) => item.trim()).filter(Boolean);
+      }
+    } catch {
+      // Fall through to plain text matching.
+    }
+  }
+  if (matchElicitationOption(options, raw)) return [raw];
+  const split = raw
+    .split(",")
+    .map((part) => part.trim())
+    .filter(Boolean);
+  if (
+    split.length > 1 &&
+    split.every((part) => matchElicitationOption(options, part) !== undefined)
+  ) {
+    return split;
+  }
+  return [trimmed];
+}
+
+function sortNumericQuestionFields<T extends { readonly id: string }>(entries: readonly T[]): T[] {
+  const numericIndices: number[] = [];
+  const numericItems: { readonly num: number; readonly item: T }[] = [];
+  for (let i = 0; i < entries.length; i += 1) {
+    const match = QUESTION_ID_NUMERIC.exec(entries[i]!.id);
+    if (!match) continue;
+    numericIndices.push(i);
+    numericItems.push({ num: Number(match[1]), item: entries[i]! });
+  }
+  if (numericItems.length <= 1) return [...entries];
+  numericItems.sort((a, b) => a.num - b.num);
+  const result = [...entries];
+  for (let i = 0; i < numericIndices.length; i += 1) {
+    result[numericIndices[i]!] = numericItems[i]!.item;
+  }
+  return result;
+}
+
+function parseElicitationForm(params: AcpObject): {
+  readonly questions: HarnessQuestion[];
+  readonly buildContent: (answers: Record<string, string>) => AcpObject | undefined;
+} | null {
+  if (params.mode !== "form") return null;
+  const schema = acpRecord(params.requestedSchema);
+  const properties = acpRecord(schema?.properties);
+  if (!properties) return null;
+
+  const required = new Set(
+    Array.isArray(schema?.required)
+      ? schema.required.filter((entry): entry is string => typeof entry === "string")
+      : [],
+  );
+  const parsedEntries: Array<{
+    readonly id: string;
+    readonly property: AcpObject;
+    readonly field: ElicitationField;
+  }> = [];
+  const byId = new Map<
+    string,
+    { readonly property: AcpObject; readonly field: ElicitationField }
+  >();
+
+  for (const [id, rawProperty] of Object.entries(properties)) {
+    const property = acpRecord(rawProperty);
+    if (!property || id.trim() !== id || !id) return null;
+    const field = parseElicitationField(property);
+    if (!field) return null;
+    const entry = { id, property, field };
+    parsedEntries.push(entry);
+    byId.set(id, entry);
+  }
+
+  // Fold optional `<id>_other` (title === "Other") and `<id>__other` text fields into their parent
+  // choice or multi-choice question so custom answers route cleanly back to the companion field.
+  const companions = new Map<string, string>();
+  for (const { id, field } of parsedEntries) {
+    if (field.kind !== "choice" && field.kind !== "multiChoice") continue;
+    const singleOther = `${id}_other`;
+    const doubleOther = `${id}__other`;
+    const singleEntry = byId.get(singleOther);
+    if (
+      singleEntry &&
+      singleEntry.field.kind === "text" &&
+      !required.has(singleOther) &&
+      acpString(singleEntry.property.title)?.trim() === "Other"
+    ) {
+      companions.set(id, singleOther);
+      continue;
+    }
+    const doubleEntry = byId.get(doubleOther);
+    if (doubleEntry && doubleEntry.field.kind === "text" && !required.has(doubleOther)) {
+      companions.set(id, doubleOther);
+    }
+  }
+  const folded = new Set(companions.values());
+  const visibleEntries = sortNumericQuestionFields(
+    parsedEntries.filter(({ id }) => !folded.has(id)),
+  );
+  if (visibleEntries.length === 0) return null;
+
+  const fallbackMessage = acpString(params.message)?.trim();
+  const questions: HarnessQuestion[] = visibleEntries.map(({ id, property, field }, index) => {
+    const title = acpString(property.title)?.trim() || undefined;
+    const description = acpString(property.description)?.trim() || undefined;
+    const header =
+      description !== undefined ? (title ?? `Question ${index + 1}`) : `Question ${index + 1}`;
+    const question = description !== undefined ? description : (title ?? fallbackMessage ?? id);
+    const options =
+      field.kind === "choice" || field.kind === "multiChoice"
+        ? field.options.map((option) => option.label)
+        : field.kind === "boolean"
+          ? ["Yes", "No"]
+          : undefined;
+    return {
+      id,
+      header,
+      question,
+      ...(options ? { options } : {}),
+      multiple: field.kind === "multiChoice",
+    };
+  });
+
+  return {
+    questions,
+    buildContent(answers: Record<string, string>): AcpObject | undefined {
+      const contentEntries: [string, unknown][] = [];
+      for (const { id, field } of visibleEntries) {
+        const raw = Object.hasOwn(answers, id) ? acpString(answers[id]) : undefined;
+        const companionId = companions.get(id);
+        switch (field.kind) {
+          case "text": {
+            if (raw !== undefined && raw.length > 0) {
+              contentEntries.push([id, raw]);
+            } else if (required.has(id)) {
+              return undefined;
+            }
+            break;
+          }
+          case "boolean": {
+            const normalized = raw?.trim().toLowerCase();
+            if (normalized === "true" || normalized === "yes") {
+              contentEntries.push([id, true]);
+            } else if (normalized === "false" || normalized === "no") {
+              contentEntries.push([id, false]);
+            } else if (required.has(id)) {
+              return undefined;
+            }
+            break;
+          }
+          case "number": {
+            const parsedNum =
+              raw !== undefined && raw.trim().length > 0 ? Number(raw.trim()) : Number.NaN;
+            if (Number.isFinite(parsedNum) && (!field.integer || Number.isInteger(parsedNum))) {
+              contentEntries.push([id, parsedNum]);
+            } else if (required.has(id)) {
+              return undefined;
+            }
+            break;
+          }
+          case "choice": {
+            if (raw === undefined || raw.trim().length === 0) {
+              if (required.has(id)) return undefined;
+              break;
+            }
+            const matched = matchElicitationOption(field.options, raw);
+            if (matched) {
+              contentEntries.push([id, matched.value]);
+            } else if (companionId) {
+              contentEntries.push([companionId, raw.trim()]);
+            } else if (required.has(id)) {
+              return undefined;
+            }
+            break;
+          }
+          case "multiChoice": {
+            if (raw === undefined || raw.trim().length === 0) {
+              if (required.has(id) && field.minItems > 0) return undefined;
+              if (required.has(id)) contentEntries.push([id, []]);
+              break;
+            }
+            const items = decodeMultiChoiceItems(raw, field.options);
+            const selectedValues: string[] = [];
+            const seenValues = new Set<string>();
+            const customTexts: string[] = [];
+            for (const item of items) {
+              const matched = matchElicitationOption(field.options, item);
+              if (matched) {
+                if (!seenValues.has(matched.value)) {
+                  seenValues.add(matched.value);
+                  selectedValues.push(matched.value);
+                }
+              } else if (item.trim().length > 0) {
+                customTexts.push(item.trim());
+              }
+            }
+            if (selectedValues.length > field.maxItems) return undefined;
+            if (selectedValues.length > 0) {
+              if (selectedValues.length < field.minItems) return undefined;
+              contentEntries.push([id, selectedValues]);
+            }
+            if (companionId && customTexts.length > 0) {
+              contentEntries.push([companionId, customTexts.join(", ")]);
+            }
+            if (selectedValues.length === 0 && !(companionId && customTexts.length > 0)) {
+              if (required.has(id)) return undefined;
+            }
+            break;
+          }
+        }
+      }
+      return Object.fromEntries(contentEntries);
+    },
+  };
+}
+
+function advertisedModelsFromSetup(setup: AcpObject): Array<{ id: string; name: string }> {
   const seen = new Set<string>();
-  const models: ModelProvider["models"] = [];
+  const models: Array<{ id: string; name: string }> = [];
   const options = acpRecords(setup.configOptions);
   const modelOption = acpFindConfig(options, "model", ["model"]);
-  // The session advertises one thought level list for whichever model it runs.
-  const effortOption = acpFindConfig(options, "thought_level", [
-    "thought_level",
-    "reasoning_effort",
-  ]);
-  const reasoning = reasoningInfo(
-    acpAdvertisedValues(effortOption?.options).flatMap(
-      (option) => reasoningLevels.find((level) => level === acpString(option.value)) ?? [],
-    ),
-  );
-  const info = (id: string, name: string) => ({
-    id,
-    name,
-    available: true,
-    ...(reasoning ? { reasoning } : {}),
-  });
   for (const option of acpAdvertisedValues(modelOption?.options)) {
     const id = acpString(option.value);
     if (!id || seen.has(id)) continue;
     seen.add(id);
-    models.push(info(id, acpString(option.name) ?? id));
+    models.push({ id, name: acpString(option.name) ?? id });
   }
   const modelState = acpRecord(setup.models);
   for (const entry of acpRecords(modelState?.availableModels)) {
     const id = acpString(entry.modelId);
     if (!id || seen.has(id)) continue;
     seen.add(id);
-    models.push(info(id, acpString(entry.name) ?? id));
+    models.push({ id, name: acpString(entry.name) ?? id });
   }
   return models;
+}
+
+function reasoningFromConfigOptions(configOptions: AcpObject[]) {
+  const effortOption = acpFindConfig(configOptions, "thought_level", [
+    "thought_level",
+    "reasoning_effort",
+  ]);
+  return reasoningInfo(
+    acpAdvertisedValues(effortOption?.options).flatMap(
+      (option) => reasoningLevels.find((level) => level === acpString(option.value)) ?? [],
+    ),
+  );
 }
 
 class AntigravitySession implements HarnessSession {
   private readonly listeners = new Set<(event: HarnessEvent) => void>();
   private readonly questions = new Map<string, ReplyToQuestion>();
+  private readonly recycledClients = new Set<Promise<void>>();
+  private client?: AcpStdio;
   private turn?: ActiveTurn;
   private closedEvent?: Extract<HarnessEvent, { type: "session.closed" }>;
   private closing = false;
@@ -422,29 +776,55 @@ class AntigravitySession implements HarnessSession {
   private systemPrompt?: string;
 
   constructor(
-    private readonly client: AcpStdio,
+    initialClient: AcpStdio,
     readonly id: string,
     readonly providerSessionId: string,
     private readonly fullPermissions: boolean,
     systemPrompt: string | undefined,
     private readonly promptTimeoutMs: number,
+    private readonly respawnClient: () => Promise<AcpStdio>,
     private readonly tempDir?: string,
     private readonly logFile?: string,
     private readonly maxRateLimitRetries = DEFAULT_MAX_RATE_LIMIT_RETRIES,
     private readonly logPollIntervalMs = DEFAULT_LOG_POLL_INTERVAL_MS,
     private readonly profileDir?: string,
+    private readonly unsettledReplyVerifyGraceMs = DEFAULT_UNSETTLED_REPLY_VERIFY_GRACE_MS,
+    private readonly unrequestedCancelGraceMs = DEFAULT_UNREQUESTED_CANCEL_GRACE_MS,
+    private readonly cancelSettleGraceMs = DEFAULT_CANCEL_SETTLE_GRACE_MS,
   ) {
     this.systemPrompt = systemPrompt?.trim() ? systemPrompt.trim() : undefined;
+    this.attachClient(initialClient);
+  }
+
+  private attachClient(client: AcpStdio) {
+    this.client = client;
     void client.closed.then(({ reason, unexpected }) => {
-      this.closedEvent = { type: "session.closed", reason: reason.message, unexpected };
-      this.cancelQuestions();
-      if (unexpected && this.turn) this.failTurn(this.turn, reason, false);
-      this.emit(this.closedEvent);
-      this.listeners.clear();
-      if (this.tempDir) {
-        void rm(this.tempDir, { recursive: true, force: true }).catch(() => undefined);
-      }
+      // Ignore close events from a client we intentionally detached and recycled.
+      if (this.client !== client) return;
+      this.client = undefined;
+      this.finalizeClosed(reason.message, unexpected);
     });
+  }
+
+  private finalizeClosed(reason: string, unexpected: boolean) {
+    if (this.closedEvent) return;
+    this.closedEvent = { type: "session.closed", reason, unexpected };
+    this.cancelQuestions();
+    if (unexpected && this.turn) this.failTurn(this.turn, new Error(reason), false);
+    this.emit(this.closedEvent);
+    this.listeners.clear();
+    if (this.tempDir) {
+      void rm(this.tempDir, { recursive: true, force: true }).catch(() => undefined);
+    }
+  }
+
+  private recycleClient() {
+    const old = this.client;
+    if (!old) return;
+    this.client = undefined;
+    const closing = old.close().catch(() => undefined);
+    this.recycledClients.add(closing);
+    void closing.finally(() => this.recycledClients.delete(closing));
   }
 
   events(listener: (event: HarnessEvent) => void): () => void {
@@ -461,6 +841,7 @@ class AntigravitySession implements HarnessSession {
     const turn: ActiveTurn = {
       id: input.turnId,
       abort: new AbortController(),
+      settled: deferred<void>(),
       tools: new Map(),
       text: [],
       pendingText: "",
@@ -473,11 +854,22 @@ class AntigravitySession implements HarnessSession {
     };
     this.turn = turn;
     this.emit({ type: "turn.started", turnId: turn.id });
+    if (!this.client) {
+      try {
+        const respawned = await this.respawnClient();
+        if (this.turn !== turn || this.closing || this.closedEvent) {
+          void respawned.close().catch(() => undefined);
+          return;
+        }
+        this.attachClient(respawned);
+      } catch (error) {
+        this.failTurn(turn, error, false);
+        return;
+      }
+    }
     let attachments: AcpObject[];
     let initialLogOffset = 0;
-    let checkOutcome:
-      | ((stopReason: string | undefined) => Promise<AntigravityTurnFailure | undefined>)
-      | undefined;
+    let checkOutcome: AntigravityOutcomeChecker | undefined;
     try {
       [attachments, initialLogOffset, checkOutcome] = await Promise.all([
         Promise.all((input.attachments ?? []).map(acpAttachmentBlock)),
@@ -502,7 +894,7 @@ class AntigravitySession implements HarnessSession {
       this.failTurn(turn, error, true);
       return;
     }
-    if (this.turn !== turn || this.closing || this.closedEvent) return;
+    if (this.turn !== turn || this.closing || this.closedEvent || !this.client) return;
     turn.logOffset = initialLogOffset;
     turn.checkOutcome = checkOutcome;
 
@@ -533,19 +925,47 @@ class AntigravitySession implements HarnessSession {
     if (!turn || turn.cancelling || (turnId !== undefined && turnId !== turn.id)) return;
     turn.cancelling = true;
     this.stopLogWatch(turn);
+    this.clearUnsettledReplyTimer(turn);
+    turn.wakeUnrequestedCancelGrace?.();
     if (!turn.sent) {
       await this.completeTurn(turn, { stopReason: "cancelled" });
       return;
     }
-    const cancel = this.client.notify("session/cancel", { sessionId: this.providerSessionId });
+    const cancel = this.client
+      ? this.client
+          .notify("session/cancel", { sessionId: this.providerSessionId })
+          .catch(() => undefined)
+      : Promise.resolve();
     this.cancelQuestions();
     await cancel;
+    if (this.turn !== turn) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timedOut = await Promise.race([
+      turn.settled.promise.then(() => false),
+      new Promise<boolean>((resolve) => {
+        timer = setTimeout(() => resolve(true), this.cancelSettleGraceMs);
+        timer.unref?.();
+      }),
+    ]).finally(() => clearTimeout(timer));
+    if (timedOut && this.turn === turn) {
+      this.finishInterruptedTurn(turn);
+      this.recycleClient();
+    }
   }
 
   async close(): Promise<void> {
     this.closing = true;
     if (this.turn) this.clearTurn(this.turn);
-    await this.client.close();
+    const active = this.client;
+    if (active) {
+      await active.close();
+    }
+    if (this.recycledClients.size > 0) {
+      await Promise.all([...this.recycledClients]);
+    }
+    if (!this.closedEvent) {
+      this.finalizeClosed("Antigravity session closed", false);
+    }
     if (this.tempDir) {
       await rm(this.tempDir, { recursive: true, force: true }).catch(() => undefined);
     }
@@ -554,9 +974,52 @@ class AntigravitySession implements HarnessSession {
   onRequest(method: string, value: unknown): unknown {
     const params = acpRecord(value);
     const turn = this.turn;
-    const current = turn?.sent && !turn.cancelling && params?.sessionId === this.providerSessionId;
+    if (ELICITATION_METHODS.has(method)) {
+      const currentElicitation =
+        turn?.sent &&
+        !turn.cancelling &&
+        (params?.sessionId === undefined || params.sessionId === this.providerSessionId);
+      if (!currentElicitation || !turn || !params) {
+        return wrapElicitationResult(method, { action: "cancel" });
+      }
+      this.clearUnsettledReplyTimer(turn);
+      const parsed = parseElicitationForm(params);
+      if (!parsed) {
+        return wrapElicitationResult(method, { action: "cancel" });
+      }
+      const requestId = `question-${++this.nextQuestion}`;
+      const pending = deferred<unknown>();
+      this.questions.set(requestId, (answers) => {
+        if (answers === undefined) {
+          pending.resolve(wrapElicitationResult(method, { action: "cancel" }));
+          return;
+        }
+        const content = parsed.buildContent(answers);
+        pending.resolve(
+          wrapElicitationResult(
+            method,
+            content === undefined ? { action: "cancel" } : { action: "accept", content },
+          ),
+        );
+      });
+      this.emit({
+        type: "question.asked",
+        turnId: turn.id,
+        requestId,
+        title:
+          parsed.questions.length === 1 ? (parsed.questions[0]?.header ?? "Question") : "Questions",
+        prompt:
+          acpString(params.message)?.trim() ||
+          parsed.questions[0]?.question ||
+          "Please answer the following question.",
+        questions: parsed.questions,
+      });
+      return pending.promise;
+    }
     if (method !== "session/request_permission") return undefined;
+    const current = turn?.sent && !turn.cancelling && params?.sessionId === this.providerSessionId;
     if (!current || !turn || !params) return { outcome: ACP_CANCELLED };
+    this.clearUnsettledReplyTimer(turn);
     if (isInteractionRequest(params)) {
       const parsed = questionFromPermission(params);
       if (!parsed) return { outcome: ACP_CANCELLED };
@@ -594,23 +1057,93 @@ class AntigravitySession implements HarnessSession {
     switch (update.sessionUpdate) {
       case "agent_message_chunk":
         if (!delta) return;
+        this.clearUnsettledReplyTimer(turn);
         this.handleMessageChunk(turn, delta);
         break;
       case "agent_thought_chunk":
         if (delta) {
           this.stopLogWatch(turn);
+          this.clearUnsettledReplyTimer(turn);
           this.emit({ type: "reasoning.delta", turnId: turn.id, delta });
         }
         break;
       case "tool_call":
       case "tool_call_update":
         this.stopLogWatch(turn);
+        this.clearUnsettledReplyTimer(turn);
         this.flushPendingText(turn);
         this.toolUpdate(turn, update);
         break;
       case "usage_update":
         this.emitUsage(turn.id, update);
+        if (
+          !turn.cancelling &&
+          (turn.streamed || turn.pendingText.length > 0) &&
+          this.unsettledReplyVerifyGraceMs > 0
+        ) {
+          this.scheduleUnsettledReplyVerify(turn);
+        }
         break;
+    }
+  }
+
+  private scheduleUnsettledReplyVerify(turn: ActiveTurn) {
+    this.clearUnsettledReplyTimer(turn);
+    if (this.unsettledReplyVerifyGraceMs <= 0) return;
+    turn.unsettledReplyTimer = setTimeout(() => {
+      turn.unsettledReplyTimer = undefined;
+      void this.verifyUnsettledReply(turn);
+    }, this.unsettledReplyVerifyGraceMs);
+    turn.unsettledReplyTimer.unref?.();
+  }
+
+  private clearUnsettledReplyTimer(turn: ActiveTurn) {
+    if (!turn.unsettledReplyTimer) return;
+    clearTimeout(turn.unsettledReplyTimer);
+    turn.unsettledReplyTimer = undefined;
+  }
+
+  private async verifyUnsettledReply(turn: ActiveTurn) {
+    if (this.turn !== turn || turn.cancelling || !turn.sent) return;
+    const outcome = await turn.checkOutcome?.("end_turn", { retired: true }).catch(() => undefined);
+    if (this.turn !== turn || turn.cancelling) return;
+    if (outcome === "completed") {
+      if (!turn.streamed && turn.pendingText) {
+        const inlineError = extractAntigravityInlineError(turn.pendingText);
+        if (inlineError) {
+          const resetAt = parseAntigravityResetAt(inlineError);
+          if (this.profileDir && isQuotaOrRateLimitMessage(inlineError)) {
+            recordAntigravityQuotaHit(this.profileDir, { resetAt, message: inlineError });
+          }
+          this.failTurn(turn, inlineError, true);
+          this.recycleClient();
+          return;
+        }
+        this.flushPendingText(turn);
+      }
+      this.clearTurn(turn);
+      this.emit({
+        type: "turn.completed",
+        turnId: turn.id,
+        text: turn.text.join(""),
+        stopReason: "end_turn",
+      });
+      this.recycleClient();
+      return;
+    }
+    if (outcome) {
+      if (outcome.kind === "usage_limit" && this.profileDir) {
+        recordAntigravityQuotaHit(this.profileDir, {
+          resetAt: outcome.resetAt,
+          message: outcome.message,
+        });
+      }
+      this.failTurn(turn, outcome.message, outcome.recoverable);
+      if (outcome.brokenSession) {
+        void this.client?.close().catch(() => undefined);
+      } else {
+        this.recycleClient();
+      }
     }
   }
 
@@ -695,7 +1228,7 @@ class AntigravitySession implements HarnessSession {
           if (turn.rateLimitRetries >= this.maxRateLimitRetries) {
             this.stopLogWatch(turn);
             void this.client
-              .notify("session/cancel", { sessionId: this.providerSessionId })
+              ?.notify("session/cancel", { sessionId: this.providerSessionId })
               .catch(() => undefined);
             this.failTurn(
               turn,
@@ -742,6 +1275,14 @@ class AntigravitySession implements HarnessSession {
     }
     if (state.status !== "completed" && state.status !== "failed") return;
     const raw = acpRecord(state.rawOutput);
+    const exitCode =
+      typeof raw?.exitCode === "number" && Number.isFinite(raw.exitCode)
+        ? raw.exitCode
+        : typeof raw?.exit_code === "number" && Number.isFinite(raw.exit_code)
+          ? raw.exit_code
+          : undefined;
+    const nonZeroExit = exitCode !== undefined && exitCode !== 0;
+    const failed = state.status === "failed" || nonZeroExit;
     const content = acpContentTexts(state.content);
     this.emit({
       type: "tool.completed",
@@ -756,10 +1297,10 @@ class AntigravitySession implements HarnessSession {
             raw?.output ??
             state.rawOutput,
         ) ?? (content.length ? content.join("\n") : acpFormatValue(state.rawOutput)),
-      error:
-        state.status === "failed"
-          ? (acpString(state.error ?? raw?.error) ?? "Antigravity tool failed")
-          : undefined,
+      error: failed
+        ? (acpString(state.error ?? raw?.error) ??
+          (nonZeroExit ? `Command exited with code ${exitCode}` : "Antigravity tool failed"))
+        : undefined,
     });
   }
 
@@ -768,27 +1309,51 @@ class AntigravitySession implements HarnessSession {
     if (event) this.emit(event);
   }
 
+  private finishInterruptedTurn(turn: ActiveTurn) {
+    if (this.turn !== turn) return;
+    if (!turn.streamed && turn.pendingText && !extractAntigravityInlineError(turn.pendingText)) {
+      this.flushPendingText(turn);
+    }
+    this.clearTurn(turn);
+    this.emit({
+      type: "turn.completed",
+      turnId: turn.id,
+      text: turn.streamed ? turn.text.join("") : "",
+      stopReason: "interrupted",
+    });
+  }
+
   private async completeTurn(turn: ActiveTurn, result?: AcpObject) {
     if (this.turn !== turn) return;
+    this.clearUnsettledReplyTimer(turn);
     const reason = acpString(result?.stopReason);
     this.emitUsage(turn.id, result?.usage ?? acpRecord(result?._meta)?.usage);
     switch (reason) {
-      case "cancelled":
-        if (
-          !turn.streamed &&
-          turn.pendingText &&
-          !extractAntigravityInlineError(turn.pendingText)
-        ) {
-          this.flushPendingText(turn);
+      case "cancelled": {
+        if (!turn.cancelling && this.unrequestedCancelGraceMs > 0 && this.client) {
+          const client = this.client;
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          const closedDuringGrace = await Promise.race([
+            client.closed.then(({ unexpected }) => unexpected),
+            new Promise<boolean>((resolve) => {
+              turn.wakeUnrequestedCancelGrace = () => resolve(false);
+              timer = setTimeout(() => resolve(false), this.unrequestedCancelGraceMs);
+              timer.unref?.();
+            }),
+          ]).finally(() => {
+            clearTimeout(timer);
+            turn.wakeUnrequestedCancelGrace = undefined;
+          });
+          if (this.turn !== turn) return;
+          if (closedDuringGrace) return;
         }
-        this.clearTurn(turn);
-        this.emit({
-          type: "turn.completed",
-          turnId: turn.id,
-          text: turn.streamed ? turn.text.join("") : "",
-          stopReason: "interrupted",
-        });
+        const shouldRecycle = turn.cancelling && turn.sent;
+        this.finishInterruptedTurn(turn);
+        if (shouldRecycle) {
+          this.recycleClient();
+        }
         break;
+      }
       case "refusal":
       case "end_turn":
       case "max_tokens":
@@ -804,7 +1369,7 @@ class AntigravitySession implements HarnessSession {
           }
           this.failTurn(turn, outcome.message, outcome.recoverable);
           if (outcome.brokenSession) {
-            void this.client.close().catch(() => undefined);
+            void this.client?.close().catch(() => undefined);
           }
           return;
         }
@@ -861,8 +1426,11 @@ class AntigravitySession implements HarnessSession {
 
   private clearTurn(turn: ActiveTurn) {
     this.stopLogWatch(turn);
+    this.clearUnsettledReplyTimer(turn);
+    turn.wakeUnrequestedCancelGrace?.();
     this.turn = undefined;
     turn.abort.abort();
+    turn.settled.resolve();
     this.cancelQuestions();
   }
 
@@ -891,7 +1459,6 @@ export function createAntigravityDriver(options: AntigravityDriverOptions = {}):
     ttlMs: options.modelCacheTtlMs,
     now: options.now,
   });
-  let discoveredVersion: string | undefined;
 
   const buildEnv = (
     sessionEnv?: Record<string, string>,
@@ -905,16 +1472,18 @@ export function createAntigravityDriver(options: AntigravityDriverOptions = {}):
     }
     const apiKey = sessionEnv?.GEMINI_API_KEY?.trim() || undefined;
     const profileDir = sessionEnv?.GEMINI_HOME?.trim() || geminiDir;
+    const caBundle = resolveLinuxCaBundlePath({ ...clean, ...sessionEnv });
     return {
       apiKey,
       profileDir,
       env: {
         ...clean,
+        ...(caBundle ? { SSL_CERT_FILE: caBundle } : {}),
         ...sessionEnv,
         ...(apiKey ? { GEMINI_API_KEY: apiKey } : {}),
         GEMINI_HOME: profileDir,
         AGY_ACP_FORCE_FILE_STORAGE: "1",
-        AGY_CLI_DISABLE_AUTO_UPDATE: "1",
+        AGY_CLI_DISABLE_AUTO_UPDATE: "true",
         PYTHONUNBUFFERED: "1",
         // agy 1.5+ keeps file-stored OAuth tokens when it sees SSH_CONNECTION, avoiding OS keyring issues on headless Linux.
         ...(apiKey ? {} : { SSH_CONNECTION: clean.SSH_CONNECTION || "127.0.0.1 0 127.0.0.1 0" }),
@@ -968,10 +1537,9 @@ export function createAntigravityDriver(options: AntigravityDriverOptions = {}):
           return {
             available: false,
             version,
-            reason: `Antigravity CLI ${version} is too old; upgrade to 1.5.0 or newer.`,
+            reason: `Antigravity CLI ${version} is too old; upgrade to 1.5.1 or newer.`,
           };
         }
-        discoveredVersion = version;
         return { available: true, version };
       } catch (error) {
         const failure = error as NodeJS.ErrnoException & { killed?: boolean };
@@ -989,18 +1557,30 @@ export function createAntigravityDriver(options: AntigravityDriverOptions = {}):
         const scratch = await mkdtemp(join(tmpdir(), "wildbots-agy-models-"));
         const { env, apiKey, profileDir } = buildEnv(ctx?.env, ctx?.unsetEnv);
         ensureProfileDir(profileDir);
+        let latestConfigOptions: AcpObject[] | undefined;
         const client = new AcpStdio({
           command,
           args: acpArgs(false, undefined, true, profileDir),
           cwd: scratch,
           env,
           requestTimeoutMs: options.requestTimeoutMs ?? 30_000,
+          onNotification: (method, value) => {
+            if (method !== "session/update") return;
+            const params = acpRecord(value);
+            const update = acpRecord(params?.update);
+            if (
+              update?.sessionUpdate === "config_option_update" &&
+              Array.isArray(update.configOptions)
+            ) {
+              latestConfigOptions = acpRecords(update.configOptions);
+            }
+          },
         });
         let authenticated = false;
         let warning: string | undefined;
         let models: ModelProvider["models"] = [];
         try {
-          const initialized = await initialize(client, discoveredVersion);
+          const initialized = await initialize(client);
           const { setup } = await setupSession(
             client,
             initialized,
@@ -1015,7 +1595,83 @@ export function createAntigravityDriver(options: AntigravityDriverOptions = {}):
             apiKey,
           );
           authenticated = true;
-          models = modelsFromSetup(setup);
+          const advertised = advertisedModelsFromSetup(setup);
+          const initialConfig = latestConfigOptions ?? acpRecords(setup.configOptions);
+          let currentConfig = initialConfig;
+          const modelOption = acpFindConfig(initialConfig, "model", ["model"]);
+          const initialModelId = acpString(
+            modelOption?.currentValue ?? acpRecord(setup.models)?.currentModelId,
+          );
+          const probeSessionId = acpString(setup.sessionId);
+          const reasoningByModel = new Map<string, ReturnType<typeof reasoningInfo>>();
+          if (initialModelId) {
+            reasoningByModel.set(initialModelId, reasoningFromConfigOptions(initialConfig));
+          }
+          let switched = false;
+          const switchProbeModel = async (modelId: string): Promise<boolean> => {
+            if (!probeSessionId) return false;
+            latestConfigOptions = undefined;
+            try {
+              const response = acpRecord(
+                await client.request("session/set_model", { sessionId: probeSessionId, modelId }),
+              );
+              if (Array.isArray(response?.configOptions)) {
+                latestConfigOptions = acpRecords(response.configOptions);
+              }
+              return true;
+            } catch (error) {
+              if (!isUnsupportedAcpOption(error)) {
+                if (error instanceof AcpRpcError) return false;
+                throw error;
+              }
+              if (!modelOption || typeof modelOption.id !== "string") return false;
+              try {
+                const response = acpRecord(
+                  await client.request("session/set_config_option", {
+                    sessionId: probeSessionId,
+                    configId: modelOption.id,
+                    value: modelId,
+                  }),
+                );
+                if (Array.isArray(response?.configOptions)) {
+                  latestConfigOptions = acpRecords(response.configOptions);
+                }
+                return true;
+              } catch (fallbackError) {
+                if (isUnsupportedAcpOption(fallbackError) || fallbackError instanceof AcpRpcError) {
+                  return false;
+                }
+                throw fallbackError;
+              }
+            }
+          };
+          if (probeSessionId) {
+            for (const { id } of advertised) {
+              if (id === initialModelId) continue;
+              if (await switchProbeModel(id)) {
+                switched = true;
+                if (latestConfigOptions !== undefined) currentConfig = latestConfigOptions;
+                reasoningByModel.set(id, reasoningFromConfigOptions(currentConfig));
+              }
+            }
+            if (switched && initialModelId) {
+              await switchProbeModel(initialModelId).catch(() => undefined);
+            }
+          }
+          const fallbackReasoning = switched
+            ? undefined
+            : reasoningFromConfigOptions(initialConfig);
+          models = advertised.map(({ id, name }) => {
+            const reasoning = reasoningByModel.has(id)
+              ? reasoningByModel.get(id)
+              : fallbackReasoning;
+            return {
+              id,
+              name,
+              available: true,
+              ...(reasoning ? { reasoning } : {}),
+            };
+          });
         } catch (error) {
           warning = acpErrorMessage(error);
         } finally {
@@ -1062,7 +1718,7 @@ export function createAntigravityDriver(options: AntigravityDriverOptions = {}):
           ...spec.env,
           ...(apiKey ? { GEMINI_API_KEY: apiKey } : {}),
           AGY_ACP_FORCE_FILE_STORAGE: "1",
-          AGY_CLI_DISABLE_AUTO_UPDATE: "1",
+          AGY_CLI_DISABLE_AUTO_UPDATE: "true",
           PYTHONUNBUFFERED: "1",
         };
       } else {
@@ -1077,33 +1733,51 @@ export function createAntigravityDriver(options: AntigravityDriverOptions = {}):
         : await mkdtemp(join(tmpdir(), "wildbots-agy-session-"));
       const logFile = join(sessionTempDir, "acp.log");
       let session: AntigravitySession | undefined;
-      const client = new AcpStdio({
-        command,
-        args: acpArgs(spec.fullPermissions, logFile, !otherUser, profileDir ?? geminiDir),
-        cwd: spec.cwd,
-        env,
-        ...(otherUser ? { osUser: otherUser, headlessFileStorage: !apiKey } : {}),
-        requestTimeoutMs: options.requestTimeoutMs ?? 30_000,
-        onNotification: (method, params) => session?.onNotification(method, params),
-        onRequest: (method, params) =>
-          session
-            ? session.onRequest(method, params)
-            : method === "session/request_permission"
-              ? { outcome: ACP_CANCELLED }
-              : undefined,
-      });
+      const createClient = () =>
+        new AcpStdio({
+          command,
+          args: acpArgs(spec.fullPermissions, logFile, !otherUser, profileDir ?? geminiDir),
+          cwd: spec.cwd,
+          env,
+          ...(otherUser ? { osUser: otherUser, headlessFileStorage: !apiKey } : {}),
+          requestTimeoutMs: options.requestTimeoutMs ?? 30_000,
+          onNotification: (method, params) => session?.onNotification(method, params),
+          onRequest: (method, params) =>
+            session
+              ? session.onRequest(method, params)
+              : method === "session/request_permission"
+                ? { outcome: ACP_CANCELLED }
+                : ELICITATION_METHODS.has(method)
+                  ? wrapElicitationResult(method, { action: "cancel" })
+                  : undefined,
+        });
+
+      const launchAndConfigure = async (resumeSessionId?: string) => {
+        const nextClient = createClient();
+        try {
+          const initialized = await initialize(nextClient);
+          const sessionSpec = resumeSessionId !== undefined ? { ...spec, resumeSessionId } : spec;
+          const { setup, systemPromptApplied } = await setupSession(
+            nextClient,
+            initialized,
+            sessionSpec,
+            mcpServers,
+            apiKey,
+          );
+          const providerSessionId = sessionSpec.resumeSessionId ?? acpString(setup.sessionId);
+          if (!providerSessionId) throw new Error("Antigravity did not return an ACP session ID");
+          await configureSession(nextClient, providerSessionId, setup, sessionSpec);
+          return { client: nextClient, providerSessionId, systemPromptApplied };
+        } catch (error) {
+          await nextClient.close().catch(() => undefined);
+          throw error;
+        }
+      };
+
       try {
-        const initialized = await initialize(client, discoveredVersion);
-        const { setup, systemPromptApplied } = await setupSession(
-          client,
-          initialized,
-          spec,
-          mcpServers,
-          apiKey,
+        const { client, providerSessionId, systemPromptApplied } = await launchAndConfigure(
+          spec.resumeSessionId,
         );
-        const providerSessionId = spec.resumeSessionId ?? acpString(setup.sessionId);
-        if (!providerSessionId) throw new Error("Antigravity did not return an ACP session ID");
-        await configureSession(client, providerSessionId, setup, spec);
         session = new AntigravitySession(
           client,
           spec.sessionKey,
@@ -1111,15 +1785,18 @@ export function createAntigravityDriver(options: AntigravityDriverOptions = {}):
           spec.fullPermissions,
           systemPromptApplied ? undefined : spec.systemPrompt,
           options.promptTimeoutMs ?? ACP_PROMPT_TIMEOUT_MS,
+          async () => (await launchAndConfigure(providerSessionId)).client,
           sessionTempDir,
           logFile,
           options.maxRateLimitRetries ?? DEFAULT_MAX_RATE_LIMIT_RETRIES,
           options.logPollIntervalMs ?? DEFAULT_LOG_POLL_INTERVAL_MS,
           profileDir,
+          options.unsettledReplyVerifyGraceMs ?? DEFAULT_UNSETTLED_REPLY_VERIFY_GRACE_MS,
+          options.unrequestedCancelGraceMs ?? DEFAULT_UNREQUESTED_CANCEL_GRACE_MS,
+          options.cancelSettleGraceMs ?? DEFAULT_CANCEL_SETTLE_GRACE_MS,
         );
         return session;
       } catch (error) {
-        await client.close();
         await rm(sessionTempDir, { recursive: true, force: true }).catch(() => undefined);
         throw error;
       }

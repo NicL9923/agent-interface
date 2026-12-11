@@ -341,7 +341,7 @@ describe("1. Provider credential & key-validation single source", () => {
     );
     const usage = await probeNativeAccountUsage(
       { harness: "antigravity", vendor: "google", source: "cli_login" },
-      { now: () => now + 1_000 },
+      { now: () => now + 1_000, agyCommand: "/nonexistent/agy" },
     );
     expect(usage.windows).toHaveLength(1);
     expect(usage.windows[0]?.resetsAt).toBe("2026-12-08T12:30:00.000Z");
@@ -1222,8 +1222,8 @@ describe("4. Driver normalization & config alignment", () => {
     expect(unstructuredQuotaOutcome?.kind).toBe("usage_limit");
   });
 
-  it("maps codex ultrafast speed to the model's fast tier when available", () => {
-    const modelWithPriority = {
+  it("preserves codex ultrafast speed and falls back to fast/priority when ultrafast is unavailable", () => {
+    const modelWithUltrafast = {
       id: "gpt-6-sol",
       name: "GPT-6 Sol",
       available: true,
@@ -1231,18 +1231,27 @@ describe("4. Driver normalization & config alignment", () => {
       serviceTiers: [
         { id: "default", name: "Standard" },
         { id: "priority", name: "Fast" },
+        { id: "ultrafast", name: "Ultrafast" },
       ],
       defaultServiceTier: "default",
+    };
+    const modelWithPriority = {
+      ...modelWithUltrafast,
+      serviceTiers: [
+        { id: "default", name: "Standard" },
+        { id: "priority", name: "Fast" },
+      ],
     };
     const modelWithoutFast = {
       ...modelWithPriority,
       serviceTiers: [{ id: "default", name: "Standard" }],
     };
 
+    expect(codexServiceTier("ultrafast", modelWithUltrafast)).toBe("ultrafast");
     expect(codexServiceTier("ultrafast", modelWithPriority)).toBe("priority");
     expect(codexServiceTier("fast", modelWithPriority)).toBe("priority");
     expect(codexServiceTier("ultrafast", modelWithoutFast)).toBeUndefined();
-    expect(codexServiceTier("ultrafast", undefined)).toBe("fast");
+    expect(codexServiceTier("ultrafast", undefined)).toBe("ultrafast");
     expect(codexServiceTier("normal", modelWithPriority)).toBe("default");
     expect(codexServiceTier("auto", modelWithPriority)).toBeUndefined();
   });

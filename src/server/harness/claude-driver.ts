@@ -21,6 +21,7 @@ import { StringDecoder } from "node:string_decoder";
 import type { ModelInfo, ModelProvider, ReasoningLevel } from "../../shared/types.js";
 import {
   checkVendorKey,
+  imageMimeTypeFromBytes,
   launchEnvironment,
   normalizeModelImageMime,
   type HarnessAttachment,
@@ -56,6 +57,8 @@ export interface ClaudeCatalogModel {
   minVersion?: string;
   /** True when Claude Code's fast mode serves this model. */
   fastMode?: boolean;
+  /** Default reasoning level advertised for this model. Defaults to `"medium"`. */
+  defaultReasoning?: ReasoningLevel;
 }
 
 /** `claude --effort` levels, in WildBots reasoning names. */
@@ -72,7 +75,12 @@ export const CLAUDE_MODEL_CATALOG: readonly ClaudeCatalogModel[] = [
     minVersion: "2.1.280",
     fastMode: true,
   },
-  { id: "claude-sonnet-5-5", name: "Claude Sonnet 5.5", minVersion: "2.1.284" },
+  {
+    id: "claude-sonnet-5-5",
+    name: "Claude Sonnet 5.5",
+    minVersion: "2.1.284",
+    defaultReasoning: "high",
+  },
   { id: "claude-haiku-5-5", name: "Claude Haiku 5.5", minVersion: "2.1.293" },
   {
     id: "claude-fable-5-2",
@@ -223,7 +231,7 @@ export function createClaudeDriver(options: ClaudeDriverOptions = {}): HarnessDr
       id: model.id,
       name: model.name,
       available: status.available && supported,
-      reasoning: { levels: [...CLAUDE_REASONING], default: "medium" },
+      reasoning: { levels: [...CLAUDE_REASONING], default: model.defaultReasoning ?? "medium" },
       ...(model.fastMode ? { speeds: { tiers: ["normal", "fast"], default: "normal" } } : {}),
       ...(tooOld
         ? {
@@ -524,6 +532,8 @@ class ClaudeSession implements HarnessSession {
   private stderrTail = "";
   private model: string | undefined;
   private readonly fullPermissions: boolean;
+  private readonly resumed: boolean;
+  private receivedInit = false;
   private closing = false;
   private exited = false;
   private readonly exitPromise: Promise<void>;
@@ -541,6 +551,7 @@ class ClaudeSession implements HarnessSession {
     this.providerSessionId = providerSessionId;
     this.model = spec.model.trim() || undefined;
     this.fullPermissions = spec.fullPermissions;
+    this.resumed = Boolean(spec.resumeSessionId);
     this.exitPromise = new Promise((resolve) => {
       this.resolveExit = resolve;
     });
@@ -698,7 +709,7 @@ class ClaudeSession implements HarnessSession {
 
   private signal(signal: NodeJS.Signals): void {
     const pid = this.child.pid;
-    if (pid !== undefined && process.platform !== "win32") {
+    if (pid !== undefined && Number.isSafeInteger(pid) && pid > 1 && process.platform !== "win32") {
       try {
         process.kill(-pid, signal);
         return;
@@ -724,6 +735,11 @@ class ClaudeSession implements HarnessSession {
   private onExit(code: number | null, signal: NodeJS.Signals | null, error?: Error): void {
     if (this.exited) return;
     this.exited = true;
+    // A fresh CLI only writes its session file after system/init; persisting an uninitialized
+    // UUID would break subsequent --resume attempts.
+    if (!this.resumed && !this.receivedInit) {
+      this.providerSessionId = undefined;
+    }
     const unexpected = !this.closing;
     const reason = error
       ? describeSpawnError(this.ctx.command, error)
@@ -790,6 +806,7 @@ class ClaudeSession implements HarnessSession {
 
   private onSystem(frame: Frame): void {
     if (frame.subtype !== "init") return;
+    this.receivedInit = true;
     if (typeof frame.model === "string") this.model = frame.model;
     const sessionId = frame.session_id;
     if (typeof sessionId !== "string" || !sessionId) return;
@@ -943,8 +960,15 @@ class ClaudeSession implements HarnessSession {
   }
 
   private onResult(frame: Frame): void {
+    const errors = arrayOf(frame.errors).filter((item): item is string => typeof item === "string");
+    const isNoConversation =
+      errors.some((e) => e.startsWith("No conversation found")) ||
+      (typeof frame.result === "string" && frame.result.startsWith("No conversation found"));
     const turn = this.turn;
-    if (!turn) return;
+    if (!turn) {
+      if (isNoConversation) this.providerSessionId = undefined;
+      return;
+    }
     this.turn = undefined;
     this.pendingQuestions.clear();
     this.toolNames.clear();
@@ -977,7 +1001,7 @@ class ClaudeSession implements HarnessSession {
     } else if (frame.subtype === "success" && frame.is_error !== true) {
       this.emit({ type: "turn.completed", turnId: turn.id, text, stopReason: "end_turn" });
     } else {
-      const errors = arrayOf(frame.errors).filter((item) => typeof item === "string");
+      if (isNoConversation) this.providerSessionId = undefined;
       this.emit({
         type: "turn.failed",
         turnId: turn.id,
@@ -985,7 +1009,7 @@ class ClaudeSession implements HarnessSession {
           errors.join("\n") ||
           (typeof frame.result === "string" && frame.result) ||
           `Claude Code turn ended with ${typeof frame.subtype === "string" ? frame.subtype : "an error"}`,
-        recoverable: true,
+        recoverable: !isNoConversation,
       });
     }
   }
@@ -998,7 +1022,14 @@ class ClaudeSession implements HarnessSession {
       const window = isRecord(entry) ? finiteNonNegativeInteger(entry.contextWindow) : undefined;
       if (window) windows.set(model, window);
     }
-    if (this.model && windows.has(this.model)) return windows.get(this.model);
+    if (this.model) {
+      const exact = windows.get(this.model);
+      if (exact !== undefined) return exact;
+      if (/\[1m\]$/i.test(this.model)) {
+        const unsuffixed = windows.get(this.model.replace(/\[1m\]$/i, ""));
+        if (unsuffixed !== undefined) return unsuffixed;
+      }
+    }
     return windows.size > 0 ? Math.max(...windows.values()) : undefined;
   }
 
@@ -1215,11 +1246,13 @@ async function imageBlock(
   mediaType: string,
 ): Promise<Record<string, unknown>> {
   const data = await readFile(attachment.path);
+  const sniffed = imageMimeTypeFromBytes(data);
+  const resolvedMediaType = sniffed && normalizeModelImageMime(sniffed) ? sniffed : mediaType;
   return {
     type: "image",
     source: {
       type: "base64",
-      media_type: mediaType,
+      media_type: resolvedMediaType,
       data: data.toString("base64"),
     },
   };

@@ -5,10 +5,15 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { Effect } from "effect";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createAntigravityDriver } from "../src/server/harness/antigravity-driver.js";
 import { createClaudeDriver } from "../src/server/harness/claude-driver.js";
-import { SUPERVISE_SCRIPT } from "../src/server/harness/process-spawn.js";
+import {
+  SUPERVISE_SCRIPT,
+  signalGroup,
+  terminateChildProcessEffect,
+} from "../src/server/harness/process-spawn.js";
 
 const AGY_FIXTURE = fileURLToPath(
   new URL("./fixtures/harness/antigravity-mock-acp.mjs", import.meta.url),
@@ -92,6 +97,46 @@ describe("cross-user process supervisor", () => {
     expect(sup.exitCode).toBeNull();
     sup.kill("SIGTERM");
     expect((await once(sup, "exit"))[0]).toBe(143);
+  });
+
+  it("refuses to signal unsafe process groups (pid <= 1 or non-integer) in signalGroup and teardown", async () => {
+    const killSpy = vi.spyOn(process, "kill");
+    cleanups.push(() => killSpy.mockRestore());
+
+    for (const unsafePid of [0, 1, -1, -42, Number.NaN, 1.5, Number.POSITIVE_INFINITY]) {
+      expect(signalGroup(unsafePid, "SIGTERM")).toBe(false);
+      expect(signalGroup(unsafePid, 0)).toBe(false);
+    }
+    expect(killSpy).not.toHaveBeenCalled();
+
+    const fakeChild = Object.assign(new EventTarget(), {
+      pid: 1,
+      exitCode: 0,
+      signalCode: null,
+      once: vi.fn(),
+      off: vi.fn(),
+      kill: vi.fn(),
+    });
+    await Effect.runPromise(
+      terminateChildProcessEffect(fakeChild as unknown as ReturnType<typeof spawn>, {
+        processGroup: true,
+        graceMs: 10,
+        killWaitMs: 10,
+      }),
+    );
+    expect(killSpy).not.toHaveBeenCalled();
+
+    // Missing executable inside SUPERVISE_SCRIPT has no child.pid and must exit cleanly without signaling group 0.
+    const missing = spawn(
+      process.execPath,
+      ["-e", SUPERVISE_SCRIPT, "--", "[]", "0", "/nonexistent-wildbots-binary-xyz"],
+      { stdio: ["ignore", "pipe", "pipe"] },
+    );
+    cleanups.push(() => {
+      if (missing.exitCode === null && missing.signalCode === null) missing.kill("SIGKILL");
+    });
+    const [code] = (await once(missing, "exit")) as [number | null];
+    expect(code).toBe(1);
   });
 });
 

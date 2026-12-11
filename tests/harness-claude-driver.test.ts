@@ -126,39 +126,50 @@ describe("listModels", () => {
   it("lists the current catalog and marks models the CLI is too old for", async () => {
     const [provider] = await driver({ CLAUDE_MOCK_VERSION: "2.1.290" }).listModels();
     expect(provider?.authenticated).toBe(true);
-    const reasoning = { levels: ["low", "medium", "high", "xhigh", "max"], default: "medium" };
+    const mediumReasoning = {
+      levels: ["low", "medium", "high", "xhigh", "max"],
+      default: "medium",
+    };
+    const highReasoning = { levels: ["low", "medium", "high", "xhigh", "max"], default: "high" };
     const fast = { tiers: ["normal", "fast"], default: "normal" };
     expect(provider?.models).toEqual([
       {
         id: "claude-opus-5-5",
         name: "Claude Opus 5.5",
         available: true,
-        reasoning,
+        reasoning: mediumReasoning,
         speeds: fast,
       },
       {
         id: "claude-sonnet-5-5",
         name: "Claude Sonnet 5.5",
         available: true,
-        reasoning,
+        reasoning: highReasoning,
       },
       {
         id: "claude-haiku-5-5",
         name: "Claude Haiku 5.5",
         available: false,
-        reasoning,
+        reasoning: mediumReasoning,
         unavailableReason: "Update Claude Code to 2.1.293 or newer to use Claude Haiku 5.5.",
       },
       {
         id: "claude-fable-5-2",
         name: "Claude Fable 5.2",
         available: false,
-        reasoning,
+        reasoning: mediumReasoning,
         speeds: fast,
         unavailableReason: "Update Claude Code to 2.1.321 or newer to use Claude Fable 5.2.",
       },
     ]);
     expect(provider?.warning).toContain("Claude Haiku 5.5, Claude Fable 5.2");
+  });
+
+  it("advertises per-model default reasoning levels", async () => {
+    const [provider] = await driver().listModels();
+    const byId = new Map(provider?.models.map((model) => [model.id, model]));
+    expect(byId.get("claude-sonnet-5-5")?.reasoning?.default).toBe("high");
+    expect(byId.get("claude-opus-5-5")?.reasoning?.default).toBe("medium");
   });
 
   it("marks a signed-out CLI and honors a catalog override", async () => {
@@ -471,6 +482,80 @@ describe("turns", () => {
     expect(content).toHaveLength(2);
   });
 
+  it("sniffs magic bytes so JPEG data in a .png attachment uses image/jpeg", async () => {
+    const mislabeled = join(dir, "pic.png");
+    const jpegBytes = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]);
+    writeFileSync(mislabeled, jpegBytes);
+    const { session, events } = await start();
+    await session.startTurn({
+      turnId: "t1",
+      text: "inspect",
+      attachments: [{ id: "a1", name: "pic.png", mime: "image/png", path: mislabeled }],
+    });
+    await until(events, "turn.completed");
+    const content = stdinFrames().find((frame) => frame.type === "user")?.message.content;
+    expect(content[0]).toEqual({
+      type: "image",
+      source: {
+        type: "base64",
+        media_type: "image/jpeg",
+        data: jpegBytes.toString("base64"),
+      },
+    });
+  });
+
+  it("strips [1m] suffix when resolving modelUsage contextWindow", async () => {
+    const script = join(dir, "model-usage-1m.cjs");
+    writeFileSync(
+      script,
+      `
+      const { createInterface } = require("node:readline");
+      const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+      const send = (frame) => process.stdout.write(JSON.stringify(frame) + "\\n");
+      rl.on("line", (line) => {
+        if (!line.trim()) return;
+        const frame = JSON.parse(line);
+        if (frame.type === "control_request" && frame.request?.subtype === "initialize") {
+          send({
+            type: "control_response",
+            response: { subtype: "success", request_id: frame.request_id, response: {} },
+          });
+        } else if (frame.type === "user") {
+          send({ type: "system", subtype: "init", session_id: "sess-1m", model: "claude-opus-5-5[1m]" });
+          send({
+            type: "result",
+            subtype: "success",
+            is_error: false,
+            result: "ok",
+            usage: { input_tokens: 50, output_tokens: 10 },
+            modelUsage: {
+              "claude-opus-5-5": { contextWindow: 200_000 },
+              "claude-subagent": { contextWindow: 1_000_000 },
+            },
+          });
+        }
+      });
+      rl.on("close", () => process.exit(0));
+    `,
+    );
+    const session = await createClaudeDriver({
+      command: process.execPath,
+      args: [script],
+    }).openSession(spec({ model: "claude-opus-5-5[1m]" }));
+    open.push(session);
+    const events: HarnessEvent[] = [];
+    session.events((event) => events.push(event));
+    await session.startTurn({ turnId: "t1", text: "hi" });
+    await until(events, "turn.completed");
+    expect(events.find((event) => event.type === "usage.reported")).toEqual({
+      type: "usage.reported",
+      turnId: "t1",
+      inputTokens: 50,
+      outputTokens: 10,
+      contextWindow: 200_000,
+    });
+  });
+
   it("rejects a second turn while one is running", async () => {
     const { session, events } = await start();
     await session.startTurn({ turnId: "t1", text: "wait" });
@@ -759,5 +844,156 @@ describe("MCP config and shutdown", () => {
       0,
     );
     await timeoutSession.close();
+  });
+
+  it("clears providerSessionId on pre-init exit of a fresh session but preserves it after init and on resume", async () => {
+    // Fresh session closing before system/init must drop its uninitialized UUID.
+    const fresh = await start();
+    expect(fresh.session.providerSessionId).toBeTruthy();
+    let idDuringClosed: string | undefined = "sentinel";
+    fresh.session.events((event) => {
+      if (event.type === "session.closed") idDuringClosed = fresh.session.providerSessionId;
+    });
+    await fresh.session.close();
+    expect(idDuringClosed).toBeUndefined();
+    expect(fresh.session.providerSessionId).toBeUndefined();
+
+    // Fresh session closing after system/init must preserve its providerSessionId.
+    const initialized = await start();
+    const expectedId = initialized.session.providerSessionId;
+    expect(expectedId).toBeTruthy();
+    await initialized.session.startTurn({ turnId: "t1", text: "hi" });
+    await until(initialized.events, "turn.completed");
+    await initialized.session.close();
+    expect(initialized.session.providerSessionId).toBe(expectedId);
+
+    // Resumed session closing before a turn must keep its existing providerSessionId.
+    const resumeSessionId = "11111111-2222-4333-8444-555555555555";
+    const resumed = await start({}, { resumeSessionId });
+    await resumed.session.close();
+    expect(resumed.session.providerSessionId).toBe(resumeSessionId);
+  });
+
+  it("clears providerSessionId and marks turn.failed unrecoverable on No conversation found", async () => {
+    const script = join(dir, "no-conversation.cjs");
+    writeFileSync(
+      script,
+      `
+      const { createInterface } = require("node:readline");
+      const mode = process.env.TEST_MODE;
+      const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+      const send = (frame) => process.stdout.write(JSON.stringify(frame) + "\\n");
+      rl.on("line", (line) => {
+        if (!line.trim()) return;
+        const frame = JSON.parse(line);
+        if (frame.type === "control_request" && frame.request?.subtype === "initialize") {
+          send({
+            type: "control_response",
+            response: { subtype: "success", request_id: frame.request_id, response: {} },
+          });
+          if (mode === "before-turn") {
+            send({
+              type: "result",
+              subtype: "error_during_execution",
+              is_error: true,
+              errors: ["No conversation found with session ID: dead-before-turn"],
+            });
+            process.exit(1);
+          }
+        } else if (frame.type === "user") {
+          if (mode === "errors") {
+            send({
+              type: "result",
+              subtype: "error_during_execution",
+              is_error: true,
+              errors: ["No conversation found with session ID: dead-session"],
+            });
+          } else if (mode === "result-field") {
+            send({
+              type: "result",
+              subtype: "error_during_execution",
+              is_error: true,
+              result: "No conversation found with session ID: dead-session-result",
+            });
+          } else if (mode === "success-text") {
+            send({ type: "system", subtype: "init", session_id: "live-session", model: "claude-sonnet-5-5" });
+            send({
+              type: "result",
+              subtype: "success",
+              is_error: false,
+              result: "No conversation found in the archive.",
+            });
+          }
+        }
+      });
+      rl.on("close", () => process.exit(0));
+    `,
+    );
+
+    // 1) Reported in `errors` during a turn on a resumed session.
+    const errorsSession = await createClaudeDriver({
+      command: process.execPath,
+      args: [script],
+      env: { TEST_MODE: "errors" },
+    }).openSession(spec({ resumeSessionId: "dead-session" }));
+    open.push(errorsSession);
+    const errorsEvents: HarnessEvent[] = [];
+    let idOnTurnFailed: string | undefined = "sentinel";
+    errorsSession.events((event) => {
+      errorsEvents.push(event);
+      if (event.type === "turn.failed") idOnTurnFailed = errorsSession.providerSessionId;
+    });
+    await errorsSession.startTurn({ turnId: "t1", text: "resume me" });
+    expect(await until(errorsEvents, "turn.failed")).toEqual({
+      type: "turn.failed",
+      turnId: "t1",
+      message: "No conversation found with session ID: dead-session",
+      recoverable: false,
+    });
+    expect(idOnTurnFailed).toBeUndefined();
+    expect(errorsSession.providerSessionId).toBeUndefined();
+
+    // 2) Reported in `result` field during a turn on a resumed session.
+    const resultFieldSession = await createClaudeDriver({
+      command: process.execPath,
+      args: [script],
+      env: { TEST_MODE: "result-field" },
+    }).openSession(spec({ resumeSessionId: "dead-session-result" }));
+    open.push(resultFieldSession);
+    const resultFieldEvents: HarnessEvent[] = [];
+    resultFieldSession.events((event) => resultFieldEvents.push(event));
+    await resultFieldSession.startTurn({ turnId: "t2", text: "resume me" });
+    expect(await until(resultFieldEvents, "turn.failed")).toEqual({
+      type: "turn.failed",
+      turnId: "t2",
+      message: "No conversation found with session ID: dead-session-result",
+      recoverable: false,
+    });
+    expect(resultFieldSession.providerSessionId).toBeUndefined();
+
+    // 3) Emitted right after startup on --resume before any turn starts.
+    const beforeTurnSession = await createClaudeDriver({
+      command: process.execPath,
+      args: [script],
+      env: { TEST_MODE: "before-turn" },
+    }).openSession(spec({ resumeSessionId: "dead-before-turn" }));
+    open.push(beforeTurnSession);
+    const beforeTurnEvents: HarnessEvent[] = [];
+    beforeTurnSession.events((event) => beforeTurnEvents.push(event));
+    await until(beforeTurnEvents, "session.closed");
+    expect(beforeTurnSession.providerSessionId).toBeUndefined();
+
+    // 4) A successful assistant reply starting with "No conversation found" must not clear the session ID.
+    const successSession = await createClaudeDriver({
+      command: process.execPath,
+      args: [script],
+      env: { TEST_MODE: "success-text" },
+    }).openSession(spec({ resumeSessionId: "live-session" }));
+    open.push(successSession);
+    const successEvents: HarnessEvent[] = [];
+    successSession.events((event) => successEvents.push(event));
+    await successSession.startTurn({ turnId: "t3", text: "search archive" });
+    await until(successEvents, "turn.completed");
+    expect(successSession.providerSessionId).toBe("live-session");
   });
 });
