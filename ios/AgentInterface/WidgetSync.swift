@@ -1,6 +1,43 @@
 import Foundation
 import WidgetKit
 
+/// Whether any of this app's widgets is placed on a Home Screen, the Lock Screen, StandBy or Today
+/// view. Reloading timelines wakes the widget extension and spends the app's WidgetKit budget, and a
+/// background refresh that only feeds widgets wakes the whole app, so both wait for a widget to be
+/// there. The answer is kept in memory and asked again at launch and on each return to the foreground.
+@MainActor enum InstalledWidgets {
+  /// The last answer. Yes until WidgetKit says otherwise, so a lookup that has not run or failed never
+  /// leaves a widget showing old news.
+  static var present = true
+  /// Asks WidgetKit. Unit tests leave it unset, so the test host never queries the system.
+  static var lookup: (@Sendable () async -> Bool)? =
+    ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil ? systemLookup : nil
+  /// Tells WidgetKit the snapshot changed. Tests count the reloads instead.
+  static var reload: @MainActor () -> Void = { WidgetCenter.shared.reloadAllTimelines() }
+  static func refresh() async {
+    guard let lookup else { return }
+    present = await lookup()
+  }
+  /// Reloads widget timelines when a widget can show the change. Clearing the snapshot, as at sign-out,
+  /// always reloads, so no widget keeps the last account's names however stale the answer is.
+  static func reloadTimelines(clearing: Bool = false) {
+    guard present || clearing else { return }
+    reload()
+  }
+  /// Off the main actor: WidgetKit answers on a queue of its own, and a callback formed on the main
+  /// actor would trap there under Swift 6's isolation checks. An error counts as a widget installed.
+  nonisolated static func systemLookup() async -> Bool {
+    await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+      WidgetCenter.shared.getCurrentConfigurations { result in
+        switch result {
+        case .success(let widgets): continuation.resume(returning: !widgets.isEmpty)
+        case .failure: continuation.resume(returning: true)
+        }
+      }
+    }
+  }
+}
+
 extension WidgetSnapshot {
   /// What widgets and Apple Watch may show for this account: names, states, message previews,
   /// pending approval IDs, and active run IDs — never a sign-in token.
@@ -69,7 +106,9 @@ extension AppStore {
     } else {
       next = nil
     }
-    if WidgetSnapshotStore.write(next, to: widgetSnapshotURL) { WidgetCenter.shared.reloadAllTimelines() }
+    // The file is written either way: Siri, Shortcuts, Controls and the Watch's refresh read it too.
+    // Only the timelines wait for a widget, and a sign-out clear reloads them regardless.
+    if WidgetSnapshotStore.write(next, to: widgetSnapshotURL) { InstalledWidgets.reloadTimelines(clearing: next == nil) }
     if next == nil {
       RoutineSnapshotStore.write(nil)
       // Every surface below clears now, and is given the next account's state in full.

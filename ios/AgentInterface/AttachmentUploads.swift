@@ -52,6 +52,19 @@ final class AttachmentUploads {
     let staging = await Task.detached(priority: .userInitiated) { Self.stageImages(images, named: prefix, at: now, slots: slots) }.value
     await finish(staging, botId: id, problems: [], generation: generation)
   }
+  /// Attaches images picked to files on disk, as the photo library hands them over: each is moved
+  /// or converted straight from its file, so a full-size photo never sits in memory as a whole. The
+  /// picked files belong to the caller, which removes what is left of them once this returns.
+  func attach(imageFiles: [URL], named prefix: String) async {
+    guard !imageFiles.isEmpty, let store, let id = store.selectedBotId else { return }
+    if let reason = store.attachUnavailable(id) { notice = [reason]; return }
+    let slots = store.attachmentSlots(id), generation = store.generation
+    let now = Date()
+    let staging = await Task.detached(priority: .userInitiated) {
+      Self.stageImageFiles(imageFiles, named: prefix, at: now, slots: slots)
+    }.value
+    await finish(staging, botId: id, problems: [], generation: generation)
+  }
   /// Queues what staging produced and names every problem. Another account, chat, or expired
   /// session meanwhile gets none of it, and the free slots are counted again, since another file
   /// may have joined while these copied.
@@ -82,11 +95,18 @@ final class AttachmentUploads {
   }
   /// Checks each picked file against the upload rules and copies up to `slots` of them: the picked
   /// file may be gone once the picker closes, so each uploads from a private copy.
+  /// A copy `fileImporter` made for this app in its temporary Inbox is moved instead of copied, and
+  /// removed whatever happens to it, since nothing else ever empties that folder. Any other file, such
+  /// as one in another app's provider, is read in place under its security scope and left alone.
   nonisolated static func stageCopies(of urls: [URL], slots: Int) -> Staging {
     var staging = Staging()
     for url in urls {
+      let importerCopy = isImporterCopy(url)
       let accessed = url.startAccessingSecurityScopedResource()
-      defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+      defer {
+        if accessed { url.stopAccessingSecurityScopedResource() }
+        if importerCopy { try? FileManager.default.removeItem(at: url) }
+      }
       let name = url.lastPathComponent
       do {
         let resource = try url.resourceValues(forKeys: [.fileSizeKey, .contentTypeKey])
@@ -100,8 +120,9 @@ final class AttachmentUploads {
         guard staging.accepted <= slots else { continue }
         let directory = try uploadFolder("upload-")
         let copy = directory.appendingPathComponent(name)
-        do { try FileManager.default.copyItem(at: url, to: copy) }
-        catch { try? FileManager.default.removeItem(at: directory); throw error }
+        do {
+          if importerCopy { try FileManager.default.moveItem(at: url, to: copy) } else { try FileManager.default.copyItem(at: url, to: copy) }
+        } catch { try? FileManager.default.removeItem(at: directory); throw error }
         staging.staged.append(Staged(url: copy, name: name, mime: mime, size: size))
       } catch {
         staging.problems.append("\(name) can't be attached. \(error.localizedDescription)")
@@ -132,6 +153,45 @@ final class AttachmentUploads {
         let name = UploadRules.imageName(prefix, at: now, index: index, ext: "png")
         staging.problems.append(data.count > UploadRules.maxBytes
           ? "\(name) is \(UploadRules.formatBytes(data.count)). Each attachment can be up to \(UploadRules.formatBytes(UploadRules.maxBytes))."
+          : "\(name) can't be attached. Use \(UploadRules.kinds).")
+      }
+    }
+    return staging
+  }
+  /// Whether `url` is a copy the system picker left in this app's `tmp/<bundle id>-Inbox`.
+  nonisolated static func isImporterCopy(_ url: URL, temporary: URL = FileManager.default.temporaryDirectory) -> Bool {
+    guard url.isFileURL else { return false }
+    let root = temporary.resolvingSymlinksInPath().standardizedFileURL.pathComponents
+    let parts = url.resolvingSymlinksInPath().standardizedFileURL.pathComponents
+    guard parts.count > root.count + 1, Array(parts.prefix(root.count)) == root else { return false }
+    return parts[root.count].hasSuffix("-Inbox")
+  }
+  /// Moves or converts each picked image file into its own upload folder; see `UploadImageFile`.
+  nonisolated static func stageImageFiles(_ files: [URL], named prefix: String, at now: Date, slots: Int) -> Staging {
+    var staging = Staging()
+    for (index, file) in files.enumerated() {
+      var directory: URL?
+      do {
+        let folder = try uploadFolder("image-")
+        directory = folder
+        let image = try UploadImageFile.prepare(file, into: folder) { UploadRules.imageName(prefix, at: now, index: index, ext: $0) }
+        let mime: String
+        switch UploadRules.prepare(name: image.name, mime: UploadRules.mime(of: image.url, contentType: nil), size: image.size) {
+        case .failure(let problem):
+          try? FileManager.default.removeItem(at: folder)
+          staging.problems.append(problem.message)
+          continue
+        case .success(let value): mime = value
+        }
+        staging.accepted += 1
+        guard staging.accepted <= slots else { try? FileManager.default.removeItem(at: folder); continue }
+        staging.staged.append(Staged(url: image.url, name: image.name, mime: mime, size: image.size))
+      } catch {
+        if let directory { try? FileManager.default.removeItem(at: directory) }
+        let name = UploadRules.imageName(prefix, at: now, index: index, ext: "png")
+        let size = (try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+        staging.problems.append(size > UploadRules.maxBytes
+          ? "\(name) is \(UploadRules.formatBytes(size)). Each attachment can be up to \(UploadRules.formatBytes(UploadRules.maxBytes))."
           : "\(name) can't be attached. Use \(UploadRules.kinds).")
       }
     }

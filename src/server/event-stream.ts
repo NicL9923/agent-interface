@@ -10,15 +10,23 @@ const userStreamCounts = new WeakMap<Set<() => void>, Map<string, number>>();
 /** How often a stream pings: the iOS app and older web bundles expect `data: ping` this often. */
 export const PING_MS = 25_000;
 /**
- * How often a stream opened with `?ping=10` pings, from the moment it opens, with `data: 10` naming the
- * interval. The web client opts in so it can tell a silently dead stream within 25 seconds, and reads
- * the interval from each ping, so a server that ignores the parameter is never taken for a dead one.
+ * How often a stream opened with `?ping=10` pings, with `data: 10` naming the interval. The web client
+ * and iOS app opt in so they can tell a silently dead stream within 25 seconds, and read the interval
+ * from each ping, so a server that ignores the parameter is never taken for a dead one.
  */
 export const FAST_PING_MS = 10_000;
-/** The ping a stream sends, and how often: fast only for exactly `?ping=10`. */
+/** The longest interval a stream may ask for: proxies close streams that stay silent much longer. */
+export const SLOWEST_PING_S = 60;
+/**
+ * The ping a stream sends after it has been quiet this long. `?ping=N` for a whole number of seconds
+ * from 10 to 60, written plainly, pings at once and then every N seconds, naming N; any other query
+ * keeps the original 25-second `data: ping`.
+ */
 export function pingFor(query: unknown): { every: number; text: string; atOpen: boolean } {
-  return (query as Record<string, unknown> | undefined)?.ping === "10"
-    ? { every: FAST_PING_MS, text: "event: ping\ndata: 10\n\n", atOpen: true }
+  const asked = (query as Record<string, unknown> | undefined)?.ping;
+  const seconds = typeof asked === "string" && /^[1-9]\d$/.test(asked) ? Number(asked) : 0;
+  return seconds >= FAST_PING_MS / 1000 && seconds <= SLOWEST_PING_S
+    ? { every: seconds * 1000, text: `event: ping\ndata: ${seconds}\n\n`, atOpen: true }
     : { every: PING_MS, text: "event: ping\ndata: ping\n\n", atOpen: false };
 }
 
@@ -133,6 +141,9 @@ function openEventStream(
     }
     if (ended) return false;
     response.write(text);
+    // Clients count any event as a sign of life, so a busy stream needs no ping: the next one is due a
+    // whole interval after this write. `refresh` moves the existing timer without allocating another.
+    heartbeat?.refresh();
     return true;
   };
   const writable = (retry: () => void) => {
@@ -173,8 +184,12 @@ function openEventStream(
     // An ended stream's connection is never reused, so shutdown need not wait for it.
     Connection: "close",
   });
-  // Pings keep proxies from closing a quiet stream and let the client notice a dead one.
-  heartbeat = setInterval(() => send(options.ping.text), options.ping.every);
+  // Pings keep proxies from closing a quiet stream and let the client notice a dead one. Only a stream
+  // that has been quiet for a whole interval pings; each real event restarts the wait.
+  heartbeat = setInterval(() => {
+    if (!options.allowed()) end();
+    else if (!ended) response.write(options.ping.text);
+  }, options.ping.every);
   streams.add(end);
   response.on("close", end);
   // Clients refetch on open; an initial notice would duplicate that read. A fast-ping stream pings at

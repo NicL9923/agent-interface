@@ -13,12 +13,22 @@ const FALLBACK_OPEN = "retry: 3000\n\n",
   FALLBACK_PING = "event: ping\ndata: ping\n\n";
 const FAST_PING = "event: ping\ndata: 10\n\n";
 let app: Awaited<ReturnType<typeof createApp>>["app"], base: string, cookie: string;
+// The runtime's roster: a test changes it and calls `rosterChanged` to make the stream send a real event.
+let bots = [botFixture({ id: "ranch" })];
+let rosterChanged: () => void = () => {
+  throw new Error("No stream watches the roster yet");
+};
 beforeEach(async () => {
+  bots = [botFixture({ id: "ranch" })];
   const runtime: Runtime = fakeRuntime({
     status: async () => ({ connected: true }),
     close: async () => {},
     capabilities: async () => new Proxy({}, { get: () => ({ supported: true }) }) as never,
-    listBots: async () => [botFixture({ id: "ranch" })],
+    listBots: async () => bots,
+    watchRoster: (changed) => {
+      rosterChanged = changed;
+      return () => {};
+    },
   });
   ({ app } = await createApp(
     loadConfig({ LOCAL_DEV_AUTH: "true", APP_DATABASE: ":memory:" }),
@@ -76,7 +86,9 @@ describe("a stream's pings", () => {
     ["a huge ping", "?ping=99999999999999999999999"],
     ["a word", "?ping=fast"],
     ["ping=5", "?ping=5"],
-    ["ping=25", "?ping=25"],
+    ["ping=9, below the range", "?ping=9"],
+    ["ping=61, above the range", "?ping=61"],
+    ["a padded ping", "?ping=%2030"],
     ["ping twice", "?ping=10&ping=10"],
   ])("keep the old bytes and 25-second interval for %s", async (_name, query) => {
     const { got, stop } = await stream(query);
@@ -108,4 +120,47 @@ describe("a stream's pings", () => {
     expect(got.text).toBe(FALLBACK_OPEN + FAST_PING.repeat(3));
     await stop();
   });
+
+  it.each([
+    ["the slowest allowed interval", 60],
+    ["an interval between", 30],
+  ])("come at once and then every N seconds for %s", async (_name, seconds) => {
+    const ping = `event: ping\ndata: ${seconds}\n\n`;
+    const { got, stop } = await stream(`?ping=${seconds}`);
+    await until(() => got.text.length > 0);
+    expect(got.text).toBe(FALLBACK_OPEN + ping);
+    vi.advanceTimersByTime(seconds * 1000 - 1);
+    await settle();
+    expect(got.text).toBe(FALLBACK_OPEN + ping);
+    vi.advanceTimersByTime(1);
+    await until(() => got.text === FALLBACK_OPEN + ping.repeat(2), "the ping");
+    await stop();
+  });
+
+  it.each([
+    ["a fast-ping stream", "?ping=10", 10_000, FAST_PING, FALLBACK_OPEN + FAST_PING],
+    ["a legacy stream", "", 25_000, FALLBACK_PING, FALLBACK_OPEN],
+  ])(
+    "wait a whole quiet interval after each real event on %s",
+    async (_name, query, every, ping, opening) => {
+      const roster = "event: roster\ndata: roster\n\n";
+      const { got, stop } = await stream(query);
+      await until(() => got.text === opening);
+      // Most of an interval passes, then a real event goes out.
+      vi.advanceTimersByTime(every - 4_000);
+      bots = [...bots, botFixture({ id: "bunkhouse" })];
+      rosterChanged();
+      await until(() => got.text === opening + roster, "the roster notice");
+      // The ping the open interval would have sent is not sent: the event already proved the stream.
+      vi.advanceTimersByTime(every - 1);
+      await settle();
+      expect(got.text).toBe(opening + roster);
+      // A whole quiet interval after the event, the stream pings as before.
+      vi.advanceTimersByTime(1);
+      await until(() => got.text === opening + roster + ping, "the ping");
+      vi.advanceTimersByTime(every);
+      await until(() => got.text === opening + roster + ping.repeat(2), "the next ping");
+      await stop();
+    },
+  );
 });

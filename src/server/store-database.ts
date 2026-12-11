@@ -527,6 +527,8 @@ const additions = `
   );
   CREATE INDEX IF NOT EXISTS turn_usage_bot_recorded ON turn_usage(bot_id,recorded_at);
   -- END turn_usage
+  -- The last good provider usage read for each account, so Usage answers at once after a restart.
+  CREATE TABLE IF NOT EXISTS account_usage_snapshots(key TEXT PRIMARY KEY,value TEXT NOT NULL,settled_at INTEGER NOT NULL);
 `;
 export const schemaVersion = migrations.length;
 export function savedItemPointerKey(pointer: {

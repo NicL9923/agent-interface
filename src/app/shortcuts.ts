@@ -152,9 +152,40 @@ export type ShortcutHandlers = Partial<
 >;
 
 /**
+ * The listener's shortcuts by lowercased `event.key`, in table order. "1-9" files under each digit,
+ * and external bindings, which other listeners own, are left out. Built once, so a keystroke reads
+ * one entry instead of scanning the table.
+ */
+export const shortcutsByKey: ReadonlyMap<string, readonly ShortcutId[]> = (() => {
+  const index = new Map<string, ShortcutId[]>();
+  for (const id of Object.keys(shortcuts) as ShortcutId[]) {
+    const info = shortcuts[id];
+    if (info.external) continue;
+    const keys =
+      info.key === "1-9" ? ["1", "2", "3", "4", "5", "6", "7", "8", "9"] : [info.key.toLowerCase()];
+    for (const key of keys) index.set(key, [...(index.get(key) ?? []), id]);
+  }
+  return index;
+})();
+
+/**
+ * The shortcuts a key event could be, cheapest check first. A digit typed with Shift on layouts
+ * that need it still finds the pinned shortcut by its physical key.
+ */
+export function shortcutCandidates(event: Pick<KeyboardEvent, "key" | "code">) {
+  const byKey = shortcutsByKey.get(event.key.toLowerCase());
+  const digit = /^Digit[1-9]$/.test(event.code)
+    ? shortcutsByKey.get(event.code.slice(5))
+    : undefined;
+  if (!digit || digit === byKey) return byKey;
+  return byKey ? [...new Set([...byKey, ...digit])] : digit;
+}
+
+/**
  * One window listener for the app's shortcuts. A handler returning false declines, so the key
  * keeps its normal meaning, such as Cmd+Z undoing typing when no undo notice shows.
  * Modal dialogs other than the palette own the keyboard, so shortcuts wait until they close.
+ * Plain typing never reaches the dialog query: a key that no shortcut matches returns first.
  */
 export function useShortcuts(handlers: ShortcutHandlers) {
   const latest = useRef(handlers);
@@ -163,14 +194,16 @@ export function useShortcuts(handlers: ShortcutHandlers) {
   });
   useEffect(() => {
     const listener = (event: KeyboardEvent) => {
-      if (event.defaultPrevented) return;
-      if (document.querySelector("dialog[open]:not(.command-palette)")) return;
-      for (const id of Object.keys(shortcuts) as ShortcutId[]) {
+      if (event.defaultPrevented || event.isComposing) return;
+      const candidates = shortcutCandidates(event);
+      if (!candidates) return;
+      for (const id of candidates) {
         const handler = latest.current[id];
-        const info = shortcuts[id];
-        if (!handler || info.external) continue;
-        const match = matchCombo(event, info);
+        if (!handler) continue;
+        const match = matchCombo(event, shortcuts[id]);
         if (!match) continue;
+        // Only a key that is a shortcut pays for the DOM query.
+        if (document.querySelector("dialog[open]:not(.command-palette)")) return;
         if (handler(match) === false) return;
         event.preventDefault();
         return;

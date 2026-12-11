@@ -24,6 +24,35 @@ enum VoiceState: Equatable {
   @ObservationIgnored var stopPlayback: (() -> Void)?
 }
 
+/// The chat a recording began in: the assistant, and where that chat keeps a recording for later.
+struct VoiceOrigin: Equatable, Sendable {
+  var botId: String
+  var recordingURL: URL
+  /// Whether `other` is another chat's recording file for the same sign-in. Each sign-in keeps its chats'
+  /// recordings beside its offline library, as `<library>.<chat>.m4a`, so the files share all but the chat.
+  func sameSignIn(_ other: URL?) -> Bool {
+    guard let other else { return false }
+    return recordingURL.deletingPathExtension().deletingPathExtension() == other.deletingPathExtension().deletingPathExtension()
+  }
+}
+
+/// A recording kept for one chat while the person moved to another, so that chat can point back to it.
+/// One at a time, like the microphone: the latest kept recording is the one worth pointing to.
+@MainActor @Observable final class VoiceKeptElsewhere {
+  static let shared = VoiceKeptElsewhere()
+  private(set) var origin: VoiceOrigin?
+  func note(_ origin: VoiceOrigin) { if self.origin != origin { self.origin = origin } }
+  /// The chat it was kept for has picked it up, transcribed it, or discarded it.
+  func clear(_ url: URL?) { if let url, origin?.recordingURL == url { origin = nil } }
+  func dismiss() { origin = nil }
+  /// The reminder another chat shows: only while a different assistant's recording is kept for this same sign-in,
+  /// which `urlFor` confirms by naming the same file for that assistant.
+  static func reminder(_ origin: VoiceOrigin?, currentBotId: String, urlFor: (String) -> URL?) -> VoiceOrigin? {
+    guard let origin, origin.botId != currentBotId, urlFor(origin.botId) == origin.recordingURL else { return nil }
+    return origin
+  }
+}
+
 @MainActor @Observable final class VoiceController: NSObject, AVAudioRecorderDelegate {
   static let maxRecordingSeconds = 120
   static let maxVoiceBytes = SpeechController.maxVoiceBytes
@@ -67,8 +96,18 @@ enum VoiceState: Equatable {
   /// Picks up the recording kept for this chat. The read stays synchronous, behind any write still
   /// queued, because the composer decides what to show from it as the chat opens.
   func restoreRecording(from url: URL?) {
+    // A capture still running belongs to the chat it began in; it is set aside before this controller moves on.
+    if url != recordingURL, state == .recording || state == .requesting { cancel() }
+    if let parked {
+      self.parked = nil
+      settle(parked, next: url)
+    }
     guard url != recordingURL else { return }
+    let moved = recordingURL != nil
     recordingURL = url
+    VoiceKeptElsewhere.shared.clear(url)
+    // The last chat's status lines stay with it.
+    if moved && state == .idle { error = ""; notice = "" }
     let limit = Self.maxVoiceBytes
     let next = url.flatMap { path in Self.disk.sync { Self.read(path, limit: limit) } }
     if recording != next {
@@ -95,6 +134,10 @@ enum VoiceState: Equatable {
   @ObservationIgnored private var discarded = false
   @ObservationIgnored private var sessionActive = false
   @ObservationIgnored private let microphoneOwner = UUID()
+  /// The chat the running capture began in, so it is kept there, never in a chat opened while it ran.
+  @ObservationIgnored private(set) var origin: VoiceOrigin?
+  /// A capture stopped as the composer moved on, held until the next chat says whether it is the same sign-in.
+  @ObservationIgnored private var parked: (audio: Data, origin: VoiceOrigin)?
 
   /// Inactivity ends capture, but the captured speech stays available for review.
   /// Unlike Stop, this never starts a network request in the background.
@@ -125,10 +168,48 @@ enum VoiceState: Equatable {
     }
     keep(audio, wait: true)
     notice = "Recording kept. Transcribe it when you're ready, or discard it."
+    // Another chat opened next points back here until this one picks the recording up.
+    if let origin, origin.recordingURL == recordingURL { VoiceKeptElsewhere.shared.note(origin) }
   }
 
-  /// Stops whatever is happening and keeps the draft as it is.
+  /// Stops whatever is happening and keeps the draft as it is. A capture still running is set aside for the chat
+  /// it began in, so switching chats never loses what was said: the next chat the composer opens keeps it there
+  /// when it is the same sign-in, and drops it for another account, so no one's audio outlives their sign-out.
   func cancel() {
+    let setAside = state == .recording ? origin.flatMap { capture($0) } : nil
+    discardCapture()
+    parked = setAside
+  }
+  /// The capture so far, read before the recorder is released and its file goes.
+  private func capture(_ origin: VoiceOrigin) -> (audio: Data, origin: VoiceOrigin)? {
+    var audio: Data?
+    #if DEBUG
+      if Self.fixtureRecording { audio = Data("fixture-recording".utf8) }
+    #endif
+    if audio == nil {
+      recorder?.delegate = nil
+      recorder?.stop()
+      // Synchronous, as in `preserveRecording`: the capture file goes when the recorder is released.
+      audio = file.flatMap { try? Data(contentsOf: $0) }
+    }
+    guard let audio, !audio.isEmpty, audio.count <= Self.maxVoiceBytes else { return nil }
+    return (audio, origin)
+  }
+  /// Keeps a set-aside capture in the chat it began in, when `next` belongs to the same sign-in.
+  private func settle(_ parked: (audio: Data, origin: VoiceOrigin), next: URL?) {
+    guard parked.origin.sameSignIn(next) else { return }
+    let audio = parked.audio, url = parked.origin.recordingURL
+    Self.disk.sync { Self.persist(audio, at: url) }
+    if next == url {
+      recording = audio
+      notice = "Recording kept. Transcribe it when you're ready, or discard it."
+    } else {
+      VoiceKeptElsewhere.shared.note(parked.origin)
+    }
+  }
+  /// Cancel voice: stops whatever is happening and drops the capture still running.
+  func discardCapture() {
+    parked = nil
     generation += 1
     discarded = true
     request?.cancel()
@@ -138,12 +219,14 @@ enum VoiceState: Equatable {
   }
   /// Clears everything, for another assistant or account.
   func reset() {
-    cancel()
+    discardCapture()
+    VoiceKeptElsewhere.shared.clear(recordingURL)
     keep(nil)
     error = ""
     notice = ""
   }
   func discardRecording() {
+    VoiceKeptElsewhere.shared.clear(recordingURL)
     keep(nil, wait: true)
     error = ""
   }
@@ -158,6 +241,7 @@ enum VoiceState: Equatable {
     error = ""
     notice = ""
     elapsed = 0
+    origin = recordingURL.map { VoiceOrigin(botId: botId, recordingURL: $0) }
     state = .requesting
     #if DEBUG
       if Self.fixtureRecording {
@@ -277,6 +361,10 @@ enum VoiceState: Equatable {
     generation += 1
     let run = generation
     let botId = botId
+    let sourceURL = recordingURL
+    // The transcript goes to the chat that asked for it, even if the controller moves on meanwhile.
+    let deliver = onTranscript
+    VoiceKeptElsewhere.shared.clear(sourceURL)
     error = ""
     notice = ""
     state = .transcribing
@@ -299,15 +387,21 @@ enum VoiceState: Equatable {
           text = try await api.transcribe(botId: botId, audio: audio).text
         }
         guard generation == run else { return }
-        keep(nil)
+        let stillSameChat = recordingURL == sourceURL
+        if stillSameChat {
+          keep(nil)
+        } else if let sourceURL {
+          try? FileManager.default.removeItem(at: sourceURL)
+          VoiceKeptElsewhere.shared.clear(sourceURL)
+        }
         if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-          notice = "No speech detected. Try recording again."
+          if stillSameChat { notice = "No speech detected. Try recording again." }
         } else {
-          onTranscript(text)
-          notice = "Added to your draft. Review it before sending."
+          deliver(text)
+          if stillSameChat { notice = "Added to your draft. Review it before sending." }
         }
       } catch {
-        if generation == run, !(error is CancellationError) {
+        if generation == run, !(error is CancellationError), recordingURL == sourceURL {
           self.error = "\(Self.message(error)) Your recording is kept here for retry."
         }
       }
@@ -396,6 +490,7 @@ struct VoicePanel: View {
   var bot: Bot? = nil
   var body: some View {
     let busy = voice.state != .idle
+    if let bot, !busy { VoiceKeptReminder(currentBotId: bot.id) }
     if busy || voice.recording != nil || !voice.notice.isEmpty || !voice.error.isEmpty {
       VStack(alignment: .leading, spacing: 6) {
         if busy, let bot { AvatarView(avatar: bot.avatar ?? AvatarConfig(), size: 24, name: bot.name, forceReducedMotion: true).accessibilityHidden(true) }
@@ -417,7 +512,7 @@ struct VoicePanel: View {
   @ViewBuilder private func actions(busy: Bool) -> some View {
     HStack(spacing: 14) {
       if busy {
-        Button { voice.cancel() } label: { target("Cancel voice") }
+        Button { voice.discardCapture() } label: { target("Cancel voice") }
       }
       if let recording = voice.recording, !busy {
         Button { voice.transcribe(recording) } label: { target(voice.error.isEmpty ? "Transcribe recording" : "Retry transcription") }
@@ -429,6 +524,33 @@ struct VoicePanel: View {
   /// A text action with the full 44-point touch target, not just the height of its words.
   private func target(_ title: String) -> some View {
     Text(title).frame(minHeight: 44).contentShape(Rectangle())
+  }
+}
+
+/// A subtle line pointing back to a recording kept in another chat, as the web's indicator for dictation left
+/// running in another thread: the recording stays with the chat it began in, and Open goes there to finish it.
+struct VoiceKeptReminder: View {
+  var currentBotId: String
+  @Environment(AppStore.self) private var store: AppStore?
+  private var kept: VoiceKeptElsewhere { .shared }
+  var body: some View {
+    if let store, let origin = VoiceKeptElsewhere.reminder(kept.origin, currentBotId: currentBotId,
+      urlFor: { store.voiceRecordingURL(botId: $0) }) {
+      let chat = store.knownBot(origin.botId).map { "\($0.name)'s chat" } ?? "another chat"
+      HStack(spacing: 10) {
+        Image(systemName: "waveform").foregroundStyle(.secondary).accessibilityHidden(true)
+        Text("Your recording is kept in \(chat).").font(.caption).foregroundStyle(.secondary)
+          .frame(maxWidth: .infinity, alignment: .leading)
+        Button("Open") { Task { await store.select(origin.botId) } }
+          .font(.caption.weight(.semibold)).frame(minHeight: 44).contentShape(Rectangle())
+          .accessibilityLabel("Open \(chat) to finish the recording")
+        Button { kept.dismiss() } label: {
+          Image(systemName: "xmark").font(.caption2.weight(.semibold)).frame(width: 44, height: 44).contentShape(Rectangle())
+        }.buttonStyle(.plain).foregroundStyle(.secondary).accessibilityLabel("Dismiss recording reminder")
+      }
+      .accessibilityElement(children: .contain)
+      .accessibilityIdentifier("voiceKeptReminder")
+    }
   }
 }
 

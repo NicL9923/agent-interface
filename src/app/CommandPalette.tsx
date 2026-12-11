@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useId, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import type { ActivityState, Bootstrap, Bot, Preferences } from "../shared/types";
 import type { GroupRoom } from "../shared/collaboration";
@@ -13,14 +13,18 @@ import type { View } from "./view";
 import { mainBot } from "../shared/main-assistant";
 import { imeKey } from "./ime";
 import { cn } from "../lib/utils";
+import { useStableCallback } from "./use-stable-callback";
 
 type Command = PaletteItem & {
   icon: ReactNode;
   detail?: string;
   hint?: string;
   checked?: boolean;
-  run(): void;
-};
+} & (
+    | { run: () => void; typed?: undefined }
+    /** Ask and Search act on the typed words, which nothing else depends on. */
+    | { typed: (query: string) => void; run?: undefined }
+  );
 
 /** The main assistant first, then pinned assistants in pin order, then everyone else as Hermes lists them. */
 export function paletteBots(boot: Bootstrap) {
@@ -398,7 +402,7 @@ export function CommandPalette({
               label: "",
               trailing: true,
               icon: icon("sparkle"),
-              run: () => onAsk(main.id, query.trim()),
+              typed: (query: string) => onAsk(main.id, query.trim()),
             },
           ]
         : []),
@@ -408,7 +412,7 @@ export function CommandPalette({
         label: "",
         trailing: true,
         icon: icon("search"),
-        run: () => onSearch(query.trim()),
+        typed: (query: string) => onSearch(query.trim()),
       },
     ];
   }, [
@@ -422,7 +426,6 @@ export function CommandPalette({
     connectionLost,
     shortcutOrder,
     channelMap,
-    query,
     onSelectBot,
     onView,
     onNewBot,
@@ -450,50 +453,35 @@ export function CommandPalette({
     if (currentOptionId)
       document.getElementById(currentOptionId)?.scrollIntoView?.({ block: "nearest" });
   }, [currentOptionId]);
-  const choose = (command: Command | undefined) => {
+  // Stable, so a keystroke renders only the rows whose label, highlight or group label changed.
+  const choose = useStableCallback((command: Command | undefined) => {
     if (!command) return;
     onClose();
-    command.run();
-  };
-  const option = (command: Command, index: number) => {
-    const label =
-      command.id === "ask"
-        ? `Ask ${main?.name}: "${query.trim()}"`
-        : command.trailing
-          ? `Search messages for "${query.trim()}"`
-          : command.label;
-    return (
-      <div
-        key={command.id}
-        id={optionId(command)}
-        role="option"
-        aria-selected={index === active}
-        className={cn(
-          "palette-option flex min-h-[44px] cursor-pointer items-center gap-3 rounded-[10px] px-2.5 py-1.5 phone:min-h-[52px] phone:[&_kbd]:hidden",
-          index === active && "active bg-accent-soft",
-        )}
-        onPointerMove={() => {
-          if (index !== active) setActive(index);
-        }}
-        onPointerDown={(event) => event.preventDefault()}
-        onClick={() => choose(command)}
-      >
-        {command.icon}
-        <span className="palette-copy grid min-w-0 flex-1 [&_small]:text-xs [&_small]:text-muted-text">
-          <span className="palette-label truncate text-sm">{label}</span>
-          {command.detail && <small>{command.detail}</small>}
-        </span>
-        {searching && !command.trailing && (
-          <small className="palette-group shrink-0 text-[0.6875rem] text-muted-text">
-            {command.group}
-          </small>
-        )}
-        {command.checked && <Icon name="check" size={16} className="palette-check text-brand" />}
-        {command.checked && <span className="sr-only">, current</span>}
-        {command.hint && <kbd aria-hidden="true">{command.hint}</kbd>}
-      </div>
-    );
-  };
+    if (command.typed) command.typed(query);
+    else command.run();
+  });
+  const hover = useStableCallback((command: Command) => {
+    const index = results.indexOf(command);
+    if (index >= 0 && index !== active) setActive(index);
+  });
+  const option = (command: Command, index: number) => (
+    <PaletteOption
+      key={command.id}
+      command={command}
+      id={optionId(command)}
+      label={
+        command.id === "ask"
+          ? `Ask ${main?.name}: "${query.trim()}"`
+          : command.trailing
+            ? `Search messages for "${query.trim()}"`
+            : command.label
+      }
+      active={index === active}
+      searching={searching}
+      onHover={hover}
+      onChoose={choose}
+    />
+  );
   // Unfiltered, the list keeps its groups; filtered, it is one ranked list naming each group.
   const groups = searching
     ? null
@@ -615,3 +603,54 @@ export function CommandPalette({
     </Dialog>
   );
 }
+
+/** One result. Memoized, so typing a filter does not render the rows it leaves unchanged. */
+const PaletteOption = memo(function PaletteOption({
+  command,
+  id,
+  label,
+  active,
+  searching,
+  onHover,
+  onChoose,
+}: {
+  command: Command;
+  id: string;
+  label: string;
+  active: boolean;
+  /** Filtered, each row names its group. */
+  searching: boolean;
+  onHover: (command: Command) => void;
+  onChoose: (command: Command) => void;
+}) {
+  return (
+    <div
+      id={id}
+      role="option"
+      aria-selected={active}
+      className={cn(
+        "palette-option flex min-h-[44px] cursor-pointer items-center gap-3 rounded-[10px] px-2.5 py-1.5 phone:min-h-[52px] phone:[&_kbd]:hidden",
+        active && "active bg-accent-soft",
+      )}
+      onPointerMove={() => {
+        if (!active) onHover(command);
+      }}
+      onPointerDown={(event) => event.preventDefault()}
+      onClick={() => onChoose(command)}
+    >
+      {command.icon}
+      <span className="palette-copy grid min-w-0 flex-1 [&_small]:text-xs [&_small]:text-muted-text">
+        <span className="palette-label truncate text-sm">{label}</span>
+        {command.detail && <small>{command.detail}</small>}
+      </span>
+      {searching && !command.trailing && (
+        <small className="palette-group shrink-0 text-[0.6875rem] text-muted-text">
+          {command.group}
+        </small>
+      )}
+      {command.checked && <Icon name="check" size={16} className="palette-check text-brand" />}
+      {command.checked && <span className="sr-only">, current</span>}
+      {command.hint && <kbd aria-hidden="true">{command.hint}</kbd>}
+    </div>
+  );
+});

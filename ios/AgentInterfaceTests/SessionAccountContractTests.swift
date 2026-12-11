@@ -227,6 +227,8 @@ import Foundation
         value.publishedSurfaces.prefetch = NotificationPrefetchConfig(origin: server.origin.absoluteString, account: marker)
         value.leftForBackground = true
         value.lastRosterDigest = "member-one-digest"
+        value.rosterStreamLive = true
+        value.toolCallDetails = ToolCallDetailCache(generation: value.generation, whole: [.init(botId: "bot", messageId: "m1", callId: "c1"): ToolCall(id: "c1", name: "read_file", status: "completed")])
         value.streamPingInterval = .seconds(10)
         value.unconfirmedDepartures = ["gone": Bot(id: "gone", name: "Gone", model: "m", shared: true, activity: .idle)]
         value.rosterFromCache = true; value.staleRosterSince = .now; value.bootstrapAnswered = true; value.everConnected = true
@@ -299,7 +301,7 @@ import Foundation
         spotlight staleRosterSince stayHome streamHeardAt streamPingInterval submissionChecks suspended todayRequest transcript turns
         draftRetryTasks preferencesEditEpoch preferencesSync submissions unconfirmedDepartures uploads viewingBotId widgetSnapshotURL windowGeneration uploads.items
         waitingPlaceholder pendingDecisionCount lastVisibleMessageId voiceRecordingURLs conversationChangeChecked liveCoalescing liveFlush
-        hydratingBootSnapshot leftForBackground publishedSurfaces routineAlarmRefresh
+        hydratingBootSnapshot leftForBackground publishedSurfaces routineAlarmRefresh rosterStreamLive toolCallDetails
         """.split(whereSeparator: \.isWhitespace).map(String.init))
     /// Each stored property of the store as text. Tasks and closures are handles, not state. Identities, clocks
     /// and dates differ between any two stores, so for those only whether one is set counts.

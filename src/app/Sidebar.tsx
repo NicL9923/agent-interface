@@ -1,6 +1,6 @@
-import { memo, type CSSProperties } from "react";
+import { memo, useMemo, type CSSProperties } from "react";
 import { Button } from "../components/ui/button";
-import type { ActivityState, Bootstrap, Bot } from "../shared/types";
+import type { ActivityState, Bootstrap, Bot, Preferences } from "../shared/types";
 import type { GroupRoom } from "../shared/collaboration";
 import { Avatar, stateLabels } from "../components/Avatar";
 import { Icon } from "../components/Icon";
@@ -38,7 +38,7 @@ export type HomeGroups = {
   hint?: string;
   /** A saved creation whose outcome is unknown. */
   pending: PendingGroup | null;
-  onSelect(id: string): void;
+  onSelect: (id: string) => void;
   onCreate: () => void;
 };
 
@@ -145,98 +145,50 @@ export const Sidebar = memo(function Sidebar({
     connectionLost ? "disconnected" : bot.id === botId ? state : bot.activity;
   const current = (bot: Bot) => bot.id === botId && view === "conversation";
   const unread = (bot: Bot) => isUnread(bot, shownBotId, readThrough);
-
-  // Pointing at, pressing or focusing a row reads its chat before the click opens it.
-  const intent = (bot: Bot) => {
-    const prefetch = () => {
-      if (!current(bot)) prefetchFirstPage(bot.id);
-    };
-    return { onPointerEnter: prefetch, onPointerDown: prefetch, onFocus: prefetch };
-  };
-
-  const row = (bot: Bot) => {
+  // Rows compare what they show, so a refresh that rebuilds every bot re-renders only the ones that changed.
+  const menuPrefs = useMemo(
+    () => ({
+      key: JSON.stringify([prefs.mainBotId, prefs.favorites, prefs.sections]),
+      value: prefs,
+    }),
+    [prefs],
+  );
+  const handlers = useMemo<RowHandlers>(
+    () => ({ onSelectBot, onPin, onBotSettings, onMoveToSection, onNewSection }),
+    [onSelectBot, onPin, onBotSettings, onMoveToSection, onNewSection],
+  );
+  const rowProps = (bot: Bot) => {
     const botState = activity(bot);
-    const working = !connectionLost && botState !== "idle" && botState !== "done";
-    return (
-      <li key={bot.id}>
-        <BotMenu
-          bot={bot}
-          preferences={prefs}
-          onPin={() => onPin(bot)}
-          onSettings={() => onBotSettings(bot)}
-          onMove={(sectionId) => onMoveToSection(bot, sectionId)}
-          onNewSection={() => onNewSection(bot)}
-        >
-          <Button
-            className={`${BOT_ROW_CLASS}${current(bot) ? " selected" : ""}${unread(bot) ? " unread" : ""}`}
-            aria-current={current(bot) ? "page" : undefined}
-            {...intent(bot)}
-            onClick={() => onSelectBot(bot.id)}
-          >
-            <span className="home-row-avatar flex shrink-0" aria-hidden="true">
-              <Avatar
-                avatar={bot.avatar}
-                state={botState === "done" || botState === "blocked" ? "idle" : botState}
-                size={mobile ? 52 : 44}
-                name={bot.name}
-                reducedMotion
-              />
-            </span>
-            <span className="bot-row-text min-w-0 flex-1">
-              <span className={BOT_ROW_TOP_CLASS}>
-                <span className="bot-row-name flex min-w-0 flex-[1_1_10ch]">
-                  <strong>{bot.name}</strong>
-                </span>
-                {(unread(bot) || bot.lastMessage?.at) && (
-                  <span className={BOT_ROW_META_CLASS}>
-                    {unread(bot) && <UnreadMark />}
-                    {bot.lastMessage?.at && <ListDate value={bot.lastMessage.at} />}
-                  </span>
-                )}
-              </span>
-              <small className={working ? `bot-activity state-${botState}` : undefined}>
-                {working
-                  ? stateLabels[botState]
-                  : bot.lastMessage?.text ||
-                    (bot.shared ? "Shared assistant" : "Personal assistant")}
-              </small>
-            </span>
-          </Button>
-        </BotMenu>
-      </li>
-    );
+    return {
+      bot,
+      botKey: JSON.stringify(bot),
+      preferences: menuPrefs.value,
+      prefsKey: menuPrefs.key,
+      selected: current(bot),
+      unread: unread(bot),
+      activity: botState,
+      working: !connectionLost && botState !== "idle" && botState !== "done",
+      mobile,
+      offline,
+      handlers,
+    };
   };
+  const row = (bot: Bot) => <BotRow key={bot.id} {...rowProps(bot)} />;
 
   // Group chats sit in the same list as the assistants outside any section, so the list is named for both.
   const chatsName = groups.rooms.length || groups.pending ? "chats" : "assistants";
   const roomRow = (room: GroupRoom) => {
-    const open = view === "group" && groups.roomId === room.room_id;
+    const faces = roomFaces(room, boot.bots);
     return (
-      <li key={room.room_id}>
-        <Button
-          className={`${BOT_ROW_CLASS} room-row${open ? " selected" : ""}`}
-          aria-current={open ? "page" : undefined}
-          onClick={() => groups.onSelect(room.room_id)}
-        >
-          <RoomFaces room={room} bots={boot.bots} cluster={mobile ? 52 : 44} />
-          <span className="bot-row-text min-w-0 flex-1">
-            <span className={BOT_ROW_TOP_CLASS}>
-              <span className="bot-row-name flex min-w-0 flex-[1_1_10ch]">
-                <strong>{room.name}</strong>
-              </span>
-              {room.latest?.at && (
-                <span className={BOT_ROW_META_CLASS}>
-                  <ListDate value={room.latest.at} />
-                </span>
-              )}
-            </span>
-            <small>
-              <span className="sr-only">Group chat with {memberNames(room)}. </span>
-              {roomPreview(room)}
-            </small>
-          </span>
-        </Button>
-      </li>
+      <RoomRow
+        key={room.room_id}
+        room={room}
+        faces={faces}
+        facesKey={JSON.stringify(faces.map(({ member, bot }) => [member, bot?.avatar, bot?.name]))}
+        selected={view === "group" && groups.roomId === room.room_id}
+        mobile={mobile}
+        onSelect={groups.onSelect}
+      />
     );
   };
 
@@ -317,131 +269,45 @@ export const Sidebar = memo(function Sidebar({
       </header>
       <UpdateNotice update={update} />
       <div className="home-scroll relative -mx-4 min-h-0 flex-1 overflow-auto overscroll-contain px-4 pt-0 pb-4 phone:-mx-[18px] phone:px-[18px] phone:pb-6">
-        {main &&
-          (() => {
-            const botState = activity(main);
-            const working = !connectionLost && botState !== "idle" && botState !== "done";
-            return (
-              <div className="home-main pt-1.5 pb-2.5" role="group" aria-label="Main assistant">
-                <BotMenu
-                  bot={main}
-                  preferences={prefs}
-                  onPin={() => onPin(main)}
-                  onSettings={() => onBotSettings(main)}
-                  onMove={(sectionId) => onMoveToSection(main, sectionId)}
-                  onNewSection={() => onNewSection(main)}
-                >
+        {main && (
+          <div className="home-main pt-1.5 pb-2.5" role="group" aria-label="Main assistant">
+            <MainRow {...rowProps(main)} />
+            {(onBrainDump || onNewChannel) && (
+              <div className="home-main-actions flex gap-1.5 px-1 pt-1.5">
+                {onBrainDump && (
                   <Button
-                    className={`${BOT_ITEM_BASE} main-bot flex w-full items-center gap-3.5 rounded-[18px] border p-3 text-left hover:enabled:bg-accent-soft [&_small]:line-clamp-2 [&_small]:text-[0.8125rem] [&_small]:leading-[1.5] [&_small]:whitespace-normal [&_strong]:inline [&_strong]:text-base [&_strong]:leading-[1.4] ${current(main) ? "selected border-[color-mix(in_srgb,var(--accent)_40%,transparent)] bg-accent-soft" : "border-[color-mix(in_srgb,var(--accent)_22%,transparent)] bg-[color-mix(in_srgb,var(--accent-soft)_45%,transparent)]"}${unread(main) ? " unread" : ""}`}
-                    aria-current={current(main) ? "page" : undefined}
-                    {...intent(main)}
-                    onClick={() => onSelectBot(main.id)}
+                    className="home-main-chip inline-flex min-h-[30px] items-center gap-[5px] rounded-full px-2.5 py-[5px] text-xs"
+                    onClick={onBrainDump}
                   >
-                    <span className="pinned-avatar relative inline-flex" aria-hidden="true">
-                      <Avatar
-                        avatar={main.avatar}
-                        state={botState === "done" || botState === "blocked" ? "idle" : botState}
-                        size={mobile ? 64 : 52}
-                        name={main.name}
-                        botId={main.id}
-                        offline={offline}
-                      />
-                    </span>
-                    <span className="bot-row-text min-w-0 flex-1">
-                      <span className={BOT_ROW_TOP_CLASS}>
-                        <span className="bot-row-name flex min-w-0 flex-[1_1_10ch] items-center gap-2">
-                          <strong>{main.name}</strong>
-                          <span className="main-chip shrink-0 rounded-full bg-brand px-2 py-px text-[0.6875rem] leading-[1.6] font-[650] tracking-[0.02em] text-surface">
-                            Main
-                          </span>
-                        </span>
-                        {(unread(main) || main.lastMessage?.at) && (
-                          <span className={BOT_ROW_META_CLASS}>
-                            {unread(main) && <UnreadMark />}
-                            {main.lastMessage?.at && <ListDate value={main.lastMessage.at} />}
-                          </span>
-                        )}
-                      </span>
-                      <small className={working ? `bot-activity state-${botState}` : undefined}>
-                        {working
-                          ? offline
-                            ? "Offline"
-                            : stateLabels[botState]
-                          : main.lastMessage?.text || "Your main assistant"}
-                      </small>
-                    </span>
+                    <Icon name="sparkle" size={14} /> Brain dump
                   </Button>
-                </BotMenu>
-                {(onBrainDump || onNewChannel) && (
-                  <div className="home-main-actions flex gap-1.5 px-1 pt-1.5">
-                    {onBrainDump && (
-                      <Button
-                        className="home-main-chip inline-flex min-h-[30px] items-center gap-[5px] rounded-full px-2.5 py-[5px] text-xs"
-                        onClick={onBrainDump}
-                      >
-                        <Icon name="sparkle" size={14} /> Brain dump
-                      </Button>
-                    )}
-                    {onNewChannel && (
-                      <Button
-                        className="home-main-chip inline-flex min-h-[30px] items-center gap-[5px] rounded-full px-2.5 py-[5px] text-xs"
-                        onClick={onNewChannel}
-                      >
-                        <Icon name="plus" size={14} /> Channel
-                      </Button>
-                    )}
-                  </div>
                 )}
-                {channelBots.length > 0 && (
-                  <ul
-                    className="home-channels mt-1.5 ml-3 grid list-none gap-0.5 border-l border-line p-0 pl-2.5"
-                    aria-label={`${main.name} channels`}
+                {onNewChannel && (
+                  <Button
+                    className="home-main-chip inline-flex min-h-[30px] items-center gap-[5px] rounded-full px-2.5 py-[5px] text-xs"
+                    onClick={onNewChannel}
                   >
-                    {channelBots.map((channelBot) => {
-                      const ch = channelById.get(channelBot.id);
-                      const chState = activity(channelBot);
-                      const chWorking = !connectionLost && chState !== "idle" && chState !== "done";
-                      return (
-                        <li key={channelBot.id}>
-                          <Button
-                            className={`${BOT_ITEM_BASE} channel-row min-h-10 gap-[13px] px-2 py-1.5${current(channelBot) ? " selected" : ""}${unread(channelBot) ? " unread" : ""}`}
-                            aria-current={current(channelBot) ? "page" : undefined}
-                            {...intent(channelBot)}
-                            onClick={() => onSelectBot(channelBot.id)}
-                          >
-                            <span
-                              className="channel-hash inline-grid h-6 w-6 shrink-0 place-items-center rounded-lg bg-accent-soft text-sm font-bold text-brand"
-                              aria-hidden="true"
-                            >
-                              #
-                            </span>
-                            <span className="bot-row-text min-w-0 flex-1">
-                              <span className={BOT_ROW_TOP_CLASS}>
-                                <strong>{ch?.topic || channelBot.name.replace(/^#/, "")}</strong>
-                                {(unread(channelBot) || channelBot.lastMessage?.at) && (
-                                  <span className={BOT_ROW_META_CLASS}>
-                                    {unread(channelBot) && <UnreadMark />}
-                                    {channelBot.lastMessage?.at && (
-                                      <ListDate value={channelBot.lastMessage.at} />
-                                    )}
-                                  </span>
-                                )}
-                              </span>
-                              {chWorking && (
-                                <small className={`bot-activity state-${chState}`}>
-                                  {offline ? "Offline" : stateLabels[chState]}
-                                </small>
-                              )}
-                            </span>
-                          </Button>
-                        </li>
-                      );
-                    })}
-                  </ul>
+                    <Icon name="plus" size={14} /> Channel
+                  </Button>
                 )}
               </div>
-            );
-          })()}
+            )}
+            {channelBots.length > 0 && (
+              <ul
+                className="home-channels mt-1.5 ml-3 grid list-none gap-0.5 border-l border-line p-0 pl-2.5"
+                aria-label={`${main.name} channels`}
+              >
+                {channelBots.map((channelBot) => (
+                  <ChannelRow
+                    key={channelBot.id}
+                    {...rowProps(channelBot)}
+                    topic={channelById.get(channelBot.id)?.topic}
+                  />
+                ))}
+              </ul>
+            )}
+          </div>
+        )}
         {suggestMain && (
           <section
             className="home-main-suggestion mt-1.5 mb-3.5 grid gap-2.5 rounded-2xl border border-dashed border-[color-mix(in_srgb,var(--accent)_40%,transparent)] bg-[color-mix(in_srgb,var(--accent-soft)_35%,transparent)] p-3.5 [&_p]:m-0 [&_p]:text-sm [&_p]:leading-[1.5] [&_p]:text-ink"
@@ -464,52 +330,9 @@ export const Sidebar = memo(function Sidebar({
             className="home-pinned m-0 grid list-none justify-center gap-2 px-0 pt-1.5 pb-[18px] [grid-template-columns:repeat(auto-fit,minmax(0,6rem))] phone:gap-3 phone:pt-2 phone:pb-[22px] phone:[grid-template-columns:repeat(auto-fit,minmax(0,6.5rem))] [&>li]:flex [&>li]:min-w-0"
             aria-label="Pinned assistants"
           >
-            {pinned.map((bot) => {
-              const botState = activity(bot);
-              const showActivity =
-                botState !== "idle" && botState !== "done" && botState !== "disconnected";
-              return (
-                <li key={bot.id}>
-                  <BotMenu
-                    bot={bot}
-                    preferences={prefs}
-                    onPin={() => onPin(bot)}
-                    onSettings={() => onBotSettings(bot)}
-                    onMove={(sectionId) => onMoveToSection(bot, sectionId)}
-                    onNewSection={() => onNewSection(bot)}
-                  >
-                    <Button
-                      className={`${BOT_ITEM_BASE} pinned-bot flex w-full flex-col items-center gap-2 rounded-2xl border-0 px-1 py-2 select-none [-webkit-tap-highlight-color:transparent] [-webkit-touch-callout:none] hover:enabled:bg-[color-mix(in_srgb,var(--accent-soft)_55%,transparent)] phone:gap-2.5 ${current(bot) ? "selected bg-accent-soft phone:bg-transparent" : "bg-transparent"}${unread(bot) ? " unread [&_.pinned-name]:font-bold [&_.pinned-name]:text-ink" : ""}`}
-                      aria-current={current(bot) ? "page" : undefined}
-                      {...intent(bot)}
-                      onClick={() => onSelectBot(bot.id)}
-                    >
-                      <span className="pinned-avatar relative inline-flex" aria-hidden="true">
-                        <Avatar
-                          avatar={bot.avatar}
-                          state={botState === "done" || botState === "blocked" ? "idle" : botState}
-                          size={mobile ? 92 : 60}
-                          name={bot.name}
-                          botId={bot.id}
-                          offline={offline}
-                        />
-                      </span>
-                      <span className="pinned-copy grid w-full flex-1 [grid-template-rows:1fr_auto] gap-1 text-center">
-                        <span className="pinned-name block max-w-full overflow-hidden text-[0.8125rem] leading-[1.3] font-semibold whitespace-normal text-ink [overflow-wrap:anywhere] phone:text-[0.9375rem] [&_.unread-mark]:mr-[5px] [&_.unread-mark]:inline-block [&_.unread-mark]:align-[1px]">
-                          {unread(bot) && <UnreadMark />}
-                          {bot.name}
-                        </span>
-                        <small
-                          className={`pinned-activity mt-0 min-h-[1.3em] justify-center leading-[1.3] whitespace-normal [overflow-wrap:anywhere] phone:text-[0.8125rem] ${showActivity ? `bot-activity state-${botState}` : ""}${botState === "disconnected" ? " text-muted-text" : ""}`}
-                        >
-                          {showActivity ? stateLabels[botState] : null}
-                        </small>
-                      </span>
-                    </Button>
-                  </BotMenu>
-                </li>
-              );
-            })}
+            {pinned.map((bot) => (
+              <PinnedRow key={bot.id} {...rowProps(bot)} />
+            ))}
           </ul>
         )}
         <nav
@@ -566,6 +389,286 @@ export const Sidebar = memo(function Sidebar({
   );
 });
 
+type RowHandlers = {
+  onSelectBot: (id: string) => void;
+  onPin: (bot: Bot) => void;
+  onBotSettings: (bot: Bot) => void;
+  onMoveToSection: (bot: Bot, sectionId: string | null) => void;
+  onNewSection: (bot: Bot) => void;
+};
+
+/**
+ * What a row shows, as scalars and stable handlers. `bot` and `preferences` come rebuilt with every
+ * bootstrap, so rows compare `botKey` and `prefsKey`, their content, instead of their identity.
+ */
+type RowProps = {
+  bot: Bot;
+  botKey: string;
+  preferences: Preferences;
+  prefsKey: string;
+  selected: boolean;
+  unread: boolean;
+  activity: ActivityState;
+  working: boolean;
+  mobile: boolean;
+  offline: boolean;
+  handlers: RowHandlers;
+};
+
+/** Props equal but for the ones whose content a key prop already stands for. */
+function sameExcept<P extends object>(...covered: (keyof P)[]) {
+  return (left: Readonly<P>, right: Readonly<P>) => {
+    const keys = Object.keys(right) as (keyof P)[];
+    return (
+      keys.length === Object.keys(left).length &&
+      keys.every((key) => covered.includes(key) || Object.is(left[key], right[key]))
+    );
+  };
+}
+const sameRow = sameExcept<RowProps>("bot", "preferences");
+
+// Pointing at, pressing or focusing a row reads its chat before the click opens it.
+function intent(botId: string, selected: boolean) {
+  const prefetch = () => {
+    if (!selected) prefetchFirstPage(botId);
+  };
+  return { onPointerEnter: prefetch, onPointerDown: prefetch, onFocus: prefetch };
+}
+
+function RowMenu({
+  bot,
+  preferences,
+  handlers,
+  children,
+}: Pick<RowProps, "bot" | "preferences" | "handlers"> & { children: React.ReactElement }) {
+  return (
+    <BotMenu
+      bot={bot}
+      preferences={preferences}
+      onPin={() => handlers.onPin(bot)}
+      onSettings={() => handlers.onBotSettings(bot)}
+      onMove={(sectionId) => handlers.onMoveToSection(bot, sectionId)}
+      onNewSection={() => handlers.onNewSection(bot)}
+    >
+      {children}
+    </BotMenu>
+  );
+}
+
+const avatarState = (activity: ActivityState) =>
+  activity === "done" || activity === "blocked" ? "idle" : activity;
+
+const BotRow = memo(function BotRow(props: RowProps) {
+  const { bot, selected, unread, activity, working, mobile, handlers } = props;
+  return (
+    <li>
+      <RowMenu {...props}>
+        <Button
+          className={`${BOT_ROW_CLASS}${selected ? " selected" : ""}${unread ? " unread" : ""}`}
+          aria-current={selected ? "page" : undefined}
+          {...intent(bot.id, selected)}
+          onClick={() => handlers.onSelectBot(bot.id)}
+        >
+          <span className="home-row-avatar flex shrink-0" aria-hidden="true">
+            <Avatar
+              avatar={bot.avatar}
+              state={avatarState(activity)}
+              size={mobile ? 52 : 44}
+              name={bot.name}
+              reducedMotion
+            />
+          </span>
+          <span className="bot-row-text min-w-0 flex-1">
+            <span className={BOT_ROW_TOP_CLASS}>
+              <span className="bot-row-name flex min-w-0 flex-[1_1_10ch]">
+                <strong>{bot.name}</strong>
+              </span>
+              {(unread || bot.lastMessage?.at) && (
+                <span className={BOT_ROW_META_CLASS}>
+                  {unread && <UnreadMark />}
+                  {bot.lastMessage?.at && <ListDate value={bot.lastMessage.at} />}
+                </span>
+              )}
+            </span>
+            <small className={working ? `bot-activity state-${activity}` : undefined}>
+              {working
+                ? stateLabels[activity]
+                : bot.lastMessage?.text || (bot.shared ? "Shared assistant" : "Personal assistant")}
+            </small>
+          </span>
+        </Button>
+      </RowMenu>
+    </li>
+  );
+}, sameRow);
+
+const MainRow = memo(function MainRow(props: RowProps) {
+  const { bot, selected, unread, activity, working, mobile, offline, handlers } = props;
+  return (
+    <RowMenu {...props}>
+      <Button
+        className={`${BOT_ITEM_BASE} main-bot flex w-full items-center gap-3.5 rounded-[18px] border p-3 text-left hover:enabled:bg-accent-soft [&_small]:line-clamp-2 [&_small]:text-[0.8125rem] [&_small]:leading-[1.5] [&_small]:whitespace-normal [&_strong]:inline [&_strong]:text-base [&_strong]:leading-[1.4] ${selected ? "selected border-[color-mix(in_srgb,var(--accent)_40%,transparent)] bg-accent-soft" : "border-[color-mix(in_srgb,var(--accent)_22%,transparent)] bg-[color-mix(in_srgb,var(--accent-soft)_45%,transparent)]"}${unread ? " unread" : ""}`}
+        aria-current={selected ? "page" : undefined}
+        {...intent(bot.id, selected)}
+        onClick={() => handlers.onSelectBot(bot.id)}
+      >
+        <span className="pinned-avatar relative inline-flex" aria-hidden="true">
+          <Avatar
+            avatar={bot.avatar}
+            state={avatarState(activity)}
+            size={mobile ? 64 : 52}
+            name={bot.name}
+            botId={bot.id}
+            offline={offline}
+          />
+        </span>
+        <span className="bot-row-text min-w-0 flex-1">
+          <span className={BOT_ROW_TOP_CLASS}>
+            <span className="bot-row-name flex min-w-0 flex-[1_1_10ch] items-center gap-2">
+              <strong>{bot.name}</strong>
+              <span className="main-chip shrink-0 rounded-full bg-brand px-2 py-px text-[0.6875rem] leading-[1.6] font-[650] tracking-[0.02em] text-surface">
+                Main
+              </span>
+            </span>
+            {(unread || bot.lastMessage?.at) && (
+              <span className={BOT_ROW_META_CLASS}>
+                {unread && <UnreadMark />}
+                {bot.lastMessage?.at && <ListDate value={bot.lastMessage.at} />}
+              </span>
+            )}
+          </span>
+          <small className={working ? `bot-activity state-${activity}` : undefined}>
+            {working
+              ? offline
+                ? "Offline"
+                : stateLabels[activity]
+              : bot.lastMessage?.text || "Your main assistant"}
+          </small>
+        </span>
+      </Button>
+    </RowMenu>
+  );
+}, sameRow);
+
+const ChannelRow = memo(
+  function ChannelRow(props: RowProps & { topic?: string }) {
+    const { bot, topic, selected, unread, activity, working, offline, handlers } = props;
+    return (
+      <li>
+        <Button
+          className={`${BOT_ITEM_BASE} channel-row min-h-10 gap-[13px] px-2 py-1.5${selected ? " selected" : ""}${unread ? " unread" : ""}`}
+          aria-current={selected ? "page" : undefined}
+          {...intent(bot.id, selected)}
+          onClick={() => handlers.onSelectBot(bot.id)}
+        >
+          <span
+            className="channel-hash inline-grid h-6 w-6 shrink-0 place-items-center rounded-lg bg-accent-soft text-sm font-bold text-brand"
+            aria-hidden="true"
+          >
+            #
+          </span>
+          <span className="bot-row-text min-w-0 flex-1">
+            <span className={BOT_ROW_TOP_CLASS}>
+              <strong>{topic || bot.name.replace(/^#/, "")}</strong>
+              {(unread || bot.lastMessage?.at) && (
+                <span className={BOT_ROW_META_CLASS}>
+                  {unread && <UnreadMark />}
+                  {bot.lastMessage?.at && <ListDate value={bot.lastMessage.at} />}
+                </span>
+              )}
+            </span>
+            {working && (
+              <small className={`bot-activity state-${activity}`}>
+                {offline ? "Offline" : stateLabels[activity]}
+              </small>
+            )}
+          </span>
+        </Button>
+      </li>
+    );
+  },
+  sameExcept<RowProps & { topic?: string }>("bot", "preferences"),
+);
+
+const PinnedRow = memo(function PinnedRow(props: RowProps) {
+  const { bot, selected, unread, activity, mobile, offline, handlers } = props;
+  const showActivity = activity !== "idle" && activity !== "done" && activity !== "disconnected";
+  return (
+    <li>
+      <RowMenu {...props}>
+        <Button
+          className={`${BOT_ITEM_BASE} pinned-bot flex w-full flex-col items-center gap-2 rounded-2xl border-0 px-1 py-2 select-none [-webkit-tap-highlight-color:transparent] [-webkit-touch-callout:none] hover:enabled:bg-[color-mix(in_srgb,var(--accent-soft)_55%,transparent)] phone:gap-2.5 ${selected ? "selected bg-accent-soft phone:bg-transparent" : "bg-transparent"}${unread ? " unread [&_.pinned-name]:font-bold [&_.pinned-name]:text-ink" : ""}`}
+          aria-current={selected ? "page" : undefined}
+          {...intent(bot.id, selected)}
+          onClick={() => handlers.onSelectBot(bot.id)}
+        >
+          <span className="pinned-avatar relative inline-flex" aria-hidden="true">
+            <Avatar
+              avatar={bot.avatar}
+              state={avatarState(activity)}
+              size={mobile ? 92 : 60}
+              name={bot.name}
+              botId={bot.id}
+              offline={offline}
+            />
+          </span>
+          <span className="pinned-copy grid w-full flex-1 [grid-template-rows:1fr_auto] gap-1 text-center">
+            <span className="pinned-name block max-w-full overflow-hidden text-[0.8125rem] leading-[1.3] font-semibold whitespace-normal text-ink [overflow-wrap:anywhere] phone:text-[0.9375rem] [&_.unread-mark]:mr-[5px] [&_.unread-mark]:inline-block [&_.unread-mark]:align-[1px]">
+              {unread && <UnreadMark />}
+              {bot.name}
+            </span>
+            <small
+              className={`pinned-activity mt-0 min-h-[1.3em] justify-center leading-[1.3] whitespace-normal [overflow-wrap:anywhere] phone:text-[0.8125rem] ${showActivity ? `bot-activity state-${activity}` : ""}${activity === "disconnected" ? " text-muted-text" : ""}`}
+            >
+              {showActivity ? stateLabels[activity] : null}
+            </small>
+          </span>
+        </Button>
+      </RowMenu>
+    </li>
+  );
+}, sameRow);
+
+type RoomRowProps = {
+  room: GroupRoom;
+  faces: ReturnType<typeof roomFaces>;
+  /** The faces' content, since `faces` is rebuilt with every bootstrap. */
+  facesKey: string;
+  selected: boolean;
+  mobile: boolean;
+  onSelect: (id: string) => void;
+};
+
+const RoomRow = memo(function RoomRow({ room, faces, selected, mobile, onSelect }: RoomRowProps) {
+  return (
+    <li>
+      <Button
+        className={`${BOT_ROW_CLASS} room-row${selected ? " selected" : ""}`}
+        aria-current={selected ? "page" : undefined}
+        onClick={() => onSelect(room.room_id)}
+      >
+        <RoomFaces faces={faces} cluster={mobile ? 52 : 44} />
+        <span className="bot-row-text min-w-0 flex-1">
+          <span className={BOT_ROW_TOP_CLASS}>
+            <span className="bot-row-name flex min-w-0 flex-[1_1_10ch]">
+              <strong>{room.name}</strong>
+            </span>
+            {room.latest?.at && (
+              <span className={BOT_ROW_META_CLASS}>
+                <ListDate value={room.latest.at} />
+              </span>
+            )}
+          </span>
+          <small>
+            <span className="sr-only">Group chat with {memberNames(room)}. </span>
+            {roomPreview(room)}
+          </small>
+        </span>
+      </Button>
+    </li>
+  );
+}, sameExcept<RoomRowProps>("faces"));
+
 /** A dot for sight and a word for screen readers, which read it with the row's name. */
 function UnreadMark() {
   return (
@@ -585,8 +688,7 @@ function ListDate({ value }: { value: string }) {
  * A group's members as overlapping faces in the space one assistant's avatar takes, so rows line up.
  * Two faces sit on a diagonal, three in a triangle; a member this person cannot see shows an initial.
  */
-function RoomFaces({ room, bots, cluster }: { room: GroupRoom; bots: Bot[]; cluster: number }) {
-  const faces = roomFaces(room, bots);
+function RoomFaces({ faces, cluster }: { faces: ReturnType<typeof roomFaces>; cluster: number }) {
   const size = Math.round(cluster * (faces.length === 2 ? 0.68 : 0.56));
   const layoutClass =
     faces.length === 2

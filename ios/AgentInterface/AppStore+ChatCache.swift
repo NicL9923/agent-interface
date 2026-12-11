@@ -18,6 +18,10 @@ extension AppStore {
       departed: unconfirmedDepartures.isEmpty ? nil : unconfirmedDepartures)
     offlineWriter.replace(snapshot, at: url, immediately: immediately)
   }
+  /// A scroll view on screen began or stopped being dragged or decelerating; see `OfflineWritesWaitForScroll`.
+  func scrollActivityChanged(_ active: Bool) {
+    offlineWriter.scrollChanged(active)
+  }
   func clearOfflineLibrary(includingVoice: Bool = true) {
     if let url = offlineURL { offlineWriter.remove(at: url, includingVoice: includingVoice) }
     MarkdownCache.shared.clear()
@@ -318,5 +322,31 @@ extension AppStore {
     }
     if changed { saveOfflineLibrary() }
     return changed
+  }
+}
+
+/// Tells the store while the scroll view it modifies is dragged or decelerating, so a debounced
+/// offline-library write waits for the scroll to settle. A view that leaves mid-scroll still reports
+/// the end. Scroll phases arrived in iOS 18; on iOS 17 writes simply keep their debounce.
+struct OfflineWritesWaitForScroll: ViewModifier {
+  @Environment(AppStore.self) private var store
+  @State private var scrolling = false
+  func body(content: Content) -> some View {
+    if #available(iOS 18.0, *) {
+      content
+        .onScrollPhaseChange { _, phase in
+          let active = phase == .interacting || phase == .decelerating
+          guard active != scrolling else { return }
+          scrolling = active
+          store.scrollActivityChanged(active)
+        }
+        .onDisappear {
+          guard scrolling else { return }
+          scrolling = false
+          store.scrollActivityChanged(false)
+        }
+    } else {
+      content
+    }
   }
 }

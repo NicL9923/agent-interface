@@ -11,6 +11,7 @@ import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import { FormMessage } from "./ui/form-message";
 import { cn } from "../lib/utils";
+import { foldOlderModels } from "./model-folding";
 
 const identity = (choice: ModelChoice) =>
   JSON.stringify([choice.harness || "", choice.provider, choice.model]);
@@ -115,6 +116,8 @@ export function ModelSelector({
   const [explicitRefresh, setExplicitRefresh] = useState(false);
   const [search, setSearch] = useState("");
   const [activeProvider, setActiveProvider] = useState<string>("all");
+  // Providers whose older models "Show more" revealed.
+  const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set());
   const [favorites, setFavorites] = useState(initialFavorites);
   const [savingFavorite, setSavingFavorite] = useState(false);
   const [favoriteError, setFavoriteError] = useState("");
@@ -316,17 +319,37 @@ export function ModelSelector({
     choices[nextIndex]?.focus();
   };
 
+  const choiceFor = (provider: ModelProvider, model: ModelProvider["models"][number]) => ({
+    provider: provider.id,
+    model: model.id,
+    ...(provider.harness ? { harness: provider.harness } : {}),
+  });
+  const isSelected = (choice: ModelChoice) =>
+    sameChoice({ ...value, harness: value.harness ?? effectiveHarness }, choice);
+  const isFavorite = (choice: ModelChoice) => favorites.some((item) => sameChoice(item, choice));
+  // Older models fold behind "Show more", except while searching or when the chosen one is among them.
+  const foldFor = (provider: ModelProvider) => {
+    if (query) return null;
+    const { primary, older } = foldOlderModels(provider.models, (model) =>
+      isFavorite(choiceFor(provider, model)),
+    );
+    if (!older.length || older.some((model) => isSelected(choiceFor(provider, model)))) return null;
+    return { primary, older, open: expanded.has(providerKey(provider)) };
+  };
+  const toggleFolded = (key: string) =>
+    setExpanded((current) => {
+      const next = new Set(current);
+      if (!next.delete(key)) next.add(key);
+      return next;
+    });
+
   const row = (
     provider: ModelProvider,
     model: ModelProvider["models"][number],
     showProvider = false,
   ) => {
-    const choice: ModelChoice = {
-      provider: provider.id,
-      model: model.id,
-      ...(provider.harness ? { harness: provider.harness } : {}),
-    };
-    const selected = sameChoice({ ...value, harness: value.harness ?? effectiveHarness }, choice);
+    const choice: ModelChoice = choiceFor(provider, model);
+    const selected = isSelected(choice);
     const savedFavorite = favorites.find((item) => sameChoice(item, choice));
     const favorite = !!savedFavorite;
     // Keep an existing provider alias until the user explicitly chooses another model.
@@ -552,7 +575,26 @@ export function ModelSelector({
                 {provider.warning}
               </p>
             )}
-            {provider.models.map((model) => row(provider, model))}
+            {(() => {
+              const fold = foldFor(provider);
+              if (!fold) return provider.models.map((model) => row(provider, model));
+              const key = providerKey(provider);
+              return (
+                <>
+                  {fold.primary.map((model) => row(provider, model))}
+                  {fold.open && fold.older.map((model) => row(provider, model))}
+                  <Button
+                    type="button"
+                    className="model-fold-toggle flex min-h-[44px] w-full items-center rounded-lg border-0 bg-transparent px-2.5 py-2 text-left text-sm font-normal text-muted-text hover:enabled:bg-accent-soft hover:enabled:text-ink"
+                    aria-expanded={fold.open}
+                    data-provider={key}
+                    onClick={() => toggleFolded(key)}
+                  >
+                    {fold.open ? "Show less" : `Show more (${fold.older.length})`}
+                  </Button>
+                </>
+              );
+            })()}
             {provider.models.length === 0 && !canConnect && (
               <p className="muted model-warning mx-2 mt-1 mb-2.5 text-sm leading-[1.55] [overflow-wrap:anywhere]">
                 No models reported. Check this provider's connection.

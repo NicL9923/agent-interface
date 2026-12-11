@@ -110,6 +110,8 @@ describe("assistant Markdown", () => {
     expect([...container.querySelectorAll("button")].map((button) => button.textContent)).toEqual([
       "Copy as Markdown",
       "Copy as CSV",
+      "Copy as HTML",
+      "Copy as image",
     ]);
     const link = container.querySelector("a")!;
     expect(link.getAttribute("href")).toBe("https://example.test/docs");

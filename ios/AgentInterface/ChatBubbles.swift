@@ -145,7 +145,7 @@ enum ReplyBubbles {
     case .heading: true
     case .list(let list): list.items.allSatisfy { $0.blocks.allSatisfy(isProse) }
     case .quote(let blocks): blocks.allSatisfy(isProse)
-    case .code, .rule, .table: false
+    case .code, .rule, .table, .mermaid, .math: false
     }
   }
   /// A reply's parts, as `ReplyCards.parse` splits them, laid out for bubbles. A reply still

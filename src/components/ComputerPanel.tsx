@@ -12,6 +12,7 @@ import { desktopKeys, keysymsFor, limitPaste, pasteLimit } from "../lib/desktop-
 import { attachDesktopTouch, type DesktopTouch } from "../lib/desktop-touch";
 import { computerSocketUrl } from "../lib/socket-url";
 import { chunkInput, terminalOptions } from "../lib/terminal-input";
+import { attachedMessage, terminalResumeUrl, type TerminalPosition } from "../lib/terminal-stream";
 import { useMediaQuery } from "../app/use-browser";
 import { ComputerHelp } from "./ComputerHelp";
 import { useGoogleButton } from "./google-identity";
@@ -992,21 +993,32 @@ function TerminalView({
     if (socket.current?.readyState === WebSocket.OPEN) socket.current.send(JSON.stringify(message));
   }, []);
 
+  // The emulator outlives each connection, with its scrollback, and so does the place it reached in
+  // the server's output: a reconnect asks for only what it missed.
+  const position = useRef<TerminalPosition | null>(null);
+  const shown = useRef(false);
+  const fitting = useRef<{ fit(): void } | null>(null);
+  useEffect(
+    () => () => {
+      terminal.current?.dispose();
+      terminal.current = null;
+      fitting.current = null;
+    },
+    [],
+  );
   const { connection, setConnection, error, setError, reconnect, stop } = useReconnecting(
     async ({ signal, connected, retry, ended, reportError, onCleanup }) => {
       let client: WebSocket | undefined;
-      let emulator: Terminal | undefined;
       let observer: ResizeObserver | undefined;
       let resize: (() => void) | undefined;
       onCleanup(() => {
         observer?.disconnect();
         if (resize) window.removeEventListener("resize", resize);
         socket.current = null;
-        terminal.current = null;
         fit.current = null;
         client?.close();
-        emulator?.dispose();
-        // The server-side tmux session intentionally continues after this attachment closes.
+        // The server-side tmux session intentionally continues after this attachment closes, and
+        // the server keeps this attachment a little while for the reconnect.
       });
       stopped.current = false;
       const [{ Terminal: Emulator }, { FitAddon }, ticket] = await Promise.all([
@@ -1018,23 +1030,27 @@ function TerminalView({
       if (!ticket.sessionId) throw new Error("The terminal did not provide a shell session.");
       sessionId.current = ticket.sessionId;
       setHasSession(true);
-      emulator = new Emulator(terminalOptions);
-      terminal.current = emulator;
-      const fitting = new FitAddon();
-      emulator.loadAddon(fitting);
-      emulator.open(surface.current);
+      let emulator = terminal.current;
+      if (!emulator) {
+        emulator = new Emulator(terminalOptions);
+        terminal.current = emulator;
+        const addon = new FitAddon();
+        emulator.loadAddon(addon);
+        fitting.current = addon;
+        emulator.open(surface.current);
+        // xterm emits an entire paste at once. Keep each wire message bounded without queueing disconnected input.
+        emulator.onData((data) => {
+          for (const chunk of chunkInput(data)) send({ type: "input", data: chunk });
+        });
+      }
       resize = () => {
         if (!surface.current?.clientWidth || !surface.current.clientHeight) return;
-        fitting.fit();
-        send({ type: "resize", columns: emulator!.cols, rows: emulator!.rows });
+        fitting.current?.fit();
+        send({ type: "resize", columns: emulator.cols, rows: emulator.rows });
       };
       fit.current = resize;
       resize();
-      // xterm emits an entire paste at once. Keep each wire message bounded without queueing disconnected input.
-      emulator.onData((data) => {
-        for (const chunk of chunkInput(data)) send({ type: "input", data: chunk });
-      });
-      client = new WebSocket(socketUrl(ticket.path));
+      client = new WebSocket(terminalResumeUrl(socketUrl(ticket.path), position.current));
       socket.current = client;
       client.addEventListener("open", () => {
         if (signal.aborted || stopped.current) return;
@@ -1045,9 +1061,17 @@ function TerminalView({
         if (signal.aborted || stopped.current) return;
         try {
           const message = JSON.parse(String(event.data));
-          if (message.type === "output" && typeof message.data === "string")
-            emulator?.write(message.data);
-          else if (message.type === "error")
+          const attached = attachedMessage(message);
+          if (attached) {
+            // A fresh attachment redraws the screen, and modes an earlier program left on must not
+            // change what the next keys send.
+            if (!attached.resumed && shown.current) emulator.reset();
+            position.current = { stream: attached.stream, offset: attached.offset };
+          } else if (message.type === "output" && typeof message.data === "string") {
+            emulator.write(message.data);
+            shown.current = true;
+            if (position.current) position.current.offset += message.data.length;
+          } else if (message.type === "error")
             reportError(
               typeof message.message === "string"
                 ? message.message
@@ -1055,6 +1079,7 @@ function TerminalView({
             );
           else if (message.type === "exit") {
             stopped.current = true;
+            position.current = null;
             ended();
             client?.close();
           }
@@ -1089,6 +1114,8 @@ function TerminalView({
     if (!sessionId.current || ending) return;
     setEnding(true);
     stopped.current = true;
+    // The ended shell's output is no place to resume from.
+    position.current = null;
     stop();
     socket.current?.close();
     try {

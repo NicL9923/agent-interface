@@ -521,6 +521,7 @@ extension AppStore {
     conversation = nil
     conversationCache.removeAll()
     conversationCapturedAt.removeAll()
+    toolCallDetails = ToolCallDetailCache()
     clearModelCache()
     AuthenticatedImage.clearCaches()
     resetPrefetch()

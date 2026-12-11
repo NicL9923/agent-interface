@@ -1,10 +1,29 @@
+import { useState } from "react";
 import { cn } from "../lib/utils";
 import type { ToolCall } from "../shared/types";
 import { receipt } from "../shared/discovery";
-export function ActionReceipt({ call }: { call: ToolCall }) {
+import { useToolCallDetails } from "../app/conversation/tool-call-details";
+import { ToolCallNote } from "../app/conversation/ToolCallNote";
+/**
+ * A tool call's reported outcome, folded. A call the read sent as a preview (`compacted`) reads its whole result the
+ * first time it opens, when `botId` and `messageId` name where it is saved.
+ */
+export function ActionReceipt({
+  call: sent,
+  botId,
+  messageId,
+}: {
+  call: ToolCall;
+  botId?: string;
+  messageId?: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const details = useToolCallDetails(sent, open, botId, messageId);
+  const { call } = details;
   const value = receipt(call);
   return (
     <details
+      onToggle={(event) => setOpen(event.currentTarget.open)}
       className={cn(
         "action-receipt my-2.5 rounded-xl border border-line p-3",
         value.failed && "failed border-danger",
@@ -17,6 +36,7 @@ export function ActionReceipt({ call }: { call: ToolCall }) {
       <p className="muted">
         Outcome reported by the tool. Review its result to confirm what changed.
       </p>
+      <ToolCallNote details={details} />
       <pre
         role="region"
         tabIndex={0}

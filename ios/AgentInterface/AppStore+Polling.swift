@@ -8,17 +8,88 @@ extension AppStore {
     pollTask = Task { [weak self] in
       while !Task.isCancelled {
         guard let self, await self.pollOnce() else { break }
-        try? await Task.sleep(for: Self.pollDelay(failures: self.failures))
+        await self.pollPause(self.nextPollDelay)
       }
       // Ended by itself, as an expiring sign-in ends it. One that was stopped or replaced is not the handle's.
       if !Task.isCancelled { self?.pollTask = nil }
     }
   }
-  /// The wait before the next pass: short while all is well, and after failed bootstraps the same
-  /// waits as a failed conversation read, so a loss that is already over clears inside the grace
-  /// period. The first retry is a second after the failure.
+  /// The pace of a pass with work in hand: a send to confirm, a stream not yet connected, a file waiting.
+  nonisolated static let pollActiveDelay: Duration = .milliseconds(1_500)
+  /// The longest a healthy, idle foreground waits between passes. Both streams carry every change
+  /// meanwhile, and a stream that ends, a chat that opens, a send or a network change wakes the loop
+  /// at once, so the wait only saves wakeups the radio and CPU would otherwise spend on nothing.
+  nonisolated static let pollIdleCeiling: Duration = .seconds(12)
+  /// The wait before the next pass. After failed bootstraps it is the same waits as a failed
+  /// conversation read, so a loss that is already over clears inside the grace period; the first
+  /// retry is a second after the failure. Otherwise it is short while there is work in hand, and
+  /// while idle it lasts until the next refresh falls due, at most `pollIdleCeiling`.
   nonisolated static func pollDelay(failures: Int) -> Duration {
-    failures == 0 ? .milliseconds(1_500) : ReadRetry.delay(after: failures)
+    pollDelay(failures: failures, idle: false, nextDue: nil)
+  }
+  nonisolated static func pollDelay(failures: Int, idle: Bool, nextDue: Duration? = nil) -> Duration {
+    guard failures == 0 else { return ReadRetry.delay(after: failures) }
+    guard idle else { return pollActiveDelay }
+    return min(pollIdleCeiling, max(pollActiveDelay, nextDue ?? pollIdleCeiling))
+  }
+  /// The wait the loop takes after the pass that just ended, from the state that pass left.
+  var nextPollDelay: Duration {
+    Self.pollDelay(failures: failures, idle: pollIdle, nextDue: nextPollDue)
+  }
+  /// Whether nothing needs the loop soon: the household stream and, when a chat is on screen, its
+  /// stream are both connected and recently heard, the roster is connected, nothing waits to be
+  /// confirmed or uploaded, and the sign-in is not about to need renewing.
+  var pollIdle: Bool {
+    guard failures == 0, !appUnavailable, !deviceOffline, !sessionExpired, rosterStreamLive,
+      bootstrap?.connection.connected == true, bootstrapRefreshedAt != nil, backgroundRenewalTask == nil,
+      pendings.isEmpty, !uploads.uploading,
+      !uploads.items.contains(where: { $0.status == .queued })
+    else { return false }
+    if let followed = followedBotId {
+      guard eventTask != nil, eventBotId == followed, !chatReadWaits, !chatReadFailed,
+        conversationRefreshedAt != nil, let heard = streamHeardAt, now() - heard < effectiveStreamSilence
+      else { return false }
+    }
+    if let api,
+      let expiry = UserDefaults.standard.string(forKey: DeviceDefaults.expiry(api.baseURL)),
+      let expiresAt = ServerDate.parse(expiry)
+    {
+      // Inside the critical window the next pass may have to renew or expire the sign-in.
+      if expiresAt.timeIntervalSinceNow < 60 + Double(Self.pollIdleCeiling.components.seconds) { return false }
+      if SignInRenewal.due(expiresAt: expiresAt, lastAttempt: renewalAttemptedAt, now: date()) { return false }
+    }
+    return true
+  }
+  /// How long until the soonest refresh a pass would make falls due: the bootstrap, the open chat's
+  /// fallback read, or the point its stream would count as silent.
+  var nextPollDue: Duration? {
+    let current = now()
+    var due: [Duration] = []
+    if let last = bootstrapRefreshedAt { due.append(Self.bootstrapInterval - (current - last)) }
+    if followedBotId != nil {
+      if let refreshed = conversationRefreshedAt { due.append(Self.streamFallbackInterval - (current - refreshed)) }
+      if let heard = streamHeardAt { due.append(effectiveStreamSilence - (current - heard)) }
+    }
+    return due.min()
+  }
+  /// Sleeps between passes. `wakePoll()` ends an extended idle wait early; stopping polling ends any wait.
+  func pollPause(_ delay: Duration) async {
+    guard delay > Self.pollActiveDelay else {
+      try? await Task.sleep(for: delay)
+      return
+    }
+    let sleeper = Task<Void, Never> { _ = try? await Task.sleep(for: delay) }
+    pollSleep = sleeper
+    await withTaskCancellationHandler {
+      await sleeper.value
+    } onCancel: {
+      sleeper.cancel()
+    }
+    if pollSleep == sleeper { pollSleep = nil }
+  }
+  /// Starts the next pass now when the loop is waiting: something changed that a pass acts on.
+  func wakePoll() {
+    pollSleep?.cancel()
   }
   /// One pass of the poll loop. Returns false once the sign-in is expiring, which ends polling.
   func pollOnce() async -> Bool {
@@ -77,6 +148,8 @@ extension AppStore {
   func stopPolling() {
     pollTask?.cancel()
     pollTask = nil
+    pollSleep?.cancel()
+    pollSleep = nil
     backgroundRenewalTask?.cancel()
     backgroundRenewalTask = nil
     stopStream()
@@ -88,6 +161,7 @@ extension AppStore {
     conversationSpeculativeTask = nil
     rosterTask?.cancel()
     rosterTask = nil
+    rosterStreamLive = false
     resetTurnState()
     eventTask?.cancel()
     eventTask = nil
@@ -120,6 +194,7 @@ extension AppStore {
   func handleNetworkPathChanged() {
     guard !suspended, !sessionExpired, api?.token != nil, bootstrap != nil, pollTask != nil else { return }
     speculativeReconnectStreams()
+    wakePoll()
   }
   /// Races fresh SSE challenger connections on the evicted `URLSession` pool against currently open
   /// streams. Existing streams keep running and `streamHeardAt` stays intact while challengers
@@ -189,6 +264,7 @@ extension AppStore {
           let isReconnect = hadConnected
           hadConnected = true
           failures = 0
+          self.rosterStreamLive = true
           // Notices sent before the subscription are lost, so reconnecting counts as one. On an
           // initial connect right alongside an already-in-flight or just-completed launch/resume
           // bootstrap, skip the redundant duplicate fetch.
@@ -225,6 +301,9 @@ extension AppStore {
           }
         } catch {}
         guard let self, !Task.isCancelled, !self.sessionExpired else { return }
+        // The household stream ended: an idle poll loop carries the roster until it is back.
+        self.rosterStreamLive = false
+        self.wakePoll()
         failures += 1
         try? await Task.sleep(for: .seconds(min(30, 3 * failures)))
       }
@@ -402,6 +481,8 @@ extension AppStore {
         // The stream ended: what it grew shows now rather than after the reconnect.
         self.flushLive()
         self.streamHeardAt = nil
+        // An idle poll loop reads this chat every pass again until its stream is back.
+        self.wakePoll()
         if resync {
           refused += 1
           // Timer: the first reconnect after a refused notice is immediate; repeats back off.

@@ -141,7 +141,7 @@ import CryptoKit
         let followed = value.conversation
         value.prefetchLikelyChats()
         try await until { server.requestCount("/api/bots/family/conversation") == before + 1 && !value.isPrefetching }
-        XCTAssertEqual(server.conversationQueries.last, "turns=20", "The same page opening reads")
+        XCTAssertEqual(server.conversationQueries.last, "turns=20&compactTools=1", "The same page opening reads")
         XCTAssertEqual(server.requestCount("/api/bots/family/draft"), drafts, "No draft is read or applied")
         XCTAssertEqual(value.selectedBotId, "bot"); XCTAssertEqual(value.conversation, followed)
         XCTAssertEqual(value.draft.text, "Send this"); XCTAssertNil(value.replyAnnouncement)

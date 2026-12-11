@@ -223,18 +223,45 @@ struct BootSnapshot: Codable {
   private var pending: Task<Void, Never>?
   /// The debounce for a changed snapshot, so frequent polls write at most once per pause.
   var delay: Duration = .seconds(5)
+  /// Scroll views being dragged or decelerating, as `OfflineWritesWaitForScroll` reports them.
+  private var scrolls = 0
+  /// A debounced write that came due while something scrolled. Encoding the library, hashing it and
+  /// installing two files competes with the scroll for CPU and frames, so it waits for the scroll to
+  /// settle. Its ticket still fences it: a newer snapshot or a removal meanwhile wins.
+  private var deferred: (snapshot: OfflineLibrary, url: URL, ticket: Int)?
+  var scrolling: Bool { scrolls > 0 }
+  /// A scroll began or settled. The last one settling writes what waited for it.
+  func scrollChanged(_ active: Bool) {
+    scrolls = max(0, scrolls + (active ? 1 : -1))
+    guard scrolls == 0, let deferred else { return }
+    self.deferred = nil
+    let disk = disk
+    pending = Task {
+      await Task.detached(priority: .utility) {
+        disk.write(deferred.snapshot, at: deferred.url, ticket: deferred.ticket, force: false)
+      }.value
+    }
+  }
+  /// Writes `snapshot` after the debounce, or now when `immediately`, as when the app leaves the
+  /// screen or the account changes: those never wait for a scroll.
   func replace(_ snapshot: OfflineLibrary, at url: URL, immediately: Bool = false) {
     pending?.cancel()
+    deferred = nil
     let ticket = disk.advance()
     let disk = disk, delay = delay
-    pending = Task {
+    pending = Task { [weak self] in
       if !immediately { try? await Task.sleep(for: delay) }
       guard !Task.isCancelled else { return }
+      if !immediately, let self, self.scrolling {
+        self.deferred = (snapshot, url, ticket)
+        return
+      }
       await Task.detached(priority: .utility) { disk.write(snapshot, at: url, ticket: ticket, force: immediately) }.value
     }
   }
   func remove(at url: URL, includingVoice: Bool = true) {
     pending?.cancel(); pending = nil
+    deferred = nil
     disk.remove(url, includingVoice: includingVoice)
   }
   private final class Disk: @unchecked Sendable {

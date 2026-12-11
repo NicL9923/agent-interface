@@ -146,8 +146,10 @@ extension AppStore {
     let preparation = prepareSelection(id, navigate: navigate)
     await completeSelection(preparation, automatic: session)
   }
+  /// Every read asks for previews of settled tool calls (`compactTools`, as the web's `pageQuery`): a call's long
+  /// arguments and result load whole only when someone opens it (`wholeToolCall`).
   func conversationPath(_ id: String, query: String) -> String {
-    "/bots/\(APIClient.component(id))/conversation?\(query)"
+    "/bots/\(APIClient.component(id))/conversation?\(query)&compactTools=1"
   }
   /// `draftLoad` is the draft read opening this chat started alongside it. Whatever this read
   /// brings waits for the draft to settle before it applies. An `automatic` read, one nobody asked for,
@@ -587,5 +589,79 @@ extension AppStore {
     guard requested.selection == selections, requested.account == scope, historyStarts[requested.botId] == requested.start else { return }
     historyStarts[requested.botId] = requested.previous
     windowGeneration += 1
+  }
+}
+
+/// Why an opened tool call still shows its preview, as the web's `ToolCallNote`.
+enum ToolCallLoad: Error, Equatable {
+  case loading, offline, gone, failed
+  var note: String {
+    switch self {
+    case .loading: "Loading the full details…"
+    case .offline: "Can't reach the server, so this is a preview. The full details load when you reconnect."
+    case .gone: "The full details are no longer available. This is a preview."
+    case .failed: "Couldn't load the full details. This is a preview."
+    }
+  }
+  var retryable: Bool { self == .offline || self == .failed }
+}
+
+/// Settled tool calls a conversation read sent as previews (`ToolCall.compacted`), read whole the first time someone
+/// opens one and kept for this account's session, so opening it again reads nothing. Keyed by assistant, message and
+/// call, since a provider may reuse a call ID across turns. A failed read is forgotten, so opening it again retries.
+struct ToolCallDetailCache {
+  struct Key: Hashable {
+    var botId: String
+    var messageId: String
+    var callId: String
+  }
+  /// The account generation the calls were read for. Another one starts the cache over.
+  var generation: UUID?
+  var whole: [Key: ToolCall] = [:]
+  var reads: [Key: Task<ToolCall, Error>] = [:]
+}
+
+// Reading a previewed tool call whole, as the web's conversation/tool-call-details.ts.
+extension AppStore {
+  /// The call already read whole for this account, if any. Views read it as they draw, so it changes nothing.
+  func knownToolCall(botId: String, messageId: String, callId: String) -> ToolCall? {
+    guard toolCallDetails.generation == generation else { return nil }
+    return toolCallDetails.whole[.init(botId: botId, messageId: messageId, callId: callId)]
+  }
+  /// Reads one call whole, once per session. Views opening it at the same time share the read.
+  func wholeToolCall(botId: String, messageId: String, callId: String) async throws -> ToolCall {
+    let key = ToolCallDetailCache.Key(botId: botId, messageId: messageId, callId: callId)
+    if toolCallDetails.generation != generation { toolCallDetails = ToolCallDetailCache(generation: generation) }
+    if let known = toolCallDetails.whole[key] { return known }
+    if let read = toolCallDetails.reads[key] { return try await read.value }
+    guard let api else { throw ToolCallLoad.failed }
+    let made = generation
+    let path = "/bots/\(APIClient.component(botId))/tool-calls/\(APIClient.component(callId))?messageId=\(APIClient.component(messageId))"
+    let read = Task { @MainActor () throws -> ToolCall in try await api.get(path) }
+    toolCallDetails.reads[key] = read
+    defer { if generation == made { toolCallDetails.reads[key] = nil } }
+    let call = try await read.value
+    if generation == made { toolCallDetails.whole[key] = call }
+    return call
+  }
+  /// What an opened call shows: the call read whole, or why it still shows its preview. Nil when there is nothing to
+  /// read: the call arrived whole, or nothing names the chat or message it is saved in.
+  func openToolCall(_ call: ToolCall, messageId: String?, botId: String? = nil) async -> Result<ToolCall, ToolCallLoad>? {
+    guard call.compacted == true, let messageId, let botId = botId ?? selectedBotId else { return nil }
+    do {
+      return .success(try await wholeToolCall(botId: botId, messageId: messageId, callId: call.id))
+    } catch let error as APIError where error.status == 404 {
+      return .failure(.gone)
+    } catch let error as APIError where error.code == "CONNECTION_UNAVAILABLE" {
+      // The client's word for a read that never reached the server (`APIClient.unreachable`).
+      return .failure(.offline)
+    } catch {
+      return .failure(.failed)
+    }
+  }
+  /// The call to show for a row before or without opening it: the copy read whole this session, else as sent.
+  func shownToolCall(_ call: ToolCall, messageId: String?, botId: String? = nil) -> ToolCall {
+    guard call.compacted == true, let messageId, let botId = botId ?? selectedBotId else { return call }
+    return knownToolCall(botId: botId, messageId: messageId, callId: call.id) ?? call
   }
 }

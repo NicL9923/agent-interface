@@ -1,5 +1,9 @@
+import type { AccountSnapshot } from "../shared/account-usage.js";
 import { sanitizeUsage } from "./harness/driver.js";
 import type { StoreDatabase } from "./store-database.js";
+
+/** Account usage reads nobody has refreshed in this long are dropped: the account is likely gone. */
+export const ACCOUNT_SNAPSHOT_FORGET_MS = 30 * 86_400_000;
 
 export interface TurnUsageRecord {
   botId: string;
@@ -96,6 +100,35 @@ export class UsageRepository {
       )
       .get(botId, sinceMs) as { unmetered: number };
     return row.unmetered;
+  }
+
+  /** Keeps an account's last good usage read, replacing the one before, and drops long-unrefreshed ones. */
+  saveAccountSnapshot(key: string, snapshot: AccountSnapshot, settledAt: number): void {
+    this.db
+      .prepare(
+        `INSERT INTO account_usage_snapshots(key,value,settled_at) VALUES(?,?,?)
+         ON CONFLICT(key) DO UPDATE SET value=excluded.value, settled_at=excluded.settled_at`,
+      )
+      .run(key, JSON.stringify(snapshot), settledAt);
+    this.db
+      .prepare("DELETE FROM account_usage_snapshots WHERE settled_at<?")
+      .run(settledAt - ACCOUNT_SNAPSHOT_FORGET_MS);
+  }
+
+  /** The account's last good usage read and when it settled, or undefined when none is kept or it is unreadable. */
+  accountSnapshot(key: string): { snapshot: AccountSnapshot; settledAt: number } | undefined {
+    const row = this.db
+      .prepare("SELECT value, settled_at FROM account_usage_snapshots WHERE key=?")
+      .get(key) as { value: string; settled_at: number } | undefined;
+    if (!row) return undefined;
+    try {
+      const snapshot = JSON.parse(row.value) as AccountSnapshot;
+      if (!snapshot || typeof snapshot !== "object" || !Array.isArray(snapshot.windows))
+        return undefined;
+      return { snapshot, settledAt: Number(row.settled_at) };
+    } catch {
+      return undefined;
+    }
   }
 
   deleteBot(botId: string): void {

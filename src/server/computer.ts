@@ -13,7 +13,7 @@ import { apiRoute } from "./api-route.js";
 import { hash, signedIn } from "./auth.js";
 import { allowedIdentity, type Config } from "./config.js";
 import type { Store } from "./store.js";
-import { SystemTerminal } from "./terminal.js";
+import { SystemTerminal, TerminalAttachments, type TerminalSink } from "./terminal.js";
 import { safeError } from "./logging.js";
 import { assistantNotFoundError, visibleTo } from "./bot-access.js";
 import { httpError } from "./http-error.js";
@@ -32,7 +32,18 @@ declare module "fastify" {
   }
 }
 const viewer = z.string().regex(/^[A-Za-z0-9_-]{16,200}$/);
-const ticketQuery = z.object({ ticket: z.string().regex(/^[A-Za-z0-9_-]{43}$/) }).strict();
+const ticketQuery = z
+  .object({
+    ticket: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
+    // A terminal page that can resume asks for a `new` stream, or names the one it held and the
+    // offset it reached in it. A page that sends neither is never kept waiting for.
+    stream: z.union([z.literal("new"), z.string().regex(/^[a-f0-9]{32}$/)]).optional(),
+    offset: z
+      .string()
+      .regex(/^(0|[1-9]\d{0,14})$/)
+      .optional(),
+  })
+  .strict();
 const empty = z.object({}).strict();
 const maxBuffered = 4 * 1024 * 1024;
 /** Full-frame RFB updates (e.g. 1280x800 raw) exceed 4 MiB; apply upstream backpressure before hitting this ceiling. */
@@ -77,6 +88,7 @@ export async function installComputerRoutes(
   const sockets = new Set<WebSocket>();
   const desktopViewers = new Map<string, number>();
   const timers = new Set<NodeJS.Timeout>();
+  const attachments = new TerminalAttachments();
   let closing = false;
   function rememberViewer(userId: string, viewerId: string) {
     const now = Date.now();
@@ -159,9 +171,16 @@ export async function installComputerRoutes(
       });
   }
   // The iOS terminal page has no signed-in request of its own, so the user comes from the ticket's session.
-  function audit(req: FastifyRequest, action: string, session: Session, user = signedIn(req)) {
+  function audit(
+    req: FastifyRequest,
+    action: string,
+    session: Session,
+    user = signedIn(req),
+    extra?: Record<string, unknown>,
+  ) {
     req.log.info(
       {
+        ...extra,
         audit: "terminal",
         action,
         userId: user.id,
@@ -503,22 +522,62 @@ export async function installComputerRoutes(
         check = monitor(socket, ticket.session);
       // The guard just checked that this session's user exists. A native page's request has no user.
       const user = store.accounts.getUser(ticket.session.userId)!;
-      const child = terminals.attach(ticket.session.userId);
-      audit(req, "attach", ticket.session, user);
+      const owner = { userId: ticket.session.userId, session: ticket.session.hash };
+      const { stream, offset } = ticketQuery.parse(req.query);
+      const resumed =
+        stream && stream !== "new"
+          ? attachments.resume(owner, stream, Number(offset ?? 0))
+          : undefined;
+      const attachment =
+        resumed?.attachment ??
+        attachments.start(owner, terminals.attach(ticket.session.userId), stream !== undefined);
+      audit(req, "attach", ticket.session, user, resumed ? { resumed: true } : undefined);
       alertAdmins(user, ticket.session);
-      let buffer = "",
-        inputPaused = false;
+      let inputPaused = false;
+      // False once this page's connection closes for a reason a reconnect would not fix.
+      let keep = true;
+      const close = (code: number, reason: string) => {
+        keep = false;
+        socket.close(code, reason);
+      };
       const send = (data: Record<string, unknown>) => {
         if (!check() || socket.readyState !== WebSocket.OPEN) return;
         if (socket.bufferedAmount > maxBuffered) {
+          // What this page missed waits in the attachment's history, so a reconnect catches up.
           socket.close(1013, "Terminal connection is too slow");
           return;
         }
         socket.send(JSON.stringify(data));
       };
+      let exitTerminate: ReturnType<typeof setTimeout> | undefined;
+      const sink: TerminalSink = {
+        output: (data) => send({ type: "output", data }),
+        error: (message) => send({ type: "error", message }),
+        exit: () => {
+          send({ type: "exit" });
+          close(1000, "Terminal ended");
+          exitTerminate = setTimeout(() => {
+            exitTerminate = undefined;
+            if (socket.readyState !== WebSocket.CLOSED) socket.terminate();
+          }, 1_000);
+          exitTerminate.unref?.();
+        },
+        fail: (code, reason) => close(code, reason),
+        replaced: () => close(4000, "Terminal opened elsewhere"),
+      };
+      if (attachment.resumable)
+        // Where this page's output starts. A fresh attachment's page clears what it showed before.
+        send({
+          type: "attached",
+          stream: attachment.id,
+          offset: resumed ? Number(offset ?? 0) : attachment.history.end,
+          resumed: Boolean(resumed),
+        });
+      if (resumed?.missed) send({ type: "output", data: resumed.missed });
+      attachment.attach(sink);
       socket.on("message", (data, binary) => {
         if (frameSize(data) > socketFrameLimit) {
-          socket.close(1009, "Message too large");
+          close(1009, "Message too large");
           return;
         }
         if (!check()) return;
@@ -544,66 +603,38 @@ export async function installComputerRoutes(
                 .strict(),
             ])
             .parse(JSON.parse(rawDataText(data)));
-          if (child.stdin.writableLength > 128 * 1024) {
-            socket.close(1013, "Terminal input is too fast");
+          if (attachment.child.stdin.writableLength > 128 * 1024) {
+            close(1013, "Terminal input is too fast");
             return;
           }
-          if (!child.stdin.write(JSON.stringify(message) + "\n") && !inputPaused) {
+          if (!attachment.write(JSON.stringify(message) + "\n") && !inputPaused) {
             inputPaused = true;
             socket.pause();
-            child.stdin.once("drain", () => {
+            attachment.child.stdin.once("drain", () => {
               inputPaused = false;
               if (socket.readyState === WebSocket.OPEN) socket.resume();
             });
           }
         } catch {
-          socket.close(1008, "Invalid terminal input");
+          close(1008, "Invalid terminal input");
         }
-      });
-      child.stdout.setEncoding("utf8");
-      child.stdout.on("data", (data) => {
-        buffer += data;
-        if (buffer.length > 256 * 1024) {
-          socket.close(1011, "Invalid terminal output");
-          return;
-        }
-        let end;
-        while ((end = buffer.indexOf("\n")) !== -1) {
-          const line = buffer.slice(0, end);
-          buffer = buffer.slice(end + 1);
-          try {
-            const value = JSON.parse(line);
-            if (value.type !== "ready") send(value);
-          } catch {
-            socket.close(1011, "Invalid terminal output");
-          }
-        }
-      });
-      child.stderr.resume();
-      child.stdin.on("error", () => socket.close(1011, "Terminal disconnected"));
-      child.on("error", () => {
-        send({ type: "error", message: "The terminal could not be opened." });
-        socket.close(1011);
-      });
-      let exitTerminate: ReturnType<typeof setTimeout> | undefined;
-      child.on("exit", () => {
-        send({ type: "exit" });
-        socket.close(1000, "Terminal ended");
-        exitTerminate = setTimeout(() => {
-          exitTerminate = undefined;
-          if (socket.readyState !== WebSocket.CLOSED) socket.terminate();
-        }, 1_000);
-        exitTerminate.unref?.();
       });
       socket.on("close", () => {
         if (exitTerminate) {
           clearTimeout(exitTerminate);
           exitTerminate = undefined;
         }
-        child.stdin.end();
+        // A page that dropped may come back for what it missed; anything else detaches now.
+        attachment.detach(
+          sink,
+          keep && !closing && valid(ticket.session) ? attachments.wait : undefined,
+        );
         audit(req, "detach", ticket.session, user);
       });
-      socket.on("error", () => child.stdin.end());
+      socket.on("error", () => {
+        keep = false;
+        attachment.detach(sink);
+      });
     },
   );
   // Removed members and non-administrators keep no shell across restarts. Without a known
@@ -641,6 +672,7 @@ export async function installComputerRoutes(
     tickets.clear();
     viewers.clear();
     for (const socket of sockets) socket.close(1001, "Application restarting");
+    attachments.close();
     terminals.close();
   });
 }

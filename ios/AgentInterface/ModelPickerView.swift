@@ -55,6 +55,8 @@ struct ModelCatalogSections: View {
   @Environment(AppStore.self) private var store
   @State private var providers: [ModelProviderInfo] = []
   @State private var expanded: Set<String> = []
+  /// Providers whose older models "Show more" revealed, until the catalog opens again.
+  @State private var olderExpanded: Set<String> = []
   @State private var activeProvider = "all"
   @State private var search = ""
   @State private var catalogLoad = CatalogLoadTracker()
@@ -73,7 +75,8 @@ struct ModelCatalogSections: View {
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   var body: some View {
     // Filtered once per render: each provider's matches, the visible sections and the favorites.
-    let shown = ModelCatalogFilter(providers: providers, query: query, filter: effectiveFilter, favorites: favorites, currentHarness: currentHarness)
+    let shown = ModelCatalogFilter(providers: providers, query: query, filter: effectiveFilter, favorites: favorites,
+      currentHarness: currentHarness, selection: selection)
     Section {
       HStack {
         Image(systemName: "magnifyingglass").foregroundStyle(Palette.muted).accessibilityHidden(true)
@@ -146,7 +149,9 @@ struct ModelCatalogSections: View {
           if provider.models.isEmpty && !connectable {
             Text(ModelPickerRules.noModelsForProvider).font(.footnote).foregroundStyle(Palette.muted)
           }
-          ForEach(matches) { model in row(provider, model) }
+          let fold = shown.fold(provider, expanded: olderExpanded.contains(provider.sectionKey))
+          ForEach(fold.shown) { model in row(provider, model) }
+          if fold.toggleable > 0 { olderToggle(provider, fold: fold) }
         } label: {
           HStack(spacing: 8) {
             ProviderIcon(provider: provider.id, harness: provider.harness, size: 16).foregroundStyle(.primary)
@@ -194,6 +199,25 @@ struct ModelCatalogSections: View {
         Text(ModelPickerRules.savedModelKept).font(.footnote).foregroundStyle(Palette.muted)
       }
     }
+  }
+  /// The web picker's "Show more" row: muted text in line with the model names, folding the provider's older models.
+  private func olderToggle(_ provider: ModelProviderInfo, fold: ModelFold) -> some View {
+    Button {
+      let key = provider.sectionKey
+      if reduceMotion { olderExpanded.formSymmetricDifference([key]) }
+      else { withAnimation(.snappy(duration: 0.2)) { olderExpanded.formSymmetricDifference([key]) } }
+    } label: {
+      HStack(spacing: 6) {
+        Text(fold.toggleTitle)
+        Image(systemName: fold.expanded ? "chevron.up" : "chevron.down").font(.caption2.weight(.semibold))
+          .accessibilityHidden(true)
+      }
+      .font(.subheadline).foregroundStyle(Palette.muted)
+      .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .accessibilityLabel(fold.expanded ? "Show fewer models" : "Show \(fold.toggleable) older models")
+    .accessibilityIdentifier("modelShowMore.\(provider.sectionKey)")
   }
   @ViewBuilder private func filterPill(key: String, title: String, provider: ModelProviderInfo?) -> some View {
     let selected = effectiveFilter == key
@@ -281,6 +305,10 @@ struct ModelCatalogSections: View {
     providers = catalog.providers
     if let selected = providers.first(where: { $0.matches(selection, fallbackHarness: currentHarness) }) {
       expanded.insert(selected.sectionKey)
+      // A saved model that is itself older opens its provider's older models, so it is seen among its family.
+      if ModelPickerRules.olderStartsExpanded(models: selected.models, selectedModel: selection.model) {
+        olderExpanded.insert(selected.sectionKey)
+      }
     }
   }
   private func load(refresh: Bool = false) async {
@@ -1310,11 +1338,22 @@ struct ModelCatalogFilter {
   private(set) var visibleProviders: [ModelProviderInfo] = []
   private(set) var favoriteRows: [FavoriteRow] = []
   private var matches: [String: [ModelInfo]] = [:]
+  /// Each provider's models that never fold: its favorites and the selected model.
+  private var pinned: [String: Set<String>] = [:]
+  /// Whether a search is narrowing the catalog, which lists every match flat, with nothing folded.
+  private(set) var searching = false
 
-  init(providers: [ModelProviderInfo], query: String, filter: String, favorites: [ModelChoice], currentHarness: String?) {
+  init(providers: [ModelProviderInfo], query: String, filter: String, favorites: [ModelChoice], currentHarness: String?,
+    selection: ModelChoice? = nil) {
     let terms = query.lowercased().split(whereSeparator: \.isWhitespace).map(String.init)
+    searching = !terms.isEmpty
     for provider in providers {
       matches[provider.sectionKey] = Self.filtered(provider, terms: terms)
+      var kept = Set(favorites.filter { provider.matches($0, fallbackHarness: $0.harness == nil ? currentHarness : nil) }.map(\.model))
+      if let selection, !selection.model.isEmpty, provider.matches(selection, fallbackHarness: currentHarness) {
+        kept.insert(selection.model)
+      }
+      pinned[provider.sectionKey] = kept
     }
     visibleProviders = providers.filter { provider in
       (filter == "all" || provider.sectionKey == filter) && (terms.isEmpty || !(matches[provider.sectionKey] ?? []).isEmpty)
@@ -1328,6 +1367,11 @@ struct ModelCatalogFilter {
   }
   /// The provider's models that match every search word, all of them with no search.
   func models(_ provider: ModelProviderInfo) -> [ModelInfo] { matches[provider.sectionKey] ?? provider.models }
+  /// The provider's rows with its older models folded behind "Show more", as the web picker lists them.
+  func fold(_ provider: ModelProviderInfo, expanded: Bool) -> ModelFold {
+    ModelFold(models: models(provider), older: ModelLineage.older(in: provider.models), pinned: pinned[provider.sectionKey] ?? [],
+      searching: searching, expanded: expanded)
+  }
 
   static func filtered(_ provider: ModelProviderInfo, terms: [String]) -> [ModelInfo] {
     guard !terms.isEmpty else { return provider.models }
@@ -1341,8 +1385,95 @@ struct ModelCatalogFilter {
   }
 }
 
+/// One provider's rows with its older models folded. Current models come first in catalog order, then the older ones,
+/// right above the toggle that reveals them. A favorite or the selected model always shows, and a search lists every
+/// match flat, so folding never hides a model someone is looking for.
+struct ModelFold {
+  private(set) var shown: [ModelInfo] = []
+  /// The older models the toggle shows or hides.
+  private(set) var toggleable = 0
+  private(set) var expanded = false
+
+  init(models: [ModelInfo], older: Set<String>, pinned: Set<String>, searching: Bool, expanded: Bool) {
+    guard !searching else {
+      shown = models
+      return
+    }
+    let olderModels = models.filter { older.contains($0.id) }
+    toggleable = olderModels.filter { !pinned.contains($0.id) }.count
+    let open = expanded && toggleable > 0
+    self.expanded = open
+    shown = models.filter { !older.contains($0.id) } + olderModels.filter { open || pinned.contains($0.id) }
+  }
+  /// The folded state's count says how many models wait behind it.
+  var toggleTitle: String { expanded ? "Show less" : "Show more (\(toggleable))" }
+  var shownIds: [String] { shown.map(\.id) }
+}
+
+/// A model's family and version, read from its id, so a provider's older models fold behind "Show more" with no
+/// flag from the server: `claude-opus-4-1` is older than `claude-opus-4-5`, and `gpt-4.1-mini` than `gpt-5-mini`.
+/// Only a model whose own family has a newer version is older, so the newest of every family always shows.
+enum ModelLineage {
+  struct Parsed: Equatable {
+    /// The id with its version replaced by `#`, such as `claude-opus-#` or `gpt-#-codex`.
+    var family: String
+    var version: [Int]
+  }
+  static func parse(_ id: String) -> Parsed? {
+    var text = id.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+    // A trailing snapshot date names a build, and a release channel a stage, so neither starts another family.
+    text = text.replacing(/[-_@](\d{8}|\d{4}-\d{2}-\d{2})$/, with: "")
+    text = text.replacing(/-(preview|exp|experimental|latest)(-[\d-]+)?$/, with: "")
+    let characters = Array(text)
+    guard let start = characters.firstIndex(where: \.isASCIIDigit) else { return nil }
+    var version: [Int] = []
+    var index = start
+    var end = start
+    while index < characters.count {
+      var digitsEnd = index
+      while digitsEnd < characters.count, characters[digitsEnd].isASCIIDigit { digitsEnd += 1 }
+      guard digitsEnd > index, let value = Int(String(characters[index..<digitsEnd])) else { break }
+      // After the first number, one that runs into letters is a size or variant, as `70b` in `llama-3.1-70b`.
+      if !version.isEmpty, digitsEnd < characters.count, characters[digitsEnd].isLetter { break }
+      version.append(value)
+      end = digitsEnd
+      // The version goes on only across one separator straight into more digits: `4-5`, `3.1`.
+      guard digitsEnd + 1 < characters.count, [".", "-", "_"].contains(characters[digitsEnd]),
+        characters[digitsEnd + 1].isASCIIDigit else { break }
+      index = digitsEnd + 1
+    }
+    return Parsed(family: String(characters[..<start]) + "#" + String(characters[end...]), version: version)
+  }
+  /// Whether `lhs` is an earlier version than `rhs`, reading missing parts as zero, so `4` and `4.0` are equal.
+  static func isEarlier(_ lhs: [Int], than rhs: [Int]) -> Bool {
+    for index in 0..<max(lhs.count, rhs.count) {
+      let left = index < lhs.count ? lhs[index] : 0, right = index < rhs.count ? rhs[index] : 0
+      if left != right { return left < right }
+    }
+    return false
+  }
+  /// The ids of the models whose family has a newer version in the same list.
+  static func older(in models: [ModelInfo]) -> Set<String> {
+    let parsed = models.compactMap { model in parse(model.id).map { (id: model.id, lineage: $0) } }
+    var newest: [String: [Int]] = [:]
+    for item in parsed {
+      if let current = newest[item.lineage.family], !isEarlier(current, than: item.lineage.version) { continue }
+      newest[item.lineage.family] = item.lineage.version
+    }
+    return Set(parsed.filter { item in newest[item.lineage.family].map { isEarlier(item.lineage.version, than: $0) } ?? false }.map(\.id))
+  }
+}
+
+private extension Character {
+  var isASCIIDigit: Bool { isASCII && isNumber }
+}
+
 enum ModelPickerRules {
   static let favoriteLimit = 100
+  /// A saved model that is older opens its provider's older models when the catalog loads.
+  static func olderStartsExpanded(models: [ModelInfo], selectedModel: String) -> Bool {
+    !selectedModel.isEmpty && ModelLineage.older(in: models).contains(selectedModel)
+  }
   static let noModelsForProvider = "No models reported. Check this provider's connection."
   static let noModelsReported = "No connected models were reported. Connect Codex, Claude, or another provider, then retry."
   static let savedModelKept = "Your saved model is kept. It was not included in the current model catalog."

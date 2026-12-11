@@ -3,7 +3,8 @@ import { HISTORY_PAGE_TURNS, MAX_HISTORY_TURNS } from "../../shared/history.js";
 import type { Store } from "../store.js";
 import type { TranscriptMessage } from "../store-transcripts.js";
 
-const publicMessage = ({
+/** A saved message as the runtime answers it, without the store's bookkeeping. */
+export const publicMessage = ({
   seq: _seq,
   updatedAt: _updatedAt,
   sourceRuntime: _source,

@@ -1,3 +1,4 @@
+import { useEffect, useRef } from "react";
 import { Dialog } from "./ui/dialog";
 import { Button } from "./ui/button";
 import { FormMessage } from "./ui/form-message";
@@ -15,6 +16,11 @@ import { cn } from "../lib/utils";
 
 const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? "" : "s"}`;
 
+/** How long after an answer the server is still replacing the panel reads again, quietly. */
+export const USAGE_FOLLOW_MS = 2_500;
+/** Follow-up reads per open before the panel settles for the answer it has; Refresh still asks. */
+export const USAGE_FOLLOW_LIMIT = 4;
+
 /** Plan limits and credits for the accounts behind the assistants this person can see. */
 export function UsagePanel({ bots, onClose }: { bots: Bot[]; onClose: () => void }) {
   const usage = useResource(routeUrl("GET /usage/accounts", {}), {
@@ -26,6 +32,29 @@ export function UsagePanel({ bots, onClose }: { bots: Bot[]; onClose: () => void
       const next = await request("GET /usage/accounts", { query: { refresh: "1" } });
       if (current()) usage.setData(next);
     });
+  // The server answers at once from its last read while it asks the providers again, and says so. The
+  // panel shows that answer and reads again shortly, without a spinner, until the new one arrives.
+  const updating = usage.data?.refreshing === true;
+  const follows = useRef(0);
+  const { setData } = usage;
+  useEffect(() => {
+    if (!updating) {
+      follows.current = 0;
+      return;
+    }
+    if (follows.current >= USAGE_FOLLOW_LIMIT) return;
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      follows.current++;
+      request("GET /usage/accounts", { signal: controller.signal }).then(setData, () => {
+        /* The answer shown stays; Refresh asks again. */
+      });
+    }, USAGE_FOLLOW_MS);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [usage.data, updating, setData]);
   const accounts = usage.data?.accounts ?? [];
   const newest = accounts
     .map((row) => row.fetchedAt)
@@ -60,6 +89,7 @@ export function UsagePanel({ bots, onClose }: { bots: Bot[]; onClose: () => void
           ) : newest ? (
             <>
               Updated <When value={newest} inline />
+              {updating && " · Checking for newer numbers…"}
             </>
           ) : (
             ""

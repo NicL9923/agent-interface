@@ -4,7 +4,7 @@ import {
   spawnSync,
   type ChildProcessWithoutNullStreams,
 } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync } from "node:fs";
 import { hostname } from "node:os";
 import { join } from "node:path";
@@ -166,5 +166,256 @@ export class SystemTerminal {
   }
   close() {
     for (const child of this.children) child.stdin.end();
+  }
+}
+
+/** Recent output an attachment keeps, so a page that drops can catch up on exactly what it missed. */
+export const TERMINAL_HISTORY_CHARS = 256 * 1024;
+/** How long a dropped page's tmux client waits for it to come back before it detaches. */
+export const TERMINAL_RESUME_MS = 30_000;
+/** Waiting attachments each member may hold; another detaches the one waiting longest. */
+export const TERMINAL_WAITING_PER_USER = 4;
+/** The most a terminal host line may hold before the server takes the host for broken. */
+const MAX_HOST_LINE = 256 * 1024;
+// Small appends join the last chunk, so the history stays a few dozen strings however chatty the shell.
+const HISTORY_CHUNK = 8 * 1024;
+
+/**
+ * The recent output of one attachment, addressed by offset: the count of UTF-16 code units the shell
+ * has written since the attachment opened, which a page counts the same way as it writes them.
+ */
+export class OutputHistory {
+  private chunks: string[] = [];
+  private held = 0;
+  /** The offset just past the last output. */
+  end = 0;
+  constructor(private readonly limit = TERMINAL_HISTORY_CHARS) {}
+  /** The oldest offset still held. */
+  get start() {
+    return this.end - this.held;
+  }
+  append(text: string) {
+    if (!text) return;
+    const last = this.chunks.length - 1;
+    if (last >= 0 && this.chunks[last].length < HISTORY_CHUNK) this.chunks[last] += text;
+    else this.chunks.push(text);
+    this.held += text.length;
+    this.end += text.length;
+    while (this.held > this.limit) {
+      const excess = this.held - this.limit,
+        first = this.chunks[0];
+      if (first.length <= excess) {
+        this.chunks.shift();
+        this.held -= first.length;
+      } else {
+        this.chunks[0] = first.slice(excess);
+        this.held -= excess;
+      }
+    }
+  }
+  /** Everything written after `offset`, or undefined when that is older than what is held, or not yet written. */
+  since(offset: number): string | undefined {
+    if (!Number.isSafeInteger(offset) || offset < this.start || offset > this.end) return undefined;
+    let skip = offset - this.start;
+    const parts: string[] = [];
+    for (const chunk of this.chunks) {
+      if (skip >= chunk.length) {
+        skip -= chunk.length;
+        continue;
+      }
+      parts.push(skip ? chunk.slice(skip) : chunk);
+      skip = 0;
+    }
+    return parts.join("");
+  }
+}
+
+/** Where an attachment's events go while a page holds it. */
+export interface TerminalSink {
+  output(text: string): void;
+  error(message: string): void;
+  exit(): void;
+  /** The host broke its protocol or its input; the page's connection closes with this code. */
+  fail(code: number, reason: string): void;
+  /** Another connection from the same sign-in took this attachment over. */
+  replaced(): void;
+}
+/** Who may take an attachment back: the member, through the sign-in that opened it. */
+export type TerminalOwner = { userId: string; session: string };
+type HostChild = Pick<ChildProcessWithoutNullStreams, "stdin" | "stdout" | "stderr" | "on">;
+
+/**
+ * One tmux client and the output it wrote. It reads the host's JSON lines, joins the output in each
+ * read into one event, and keeps it in its history. While no page holds it, it waits to be taken back.
+ */
+export class TerminalAttachment {
+  readonly id = randomBytes(16).toString("hex");
+  readonly history = new OutputHistory();
+  private sink?: TerminalSink;
+  private pending = "";
+  private gone = false;
+  waitingSince?: number;
+  waitTimer?: ReturnType<typeof setTimeout>;
+  constructor(
+    readonly owner: TerminalOwner,
+    readonly child: HostChild,
+    /** False for a page that cannot resume: it is ended as soon as its page leaves. */
+    readonly resumable: boolean,
+    private readonly forget: (attachment: TerminalAttachment) => void,
+  ) {
+    child.stdout.setEncoding("utf8");
+    child.stdout.on("data", (data: string) => this.read(data));
+    child.stderr.resume();
+    child.stdin.on("error", () => this.broken(1011, "Terminal disconnected"));
+    child.on("error", () => {
+      this.sink?.error("The terminal could not be opened.");
+      this.broken(1011, "Terminal disconnected");
+    });
+    child.on("exit", () => {
+      this.gone = true;
+      const sink = this.sink;
+      this.sink = undefined;
+      this.release();
+      sink?.exit();
+    });
+  }
+  get ended() {
+    return this.gone;
+  }
+  /** Gives this attachment's events to `sink`, taking it from any page that held it. */
+  attach(sink: TerminalSink) {
+    const previous = this.sink;
+    this.sink = sink;
+    clearTimeout(this.waitTimer);
+    this.waitTimer = undefined;
+    this.waitingSince = undefined;
+    previous?.replaced();
+  }
+  /**
+   * `sink`'s page left. With `wait`, a resumable attachment waits for it to come back; otherwise, as
+   * for a page closed for breaking the rules, the tmux client detaches.
+   */
+  detach(sink: TerminalSink, wait?: (attachment: TerminalAttachment) => void) {
+    if (this.sink !== sink) return;
+    this.sink = undefined;
+    if (this.gone || !this.resumable || !wait) this.end();
+    else wait(this);
+  }
+  /** Detaches the tmux client, which leaves the shell running for the next attachment. */
+  end() {
+    if (!this.gone) {
+      this.gone = true;
+      this.child.stdin.end();
+    }
+    this.release();
+  }
+  write(line: string) {
+    return this.child.stdin.write(line);
+  }
+  private release() {
+    clearTimeout(this.waitTimer);
+    this.waitTimer = undefined;
+    this.forget(this);
+  }
+  private broken(code: number, reason: string) {
+    const sink = this.sink;
+    this.sink = undefined;
+    this.end();
+    sink?.fail(code, reason);
+  }
+  private read(data: string) {
+    this.pending += data;
+    let output = "",
+      end: number;
+    while ((end = this.pending.indexOf("\n")) !== -1) {
+      if (end > MAX_HOST_LINE) return this.broken(1011, "Invalid terminal output");
+      const line = this.pending.slice(0, end);
+      this.pending = this.pending.slice(end + 1);
+      let value: { type?: unknown; data?: unknown; message?: unknown };
+      try {
+        value = JSON.parse(line);
+      } catch {
+        return this.broken(1011, "Invalid terminal output");
+      }
+      if (value.type === "output" && typeof value.data === "string") output += value.data;
+      else if (value.type === "error") {
+        this.flush(output);
+        output = "";
+        this.sink?.error(
+          typeof value.message === "string" ? value.message : "The shell reported an error.",
+        );
+      }
+    }
+    this.flush(output);
+    if (this.pending.length > MAX_HOST_LINE) return this.broken(1011, "Invalid terminal output");
+  }
+  private flush(output: string) {
+    if (!output) return;
+    this.history.append(output);
+    this.sink?.output(output);
+  }
+}
+
+/**
+ * The attachments pages may come back to. A page that drops keeps its tmux client for
+ * `TERMINAL_RESUME_MS`; coming back with its stream and the offset it reached, it gets only what it missed.
+ */
+export class TerminalAttachments {
+  private readonly open = new Map<string, TerminalAttachment>();
+  // Orders waiting attachments, oldest first, even within one millisecond.
+  private waits = 0;
+  constructor(private readonly options: { resumeMs?: number; waitingPerUser?: number } = {}) {}
+  /** Starts an attachment for `child`. Only a resumable one can be taken back. */
+  start(owner: TerminalOwner, child: HostChild, resumable: boolean) {
+    const attachment = new TerminalAttachment(owner, child, resumable, (gone) => {
+      if (this.open.get(gone.id) === gone) this.open.delete(gone.id);
+    });
+    if (resumable) this.open.set(attachment.id, attachment);
+    return attachment;
+  }
+  /**
+   * The attachment `stream` names, with what it wrote after `offset`, when the same sign-in opened it
+   * and it still holds that offset. A stream it no longer holds the offset for is ended, so its page
+   * starts again from a fresh attachment's redraw.
+   */
+  resume(owner: TerminalOwner, stream: string, offset: number) {
+    const attachment = this.open.get(stream);
+    if (
+      !attachment ||
+      attachment.ended ||
+      attachment.owner.userId !== owner.userId ||
+      attachment.owner.session !== owner.session
+    )
+      return undefined;
+    const missed = attachment.history.since(offset);
+    if (missed === undefined) {
+      attachment.end();
+      return undefined;
+    }
+    return { attachment, missed };
+  }
+  /** Keeps a dropped page's attachment for it, detaching the member's longest-waiting one past the limit. */
+  wait = (attachment: TerminalAttachment) => {
+    attachment.waitingSince = ++this.waits;
+    attachment.waitTimer = setTimeout(
+      () => attachment.end(),
+      this.options.resumeMs ?? TERMINAL_RESUME_MS,
+    );
+    attachment.waitTimer.unref?.();
+    const waiting = [...this.open.values()]
+      .filter(
+        (other) =>
+          other.owner.userId === attachment.owner.userId && other.waitingSince !== undefined,
+      )
+      .sort((a, b) => a.waitingSince! - b.waitingSince!);
+    const limit = this.options.waitingPerUser ?? TERMINAL_WAITING_PER_USER;
+    for (const old of waiting.slice(0, Math.max(0, waiting.length - limit))) old.end();
+  };
+  /** Attachments still open, waiting or held. */
+  get size() {
+    return this.open.size;
+  }
+  close() {
+    for (const attachment of [...this.open.values()]) attachment.end();
   }
 }

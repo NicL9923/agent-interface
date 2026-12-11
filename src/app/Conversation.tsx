@@ -598,6 +598,8 @@ export const Conversation = memo(function Conversation({
               role="region"
               aria-label="Conversation"
               tabIndex={0}
+              // Scopes the find ::highlight rules in styles.css to a transcript that is searching.
+              data-find-highlights={finding && findable ? "" : undefined}
             >
               <div
                 className="transcript-content [&>.conversation-turn:last-child>:last-child]:mb-0 [&>:last-child]:mb-0"
@@ -1089,6 +1091,7 @@ const TurnView = memo(function TurnView({
         disconnected={disconnected}
         recipient={name}
         live={running}
+        botId={botId}
       />
     ) : null;
   const foldAt = work.length
