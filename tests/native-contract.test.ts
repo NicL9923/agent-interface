@@ -1894,6 +1894,17 @@ it("keeps the server responses the iOS app decodes in sync with the committed co
       provider: "anthropic",
       shared: false,
     });
+    await record("bot-avatar-wisp", "PUT", "/api/bots/pantry/avatar", {
+      mode: "wisp",
+      variant: "loop",
+      color: "#D97757",
+      inkColor: "#282C27",
+      strokeStyle: "tapered",
+      coreStyle: "solid",
+      seed: 42,
+      eyes: "spark",
+      vibe: "calm",
+    });
   } finally {
     for (const controller of pendingSecureAborts) controller.abort();
     await app.close();

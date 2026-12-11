@@ -5,7 +5,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { AvatarEditor } from "../src/components/AvatarEditor";
 import { stateLabels } from "../src/components/Avatar";
 import { avatarPresets } from "../src/components/avatar-presets";
-import { mountRoot } from "./ui-harness";
+import { mountRoot, stubMatchMedia } from "./ui-harness";
 import { avatarShapeGroups, type Avatar } from "../src/shared/types";
 
 let container: HTMLDivElement;
@@ -399,7 +399,14 @@ describe("avatar editor", () => {
   it("shows working tool prop controls only in working preview for drawn modes", async () => {
     const before = current;
     const stage = container.querySelector(".avatar-stage")!;
-    expect(stage.querySelector('[data-interactive="true"]')).toBeTruthy();
+    // Under the test harness's default reduced-motion preference, the stage stays a plain image.
+    expect(stage.querySelector('[data-interactive="true"]')).toBeNull();
+    // With motion enabled, a freshly mounted drawn stage avatar exposes interactive tap-to-boop.
+    stubMatchMedia(() => false);
+    await act(async () => root.unmount());
+    await render();
+    const stageWithMotion = container.querySelector(".avatar-stage")!;
+    expect(stageWithMotion.querySelector('[data-interactive="true"]')).toBeTruthy();
     expect(container.querySelector('[aria-label="Tool prop"]')).toBeNull();
 
     await clickButton("Working");
@@ -408,13 +415,13 @@ describe("avatar editor", () => {
 
     const searchBtn = await clickButton("Search", propGroup);
     expect(searchBtn.getAttribute("aria-pressed")).toBe("true");
-    expect(stage.querySelector('[data-prop="search"]')).toBeTruthy();
+    expect(stageWithMotion.querySelector('[data-prop="search"]')).toBeTruthy();
     expect(current).toBe(before);
 
     // Hides when leaving working state
     await clickButton(stateLabels.idle);
     expect(container.querySelector('[aria-label="Tool prop"]')).toBeNull();
-    expect(stage.querySelector("[data-prop]")).toBeNull();
+    expect(stageWithMotion.querySelector("[data-prop]")).toBeNull();
 
     // Compact preview also exposes the Tool prop select when Working
     compactPreview = true;

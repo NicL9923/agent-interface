@@ -84,6 +84,13 @@ private typealias Check = @MainActor (Data) throws -> Void
       XCTAssertEqual($0.eyewear, .glasses); XCTAssertEqual($0.flair, .sparkles)
       XCTAssertEqual($0.vibe, .lively)
     },
+    "bot-avatar-wisp": check(AvatarConfig.self) {
+      XCTAssertEqual($0.mode, .wisp); XCTAssertEqual($0.variant, .loop)
+      XCTAssertEqual($0.color, "#D97757"); XCTAssertEqual($0.inkColor, "#282C27")
+      XCTAssertEqual($0.strokeStyle, .tapered); XCTAssertEqual($0.coreStyle, .solid)
+      XCTAssertEqual($0.seed, 42); XCTAssertEqual($0.effectiveWispEyes, .spark)
+      XCTAssertEqual($0.vibe, .calm); XCTAssertNil($0.shape)
+    },
     "bot-create": check(Bot.self) {
       XCTAssertEqual($0.id, "pantry"); XCTAssertEqual($0.harness, "claude-code"); XCTAssertFalse($0.shared); XCTAssertEqual($0.ownerId, "local-one")
     },

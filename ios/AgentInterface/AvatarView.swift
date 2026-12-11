@@ -2169,10 +2169,10 @@ struct AvatarView: View {
     }
   }
 
-  /// Attaches tap-to-boop and button accessibility traits only when `interactive` and not a
-  /// portrait, leaving all other avatars as plain images with no gesture recognizer overhead.
+  /// Attaches tap-to-boop and button accessibility traits only when `interactive`, not a
+  /// portrait, and motion is active, leaving still avatars as plain images.
   @ViewBuilder private func boopInteraction<V: View>(_ content: V) -> some View {
-    if interactive && !portrait {
+    if interactive && !portrait && !still(state) {
       content
         .contentShape(Rectangle())
         .onTapGesture { triggerBoop() }
@@ -2190,7 +2190,7 @@ struct AvatarView: View {
       active: scenePhase == .active, settling: settling)
     let interval = AvatarMotion.frameInterval(
       size: Double(size), lowPower: power.enabled,
-      quiet: avatar.mode != .wisp && idleQuiet && state == .idle && !settling)
+      quiet: idleQuiet && state == .idle && !settling)
     return TimelineView(.animation(minimumInterval: interval, paused: paused)) { timeline in
       let date = paused ? Date() : timeline.date
       let isStill = still(state)
@@ -2201,9 +2201,9 @@ struct AvatarView: View {
         vibe: avatar.vibe, boopAge: currentBoopAge)
       // Judged over the wait for the next slow frame, with room for that frame to run late.
       let quiet: Bool = {
-        guard avatar.mode != .wisp, state == .idle, !settling, currentBoopAge == nil,
-          var plan = current?.plan
-        else { return false }
+        guard state == .idle, !settling, currentBoopAge == nil else { return false }
+        if avatar.mode == .wisp { return true }
+        guard var plan = current?.plan else { return false }
         plan.tempo = AvatarMotion.vibeTempo(plan.tempo, vibe: avatar.vibe)
         return AvatarMotion.idleQuietAt(frame.t, plan, ahead: AvatarMotion.idleFrame + 0.02)
       }()

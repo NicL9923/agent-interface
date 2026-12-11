@@ -284,6 +284,31 @@ describe("authentication and household state", () => {
       await refused({ ...mascot, family: "constructor" }, "family");
       await refused({ mode: "hologram" }, "mode");
       expect(await shown()).toEqual(hat);
+
+      // Wisp avatars save cleanly through the route, strip stray geometric keys, and reject invalid fields.
+      const wisp: Avatar = {
+        mode: "wisp",
+        variant: "orbit",
+        color: "#5B6CFF",
+        inkColor: "#FAF8F2",
+        strokeStyle: "tapered",
+        coreStyle: "soft",
+        seed: 42,
+        eyes: "spark",
+        vibe: "calm",
+      };
+      const savedWisp = await put({ ...wisp, shape: "blob", headwear: "crown" });
+      expect(savedWisp.statusCode).toBe(200);
+      expect(savedWisp.json()).toEqual(wisp);
+      expect(await shown()).toEqual(wisp);
+
+      await refused({ ...wisp, eyes: "visor" }, "eyes");
+      await refused({ ...wisp, seed: -1 }, "seed");
+      await refused({ ...wisp, seed: 1000 }, "seed");
+      await refused({ ...wisp, seed: 12.5 }, "seed");
+      await refused({ ...wisp, inkColor: "charcoal" }, "inkColor");
+      await refused({ ...wisp, variant: "spiral" }, "variant");
+      expect(await shown()).toEqual(wisp);
     } finally {
       await app.close();
     }

@@ -799,10 +799,29 @@ describe("interactive tap-to-boop", () => {
     expect(frames.size).toBe(0);
   });
 
-  it("does not run boop motion under reduced motion", async () => {
-    reduceMotion = true;
-    await render("idle", shaped("blob"), { interactive: true });
-    const wrap = container.querySelector<HTMLSpanElement>(".avatar-wrap")!;
+  it("renders as a plain image and skips boop motion when reduced motion, still vibe, or portrait disables interaction", async () => {
+    // Portrait bots never expose a do-nothing boop button.
+    await render(
+      "idle",
+      { mode: "portrait", src: "/api/files/p", origin: "uploaded" },
+      { interactive: true },
+    );
+    let wrap = container.querySelector<HTMLSpanElement>(".avatar-wrap")!;
+    expect(wrap.getAttribute("role")).toBe("img");
+    expect(wrap.getAttribute("tabindex")).toBeNull();
+    expect(wrap.dataset.interactive).toBeUndefined();
+
+    // Still vibe disables interactive boop role as well.
+    await render("idle", shaped("blob", { vibe: "still" }), { interactive: true });
+    wrap = container.querySelector<HTMLSpanElement>(".avatar-wrap")!;
+    expect(wrap.getAttribute("role")).toBe("img");
+    expect(wrap.getAttribute("tabindex")).toBeNull();
+
+    // Reduced motion keeps the avatar as a plain image and runs no boop frames.
+    await render("idle", shaped("blob"), { interactive: true, reducedMotion: true });
+    wrap = container.querySelector<HTMLSpanElement>(".avatar-wrap")!;
+    expect(wrap.getAttribute("role")).toBe("img");
+    expect(wrap.getAttribute("tabindex")).toBeNull();
     const before = svg();
     await act(async () => {
       wrap.click();
@@ -810,5 +829,41 @@ describe("interactive tap-to-boop", () => {
     await advance(0.2);
     expect(svg()).toBe(before);
     expect(frames.size).toBe(0);
+  });
+
+  it("drops idle wisps to the slow idle cadence after settling and reuses stroke DOM nodes", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      await render(
+        "idle",
+        { mode: "wisp", variant: "loop", color: "#D97757", seed: 12 },
+        { size: 64 },
+      );
+      const strokeNode = container.querySelector(".avatar-wisp-front path");
+      expect(strokeNode).not.toBeNull();
+      // Settle past the 0.7 s entry window into slow idle cadence.
+      await advance(0.8);
+      expect(frames.size).toBe(0);
+      // 30 ms is shorter than IDLE_FRAME_MS (83 ms), so the wisp stays asleep.
+      await act(async () => {
+        vi.advanceTimersByTime(30);
+      });
+      expect(frames.size).toBe(0);
+      // Past 83 ms, it wakes up for one slow idle frame and updates the same DOM node in place.
+      const beforeD = strokeNode!.getAttribute("d");
+      await act(async () => {
+        vi.advanceTimersByTime(60);
+      });
+      expect(frames.size).toBe(1);
+      now += 90;
+      const queued = [...frames.values()];
+      frames = new Map();
+      await act(async () => queued.forEach((callback) => callback(now)));
+      const afterNode = container.querySelector(".avatar-wisp-front path");
+      expect(afterNode).toBe(strokeNode);
+      expect(afterNode!.getAttribute("d")).not.toBe(beforeD);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

@@ -171,24 +171,22 @@ function ownerPlan(owner: string): MotionPlan {
 }
 
 function renderWispStrokes(strokes: readonly WispStroke[], strokeColor: string, prefix: string) {
-  return strokes.map((stroke) => {
+  const nodes: React.ReactElement[] = [];
+  for (let slot = 0; slot < strokes.length; slot++) {
+    const stroke = strokes[slot];
     if (stroke.taper) {
       const poly = taperedRibbonPolygon(stroke.points, stroke.width);
-      if (poly.length === 0) return null;
+      if (poly.length === 0) continue;
       const d = pointsToSvgPath(poly, true);
-      return (
-        <path
-          key={`${prefix}:taper:${stroke.width.toFixed(2)}:${d}`}
-          d={d}
-          fill={strokeColor}
-          opacity={stroke.opacity}
-        />
+      nodes.push(
+        <path key={`${prefix}:taper:${slot}`} d={d} fill={strokeColor} opacity={stroke.opacity} />,
       );
+      continue;
     }
     const d = pointsToSvgPath(stroke.points, stroke.closed);
-    return (
+    nodes.push(
       <path
-        key={`${prefix}:stroke:${stroke.width.toFixed(2)}:${stroke.opacity.toFixed(2)}:${d}`}
+        key={`${prefix}:stroke:${slot}`}
         d={d}
         fill="none"
         stroke={strokeColor}
@@ -199,9 +197,10 @@ function renderWispStrokes(strokes: readonly WispStroke[], strokeColor: string, 
           stroke.dashed ? (stroke.dash ? stroke.dash.join(" ") : "1.5 5.2") : undefined
         }
         opacity={stroke.opacity}
-      />
+      />,
     );
-  });
+  }
+  return nodes;
 }
 
 function renderSparks(
@@ -210,23 +209,28 @@ function renderSparks(
   dotFill: string,
   prefix: string,
 ) {
-  return sparks.map((spark) => {
+  const nodes: React.ReactElement[] = [];
+  for (let slot = 0; slot < sparks.length; slot++) {
+    const spark = sparks[slot];
     const x = spark.x.toFixed(2);
     const y = spark.y.toFixed(2);
     const r = spark.r.toFixed(2);
-    const key = `${prefix}:${spark.kind ?? "dot"}:${x}:${y}:${r}:${spark.opacity.toFixed(2)}`;
-    return spark.kind === "star" ? (
-      <path
-        key={key}
-        d={SPARK_PATH}
-        fill={starFill}
-        opacity={spark.opacity}
-        transform={`translate(${x} ${y}) scale(${(spark.r / 10).toFixed(3)})`}
-      />
-    ) : (
-      <circle key={key} cx={x} cy={y} r={r} fill={dotFill} opacity={spark.opacity} />
+    const key = `${prefix}:${spark.kind ?? "dot"}:${slot}`;
+    nodes.push(
+      spark.kind === "star" ? (
+        <path
+          key={key}
+          d={SPARK_PATH}
+          fill={starFill}
+          opacity={spark.opacity}
+          transform={`translate(${x} ${y}) scale(${(spark.r / 10).toFixed(3)})`}
+        />
+      ) : (
+        <circle key={key} cx={x} cy={y} r={r} fill={dotFill} opacity={spark.opacity} />
+      ),
     );
-  });
+  }
+  return nodes;
 }
 
 export function Avatar({
@@ -359,7 +363,8 @@ export function Avatar({
           motion.current = { ...clock, elapsed: t, now, plan, boopAt: nextBoopAt };
           const wispAnimating = state === "failed" ? t < 0.65 : !frozenStates.includes(state);
           if (!wispAnimating && !booping) return null;
-          return size >= 56 ? 0 : 24;
+          const settling = t < 0.7;
+          return state === "idle" && !settling && !booping ? IDLE_FRAME_MS : size >= 56 ? 0 : 24;
         }
 
         const trail = trailsAt(
@@ -433,7 +438,8 @@ export function Avatar({
       ? state !== "idle" && state !== "thinking" && state !== "working"
       : ["failed", "interrupted", "done"].includes(state));
 
-  const interactiveProps = interactive
+  const canBoop = interactive && avatar.mode !== "portrait" && !still;
+  const interactiveProps = canBoop
     ? {
         role: "button" as const,
         tabIndex: 0,
