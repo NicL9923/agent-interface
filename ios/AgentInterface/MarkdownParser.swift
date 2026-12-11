@@ -36,6 +36,11 @@ struct MarkdownTable: Equatable {
 }
 
 enum Markdown {
+  /// The deepest quotes and lists nest, counting a list and its item as two levels as the web does
+  /// (`MAX_NESTING` in src/components/markdown-parser.ts). A marker past it reads as literal text.
+  /// 100 is markdown-it's default `maxNesting` and comrak's `MAX_LIST_DEPTH`.
+  static let maxNesting = 100
+
   static func parse(_ source: String, softBreaks: Bool = false) -> [MarkdownBlock] {
     blocks(normalizedLines(source)[...], softBreaks: softBreaks)
   }
@@ -72,9 +77,11 @@ enum Markdown {
 
   /// `blockStart` hears each top-level line where a block starts with nothing pending, and how
   /// many blocks came before it.
+  /// `depth` counts the quotes and lists around these lines, for `maxNesting`.
   static func blocks(
     _ lines: ArraySlice<String>,
     softBreaks: Bool = false,
+    depth: Int = 0,
     blockStart: ((Int, Int) -> Void)? = nil
   ) -> [MarkdownBlock] {
     var result: [MarkdownBlock] = []
@@ -108,9 +115,12 @@ enum Markdown {
       }
       if let heading = atxHeading(content) { flush(); result.append(heading); index += 1; continue }
       if isRule(content) { flush(); result.append(.rule); index += 1; continue }
-      if content.hasPrefix(">") { flush(); result.append(quote(lines, &index, softBreaks: softBreaks)); continue }
-      if let marker = listMarker(line), paragraph.isEmpty || marker.canInterruptParagraph {
-        flush(); result.append(list(lines, &index, first: marker, softBreaks: softBreaks)); continue
+      // Past the nesting cap, a quote or list marker is literal text.
+      if depth + 1 <= maxNesting, content.hasPrefix(">") {
+        flush(); result.append(quote(lines, &index, softBreaks: softBreaks, depth: depth + 1)); continue
+      }
+      if depth + 2 <= maxNesting, let marker = listMarker(line), paragraph.isEmpty || marker.canInterruptParagraph {
+        flush(); result.append(list(lines, &index, first: marker, softBreaks: softBreaks, depth: depth + 2)); continue
       }
       if let end = htmlBlockEnd(lines, index, interruptsParagraph: !paragraph.isEmpty) {
         flush(); index = end; continue
@@ -234,7 +244,7 @@ enum Markdown {
     return marks.allSatisfy { $0 == first }
   }
 
-  private static func quote(_ lines: ArraySlice<String>, _ index: inout Int, softBreaks: Bool = false) -> MarkdownBlock {
+  private static func quote(_ lines: ArraySlice<String>, _ index: inout Int, softBreaks: Bool, depth: Int) -> MarkdownBlock {
     var inner: [String] = []
     while index < lines.endIndex {
       let line = lines[index]
@@ -248,7 +258,7 @@ enum Markdown {
       } else { break }
       index += 1
     }
-    return .quote(blocks(inner[...], softBreaks: softBreaks))
+    return .quote(blocks(inner[...], softBreaks: softBreaks, depth: depth))
   }
 
   struct ListMarker {
@@ -287,7 +297,9 @@ enum Markdown {
     marker.rest = text.isEmpty ? "" : String(after.dropFirst(used))
     return marker
   }
-  private static func list(_ lines: ArraySlice<String>, _ index: inout Int, first: ListMarker, softBreaks: Bool = false) -> MarkdownBlock {
+  private static func list(
+    _ lines: ArraySlice<String>, _ index: inout Int, first: ListMarker, softBreaks: Bool, depth: Int
+  ) -> MarkdownBlock {
     var items: [[String]] = []
     var current = [first.rest]
     var contentIndent = first.contentIndent
@@ -321,16 +333,16 @@ enum Markdown {
       index += 1
     }
     items.append(current)
-    return .list(MarkdownList(start: first.ordered ? first.number : nil, items: items.map { listItem($0, softBreaks: softBreaks) }))
+    return .list(MarkdownList(start: first.ordered ? first.number : nil, items: items.map { listItem($0, softBreaks: softBreaks, depth: depth) }))
   }
-  private static func listItem(_ lines: [String], softBreaks: Bool = false) -> MarkdownListItem {
+  private static func listItem(_ lines: [String], softBreaks: Bool, depth: Int) -> MarkdownListItem {
     var lines = lines
     var task: Bool?
     if let first = lines.first, let range = first.range(of: #"^\[[ xX]\][ \t]+(?=\S)"#, options: .regularExpression) {
       task = first[first.index(after: first.startIndex)] != " "
       lines[0] = String(first[range.upperBound...])
     }
-    return MarkdownListItem(task: task, blocks: blocks(lines[...], softBreaks: softBreaks))
+    return MarkdownListItem(task: task, blocks: blocks(lines[...], softBreaks: softBreaks, depth: depth))
   }
 
   /// A GFM table: a header row with pipes, then a delimiter row with as many cells.
@@ -471,6 +483,18 @@ enum Markdown {
     case managedImage(ManagedImage)
   }
 
+  /// The file ID a link to `/api/files/<id>` opens, or nil when the link names none or its path,
+  /// read as written, could leave the files route: a dot segment or an escaped dot or separator,
+  /// as the web's `isSignedFilePath` refuses.
+  static func managedFileId(_ url: URL) -> String? {
+    guard let raw = URLComponents(url: url, resolvingAgainstBaseURL: true)?.percentEncodedPath,
+      isManagedFilePath(raw),
+      let id = String(raw.dropFirst("/api/files/".count)).removingPercentEncoding,
+      !id.isEmpty, !id.contains("/"), !id.contains("\\"), id != ".", id != ".."
+    else { return nil }
+    return id
+  }
+
   /// Whether `raw` resolves safely to a first-party `/api/files/...` path (matching web `isSignedFilePath`).
   static func isManagedFilePath(_ raw: String) -> Bool {
     guard raw.hasPrefix("/api/files/") else { return false }
@@ -567,6 +591,8 @@ enum Markdown {
     pattern: #"(?<!\\)!\[((?:[^\[\]\\]|\\.)*)\]\(\s*<?([^\s<>()]*)>?(?:\s+(?:"[^"]*"|'[^']*'))?\s*\)"#)
   private static let inlineHTML = try! NSRegularExpression(
     pattern: #"(?<!\\)(?:<!--[\s\S]*?-->|</?[A-Za-z][A-Za-z0-9-]*(?:\s+[^<>]*?)?\s*/?>)"#)
+  private static let inlineTag = try! NSRegularExpression(
+    pattern: #"(?<!\\)</?[A-Za-z][A-Za-z0-9-]*(?:\s+[^<>]*?)?\s*/?>"#)
   /// Inline source for SwiftUI's parser: images become the web's "Open image" links, inline
   /// HTML tags are dropped like `skipHtml`, and inline math becomes Unicode between `mathMarks`.
   /// Code spans are left as written.
@@ -625,7 +651,14 @@ enum Markdown {
       images.replaceCharacters(in: match.range, with: replacement)
     }
     let value = images as String
-    return inlineHTML.stringByReplacingMatches(in: value, range: NSRange(location: 0, length: (value as NSString).length), withTemplate: "")
+    // No comment opened after the last `-->` can close, so that tail is searched for tags alone;
+    // otherwise each unclosed `<!--` there would rescan the rest of the text.
+    let ns = value as NSString
+    let lastClose = ns.range(of: "-->", options: .backwards)
+    let split = lastClose.location == NSNotFound ? 0 : lastClose.location + lastClose.length
+    let head = ns.substring(to: split), tail = ns.substring(from: split)
+    return inlineHTML.stringByReplacingMatches(in: head, range: NSRange(location: 0, length: split), withTemplate: "")
+      + inlineTag.stringByReplacingMatches(in: tail, range: NSRange(location: 0, length: ns.length - split), withTemplate: "")
   }
 
   /// Private-use characters around inline math in the source handed to SwiftUI's parser. They pass
@@ -638,6 +671,10 @@ enum Markdown {
     let chars = Array(text)
     var result = ""
     var index = 0
+    // Where a scan for a closer already failed. Whether a `$` closes does not depend on its opener,
+    // so every opener a failed scan passed fails too, and none scans the rest of the line again.
+    var noDisplayCloserFrom = Int.max
+    var inlineFailedUntil = -1
     func formula(_ tex: String) -> String {
       let unicode = TeX.unicode(tex).replacingOccurrences(of: "\n", with: "  ")
       var escaped = ""
@@ -655,7 +692,9 @@ enum Markdown {
       guard c == "$" else { result.append(c); index += 1; continue }
       if index + 1 < chars.count, chars[index + 1] == "$" {
         var end = index + 2
+        if end >= noDisplayCloserFrom { end = chars.count }
         while end + 1 < chars.count, !(chars[end] == "$" && chars[end + 1] == "$") { end += 1 }
+        if end + 1 >= chars.count { noDisplayCloserFrom = min(noDisplayCloserFrom, index + 2) }
         let inner = end + 1 < chars.count ? String(chars[(index + 2)..<end]) : ""
         if !inner.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
           result += formula(inner.trimmingCharacters(in: .whitespacesAndNewlines))
@@ -666,7 +705,7 @@ enum Markdown {
         result.append(c); index += 1; continue
       }
       var closer: Int?
-      if index + 1 < chars.count, !chars[index + 1].isWhitespace {
+      if index >= inlineFailedUntil, index + 1 < chars.count, !chars[index + 1].isWhitespace {
         var scan = index + 1
         while scan < chars.count, chars[scan] != "\n" {
           if chars[scan] == "\\" { scan += 2; continue }
@@ -678,6 +717,7 @@ enum Markdown {
           }
           scan += 1
         }
+        if closer == nil { inlineFailedUntil = scan }
       }
       guard let closer else { result.append(c); index += 1; continue }
       result += formula(String(chars[(index + 1)..<closer]))
@@ -728,19 +768,25 @@ enum Markdown {
     autolink(&value)
     return value
   }
+  // A link cannot start after `+` either, as on the web: an address's own characters never begin
+  // one mid-run, so no run of them is rescanned from each of its positions.
   private static let bareLink = try! NSRegularExpression(
-    pattern: #"(?<![\w/@.:-])(?:(?:https?://|www\.)[^\s<]+|[A-Za-z0-9._+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+)"#)
+    pattern: #"(?<![\w/@.:+-])(?:(?:https?://|www\.)[^\s<]+|[A-Za-z0-9._+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+)"#)
   /// The GFM literal autolinks in plain text, ending before trailing punctuation and unmatched parentheses.
   static func bareLinks(_ text: String) -> [(range: NSRange, url: URL)] {
     guard hasBareLinkCandidate(text) else { return [] }
     return bareLink.matches(in: text, range: NSRange(location: 0, length: (text as NSString).length)).compactMap { match in
       var candidate = (text as NSString).substring(with: match.range)
-      while true {
-        if let last = candidate.last, "?!.,:*_~'\"".contains(last) { candidate.removeLast(); continue }
-        if candidate.hasSuffix(")"), candidate.filter({ $0 == ")" }).count > candidate.filter({ $0 == "(" }).count {
-          candidate.removeLast(); continue
-        }
-        break
+      // Counted once and kept current, so a long tail of `)` trims in linear time.
+      let open = candidate.filter { $0 == "(" }.count
+      var close = candidate.filter { $0 == ")" }.count
+      while let last = candidate.last {
+        if "?!.,:*_~'\"".contains(last) {
+          candidate.removeLast()
+        } else if last == ")", close > open {
+          candidate.removeLast()
+          close -= 1
+        } else { break }
       }
       let address: String
       if candidate.contains("@") && !candidate.contains("://") && !candidate.hasPrefix("www.") { address = "mailto:" + candidate }
