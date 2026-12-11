@@ -1,5 +1,14 @@
-import { Fragment, createElement, memo, useEffect, useMemo, useRef, useState } from "react";
-import type { ReactNode } from "react";
+import {
+  Component,
+  Fragment,
+  createElement,
+  memo,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import type { ErrorInfo, ReactNode } from "react";
 import { parseReplyDocument, replyCardsFromText } from "../shared/reply-cards";
 import { ReplyCards } from "./ReplyCards";
 import { parseInlineDocument } from "../shared/inline-ui";
@@ -31,6 +40,7 @@ import {
 } from "./markdown-render";
 import type { RenderOptions } from "./markdown-render";
 import { useCachedMap } from "../app/render-cache";
+import { reportClientError } from "../app/error-reports";
 import { Icon } from "./Icon";
 import { Shimmer } from "./Shimmer";
 import { ImageLightbox } from "./ImageLightbox";
@@ -963,23 +973,70 @@ type MessageMarkdownProps = {
 /** Whether a reply's prose sits in bubbles; see bubbleRuns. Classic replies render flat. */
 type ReplyStyle = { bubbles?: boolean };
 
+/**
+ * One message whose Markdown fails to render shows its own text instead, and the conversation
+ * around it stays up. Group chats render every member's messages here, so without this one
+ * message could blank the app for everyone reading it. New text renders as Markdown again.
+ */
+class MessageBoundary extends Component<
+  { text: string; children: ReactNode },
+  { failed: boolean; text: string }
+> {
+  state = { failed: false, text: this.props.text };
+  static getDerivedStateFromProps(
+    props: { text: string },
+    state: { failed: boolean; text: string },
+  ) {
+    return props.text === state.text ? null : { failed: false, text: props.text };
+  }
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+  componentDidCatch(error: unknown, info: ErrorInfo) {
+    reportClientError("render", error, info.componentStack ?? undefined);
+  }
+  render() {
+    if (!this.state.failed) return this.props.children;
+    return <p className="markdown-fallback">{this.props.text}</p>;
+  }
+}
+
+/** A reply parsed whole, or block by block while it is still arriving (`streaming`). */
+function ParsedReply({
+  props,
+  bubbles,
+  streaming,
+}: {
+  props: MessageMarkdownProps;
+  bubbles: boolean;
+  streaming: boolean;
+}) {
+  const blocks = useMemo(
+    () => (streaming ? streamingBlocks(props.text) : null),
+    [streaming, props.text],
+  );
+  const parsed = useParsedBlocks(blocks ?? [props.text], props);
+  return <ReplyPieces parsed={parsed} keyed={!!blocks} bubbles={bubbles} />;
+}
+
 // Memoized because the composer re-renders the app on every keystroke, and
 // re-parsing every reply in a long transcript made typing lag.
 export const MessageMarkdown = memo(function MessageMarkdown({
   bubbles = false,
   ...props
 }: MessageMarkdownProps & ReplyStyle) {
-  const parsed = useParsedBlocks([props.text], props);
   return (
     <div className={bubbles ? "message-markdown reply-bubbles" : "message-markdown"}>
-      <ReplyPieces parsed={parsed} keyed={false} bubbles={bubbles} />
+      <MessageBoundary text={props.text}>
+        <ParsedReply props={props} bubbles={bubbles} streaming={false} />
+      </MessageBoundary>
     </div>
   );
 });
 
 /**
  * Whether a block can keep its parsed output: true unless something it shows changed. The message
- * ID reaches only reply cards, so a live row saved under Hermes's own ID keeps its parsed blocks
+ * ID reaches only reply cards, so a live row saved under the server's own ID keeps its parsed blocks
  * unless one holds a card. `live` only affects unclosed card/UI fences, so settled prose blocks
  * keep their parsed output when streaming ends.
  */
@@ -1293,11 +1350,11 @@ export const StreamingMarkdown = memo(function StreamingMarkdown({
   bubbles = false,
   ...props
 }: MessageMarkdownProps & ReplyStyle) {
-  const blocks = useMemo(() => streamingBlocks(props.text), [props.text]);
-  const parsed = useParsedBlocks(blocks ?? [props.text], props);
   return (
     <div className={bubbles ? "message-markdown reply-bubbles" : "message-markdown"}>
-      <ReplyPieces parsed={parsed} keyed={!!blocks} bubbles={bubbles} />
+      <MessageBoundary text={props.text}>
+        <ParsedReply props={props} bubbles={bubbles} streaming />
+      </MessageBoundary>
     </div>
   );
 });

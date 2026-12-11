@@ -339,9 +339,9 @@ import UIKit
   /// must open directly on its latest reply above the composer — never on a blank overshot screen
   /// waiting for a scroll — both when pushed from Home (cached reopens) and on a delayed first load.
   func testMixedHeightChatOpensAtLatestWithoutBlankScreen() {
-    func verifyLatestVisible(_ app: XCUIApplication, context: String) {
+    func verifyLatestVisible(_ app: XCUIApplication, context: String, timeout: TimeInterval = 5) {
       let latest = app.staticTexts["Final rich answer 30."]
-      XCTAssertTrue(latest.waitUntilHittable(timeout: 5), "\(context): latest reply should be visible without scrolling")
+      XCTAssertTrue(latest.waitUntilHittable(timeout: timeout), "\(context): latest reply should be visible without scrolling")
       let composer = app.descendants(matching: .any)["composerArea"]
       XCTAssertTrue(composer.waitForExistence(timeout: 5))
       XCTAssertLessThanOrEqual(latest.frame.maxY, composer.frame.minY + 4, "\(context): latest reply must clear the composer box")
@@ -349,20 +349,31 @@ import UIKit
       XCTAssertFalse(app.buttons["Jump to latest"].exists, "\(context): Jump to latest should not show when opened at the bottom")
     }
 
-    // Delayed uncached open from Home (long enough to outlast Home's background prefetch), followed by cached reopens.
+    // Delayed uncached open from Home, followed by cached reopens. The fixture answers Home's read-ahead
+    // only once the chat opens, and every read after the delay, which outlasts a slow host's tap.
     let app = XCUIApplication()
     app.launchEnvironment["AGENT_INTERFACE_UI_FIXTURE"] = "1"
     app.launchEnvironment["AGENT_INTERFACE_UI_RESET"] = "1"
     app.launchEnvironment["AGENT_INTERFACE_UI_HOME"] = "1"
     app.launchEnvironment["AGENT_INTERFACE_UI_SCOPE"] = UUID().uuidString.lowercased()
     app.launchEnvironment["AGENT_INTERFACE_UI_RICH_HISTORY"] = "1"
-    app.launchEnvironment["AGENT_INTERFACE_UI_CONVERSATION_DELAY_MS"] = "1500"
+    app.launchEnvironment["AGENT_INTERFACE_UI_CONVERSATION_DELAY_MS"] = "6000"
     app.launch()
     XCTAssertTrue(app.buttons["bot.ranch"].waitForExistence(timeout: 10))
     app.buttons["bot.ranch"].tapWhenReady()
-    // Confirm the uncached loading placeholder appeared before the ScrollView swapped to the loaded transcript.
-    _ = app.staticTexts["Opening your conversation…"].waitForExistence(timeout: 2)
-    verifyLatestVisible(app, context: "Uncached mixed-height open")
+    // The uncached loading placeholder must show first, or the ScrollView swap this test is about never ran.
+    XCTAssertTrue(app.staticTexts["Opening your conversation…"].waitForExistence(timeout: 2),
+      "No loading placeholder showed, so the placeholder-to-transcript swap was not exercised")
+    verifyLatestVisible(app, context: "Uncached mixed-height open", timeout: 20)
+    // The pill stays hidden above only because the reader is at the end. The swapped ScrollView must
+    // still offer it once the reader leaves, and bring them back: a finger or scroll phase left over
+    // from the placeholder would keep the transcript from settling at the end again.
+    let jump = app.buttons["Jump to latest"]
+    app.scrollViews["conversationTranscript"].swipeDown()
+    XCTAssertTrue(jump.waitForExistence(timeout: 5), "Reading back offers the way to the latest reply")
+    jump.tap()
+    XCTAssertTrue(jump.waitForDisappearance(timeout: 5))
+    verifyLatestVisible(app, context: "Uncached open after jumping back")
 
     for attempt in 1...3 {
       home(app)
@@ -411,9 +422,9 @@ import UIKit
     XCTAssertTrue(app.buttons["Change server"].waitForExistence(timeout: 5), "A wrong address must not strand anyone: " + app.debugDescription)
     XCTAssertFalse(app.buttons["householdSignIn"].exists)
   }
-  func testHomeWithoutHermesShowsSetupPanelAndExplainsBlockedCreate() {
+  func testHomeWithoutARuntimeShowsSetupPanelAndExplainsBlockedCreate() {
     let app = launch(["DISCONNECTED"])
-    XCTAssertTrue(app.staticTexts["Set up an assistant runtime"].waitForExistence(timeout: 10), app.debugDescription)
+    XCTAssertTrue(app.staticTexts["Set up your assistants"].waitForExistence(timeout: 10), app.debugDescription)
     XCTAssertTrue(app.staticTexts["Pick up with your assistants"].exists)
     XCTAssertTrue(app.buttons["Check connection"].exists)
     app.tapNewAssistant()

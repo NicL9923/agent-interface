@@ -2,7 +2,7 @@ import XCTest
 
 /// The chat shell around the transcript: prompt recall, the status dock, home's undo, live search
 /// hits, group chats, the native desktop and the quick switcher. Debug fixtures stand in for the
-/// server; they establish native behavior, not Hermes or a real desktop.
+/// server; they establish native behavior, not a real runtime or desktop.
 @MainActor final class ShellFlowTests: XCTestCase {
   override func setUp() { continueAfterFailure = false }
   private func launch(_ switches: [String] = [], values: [String: String] = [:], home: Bool = false) -> XCUIApplication {

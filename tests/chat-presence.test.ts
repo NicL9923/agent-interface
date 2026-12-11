@@ -111,7 +111,7 @@ it("counts leaving after reading as read, but not walking away from an open chat
     );
     await worker.tick();
     expect(web).toHaveLength(2);
-    // Hermes stamped this reply before the person left, though discovery found it only after an outage.
+    // The runtime stamped this reply before the person left, though discovery found it only after an outage.
     store.notifications.chatPresence("one", "shared", "phone", "left", Date.now() - 60000);
     store.events.recordEvents(
       [reply("before-leaving", { occurredAt: new Date(Date.now() - 120000).toISOString() })],
@@ -119,7 +119,7 @@ it("counts leaving after reading as read, but not walking away from an open chat
     );
     await worker.tick();
     expect(web).toHaveLength(2);
-    // A Hermes clock running ahead cannot make a later reply look read.
+    // A runtime clock running ahead cannot make a later reply look read.
     store.events.recordEvents(
       [reply("from-the-future", { occurredAt: new Date(Date.now() + 120000).toISOString() })],
       "cursor",

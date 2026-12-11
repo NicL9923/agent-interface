@@ -1,8 +1,8 @@
 import SwiftUI
 
-/// Which provider mark a Hermes provider slug gets, the same table as `src/shared/provider-icon.ts`.
-/// Slugs and aliases come from Hermes, so `claude`, `google`, `grok` and `chatgpt` still land on a
-/// mark. A custom or unknown provider gets the generic one. The marks are the asset catalog's
+/// Which provider mark a provider slug gets, the same table as `src/shared/provider-icon.ts`.
+/// Slugs come from the harnesses and saved assistants; aliases such as `claude`, `google`, `grok` and
+/// `chatgpt` still land on a mark. A custom or unknown provider gets the generic one. The marks are the asset catalog's
 /// `provider-*` images, drawn from the same path data as the web; a web test keeps them in step.
 /// Anthropic, Google, OpenRouter, Ollama, Mistral AI and DeepSeek come from Simple Icons (CC0 1.0),
 /// OpenAI from Simple Icons 13.21.0, and xAI, Nous and the generic mark are simple original glyphs.

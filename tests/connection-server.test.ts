@@ -127,7 +127,7 @@ describe("connection recovery API", () => {
   it("does not cache a failed runtime snapshot across the next bootstrap retry", async () => {
     const listBots = vi
       .fn()
-      .mockRejectedValueOnce(new Error("Hermes temporarily unavailable"))
+      .mockRejectedValueOnce(new Error("The runtime temporarily unavailable"))
       .mockResolvedValue([]);
     const { app } = await installation({ listBots });
     const headers = await identity(app);
@@ -236,7 +236,7 @@ describe("connection recovery API", () => {
       const { app, runtime } = await installation({
         status: vi.fn(async () => ({
           connected,
-          code: connected ? ("ready" as const) : ("unreachable" as const),
+          code: connected ? ("ready" as const) : ("closed" as const),
         })),
         listBots: vi.fn(async () => rows(connected ? "idle" : "disconnected")),
       });

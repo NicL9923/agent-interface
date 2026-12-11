@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { excerpt } from "../../shared/event-copy.js";
+import { excerpt, outcomeTitle } from "../../shared/event-copy.js";
 import type { ManagedBotRecord } from "../../shared/harness.js";
 import type { QueueItem } from "../../shared/queue.js";
 import type {
@@ -222,12 +222,7 @@ export function createTurnEngine({
     sessionId?: string,
     body?: string,
   ) {
-    const title =
-      kind === "completed"
-        ? `${bot.name} replied`
-        : kind === "failed"
-          ? "Reply failed"
-          : "Reply interrupted";
+    const title = outcomeTitle(kind, bot.name);
     const event: RuntimeEvent = {
       id: eventId(runId),
       botId: bot.id,
@@ -454,11 +449,16 @@ export function createTurnEngine({
     }
   }
 
-  function tryResumeFallback(turn: ActiveTurn): boolean {
+  /**
+   * Retries a turn on a fresh session with history when its resumed session failed before any
+   * output. `driverResumeFailed` covers a session the coordinator sees as live whose driver had
+   * to resume the provider session itself (such as Antigravity's hidden respawn) and failed.
+   */
+  function tryResumeFallback(turn: ActiveTurn, driverResumeFailed = false): boolean {
     if (
       isClosed() ||
       turn.stopping ||
-      !turn.resumedSession ||
+      !(turn.resumedSession || driverResumeFailed) ||
       turn.resumeFallbackAttempted ||
       turn.reply.text ||
       turn.tools.size ||
@@ -505,7 +505,8 @@ export function createTurnEngine({
       return;
     }
     if (event.type === "turn.failed" || event.stopReason === "error") {
-      if (tryResumeFallback(turn)) return;
+      if (tryResumeFallback(turn, event.type === "turn.failed" && event.resumeFailed === true))
+        return;
       const failureMessage = event.type === "turn.failed" ? event.message : undefined;
       const target = launchPolicy.fallbackAfterFailure(
         turn.bot,

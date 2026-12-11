@@ -94,7 +94,7 @@ function readTurns(
 ) {
   for (const message of messages) {
     // A person's message or a scheduled prompt starts a turn. Subagent, process and agent rows that
-    // Hermes files as user messages belong to the work of the turn they arrive in.
+    // the server files as user messages belong to the work of the turn they arrive in.
     if (!turns.length || startsTurn(message)) {
       turns.push(blankTurn());
       own(turns.at(-1)!);

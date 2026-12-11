@@ -326,6 +326,12 @@ export type HarnessEvent =
       turnId: string;
       message: string;
       recoverable?: boolean;
+      /**
+       * The driver could not restore the provider session (for example a hidden respawn that
+       * runs `session/resume`) before the turn produced any output. The turn engine treats this
+       * like a failed resumed session and retries on a fresh session with history.
+       */
+      resumeFailed?: boolean;
     }
   | {
       type: "session.closed";

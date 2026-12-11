@@ -688,11 +688,22 @@ async function stageAntigravityUsageHome(profileDir: string): Promise<string | u
     await rm(destPath, { force: true }).catch(() => undefined);
     return undefined;
   }
-  await mkdir(cliDir, { recursive: true, mode: 0o700 });
+  // Create each staged directory one level at a time and refuse a symlink at any level, so the
+  // token can only land inside the profile.
+  let current = profileDir;
+  for (const part of ["usage-home", ".gemini", "antigravity-cli"]) {
+    current = join(current, part);
+    await mkdir(current, { mode: 0o700 }).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== "EEXIST") throw error;
+    });
+    if (!(await lstat(current)).isDirectory()) {
+      throw new Error(`Refusing to stage the Antigravity token through ${current}`);
+    }
+  }
   await chmod(cliDir, 0o700).catch(() => undefined);
   const tmpPath = `${destPath}.${randomUUID()}.tmp`;
   try {
-    await writeFile(tmpPath, tokenBytes, { mode: 0o600 });
+    await writeFile(tmpPath, tokenBytes, { mode: 0o600, flag: "wx" });
     await chmod(tmpPath, 0o600).catch(() => undefined);
     await rename(tmpPath, destPath);
   } catch (error) {

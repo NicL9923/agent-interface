@@ -49,7 +49,7 @@ async function setup() {
   };
 }
 
-it("requires sign-in for the scoped model catalog and explains unsupported Hermes installations", async () => {
+it("requires sign-in for the scoped model catalog and refuses a runtime without model options", async () => {
   const s = await setup();
   expect((await s.app.inject("/api/models?botId=house")).statusCode).toBe(401);
   expect(s.modelOptions).not.toHaveBeenCalled();

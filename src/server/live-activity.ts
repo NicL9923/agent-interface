@@ -51,7 +51,7 @@ const fit = (value: string | undefined, limit: number) => {
   return characters.length <= limit ? text : characters.slice(0, limit - 1).join("") + "…";
 };
 
-/** Starting rows wait this long for Hermes to report the run, and the activity never ends sooner. */
+/** Starting rows wait this long for the runtime to report the run, and the activity never ends sooner. */
 export const ARMED_MS = 120_000;
 /** Finished rows stay beside others' running work this long. */
 export const FINISHED_MS = 15 * 60_000;
@@ -167,7 +167,7 @@ export class LiveActivities {
     active: CoveredRun[],
     unread: Set<string>,
   ) {
-    // Building the state waited on Hermes. Meanwhile another account may have taken the token over,
+    // Building the state waited on the runtime. Meanwhile another account may have taken the token over,
     // the session may have ended, the app may have started or registered its own activity.
     const start = this.store.devices.liveActivityStart(listed.deviceId);
     if (
@@ -195,7 +195,7 @@ export class LiveActivities {
       return;
     }
     // Coverage lasts only while that run does: an assistant's next run is new work, even when it
-    // began between two passes. A run first seen before Hermes named it takes its name now.
+    // began between two passes. A run first seen before the runtime named it takes its name now.
     const covered = remember(start.started, active, unread).filter((run) =>
       start.started.some((old) => sameRun(old, run)),
     );
@@ -259,7 +259,7 @@ export class LiveActivities {
     registration.armed = registration.armed.filter((id) =>
       state.rows.some((row) => row.botId === id && row.phase === "starting"),
     );
-    // A just-sent message keeps the activity open until Hermes reports it or the grace period passes.
+    // A just-sent message keeps the activity open until the runtime reports it or the grace period passes.
     const armed = registration.armed.length > 0 && now - registration.armedAt < ARMED_MS;
     if (!state.activeCount && !armed) {
       // Only finished work remains: show it a few minutes more, then the system removes the card.
@@ -470,7 +470,6 @@ export class LiveActivities {
       }
       if (!row) continue;
       row.name = fit(row.name, 80) ?? "Assistant";
-      // Hermes carries the avatar when it supports metadata; otherwise the app stores it.
       const avatar = bot.avatar ?? presentation.avatar;
       if (avatar && avatar.mode !== "portrait" && /^#[0-9a-f]{6}$/i.test(avatar.color ?? ""))
         row.color = avatar.color;
@@ -523,7 +522,7 @@ function shed(state: LiveState, limit: number) {
   return state;
 }
 /**
- * The running entries, each keeping the run ID an earlier pass knew when Hermes did not report one
+ * The running entries, each keeping the run ID an earlier pass knew when the runtime did not report one
  * this time, plus earlier entries for working assistants whose conversation could not be read.
  * Losing either would let a dismissed run come back, or let coverage match the next run.
  */

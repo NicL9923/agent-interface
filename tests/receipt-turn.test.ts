@@ -11,7 +11,7 @@ import {
 } from "./helpers/runtime-fixtures.js";
 import { fakeRuntime, localLogin } from "./helpers/server.js";
 
-// What Hermes's admission answer said about a send's turn lives on the receipt, wherever the server keeps or returns one.
+// What the runtime's admission answer said about a send's turn lives on the receipt, wherever the server keeps or returns one.
 const origin = "http://127.0.0.1:3000";
 const capabilities = capabilitiesFixture({
   chat: { supported: true },
@@ -81,7 +81,7 @@ describe("the admission's turn on a receipt", () => {
     expect(submit).toHaveBeenCalledTimes(1);
   });
 
-  // A lookup from an add-on that saved the answer before the field existed carries none, so the recorded receipt supplies it.
+  // A lookup of an answer saved before the field existed carries none, so the recorded receipt supplies it.
   it("checks a recorded receipt with the turn a lookup without one cannot carry, only while both say accepted", async () => {
     let looked: SubmissionReceipt["status"] = "accepted";
     const { send, check } = await installation({
@@ -100,7 +100,7 @@ describe("the admission's turn on a receipt", () => {
       text: "Hello",
       ...admitted,
     });
-    // Hermes later settles the request otherwise; that is what the check reports, and a turn belongs only to an accepted one.
+    // The runtime later settles the request otherwise; that is what the check reports, and a turn belongs only to an accepted one.
     looked = "interrupted";
     const settled = await check(requestId);
     expect(settled.status).toBe("interrupted");
@@ -108,7 +108,7 @@ describe("the admission's turn on a receipt", () => {
     expect(settled).not.toHaveProperty("admittedVersion");
   });
 
-  it("answers a check with the turn the add-on saved, over the recorded one", async () => {
+  it("answers a check with the turn the runtime saved, over the recorded one", async () => {
     const { send, check } = await installation({
       lookupSubmission: async (requestId) => ({
         requestId,
@@ -139,9 +139,9 @@ describe("the admission's turn on a receipt", () => {
     expect(checked).not.toHaveProperty("turn");
   });
 
-  // A typed stop phrase ended Hermes's voice chat and sent nothing to the assistant, so the person's words and photo
+  // A typed stop phrase ended voice chat and sent nothing to the assistant, so the person's words and photo
   // stay in their draft on every device. Any other accepted turn, including an unknown one or none at all from an
-  // older add-on, clears the draft as a sent message does.
+  // older receipt, clears the draft as a sent message does.
   it.each([
     { turn: "none", kept: true },
     { turn: "unknown", kept: false },
@@ -149,7 +149,7 @@ describe("the admission's turn on a receipt", () => {
   ] as const)(
     "keeps the sender's draft and its photo only when a typed stop admitted nothing (turn $turn)",
     async ({ turn, kept }) => {
-      const message = "Hermes ended its voice chat. Nothing was sent to the assistant.";
+      const message = "Voice chat ended. Nothing was sent to the assistant.";
       const submit = vi.fn(async (input: Submission): Promise<SubmissionReceipt> => ({
         requestId: input.requestId,
         status: "accepted",
@@ -210,13 +210,13 @@ describe("the admission's turn on a receipt", () => {
         submit: async (input) => ({
           requestId: input.requestId,
           status: "uncertain",
-          message: "Hermes response lost. Review before retrying.",
+          message: "The runtime's response was lost. Review before retrying.",
         }),
         lookupSubmission: async (requestId) => ({
           requestId,
           status: "accepted",
           runId: "run",
-          ...(saved ? { turn: saved, message: "Hermes ended its voice chat." } : {}),
+          ...(saved ? { turn: saved, message: "Voice chat ended." } : {}),
         }),
       });
       await app.inject({

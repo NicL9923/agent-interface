@@ -359,7 +359,7 @@ describe("a live reply's row when it is saved", () => {
     await open();
     await send("inflight", live("Checking the gate log."));
     const segment = row("s1-inflight")!;
-    // Hermes saves the reply so far when a tool starts; the turn is still running, its live reply empty.
+    // The server saves the reply so far when a tool starts; the turn is still running, its live reply empty.
     await turn([saved("m2", "Checking the gate log."), toolRow("running")], "");
     expect(row("m2")).toBe(segment);
     expect(row("s1-inflight")).toBeNull();

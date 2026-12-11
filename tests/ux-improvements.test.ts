@@ -50,7 +50,7 @@ describe("UX improvement helpers", () => {
     expect(botCapability(boot, undefined, "queueManagement")).toEqual({ supported: false });
   });
 
-  it("matches computer and browser tools across Hermes and native MCP prefixes", () => {
+  it("matches computer and browser tools with and without MCP prefixes", () => {
     expect(usesComputer("computer_use")).toBe(true);
     expect(usesComputer("computer_click")).toBe(true);
     expect(usesComputer("browser_navigate")).toBe(true);
@@ -118,7 +118,6 @@ describe("UX improvement server routes and services", () => {
       APP_DATABASE: ":memory:",
       GOOGLE_CLIENT_ID: "fixture-client",
       HOUSEHOLD_EMAILS: "admin@example.invalid",
-      HERMES_INTEGRATION_ADMINS: "admin@example.invalid",
     });
     const runtime = fakeRuntime({
       close: async () => {},
@@ -200,7 +199,6 @@ describe("UX improvement server routes and services", () => {
       APP_DATABASE: ":memory:",
       GOOGLE_CLIENT_ID: "fixture-client",
       HOUSEHOLD_EMAILS: "admin@example.invalid",
-      HERMES_INTEGRATION_ADMINS: "admin@example.invalid",
     });
     const groupRequest = vi.fn(async (req: GroupRequest): Promise<GroupResponse> => {
       if (req.operation === "state") {
@@ -298,7 +296,7 @@ describe("UX improvement server routes and services", () => {
       APP_DATABASE: ":memory:",
       GOOGLE_CLIENT_ID: "fixture-client",
       HOUSEHOLD_EMAILS: "admin@example.invalid,member@example.invalid",
-      HERMES_INTEGRATION_ADMINS: "admin@example.invalid",
+      INTEGRATION_ADMINS: "admin@example.invalid",
     });
     const integrationRequest = vi.fn(async (req: IntegrationRequest) =>
       req.operation === "list"
@@ -317,6 +315,7 @@ describe("UX improvement server routes and services", () => {
           model: "test",
           activity: "idle",
         },
+        { id: "house-bot", name: "House Bot", shared: true, model: "test", activity: "idle" },
       ],
     });
     const { app, store } = await createApp(config, runtime, { background: false });
@@ -347,6 +346,15 @@ describe("UX improvement server routes and services", () => {
       payload: { profile: "my-bot", fields: { apiKey: "sk-123" }, scope: "household" },
     });
     expect(householdWrite.statusCode).toBe(403);
+
+    const admin = signIn(store, origin, "admin");
+    const adminHouseholdWrite = await app.inject({
+      method: "POST",
+      url: "/api/integrations/key:openai/connect",
+      headers: admin,
+      payload: { profile: "house-bot", fields: { apiKey: "sk-123" }, scope: "household" },
+    });
+    expect(adminHouseholdWrite.statusCode).toBe(200);
   });
 
   it("updates saved vault logins via update_login and tracks native computer handoffs", async () => {

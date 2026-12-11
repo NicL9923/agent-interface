@@ -27,11 +27,11 @@ export function mustRevalidate(root: string, file: string) {
 }
 
 // A page that opened under the previous release keeps asking for that release's hashed files after a
-// deploy replaces it. The deploy tooling (`Deployment.switch` in .agents/tools/deploy_common.py) writes
+// deploy replaces it. The deploy script (scripts/deploy.ts) writes
 // dist/previous-release.json into the release it activates, naming the assets directory of the release
 // it replaces: {"assets": "/absolute/path/to/releases/release-X/dist/client/assets"}. A hashed name the
 // live release no longer has is answered from there, so one release of grace is as long as that release's
-// directory lives, and release-app.py keeps the rollback target. The directory is never guessed.
+// directory lives. The directory is never guessed.
 export type PreviousAssets = { readonly directory: string };
 
 /** The assets directory the deploy tooling named, or undefined when none is named or the file is unusable. */

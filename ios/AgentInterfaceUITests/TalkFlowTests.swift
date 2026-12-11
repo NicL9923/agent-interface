@@ -57,7 +57,7 @@ import XCTest
     talk.tapWhenReady()
     let message = element(app, "talkMessage")
     XCTAssertTrue(message.waitForExistence(timeout: 5))
-    XCTAssertEqual(message.label, "Enable the wildbots-voice plugin in Hermes.")
+    XCTAssertEqual(message.label, "Configure OPENAI_API_KEY or XAI_API_KEY for live voice.")
     XCTAssertFalse(element(app, "talkStatus").exists)
     app.buttons["Dismiss"].firstMatch.tapWhenReady()
     XCTAssertTrue(message.waitForDisappearance())

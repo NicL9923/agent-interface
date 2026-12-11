@@ -203,7 +203,7 @@ export class PresentationRepository {
       return true;
     });
   }
-  /** The Talk voice saved here, for a Hermes that cannot keep it with the profile. */
+  /** The Talk voice saved for an assistant. The runtime does not keep one. */
   voice(botId: string): TalkVoice | undefined {
     const row = this.db.prepare("SELECT voice FROM bot_voices WHERE bot_id=?").get(botId) as
       | { voice: string }

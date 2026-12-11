@@ -65,7 +65,7 @@ const empty: [RegExp, unknown][] = [
   [
     /^\/bots\/[^/]+\/automation$/,
     {
-      owner: "Hermes",
+      owner: "WildBots",
       goals: { ...unsupported, goal: null },
       tasks: { ...unsupported, items: [] },
       triggers: { ...unsupported, items: [], platformEnabled: false },
@@ -74,7 +74,7 @@ const empty: [RegExp, unknown][] = [
   ],
   [
     /^\/bots\/[^/]+\/vault$/,
-    { scope: "profile", owner: "Hermes", notice: "", items: [], sources: [] },
+    { scope: "profile", owner: "WildBots", notice: "", items: [], sources: [] },
   ],
   [/^\/integrations$/, { canManage: false, connections: [] }],
   [/^\/routines$/, []],
@@ -206,17 +206,17 @@ describe("skills in Behavior", () => {
   });
 });
 
-it("keeps required skills enabled when Hermes reports them disabled", async () => {
+it("keeps required skills enabled when the server reports them disabled", async () => {
   await open();
   serve("/bots/shared/skills", [
     {
       id: "required",
       name: "required",
-      description: "Required by Hermes",
+      description: "Required by the harness",
       required: true,
       enabled: false,
     },
-    { id: "optional", name: "optional", description: "Hermes profile skill", enabled: false },
+    { id: "optional", name: "optional", description: "Profile skill", enabled: false },
   ]);
   await click("Behavior");
   const required = checkbox("required");
@@ -367,7 +367,7 @@ describe("harness", () => {
     expect(vi.mocked(write).mock.calls[0][1]).toMatchObject({ harness: "claude-code" });
   });
 
-  it("starts a new assistant on the first available native harness, without Hermes", async () => {
+  it("starts a new assistant on the first available native harness", async () => {
     await render({ bot: "new", bootstrap: native });
     await typeInto(container.querySelector<HTMLInputElement>("#create-name")!, "Ranch hand");
     await click("Next");
@@ -452,15 +452,13 @@ describe("making an assistant personal", () => {
     );
   });
 
-  it("reloads what the server saved when sharing returns updated preferences", async () => {
+  it("shows why sharing failed and reloads nothing", async () => {
     await open({
       bot: { ...bot, id: "mine", shared: false, ownerId: "one" },
       bootstrap: { ...bootstrap, preferences: { ...bootstrap.preferences, mainBotId: "mine" } },
     });
     vi.mocked(write).mockRejectedValueOnce(
-      new ApiError("Could not finish sharing this assistant.", 502, undefined, undefined, {
-        preferences: { ...bootstrap.preferences, mainBotId: undefined },
-      }),
+      new ApiError("Could not finish sharing this assistant.", 502),
     );
     await act(async () => checkbox("Shared with your household").click());
     await click("Save changes");
@@ -470,7 +468,7 @@ describe("making an assistant personal", () => {
       expect.objectContaining({ shared: true, confirmMainCleared: true }),
       "PATCH",
     );
-    expect(onSaved).toHaveBeenCalledTimes(1);
+    expect(onSaved).not.toHaveBeenCalled();
     expect(container.textContent).toContain("Could not finish sharing this assistant.");
   });
 
@@ -1255,7 +1253,7 @@ describe("creating an assistant", () => {
     let avatarFails = true;
     vi.mocked(write).mockImplementation(async <T>(path: string) => {
       if (path === "/bots") return created as T;
-      if (avatarFails) throw new Error("Hermes is restarting.");
+      if (avatarFails) throw new Error("The server is restarting.");
       return {} as T;
     });
     await type("Ranch hand");
@@ -1275,7 +1273,7 @@ describe("creating an assistant", () => {
     let avatarFails = true;
     vi.mocked(write).mockImplementation(async <T>(path: string) => {
       if (path === "/bots") return created as T;
-      if (avatarFails) throw new Error("Hermes is restarting.");
+      if (avatarFails) throw new Error("The server is restarting.");
       return {} as T;
     });
     await toRole();
@@ -1284,7 +1282,7 @@ describe("creating an assistant", () => {
     expect(onSaved).toHaveBeenCalled();
     expect(title()).toBe("Ranch hand");
     expect(container.querySelector(".avatar-failure")?.textContent).toContain(
-      "Ranch hand was created, but its avatar didn't save: Hermes is restarting.",
+      "Ranch hand was created, but its avatar didn't save: The server is restarting.",
     );
     // Now it exists, so its sections appear, opened on the Profile that holds its avatar.
     expect(
@@ -1413,7 +1411,7 @@ async function openMemoryForEditing() {
     botId: "shared",
     profile: "shared",
     scope: "profile" as const,
-    owner: "Hermes",
+    owner: "WildBots",
     notice: "Shared profile.",
     documents: [
       {

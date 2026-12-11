@@ -91,7 +91,7 @@ struct GroupRoom: Decodable, Identifiable, Hashable {
 }
 struct GroupCatalog: Decodable, Equatable {
   var supported: Bool; var canSend: Bool; var reason: String?; var rooms: [GroupRoom]
-  /// Hermes saves a room's purpose, shared notes and lead. Older servers omit it.
+  /// Whether rooms keep a purpose, shared notes and a lead. The server always sends true.
   var settings: Bool? = nil
   /// Routines can post their results in a group chat. Older servers omit it.
   var routineDelivery: Bool? = nil
@@ -187,14 +187,14 @@ enum GroupLimits {
   }
   static func fits(_ value: String, _ limit: Int) -> Bool { value.utf16.count <= limit }
 }
-/// A group creation that may have reached Hermes. Its request ID is kept until Hermes answers, so a retry cannot make a second room.
+/// A group creation that may have reached the server. Its request ID is kept until the server answers, so a retry cannot make a second room.
 enum GroupCreation {
   static func key(_ scope: String?) -> String { "group.create.\(scope ?? "")" }
   static func pending(scope: String?) -> GroupCreate? {
     UserDefaults.standard.data(forKey: key(scope)).flatMap { try? JSONDecoder().decode(GroupCreate.self, from: $0) }
   }
   static func clear(scope: String?) { UserDefaults.standard.removeObject(forKey: key(scope)) }
-  /// Saves the request, sends it, and forgets it once Hermes confirms the room.
+  /// Saves the request, sends it, and forgets it once the server confirms the room.
   static func submit(_ input: GroupCreate, api: APIClient, scope: String?) async throws -> GroupRoom {
     UserDefaults.standard.set(try JSONEncoder().encode(input), forKey: key(scope))
     let created: GroupCreated = try await api.write("/groups", input)
@@ -212,7 +212,7 @@ struct GroupAction: Decodable, Identifiable {
 }
 struct GroupDriver: Decodable {
   var working: Bool; var blocked: Bool; var pending_actions: [GroupAction]
-  /// Who is working, from Hermes versions that report it.
+  /// Who is working. The server always sends it, with at most the one member whose turn is running.
   var member_activity: [GroupMemberActivity]? = nil
   var max_rounds: Int? = nil
   private enum CodingKeys: String, CodingKey { case working, blocked, pending_actions, member_activity, max_rounds }
@@ -231,7 +231,7 @@ struct GroupDriver: Decodable {
 }
 struct GroupState: Decodable {
   var room: GroupRoom; var driver_status: GroupDriver?
-  /// Absent from Hermes versions without room settings, and for a disbanded room.
+  /// The room's settings. The server always sends them with a room's state.
   var context: GroupContext? = nil
   private enum CodingKeys: String, CodingKey { case room, driver_status, context }
   init(room: GroupRoom, driver_status: GroupDriver?, context: GroupContext? = nil) { self.room = room; self.driver_status = driver_status; self.context = context }
@@ -248,7 +248,7 @@ struct GroupCreateView: View {
   @Environment(AppStore.self) private var store
   @Environment(\.dismiss) private var dismiss
   @State private var name = ""
-  /// In the order they were chosen, which is the order Hermes receives.
+  /// In the order they were chosen, which is the order the server receives; it makes the first the lead.
   @State private var botIds: [String] = []
   @State private var pending: GroupCreate?
   @State private var error: String?
@@ -625,7 +625,7 @@ struct GroupConversationView: View {
   @State private var loads = SerialRefresh()
   private var path: String { "/groups/\(APIClient.component(room.id))" }
   private var key: String { "group.send.\(store.scope ?? ""):\(room.id)" }
-  /// The room's members as Hermes last reported them, or as home listed them before the first read.
+  /// The room's members as the server last reported them, or as home listed them before the first read.
   private var members: [GroupMember] { Self.members(session.state, room: room) }
   static func members(_ state: GroupState?, room: GroupRoom) -> [GroupMember] { state?.room.members ?? room.members }
   private var advanced: Bool { store.bootstrap?.preferences.presentation == "advanced" }
@@ -1481,7 +1481,7 @@ enum GroupRows {
     guard let last = names.last, names.count > 1 else { return names.joined() }
     return names.dropLast().joined(separator: ", ") + " and " + last
   }
-  /// Whether home offers to make a group: Hermes hosts them and two assistants exist to put in one,
+  /// Whether home offers to make a group: the server hosts them and two assistants exist to put in one,
   /// or a saved request is waiting to be finished.
   static func canCreate(_ catalog: GroupCatalog?, bots: [Bot], pending: Bool) -> Bool {
     if pending { return true }
@@ -1562,7 +1562,7 @@ struct GroupRoomRow: View {
   }
 }
 
-/// A saved request to make a group, which may already have reached Hermes. Opening it finishes the request.
+/// A saved request to make a group, which may already have reached the server. Opening it finishes the request.
 struct PendingGroupRow: View {
   var request: GroupCreate; var action: () -> Void
   var body: some View {

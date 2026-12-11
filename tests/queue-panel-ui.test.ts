@@ -420,7 +420,7 @@ describe("durable Move to draft handoff in Composer", () => {
     ...codex,
     id: "kitchen",
     name: "Kitchen",
-    harness: "hermes",
+    harness: "claude-code",
     capabilities: { queueManagement: { supported: false } },
   };
 

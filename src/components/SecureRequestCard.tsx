@@ -349,7 +349,7 @@ function SecureRequestCardInner({
   );
 }
 
-/** The one line a settled request leaves, in the card's place and briefly after Hermes stops listing it. */
+/** The one line a settled request leaves, in the card's place and briefly after the server stops listing it. */
 export function SettledReceipt({ requestId, text }: { requestId: string; text: string }) {
   return (
     <p
@@ -363,7 +363,7 @@ export function SettledReceipt({ requestId, text }: { requestId: string; text: s
   );
 }
 
-/** What the assistant asked for. The address is the only part Hermes checks; the rest is the assistant's own text. */
+/** What the assistant asked for. The address is the only part the server checks; the rest is the assistant's own text. */
 function ExplicitLoginDetails({
   origin,
   request,

@@ -16,7 +16,7 @@ afterEach(() => {
 });
 
 describe("group catalog watch", () => {
-  // Each person's catalog is whatever `catalogs` says now; the read counts how often Hermes is asked.
+  // Each person's catalog is whatever `catalogs` says now; the read counts how often the runtime is asked.
   function setup() {
     const catalogs = new Map<string, string>([
       ["one", "a"],
@@ -141,7 +141,7 @@ describe("group catalog watch", () => {
     watch.close();
   });
 
-  it("tells a starting stream once its first successful check lands, even after Hermes failed", async () => {
+  it("tells a starting stream once its first successful check lands, even after the runtime failed", async () => {
     vi.useFakeTimers();
     const { read, watch } = setup();
     const one = vi.fn();
@@ -154,7 +154,7 @@ describe("group catalog watch", () => {
     watch.close();
   });
 
-  it("never runs a second Hermes read while one from before a reconnect is still running", async () => {
+  it("never runs a second runtime read while one from before a reconnect is still running", async () => {
     vi.useFakeTimers();
     const { read, watch } = setup();
     let release!: () => void;
@@ -227,7 +227,7 @@ describe("group catalog watch", () => {
     watch.close();
   });
 
-  it("keeps what it saw when Hermes fails, and tries again at the next check", async () => {
+  it("keeps what it saw when the runtime fails, and tries again at the next check", async () => {
     vi.useFakeTimers();
     const { catalogs, read, watch } = setup();
     const one = vi.fn();
@@ -387,7 +387,7 @@ describe("groups notices on the household stream", () => {
     }
   });
 
-  it("tells a device that connects while another is open at once, with no extra Hermes read", async () => {
+  it("tells a device that connects while another is open at once, with no extra runtime read", async () => {
     const s = await setup();
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
     try {

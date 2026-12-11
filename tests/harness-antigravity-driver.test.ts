@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -1268,7 +1268,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     expect(providers[0]!.models[0]!.reasoning?.levels).toEqual(["low", "high"]);
   });
 
-  it("emits session.closed when respawning after an interrupt fails so the coordinator retires the slot", async () => {
+  it("flags a failed respawn after an interrupt as a resume failure and closes the session so the coordinator recovers", async () => {
     const dir = mkdtempSync(join(tmpdir(), "wildbots-agy-respawn-fail-"));
     dirs.push(dir);
     const script = join(dir, "mock-agy.mjs");
@@ -1334,16 +1334,313 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       );
       expect(events.some((e) => e.type === "session.closed")).toBe(false);
 
-      // Next turn attempts respawn via session/resume -> fails -> must emit turn.failed AND session.closed.
+      // The next turn respawns via session/resume, which fails before any output. The turn fails
+      // as a resume failure (the turn engine retries on a fresh session with history), then the
+      // session closes so the coordinator retires the slot.
       await session.startTurn({ turnId: "t2", text: "after interrupt" });
-      await vi.waitFor(() => {
-        expect(
-          events.some(
-            (e) => e.type === "turn.failed" && e.turnId === "t2" && e.recoverable === false,
-          ),
-        ).toBe(true);
-        expect(events.some((e) => e.type === "session.closed" && e.unexpected === true)).toBe(true);
+      await vi.waitFor(() => expect(events.some((e) => e.type === "session.closed")).toBe(true));
+      expect(events.slice(-2)).toEqual([
+        {
+          type: "turn.failed",
+          turnId: "t2",
+          message: "session not found",
+          recoverable: false,
+          resumeFailed: true,
+        },
+        { type: "session.closed", reason: "session not found", unexpected: true },
+      ]);
+    } finally {
+      await session.close();
+    }
+  });
+
+  it("keeps a stale respawn failure from an interrupted turn away from the next turn and never respawns twice at once", async () => {
+    const dir = makeTempDir();
+    const counter = join(dir, "resume-count.txt");
+    const inflight = join(dir, "resume-inflight");
+    const overlap = join(dir, "resume-overlap");
+    const prompts = join(dir, "prompt-count.txt");
+    writeFileSync(counter, "0");
+    const script = writeMockAcpScript(
+      dir,
+      "stale-respawn.mjs",
+      `
+import { appendFileSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createInterface } from "node:readline";
+const send = (msg) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...msg }) + "\\n");
+let activePromptId = null;
+createInterface({ input: process.stdin }).on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    send({ id: msg.id, result: { protocolVersion: 1, authMethods: [{ id: "oauth-personal" }] } });
+  } else if (msg.method === "authenticate") {
+    send({ id: msg.id, result: {} });
+  } else if (msg.method === "session/new") {
+    send({ id: msg.id, result: { sessionId: "sess-x", configOptions: [] } });
+  } else if (msg.method === "session/set_model") {
+    send({ id: msg.id, result: {} });
+  } else if (msg.method === "session/resume") {
+    if (existsSync(${JSON.stringify(inflight)})) writeFileSync(${JSON.stringify(overlap)}, "1");
+    writeFileSync(${JSON.stringify(inflight)}, "1");
+    const n = Number(readFileSync(${JSON.stringify(counter)}, "utf8")) + 1;
+    writeFileSync(${JSON.stringify(counter)}, String(n));
+    const reply = (body) => {
+      rmSync(${JSON.stringify(inflight)}, { force: true });
+      send({ id: msg.id, ...body });
+    };
+    // The first respawn is slow and fails; later respawns succeed at once.
+    if (n === 1) setTimeout(() => reply({ error: { code: -32001, message: "transient resume failure" } }), 400);
+    else reply({ result: { configOptions: [] } });
+  } else if (msg.method === "session/prompt") {
+    activePromptId = msg.id;
+    appendFileSync(${JSON.stringify(prompts)}, "p");
+  } else if (msg.method === "session/cancel") {
+    if (activePromptId !== null) {
+      const id = activePromptId;
+      activePromptId = null;
+      send({ id, result: { stopReason: "cancelled" } });
+    }
+  }
+});
+`,
+    );
+    const driver = createAntigravityDriver({
+      command: process.execPath,
+      args: [script],
+      geminiDir: join(dir, "profile"),
+    });
+    const session = await driver.openSession({
+      botId: "bot-1",
+      sessionKey: "sess-stale",
+      cwd: dir,
+      model: "gemini-4-neon",
+      fullPermissions: true,
+    });
+    const events: HarnessEvent[] = [];
+    session.events((event) => events.push(event));
+    try {
+      // t1 runs and is stopped: the driver recycles the process.
+      await session.startTurn({ turnId: "t1", text: "hi" });
+      await session.interrupt("t1");
+      // t2 starts a respawn, and the user stops it before the respawn finishes.
+      const t2 = session.startTurn({ turnId: "t2", text: "second" });
+      await session.interrupt("t2");
+      // t3 starts while t2's respawn is still in flight.
+      await session.startTurn({ turnId: "t3", text: "third" });
+      await t2;
+      // Done once t3's own respawn has resumed and its prompt has reached the new process.
+      await vi.waitFor(() => expect(readFileSync(prompts, "utf8")).toBe("pp"), { timeout: 10_000 });
+      expect(events.filter((e) => e.type === "turn.failed")).toEqual([]);
+      expect(events.filter((e) => e.type === "session.closed")).toEqual([]);
+      // t3 waited for t2's respawn, then retried once on its own: two resumes, never overlapping.
+      expect(readFileSync(counter, "utf8")).toBe("2");
+      expect(existsSync(overlap)).toBe(false);
+      // t3's prompt reached the respawned process: stopping it completes as interrupted.
+      await session.interrupt("t3");
+      expect(events).toContainEqual({
+        type: "turn.completed",
+        turnId: "t3",
+        text: "",
+        stopReason: "interrupted",
       });
+    } finally {
+      await session.close();
+    }
+  });
+
+  it("waits for a recycled process to exit before respawning so its late log lines never count against the next turn", async () => {
+    const dir = makeTempDir();
+    const pidLog = join(dir, "late-log-pids.txt");
+    const script = writeMockAcpScript(
+      dir,
+      "late-log.mjs",
+      `
+import { appendFileSync } from "node:fs";
+import { createInterface } from "node:readline";
+appendFileSync(${JSON.stringify(pidLog)}, process.pid + "\\n");
+const logFile = process.argv[process.argv.indexOf("--log-file") + 1];
+const send = (msg) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...msg }) + "\\n");
+// Ignore SIGTERM and keep writing to the shared log after stdin EOF, like a slow agy shutdown.
+process.on("SIGTERM", () => undefined);
+process.stdin.on("end", () => {
+  setTimeout(() => {
+    appendFileSync(
+      logFile,
+      "I1127 23:05:42.162535 207 run.go:308] Run: attempt 2 failed (transport error (ResourceExhausted, HTTP 429): RESOURCE_EXHAUSTED (code 429)), retrying in 7.5s\\n",
+    );
+  }, 350);
+  setInterval(() => undefined, 1000);
+});
+let promptId = null;
+createInterface({ input: process.stdin }).on("line", (line) => {
+  if (!line.trim()) return;
+  const { id, method, params } = JSON.parse(line);
+  if (method === "initialize") {
+    send({ id, result: { protocolVersion: 1, authMethods: [] } });
+  } else if (method === "session/new") {
+    send({ id, result: { sessionId: "s-late-log", configOptions: [] } });
+  } else if (method === "session/resume" || method === "session/set_model") {
+    send({ id, result: {} });
+  } else if (method === "session/prompt") {
+    promptId = id;
+    if (params.prompt.at(-1).text === "slow") {
+      setTimeout(() => {
+        send({ method: "session/update", params: { sessionId: "s-late-log", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Fresh answer" } } } });
+        send({ id, result: { stopReason: "end_turn" } });
+      }, 700);
+    }
+  } else if (method === "session/cancel") {
+    if (promptId !== null) send({ id: promptId, result: { stopReason: "cancelled" } });
+    promptId = null;
+  } else if (id !== undefined) {
+    send({ id, result: {} });
+  }
+});
+`,
+    );
+    const driver = createAntigravityDriver({
+      command: process.execPath,
+      args: [script],
+      geminiDir: join(dir, "gemini"),
+      maxRateLimitRetries: 2,
+      logPollIntervalMs: 20,
+    });
+    const session = await driver.openSession({
+      botId: "tars",
+      sessionKey: "s-late-log",
+      cwd: dir,
+      model: "gemini-4-neon",
+      fullPermissions: true,
+    });
+    const events: HarnessEvent[] = [];
+    session.events((event) => events.push(event));
+    try {
+      await session.startTurn({ turnId: "t1", text: "stop-me" });
+      await session.interrupt("t1");
+      const firstPid = Number(readFileSync(pidLog, "utf8").trim().split("\n")[0]);
+      await session.startTurn({ turnId: "t2", text: "slow" });
+      // The respawned process started only after the recycled one was gone.
+      expect(isPidAlive(firstPid)).toBe(false);
+      await vi.waitFor(
+        () =>
+          expect(
+            events.some(
+              (e) => (e.type === "turn.completed" || e.type === "turn.failed") && e.turnId === "t2",
+            ),
+          ).toBe(true),
+        { timeout: 3_000 },
+      );
+      expect(events.filter((e) => e.type === "turn.failed")).toEqual([]);
+      expect(events).toContainEqual({
+        type: "turn.completed",
+        turnId: "t2",
+        text: "Fresh answer",
+        stopReason: "end_turn",
+      });
+    } finally {
+      await session.close();
+    }
+  });
+
+  it("never runs the silent-reply check while a question is pending, even after a late usage_update", async () => {
+    const dir = makeTempDir();
+    const geminiDir = join(dir, "gemini");
+    const convDir = join(geminiDir, "antigravity-acp", "conversations");
+    mkdirSync(convDir, { recursive: true });
+    const dbPath = join(convDir, "s-question.db");
+    const db = new DatabaseSync(dbPath);
+    db.exec(
+      "CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, step_format INTEGER, step_payload BLOB)",
+    );
+    db.close();
+    const script = writeMockAcpScript(
+      dir,
+      "question-usage.mjs",
+      `
+import { createInterface } from "node:readline";
+import { DatabaseSync } from "node:sqlite";
+const finalStep = Buffer.from(${JSON.stringify(Buffer.from(encodePlannerStep(false)).toString("base64"))}, "base64");
+const send = (msg) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...msg }) + "\\n");
+const upd = (update) => send({ method: "session/update", params: { sessionId: "s-question", update } });
+let promptId = null;
+createInterface({ input: process.stdin }).on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    send({ id: msg.id, result: { protocolVersion: 1, authMethods: [] } });
+  } else if (msg.method === "session/new") {
+    send({ id: msg.id, result: { sessionId: "s-question", configOptions: [] } });
+  } else if (msg.method === "session/set_model") {
+    send({ id: msg.id, result: {} });
+  } else if (msg.method === "session/prompt") {
+    promptId = msg.id;
+    const db = new DatabaseSync(${JSON.stringify(dbPath)});
+    db.prepare("INSERT INTO steps (idx, step_type, status, step_format, step_payload) VALUES (0, 15, 3, 0, ?)").run(finalStep);
+    db.close();
+    upd({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Which pasture?" } });
+    send({
+      id: "perm-1",
+      method: "session/request_permission",
+      params: {
+        sessionId: "s-question",
+        toolCall: { toolCallId: "interaction_1", title: "Which pasture should I check?" },
+        options: [
+          { optionId: "north", name: "North", kind: "allow_once" },
+          { optionId: "south", name: "South", kind: "allow_once" },
+        ],
+      },
+    });
+    upd({ sessionUpdate: "usage_update", used: 500, size: 100000 });
+  } else if (msg.method === "authenticate") {
+    send({ id: msg.id, result: {} });
+  } else if (msg.id === "perm-1") {
+    const picked = msg.result?.outcome?.optionId ?? "cancelled";
+    upd({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: " Checking " + picked + "." } });
+    send({ id: promptId, result: { stopReason: "end_turn" } });
+  }
+});
+`,
+    );
+    const driver = createAntigravityDriver({
+      command: process.execPath,
+      args: [script],
+      geminiDir,
+      unsettledReplyVerifyGraceMs: 30,
+    });
+    const session = await driver.openSession({
+      botId: "tars",
+      sessionKey: "s-question",
+      cwd: dir,
+      model: "gemini-4-neon",
+      fullPermissions: true,
+    });
+    const events: HarnessEvent[] = [];
+    session.events((event) => events.push(event));
+    try {
+      await session.startTurn({ turnId: "t-q", text: "check the pasture" });
+      await vi.waitFor(() =>
+        expect(events.some((e) => e.type === "usage.reported" && e.turnId === "t-q")).toBe(true),
+      );
+      const asked = events.find((e) => e.type === "question.asked");
+      expect(asked).toMatchObject({ type: "question.asked", turnId: "t-q" });
+      // Well past the silent-reply grace window: the question must still be open.
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      expect(events.filter((e) => e.type === "turn.completed" || e.type === "turn.failed")).toEqual(
+        [],
+      );
+      await session.answerQuestion(
+        (asked as Extract<HarnessEvent, { type: "question.asked" }>).requestId,
+        { interaction_1: "North" },
+      );
+      await vi.waitFor(() =>
+        expect(events).toContainEqual({
+          type: "turn.completed",
+          turnId: "t-q",
+          text: "Which pasture? Checking north.",
+          stopReason: "end_turn",
+        }),
+      );
     } finally {
       await session.close();
     }

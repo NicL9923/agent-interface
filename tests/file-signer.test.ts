@@ -8,7 +8,7 @@ import {
   type RegisteredFile,
 } from "../src/server/file-signer.js";
 
-const token = "hermes-token";
+const token = "signing-token";
 const key: FileKey = { id: "k1", secret: "file-key-secret" };
 const older: FileKey = { id: "k0", secret: "older-file-key-secret" };
 const unsafe = [
@@ -107,7 +107,7 @@ describe("file identifiers", () => {
     ],
     ["a truncated signature", v2(file).slice(0, -4), "signature"],
     ["a non-canonical signature encoding", `${v2(file)}=`, "signature"],
-    ["a legacy identifier", v1(file, "old-hermes-token"), "format"],
+    ["a legacy identifier", v1(file, "old-signing-token"), "format"],
     ["a body that is not JSON", v2("not json"), "body"],
     ["a null body", v2(null), "body"],
     ["an unversioned body", v2({ ...file, version: undefined }), "body"],

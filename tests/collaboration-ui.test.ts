@@ -230,7 +230,7 @@ it("disables creation and sending when native group coordinator is unavailable",
   ).toBe(true);
   expect(write).not.toHaveBeenCalled();
 });
-it("keeps a saved group creation until Hermes answers, and retries the same request", async () => {
+it("keeps a saved group creation until the server answers, and retries the same request", async () => {
   const saved = {
     requestId: crypto.randomUUID(),
     name: "Garden crew",

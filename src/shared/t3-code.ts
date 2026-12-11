@@ -1,8 +1,8 @@
 /**
- * T3 Code threads an assistant starts through T3 Code's MCP server. Hermes names an MCP tool
- * `mcp_<server>_<tool>`, so `t3_thread_launch` arrives as, say, `mcp_t3code_t3_thread_launch`
- * whatever the server was called. Hermes wraps the tool's text as `{"result": "<JSON>"}` and adds
- * `structuredContent` when the server sends it; T3 Code's own answer is
+ * T3 Code threads an assistant starts through T3 Code's MCP server. The harness's tool name carries
+ * the server's name, so `t3_thread_launch` arrives as, say, `t3code/t3_thread_launch` (Codex) or
+ * `mcp__t3code__t3_thread_launch` (Pi), whatever the server was called. A harness may wrap the tool's
+ * text as `{"result": "<JSON>"}` and adds `structuredContent` when the server sends it; T3 Code's own answer is
  * `{threadId, link?, projectId, modelSelection, runId, status}`.
  *
  * T3 Code gives an MCP client that it did not launch a hosted link,
@@ -65,7 +65,7 @@ function mcpTextBlocks(value: Fields): string[] {
   return parts;
 }
 
-/** T3 Code's answer inside Hermes's or MCP's wrapping: the first object that names a thread, at most three layers down. */
+/** T3 Code's answer inside a harness's or MCP's wrapping: the first object that names a thread, at most three layers down. */
 function launchResultValue(value: unknown, depth: number): Fields | undefined {
   if (depth >= 3 || !isFields(value)) return undefined;
   if (value.isError === true) return undefined;
@@ -85,7 +85,7 @@ function launchResultValue(value: unknown, depth: number): Fields | undefined {
 function launchResult(text: string | undefined): Fields | undefined {
   return launchResultValue(json(text), 0);
 }
-/** The error T3 Code, MCP, or Hermes reported, if the answer is one. */
+/** The error T3 Code, MCP, or the harness reported, if the answer is one. */
 function launchErrorValue(
   value: unknown,
   depth: number,

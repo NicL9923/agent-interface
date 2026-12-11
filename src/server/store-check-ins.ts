@@ -4,7 +4,7 @@ import type { StoreDatabase } from "./store-database.js";
 
 export type CheckInJob = { botId: string; jobId: string; userId: string };
 
-/** Each member's managed check-in routine, by the Hermes job that runs it. */
+/** Each member's managed check-in routine, by the routine ID that runs it. */
 export class CheckInRepository {
   constructor(private readonly database: StoreDatabase) {}
   private get db() {
@@ -42,7 +42,7 @@ export class CheckInRepository {
   }
   /**
    * A check-in speaks only when it finds something: a run that ended without an answer, or with
-   * Hermes's silent marker, failed or was stopped leaves no notification and no Today entry.
+   * the silent marker, failed or was stopped leaves no notification and no Today entry.
    * Its chat shows a failed run as a card instead.
    */
   quiet(

@@ -60,7 +60,6 @@ export interface AntigravityTurnFailure {
   readonly code?: string;
   readonly resetAt?: string;
   readonly verificationUrl?: string;
-  readonly transientNotFound?: boolean;
   readonly brokenSession: boolean;
   readonly recoverable: boolean;
 }
@@ -360,14 +359,12 @@ export function evaluateAntigravityTurnOutcome(
   const [, httpStatus, message, status] = apiError;
   const rateLimited = httpStatus === "429" || isQuotaOrRateLimitMessage(status);
   // A 404 before the model answered indicates an unknown/unentitled model; after, a transient edge error.
-  const transientNotFound = httpStatus === "404" && step?.reachedModel === true;
   const unentitledNotFound = httpStatus === "404" && step?.reachedModel !== true;
   return {
     kind: rateLimited ? "usage_limit" : "provider_error",
     message: `${message!.trim()}${rateLimited ? formatResetSuffix(resetAt, nowMs) : ""}`,
     code: status,
     ...(resetAt ? { resetAt } : {}),
-    ...(transientNotFound ? { transientNotFound: true } : {}),
     brokenSession: false,
     recoverable: !unentitledNotFound,
   };

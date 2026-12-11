@@ -16,10 +16,10 @@ enum HomeConnectionStatus: Equatable {
 extension AppStore {
   /// A saved sign-in whose first household read has not finished: the web's "Connecting to your household" screen.
   var connectingToHousehold: Bool { api?.token != nil && bootstrap == nil && !sessionExpired }
-  /// The web's `connectionLost`: Hermes or the app cannot be reached, or the device is offline.
+  /// The web's `connectionLost`: the app cannot be reached, its runtime is not connected, or the device is offline.
   /// An expired sign-in is a different state with its own prompt.
   func connectionLost(offline: Bool) -> Bool { offline || (!connected && !sessionExpired) }
-  /// The household as a whole: Hermes and the app answer and the sign-in holds. Unlike
+  /// The household as a whole: the app answers, its runtime is connected and the sign-in holds. Unlike
   /// `connected`, a chat still showing its saved copy does not count, so home goes live as
   /// soon as the roster does, even when the last chat opened has not been reopened yet.
   var householdConnected: Bool { bootstrap?.connection.connected == true && !appUnavailable && !sessionExpired }
@@ -155,7 +155,7 @@ struct ChangeServerButton: View {
 }
 
 /// The web's full connection panel: what is wrong, the steps to fix it, and the setup command.
-struct HermesConnectionPanel: View {
+struct ConnectionPanel: View {
   var connection: RuntimeStatus?
   var offline: Bool
   var appUnavailable: Bool
@@ -187,8 +187,8 @@ struct HermesConnectionPanel: View {
   private var steps: some View {
     VStack(alignment: .leading, spacing: 12) {
       step("✓", "You're signed in", "Your household account is ready.")
-      step("2", "Connect the app to the server", "Guided setup checks the address, access and compatibility before saving.")
-      step("3", "Pick up with your assistants", "Their existing conversations stay on the server.")
+      step("2", "Set up the computer running this app", "Setup checks the sign-in settings before saving. The doctor also checks the database and the assistant harnesses.")
+      step("3", "Pick up with your assistants", "Their existing conversations stay saved.")
     }.frame(maxWidth: .infinity, alignment: .leading)
   }
   private func step(_ mark: String, _ title: String, _ detail: String) -> some View {
@@ -220,11 +220,11 @@ struct HermesConnectionPanel: View {
       Button(copied ? "Copied" : "Copy command") { UIPasteboard.general.string = "pnpm run setup"; copied = true }
         .buttonStyle(.bordered).controlSize(.small)
     }.padding(10).background(Palette.line.opacity(0.35), in: RoundedRectangle(cornerRadius: 10))
-    Text("Setup keeps the connection token on that computer. Restart this app after saving; everyone else can simply sign in.")
+    Text("Setup keeps its settings on that computer. Restart this app after saving; everyone else can simply sign in.")
   }
 }
 
-/// The detail pane when there are no assistants: the setup panel while Hermes is out of reach,
+/// The detail pane when there are no assistants: the setup panel while the connection is lost,
 /// otherwise the web's empty home.
 struct HomeEmptyDetail: View {
   var create: () -> Void
@@ -236,7 +236,7 @@ struct HomeEmptyDetail: View {
       Group {
         // Shown once the household's loss is, as the notice is.
         if store.appOutage.shown {
-          HermesConnectionPanel(connection: store.bootstrap?.connection, offline: store.deviceOffline,
+          ConnectionPanel(connection: store.bootstrap?.connection, offline: store.deviceOffline,
             appUnavailable: store.appUnavailable, busy: checking) {
               checking = true
               Task { await store.reconnect(); checking = false }

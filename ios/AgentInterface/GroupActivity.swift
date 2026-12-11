@@ -5,7 +5,8 @@ import Foundation
 struct GroupContext: Codable, Equatable {
   var purpose: String; var notes: String; var routing: String; var lead_member_id: String
 }
-/// One assistant's live work in a room, from Hermes `groups.state`. `status` is queued, running or stopping;
+/// One assistant's live work in a room, from the room's state. `status` is queued, running or stopping
+/// (the server sends only running);
 /// `round_index` is 0-based; `tool` is the tool it is in now.
 struct GroupMemberActivity: Decodable, Equatable {
   var member_id: String; var status: String; var thread_id: String?; var round_index: Int?; var started_at: Double?; var tool: String?
@@ -33,7 +34,8 @@ enum GroupActivity {
     var round: String?
     var id: String { memberId }
   }
-  /// Hermes's limits for room settings (gateway/hosted_room_context.py). Notes count UTF-8 bytes once trimmed.
+  /// The server's limits for room settings (`GROUP_LIMITS` in src/shared/collaboration.ts). Notes count
+  /// UTF-8 bytes once trimmed.
   static let purposeLimit = 500
   static let notesByteLimit = 4096
   static func notesBytes(_ notes: String) -> Int { notes.trimmingCharacters(in: .whitespacesAndNewlines).utf8.count }
@@ -48,7 +50,7 @@ enum GroupActivity {
     guard names.count > 1 else { return names.joined() }
     return names.dropLast().joined(separator: ", ") + " and " + names.last!
   }
-  /// One line for each assistant with live work, in the order Hermes admitted it. Simple says who is working;
+  /// One line for each assistant with live work, in the order the server admitted it. Simple says who is working;
   /// Advanced adds the tool each one is in and its round.
   static func lines(_ driver: GroupDriver?, members: [GroupMember], advanced: Bool) -> [Line] {
     let all = driver?.member_activity ?? []
@@ -81,7 +83,7 @@ enum GroupActivity {
   /// The hint under the composer. Live work has its own lines, so this only says how to address the room.
   static func status(_ driver: GroupDriver?, context: GroupContext?, members: [GroupMember]) -> String {
     if driver?.blocked == true { return "Discussion needs attention." }
-    // Hermes versions without per-member activity only say that the room is working.
+    // A room that is working before any member's turn has started only says that the room is working.
     if driver?.working == true && (driver?.member_activity ?? []).isEmpty { return "Assistants are discussing…" }
     if let lead = leadName(context, members: members) { return "Type @ to address one assistant. Otherwise \(lead) picks who answers." }
     return "Type @ to address one assistant."
@@ -94,7 +96,7 @@ enum GroupActivity {
     if others.isEmpty { return "\(name) took this one." }
     return chosen.contains(lead) ? "\(name) is answering this with \(others)." : "\(name) gave this to \(others)."
   }
-  /// A routine's post in the room (`deliver: room:<id>`), or nil for anything else. Hermes writes it as a
+  /// A routine's post in the room (`deliver: room:<id>`), or nil for anything else. The server writes it as a
   /// `message.user` event whose actor is `cron:<job>`, or `cron-notice:<job>` for a failed run's notice, with
   /// the routine's name as `display_name`. A message someone sent through this app carries its sender instead.
   static func scheduledPost(_ event: GroupEvent) -> (name: String, failed: Bool)? {

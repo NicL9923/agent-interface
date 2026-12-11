@@ -3,7 +3,7 @@ import XCTest
 /// How a lost connection reaches the screen, as the web does since November 19: nothing for a 3-second
 /// grace period, then one line until the loss lasts 10 seconds, then what is down with Reconnect now.
 /// The Debug fixture loses the connection at a moment the test picks (`UIConnectionLoss`); these
-/// establish native behavior on the simulator, not a real server, Hermes or network.
+/// establish native behavior on the simulator, not a real server or network.
 @MainActor final class ConnectionStateFlowTests: XCTestCase {
   override func setUp() { continueAfterFailure = false }
   /// Launches on the open chat, losing `loss` `after` seconds from now on the clock the simulator shares.
@@ -43,8 +43,8 @@ import XCTest
   }
   private var card: (XCUIApplication) -> XCUIElement { { $0.descendants(matching: .any)["connectionCard"] } }
 
-  func testAHermesLossWaitsThenSaysOneLineThenNamesWhatIsDown() throws {
-    let (app, lostAt) = launch("hermes")
+  func testARuntimeLossWaitsThenSaysOneLineThenNamesWhatIsDown() throws {
+    let (app, lostAt) = launch("runtime")
     _ = openChat(app, before: lostAt)
     // The chat reads every 1.5 seconds, so the loss is found within that and shows 3 seconds later.
     sleep(until: lostAt.addingTimeInterval(1.5))
@@ -56,7 +56,7 @@ import XCTest
     XCTAssertFalse(app.buttons["reconnectNow"].exists, "One line: the app is already retrying")
     XCTAssertFalse(app.staticTexts["connectionDetail"].exists)
     try capture("ios-2-one-line")
-    let lasting = app.staticTexts["The server isn't answering"]
+    let lasting = app.staticTexts["Your assistants aren't answering"]
     XCTAssertTrue(lasting.waitForExistence(timeout: 15), app.debugDescription)
     XCTAssertGreaterThanOrEqual(since(lostAt), 10, "Named once it lasts")
     XCTAssertEqual(app.staticTexts["connectionDetail"].label, "Messages can't be sent until it's back. We'll keep trying.",
@@ -81,7 +81,7 @@ import XCTest
     XCTAssertTrue(app.staticTexts["Can't refresh this chat"].waitForExistence(timeout: 30), app.debugDescription)
     XCTAssertEqual(app.staticTexts["connectionDetail"].label, "New messages may not show yet. We'll keep trying.")
     XCTAssertTrue(app.buttons["reconnectNow"].exists)
-    XCTAssertFalse(app.buttons["Connection details"].exists, "Hermes's details say nothing about one chat")
+    XCTAssertFalse(app.buttons["Connection details"].exists, "The runtime's details say nothing about one chat")
     try capture("ios-5-chat-only")
     // Home lists every assistant as it was: the chat's loss is the chat's.
     app.navigationBars.buttons.firstMatch.tapWhenReady()
@@ -90,7 +90,7 @@ import XCTest
   }
 
   /// Review finding 5: the chat whose reads failed stayed selected, so its loss disabled a healthy group
-  /// room's Send and made Settings say Hermes was reconnecting.
+  /// room's Send and made Settings say the server was reconnecting.
   func testOneChatsFailedReadsLeaveGroupChatsAndSettingsLive() throws {
     let (app, lostAt) = launch("chat", ["GROUP"])
     _ = openChat(app, before: lostAt)

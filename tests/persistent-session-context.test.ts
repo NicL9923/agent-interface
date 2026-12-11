@@ -288,6 +288,67 @@ describe("Phase 1: persisted providerSessionId resumption & recovery", () => {
     );
   });
 
+  it("retries on a fresh session with history when a live session's hidden respawn fails to resume", async () => {
+    const { store, codex, runtime } = createEnv();
+    const bot = await createBot(runtime);
+
+    const r1 = await runtime.submit(submitReq(bot.id, "req-1", "Check the north gate."));
+    await vi.waitFor(() => expect(codex.opened).toHaveLength(1));
+    const live = codex.opened[0]!;
+    await vi.waitFor(() => expect(live.turns).toHaveLength(1));
+    live.emit({ type: "turn.completed", turnId: r1.runId!, text: "North gate is latched." });
+    await vi.waitFor(() => expect(store.sessions.getSession(bot.id)).toBeDefined());
+
+    // The coordinator still sees the session as live, so the next turn reuses it. The driver had
+    // recycled its process and its hidden `session/resume` respawn fails before any output.
+    const r2 = await runtime.submit(submitReq(bot.id, "req-2", "And the south gate?"));
+    await vi.waitFor(() => expect(live.turns).toHaveLength(2));
+    live.emit({
+      type: "turn.failed",
+      turnId: r2.runId!,
+      message: "session not found",
+      recoverable: false,
+      resumeFailed: true,
+    });
+    live.emit({ type: "session.closed", reason: "session not found", unexpected: true });
+
+    await vi.waitFor(() => expect(codex.opened).toHaveLength(2));
+    const fresh = codex.opened[1]!;
+    expect(live.closed).toBe(true);
+    expect(fresh.spec.resumeSessionId).toBeUndefined();
+    expect(fresh.spec.systemPrompt).toContain("North gate is latched.");
+    await vi.waitFor(() => expect(fresh.turns).toHaveLength(1));
+    expect(fresh.turns[0]!.text).toContain("And the south gate?");
+    fresh.emit({ type: "turn.completed", turnId: r2.runId!, text: "South gate is open." });
+    await vi.waitFor(async () => {
+      const convo = await runtime.conversation(bot.id);
+      expect(convo.activity.state).toBe("idle");
+      expect(convo.messages.at(-1)).toMatchObject({
+        role: "assistant",
+        text: "South gate is open.",
+      });
+    });
+  });
+
+  it("does not retry a failure that is not a resume failure on a live session", async () => {
+    const { codex, runtime } = createEnv();
+    const bot = await createBot(runtime);
+
+    const r1 = await runtime.submit(submitReq(bot.id, "req-1", "Check the north gate."));
+    await vi.waitFor(() => expect(codex.opened).toHaveLength(1));
+    const live = codex.opened[0]!;
+    await vi.waitFor(() => expect(live.turns).toHaveLength(1));
+    live.emit({ type: "turn.completed", turnId: r1.runId!, text: "North gate is latched." });
+
+    const r2 = await runtime.submit(submitReq(bot.id, "req-2", "And the south gate?"));
+    await vi.waitFor(() => expect(live.turns).toHaveLength(2));
+    live.emit({ type: "turn.failed", turnId: r2.runId!, message: "model overloaded" });
+    await vi.waitFor(async () =>
+      expect((await runtime.conversation(bot.id)).activity.state).toBe("failed"),
+    );
+    expect(codex.opened).toHaveLength(1);
+  });
+
   it("clears persisted session and checkpoint summary on forgetBot", async () => {
     const { store, codex, runtime } = createEnv();
     const bot = await createBot(runtime);

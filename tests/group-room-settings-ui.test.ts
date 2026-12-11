@@ -107,7 +107,7 @@ it("names each working assistant in Simple, and adds its tool and round in Advan
   ]);
 });
 
-it("keeps the room-wide line for a Hermes without member activity", async () => {
+it("keeps the room-wide line for a working room without member activity", async () => {
   state = {
     room,
     driver_status: { running: true, working: true, blocked: false, pending_actions: [] },
@@ -232,7 +232,7 @@ it("saves purpose, notes and lead from Group settings, then reads the room again
   expect(vi.mocked(api).mock.calls.length).toBeGreaterThan(reads);
 });
 
-it("refuses notes over Hermes's byte limit and settings while disconnected", async () => {
+it("refuses notes over the server's byte limit and settings while disconnected", async () => {
   await render();
   await click("Group settings");
   await typeInto(container.querySelector("dialog textarea")!, "€".repeat(1400));

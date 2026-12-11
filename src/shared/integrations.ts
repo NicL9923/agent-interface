@@ -38,7 +38,7 @@ export interface IntegrationConnection {
   status: IntegrationStatus;
   detail: string;
   checkedAt?: string;
-  /** How the assistant actually reaches this service, from add-ons that report it. */
+  /** How the assistant actually reaches this service, when the server reports it. */
   uses?: string;
   permissions: { id: string; name: string; granted: boolean | null }[];
   actions: { connect: boolean; check: boolean; disconnect: boolean };
@@ -61,7 +61,7 @@ export interface IntegrationFlow {
   userCode?: string;
   message: string;
   expiresAt?: string;
-  /** The catalog ID this sign-in connects, from add-ons that report it. */
+  /** The catalog ID this sign-in connects, when the server reports it. */
   connectionId?: string;
   /** Manual callback is used only for an existing installed Google OAuth client. */
   callbackInput?: boolean;

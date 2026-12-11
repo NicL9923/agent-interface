@@ -175,6 +175,76 @@ describe("Mermaid SVG sanitizing", () => {
     expect(clean).toContain("url('#grad')");
   });
 
+  // XML and HTML read `<!-->` and `<?…>` differently, so markup hidden in a comment or processing
+  // instruction for the XML parser became live HTML once the SVG was set as innerHTML.
+  it.each([
+    ["an empty-looking comment", svg("<!--><img src=x onerror=alert(1)>-->")],
+    ["a processing instruction", svg("<?x ><img src=x onerror=alert(1)>?>")],
+    ["a comment inside text", svg("<text>a<!--><img src=x onerror=alert(1)>-->b</text>")],
+    ["a CDATA section", svg("<text><![CDATA[<img src=x onerror=alert(1)>]]></text>")],
+  ])("keeps nothing but elements and text, so %s cannot become HTML", (_, markup) => {
+    const host = document.createElement("div");
+    host.innerHTML = sanitizeSvg(markup);
+    expect(host.querySelector("img")).toBeNull();
+    expect(host.innerHTML).not.toMatch(/<!--|<\?|CDATA|onerror/);
+    expect([...host.querySelectorAll("*")].map((element) => element.localName)).toEqual(
+      markup.includes("<text>") ? ["svg", "text"] : ["svg"],
+    );
+  });
+
+  it("keeps only drawing attributes and drawing style properties", () => {
+    const clean = sanitizeSvg(
+      svg(
+        '<rect width="5" tabindex="1" formaction="x" data-x="1" xlink:title="x" ' +
+          'style="position:fixed;inset:0;fill:#f96;stroke-width:2;--_x:var(--y,#fff);' +
+          'background:red;max-width:100%"/>',
+      ),
+    );
+    expect(clean).toContain(
+      '<rect width="5" style="fill:#f96;stroke-width:2;--_x:var(--y,#fff);max-width:100%"/>',
+    );
+  });
+
+  it("keeps every element and attribute a real diagram draws with", async () => {
+    const { renderAsync } = await import("pele/lazy");
+    const diagrams = [
+      "flowchart LR\n  A[Start] -->|go| B{Choice}\n  B -.-> D[(DB)]\n  subgraph S [Group]\n  C ==> E>Flag]\n  end\n  classDef hot fill:#f96,stroke:#333\n  class C hot\n  style D fill:#bbf",
+      "sequenceDiagram\n  participant A as Alice\n  actor B\n  A->>B: Hello\n  Note over A,B: note\n  loop Every\n    A-xB: x\n  end",
+      "classDiagram\n  Animal <|-- Duck\n  Animal : +int age\n  Duck --> Egg : lays",
+      "stateDiagram-v2\n  [*] --> Still\n  Still --> Moving\n  note right of Still : hi",
+      "erDiagram\n  CUSTOMER ||--o{ ORDER : places\n  CUSTOMER {\n    string name\n  }",
+      "gantt\n  title Plan\n  dateFormat YYYY-MM-DD\n  section A\n  Task1 :a1, 2024-01-01, 30d",
+      'pie title Pets\n  "Dogs" : 386\n  "Cats" : 85',
+      "mindmap\n  root((mind))\n    A\n    B",
+      "journey\n  title Day\n  section Go\n    Make tea: 5: Me",
+      "gitGraph\n  commit\n  branch dev\n  commit\n  checkout main\n  merge dev",
+      "xychart-beta\n  x-axis [jan, feb]\n  bar [5000, 6000]\n  line [5000, 6000]",
+      "architecture-beta\n  group api(cloud)[API]\n  service db(database)[Database] in api",
+      // A described diagram points its root at its title and description for screen readers.
+      "flowchart LR\n  accTitle: Deploy steps\n  accDescr: Build, then ship\n  A --> B",
+    ];
+    // Elements and attributes as a list, so anything the sanitizer drops shows as a difference.
+    const shape = (markup: string) => {
+      const doc = new DOMParser().parseFromString(markup, "image/svg+xml");
+      return [...doc.querySelectorAll("*")].map(
+        (element) =>
+          `${element.localName}[${[...element.attributes]
+            .filter((attribute) => attribute.name !== "xmlns")
+            .map((attribute) => `${attribute.name}=${attribute.value}`)
+            .join(" ")}]`,
+      );
+    };
+    for (const source of diagrams) {
+      const { svg: drawn } = await renderAsync(source, {
+        idPrefix: "m1",
+        links: false,
+        images: false,
+        autoDirection: false,
+      });
+      expect(shape(sanitizeSvg(drawn)), source).toEqual(shape(drawn));
+    }
+  });
+
   it("refuses markup that is not an SVG", () => {
     expect(() => sanitizeSvg("<div>hi</div>")).toThrow("The diagram could not be read.");
     expect(() => sanitizeSvg("<svg")).toThrow("The diagram could not be read.");

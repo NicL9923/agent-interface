@@ -14,7 +14,7 @@ import { Icon } from "./Icon";
 
 /**
  * Starts a group chat from home's New menu. The request is saved before it is sent and kept
- * until Hermes answers, so a retry after a lost connection checks the same room instead of
+ * until the server answers, so a retry after a lost connection checks the same room instead of
  * making a second one. Home offers a saved request as "Finish creating group".
  * A name or choice not yet sent is unsaved work: Escape, the close button and the app's own close (the
  * browser's Back) ask before discarding it, as an edited sheet does. Cancel says so itself and does not ask.

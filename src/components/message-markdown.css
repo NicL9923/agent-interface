@@ -12,6 +12,10 @@
   .message-markdown > :last-child {
     margin-bottom: 0;
   }
+  /* A message that failed to render as Markdown shows its text as written. */
+  .markdown-fallback {
+    white-space: pre-wrap;
+  }
   /* The bubbles chat style: each run of a reply's prose sits in a bubble that hugs its text, and every other
      block, such as a table, code or a card, stays a block of its own at the column's full width. */
   .message-markdown.reply-bubbles {
@@ -514,7 +518,7 @@
     background: color-mix(in srgb, var(--danger) 12%, transparent);
   }
 
-  /* A file the assistant named by its path on the Hermes computer: readable, but not a link that leads nowhere. */
+  /* A file the assistant named by its path on the server's computer: readable, but not a link that leads nowhere. */
   .markdown-local-file {
     text-decoration: underline dotted;
     text-underline-offset: 3px;

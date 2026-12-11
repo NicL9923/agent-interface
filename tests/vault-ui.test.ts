@@ -66,7 +66,7 @@ const vault: ProfileVault = {
   botId: "ranch",
   profile: "ranch",
   scope: "profile",
-  owner: "Hermes",
+  owner: "WildBots",
   notice: "Native profile scope",
   items: [
     {
@@ -97,7 +97,7 @@ const vault: ProfileVault = {
   sources: [
     {
       name: "local",
-      displayName: "Hermes",
+      displayName: "This computer",
       enabled: true,
       needsUnlock: false,
       unlocked: true,
@@ -335,7 +335,7 @@ const explicitCard = (ownerId = "one", secure = explicit) =>
     requestId: "native-request",
     botId: "patch",
     ownerId,
-    title: "Hermes asks to save a login",
+    title: "Patch asks to save a login",
     detail: "Check first",
     assistantName: "Patch",
   });

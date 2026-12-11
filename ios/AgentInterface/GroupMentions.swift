@@ -3,7 +3,7 @@ import SwiftUI
 /// `@handle` mentions in a group chat message. A mention being typed is the word at the end of the
 /// draft that starts with `@`; choosing a suggestion completes it as `@handle `.
 enum GroupMentions {
-  /// The handle characters Hermes accepts after `@`.
+  /// The handle characters completed after `@`. The server's `parseMentions` reads the same set except `.`.
   private static func handleCharacter(_ character: Character) -> Bool {
     character.isLetter || character.isNumber || character == "_" || character == "-" || character == "."
   }
@@ -77,7 +77,7 @@ struct MentionSuggestions: View {
 }
 
 /// A room change announced on the app event stream: `event: group` with the room and its latest
-/// sequence number. While at least one stream asks for a room, the server polls Hermes for it.
+/// sequence number. While at least one stream asks for a room, the server watches the room's state.
 struct GroupNotice: Decodable, Equatable {
   var roomId: String
   var latestSeq: Int

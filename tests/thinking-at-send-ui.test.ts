@@ -220,7 +220,7 @@ const echo = () =>
   [...container.querySelectorAll<HTMLElement>(".message-user")].find((item) =>
     item.textContent?.includes("Feed the horses"),
   );
-/** Hermes reports a change to the conversation, and the chat reads it. */
+/** The server reports a change to the conversation, and the chat reads it. */
 async function report(next: Partial<Conversation> & { state?: ActivityState }) {
   const { state, ...rest } = next;
   conversation = {
@@ -243,7 +243,7 @@ const copy = () => ({
 });
 
 describe("the assistant's thinking row from the moment a message is sent", () => {
-  it("appears with the echo and becomes Hermes's own row, in the same node, without a second announcement", async () => {
+  it("appears with the echo and becomes the server's own row, in the same node, without a second announcement", async () => {
     await open();
     expect(row()).toBeNull();
     await send();
@@ -268,8 +268,8 @@ describe("the assistant's thinking row from the moment a message is sent", () =>
     expect(row()).toBeNull();
   });
 
-  // Stop acts on what Hermes runs. Offered on the early row, a stop could reach Hermes before the turn does and miss it.
-  it("offers Stop only once Hermes reports the turn", async () => {
+  // Stop acts on what the server runs. Offered on the early row, a stop could reach the server before the turn does and miss it.
+  it("offers Stop only once the server reports the turn", async () => {
     await open();
     await send();
     await act(async () => sent!.resolve({}));
@@ -281,12 +281,12 @@ describe("the assistant's thinking row from the moment a message is sent", () =>
   });
 
   // Each send that will not start a turn ends with no row, and nothing left of the early one.
-  it("goes when Hermes refuses the message", async () => {
+  it("goes when the server refuses the message", async () => {
     await open();
     await send();
     expect(status()).toBe("Shared is thinking...");
     await act(async () =>
-      sent!.resolve({ status: "rejected", message: "Hermes is finishing the preceding task." }),
+      sent!.resolve({ status: "rejected", message: "The server is finishing the preceding task." }),
     );
     expect(row()).toBeNull();
     expect(echo()).toBeUndefined();
@@ -304,7 +304,7 @@ describe("the assistant's thinking row from the moment a message is sent", () =>
     await open();
     await send();
     lookup = () => new Promise(() => {});
-    await act(async () => sent!.reject(new ApiError("Hermes is unavailable.", 503)));
+    await act(async () => sent!.reject(new ApiError("The server is unavailable.", 503)));
     // The message waits, unconfirmed, and the chat does not claim the assistant is on it.
     expect(echo()?.textContent).toContain("Not confirmed yet");
     expect(row()).toBeNull();
@@ -313,7 +313,7 @@ describe("the assistant's thinking row from the moment a message is sent", () =>
     await act(async () => notice("Retry this saved message").click());
     await waitForUi(() => expect(sent?.body.requestId).toBe(first.body.requestId));
     expect(status()).toBe("Shared is thinking...");
-    await act(async () => sent!.reject(new ApiError("Hermes is unavailable.", 503)));
+    await act(async () => sent!.reject(new ApiError("The server is unavailable.", 503)));
     expect(row()).toBeNull();
     await act(async () => notice("Discard").click());
     await act(async () => notice("Discard and keep my text in the draft").click());
@@ -322,7 +322,7 @@ describe("the assistant's thinking row from the moment a message is sent", () =>
     expect(container.querySelector("textarea")!.value).toBe("Feed the horses");
   });
 
-  it("goes when Hermes's answer is uncertain", async () => {
+  it("goes when the server's answer is uncertain", async () => {
     await open();
     await send();
     lookup = () => new Promise(() => {});
@@ -339,18 +339,18 @@ describe("the assistant's thinking row from the moment a message is sent", () =>
     await send();
     expect(container.querySelectorAll(".conversation-activity")).toHaveLength(1);
     expect(row()).toBe(working);
-    // The task ends before Hermes answers: the guidance was sent into work, so nothing claims a new turn.
+    // The task ends before the server answers: the guidance was sent into work, so nothing claims a new turn.
     await report({ state: "done" });
     expect(row()).toBeNull();
     await act(async () => sent!.resolve({ steered: true }));
     expect(row()).toBeNull();
   });
 
-  it("hands a message Hermes queued behind another task to that task's row, and leaves none after it", async () => {
+  it("hands a message the server queued behind another task to that task's row, and leaves none after it", async () => {
     await open();
     await send();
     const early = row();
-    // Another client's task was already starting; Hermes queues this message behind it.
+    // Another client's task was already starting; the server queues this message behind it.
     await report({ state: "working" });
     await act(async () => sent!.resolve({ steered: false }));
     expect(row()).toBe(early);
@@ -359,13 +359,13 @@ describe("the assistant's thinking row from the moment a message is sent", () =>
       state: "done",
       messages: [prompt, answer, { id: "a1", role: "assistant", text: "Other task done." }],
     });
-    // The queued message's own turn has shown work already, so the chat waits for Hermes to report it.
+    // The queued message's own turn has shown work already, so the chat waits for the server to report it.
     expect(row()).toBeNull();
   });
 
   // A healthy admission answers in well under a second. Past the bound the request is in trouble, and the
   // message's own "Sending…" says so without the chat claiming the assistant is on it, as main does.
-  it("leaves a send whose request has not answered to its Sending… state once the bound passes, and shows the row again when Hermes accepts it", async () => {
+  it("leaves a send whose request has not answered to its Sending… state once the bound passes, and shows the row again when the server accepts it", async () => {
     await open();
     const { clicked, requested } = await send();
     expect(status()).toBe("Shared is thinking...");
@@ -383,8 +383,8 @@ describe("the assistant's thinking row from the moment a message is sent", () =>
     expect(echo()?.textContent).not.toContain("Sending…");
   });
 
-  // Hermes's saved copy can arrive in one read and the turn's report in the next.
-  it("keeps one row and one announcement when Hermes's copy arrives before the turn's report", async () => {
+  // The server's saved copy can arrive in one read and the turn's report in the next.
+  it("keeps one row and one announcement when the server's copy arrives before the turn's report", async () => {
     await open();
     await send();
     const watch = watchStatusNodes();
@@ -400,7 +400,7 @@ describe("the assistant's thinking row from the moment a message is sent", () =>
     expect(watch.nodes).toHaveLength(1);
   });
 
-  it("drops the row a bounded time after Hermes's copy arrives when no turn follows", async () => {
+  it("drops the row a bounded time after the server's copy arrives when no turn follows", async () => {
     await open();
     await send();
     await act(async () => sent!.resolve({}));
@@ -415,7 +415,7 @@ describe("the assistant's thinking row from the moment a message is sent", () =>
     expect(echo()).toBeDefined();
   });
 
-  it("drops the row at once when Hermes's copy arrives with the turn's reply already after it", async () => {
+  it("drops the row at once when the server's copy arrives with the turn's reply already after it", async () => {
     await open();
     await send();
     await act(async () => sent!.resolve({}));
@@ -444,7 +444,7 @@ describe("the assistant's thinking row from the moment a message is sent", () =>
     );
   });
 
-  it("goes after the echo's patience when an accepted message never starts a turn, as a typed stop phrase does from an older add-on", async () => {
+  it("goes after the echo's patience when an accepted message never starts a turn, as an answer without a turn does", async () => {
     await open();
     await send();
     await act(async () => sent!.resolve({}));
@@ -455,7 +455,7 @@ describe("the assistant's thinking row from the moment a message is sent", () =>
   });
 
   // Nothing reached the assistant, so the words go back into the message box, and the next send is a new message.
-  it("goes at once, with the message, when Hermes says a typed stop phrase admitted nothing, says why, and keeps the draft", async () => {
+  it("goes at once, with the message, when the server says a typed stop phrase admitted nothing, says why, and keeps the draft", async () => {
     await open();
     await send();
     expect(status()).toBe("Shared is thinking...");
@@ -463,13 +463,13 @@ describe("the assistant's thinking row from the moment a message is sent", () =>
     await act(async () =>
       sent!.resolve({
         turn: "none",
-        message: "Hermes ended its voice chat. Nothing was sent to the assistant.",
+        message: "Voice chat ended. Nothing was sent to the assistant.",
       }),
     );
     expect(row()).toBeNull();
     expect(echo()).toBeUndefined();
     expect(container.querySelector(".composer-area [role='status']")?.textContent).toBe(
-      "Hermes ended its voice chat. Nothing was sent to the assistant.",
+      "Voice chat ended. Nothing was sent to the assistant.",
     );
     expect(container.querySelector("textarea")!.value).toBe("Feed the horses");
     // A reload finds the words too, no longer marked as the copy on its way.
@@ -486,22 +486,22 @@ describe("the assistant's thinking row from the moment a message is sent", () =>
       status: "accepted",
       runId: "run",
       turn: "none",
-      message: "Hermes ended its voice chat. Nothing was sent to the assistant.",
+      message: "Voice chat ended. Nothing was sent to the assistant.",
     });
-    await act(async () => sent!.reject(new ApiError("Hermes is unavailable.", 503)));
+    await act(async () => sent!.reject(new ApiError("The server is unavailable.", 503)));
     await waitForUi(() =>
       expect(container.querySelector("textarea")!.value).toBe("Feed the horses"),
     );
     expect(echo()).toBeUndefined();
     expect(container.querySelector(".composer-area [role='status']")?.textContent).toBe(
-      "Hermes ended its voice chat. Nothing was sent to the assistant.",
+      "Voice chat ended. Nothing was sent to the assistant.",
     );
     // A reload finds the words too, no longer marked as the copy on its way.
     expect(localRead<Draft>(draftKey("one", "shared"))).toMatchObject({ text: "Feed the horses" });
     expect(localRead<Draft>(draftKey("one", "shared"))).not.toHaveProperty("sentHash");
   });
 
-  it("adds no row once Hermes says it put the message into the running turn", async () => {
+  it("adds no row once the server says it put the message into the running turn", async () => {
     await open();
     await send();
     await act(async () => sent!.resolve({ steered: false, turn: "joined" }));
@@ -538,13 +538,13 @@ describe("the assistant's thinking row from the moment a message is sent", () =>
     expect(status()).toBe("Shared is thinking...");
     expect(retry()).toBeUndefined();
     await act(async () =>
-      sent!.resolve({ status: "rejected", message: "Hermes is finishing the preceding task." }),
+      sent!.resolve({ status: "rejected", message: "The server is finishing the preceding task." }),
     );
     expect(status()).toBe("Shared couldn't finish.");
     expect(retry()).toBeDefined();
   });
 
-  it("keeps a failed turn's Retry away once Hermes accepts the new message, through its own report", async () => {
+  it("keeps a failed turn's Retry away once the server accepts the new message, through its own report", async () => {
     conversation = {
       ...conversation,
       messages: [answer, prompt],
@@ -596,7 +596,7 @@ describe("the assistant's thinking row from the moment a message is sent", () =>
       await send();
       await act(async () => sent!.resolve({}));
       expect(status()).toBe("Shared is thinking...");
-      // A settled turn's report carries no run ID, as Hermes reports one. The chat showed an idle assistant at the send,
+      // A settled turn's report carries no run ID, as the server reports one. The chat showed an idle assistant at the send,
       // so this outcome differs from it, and it can still be the last turn's.
       await report({
         messages: [prompt, answer, copy()],
@@ -631,7 +631,7 @@ describe("the assistant's thinking row from the moment a message is sent", () =>
     await send();
     const watch = watchStatusNodes();
     await act(async () => sent!.resolve({}));
-    // Hermes saved the message but had not opened its run when this read began, so the failure is the last turn's.
+    // The server saved the message but had not opened its run when this read began, so the failure is the last turn's.
     await report({ messages: [answer, prompt, copy()], version: "boot:0:5" });
     expect(status()).toBe("Shared is thinking...");
     expect(retry()).toBeUndefined();
@@ -642,8 +642,8 @@ describe("the assistant's thinking row from the moment a message is sent", () =>
     expect(watch.nodes).toHaveLength(1);
   });
 
-  // Two reads asked while Hermes admits the message both report the last turn's failure, the second ordered after the
-  // first. Hermes's answer says the turn started, at the version it reached the server, so neither ends the row.
+  // Two reads asked while the server admits the message both report the last turn's failure, the second ordered after the
+  // first. The server's answer says the turn started, at the version it reached the server, so neither ends the row.
   it("keeps thinking through the last turn's failure in every read asked during a started turn's admission, and shows this turn's from the first read after", async () => {
     conversation = {
       ...conversation,

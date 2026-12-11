@@ -1,7 +1,7 @@
 import XCTest
 @testable import AgentInterface
 
-/// What the Hermes app server answers the voice and Today acknowledgement calls with.
+/// What the app server answers the voice and Today acknowledgement calls with.
 private func experienceServer() -> FakeServer {
   FakeServer { request in
     .init(body: request.url?.path == "/api/today/seen" ? #"{"ok":true}"# : #"{"text":"Check the pasture gate","provider":"fixture"}"#)
@@ -14,16 +14,26 @@ final class ExperienceTests: XCTestCase {
     var custom = approval; custom.title = "A custom approval with secret-token=123"
     XCTAssertEqual(EventCopy.headline(custom), "Needs your approval to continue.")
     // The server reads Markdown into words, so literal marks such as __init__ stay as written.
-    let result = TodayEvent(id: "r", botId: "b", kind: "completed", title: "Hermes completed", body: "Done\n Call __init__ with **kwargs.", occurredAt: "2026-10-01")
+    let result = TodayEvent(id: "r", botId: "b", kind: "completed", title: "Household replied", body: "Done\n Call __init__ with **kwargs.", occurredAt: "2026-10-01")
     XCTAssertEqual(EventCopy.headline(result), "Done Call __init__ with **kwargs.")
     XCTAssertEqual(EventCopy.excerpt(String(repeating: "word ", count: 100)).suffix(1), "…")
   }
-  func testSearchSnippetsMarkMatchesInOrderAndKeepStrayMarkers() {
-    XCTAssertEqual(SearchSnippet.parts("the >>>grocery<<< store"), [.init(text: "the ", match: false), .init(text: "grocery", match: true), .init(text: " store", match: false)])
-    XCTAssertEqual(SearchSnippet.parts("Use <<< before >>>query<<< and >>>tail"), [.init(text: "Use <<< before ", match: false), .init(text: "query", match: true), .init(text: " and >>>tail", match: false)])
-    XCTAssertEqual(SearchSnippet.parts("Use <device> here"), [.init(text: "Use <device> here", match: false)])
-    XCTAssertTrue(SearchSnippet.parts(String(repeating: "a", count: 300) + ">>>hidden tail<<<").last!.text.hasSuffix("…"))
-    XCTAssertLessThanOrEqual(SearchSnippet.parts(String(repeating: "word ", count: 100), limit: 40).map(\.text).joined().count, 41)
+  /// Asserts `Vectors/event-copy.json`, which tests/event-copy.test.ts checks against the web and the
+  /// server's outcome titles, so the two copies of the headline rules cannot drift.
+  func testTodayHeadlinesMatchTheWebForEveryOutcomeTitle() throws {
+    struct Case: Decodable {
+      struct Event: Decodable { var kind: String; var title: String; var body: String?; var routineId: String? }
+      var name: String; var event: Event; var headline: String
+    }
+    struct Vectors: Decodable { var outcomes: [Case]; var legacy: [Case]; var other: [Case] }
+    let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Vectors/event-copy.json")
+    let vectors = try JSONDecoder().decode(Vectors.self, from: Data(contentsOf: url))
+    let cases = vectors.outcomes + vectors.legacy + vectors.other
+    XCTAssertGreaterThan(vectors.outcomes.count, 0)
+    for item in cases {
+      let event = TodayEvent(id: "e", botId: "b", kind: item.event.kind, title: item.event.title, body: item.event.body, occurredAt: "2026-10-01", routineId: item.event.routineId)
+      XCTAssertEqual(EventCopy.headline(event), item.headline, item.name)
+    }
   }
   func testRoutineHeadlinesDropTheOwnerTagAndSayWhenARunFailed() {
     var routine = TodayEvent(id: "r", botId: "patch", kind: "completed", title: "[bot:patch] Daily AI news", body: "Three model launches.", occurredAt: "2026-10-01", routineId: "job")
@@ -109,13 +119,13 @@ final class ExperienceTests: XCTestCase {
     do { _ = try await api.transcribe(botId: "ranch", audio: Data(repeating: 0, count: 8 * 1024 * 1024 + 1)); XCTFail("Oversized audio must be refused before network upload") } catch { XCTAssertEqual((error as? APIError)?.status, 400) }
   }
   func testProfileMemoryAndUncertainRunDecodeActualServerContracts() throws {
-    let memory = try JSONDecoder().decode(ProfileMemory.self, from: Data(#"{"botId":"ranch","profile":"default","scope":"profile","owner":"Hermes","documents":[{"target":"memory","label":"Memory","revision":"rev1","enabled":true,"entries":[{"id":"m1","text":"Weeknight dinners under 30 minutes"}],"charLimit":2200,"charCount":42}],"notice":"Edits apply to new sessions."}"#.utf8))
+    let memory = try JSONDecoder().decode(ProfileMemory.self, from: Data(#"{"botId":"ranch","profile":"default","scope":"profile","owner":"WildBots","documents":[{"target":"memory","label":"Memory","revision":"rev1","enabled":true,"entries":[{"id":"m1","text":"Weeknight dinners under 30 minutes"}],"charLimit":2200,"charCount":42}],"notice":"Edits apply to new sessions."}"#.utf8))
     XCTAssertEqual(memory.profile, "default"); XCTAssertEqual(memory.documents.first?.entries.first?.id, "m1")
     let receipt = RoutineRunReceipt(requestId: UUID().uuidString, routineId: "morning", botId: "ranch", status: "uncertain", message: "Check receipt before retrying", startedAt: "2026-10-01T12:00:00Z")
     let decoded = try JSONDecoder().decode(RoutineRunReceipt.self, from: JSONEncoder().encode(receipt))
     XCTAssertEqual(decoded.requestId, receipt.requestId); XCTAssertEqual(decoded.status, "uncertain")
   }
-  func testMemoryDraftSizeMatchesHermesUnicodeScalarsAndKnownSeparatorOverhead() {
+  func testMemoryDraftSizeMatchesServerUnicodeScalarsAndKnownSeparatorOverhead() {
     let document = MemoryDocument(target: "memory", label: "Assistant notes", revision: "rev", enabled: true,
       entries: [MemoryEntry(id: "1", text: "🧑‍🌾"), MemoryEntry(id: "2", text: "élève")], charLimit: 2200, charCount: 11)
     let edited = [MemoryEntry(id: "1", text: " 🧑‍🌾 "), MemoryEntry(id: "2", text: "🍏")].map(MemoryDraft.init)
@@ -130,8 +140,8 @@ final class ExperienceTests: XCTestCase {
 
   func testSavingOneMemoryDocumentPreservesUnsavedRevisionForCAS() {
     let document = MemoryDocument(target: "memory", label: "Memory", revision: "original-memory", enabled: true, entries: [], charLimit: 2200, charCount: 0)
-    var original = ProfileMemory(botId: "ranch", profile: "default", scope: "profile", owner: "Hermes", documents: [document, MemoryDocument(target: "user", label: "About you", revision: "original-user", enabled: true, entries: [], charLimit: 1400, charCount: 0)], notice: "")
-    let updated = ProfileMemory(botId: "ranch", profile: "default", scope: "profile", owner: "Hermes", documents: [MemoryDocument(target: "memory", label: "Memory", revision: "saved-memory", enabled: true, entries: [], charLimit: 2200, charCount: 0), MemoryDocument(target: "user", label: "About you", revision: "concurrent-user", enabled: true, entries: [], charLimit: 1400, charCount: 0)], notice: "")
+    var original = ProfileMemory(botId: "ranch", profile: "default", scope: "profile", owner: "WildBots", documents: [document, MemoryDocument(target: "user", label: "About you", revision: "original-user", enabled: true, entries: [], charLimit: 1400, charCount: 0)], notice: "")
+    let updated = ProfileMemory(botId: "ranch", profile: "default", scope: "profile", owner: "WildBots", documents: [MemoryDocument(target: "memory", label: "Memory", revision: "saved-memory", enabled: true, entries: [], charLimit: 2200, charCount: 0), MemoryDocument(target: "user", label: "About you", revision: "concurrent-user", enabled: true, entries: [], charLimit: 1400, charCount: 0)], notice: "")
     original.acceptSavedDocument("memory", from: updated)
     XCTAssertEqual(original.documents[0].revision, "saved-memory")
     XCTAssertEqual(original.documents[1].revision, "original-user")

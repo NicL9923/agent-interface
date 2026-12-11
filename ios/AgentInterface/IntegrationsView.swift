@@ -30,7 +30,7 @@ struct IntegrationConnection: Codable, Equatable, Identifiable {
   var scope: String? = nil
   var auth: String? = nil
   var account: String?
-  /// How the assistant reaches this service, from add-ons that report it.
+  /// How the assistant reaches this service: its environment variable or MCP server.
   var uses: String?
   var status: String
   var detail: String

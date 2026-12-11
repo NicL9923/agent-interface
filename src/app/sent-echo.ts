@@ -13,12 +13,12 @@ export const ECHO_PATIENCE = 30_000;
  */
 export const SENDING_ROW_MS = 5_000;
 /**
- * How long the early thinking row stays after Hermes's copy arrives in a read without the turn's report.
+ * How long the early thinking row stays after the server's copy arrives in a read without the turn's report.
  * The report is normally the next change notice; past this no turn is coming that the row could stand for.
  */
 export const COPY_HANDOFF_MS = 5_000;
 /**
- * A sent message shown in the transcript at once, until Hermes's own copy arrives. It never
+ * A sent message shown in the transcript at once, until the server's own copy arrives. It never
  * changes what was sent or saved: it is only drawn from the pending submission and its receipt.
  */
 export type SentEcho = {
@@ -31,11 +31,11 @@ export type SentEcho = {
   status: "sending" | "unconfirmed" | "accepted";
   messageId?: string;
   acceptedAt?: number;
-  /** The conversation has shown activity since Hermes accepted it. */
+  /** The conversation has shown activity since the server accepted it. */
   ran?: boolean;
-  /** Hermes admitted it into the task that was already running. */
+  /** The server admitted it into the task that was already running. */
   steered?: boolean;
-  /** What Hermes's answer said about its turn, and the version past its admission; see SubmissionReceipt. */
+  /** What the server's answer said about its turn, and the version past its admission; see SubmissionReceipt. */
   turn?: SubmissionReceipt["turn"];
   admittedVersion?: string;
   /** The chat showed work when it was sent, so it can only join that work or wait behind it. */
@@ -43,13 +43,13 @@ export type SentEcho = {
   /** When the request last went out, and whether it has been out longer than SENDING_ROW_MS. */
   sendingSince?: number;
   slow?: boolean;
-  /** When Hermes's copy arrived while the chat showed no work yet, and the version of that read; see handingOff. */
+  /** When the server's copy arrived while the chat showed no work yet, and the version of that read; see handingOff. */
   copiedAt?: number;
   copiedVersion?: string;
 };
 const active = (state: string) => ["thinking", "working", "waiting", "blocked"].includes(state);
 /**
- * The index of Hermes's copy of a message in the conversation, or -1. Hermes names a staged prompt by its
+ * The index of the server's copy of a message in the conversation, or -1. The server names a staged prompt by its
  * request ID. Other rows, such as image-only prompts, are matched by their words once it accepted them,
  * after the message that was last when it was sent. A row another member sent is never the copy.
  */
@@ -79,13 +79,13 @@ function copyIndex(
     );
   return found < 0 ? -1 : start + found;
 }
-/** Whether Hermes's own copy of the message is in the conversation. */
+/** Whether the server's own copy of the message is in the conversation. */
 export function echoShown(echo: SentEcho, conversation: SavedConversation) {
   const { request, messageId, sender, after } = echo;
   const { messages } = conversation;
   if (messages.some((message) => message.id === request.requestId || message.id === messageId))
     return true;
-  // Only a message Hermes accepted is matched by its words.
+  // Only a message the server accepted is matched by its words.
   return (
     echo.status === "accepted" &&
     copyIndex(
@@ -95,13 +95,13 @@ export function echoShown(echo: SentEcho, conversation: SavedConversation) {
   );
 }
 /**
- * A message this person sent and Hermes accepted, kept after its echo leaves. A steer and a send Hermes
+ * A message this person sent and the server accepted, kept after its echo leaves. A steer and a send the server
  * queued or redirected are saved without the sender, so once the echo is gone the row would otherwise read
  * as another member's. It lives in memory with the session that sent it, so it ends with the account's
  * generation, and a chat keeps its newest OWN_SENDS_KEPT. The anchor keeps an older row with the same words
  * from matching, so a send without one (restored after a reload, before the chat was read) claims only a row
- * Hermes named for it. A record ends with its echo when the echo leaves with its copy not shown (see nextSends),
- * as for a send Hermes never saved under its own words, such as a steer joined with another into one row. Equal
+ * the server named for it. A record ends with its echo when the echo leaves with its copy not shown (see nextSends),
+ * as for a send the server never saved under its own words, such as a steer joined with another into one row. Equal
  * words cannot tell two rows apart, so the label is a hint, not a binding.
  */
 export type OwnSend = {
@@ -187,7 +187,7 @@ export function nextEcho(
   } else if (next.status !== "accepted") {
     // A refused, interrupted or abandoned send leaves only the draft it came from.
     if (receipt?.requestId !== next.request.requestId || receipt.status !== "accepted") return null;
-    // A typed stop phrase ended Hermes's voice chat and admitted nothing, so no copy is coming; the composer says why.
+    // A typed stop phrase ended voice chat and admitted nothing, so no copy is coming; the composer says why.
     if (receipt.turn === "none") return null;
     next = {
       ...next,
@@ -294,13 +294,13 @@ export function nextEchoes(echoes: SentEcho[], input: EchoInput): SentEcho[] {
     : next;
 }
 /**
- * Whether the open chat shows its assistant thinking before Hermes reports the turn. A message sent
+ * Whether the open chat shows its assistant thinking before the server reports the turn. A message sent
  * while the chat showed no work starts a turn, so the activity row appears with its echo instead of a
- * round trip later, and Hermes's own report takes over the same row. It ends when the send is refused,
+ * round trip later, and the server's own report takes over the same row. It ends when the send is refused,
  * fails, is given up or comes back uncertain (the echo leaves or reads as unconfirmed), while its request
- * has been out longer than SENDING_ROW_MS (it returns if Hermes then accepts it), when Hermes steers it
+ * has been out longer than SENDING_ROW_MS (it returns if the server then accepts it), when the server steers it
  * into a running task or puts it into the running turn (`joined`), when a typed stop phrase admitted nothing
- * (the echo leaves), when the chat shows the turn's work, when Hermes's copy is followed by a reply or by
+ * (the echo leaves), when the chat shows the turn's work, when the server's copy is followed by a reply or by
  * nothing for COPY_HANDOFF_MS, when a read reports this turn finished, failed or interrupted (`settledHere`), and at the latest
  * when the echo's own patience runs out. While the chat shows work, that work's row is already there, so a
  * message sent then never adds one. Both bounds are read from `now`, so a render never shows a row whose bound
@@ -326,7 +326,7 @@ export function awaitingTurn(
   );
 }
 /**
- * Hermes's copy of a message that starts a turn is in the chat, and the turn's report is not yet: they can
+ * The server's copy of a message that starts a turn is in the chat, and the turn's report is not yet: they can
  * come in separate reads. The row stays through that gap, so the report takes over the same node and is not
  * announced twice. It ends with the report, with a reply after the copy, or after COPY_HANDOFF_MS.
  */
@@ -341,25 +341,25 @@ function handingOff(echo: SentEcho, conversation: SavedConversation) {
     !settledHere(echo, conversation)
   );
 }
-/** Hermes put the message into work already running: steered by the add-on, or into the running turn by Hermes. */
+/** The server put the message into work already running: steered, or into the running turn. */
 const joinedWork = (echo: SentEcho) => echo.steered || echo.turn === "joined";
 /**
  * Whether the chat reports this message's turn finished, failed or interrupted, so its own row, with its Retry,
- * replaces the early one. While Hermes admits a message it has saved the copy but not opened the run, and a read
+ * replaces the early one. While the server admits a message it has saved the copy but not opened the run, and a read
  * then still reports the turn before. Nothing in that report names its turn: a settled one carries no run ID, and
  * what the chat showed at the send may be a cached copy or nothing.
  *
- * When Hermes's answer says the turn started, a read the server's structural version orders after the answer's
+ * When the server's answer says the turn started, a read the server's structural version orders after the answer's
  * arrival (`admittedVersion`) was asked after admission finished, so the run it reports is this one: its settled
  * report counts at once, also in the read that brings the copy, and an earlier read's never does, however late it
  * arrives. Reads from another server process do not compare and fall back to the rule below.
  *
- * A queued turn's report never counts. Hermes saves its row when it accepts it, so the copy shows while the turn it
+ * A queued turn's report never counts. The server saves its row when it accepts it, so the copy shows while the turn it
  * queued behind still runs, and the settle that follows (usually `interrupted`, the default busy mode) is that
  * turn's, in this read or any later one: a settled report carries nothing that tells it from this turn's own. Only
- * a read that shows the run start, which hands the row to Hermes's report, or the handoff bound ends the row.
+ * a read that shows the run start, which hands the row to the server's report, or the handoff bound ends the row.
  *
- * Otherwise, as from an older add-on, an unknown turn, or a receipt without the version, a settled report
+ * Otherwise, as from an unknown turn or a receipt without the version, a settled report
  * counts only from a read that began after the one that brought the copy. In the read that brought the copy it
  * never does; the next read or the handoff bound ends the row. Two reads asked inside one admission, the second
  * ordered after the first, still end the row on the turn before's report there.
@@ -429,10 +429,10 @@ export function restoreSent(draft: Draft, request: Pick<Pending, "text" | "attac
   };
 }
 /**
- * The person's sends after a change: one is added when Hermes accepts it, from the echo it had until then,
+ * The person's sends after a change: one is added when the server accepts it, from the echo it had until then,
  * and the other person's, or sends past a chat's newest OWN_SENDS_KEPT, are dropped. A send ends with its echo
  * when the echo leaves while its own chat is open and its copy is not shown, the evidence the echo itself
- * uses that no copy is coming: Hermes joined it with other steers, or merged or dropped its queued text.
+ * uses that no copy is coming: the server joined it with other steers, or merged or dropped its queued text.
  * Time cannot bound it, since a queued send may wait as long as the work before it. The same list comes back
  * when nothing changed. A typed stop phrase admitted nothing, so it is never a send.
  * `before` and `after` are the echoes of the same change.
@@ -614,7 +614,7 @@ export function useSentEchoes(
     const timer = setTimeout(step, ECHO_PATIENCE + 100);
     return () => clearTimeout(timer);
   }, [waiting, step]);
-  // The early row's two bounds: a request still out, and Hermes's copy without the turn's report.
+  // The early row's two bounds: a request still out, and the server's copy without the turn's report.
   const deadline = Math.min(
     ...echoes.map((echo) =>
       echo.status === "sending" && !echo.slow

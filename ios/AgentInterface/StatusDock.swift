@@ -3,13 +3,14 @@ import SwiftUI
 /// What the status dock above the composer can show. One stack, most urgent first, instead of
 /// notices scattered between the header, the transcript and the composer.
 enum DockItem: Hashable, Comparable {
-  /// Hermes, the app or this device is unreachable, so nothing can be sent.
+  /// The app is unreachable, its runtime is not connected, or this device is offline, so nothing can be sent.
   case connection
   /// A send ended without a receipt: check, retry the same request or discard it.
   case uncertainSend
-  /// Hermes refused the last message; it is back in the draft.
+  /// The server refused the last message; it is back in the draft.
   case rejected(String)
-  /// A typed stop phrase ended Hermes's voice chat: it was accepted but nothing reached the assistant,
+  /// A receipt with `turn: none`, which only the retired runtime recorded for a typed stop phrase: it
+  /// was accepted but nothing reached the assistant,
   /// and the words are back in the draft. Not an error.
   case notAdmitted(String)
   /// The last submission was interrupted.
@@ -44,7 +45,7 @@ enum DockItem: Hashable, Comparable {
     if connectionLost { items.append(.connection) }
     if uncertain { items.append(.uncertainSend) }
     if receiptStatus == "rejected" {
-      items.append(.rejected(receiptMessage?.isEmpty == false ? receiptMessage! : "Hermes did not accept this message. Your draft is saved."))
+      items.append(.rejected(receiptMessage?.isEmpty == false ? receiptMessage! : "WildBots did not accept this message. Your draft is saved."))
     }
     if receiptStatus == "accepted" && receiptTurn == "none" {
       items.append(.notAdmitted(receiptMessage?.isEmpty == false ? receiptMessage! : Self.notAdmittedMessage))
@@ -56,7 +57,7 @@ enum DockItem: Hashable, Comparable {
     return items.sorted()
   }
   /// What the dock says when the receipt carries no message of its own, as on the web.
-  static let notAdmittedMessage = "Hermes ended its voice chat. Nothing was sent to the assistant."
+  static let notAdmittedMessage = "Voice chat ended. Nothing was sent to the assistant."
   static func decisionsLabel(_ count: Int) -> String { count == 1 ? "1 decision waiting" : "\(count) decisions waiting" }
 }
 
@@ -133,7 +134,7 @@ struct StatusDock: View {
   /// The connection notice above the composer, as the web's compact `ConnectionPanel`. While the loss
   /// may still end on its own it is one line, because the app is already retrying and there is
   /// nothing to do; once it lasts, or when it needs a person, it names the reason and adds the retry
-  /// and, for the app and Hermes, the details. It is not announced itself: the store tells VoiceOver
+  /// and, for the app and its runtime, the details. It is not announced itself: the store tells VoiceOver
   /// once per change.
   private var connectionCard: some View {
     let connection = store.bootstrap?.connection
@@ -160,7 +161,7 @@ struct StatusDock: View {
           }.font(.caption).buttonStyle(.bordered).disabled(checkingConnection).padding(.vertical, 2)
             .accessibilityIdentifier("reconnectNow")
         }
-        // The details are Hermes's, so they stay out of a notice about the network or one chat.
+        // The details are the runtime's, so they stay out of a notice about the network or one chat.
         if !offline && !chatOnly {
           DisclosureGroup(copy.setup ? "Set up this installation" : "Connection details") {
             VStack(alignment: .leading, spacing: 8) {
@@ -168,7 +169,7 @@ struct StatusDock: View {
               if let detail = connection?.detail, !detail.isEmpty { Text(detail) }
               if let last = connection?.lastConnectedAt, !When.format(last).isEmpty { Text("Last connected \(When.format(last, inline: true)).") }
               if copy.setup {
-                Text("On the computer running WildBots, open its project folder and run `pnpm run setup`. Setup keeps the connection token on that computer. Restart this app after saving; everyone else can simply sign in.")
+                Text("On the computer running WildBots, open its project folder and run `pnpm run setup`. Setup keeps its settings on that computer. Restart this app after saving; everyone else can simply sign in.")
               }
               Text("For a read-only connection check on that computer, run `pnpm run doctor`.")
             }.frame(maxWidth: .infinity, alignment: .leading).padding(.top, 4)

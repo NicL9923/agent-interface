@@ -25,16 +25,28 @@ enum EventCopy {
     return String(cut.prefix(max(lastSpace, Int(Double(limit) * 0.6))))
       .trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: ",;:.–·-"))) + "…"
   }
-  /// A routine's name as people know it, without the "[bot:<id>] " owner tag Hermes keeps on it.
+  /// A routine's name as people know it, without the "[bot:<id>] " tag the retired migrator left on routines it imported.
   static func withoutBotTag(_ title: String) -> String {
     title.replacingOccurrences(of: #"^\[bot:[^\]\s]+\]\s*"#, with: "", options: .regularExpression)
+  }
+  private static let replied = " replied"
+  private static let outcomeTitles = ["failed": "Reply failed", "interrupted": "Reply interrupted"]
+  // Events stored before the native runtime keep these titles until the 30-day event retention
+  // drops them. Safe to remove after 2026-12-26.
+  private static let legacyTitles: Set<String> = ["Hermes completed", "Hermes failed", "Hermes interrupted"]
+  /// Whether a title only says how a chat turn ended. A reply title carries the name the assistant
+  /// had then, so any name matches: stored events outlive renames.
+  static func isOutcomeTitle(_ event: TodayEvent) -> Bool {
+    if event.routineId != nil { return false }
+    if legacyTitles.contains(event.title) { return true }
+    if event.kind == "completed" { return event.title.count > replied.count && event.title.hasSuffix(replied) }
+    return outcomeTitles[event.kind] == event.title
   }
   static func headline(_ event: TodayEvent) -> String {
     // Avoid exposing commands or credentials in the overview, including custom approval titles.
     if event.kind == "approval" { return "Needs your approval to continue." }
     let body = excerpt(event.body)
-    let generic = event.title.range(of: #"^(Hermes (completed|failed|interrupted)|Approval requested)$"#, options: .regularExpression) != nil
-    if !generic {
+    if !isOutcomeTitle(event) {
       let title = excerpt(withoutBotTag(event.title), limit: 80)
       // A routine's name alone reads as success, so a failed or stopped run says so.
       if event.routineId != nil && event.kind == "failed" {
@@ -618,7 +630,7 @@ struct MemoryDocument: Decodable, Identifiable {
   func drafts() -> [MemoryDraft] { entries.map(MemoryDraft.init) }
   func isChanged(_ drafts: [MemoryDraft]) -> Bool { drafts.map { MemoryEntry(id: $0.entryId, text: $0.text) } != entries }
 }
-/// A memory entry being edited. A new entry has no Hermes id until it is saved.
+/// A memory entry being edited. A new entry has no server id until it is saved.
 struct MemoryDraft: Identifiable, Equatable {
   var id = UUID().uuidString
   var entryId = ""
@@ -650,7 +662,7 @@ struct MemorySave: Encodable {
 struct MemoryForget: Encodable { var revision: String; var entryId: String }
 struct MemoryForgetRequest: Identifiable { var document: MemoryDocument; var entryId: String; var id: String { document.target + entryId } }
 extension MemoryDocument {
-  /// Hermes counts Unicode scalars and its delimiter. Infer only consistent server overhead.
+  /// The server counts each entry's Unicode scalars with no separator. Infer only consistent server overhead.
   func draftSize(_ items: [MemoryDraft]) -> Int? {
     let texts = items.map { $0.text.trimmingCharacters(in: .whitespacesAndNewlines) }
     let size = texts.reduce(0) { $0 + $1.unicodeScalars.count }
@@ -881,7 +893,7 @@ struct MemoryDrawer: View {
 struct RoutineTemplate: Decodable, Identifiable { var id: String; var name: String; var prompt: String; var schedule: String; var description: String }
 struct SchedulePreview: Decodable {
   var botId: String; var schedule: String; var timezone: String; var nextRuns: [String]; var kind: String
-  /// Full run date and time in the Hermes profile's timezone, which decides when the schedule fires, like the web.
+  /// Full run date and time in the routine's timezone, which decides when the schedule fires, like the web.
   func label(_ run: String, locale: Locale = .current) -> String {
     guard let date = ServerDate.parse(run) else { return run }
     let zone = TimeZone(identifier: timezone)

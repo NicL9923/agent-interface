@@ -6,7 +6,7 @@ export class RoutineRepository {
   private get db() {
     return this.database.db;
   }
-  // Recipients belong to one assistant's routine: Hermes lets two assistants hold jobs with one ID.
+  // Recipients belong to one assistant's routine, so they are keyed by assistant and routine ID.
   // routine_recipients, keyed by routine ID alone, is the earlier record. The previous release still
   // reads it after a rollback, so it is kept and never written here; adoptLegacyRecipients moves it over.
   routineRecipients(botId: string, id: string, users: string[]) {
@@ -47,7 +47,7 @@ export class RoutineRepository {
   /**
    * Moves the earlier recipients, kept by routine ID alone, to the assistants whose routines hold each
    * ID now: the one that holds it, or, when several do and nobody can tell which was meant, every one.
-   * Each ID moves once, when a routine list from Hermes includes it; one Hermes no longer lists waits.
+   * Each ID moves once, when a routine list from the runtime includes it; one it no longer lists waits.
    * The move is permanent: recipient edits the previous release makes to an ID after a rollback are not
    * picked up when rolling forward again.
    */

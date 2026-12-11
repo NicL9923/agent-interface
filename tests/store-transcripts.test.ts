@@ -24,7 +24,7 @@ function open(path = ":memory:") {
 
 const bot = "ranch";
 const otherBot = "other";
-const hermes = "hermes";
+const runtime = "harness";
 const message = (
   id: string,
   changes: Partial<TranscriptMessageInput> = {},
@@ -50,9 +50,9 @@ describe("transcript repository", () => {
       oldestSeq: null,
       newestSeq: null,
     });
-    transcripts.appendMessages(bot, [message("one"), message("two")], hermes);
-    transcripts.appendMessages(otherBot, [message("other")], hermes);
-    transcripts.appendMessages(bot, [message("three"), message("four")], hermes);
+    transcripts.appendMessages(bot, [message("one"), message("two")], runtime);
+    transcripts.appendMessages(otherBot, [message("other")], runtime);
+    transcripts.appendMessages(bot, [message("three"), message("four")], runtime);
     const latest = transcripts.listPage(bot, { limit: 2 });
     expect(ids(latest.messages)).toEqual(["three", "four"]);
     expect(latest.messages.map(({ seq }) => seq)).toEqual([3, 4]);
@@ -91,10 +91,10 @@ describe("transcript repository", () => {
     const { transcripts } = open();
     const clock = vi.spyOn(Date, "now").mockReturnValue(100);
     const initial = message("same", { text: "original" });
-    transcripts.appendMessages(bot, [initial, message("later")], hermes);
+    transcripts.appendMessages(bot, [initial, message("later")], runtime);
     const first = transcripts.listPage(bot, { limit: 3 }).messages[0];
     clock.mockReturnValue(110);
-    transcripts.appendMessages(bot, [initial], hermes);
+    transcripts.appendMessages(bot, [initial], runtime);
     expect(transcripts.listPage(bot, { limit: 3 }).messages[0]).toEqual(first);
     clock.mockReturnValue(120);
     expect(
@@ -105,7 +105,7 @@ describe("transcript repository", () => {
           message("same", { text: "edited" }),
           message("new", { text: "last version" }),
         ],
-        hermes,
+        runtime,
       ),
     ).toMatchObject({ messageCount: 3, lastMessageId: "new", lastSyncedAt: 120 });
     const page = transcripts.listPage(bot, { limit: 3 });
@@ -158,9 +158,9 @@ describe("transcript repository", () => {
     transcripts.appendMessages(
       bot,
       [message("keep"), message("discard", { text: "obsolete" }), message("move"), message("last")],
-      hermes,
+      runtime,
     );
-    transcripts.appendMessages(otherBot, [message("discard", { text: "obsolete" })], hermes);
+    transcripts.appendMessages(otherBot, [message("discard", { text: "obsolete" })], runtime);
     const before = transcripts.listPage(bot, { limit: 10 });
     const replacement = [
       message("keep", { text: "revised" }),
@@ -169,7 +169,7 @@ describe("transcript repository", () => {
       message("captured"),
       message("captured", { text: "latest snapshot value" }),
     ];
-    expect(transcripts.replaceFromSnapshot(bot, replacement, hermes)).toMatchObject({
+    expect(transcripts.replaceFromSnapshot(bot, replacement, runtime)).toMatchObject({
       messageCount: 4,
       lastMessageId: "captured",
     });
@@ -179,7 +179,7 @@ describe("transcript repository", () => {
     expect(after.messages[1].seq).toBe(before.newestSeq);
     expect(after.messages[2].seq).toBeGreaterThan(before.newestSeq!);
     expect(after.messages[3].text).toBe("latest snapshot value");
-    transcripts.replaceFromSnapshot(bot, replacement, hermes);
+    transcripts.replaceFromSnapshot(bot, replacement, runtime);
     expect(transcripts.listPage(bot, { limit: 10 })).toEqual(after);
     expect(transcripts.search([bot], "keep obsolete", { limit: 10 })).toEqual([]);
     expect(
@@ -188,11 +188,11 @@ describe("transcript repository", () => {
     expect(transcripts.search([bot], "revised", { limit: 10 })[0]?.messageId).toBe("keep");
     checkIndex(store);
 
-    expect(transcripts.replaceFromSnapshot(bot, [], hermes)).toMatchObject({
+    expect(transcripts.replaceFromSnapshot(bot, [], runtime)).toMatchObject({
       messageCount: 0,
       lastMessageId: null,
     });
-    const restarted = transcripts.appendMessages(bot, [message("new")], hermes);
+    const restarted = transcripts.appendMessages(bot, [message("new")], runtime);
     expect(restarted).toMatchObject({ messageCount: 1, lastMessageId: "new" });
     expect(transcripts.messageSeq(bot, "new")).toBeGreaterThan(after.newestSeq!);
     expect(transcripts.search([bot], "revised", { limit: 10 })).toEqual([]);
@@ -204,12 +204,12 @@ describe("transcript repository", () => {
     const store = open();
     const { transcripts } = store;
     const invalid = message("invalid", { role: "unrecognized" as Message["role"] });
-    const original = transcripts.appendMessages(bot, [message("original")], hermes);
-    expect(() => transcripts.appendMessages(bot, [message("partial"), invalid], hermes)).toThrow(
+    const original = transcripts.appendMessages(bot, [message("original")], runtime);
+    expect(() => transcripts.appendMessages(bot, [message("partial"), invalid], runtime)).toThrow(
       /CHECK constraint failed/,
     );
     expect(() =>
-      transcripts.replaceFromSnapshot(bot, [message("partial"), invalid], hermes),
+      transcripts.replaceFromSnapshot(bot, [message("partial"), invalid], runtime),
     ).toThrow(/CHECK constraint failed/);
     expect(transcripts.syncState(bot)).toEqual(original);
     expect(ids(transcripts.listPage(bot, { limit: 10 }).messages)).toEqual(["original"]);
@@ -222,19 +222,19 @@ describe("transcript repository", () => {
     const store = open();
     const { transcripts } = store;
     const hiddenBot = "private";
-    transcripts.appendMessages(bot, [message("same", { text: "Find the pasture." })], hermes);
+    transcripts.appendMessages(bot, [message("same", { text: "Find the pasture." })], runtime);
     transcripts.appendMessages(
       otherBot,
       [
         message("reason", { text: "", reasoning: "Inspect the pasture first." }),
         message("tool", { text: "", toolName: "pasture_lookup", role: "tool" }),
       ],
-      hermes,
+      runtime,
     );
     transcripts.appendMessages(
       hiddenBot,
       [message("same", { text: "Private pasture coordinates" })],
-      hermes,
+      runtime,
     );
 
     const hits = transcripts.search([bot, otherBot, bot], "pasture", { limit: 10 });
@@ -251,7 +251,7 @@ describe("transcript repository", () => {
     expect(transcripts.search([], "pasture", { limit: 10 })).toEqual([]);
     expect(transcripts.search(["private') OR 1=1 --"], "pasture", { limit: 10 })).toEqual([]);
 
-    transcripts.appendMessages(bot, [message("same", { text: "New hay delivery" })], hermes);
+    transcripts.appendMessages(bot, [message("same", { text: "New hay delivery" })], runtime);
     expect(transcripts.search([bot], "pasture", { limit: 10 })).toEqual([]);
     expect(transcripts.search([bot], "delivery", { limit: 10 })[0]?.messageId).toBe("same");
     checkIndex(store);
@@ -265,7 +265,7 @@ describe("transcript repository", () => {
         message("both", { text: "foo bar AND OR NOT NEAR baz Café 東京" }),
         message("left", { text: "foo alone" }),
       ],
-      hermes,
+      runtime,
     );
     for (const query of [
       '"foo:bar"',
@@ -315,9 +315,9 @@ describe("transcript repository", () => {
         message("process", { origin: { kind: "process", visibility: "activity" } }),
         message("empty", { text: " \n\t " }),
       ],
-      hermes,
+      runtime,
     );
-    transcripts.appendMessages(otherBot, [message("private")], hermes);
+    transcripts.appendMessages(otherBot, [message("private")], runtime);
     expect(transcripts.latestPreview(bot)).toEqual({
       messageId: "reply",
       text: "Fences look good.",
@@ -337,7 +337,7 @@ describe("transcript repository", () => {
     expect(prepareSpy.mock.calls.length).toBe(afterMiss);
 
     // Appending invalidates only that bot's cached preview.
-    transcripts.appendMessages(bot, [message("m1", { text: "First preview" })], hermes);
+    transcripts.appendMessages(bot, [message("m1", { text: "First preview" })], runtime);
     const first = transcripts.latestPreview(bot);
     expect(first).toEqual({ messageId: "m1", text: "First preview", at: undefined });
     // Mutating the returned object must not corrupt the cache.
@@ -351,7 +351,7 @@ describe("transcript repository", () => {
     expect(prepareSpy.mock.calls.length).toBe(afterHit);
 
     // replaceFromSnapshot invalidates the cache.
-    transcripts.replaceFromSnapshot(bot, [message("m2", { text: "Replaced preview" })], hermes);
+    transcripts.replaceFromSnapshot(bot, [message("m2", { text: "Replaced preview" })], runtime);
     expect(transcripts.latestPreview(bot)).toEqual({
       messageId: "m2",
       text: "Replaced preview",
@@ -421,7 +421,7 @@ describe("transcript repository", () => {
       .prepare("INSERT INTO users VALUES(?,?,?,?)")
       .run("member", "member@example.test", "Member", null);
     const upgraded = open(path);
-    upgraded.transcripts.appendMessages(bot, [message("stored")], hermes);
+    upgraded.transcripts.appendMessages(bot, [message("stored")], runtime);
     upgraded.close();
     stores.pop();
     expect(schemaVersion).toBe(previous.schemaVersion);

@@ -14,7 +14,7 @@ export function retryRequestId(botId: string, messageId: string, runId = ""): Pr
  * `wildbots-form`, the person's form key from bootstrap, the assistant's, message's and card's IDs
  * and the attempt number, but with version 4, so it can never take a retry's version 8 ID. The key
  * is private to that person, so nobody else can derive the ID and claim it first. The attempt grows
- * only after Hermes refuses an attempt, whose ID then stays refused. iOS computes the same;
+ * only after the server refuses an attempt, whose ID then stays refused. iOS computes the same;
  * docs/native-api.md has a test vector.
  */
 export function formRequestId(

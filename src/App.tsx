@@ -340,7 +340,7 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
   const appShown = connectionShown && appDown;
   const offlineShown = offline && appShown;
   const lasting = outage.lasting;
-  // A chat's failed read may be the first sign the app or Hermes is gone, and only bootstrap can tell which.
+  // A chat's failed read may be the first sign the server or its runtime is gone, and only bootstrap can tell which.
   const refreshNow = session.refresh;
   useEffect(() => {
     if (conversationReadFailed) void refreshNow();
@@ -367,7 +367,7 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
     appUnavailable,
     pending,
   });
-  // The anchored send follows the ID Hermes gave its message, once the receipt names one.
+  // The anchored send follows the ID the server gave its message, once the receipt names one.
   const { sentAs } = history;
   useEffect(() => {
     if (receipt?.messageId) sentAs(receipt.requestId, receipt.messageId);

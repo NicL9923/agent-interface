@@ -75,7 +75,7 @@ describe("credential ownership policy", () => {
   });
 
   it("requires an array of supported native harnesses", () => {
-    for (const allowedHarnesses of [null, ["hermes"]]) {
+    for (const allowedHarnesses of [null, ["retired-harness"]]) {
       expectRefusal(
         () =>
           assertCredentialConfiguration({ ...apiKey, allowedHarnesses: allowedHarnesses as never }),

@@ -136,7 +136,7 @@ function runtimeDouble(calls: string[]) {
     modelOptions: async () => ({ provider: "", model: "", providers: [] }),
     watch: () => () => {},
     watchTurns: () => () => {},
-    // Like Hermes, only a genuine signature names the file's assistant.
+    // Like the runtime, only a genuine signature names the file's assistant.
     fileBotId: (id: string) =>
       id.endsWith(".signature")
         ? JSON.parse(Buffer.from(id.split(".")[0], "base64url").toString()).botId
@@ -308,7 +308,7 @@ describe("private assistants", () => {
     expect(() => app.get("/api/bots/:id/new-feature", async () => ({}))).not.toThrow();
   });
 
-  it("answers 404 for another member's private assistant on every route that names it, before any Hermes call", async () => {
+  it("answers 404 for another member's private assistant on every route that names it, before any runtime call", async () => {
     const s = await setup();
     let checked = 0;
     for (const { method, url } of s.routes) {
@@ -1026,13 +1026,13 @@ describe("private assistant notification history", () => {
 });
 
 describe("private assistant saves and agent traffic", () => {
-  it("records a new personal assistant as private before Hermes creates it, and forgets it if Hermes fails", async () => {
+  it("records a new personal assistant as private before the runtime creates it, and forgets it if the runtime fails", async () => {
     const s = await setup();
     const during: unknown[] = [];
     let fail = false;
     s.runtime.saveBot = async (input: { name: string; shared: boolean }) => {
       during.push(s.store.presentations.presentation("night-ledger"));
-      if (fail) throw Object.assign(new Error("Hermes refused"), { statusCode: 502 });
+      if (fail) throw Object.assign(new Error("The runtime refused"), { statusCode: 502 });
       return {
         id: "night-ledger",
         name: input.name,
@@ -1055,7 +1055,7 @@ describe("private assistant saves and agent traffic", () => {
     ).toBe(502);
     expect(during[1]).toMatchObject({ shared: false, ownerId: "local-one" });
     expect(s.store.presentations.presentation("night-ledger")).toEqual({});
-    // An existing assistant's record is never overwritten by a create that Hermes would refuse.
+    // An existing assistant's record is never overwritten by a create that the runtime would refuse.
     const existing = await s.app.inject({
       method: "POST",
       url: "/api/bots",
@@ -1075,7 +1075,7 @@ describe("private assistant saves and agent traffic", () => {
       { shared: true },
       { shared: false, ownerId: "one" },
     );
-    // A second save writes the same values; Hermes accepts it.
+    // A second save writes the same values; the runtime accepts it.
     expect(
       store.presentations.swapPresentation(
         "books",
@@ -1083,7 +1083,7 @@ describe("private assistant saves and agent traffic", () => {
         { shared: false, ownerId: "one" },
       ),
     ).not.toBe(false);
-    // The first save's Hermes call then fails.
+    // The first save's runtime call then fails.
     expect(
       store.presentations.restorePresentation("books", first as number, { shared: true }),
     ).toBe(false);
@@ -1234,7 +1234,7 @@ describe("private assistant redaction across tools, restarts and failed creation
   it("remembers earlier names across a restart", async () => {
     const s = await setup();
     await s.app.inject({ url: "/api/bots/family/conversation", headers: s.member });
-    // A later process starts after the rename, with only the new name in Hermes's roster.
+    // A later process starts after the rename, with only the new name in the runtime's roster.
     const restarted = new Roster(
       {
         listBots: async () => [
@@ -1256,11 +1256,11 @@ describe("private assistant redaction across tools, restarts and failed creation
     ).not.toContain("Midnight Tally");
   });
 
-  it("keeps a profile Hermes created but could not remove private to its creator", async () => {
+  it("keeps a profile the runtime created but could not remove private to its creator", async () => {
     const s = await setup();
     s.runtime.saveBot = async () => {
       throw new IncompleteCreationError(
-        "Hermes created the bot but configuration failed and automatic cleanup was refused. Review bot night-ledger.",
+        "The runtime created the bot but configuration failed and automatic cleanup was refused. Review bot night-ledger.",
         "night-ledger",
       );
     };

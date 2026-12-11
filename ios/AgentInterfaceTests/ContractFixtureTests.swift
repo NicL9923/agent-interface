@@ -453,6 +453,11 @@ private typealias Check = @MainActor (Data) throws -> Void
       XCTAssertNotNil(overview.items[0].error); XCTAssertEqual(overview.unavailableBots, ["archive"])
       XCTAssertTrue(overview.recentMessage(overview.items[2])?.id.hasPrefix("routine-run-") == true)
       XCTAssertTrue(overview.events.contains(where: { $0.routineId != nil }))
+      // Reply titles from the turn engine read as the reply itself; a routine keeps its own name.
+      XCTAssertEqual(overview.events.map(EventCopy.headline), [
+        "Updated the five dinners for this week.", "Checked the raised beds.", "We have basil and tomatoes ready.",
+        "Dinner plan ready: Five dinners and a grocery list.",
+      ])
       XCTAssertEqual(overview.upcoming?.count, 1)
       XCTAssertEqual(overview.frontier, "4"); XCTAssertFalse(overview.hasMore)
     },

@@ -1,8 +1,34 @@
 import { safeCut } from "./cut-text.js";
 import type { RuntimeEvent } from "./types.js";
 
-// The add-on titles task events generically; the assistant's name and its own words say more.
-const generic = /^(Hermes (completed|failed|interrupted)|Approval requested)$/;
+/** How a chat turn ended, as the turn engine records it. */
+export type Outcome = Extract<RuntimeEvent["kind"], "completed" | "failed" | "interrupted">;
+
+const replied = " replied";
+const outcomeTitles: Partial<Record<RuntimeEvent["kind"], string>> = {
+  failed: "Reply failed",
+  interrupted: "Reply interrupted",
+};
+// Events stored before the native runtime keep these titles until the 30-day event retention drops
+// them. Safe to remove after 2026-12-26.
+const legacyTitles = new Set(["Hermes completed", "Hermes failed", "Hermes interrupted"]);
+
+/** The title the turn engine gives a turn's outcome. Notifications and Today read it as generic. */
+export function outcomeTitle(kind: Outcome, botName: string) {
+  return kind === "completed" ? `${botName}${replied}` : outcomeTitles[kind]!;
+}
+
+/**
+ * Whether a title only says how a chat turn ended, so the assistant's name and its own words say
+ * more. A reply title carries the name the assistant had then, so any name matches: stored events
+ * outlive renames.
+ */
+function generic({ kind, title, routineId }: Pick<RuntimeEvent, "kind" | "title" | "routineId">) {
+  if (routineId) return false;
+  if (legacyTitles.has(title)) return true;
+  if (kind === "completed") return title.length > replied.length && title.endsWith(replied);
+  return outcomeTitles[kind] === title;
+}
 
 /**
  * Plain text on one line, cut at a word near `limit`. Callers pass words, not Markdown: the server
@@ -16,7 +42,7 @@ export function excerpt(text: string | undefined, limit = 180) {
   return `${cut.slice(0, space >= limit * 0.6 ? space : safeCut(cut, limit * 0.6)).replace(/[\s,;:.–·-]+$/, "")}…`;
 }
 
-/** A routine's name as people know it, without the "[bot:<id>] " owner tag Hermes keeps on it. */
+/** A routine's name as people know it, without the "[bot:<id>] " owner tag that routines the retired migrator imported (c33d1640, `bot-migrator.ts`) still carry. */
 export const withoutBotTag = (title: string) => title.replace(/^\[bot:[^\]\s]+\]\s*/, "");
 
 /** What happened, in one line: the reply, the decision needed, or why it stopped. */
@@ -24,7 +50,7 @@ export function eventHeadline(event: Pick<RuntimeEvent, "kind" | "title" | "body
   // Approval details can include commands and credentials, even in a custom title; they stay in the signed-in chat.
   if (event.kind === "approval") return "Needs your approval to continue.";
   const body = excerpt(event.body);
-  if (!generic.test(event.title)) {
+  if (!generic(event)) {
     const title = excerpt(withoutBotTag(event.title), 80);
     // A routine's name alone reads as success, so a failed or stopped run says so.
     if (event.routineId && event.kind === "failed")
@@ -52,12 +78,18 @@ export function notificationCopy(
   event: Pick<RuntimeEvent, "kind" | "title" | "body" | "routineId">,
   botName?: string,
 ) {
+  return { title: botName || fallbackName(event), body: eventHeadline(event) };
+}
+
+/** Who to name when the roster has no name for the assistant. */
+function fallbackName(event: Pick<RuntimeEvent, "kind" | "title" | "routineId">) {
   // An approval's own title could quote its command, so it never stands in for the assistant's name.
-  const fallback =
-    event.kind === "approval" || generic.test(event.title)
-      ? "Assistant"
-      : excerpt(withoutBotTag(event.title), 60);
-  return { title: botName || fallback, body: eventHeadline(event) };
+  if (event.kind === "approval") return "Assistant";
+  if (!generic(event)) return excerpt(withoutBotTag(event.title), 60);
+  // A reply's title names the assistant as it was called then.
+  return event.kind === "completed" && !legacyTitles.has(event.title)
+    ? excerpt(event.title.slice(0, -replied.length), 60)
+    : "Assistant";
 }
 
 /**

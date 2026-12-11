@@ -17,5 +17,5 @@
     "mac/README.md": 1050,
     "mac/Sandbox/README.md": 450
   },
-  "excluded": ["docs/HarnessAssessment.md", "ios/Parity.md"]
+  "excluded": ["docs/history/HarnessAssessment.md", "ios/Parity.md"]
 }

@@ -7,7 +7,7 @@ import { assertGroupChatAllowed } from "./credential-policy.js";
 import type { StoreDatabase } from "./store-database.js";
 
 /**
- * Native group chats: rooms of managed bots that WildBots runs itself, with no Hermes room behind them. People
+ * Native group chats: rooms of managed bots that WildBots runs itself. People
  * post; the bots they name answer one turn at a time, and a bot can name another to hand the discussion on.
  */
 export interface NativeGroupRoom {

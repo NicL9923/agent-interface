@@ -1,6 +1,6 @@
 import Foundation
 
-/// The model catalog for one profile or all harnesses, as `/api/models` reports it.
+/// The model catalog for one assistant or all harnesses, as `/api/models` reports it.
 struct ModelCatalog: Decodable, Sendable {
   var providers: [ModelProviderInfo]
   var harness: String? = nil

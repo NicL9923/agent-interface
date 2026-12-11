@@ -720,16 +720,7 @@ export interface RuntimeDiscovery {
 }
 export interface RuntimeStatus {
   connected: boolean;
-  code?:
-    | "not_configured"
-    | "invalid_config"
-    | "connecting"
-    | "unreachable"
-    | "unauthorized"
-    | "incompatible"
-    | "ready"
-    | "reconnecting"
-    | "closed";
+  code?: "not_configured" | "ready" | "closed";
   version?: string;
   detail?: string;
   address?: string;

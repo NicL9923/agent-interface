@@ -142,7 +142,7 @@ import XCTest
     let unmarked = Question(id: "gate", prompt: "Gate", options: ["A (Recommended)", "B (Recommended)"])
     let answers = QuestionAnswers(recommending: [pick, many, unmarked])
     XCTAssertTrue(answers.isSelected(0, pick))
-    XCTAssertEqual(answers.answer(pick), "Hay (Recommended)", "The answer is the raw option, which Hermes strips")
+    XCTAssertEqual(answers.answer(pick), "Hay (Recommended)", "The answer is the raw option, marker included")
     XCTAssertEqual(answers.answer(many), "", "Several picks are never made for the person")
     XCTAssertEqual(answers.answer(unmarked), "")
     XCTAssertEqual([pick.label(0), pick.label(1), many.label(0)], ["Hay", "Pellets", "Water"])
@@ -374,7 +374,7 @@ import XCTest
     /// Status for a POST of a message, and the receipt status a 200 carries.
     var sendStatus = 200
     var receipt = "accepted"
-    /// The receipt's `turn`, when the add-on reports one.
+    /// The receipt's `turn`, when the server reports one.
     var turn: String?
     /// The server's claim for the failed turn, as `retry` in the conversation.
     var claim: [String: Any]?
@@ -393,7 +393,7 @@ import XCTest
         // A stop phrase admitted nothing, so the failed turn stays failed.
         if box.receipt == "accepted" && box.turn != "none" { box.state = "thinking" }
         var receipt: [String: Any] = ["requestId": id, "status": box.receipt, "messageId": id]
-        if let turn = box.turn { receipt["turn"] = turn; if turn == "none" { receipt["message"] = "Hermes ended its voice chat." } }
+        if let turn = box.turn { receipt["turn"] = turn; if turn == "none" { receipt["message"] = "Voice chat ended." } }
         return .init(body: json(receipt))
       }
       if path.hasPrefix("/api/submissions/") {
@@ -491,12 +491,12 @@ import XCTest
     XCTAssertNil(value.retryOffer, "Working again, the turn offers no Retry")
   }
 
-  func testARetryHermesRefusedHidesRetryAndPutsTheMessageBackOnRequest() async throws {
+  func testARetryTheServerRefusedHidesRetryAndPutsTheMessageBackOnRequest() async throws {
     let box = Box(); failedTurn(box); box.receipt = "rejected"
     let (value, server) = try await store(box)
     await value.retry()
     XCTAssertNil(value.retryOffer, "The same ID would be refused again")
-    XCTAssertEqual(value.retryRefusal?.text, "The server didn't take the retry.")
+    XCTAssertEqual(value.retryRefusal?.text, "WildBots didn't take the retry.")
     XCTAssertEqual(value.draft.text, "Keep my words", "A refused retry never goes into the draft by itself")
     XCTAssertEqual(value.haptic?.kind, .failed)
     await value.retry()
@@ -516,12 +516,12 @@ import XCTest
   }
 
   func testARetryThatAdmittedNothingIsExplainedAsRefusedWithoutASentCue() async throws {
-    // A typed stop phrase ends Hermes's voice chat: accepted, but nothing reached the assistant.
+    // A typed stop phrase's receipt (`turn: none`, retired runtime only): accepted, but nothing reached the assistant.
     let box = Box(); failedTurn(box); box.turn = "none"
     let (value, _) = try await store(box)
     await value.retry()
-    XCTAssertNil(value.retryOffer, "Hermes answers that ID the same way again")
-    XCTAssertEqual(value.retryRefusal?.text, "The server didn't take the retry. Hermes ended its voice chat.")
+    XCTAssertNil(value.retryOffer, "The server answers that ID the same way again")
+    XCTAssertEqual(value.retryRefusal?.text, "WildBots didn't take the retry. Voice chat ended.")
     XCTAssertNil(value.haptic, "Nothing was sent, and nothing failed either")
     // Every other turn an accepted retry reports is a retry that went through.
     for turn in [nil, "started", "queued", "joined", "unknown"] {
@@ -538,7 +538,7 @@ import XCTest
     box.claim = ["requestId": RetryTurn.requestId(botId: "bot", retryOf: "p", runId: "run-1"), "status": "accepted",
       "turn": "none", "retryOf": "p"]
     let (value, _) = try await store(box)
-    XCTAssertEqual(value.retryRefusal?.text, "The server didn't take the retry.")
+    XCTAssertEqual(value.retryRefusal?.text, "WildBots didn't take the retry.")
     box.lock.withLock { box.claim?["turn"] = "started" }
     await value.refreshConversation()
     XCTAssertNil(value.retryRefusal, "An accepted claim whose turn started is no refusal")
@@ -547,10 +547,10 @@ import XCTest
   func testTheServersRefusedClaimExplainsItselfAfterAReload() async throws {
     let box = Box(); failedTurn(box)
     box.claim = ["requestId": RetryTurn.requestId(botId: "bot", retryOf: "p", runId: "run-1"), "status": "interrupted",
-      "message": "Hermes stopped.", "retryOf": "p"]
+      "message": "The assistant stopped.", "retryOf": "p"]
     let (value, _) = try await store(box)
     XCTAssertNil(value.retryOffer)
-    XCTAssertEqual(value.retryRefusal?.text, "The server didn't take the retry. Hermes stopped.")
+    XCTAssertEqual(value.retryRefusal?.text, "WildBots didn't take the retry. The assistant stopped.")
     value.editComposer { $0.text = "  " }
     value.putRetriedMessageInDraft(try XCTUnwrap(value.retryRefusal?.message))
     XCTAssertEqual(value.draft.text, "Is the gate closed?", "A blank draft takes the message as it is")
@@ -575,7 +575,7 @@ import XCTest
     let id = RetryTurn.requestId(botId: "bot", retryOf: "p", runId: "run-1")
     await value.retry()
     XCTAssertEqual(value.retryOffer?.checking, true)
-    XCTAssertEqual(value.retryOffer?.enabled, true, "Hermes can look the request up, so Retry may send it again")
+    XCTAssertEqual(value.retryOffer?.enabled, true, "The server can look the request up, so Retry may send it again")
     try await until { self.checks(server, id) >= 2 }
     box.lock.withLock { box.sendStatus = 200; box.receipt = "uncertain" }
     await value.retry()

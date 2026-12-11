@@ -426,10 +426,10 @@ final class AppStore: NSObject, ASWebAuthenticationPresentationContextProviding 
   @ObservationIgnored var announce: (String) -> Void = { AccessibilityNotification.Announcement($0).post() }
   /// When the roster first came back stale since the last fresh one; see `AppStore.rosterCarry`.
   @ObservationIgnored var staleRosterSince: ContinuousClock.Instant?
-  /// The roster applied last came from the server's cache: the runtime was down, or its roster read failed and
-  /// rows are marked `disconnected`. Such a roster can be stale either way, so nothing is removed for it.
+  /// The roster applied last was unconfirmed (`servedFromCache`): the runtime was not connected, or rows are
+  /// marked `disconnected`. Nothing is removed for such a roster.
   @ObservationIgnored var rosterFromCache = false
-  /// Assistants a cached roster left out, with the row each had last. Home lists what the server lists,
+  /// Assistants an unconfirmed roster left out, with the row each had last. Home lists what the server lists,
   /// but only a connected roster that also leaves one out says it left; until then its chat stays open
   /// on this row and nothing of it is cleared.
   var unconfirmedDepartures: [String: Bot] = [:]
@@ -632,13 +632,13 @@ final class AppStore: NSObject, ASWebAuthenticationPresentationContextProviding 
   /// instead of an error banner. Opening the list again retries, as on the web.
   var earlierFilesFailure: String?
   var loadingEarlier = false
-  /// The open assistant. One a cached roster left out keeps its last row, so its chat stays on screen.
+  /// The open assistant. One an unconfirmed roster left out keeps its last row, so its chat stays on screen.
   var bot: Bot? { selectedBotId.flatMap(knownBot) }
-  /// An assistant this person may still have: one the roster lists, or one only a cached roster left out,
+  /// An assistant this person may still have: one the roster lists, or one only an unconfirmed roster left out,
   /// on its last row. Nothing of the second is erased, cancelled or revoked until a connected roster
   /// leaves it out too.
   func knownBot(_ id: String) -> Bot? { bootstrap?.bots.first { $0.id == id } ?? unconfirmedDepartures[id] }
-  /// The roster, then the assistants a cached roster left out.
+  /// The roster, then the assistants an unconfirmed roster left out.
   var knownBots: [Bot] {
     let listed = bootstrap?.bots ?? []
     let ids = Set(listed.map(\.id))

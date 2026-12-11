@@ -38,8 +38,7 @@ jobs:
           key: derived-data-ui-${{ steps.xcode.outputs.version }}-${{ hashFiles('ios/**') }}
           restore-keys: derived-data-ui-${{ steps.xcode.outputs.version }}-
       - name: Run native UI tests
-        # Ad hoc simulator signing, as in .agents/tools/validate-ios.sh. LiveConnectionTests
-        # compiles out without LIVE_HERMES_UI_TESTS, so it needs no exclusion here. The
+        # Ad hoc simulator signing, as in .agents/tools/validate-ios.sh. The
         # screenshot tour skips itself unless asked for evidence, and is excluded to say so.
         # A manual run can name just the tests it needs, so checking one fix takes minutes:
         #   gh workflow run "iOS UI tests" --ref BRANCH -f only=VaultFlowTests,DailyFlowTests/testSearchOpensTheMatchingReply

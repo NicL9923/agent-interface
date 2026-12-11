@@ -237,10 +237,10 @@ import XCTest
     let server = FakeServer { _ in .init(body: Self.bootstrap(bots: [])) }
     let value = store(server)
     defer { clean(server, value) }
-    value.report(APIError(message: "Hermes did not accept this message.", status: 400))
+    value.report(APIError(message: "The server did not accept this message.", status: 400))
     XCTAssertNil(value.connectionError)
     await value.refreshBootstrap()
-    XCTAssertEqual(value.error, "Hermes did not accept this message.")
+    XCTAssertEqual(value.error, "The server did not accept this message.")
   }
 
   func testAConversationErrorClearsOnTheNextConversationRead() async throws {

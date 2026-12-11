@@ -389,7 +389,7 @@ export const Composer = memo(function Composer({
       hasContent: Boolean(draft.text.trim() || draft.attachments.length),
       textTooLong: draft.text.length > MAX_MESSAGE_TEXT,
       attachments: draft.attachments,
-      // The transcript shows a message on its way, so the composer reads empty until Hermes answers.
+      // The transcript shows a message on its way, so the composer reads empty until the server answers.
       // The draft itself keeps the message until then, and is read-only so it stays the sent copy.
       handedOff: sendingDraft(draft, pending, sending),
     }),

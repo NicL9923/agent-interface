@@ -1,9 +1,8 @@
 import { capabilitiesFixture } from "./helpers/runtime-fixtures.js";
-import { cpuMs } from "./helpers/cpu-time.js";
 import { afterEach, expect, it } from "vitest";
 import { Store } from "../src/server/store.js";
 import { defaultPreferences, type ToolCall } from "../src/shared/types.js";
-import { receipt, routineResultLabel, snippetParts } from "../src/shared/discovery.js";
+import { receipt, routineResultLabel } from "../src/shared/discovery.js";
 import { inQuietHours, BackgroundWorker } from "../src/server/notifications.js";
 import { loadConfig } from "../src/server/config.js";
 import { fakeRuntime } from "./helpers/server.js";
@@ -314,42 +313,10 @@ it("does not lose an accessible update when another member’s bot is revoked fr
   expect(store.notifications.outbox()).toHaveLength(0);
 });
 
-it("labels familiar routine results and keeps unfamiliar Hermes outcomes visible", () => {
+it("labels familiar routine results and keeps unfamiliar outcomes visible", () => {
   expect(routineResultLabel("delivery_failed")).toBe("Delivery failed");
   expect(routineResultLabel("ok")).toBe("Succeeded");
   expect(routineResultLabel("error")).toBe("Failed");
   expect(routineResultLabel("waiting_for_device")).toBe("waiting_for_device");
   expect(routineResultLabel("__proto__")).toBe("__proto__");
-});
-it("marks search matches in the plain snippet the server sends", () => {
-  expect(snippetParts("the >>>grocery<<< store")).toEqual([
-    { text: "the ", match: false },
-    { text: "grocery", match: true },
-    { text: " store", match: false },
-  ]);
-  expect(
-    snippetParts(">>>Grocery<<< Demo, then x > y")
-      .map((part) => part.text)
-      .join(""),
-  ).toBe("Grocery Demo, then x > y");
-  // Markers count only as an opening then a closing pair; a stray one stays as written.
-  expect(snippetParts("Use <<< before >>>query<<< and >>>tail")).toEqual([
-    { text: "Use <<< before ", match: false },
-    { text: "query", match: true },
-    { text: " and >>>tail", match: false },
-  ]);
-  expect(
-    snippetParts("a".repeat(300) + ">>>hidden tail<<<")
-      .at(-1)!
-      .text.endsWith("…"),
-  ).toBe(true);
-  const long = snippetParts("word ".repeat(100), 40);
-  expect(long.map((part) => part.text).join("").length).toBeLessThanOrEqual(41);
-  // The parts come from the first 1,200 characters only, so 100,000 cost what 1,200 do. A ratio, not a number of milliseconds, so a slow machine leaves it alone.
-  // One call is too short to measure, so each run makes 500, and half a millisecond of slack covers the clock's grain.
-  const hostile = ">>>".repeat(50_000) + "\\".repeat(50_000);
-  const parts = (text: string) => () => {
-    for (let n = 0; n < 500; n++) snippetParts(text);
-  };
-  expect(cpuMs(parts(hostile))).toBeLessThan(cpuMs(parts(hostile.slice(0, 1200))) * 4 + 0.5);
 });

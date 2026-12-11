@@ -385,7 +385,7 @@ function cheer(pose: Pose, u: number, side: number) {
   pose.ticks = u < 1.1 ? 0 : popIn((u - 1.1) / 0.3);
 }
 
-/** A small tool the avatar holds while Hermes runs a recognizable kind of tool. */
+/** A small tool the avatar holds while the assistant runs a recognizable kind of tool. */
 export type AvatarProp = "search" | "computer" | "read" | "write";
 const propTools: [AvatarProp, RegExp][] = [
   ["search", /search|find|grep|lookup|fetch|extract|browse|browser|navigate|crawl|scrape|vision/],
@@ -393,7 +393,7 @@ const propTools: [AvatarProp, RegExp][] = [
   ["read", /read|view|skill|open|load|list/],
   ["write", /write|patch|edit|create|save|update|note|todo|memory|remind|draft|generate/],
 ];
-/** Picks a prop from a Hermes tool name; unknown tools keep the plain working motion. */
+/** Picks a prop from the harness's tool name; unknown tools keep the plain working motion. */
 export function avatarProp(tool?: string): AvatarProp | undefined {
   const name = tool?.toLowerCase();
   return name ? propTools.find(([, pattern]) => pattern.test(name))?.[0] : undefined;

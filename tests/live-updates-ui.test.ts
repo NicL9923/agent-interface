@@ -269,12 +269,12 @@ describe("live updates and the connection notice", () => {
     expect(notice()).toEqual(["Live updates are delayed"]);
   });
 
-  it("reloads and rebinds the open chat when bootstrap names a new canonical session, which Hermes announces only on the roster", async () => {
+  it("reloads and rebinds the open chat when bootstrap names a new canonical session, which the server announces only on the roster", async () => {
     boot = { ...boot, bots: [{ ...boot.bots[0], sessionId: "session-one" }, boot.bots[1]] };
     await live();
     expect(container.textContent).toContain("Existing canonical answer");
     const first = chat();
-    // Another device starts a new session. Hermes tells roster watchers, not chat watchers.
+    // Another device starts a new session. The server tells roster watchers, not chat watchers.
     conversation = {
       ...conversation,
       sessionId: "session-two",
@@ -359,7 +359,7 @@ describe("live updates and the connection notice", () => {
     await live();
     const serve = vi.mocked(api).getMockImplementation()!;
     vi.mocked(api).mockImplementation(async <T>(path: string, ...rest: unknown[]) => {
-      if (path.startsWith("/bots/shared/conversation?")) throw new Error("Hermes is restarting.");
+      if (path.startsWith("/bots/shared/conversation?")) throw new Error("Server restarting.");
       return (serve as (path: string, ...rest: unknown[]) => Promise<T>)(path, ...rest);
     });
     const failed = reads((path) => path.startsWith("/bots/shared/conversation?"));
@@ -381,7 +381,7 @@ describe("live updates and the connection notice", () => {
     await live();
     const healthy = boot;
     const cut = household();
-    boot = { ...boot, connection: { connected: false, code: "unreachable" } };
+    boot = { ...boot, connection: { connected: false, code: "closed" } };
     await act(async () => cut.drop());
     await act(async () => window.dispatchEvent(new Event("online")));
     await pinging(13_000, cut);
@@ -393,7 +393,7 @@ describe("live updates and the connection notice", () => {
     await pinging(7_000, back);
     expect(notice()).toEqual(["Your assistants aren't answering"]);
     await advance(100);
-    // One roster notice proves the stream and brings a bootstrap that finds Hermes connected.
+    // One roster notice proves the stream and brings a bootstrap that finds the server connected.
     boot = healthy;
     await act(async () => back.emit("roster", "roster"));
     await advance(20);
@@ -480,7 +480,7 @@ describe("live updates and the connection notice", () => {
     const failReads = () => {
       const serve = vi.mocked(api).getMockImplementation()!;
       vi.mocked(api).mockImplementation(async <T>(path: string, ...rest: unknown[]) => {
-        if (path.startsWith("/bots/shared/conversation?")) throw new Error("Hermes is restarting.");
+        if (path.startsWith("/bots/shared/conversation?")) throw new Error("Server restarting.");
         return (serve as (path: string, ...rest: unknown[]) => Promise<T>)(path, ...rest);
       });
       return () => vi.mocked(api).mockImplementation(serve);
@@ -568,7 +568,7 @@ describe("live updates and the connection notice", () => {
       supported: false,
       canSend: false,
       rooms: [],
-      reason: "This Hermes version does not expose hosted group chats.",
+      reason: "This server version does not expose hosted group chats.",
     };
     await live();
     const catalogReads = () => reads((path) => path === "/groups");

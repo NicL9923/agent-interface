@@ -154,7 +154,7 @@ describe("a turn event and the sent echo", () => {
     draft: null,
     readPosition: null,
   });
-  it("replaces the echo with Hermes's copy, once, even before the send's receipt", () => {
+  it("replaces the echo with the server's copy, once, even before the send's receipt", () => {
     const before = read();
     const echoes = nextEchoes([], {
       pending,
@@ -169,7 +169,7 @@ describe("a turn event and the sent echo", () => {
       "a2",
       "req-3",
     ]);
-    // The new run's first turn event carries the prompt as Hermes saved it, named by the request's ID.
+    // The new run's first turn event carries the prompt as the server saved it, named by the request's ID.
     const after = withTurn(
       before,
       turn("b:1:6", [{ ...message("req-3", "user", "And the gate?"), sender }], {

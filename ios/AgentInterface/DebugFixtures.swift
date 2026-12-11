@@ -5,7 +5,7 @@
   import UserNotifications
 
   /// UI test transport only. Shipping Release builds contain no fixture transport.
-  /// Simulator results validate native interaction, not Hermes or APNs execution.
+  /// Simulator results validate native interaction, not the server's harnesses or APNs execution.
   @MainActor enum DebugFixtures {
     /// Direct simulator captures can open a settings page without XCTest navigation.
     static var captureSettingsTab: String? {
@@ -159,7 +159,7 @@
           ]
         }
         if environment["AGENT_INTERFACE_UI_UNKNOWN_SENDER"] == "1" {
-          // A message a native Hermes client wrote carries no sender; this person's own sends name them.
+          // A row saved without a sender, as the retired runtime saved some; this person's own sends name them.
           FixtureProtocol.messages = [
             ["id": "unknown-native", "role": "user", "text": "Fixture note from a native client"],
             ["id": "unknown-native-reply", "role": "assistant", "text": "Noted the native note."],
@@ -179,7 +179,7 @@
              "payload": ["text": "Brisket, if the smoker is free.", "thread_id": "thread-1", "member_id": "kitchen"]],
           ]
           if environment["AGENT_INTERFACE_UI_GROUP_WORKING"] == "1" {
-            // A routine's post, as Hermes writes one for `deliver: room:<id>`.
+            // A routine's post, as the server writes one for `deliver: room:<id>`.
             FixtureProtocol.groupEvents.append(["event_id": "cron-post:1", "seq": 3, "kind": "message.user", "created_at": 1_790_000_120,
               "actor": ["kind": "user", "id": "cron:fixture-job", "display_name": "[bot:ranch] Morning brief"],
               "payload": ["text": "Fixture routine post: the smoker is free Sunday.", "thread_id": "cron-1"]])
@@ -264,6 +264,8 @@
         if environment["AGENT_INTERFACE_UI_BUBBLE_REVIEW"] == "1" { FixtureProtocol.messages = TranscriptFixtures.bubbleReview }
         // The same chat, then a reply that streams over the chat's event stream and is saved.
         if environment["AGENT_INTERFACE_UI_STREAM_SETTLE"] == "1" { FixtureProtocol.messages = TranscriptFixtures.bubbleReview + [TranscriptFixtures.streamAsk] }
+        // "short": only the question, so the chat fits on screen, then a reply taller than the screen.
+        if environment["AGENT_INTERFACE_UI_STREAM_SETTLE"] == "short" { FixtureProtocol.messages = [TranscriptFixtures.streamAsk] }
         if environment["AGENT_INTERFACE_UI_RETRY"] != nil { FixtureProtocol.messages = TranscriptFixtures.failed }
         if let presentation = environment["AGENT_INTERFACE_UI_LONG_TOOL"] {
           FixtureProtocol.preferences["presentation"] = presentation
@@ -418,7 +420,7 @@
       if !terminalConfirmed && ProcessInfo.processInfo.environment["AGENT_INTERFACE_UI_TERMINAL_CONFIRMED"] != "1" { status["confirmationRequired"] = true }
       return status
     }
-    /// Room settings, from Hermes versions that have them: on with AGENT_INTERFACE_UI_GROUP=1.
+    /// Room settings, which the server always sends: on with AGENT_INTERFACE_UI_GROUP=1.
     nonisolated(unsafe) static var groupContext: [String: Any]? = ProcessInfo.processInfo.environment["AGENT_INTERFACE_UI_GROUP"] == "1"
       ? ["purpose": "", "notes": "", "routing": "everyone", "lead_member_id": ""] : nil
     static var groupState: [String: Any] {
@@ -566,16 +568,16 @@
       Self.lock.lock()
       defer { Self.lock.unlock() }
       let path = request.url!.path
-      // A send that Hermes never answers, so the message stays on its way.
+      // A send that the server never answers, so the message stays on its way.
       if ProcessInfo.processInfo.environment["AGENT_INTERFACE_UI_SEND_HOLD"] == "1", request.httpMethod == "POST", path.hasSuffix("/messages") { return }
       // A connection lost on cue; see `UIConnectionLoss`.
       switch UIConnectionLoss.now {
       case .app?, .offline?:
         client?.urlProtocol(self, didFailWithError: URLError(UIConnectionLoss.now == .offline ? .notConnectedToInternet : .cannotConnectToHost)); return
-      case .chat?, .hermes?:
+      case .chat?, .runtime?:
         guard path.hasSuffix("/conversation") else { break }
-        // What the server answers when one Hermes call times out, or Hermes is gone.
-        let data = try! JSONSerialization.data(withJSONObject: ["error": "Hermes timed out. Try again.", "code": "unreachable"])
+        // What the server answers when a runtime call fails: a 502 with its generic message.
+        let data = try! JSONSerialization.data(withJSONObject: ["error": "The operation could not be completed"])
         client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: 502, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: data); client?.urlProtocolDidFinishLoading(self); return
       default: break
@@ -603,6 +605,13 @@
         client?.urlProtocol(self, didLoad: data); client?.urlProtocolDidFinishLoading(self); return
       }
       let method = request.httpMethod ?? "GET"
+      // A chat on screen reports presence: its parked conversation reads go on.
+      if Self.conversationDelay != nil, method == "PUT", path.hasPrefix("/api/bots/"), path.hasSuffix("/presence") {
+        let botId = path.components(separatedBy: "/")[3]
+        Self.openedChats.insert(botId)
+        for read in Self.parkedReads where read.botId == botId { read.answer(after: Self.conversationDelay ?? 0) }
+        Self.parkedReads.removeAll { $0.botId == botId }
+      }
       var object: Any = ["ok": true]
       var status = 200
       let body: [String: Any]
@@ -654,7 +663,7 @@
         respond(raw: Data("event: groups\ndata: groups\n\n".utf8), type: "text/event-stream")
         return
       }
-      if ProcessInfo.processInfo.environment["AGENT_INTERFACE_UI_STREAM_SETTLE"] == "1", path.hasPrefix("/api/bots/"), path.hasSuffix("/events") {
+      if ProcessInfo.processInfo.environment["AGENT_INTERFACE_UI_STREAM_SETTLE"] != nil, path.hasPrefix("/api/bots/"), path.hasSuffix("/events") {
         streamReplyThenSave(started: Self.streamStarted)
         Self.streamStarted = true
         return
@@ -699,7 +708,7 @@
         let saved: [[String: Any]] = [["id":"history-saved","role":"assistant","text":"Fixture saved reply: brisket on Sunday."]]
         if ProcessInfo.processInfo.environment["AGENT_INTERFACE_UI_MISSING_SEARCH_TARGET"] == "1",
           URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems?.contains(where: { $0.name == "messageId" }) == true {
-          status = 404; object = ["error":"The original message is no longer available in Hermes."]
+          status = 404; object = ["error":"The original message is no longer available."]
         } else {
           object = ["botId":"ranch","sessionId":"history-1","offset":0,"hasMore":false,"messages":lead + filler + saved]
         }
@@ -732,12 +741,12 @@
             uniqueKeysWithValues: CapabilityKey.allCases.map { ($0.rawValue, ["supported": true]) }),
         ]
         if ProcessInfo.processInfo.environment["AGENT_INTERFACE_UI_CAPTURE_SURVIVAL"] == "share-offline", var bootstrap = object as? [String: Any] {
-          bootstrap["connection"] = ["connected": false, "code": "unreachable"]
+          bootstrap["connection"] = ["connected": false, "code": "closed"]
           object = bootstrap
         }
         if ProcessInfo.processInfo.environment["AGENT_INTERFACE_UI_LIVE_VOICE"] == "off", var bootstrap = object as? [String: Any],
           var capabilities = bootstrap["capabilities"] as? [String: Any] {
-          capabilities["liveVoice"] = ["supported": false, "reason": "Enable the wildbots-voice plugin in Hermes."]
+          capabilities["liveVoice"] = ["supported": false, "reason": "Configure OPENAI_API_KEY or XAI_API_KEY for live voice."]
           bootstrap["capabilities"] = capabilities; object = bootstrap
         }
         if Self.designFixture?["approvalSupported"] as? Bool == false {
@@ -749,7 +758,7 @@
         if Self.designFixture?["retrySupported"] as? Bool == false {
           var bootstrap = object as! [String: Any]
           var capabilities = bootstrap["capabilities"] as! [String: Any]
-          capabilities["idempotency"] = ["supported": false, "reason": "This Hermes connection cannot look up requests."]
+          capabilities["idempotency"] = ["supported": false, "reason": "This connection cannot look up requests."]
           bootstrap["capabilities"] = capabilities; object = bootstrap
         }
         if Self.designFixture?["settingsSupported"] as? Bool == false {
@@ -777,24 +786,29 @@
         if ProcessInfo.processInfo.environment["AGENT_INTERFACE_UI_APP_UPDATE"] == "1" {
           object = (object as! [String: Any]).merging(["nativeApp": ["latestBuild": 999, "updateUrl": "https://testflight.apple.com/join/FIXTURE"]]) { $1 }
         }
-        if UIConnectionLoss.now == .hermes, var bootstrap = object as? [String: Any] {
-          bootstrap["connection"] = ["connected": false, "code": "unreachable", "address": "ws://hermes.fixture.invalid:8642", "detail": "Fixture: Hermes stopped answering."]
+        if UIConnectionLoss.now == .runtime, var bootstrap = object as? [String: Any] {
+          bootstrap["connection"] = ["connected": false, "code": "closed"]
           object = bootstrap
         }
         if ProcessInfo.processInfo.environment["AGENT_INTERFACE_UI_OUTAGE"] == "1" {
           status = 503; object = ["error": "Fixture: the app server is unreachable"]
         } else if ProcessInfo.processInfo.environment["AGENT_INTERFACE_UI_DISCONNECTED"] == "1" {
-          // A fresh installation whose Hermes connection was never set up.
-          object = (object as! [String: Any]).merging(["bots": [], "connection": ["connected": false, "code": "not_configured", "detail": "Fixture: Hermes is not configured."]]) { $1 }
+          // A fresh installation with no harness set up (`not_configured`).
+          object = (object as! [String: Any]).merging(["bots": [], "connection": ["connected": false, "code": "not_configured", "detail": "Fixture: no assistant harness is set up."]]) { $1 }
         }
       } else if path.hasSuffix("/conversation") {
-        if let delayMs = Double(ProcessInfo.processInfo.environment["AGENT_INTERFACE_UI_CONVERSATION_DELAY_MS"] ?? ""), delayMs > 0 {
-          Self.lock.unlock(); Thread.sleep(forTimeInterval: delayMs / 1000); Self.lock.lock()
+        if let delay = Self.conversationDelay, Self.delayedReads.remove(ObjectIdentifier(self)) == nil {
+          // Each read is answered after the delay, and a read of a chat not on screen yet, as Home's
+          // read-ahead is, only once it shows, so a slow host's tap still finds the chat uncached. Reads
+          // wait without blocking the one thread the fixture's reads share.
+          let read = Parked(read: self, runLoop: CFRunLoopGetCurrent(), botId: path.components(separatedBy: "/")[3])
+          if Self.openedChats.contains(read.botId) { read.answer(after: delay) } else { Self.parkedReads.append(read) }
+          return
         }
         object = [
           "botId": path.components(separatedBy: "/")[3], "messages": Self.messages,
           // The streamed reply's run stays active until its saved copy lands, so the live reply applies.
-          "activity": ProcessInfo.processInfo.environment["AGENT_INTERFACE_UI_STREAM_SETTLE"] == "1" && !Self.streamSaved
+          "activity": ProcessInfo.processInfo.environment["AGENT_INTERFACE_UI_STREAM_SETTLE"] != nil && !Self.streamSaved
             ? ["state": "thinking", "runId": "stream-run"] : ["state": "idle"],
           "approvals": [], "files": [], "attention": [],
           "draft": Self.draft, "readPosition": Self.readPosition,
@@ -991,7 +1005,7 @@
       } else if path.hasSuffix("/memory") || path.hasSuffix("/memory/memory") {
         if method == "PATCH" { Self.memoryEntries = (body["entries"] as? [[String: Any]] ?? []).enumerated().map { index, entry in var entry = entry; if entry["id"] == nil { entry["id"] = "m-new-\(index)" }; return entry } }
         if method == "DELETE" { Self.memoryEntries.removeAll { $0["id"] as? String == body["entryId"] as? String } }
-        object = ["botId": "ranch", "profile": "default", "scope": "profile", "owner": "Hermes", "documents": [["target": "memory", "label": "Memory", "revision": "fixture-revision", "enabled": true, "entries": Self.memoryEntries, "charLimit": 2200, "charCount": 42]], "notice": "Explicit simulator fixture. Saved edits refresh at the next safe turn boundary without changing chat history."]
+        object = ["botId": "ranch", "profile": "default", "scope": "profile", "owner": "WildBots", "documents": [["target": "memory", "label": "Memory", "revision": "fixture-revision", "enabled": true, "entries": Self.memoryEntries, "charLimit": 2200, "charCount": 42]], "notice": "Explicit simulator fixture. Saved edits refresh at the next safe turn boundary without changing chat history."]
       } else if path.contains("/cards/") && path.hasSuffix("/state") {
         if method == "PUT" { Self.cardState = body }
         object = Self.cardState
@@ -1011,15 +1025,15 @@
         object = ["botId": "ranch", "schedule": body["schedule"] ?? "0 7 * * *", "timezone": "America/Chicago", "nextRuns": ["2026-10-02T12:00:00Z", "2026-10-03T12:00:00Z", "2026-10-04T12:00:00Z"], "kind": "cron"]
       } else if path == "/api/integrations" {
         object = ["profile": "ranch", "canManage": true, "connections": [
-          ["id": "workspace", "name": "Google Workspace", "category": "productivity", "owner": "Hermes", "profile": "ranch", "account": "test@localhost.invalid", "status": Self.integrationDisconnected ? "not_connected" : Self.integrationChecked ? "connected" : "configured", "detail": "Explicit simulator fixture. Credentials are configured; permissions are checked separately.", "permissions": [["id": "drive", "name": "Drive", "granted": NSNull()]], "actions": ["connect": true, "check": true, "disconnect": !Self.integrationDisconnected], "setup": [], "capabilities": [], "botIds": ["ranch"]],
-          ["id": "github", "name": "GitHub", "category": "development", "owner": "Hermes", "profile": "ranch", "status": "expired", "detail": "This fixture account needs to sign in again.", "permissions": [], "actions": ["connect": true, "check": true, "disconnect": false], "setup": [], "capabilities": [], "botIds": ["ranch"]]
+          ["id": "workspace", "name": "Google Workspace", "category": "productivity", "owner": "WildBots", "profile": "ranch", "account": "test@localhost.invalid", "status": Self.integrationDisconnected ? "not_connected" : Self.integrationChecked ? "connected" : "configured", "detail": "Explicit simulator fixture. Credentials are configured; permissions are checked separately.", "permissions": [["id": "drive", "name": "Drive", "granted": NSNull()]], "actions": ["connect": true, "check": true, "disconnect": !Self.integrationDisconnected], "setup": [], "capabilities": [], "botIds": ["ranch"]],
+          ["id": "github", "name": "GitHub", "category": "development", "owner": "WildBots", "profile": "ranch", "status": "expired", "detail": "This fixture account needs to sign in again.", "permissions": [], "actions": ["connect": true, "check": true, "disconnect": false], "setup": [], "capabilities": [], "botIds": ["ranch"]]
         ]]
       } else if path.hasPrefix("/api/integrations/") && path.hasSuffix("/disconnect") {
         Self.integrationDisconnected = true
         object = ["kind": "instructions", "status": "approved", "message": "Removed this profile's local Google grant."]
       } else if path.hasPrefix("/api/integrations/") && path.hasSuffix("/check") {
         Self.integrationChecked = true
-        object = ["id": "workspace", "name": "Google Workspace", "category": "productivity", "owner": "Hermes", "profile": "ranch", "status": "connected", "detail": "Fixture check passed.", "permissions": [], "actions": ["connect": true, "check": true, "disconnect": false], "setup": [], "capabilities": [], "botIds": ["ranch"]]
+        object = ["id": "workspace", "name": "Google Workspace", "category": "productivity", "owner": "WildBots", "profile": "ranch", "status": "connected", "detail": "Fixture check passed.", "permissions": [], "actions": ["connect": true, "check": true, "disconnect": false], "setup": [], "capabilities": [], "botIds": ["ranch"]]
       } else if path == "/api/computer" {
         let unavailable = ProcessInfo.processInfo.environment["AGENT_INTERFACE_UI_COMPUTER_UNAVAILABLE"] == "1"
         object = ["available": !unavailable, "running": !unavailable, "browserReady": !unavailable, "label": "Fixture host",
@@ -1050,7 +1064,7 @@
       } else if path.contains("/computer-handoffs/"), method == "POST" {
         object = ["status": Self.handoffOpen ? "ok" : "expired"]; Self.handoffOpen = false
       } else if path == "/api/computer/control", method == "POST" {
-        // Handing back answers an open handoff, as the add-on's lease watcher does.
+        // Handing back answers an open handoff, as the server does.
         if body["action"] as? String == "release" { Self.handoffOpen = false }
         Self.computerControl = body["action"] as? String == "take" ? ["kind": "human", "name": "Local test member", "mine": true] : ["kind": "idle"]
         object = ["available": true, "running": true, "browserReady": true, "label": "Fixture host", "reason": NSNull(),
@@ -1066,7 +1080,7 @@
       } else if path.hasSuffix("/messages"), let retryOf = body["retryOf"] as? String {
         // A retry repeats the person's message and, this time, the assistant answers. The draft stays.
         let id = body["requestId"] as? String ?? UUID().uuidString
-        // "refused": Hermes refuses the retry, which the conversation then records as its claim.
+        // "refused": the server refuses the retry, which the conversation then records as its claim.
         if ProcessInfo.processInfo.environment["AGENT_INTERFACE_UI_RETRY"] == "refused" || Self.designFixture?["retryMode"] as? String == "refused" {
           let receipt: [String: Any] = ["requestId": id, "status": "rejected", "message": "The gate service is offline."]
           Self.retryClaim = receipt.merging(["retryOf": retryOf]) { $1 }
@@ -1085,9 +1099,9 @@
         }
       } else if path.hasSuffix("/messages") {
         let id = body["requestId"] as? String ?? UUID().uuidString
-        // A typed stop phrase that ended Hermes's voice chat: accepted, but nothing was admitted or saved.
+        // `turn: none`, as the retired runtime answered a typed stop phrase: accepted, but nothing was admitted or saved.
         if ProcessInfo.processInfo.environment["AGENT_INTERFACE_UI_STOP_PHRASE"] == "1" {
-          let receipt: [String: Any] = ["requestId": id, "status": "accepted", "turn": "none", "message": "Hermes ended its voice chat. Nothing was sent to the assistant."]
+          let receipt: [String: Any] = ["requestId": id, "status": "accepted", "turn": "none", "message": "Voice chat ended. Nothing was sent to the assistant."]
           Self.receipts[id] = receipt
           object = receipt
         } else {
@@ -1139,7 +1153,7 @@
           status = 503
           object = ["error": "Catalog unavailable for this test"]
         } else if method == "GET" {
-          // With the automation fixture, one catalog skill is also Hermes's installed ranch/fences skill.
+          // With the automation fixture, one catalog skill is also the assistant's installed ranch/fences skill.
           object = path.hasSuffix("/skills") && ProcessInfo.processInfo.environment["AGENT_INTERFACE_UI_AUTOMATION"] == "1"
             ? Self.items + [["id": "ranch/fences", "name": "ranch/fences", "description": "Fixture pasture inspection instructions", "enabled": true]]
             : Self.items
@@ -1444,7 +1458,7 @@
       client?.urlProtocol(self, didLoad: data)
       client?.urlProtocolDidFinishLoading(self)
     }
-    /// Design-only Memory transport. Mutations use the same whole-document revision contract as Hermes.
+    /// Design-only Memory transport. Mutations use the same whole-document revision contract as the server.
     /// Called under the fixture lock; the legacy experience fixture remains separate.
     private static func memoryResponse(path: String, method: String, body: [String: Any]) -> (status: Int, object: [String: Any]) {
       let fixture = designFixture!, mode = fixture["mode"] as? String ?? "loaded"
@@ -1498,6 +1512,27 @@
       return (200, designMemory!)
     }
     nonisolated(unsafe) static var streamStarted = false
+    /// `AGENT_INTERFACE_UI_CONVERSATION_DELAY_MS`: how long each conversation read waits, in seconds.
+    static let conversationDelay = Double(ProcessInfo.processInfo.environment["AGENT_INTERFACE_UI_CONVERSATION_DELAY_MS"] ?? "")
+      .flatMap { $0 > 0 ? $0 / 1000 : nil }
+    /// The chats that have been on screen (reported presence); the conversation reads waiting for that;
+    /// and the reads whose wait is over, which load at once when started again.
+    nonisolated(unsafe) static var openedChats: Set<String> = []
+    nonisolated(unsafe) static var parkedReads: [Parked] = []
+    nonisolated(unsafe) static var delayedReads: Set<ObjectIdentifier> = []
+    /// A conversation read waiting to be answered, with the run loop that started it, which the URL
+    /// loading client must be called on.
+    struct Parked: @unchecked Sendable {
+      let read: FixtureProtocol, runLoop: CFRunLoop, botId: String
+      /// Starts the read again on its own run loop after `delay`, when it loads at once. Call under `lock`.
+      func answer(after delay: Double) {
+        FixtureProtocol.delayedReads.insert(ObjectIdentifier(read))
+        DispatchQueue.global().asyncAfter(deadline: .now() + delay) {
+          CFRunLoopPerformBlock(runLoop, CFRunLoopMode.commonModes.rawValue) { read.startLoading() }
+          CFRunLoopWakeUp(runLoop)
+        }
+      }
+    }
     /// The chat's event stream open now, and the run loop that started loading it, which the URL loading
     /// client must be called on. The app may reopen its stream, so each chunk goes to the newest one.
     nonisolated(unsafe) static weak var liveStream: FixtureProtocol?
@@ -1511,7 +1546,10 @@
       client?.urlProtocol(self, didLoad: Data(": ok\n\n".utf8))
       Self.liveStream = self; Self.liveRunLoop = CFRunLoopGetCurrent()
       guard !started else { return }
-      let text = TranscriptFixtures.streamReply, botId = request.url!.pathComponents[3]
+      // The short chat's reply waits longer, so a test can scroll first, and arrives in bigger pieces.
+      let short = ProcessInfo.processInfo.environment["AGENT_INTERFACE_UI_STREAM_SETTLE"] == "short"
+      let text = short ? TranscriptFixtures.longStreamReply : TranscriptFixtures.streamReply, botId = request.url!.pathComponents[3]
+      let pause = short ? 6.0 : 2.5, piece = short ? 160 : 12
       func send(after delay: Double, _ chunk: @escaping () -> Data) {
         DispatchQueue.global().asyncAfter(deadline: .now() + delay) {
           Self.lock.lock()
@@ -1523,15 +1561,15 @@
           CFRunLoopWakeUp(runLoop)
         }
       }
-      let steps = stride(from: 12, to: text.count, by: 12).map { $0 } + [text.count]
+      let steps = stride(from: piece, to: text.count, by: piece).map { $0 } + [text.count]
       for (index, length) in steps.enumerated() {
-        send(after: 2.5 + Double(index) * 0.25) {
+        send(after: pause + Double(index) * 0.25) {
           let patch: [String: Any] = ["botId": botId, "message": ["id": "stream-session-inflight", "role": "assistant", "text": String(text.prefix(length))],
             "activity": ["state": "thinking", "runId": "stream-run"], "toolCalls": []]
           return Data("event: inflight\ndata: ".utf8) + (try! JSONSerialization.data(withJSONObject: patch)) + Data("\n\n".utf8)
         }
       }
-      send(after: 2.5 + Double(steps.count) * 0.25 + 0.5) {
+      send(after: pause + Double(steps.count) * 0.25 + 0.5) {
         Self.messages.append(["id": "stream-saved", "role": "assistant", "text": text, "createdAt": "2026-10-01T07:21:10.000Z"])
         Self.streamSaved = true
         return Data("event: message\ndata: saved\n\n".utf8)
@@ -1647,6 +1685,10 @@
     ] }
     static var streamAsk: [String: Any] { ["id": "stream-ask", "role": "user", "text": "How did the gates do overnight?", "createdAt": "2026-10-01T07:20:00.000Z",
       "sender": ["id": "native-test", "name": "Local test member"]] }
+    /// Taller than a phone's screen, with a last line a test can look for.
+    static let longStreamReply = "Checking every gate on the ranch.\n\n"
+      + (1...24).map { "Gate \($0) held its charge overnight and the latch closed on the first try." }.joined(separator: "\n\n")
+      + "\n\nThat is every gate checked."
     static let streamReply = "Checking the gates now.\n\nNorth dropped overnight, so it goes first.\n\n| Gate | Battery |\n| --- | ---: |\n| North | 12% |\n| Barn | 61% |\n\nI'll remind you tonight."
     static var failed: [[String: Any]] { [
       ["id": "retry-prompt", "role": "user", "text": "Is the north gate closed?", "sender": ["id": "native-test", "name": "Local test member"]],
@@ -1667,13 +1709,13 @@
   }
   /// A connection the fixture loses on cue, for the connection-state UI tests and screenshots.
   /// `AGENT_INTERFACE_UI_LOSE_CONNECTION` names it: `app` (requests never reach the server),
-  /// `offline` (the device has no network, as `NetworkReachability` then says too), `hermes`
-  /// (bootstrap finds Hermes down and conversation reads answer 502) or `chat` (only conversation
-  /// reads fail, as one timed-out Hermes call answers). It is lost from `AGENT_INTERFACE_UI_LOSE_AT`,
+  /// `offline` (the device has no network, as `NetworkReachability` then says too), `runtime`
+  /// (bootstrap finds the assistant runtime closed and conversation reads answer 502) or `chat`
+  /// (only conversation reads fail, as one failed runtime call answers). It is lost from `AGENT_INTERFACE_UI_LOSE_AT`,
   /// seconds since 1970 on the shared simulator clock, and comes back after
   /// `AGENT_INTERFACE_UI_LOSE_FOR` seconds when that is set.
   enum UIConnectionLoss: String, Sendable {
-    case app, offline, hermes, chat
+    case app, offline, runtime, chat
     nonisolated static var now: UIConnectionLoss? {
       let environment = ProcessInfo.processInfo.environment
       guard environment["AGENT_INTERFACE_UI_FIXTURE"] == "1",

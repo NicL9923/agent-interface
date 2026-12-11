@@ -136,7 +136,7 @@ beforeEach(() => {
     browserReady: true,
     label: "Family VPS",
     control: { kind: "idle" },
-    terminal: { available: true, target: "nicolas@hermes" },
+    terminal: { available: true, target: "nicolas@ranch" },
   };
   vi.mocked(api).mockImplementation(async (path) => {
     if (path === "/computer") return status as never;
@@ -153,7 +153,7 @@ beforeEach(() => {
       return {
         path: `/api/computer/terminal/ws?ticket=terminal-${++ticket}`,
         sessionId: "private-shell",
-        target: "nicolas@hermes",
+        target: "nicolas@ranch",
         expiresAt: "future",
       } as never;
     if (path === "/computer/control")
@@ -655,7 +655,7 @@ describe("system terminal", () => {
       });
 
     it("offers the suggested command and pastes it only when the person asks, without running it", async () => {
-      await open({ at: 1000, command: "sudo systemctl restart hermes" });
+      await open({ at: 1000, command: "sudo systemctl restart ranch" });
       const client = Socket.instances.at(-1)!;
       await act(async () => client.open());
       // The shell may be running a program waiting for one key, so nothing arrives on its own.
@@ -664,11 +664,11 @@ describe("system terminal", () => {
         client.sent.filter((message) => (message as { type?: string }).type === "input"),
       ).toEqual([]);
       expect(container.querySelector(".terminal-offer code")?.textContent).toBe(
-        "sudo systemctl restart hermes",
+        "sudo systemctl restart ranch",
       );
       await click("Paste at prompt");
-      expect(mocks.terminals.at(-1)!.paste).toHaveBeenCalledWith("sudo systemctl restart hermes");
-      expect(client.sent).toContainEqual({ type: "input", data: "sudo systemctl restart hermes" });
+      expect(mocks.terminals.at(-1)!.paste).toHaveBeenCalledWith("sudo systemctl restart ranch");
+      expect(client.sent).toContainEqual({ type: "input", data: "sudo systemctl restart ranch" });
       expect(client.sent.some((message) => JSON.stringify(message).includes("\\r"))).toBe(false);
       expect(container.querySelector(".terminal-offer")).toBeNull();
     });

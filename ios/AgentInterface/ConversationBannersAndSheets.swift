@@ -132,7 +132,7 @@ extension ConversationView {
     else { index = delta < 0 ? matches.count - 1 : matches.firstIndex(where: \.loaded) ?? 0 }
     let match = matches[index]
     jumpToLatestTask?.cancel(); jumpToLatestTask = nil
-    scroll.mode = .reading
+    scroll.startReading()
     findTarget = match.id
     if match.loaded { store.cancelOpeningAtMessage(); highlight(match.id) }
     else { Task { await store.openConversation(botId: bot.id, atMessage: match.id) } }
@@ -394,12 +394,9 @@ struct ConnectionCopy: Equatable {
   /// Nil for the one-line form, which has nothing to explain while the app retries.
   var detail: String?
   var setup = false
-  /// What waiting cannot fix: someone has to set the installation up or repair it.
+  /// What waiting cannot fix: someone has to set the installation up.
   private static let setups: [String: ConnectionCopy] = [
-    "not_configured": ConnectionCopy(title: "Set up an assistant runtime", detail: "No assistant harness is set up on the server yet. Set one up on the computer running this app. Your assistants will appear here automatically.", setup: true),
-    "invalid_config": ConnectionCopy(title: "The connection needs a small correction", detail: "The saved server address or token is incomplete. Run setup on the computer hosting this app to correct it.", setup: true),
-    "unauthorized": ConnectionCopy(title: "The server didn't accept the connection", detail: "The saved connection token needs to be updated. Your conversations are saved.", setup: true),
-    "incompatible": ConnectionCopy(title: "The server and this app need matching versions", detail: "Run the connection check on the app's computer for the required version and update instructions.", setup: true),
+    "not_configured": ConnectionCopy(title: "Set up your assistants", detail: "No assistant harness is set up on the server yet. Set one up on the computer running this app. Your assistants will appear here automatically.", setup: true),
   ]
   /// Whether the runtime is down in a way that needs a person, so no retry of the app's own brings it back.
   static func needsSetup(_ connection: RuntimeStatus?) -> Bool {
@@ -417,13 +414,10 @@ struct ConnectionCopy: Equatable {
     }
     let runtime = !appUnavailable && !chatOnly
     if runtime, needsSetup(connection), let code = connection?.code, let setup = setups[code] { return setup }
-    // A server that just started is connecting for the first time; to the person every other loss is a reconnect.
-    let connecting = runtime && connection?.code == "connecting"
-    if !lasting { return ConnectionCopy(title: connecting ? "Connecting…" : "Reconnecting…") }
+    if !lasting { return ConnectionCopy(title: "Reconnecting…") }
     if appUnavailable { return ConnectionCopy(title: "Can't reach the app", detail: "\(kept)We'll keep trying.") }
     if chatOnly { return ConnectionCopy(title: "Can't refresh this chat", detail: "New messages may not show yet. \(kept)We'll keep trying.") }
-    if connecting { return ConnectionCopy(title: "Connecting to the server", detail: "Checking the connection and restoring your assistants.") }
-    return ConnectionCopy(title: "The server isn't answering", detail: "Messages can't be sent until it's back. \(kept)We'll keep trying.")
+    return ConnectionCopy(title: "Your assistants aren't answering", detail: "Messages can't be sent until it's back. \(kept)We'll keep trying.")
   }
   /// The copy as one announcement. A title that already ends its sentence, as "Reconnecting…" does, gets no period.
   var spoken: String {

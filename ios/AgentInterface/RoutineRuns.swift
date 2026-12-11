@@ -2,7 +2,8 @@ import SwiftUI
 
 /// A routine run's normalized status. Older servers omit it, and a newer word reads as unknown.
 enum RoutineRunStatus: String, Equatable, Hashable {
-  // stopped was cancelled on request and missed never ran while Hermes was off: neither succeeded nor failed.
+  // stopped was cancelled on request and missed never ran (only the retired runtime reported it):
+  // neither succeeded nor failed.
   case succeeded, failed, running, stopped, missed, unknown
 }
 
@@ -91,7 +92,7 @@ enum RoutineRunRules {
       return complete || at >= start!
     }.sorted { time($0)! < time($1)! }
   }
-  /// The routine name a scheduled delivery names, lowercased without a "[bot:profile] " prefix.
+  /// The routine name a scheduled delivery names, lowercased without a legacy "[bot:<id>] " prefix.
   static func deliveredName(_ text: String) -> String? {
     for pattern in [#"^\[Cronjob "([^\n]+)" output [—-] scheduled job"#, #"^\[Cron delivery: ([^\n\]]+)\]"#] {
       if let match = text.range(of: pattern, options: .regularExpression) {

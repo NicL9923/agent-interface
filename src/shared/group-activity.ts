@@ -26,7 +26,7 @@ export interface MemberActivityLine {
 }
 
 /**
- * One line for each assistant with live work in the room, in the order Hermes admitted it. Simple
+ * One line for each assistant with live work in the room, in the order the server admitted it. Simple
  * presentation says who is working. Advanced adds the tool each one is in and its round, as a single
  * assistant's chat shows its current tool only in Advanced detail.
  */
@@ -89,7 +89,7 @@ export function groupStatus(
   members: GroupMember[],
 ): string {
   if (status?.blocked) return "Discussion needs attention.";
-  // Hermes versions without per-member activity only say that the room is working.
+  // A working room with no member's turn under way only says that it is working.
   if (status?.working && !status.member_activity?.length) return "Assistants are discussing…";
   const lead = leadName(context, members);
   return lead
@@ -114,9 +114,9 @@ export function assignmentText(event: GroupEvent, members: GroupMember[]): strin
 }
 
 /**
- * A routine's post in the room (`deliver: room:<id>`), or null for anything else. Hermes writes it as a
+ * A routine's post in the room (`deliver: room:<id>`), or null for anything else. The server writes it as a
  * `message.user` event whose server-owned actor is `cron:<job>`, or `cron-notice:<job>` for a failed run's
- * notice, with the routine's name as `display_name` (gateway/hosted_room_context.py). A message someone sent
+ * notice, with the routine's name as `display_name`. A message someone sent
  * through this app carries its sender instead.
  */
 export function scheduledPost(event: GroupEvent): { name: string; failed: boolean } | null {

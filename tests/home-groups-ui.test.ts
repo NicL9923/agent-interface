@@ -178,12 +178,12 @@ describe("group chats on home", () => {
     ).toBe("Your chats");
   });
 
-  it("keeps assistant rows alone when Hermes cannot host groups", async () => {
+  it("keeps assistant rows alone when the server cannot host groups", async () => {
     catalog = {
       supported: false,
       canSend: false,
       rooms: [],
-      reason: "This Hermes version does not expose hosted group chats.",
+      reason: "This server version does not expose hosted group chats.",
     };
     await render();
     expect(roomRows()).toHaveLength(0);
@@ -360,7 +360,7 @@ describe("group chats on home", () => {
       ...catalog,
       canSend: false,
       reason:
-        "Hermes group history is available. Its group coordinator must be running to create rooms or send messages.",
+        "Group history is available. Its group coordinator must be running to create rooms or send messages.",
     };
     await render();
     await act(async () =>
@@ -376,7 +376,7 @@ describe("group chats on home", () => {
     );
   });
 
-  it("offers to finish a group whose creation may have reached Hermes", async () => {
+  it("offers to finish a group whose creation may have reached the server", async () => {
     localStorage.setItem(
       "agent-interface:group-create:one",
       JSON.stringify({

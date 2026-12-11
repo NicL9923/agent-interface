@@ -6,7 +6,7 @@ import Foundation
 /// - Each names the account it was written for and joins only that account's draft.
 /// - An Ask lapses after five minutes; a reply or shared text, which the person typed, waits.
 /// - They join in the order they arrived, as one edit.
-/// - Only once the assistant's draft is loaded and no send to it is unsettled: until Hermes answers,
+/// - Only once the assistant's draft is loaded and no send to it is unsettled: until the server answers,
 ///   a draft and its send are told apart by content, so the draft must stay the sent copy.
 /// They are saved per account, so a relaunch keeps them. Shared text joins once per share: a receipt is
 /// saved before it leaves the queue, and a share already queued or received is taken again without
@@ -119,7 +119,7 @@ extension AppStore {
     repeat {
       additionsAgain = false
       guard let scope, bootstrap != nil else { return }
-      // Text waiting for an assistant a cached roster left out waits on; a connected roster's removal drops it.
+      // Text waiting for an assistant an unconfirmed roster left out waits on; a connected roster's removal drops it.
       let bots = knownBots
       let early = earlyAdditions.filter { $0.scope == scope }
       earlyAdditions = []

@@ -77,8 +77,8 @@ beforeEach(async () => {
       botId: "shared",
       status: "accepted",
     }),
-    // A read copies the routines when Hermes is asked. `slowRead` holds back the answer to the read after
-    // `readsBeforeSlow` more, as a slow Hermes would.
+    // A read copies the routines when the runtime is asked. `slowRead` holds back the answer to the read after
+    // `readsBeforeSlow` more, as a slow runtime would.
     routines: async () => {
       const copy = structuredClone(rows);
       if (slowRead && readsBeforeSlow-- === 0) {
@@ -137,13 +137,13 @@ it("leaves a routine's rooms alone when they are omitted or unchanged", async ()
   expect(save.mock.calls.map(([input]) => "roomIds" in input)).toEqual([false, false]);
 });
 
-it("refuses rooms someone cannot open and Hermes versions that cannot post in rooms", async () => {
+it("refuses rooms someone cannot open, and room delivery when the catalog does not support it", async () => {
   expect((await write({ ...base, roomIds: ["secret"] })).statusCode).toBe(400);
   expect((await write({ ...base, roomIds: ["missing"] })).statusCode).toBe(400);
   expect((await write({ ...base, roomIds: ["bad id"] })).statusCode).toBe(400);
   catalog = { ...catalog, routineDelivery: false };
   expect((await write({ ...base, roomIds: ["team"] })).statusCode).toBe(409);
-  // Removing every room needs no support from Hermes.
+  // Removing every room needs no support from the runtime.
   expect((await write({ ...base, roomIds: [] })).statusCode).toBe(200);
   expect(save).toHaveBeenCalledTimes(1);
 });
@@ -156,8 +156,8 @@ it("posts a personal assistant's results only in rooms nobody else can open", as
   expect((await write({ ...base, botId: "notes", roomIds: ["mine"] })).statusCode).toBe(200);
 });
 
-it("shows no rooms, rather than too many, when Hermes cannot list them", async () => {
-  groupRequest.mockRejectedValue(new Error("Hermes is unreachable"));
+it("shows no rooms, rather than too many, when the runtime cannot list them", async () => {
+  groupRequest.mockRejectedValue(new Error("The runtime is unreachable"));
   const listed = (
     await created.app.inject({
       url: "/api/routines",
@@ -216,7 +216,7 @@ it("refuses to share the last personal member of a room a personal routine posts
 
 it("refuses a sharing change it cannot check, and skips the check when sharing stays the same", async () => {
   rows = [{ ...base, id: "abc123", roomIds: ["team"] }];
-  groupRequest.mockRejectedValueOnce(new Error("Hermes is unreachable"));
+  groupRequest.mockRejectedValueOnce(new Error("The runtime is unreachable"));
   expect((await share("shared", false)).json().code).toBe("routine_rooms_unknown");
   groupRequest.mockClear();
   expect((await share("planner", true)).statusCode).toBe(200);
@@ -224,8 +224,8 @@ it("refuses a sharing change it cannot check, and skips the check when sharing s
 });
 
 it("names only rooms a person can open in a routine's errors", async () => {
-  // Exact Hermes strings: cron/scheduler_delivery_room.py names the target and, on an authority conflict,
-  // repeats the profile; cron/scheduler_delivery.py joins a run's errors with "; ".
+  // A room delivery error names the target and, on an authority conflict, repeats the profile; a run's errors
+  // are joined with "; ".
   const conflict =
     "room:secret@diary delivery failed: This Group Chat is managed by another gateway. @diary does not host it. If a profile's gateway hosts this room, deliver to room:secret@<that profile> (Room settings shows the exact target).";
   const gone = "room:team: no live Group Chat with that id on this machine";
@@ -258,7 +258,7 @@ it("names only rooms a person can open in a routine's errors", async () => {
     ["Message from another member's assistant: This message is private.", undefined],
   ]);
   expect(JSON.stringify(listed)).not.toContain("diary");
-  // The member who can open "secret" sees Hermes's words.
+  // The member who can open "secret" sees the runtime's words.
   const other = (
     await created.app.inject({
       url: "/api/routines",
@@ -267,7 +267,7 @@ it("names only rooms a person can open in a routine's errors", async () => {
   ).json();
   expect(other[0].lastDeliveryError).toBe(`${conflict}; ${gone}`);
   // Without the room list, no error that names a room is shown.
-  groupRequest.mockRejectedValue(new Error("Hermes is unreachable"));
+  groupRequest.mockRejectedValue(new Error("The runtime is unreachable"));
   const blind = (await created.app.inject({ url: "/api/routines", headers })).json();
   expect(blind[1].lastDeliveryError).toBe("Couldn't post in a group chat you can't open.");
   expect(blind[0]).not.toHaveProperty("roomIds");
@@ -327,7 +327,7 @@ it("merges a routine save with the rooms it has when its turn comes, not when it
       rows = rows.map((row) => (row.id === id ? { ...row, roomIds: input.roomIds } : row));
     return { ...input, id };
   });
-  // Save A, by local-one, adds "mine". The access check reads the routines first; Hermes is slow to answer
+  // Save A, by local-one, adds "mine". The access check reads the routines first; the runtime is slow to answer
   // the save's own read, which captures the routine's rooms.
   let release!: () => void;
   slowRead = new Promise((resolve) => {
@@ -348,7 +348,7 @@ it("merges a routine save with the rooms it has when its turn comes, not when it
 });
 
 it("refuses a save whose rooms, including ones the saver cannot see, would expose the routine", async () => {
-  // As Hermes, its CLI or an agent can leave it: a personal routine already posts in "lodge", which only local-two opens.
+  // As an earlier save or an agent can leave it: a personal routine already posts in "lodge", which only local-two opens.
   created.store.presentations.savePresentation("shared", { shared: false, ownerId: "local-one" });
   rows = [{ ...base, id: "abc123", roomIds: ["lodge"] }];
   const refused = await write({ ...base, enabled: true, roomIds: ["team"] }, "abc123");
@@ -461,7 +461,7 @@ describe("routes that name only a routine ID, when two assistants hold jobs with
     ];
   });
   it("deletes only once when two deletions of the visible copy race, never the hidden one", async () => {
-    // As Hermes's _job_owner_profile does: the profile is a hint, and a job missing there is found elsewhere.
+    // The assistant is a hint, and a routine missing there is found elsewhere.
     deleteRoutine.mockImplementation(async (id: string, botId: string) => {
       await new Promise((resolve) => setTimeout(resolve, 5));
       const hinted =
@@ -483,7 +483,7 @@ describe("routes that name only a routine ID, when two assistants hold jobs with
     expect(rows.map((row) => row.botId)).toEqual(["diary"]);
     deleteRoutine.mockImplementation(async () => {});
   });
-  it("deletes the copy the person can see and tells Hermes its assistant", async () => {
+  it("deletes the copy the person can see and tells the runtime its assistant", async () => {
     const headers = await localLogin(created.app, origin);
     expect(
       (await created.app.inject({ method: "DELETE", url: "/api/routines/dup", headers }))

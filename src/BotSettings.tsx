@@ -1,5 +1,4 @@
 import { preparePortrait } from "./portrait-upload";
-import { savedPreferences } from "./app/main-assistant";
 import { Dialog, SETTINGS_ROWS_CLASS } from "./components/ui/dialog";
 import { Button } from "./components/ui/button";
 import { Suspense, useEffect, useRef, useState, type FormEvent, type RefObject } from "react";
@@ -317,8 +316,6 @@ function LoadedBotSettings({
             setConfirmModel(cause.message);
             return null;
           }
-          // Sharing ended this assistant being main before the server refused; reload so the screen shows that, beside the message.
-          if (savedPreferences(cause)) onSaved();
         },
       },
     );

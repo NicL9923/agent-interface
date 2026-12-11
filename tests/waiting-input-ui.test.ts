@@ -157,7 +157,7 @@ describe("secure request card", () => {
     expect(container.querySelector(".secure-receipt")?.textContent).toBe(
       "Login saved. Kitchen companion is continuing.",
     );
-    // Hermes stops listing it: the same line stays until its moment is over, then nothing is left.
+    // The server stops listing it: the same line stays until its moment is over, then nothing is left.
     await render(list([]));
     expect(container.querySelectorAll(".secure-receipt")).toHaveLength(1);
     await act(async () => {
@@ -257,7 +257,7 @@ describe("computer handoff card", () => {
     vi.mocked(api).mockResolvedValue(
       status(
         { kind: "idle" },
-        { running: false, reason: "Install the household desktop packages on the Hermes host." },
+        { running: false, reason: "Install the household desktop packages on the server." },
       ),
     );
     await render(createElement("div"));

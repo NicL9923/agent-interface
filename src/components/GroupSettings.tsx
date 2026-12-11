@@ -15,7 +15,7 @@ import {
 } from "../shared/collaboration";
 import type { Bot } from "../shared/types";
 
-/** Hermes counts shared notes in UTF-8 bytes once trimmed. */
+/** The server counts shared notes in UTF-8 bytes once trimmed. */
 export function notesBytes(notes: string) {
   return new TextEncoder().encode(notes.trim()).length;
 }

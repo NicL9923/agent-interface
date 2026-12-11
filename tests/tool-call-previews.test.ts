@@ -109,7 +109,7 @@ describe("tool previews", () => {
       toolRow("short", settled("s", { result: "done" })),
       toolRow("running", settled("r", { status: "running" })),
       toolRow("handoff", settled("h", { name: "message_agent" })),
-      toolRow("mcp-handoff", settled("m", { name: "hermes/message_bot" })),
+      toolRow("mcp-handoff", settled("m", { name: "wildbots/message_bot" })),
       toolRow("batch", settled("b", { name: "message_agent, web_search" })),
       toolRow("t3", settled("t", { name: "mcp__t3-code__t3_thread_launch" })),
       toolRow("agent", settled("a"), { origin: { kind: "agent", visibility: "activity" } }),

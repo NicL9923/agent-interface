@@ -22,7 +22,7 @@ const connection = (overrides: Partial<IntegrationConnection> = {}): Integration
   id: "workspace",
   name: "Google Workspace",
   category: "productivity",
-  owner: "Hermes",
+  owner: "WildBots",
   profile: "bot",
   account: "one@example.test",
   status: "configured",
@@ -222,7 +222,7 @@ describe("integration connections", () => {
     vi.mocked(api).mockImplementation(async (path) => {
       if (!path.includes("flows")) return catalog as never;
       if (vi.mocked(api).mock.calls.filter(([called]) => called.includes("flows")).length === 1)
-        throw new Error("Hermes is restarting.");
+        throw new Error("The server is restarting.");
       return {
         kind: "redirect",
         status: "pending",
@@ -231,10 +231,10 @@ describe("integration connections", () => {
       } as never;
     });
     await render();
-    expect(container.textContent).toContain("Hermes is restarting.");
+    expect(container.textContent).toContain("The server is restarting.");
     await advance(2500);
     expect(container.textContent).toContain("Approve access.");
-    expect(container.textContent).not.toContain("Hermes is restarting.");
+    expect(container.textContent).not.toContain("The server is restarting.");
   });
 });
 

@@ -1,7 +1,6 @@
 /**
- * Which provider mark a Hermes provider slug gets. Slugs and aliases come from Hermes
- * (`_PROVIDER_ALIASES` in hermes_cli/auth.py), so `claude`, `google`, `grok` and `chatgpt` still
- * land on a mark. A custom or unknown provider gets the generic one. The iOS app has the same table in
+ * Which provider mark a provider slug gets. Aliases such as `claude`, `google`, `grok` and `chatgpt`
+ * land on a mark too. A custom or unknown provider gets the generic one. The iOS app has the same table in
  * ProviderIcon.swift, with the same cases in its tests.
  */
 export type ProviderIconKey =

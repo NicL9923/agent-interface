@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// A group chat's purpose, shared notes and lead, as on the web's Group settings. Anyone who can open the
-/// room may change them, as anyone may message it. Hermes gives them to every assistant from the next message on.
+/// room may change them, as anyone may message it. The server gives them to every assistant from the next message on.
 struct GroupSettingsView: View {
   var roomId: String; var name: String; var members: [GroupMember]; var context: GroupContext
   var onSaved: () -> Void
@@ -23,7 +23,7 @@ struct GroupSettingsView: View {
   static func initialLead(_ context: GroupContext, members: [GroupMember]) -> String {
     context.routing == "lead" && members.contains { $0.member_id == context.lead_member_id } ? context.lead_member_id : ""
   }
-  /// How far the notes are over Hermes's limit, in bytes, or 0.
+  /// How far the notes are over the server's limit, in bytes, or 0.
   static func notesOver(_ notes: String) -> Int { max(0, GroupActivity.notesBytes(notes) - GroupActivity.notesByteLimit) }
   var body: some View {
     let over = Self.notesOver(notes)

@@ -136,7 +136,7 @@ export function spokenReplies(texts: string[], limit = MAX_TALK_ANSWER) {
  */
 function requestMessages(receipt: SubmissionReceipt, conversation: Conversation) {
   const messages = conversation.messages.filter((message) => !message.id.endsWith("-inflight"));
-  // The add-on names a person's message by its request ID; older ones by the receipt's row.
+  // A person's message is named by the receipt's row, or by its request ID.
   const sent = messages.findIndex(
     (message) =>
       message.role === "user" &&
@@ -225,7 +225,7 @@ export function talkAnswer(
     };
   const { activity } = conversation;
   const active = ["waiting", "blocked", ...running].includes(activity.state);
-  // Without a run ID, as from an older add-on, any work may be this request's.
+  // Without a run ID, any work may be this request's.
   const ours = receipt.runId ? activity.runId === receipt.runId : active;
   if (ours && activity.state === "waiting") return { state: "needsApproval" };
   if (ours && activity.state === "blocked")

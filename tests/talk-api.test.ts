@@ -11,6 +11,7 @@ import {
   talkPersona,
   talkProgress,
 } from "../src/server/talk.js";
+import { outcomeTitle } from "../src/shared/event-copy.js";
 import type {
   Bot,
   Conversation,
@@ -239,7 +240,7 @@ const run = (
   activity: Conversation["activity"] = { state: "idle" },
   changes: Partial<Conversation> = {},
 ) => conversationFixture({ botId: "ranch", messages, activity, ...changes });
-// The add-on names a person's message by its request ID.
+// A person's message named by its request ID.
 const asked = (id = "r", runId = "run-talk") => ({
   id,
   runId,
@@ -252,7 +253,7 @@ const said = (id: string, text: string, runId = "run-talk") => ({
   role: "assistant" as const,
   text,
 });
-/** A history read as Hermes cuts it: from the start message and `turns` user turns before it, else the latest turns. */
+/** A history read as the runtime cuts it: from the start message and `turns` user turns before it, else the latest turns. */
 const anchored =
   (messages: Conversation["messages"], activity?: Conversation["activity"]) =>
   (options?: ConversationOptions) => {
@@ -267,7 +268,7 @@ const event = (kind: "completed" | "interrupted", runId = "run-talk") => ({
   botId: "ranch",
   runId,
   kind,
-  title: `Hermes ${kind}`,
+  title: outcomeTitle(kind, "Ranch"),
   occurredAt: new Date().toISOString(),
 });
 const ask = (
@@ -317,7 +318,7 @@ describe("talk ask", () => {
     expect((await ask(s, requestId, "Something else")).statusCode).toBe(409);
   });
 
-  it("marks a spoken request for Hermes's voice route, never a typed message or the recorded request", async () => {
+  it("marks a spoken request for the runtime's voice route, never a typed message or the recorded request", async () => {
     const requestId = randomUUID(),
       typedId = randomUUID();
     const s = await setup({
@@ -372,14 +373,14 @@ describe("talk ask", () => {
   // A spoken request has no typed draft, so no refusal may send the person to one.
   it.each([
     [
-      "Hermes is being upgraded. Your draft is saved; send it after the update finishes.",
-      { state: "refused", text: "Hermes is being upgraded." },
+      "The runtime is being upgraded. Your draft is saved; send it after the update finishes.",
+      { state: "refused", text: "The runtime is being upgraded." },
     ],
     [
-      "Hermes is paused for maintenance. Your draft is saved. Try again when maintenance finishes.",
+      "The runtime is paused for maintenance. Your draft is saved. Try again when maintenance finishes.",
       {
         state: "refused",
-        text: "Hermes is paused for maintenance. Try again when maintenance finishes.",
+        text: "The runtime is paused for maintenance. Try again when maintenance finishes.",
       },
     ],
     ["Your draft is saved.", { state: "refused" }],
@@ -393,11 +394,11 @@ describe("talk ask", () => {
     },
   );
 
-  // Hermes saved nothing, so no read will ever show the request; the person hears why at once.
-  it("answers a typed stop that ended Hermes's voice chat with its message at once, also when asked again", async () => {
+  // The runtime saved nothing, so no read will ever show the request; the person hears why at once.
+  it("answers a typed stop that ended voice chat with its message at once, also when asked again", async () => {
     const requestId = randomUUID(),
       message = "Voice chat ended. Nothing was sent to the assistant.";
-    // Hermes's lookup of the settled request carries no turn.
+    // The runtime's lookup of the settled request carries no turn.
     const s = await setup({
       receipt: (input) => ({
         requestId: input.requestId,
@@ -431,7 +432,7 @@ describe("talk ask", () => {
       conversation: anchored([asked(requestId), said("reply-1", "Sunny and 72."), ...later]),
     });
     expect((await ask(s, requestId)).json()).toEqual({ state: "done", text: "Sunny and 72." });
-    // Hermes no longer holds the message, as after a reset: no read finds it.
+    // The runtime no longer holds the message, as after a reset: no read finds it.
     s.setConversation(anchored(later));
     const pass = await fakeTime();
     const gone = ask(s, requestId);
@@ -456,7 +457,7 @@ describe("talk ask", () => {
       said("partial", "Checking the gat"),
       asked("someone-else", "run-next"),
     ];
-    // Hermes's receipt for a steer is terminal and accepted from admission on.
+    // The runtime's receipt for a steer is terminal and accepted from admission on.
     const s = await setup({
       lookup: (id) =>
         id === requestId ? { requestId: id, status: "accepted", runId: "run-talk" } : null,
@@ -565,7 +566,7 @@ describe("talk ask", () => {
     expect((await second).json()).toEqual({ state: "working" });
   });
 
-  it("honors Hermes's interrupted receipt, even once another run has started", async () => {
+  it("honors the runtime's interrupted receipt, even once another run has started", async () => {
     const requestId = randomUUID();
     let receipt: SubmissionReceipt | null = null;
     // The interrupted run left partial text; then someone else's message started a new run.
@@ -892,7 +893,7 @@ describe("talk answer states", () => {
     expect(talkAnswer({ ...accepted, status: "interrupted" }, run([]))).toEqual({
       state: "interrupted",
     });
-    // Hermes can report an interruption without naming its run: the request's own turn is the latest.
+    // The runtime can report an interruption without naming its run: the request's own turn is the latest.
     expect(
       talkAnswer(
         accepted,
@@ -902,8 +903,8 @@ describe("talk answer states", () => {
   });
   it("answers a typed stop's receipt with its message, never as a missing request", () => {
     expect(
-      talkAnswer({ ...accepted, turn: "none", message: "Hermes ended its voice chat." }, run([])),
-    ).toEqual({ state: "refused", text: "Hermes ended its voice chat." });
+      talkAnswer({ ...accepted, turn: "none", message: "Voice chat ended." }, run([])),
+    ).toEqual({ state: "refused", text: "Voice chat ended." });
     expect(talkAnswer({ ...accepted, turn: "none" }, run([]))).toEqual({
       state: "refused",
       text: "Voice chat ended. Nothing was sent to the assistant.",

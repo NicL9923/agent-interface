@@ -40,7 +40,7 @@ extension AppStore {
     /// The outcome is unknown and is being checked by the followed request's ID.
     var checking: Bool
     var followed: String?
-    /// Hermes can look a request up by its ID, which sending the same request again relies on.
+    /// The server can look a request up by its ID, which sending the same request again relies on.
     var resendable: Bool
     var enabled: Bool { !busy && (!checking || resendable) }
   }
@@ -55,7 +55,7 @@ extension AppStore {
   /// Sends the person's message of the failed turn again (contract C1). Every device derives the
   /// same request ID for the turn and the server admits one retry per failed turn, so it can never
   /// run twice; a later retry follows the request that claimed the turn. While the outcome is
-  /// unknown it sends the same request again, as reviewed, only when Hermes can look it up. It never
+  /// unknown it sends the same request again, as reviewed, only when the server can look it up. It never
   /// reads, saves or clears the draft and leaves the composer's own send alone.
   func retry() async {
     guard let api, let turn = retryTurn, let offer = retryOffer, offer.enabled, connected, supports(.chat) else { return }
@@ -71,8 +71,8 @@ extension AppStore {
       settleRetry(turn.key, value)
     } catch {
       guard scope == self.scope, retryTurn?.key == turn.key else { return }
-      // Only a first attempt the server refused outright never reached Hermes. Anything else may
-      // have, so it is checked by its ID.
+      // Only a first attempt the server refused outright was never admitted. Anything else may
+      // have been, so it is checked by its ID.
       if !again, let failure = error as? APIError, (400..<500).contains(failure.status) {
         retryAttempt = nil
         buzz(.failed)
@@ -83,8 +83,8 @@ extension AppStore {
     }
     await refreshConversation()
   }
-  /// A receipt for the turn's retry: still unknown, accepted, or refused by Hermes. A refused retry
-  /// keeps its ID, which Hermes refuses again, so the person sends the message from the composer.
+  /// A receipt for the turn's retry: still unknown, accepted, or refused by the server. A refused retry
+  /// keeps its ID, which the server refuses again, so the person sends the message from the composer.
   private func settleRetry(_ turn: String, _ value: Receipt) {
     guard retryTurn?.key == turn else { return }
     if value.status == "uncertain" {
@@ -113,8 +113,8 @@ extension AppStore {
     let local = retryAttempt?.turn == turn.key && retryAttempt?.state == .settled ? retryAttempt?.receipt : nil
     let claim = conversation?.retry.flatMap { $0.retryOf == turn.message.id ? $0 : nil }
     let outcome = local ?? claim.map { Receipt(requestId: $0.requestId, status: $0.status, message: $0.message, turn: $0.turn) }
-    // A retry whose words were a typed stop phrase reached nobody either: Hermes answers that ID the same
-    // way, so the message box sends it anew, as for a refusal.
+    // A retry recorded with `turn: none` reached nobody either, so the message box sends it anew, as for a
+    // refusal. Only the retired runtime recorded that turn, for a typed stop phrase.
     guard let outcome, ["rejected", "interrupted"].contains(outcome.status) || outcome.admittedNothing else { return nil }
     let detail = outcome.message.flatMap { $0.isEmpty ? nil : $0 }
     return RetryRefusal(text: detail.map { "\(RetryTurn.refusedNotice) \($0)" } ?? RetryTurn.refusedNotice, message: turn.message)

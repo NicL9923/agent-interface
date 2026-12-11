@@ -79,7 +79,7 @@ import XCTest
     let store = AppStore()
     store.selectedBotId = "bot"
     for status in ["rejected", "interrupted"] {
-      store.receipt = Receipt(requestId: "r", status: status, message: "Hermes did not accept this message.")
+      store.receipt = Receipt(requestId: "r", status: status, message: "The server did not accept this message.")
       for dark in [false, true] {
         let dock = try rendered(StatusDock(botId: "bot", discardConfirm: .constant(false)).environment(store), over: Color(hex: "#FF00FF"), dark: dark)
         XCTAssertTrue(dock.ink, "\(status) in \(dark ? "dark" : "light") draws the attention color")
@@ -135,7 +135,7 @@ import XCTest
       ("an integration's status", Self.systemRows, 4.5),
       ("the computer's notice and the terminal's, above its screen", [Self.surface], 4.5),
       ("an approval or request card's stripe", [Self.raised, Self.surface], 3),
-      ("the Hermes row's dot in Settings", [Self.raised, Self.pressedSystemRow], 3),
+      ("a Settings row's status dot", [Self.raised, Self.pressedSystemRow], 3),
       ("a routine run's dot", [Self.raised], 3),
       ("home's reconnecting dot, inside its ring", [Self.surface, Self.rail], 3),
       ("an avatar's blocked ring and badge", homeRows, 3),

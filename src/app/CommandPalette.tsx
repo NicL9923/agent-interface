@@ -26,7 +26,7 @@ type Command = PaletteItem & {
     | { typed: (query: string) => void; run?: undefined }
   );
 
-/** The main assistant first, then pinned assistants in pin order, then everyone else as Hermes lists them. */
+/** The main assistant first, then pinned assistants in pin order, then everyone else as the server lists them. */
 export function paletteBots(boot: Bootstrap) {
   const main = mainBot(boot.preferences, boot.bots);
   const pinned = boot.preferences.favorites

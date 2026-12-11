@@ -15,6 +15,10 @@ enum TranscriptScrollMode: Equatable, Sendable {
   case attention(target: String)
   /// Holding a freshly sent message near the top while its reply grows below it.
   case anchoringSend(requestId: String?, scrollPending: Bool)
+  /// The reader dragged away from a held sent message. Its room below stays, so nothing jumps, but
+  /// nothing scrolls back to it until the reader jumps to the latest message or sends again, as the
+  /// web ends an anchor on any intent (`afterIntent("anchored", _) == "free"`).
+  case anchorReleased(requestId: String)
 
   var isFollowing: Bool {
     if case .following = self { return true }
@@ -48,9 +52,28 @@ enum TranscriptScrollMode: Equatable, Sendable {
     return false
   }
 
+  /// The send whose message keeps its room below it, held or released.
   var sentAnchorRequestId: String? {
-    if case .anchoringSend(let requestId, _) = self { return requestId }
-    return nil
+    switch self {
+    case .anchoringSend(let requestId, _): return requestId
+    case .anchorReleased(let requestId): return requestId
+    default: return nil
+    }
+  }
+
+  /// Whether the transcript may scroll to the sent message: never once the reader dragged away.
+  var pinsSentAnchor: Bool {
+    if case .anchoringSend(.some, _) = self { return true }
+    return false
+  }
+
+  /// Whether a message arriving now counts as new below the reader, as the web counts only while free:
+  /// never while following, nor while a sent message is held at the top with its reply growing below it.
+  var countsUnseen: Bool {
+    switch self {
+    case .following, .anchoringSend: return false
+    case .reading, .holdingFocus, .openingCard, .attention, .anchorReleased: return true
+    }
   }
 
   var isAnchorScrollPending: Bool {
@@ -108,7 +131,8 @@ enum TranscriptEnd: Equatable, Sendable {
 /// Consolidated scroll and paging state for `ConversationView`, fenced by `botEpoch` so async
 /// paging/scroll tasks from a previous chat never mutate the new chat.
 struct TranscriptScrollState: Equatable, Sendable {
-  var mode: TranscriptScrollMode = .following(jumpingUntil: nil)
+  /// Changed only through the methods below, so every change keeps the rules they state.
+  private(set) var mode: TranscriptScrollMode = .following(jumpingUntil: nil)
   var botEpoch = 0
   var placed = false
   var atEnd = true
@@ -128,14 +152,46 @@ struct TranscriptScrollState: Equatable, Sendable {
     earlierFailed = false
   }
 
+  /// An account change: work started for the old account (a page of history, a settle, a highlight)
+  /// must not land on the new one, and what it left behind is cleared.
+  mutating func scopeChanged() {
+    botEpoch += 1
+    anchoringEarlier = false
+    earlierFailed = false
+  }
+
+  /// The reader's own drag ends following and lets go of a sent message, keeping its room.
   mutating func userDragged(hasConversation: Bool) {
     switch mode {
-    case .anchoringSend(let requestId, _):
-      mode = requestId != nil ? .anchoringSend(requestId: requestId, scrollPending: false) : .reading
+    case .anchoringSend(.some(let requestId), _), .anchorReleased(let requestId):
+      mode = .anchorReleased(requestId: requestId)
     default:
       mode = .reading
     }
     if !placed && hasConversation { placed = true }
+  }
+
+  /// The reader moved on from where the app put them: find, a tool step or a card brought into view.
+  mutating func startReading() {
+    mode = .reading
+  }
+
+  /// Follows the latest message. Nothing below it is unseen.
+  mutating func follow() {
+    mode = .following(jumpingUntil: nil)
+    unseen = 0
+  }
+
+  /// Messages arrived below the reader. They count only where the reader is free to be elsewhere.
+  mutating func messagesArrived(_ count: Int) {
+    if mode.countsUnseen { unseen += count }
+  }
+
+  /// A card the reader touched: an opening card stops being placed, and at the end, following
+  /// resumes, unless a sent message still keeps its room below it.
+  mutating func cardInteracted(atEnd: Bool) {
+    if mode.openingCardTarget != nil { mode = .reading }
+    if atEnd && mode.sentAnchorRequestId == nil { follow() }
   }
 
   mutating func beganScrolling() {
@@ -153,18 +209,23 @@ struct TranscriptScrollState: Equatable, Sendable {
 
   mutating func finishOpeningCard(atBottom: Bool) {
     guard case .openingCard(let target) = mode else { return }
-    mode = atBottom ? .following(jumpingUntil: nil) : .attention(target: target)
+    if atBottom { follow() } else { mode = .attention(target: target) }
   }
 
   mutating func clearAttentionIfRemoved(pendingIds: [String]) -> Bool {
     guard let target = mode.attentionTarget, !pendingIds.contains(target) else { return false }
-    mode = .following(jumpingUntil: nil)
+    follow()
     return true
   }
 
   mutating func beginFocus(messageId: String) {
-    mode = .holdingFocus(messageId: messageId)
+    holdFocus(messageId: messageId)
     placed = false
+  }
+
+  /// Holds a found message in view while layout settles, until the highlight ends or the reader drags.
+  mutating func holdFocus(messageId: String) {
+    mode = .holdingFocus(messageId: messageId)
   }
 
   mutating func releaseFocus(messageId: String) {
@@ -173,8 +234,16 @@ struct TranscriptScrollState: Equatable, Sendable {
     }
   }
 
+  /// The highlight that would have released a held message was cancelled, so nothing else will: the
+  /// hold ends now, or every later layout pass would scroll back to it.
+  mutating func cancelFocus() {
+    if case .holdingFocus = mode { mode = .reading }
+  }
+
+  /// A send holds the new message near the top; nothing below it is unseen, as on the web.
   mutating func beginSend() {
     mode = .anchoringSend(requestId: nil, scrollPending: false)
+    unseen = 0
   }
 
   mutating func attachSentAnchor(requestId: String) -> Bool {
@@ -183,10 +252,20 @@ struct TranscriptScrollState: Equatable, Sendable {
     return true
   }
 
+  /// Only a held anchor can be waiting to scroll; a released one never re-arms.
   mutating func setAnchorScrollPending(_ pending: Bool) {
     if case .anchoringSend(let requestId, _) = mode {
       mode = .anchoringSend(requestId: requestId, scrollPending: pending)
     }
+  }
+
+  /// The room below the sent message changed from `old` to `room`. Returns whether to scroll the sent
+  /// message back to the top: only while it is held, when room first appears after a layout pass or
+  /// grows again, as when the keyboard goes away.
+  mutating func anchorRoomChanged(from old: CGFloat, to room: CGFloat) -> Bool {
+    guard mode.pinsSentAnchor, room > 0, mode.isAnchorScrollPending || room - old > 1 else { return false }
+    setAnchorScrollPending(true)
+    return true
   }
 
   mutating func clearWaitingSendAnchorIfIdle(sending: Bool, hasOutgoing: Bool) {
@@ -195,16 +274,36 @@ struct TranscriptScrollState: Equatable, Sendable {
     }
   }
 
-  mutating func beginJumpToLatest(hasAnchorRoom: Bool, now: Date) {
+  /// Jumping to the latest message. While a sent message still has room below it, the end is that
+  /// message near the top, so the jump holds it there again; otherwise it follows, with a grace window
+  /// while a multi-page jump settles. `anchorRoom` exists only for a sent anchor, so it decides alone.
+  mutating func beginJumpToLatest(anchorRoomOpen: Bool, now: Date) {
     unseen = 0
-    if hasAnchorRoom {
-      if case .anchoringSend(let requestId, _) = mode {
-        mode = .anchoringSend(requestId: requestId, scrollPending: false)
-      } else {
-        mode = .reading
-      }
+    if anchorRoomOpen, let requestId = mode.sentAnchorRequestId {
+      mode = .anchoringSend(requestId: requestId, scrollPending: false)
     } else {
       mode = .following(jumpingUntil: now.addingTimeInterval(1.5))
+    }
+  }
+
+  /// Whether the transcript, out of following, has come back to the true end, so following resumes,
+  /// as the web does at its true end. Not while a sent message keeps room below it, an opening card is
+  /// still being placed, or a finger is on the transcript.
+  ///
+  /// A tall transcript must have scrolled into its content (`top < 0`): at `top >= 0` it rests at its
+  /// top, or is pulled past it, never at its end. A chat shorter than the screen rests at `top == 0`,
+  /// which is its end, so a reader there resumes too, but only at rest (within 2pt), not while pulled
+  /// down or held open by pull to refresh. Only a free reader: not a found message held in view as
+  /// layout settles, and not a send whose message has no room laid out below it yet.
+  func resumesFollowing(top: CGFloat, height: CGFloat, viewport: CGFloat, anchorRoom: CGFloat, userInteracting: Bool) -> Bool {
+    guard !mode.isFollowing, anchorRoom == 0, mode.openingCardTarget == nil, !userInteracting,
+      TranscriptEnd.remaining(top: top, height: height, viewport: viewport) < 24
+    else { return false }
+    if top < 0 { return true }
+    guard height <= viewport && abs(top) <= 2 else { return false }
+    switch mode {
+    case .reading, .attention: return true
+    case .following, .holdingFocus, .openingCard, .anchoringSend, .anchorReleased: return false
     }
   }
 
@@ -216,6 +315,18 @@ struct TranscriptScrollState: Equatable, Sendable {
     if case .following = mode {
       mode = .following(jumpingUntil: nil)
     }
+  }
+
+  /// Starts loading a page of history and returns the epoch its result must still match.
+  mutating func beginLoadEarlier() -> Int {
+    anchoringEarlier = true
+    return botEpoch
+  }
+
+  /// The page's scroll position has settled. A page from before a chat or account change leaves the
+  /// new one's paging alone.
+  mutating func endLoadEarlier(epoch: Int) {
+    if epoch == botEpoch { anchoringEarlier = false }
   }
 
   mutating func applyLoadEarlier(_ result: LoadEarlierResult, epoch: Int) {
@@ -409,22 +520,13 @@ struct ConversationView: View {
         ToolbarItem(placement: .topBarTrailing) { modelButton(iconOnly: true) }
       }
     }
-    .onChange(of: bot.id) { _, _ in
-      cancelScrollTasks()
-      scroll.earlierFailed = false
-      unreadAnchor = nil
-      speech.reset()
-      savedReplies.reset()
-      regenerate.reset()
-      configureSpeech()
-      configureTranscriptControllers()
-    }
     .environment(speech)
     .environment(savedReplies)
     .environment(regenerate)
     .onAppear { configureSpeech(); configureTranscriptControllers() }
     .onChange(of: store.scope) { _, _ in
       cancelScrollTasks()
+      scroll.scopeChanged()
       unreadAnchor = nil
       speech.reset()
       savedReplies.reset()
@@ -503,11 +605,15 @@ struct ConversationView: View {
     }
   }
 
+  /// Cancels the scroll tasks in flight. The highlight task is the only thing that releases a held
+  /// message, so the hold and its outline end with it.
   func cancelScrollTasks() {
     jumpToLatestTask?.cancel()
     jumpToLatestTask = nil
     highlightTask?.cancel()
     highlightTask = nil
+    scroll.cancelFocus()
+    if highlighted != nil { highlighted = nil }
   }
 }
 
@@ -566,6 +672,14 @@ struct TranscriptMetrics: Equatable {
   func open(_ botId: String) {
     openedBot = botId
     content = TranscriptMetrics()
+    scrollViewReplaced()
+  }
+  /// A new `ScrollView` starts idle with no finger on it and never reports that phase, so a finger or
+  /// deceleration the old one last reported must not stay behind: a stuck finger stops every settle at
+  /// the end, and a stuck deceleration hides the pill over blank space past the end.
+  func scrollViewReplaced() {
+    userInteracting = false
+    scrollIdle = true
   }
   /// The distance from the content's end to the viewport's bottom.
   func distanceToEnd(viewport: CGFloat) -> CGFloat { content.top + content.height - viewport }

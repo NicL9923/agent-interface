@@ -28,7 +28,7 @@ struct UsageWindow: Decodable, Equatable {
   private enum CodingKeys: String, CodingKey { case label, usedPercent, resetsAt, detail, scope }
 }
 
-/// An account as the app shows it: what Hermes reports, and the visible assistants that use it.
+/// An account as the app shows it: what the server reports, and the visible assistants that use it.
 struct UsageAccount: Decodable, Equatable, Identifiable {
   var key: String
   var provider: String

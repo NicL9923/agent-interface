@@ -72,24 +72,16 @@ it("reads fences inside lists and HTML comments by Markdown's own rules", () => 
   expect(markdownPlain("<!--\n```\n-->\nActual summary.")).toBe("Actual summary.");
 });
 
-it("keeps search markers through flattening, and escaped line breaks become spaces", () => {
-  // A snippet's own private-use characters never become markers.
-  expect(snippetPlain("\uE000literal\uE001 and >>>real<<<")).toBe("literal and >>>real<<<");
-  expect(snippetPlain("&#xE000;literal&#xE001; and &#57344;more&#57345;")).toBe("literal and more");
-  // Markers shrink a long snippet, but it was still cut, so its half-read last block stays out.
-  expect(snippetPlain(`First.\n\n[Docs](https://example.test "${">>>x<<<".repeat(1500)}")`)).toBe(
-    "First.",
+it("flattens a search snippet, and escaped line breaks become spaces", () => {
+  expect(snippetPlain("## Grocery Demo\\n* Free Grocery Coupons")).toBe(
+    "Grocery Demo Free Grocery Coupons",
   );
+  // A long snippet was cut, so its half-read last block stays out.
   expect(snippetPlain(`First.\n\n[Docs](https://example.test "${"x".repeat(3000)}")`)).toBe(
     "First.",
   );
-  expect(snippetPlain("## >>>Grocery<<< Demo\\n* Free >>>Grocery<<< Coupons")).toBe(
-    ">>>Grocery<<< Demo Free >>>Grocery<<< Coupons",
-  );
-  // A match at the start of a line is never read as a quote.
-  expect(snippetPlain(">>>Gate<<< battery\n>>>gate<<< code")).toBe(
-    ">>>Gate<<< battery >>>gate<<< code",
-  );
+  // Arrows in a message are its own words, not match markers.
+  expect(snippetPlain("Shift with a >>> 2 <<< b")).toBe("Shift with a >>> 2 <<< b");
 });
 
 /** The parser reads at most this many characters of any input (READ_CHARS times two in plain-text.ts). */

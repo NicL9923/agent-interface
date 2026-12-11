@@ -63,7 +63,7 @@ export const ChatHeader = memo(function ChatHeader({
   room?: GroupRoom;
   avatarState: ActivityState;
   offline?: boolean;
-  /** The model cannot change now: Hermes is out of reach, or a message is on its way. */
+  /** The model cannot change now: the server is out of reach, or a message is on its way. */
   modelLocked?: boolean;
   railOpen: boolean;
   onOpenRail: () => void;

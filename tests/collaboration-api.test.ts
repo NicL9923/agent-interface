@@ -138,7 +138,7 @@ it("lets only the owner put a private assistant in a group, which nobody else ca
     ).toBe(200);
   // The first test covers everyone else: the room, its log and its actions answer 404.
 });
-it("returns the room state with its log for one Hermes state read per poll", async () => {
+it("returns the room state with its log for one runtime state read per poll", async () => {
   const s = await fixture();
   const states = () =>
     s.groupRequest.mock.calls.filter(([input]) => input.operation === "state").length;
@@ -411,7 +411,7 @@ it("keeps the catalog when a preview cannot be read", async () => {
           },
         ],
       };
-    throw new Error("Hermes is busy");
+    throw new Error("The runtime is busy");
   });
   const response = await s.app.inject({ url: "/api/groups", headers: s.headers });
   expect(response.statusCode).toBe(200);
@@ -420,7 +420,7 @@ it("keeps the catalog when a preview cannot be read", async () => {
 });
 it("hides rooms a person cannot open from routine run errors", async () => {
   const s = await fixture();
-  // Exact Hermes strings (cron/scheduler_delivery_room.py), joined as cron/scheduler_delivery.py joins them.
+  // Two room delivery errors, joined with "; ".
   s.routineResults.mockResolvedValueOnce([
     {
       id: "run1",
@@ -462,7 +462,7 @@ it("saves a room's purpose, notes and lead for anyone who can open it, with chec
   expect((await save("private", body)).statusCode).toBe(404);
   expect((await save("shared", { ...body, leadMemberId: "private-bot" })).statusCode).toBe(400);
   expect((await save("shared", { ...body, purpose: "p".repeat(501) })).statusCode).toBe(400);
-  // Hermes counts trimmed notes in bytes: 1,366 three-byte characters are over, trailing space is not.
+  // The runtime counts trimmed notes in bytes: 1,366 three-byte characters are over, trailing space is not.
   expect((await save("shared", { ...body, notes: "€".repeat(1366) })).statusCode).toBe(400);
   expect((await save("shared", { ...body, notes: `${"a".repeat(4096)}\n\n` })).statusCode).toBe(
     200,

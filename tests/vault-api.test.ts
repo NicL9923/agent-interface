@@ -50,7 +50,6 @@ it("authenticates and CSRF-protects secret capture and rejects caller origin/res
     [{ ...s.headers, origin: "https://foreign.invalid" }, 403],
   ] as const)
     expect((await s.app.inject({ method: "POST", url, headers, payload })).statusCode).toBe(status);
-  // An origin is only a confirmation echo; Hermes refuses one on a browser-page request (tests/hermes_vault_explicit_test.py).
   for (const extra of [{ result: { value: canary } }, { cancel: false }, { actor: "two" }])
     expect(
       (

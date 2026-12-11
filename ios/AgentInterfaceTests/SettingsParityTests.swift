@@ -93,7 +93,7 @@ final class SettingsParityTests: XCTestCase {
     XCTAssertNil(entries[1]["id"])
     XCTAssertEqual(entries[1]["text"] as? String, "New")
   }
-  func testTrialSummaryMatchesWebStatusCopyAndAppendsHermesMessage() {
+  func testTrialSummaryMatchesWebStatusCopyAndAppendsTheServersMessage() {
     func receipt(_ status: String, _ message: String?) -> RoutineRunReceipt {
       RoutineRunReceipt(requestId: "r", routineId: "x", botId: "b", status: status, message: message, startedAt: "2026-10-01T12:00:00Z")
     }
@@ -103,7 +103,7 @@ final class SettingsParityTests: XCTestCase {
     XCTAssertTrue(receipt("failed", nil).finished)
     XCTAssertFalse(receipt("accepted", nil).finished)
   }
-  func testSchedulePreviewShowsFullRunTimesInTheHermesTimezone() {
+  func testSchedulePreviewShowsFullRunTimesInTheRoutinesTimezone() {
     let en = Locale(identifier: "en_US")
     let chicago = SchedulePreview(botId: "b", schedule: "0 7 * * *", timezone: "America/Chicago", nextRuns: [], kind: "cron")
     XCTAssertEqual(chicago.label("2027-01-04T13:00:00Z", locale: en), "1/4/2027, 7:00:00\u{202F}AM")
@@ -217,13 +217,13 @@ final class SettingsParityTests: XCTestCase {
   }
   @MainActor func testAFailedVoiceSaveRollsBackAndSaysWhy() async throws {
     let server = FakeServer()
-    server.reply = .init(status: 503, body: #"{"error":"Hermes is restarting."}"#)
+    server.reply = .init(status: 503, body: #"{"error":"The server is restarting."}"#)
     let model = TalkVoiceModel(botId: "ranch", voice: "ash")
     model.api = server.api()
     let saved = await model.choose("coral")
     XCTAssertFalse(saved)
     XCTAssertEqual(model.chosen, "ash")
-    XCTAssertEqual(model.error, "Coral wasn't saved: Hermes is restarting.")
+    XCTAssertEqual(model.error, "Coral wasn't saved: The server is restarting.")
     XCTAssertNil(model.saving)
     // The next successful save clears the message.
     server.reply = .init(status: 200, body: #"{"voice":"coral"}"#)
@@ -383,7 +383,7 @@ final class SettingsParityTests: XCTestCase {
 
   func testIntegrationsSummaryFlowHeadingAndAssistantFallback() throws {
     func connection(_ status: String, bots: [String]) -> IntegrationConnection {
-      IntegrationConnection(id: status, name: "N", category: "c", owner: "Hermes", profile: "p", status: status, detail: "", permissions: [],
+      IntegrationConnection(id: status, name: "N", category: "c", owner: "WildBots", profile: "p", status: status, detail: "", permissions: [],
         actions: IntegrationActions(connect: true, check: true, disconnect: true), setup: [], capabilities: [], botIds: bots)
     }
     let catalog = IntegrationCatalog(profile: "p", canManage: true, connections: [connection("connected", bots: []), connection("expired", bots: ["a"]), connection("connected", bots: ["a"])])

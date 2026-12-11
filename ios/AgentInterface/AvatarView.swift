@@ -53,7 +53,7 @@ enum Palette {
   static let bubbleSecondary = messageMetadata
 }
 
-/// A small tool the avatar holds while Hermes runs a recognizable kind of tool. It mirrors
+/// A small tool the avatar holds while the harness runs a recognizable kind of tool. It mirrors
 /// `avatarProp` in src/components/avatar-motion.ts, including the order of the checks.
 enum AvatarProp: String, CaseIterable, Equatable {
   case search, computer, read, write
@@ -65,7 +65,7 @@ enum AvatarProp: String, CaseIterable, Equatable {
     (.read, ["read", "view", "skill", "open", "load", "list"]),
     (.write, ["write", "patch", "edit", "create", "save", "update", "note", "todo", "memory", "remind", "draft", "generate"]),
   ]
-  /// Picks a prop from a Hermes tool name; unknown tools keep the plain working motion.
+  /// Picks a prop from the harness's tool name; unknown tools keep the plain working motion.
   static func from(tool: String?) -> AvatarProp? {
     guard let name = tool?.lowercased(), !name.isEmpty else { return nil }
     return tools.first { _, fragments in fragments.contains { name.contains($0) } }?.0
@@ -1364,7 +1364,7 @@ struct AvatarArtwork {
   }
 
   private func drawHeldProp(_ root: GraphicsContext) {
-    // A held prop pops in when Hermes starts a new kind of tool. It sits outside the body's
+    // A held prop pops in when the harness starts a new kind of tool. It sits outside the body's
     // transform, so the avatar sways and looks at it while the prop keeps its own motion.
     guard let prop = frame.prop else { return }
     var held = root
