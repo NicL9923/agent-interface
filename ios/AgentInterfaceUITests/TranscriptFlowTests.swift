@@ -493,11 +493,61 @@ import XCTest
       "The sent message sits near the top: \(sent.frame) in \(transcript.frame)")
     XCTAssertFalse(app.buttons["Jump to latest"].exists, "Nothing is below it to jump to")
     try capture(app, "send-anchored")
-    // Reading back stops following; returning to the end follows again.
+    // Reading back stops following and lets go of the sent message: the reader stays where they went.
     transcript.swipeDown()
     XCTAssertTrue(app.buttons["Jump to latest"].waitForExistence(timeout: 5))
+    XCTAssertTrue(waitFor(5) { !sent.hasFrame || sent.frame.minY > transcript.frame.midY }, "The swipe moved back through history: \(sent.frame)")
+    Thread.sleep(forTimeInterval: 1.5) // Absence: nothing pulls the reader back to the sent message.
+    XCTAssertTrue(!sent.hasFrame || sent.frame.minY > transcript.frame.midY, "The reader was pulled back to the sent message: \(sent.frame)")
+    // Returning to the end puts the sent message back near the top, with its room still below it.
     app.buttons["Jump to latest"].tapWhenReady()
     XCTAssertTrue(app.buttons["Jump to latest"].waitForDisappearance())
+    XCTAssertTrue(waitFor { sent.hasFrame && sent.frame.minY < transcript.frame.minY + transcript.frame.height * 0.3 },
+      "Jumping back returns to the sent message near the top: \(sent.frame) in \(transcript.frame)")
+  }
+
+  /// A reader who drags back through history with the keyboard still up stays where they went: the
+  /// keyboard leaving afterwards grows the room below the sent message, and that must not pull them
+  /// back to it.
+  func testADraggedAwayReaderStaysWhereTheyWentAsTheKeyboardDrops() throws {
+    let app = launch(["AGENT_INTERFACE_UI_LONG_HISTORY": "1"])
+    XCTAssertTrue(app.staticTexts["Fixture answer 60."].waitForExistence(timeout: 15))
+    let composer = app.textViews["messageComposer"]
+    composer.typeWhenFocused("Keep my place")
+    app.buttons["sendMessage"].tapWhenReady()
+    let sent = app.staticTexts["Keep my place"]
+    let transcript = app.scrollViews["conversationTranscript"]
+    XCTAssertTrue(waitFor { sent.hasFrame && sent.frame.minY < transcript.frame.minY + transcript.frame.height * 0.3 },
+      "The sent message sits near the top: \(sent.frame) in \(transcript.frame)")
+    XCTAssertTrue(app.keyboards.firstMatch.exists, "The keyboard is still up as the reader drags")
+    transcript.swipeDown()
+    // Measured against the window: the transcript's own frame changes as the keyboard leaves.
+    let middle = app.frame.midY
+    XCTAssertTrue(waitFor(5) { !sent.hasFrame || sent.frame.minY > middle }, "The swipe moved back through history: \(sent.frame), middle \(middle)")
+    app.buttons["hideKeyboard"].tapWhenReady()
+    XCTAssertTrue(app.keyboards.firstMatch.waitForDisappearance(timeout: 5), "The keyboard left")
+    Thread.sleep(forTimeInterval: 2) // Absence: the room regrows as the keyboard leaves without pulling the reader back.
+    XCTAssertTrue(!sent.hasFrame || sent.frame.minY > middle, "The reader was pulled back to the sent message: \(sent.frame), middle \(middle)")
+    XCTAssertTrue(app.buttons["jumpToLatest"].exists, "The way back to the sent message stays offered")
+  }
+
+  /// A chat shorter than the screen that the reader pulled down follows a reply that grows past the
+  /// screen, as the web does at the true end: the reply's last line shows above the message box, with
+  /// no "new message" pill.
+  func testAShortChatPulledDownFollowsAReplyTallerThanTheScreen() throws {
+    let app = launch(["AGENT_INTERFACE_UI_STREAM_SETTLE": "short"])
+    let ask = app.staticTexts["How did the gates do overnight?"]
+    XCTAssertTrue(ask.waitForExistence(timeout: 15))
+    let transcript = app.scrollViews["conversationTranscript"]
+    // The reply starts six seconds after the chat opens; the pull lands before it.
+    XCTAssertFalse(app.staticTexts["Checking every gate on the ranch."].exists, "The pull must land before the reply starts")
+    transcript.swipeDown()
+    let last = app.staticTexts["That is every gate checked."]
+    XCTAssertTrue(last.waitForExistence(timeout: 20), "The long reply arrived")
+    let composer = app.descendants(matching: .any)["composerArea"]
+    XCTAssertTrue(waitFor { last.canTap && last.frame.maxY <= composer.frame.minY + 4 },
+      "The reply's last line shows above the message box: \(last.frame), box at \(composer.frame.minY)")
+    XCTAssertFalse(app.buttons["jumpToLatest"].exists, "Following the reply leaves nothing new below it")
   }
 }
 

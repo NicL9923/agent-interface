@@ -55,12 +55,15 @@ import XCTest
     let bookkeeping = TranscriptScrollBookkeeping()
     _ = bookkeeping.move(to: TranscriptMetrics(top: -400, height: 2000))
     bookkeeping.userInteracting = true
+    bookkeeping.scrollIdle = false
     bookkeeping.lastReadPlace = ReadPlace(messageId: "m-9", botId: "ranch", client: FakeServer().api())
 
     bookkeeping.open("family")
 
     XCTAssertEqual(bookkeeping.openedBot, "family")
     XCTAssertEqual(bookkeeping.content, TranscriptMetrics())
+    XCTAssertFalse(bookkeeping.userInteracting, "No finger is on the new chat's transcript, or every settle at its end would wait for one")
+    XCTAssertTrue(bookkeeping.scrollIdle, "The new chat's transcript starts at rest, so overshoot past its end is clamped")
     XCTAssertEqual(bookkeeping.lastReadPlace?.messageId, "m-9", "The old chat's place is still saved as it leaves")
   }
 
@@ -80,7 +83,7 @@ import XCTest
     XCTAssertTrue(scroll.needsReachedLatest)
     scroll.reachedLatest()
     XCTAssertFalse(scroll.needsReachedLatest)
-    scroll.beginJumpToLatest(hasAnchorRoom: false, now: Date())
+    scroll.beginJumpToLatest(anchorRoomOpen: false, now: Date())
     XCTAssertTrue(scroll.needsReachedLatest, "A jump's grace window ends when the end is reached")
     scroll.reachedLatest()
     XCTAssertEqual(scroll.mode, .following(jumpingUntil: nil))

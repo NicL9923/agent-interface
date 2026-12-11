@@ -23,14 +23,13 @@ extension ConversationView {
         }
         .onChange(of: anchorRoom) { old, room in
           // The room below the sent message exists only after a layout pass, and grows again if the
-          // keyboard dismisses; keep the sent message pinned to the top whenever room expands.
-          if room > 0 && (scroll.mode.isAnchorScrollPending || room - old > 1) {
-            scroll.setAnchorScrollPending(true)
-            scrollToAnchor(proxy)
-          }
+          // keyboard dismisses; keep a held sent message at the top whenever room expands. Once the
+          // reader drags away, the room stays but nothing scrolls back to it.
+          if scroll.anchorRoomChanged(from: old, to: room) { scrollToAnchor(proxy) }
         }
         .onChange(of: store.sending) { _, sending in
           scroll.clearWaitingSendAnchorIfIdle(sending: sending, hasOutgoing: store.outgoing != nil)
+          resumeFollowingIfAtEnd()
         }
         .onChange(of: store.receipt) { _, receipt in
           if let receipt, receipt.requestId == scroll.mode.sentAnchorRequestId, let id = receipt.messageId {
@@ -46,9 +45,9 @@ extension ConversationView {
         // A progress line arrives mid-task and is not something to catch up on, so it never counts as new.
         // The store keeps this ID as its own narrow value, so a streamed patch never scans the messages here.
         .onChange(of: store.lastVisibleMessageId) { old, new in
-          if let old, old != new, !scroll.mode.isFollowing {
+          if let old, old != new, scroll.mode.countsUnseen {
             let messages = (store.conversation?.visibleMessages ?? []).filter { !$0.isProgressLine }
-            scroll.unseen += messages.firstIndex { $0.id == old }.map { messages.count - $0 - 1 } ?? 1
+            scroll.messagesArrived(messages.firstIndex { $0.id == old }.map { messages.count - $0 - 1 } ?? 1)
           }
         }
         // After Send, the new message is held near the top and its reply grows below it, instead of
@@ -61,7 +60,7 @@ extension ConversationView {
         .onChange(of: findTarget) { _, id in
           if let id {
             jumpToLatestTask?.cancel(); jumpToLatestTask = nil
-            scroll.mode = .reading
+            scroll.startReading()
             scrollToMessage(id, anchor: .top, proxy: proxy)
           }
         }
@@ -103,6 +102,8 @@ extension ConversationView {
       // An uncached chat swaps `.id(store.conversation != nil)` from `false` to `true` when its
       // first page arrives, creating a fresh ScrollView while the outer viewport height stays unchanged.
       .onChange(of: store.conversation != nil) { _, loaded in
+        // Either way the new ScrollView starts idle, and never says so.
+        bookkeeping.scrollViewReplaced()
         guard loaded, scroll.mode.isFollowing, store.focusedMessage?.botId != bot.id,
           store.conversation?.attention?.first?.kind != "clarify"
         else { return }
@@ -135,7 +136,7 @@ extension ConversationView {
       runUndo.show(UndoToast(message: "Hid \(run.routineName) runs from this chat", change: .routineRuns(botId: bot.id, routineId: run.routineId)))
     }
     actions.scrollTranscript = { id in
-      if scroll.mode.openingCardTarget != nil { scroll.mode = .reading }
+      if scroll.mode.openingCardTarget != nil { scroll.startReading() }
       scrollToMessage(id, anchor: .center, animated: true, proxy: proxy)
     }
     return ScrollView {
@@ -204,7 +205,7 @@ extension ConversationView {
         return
       }
       if scroll.mode.isFollowing { scrollToLatest(proxy) }
-      else if anchoredMessage != nil && anchorRoom > 0 { scrollToAnchor(proxy) }
+      else if scroll.mode.pinsSentAnchor && anchoredMessage != nil && anchorRoom > 0 { scrollToAnchor(proxy) }
       else if let held = scroll.mode.heldMessageId { Task { @MainActor in scrollToMessage(held, anchor: .top, proxy: proxy) } }
       else { placeOpeningCard(proxy) }
     }
@@ -238,7 +239,7 @@ extension ConversationView {
     // A short chat cannot be dragged, so a tap anywhere on the transcript puts the keyboard away
     // too. It runs beside the transcript's own buttons and links rather than instead of them.
     .simultaneousGesture(TapGesture().onEnded {
-      if scroll.mode.openingCardTarget != nil { scroll.mode = .reading }
+      if scroll.mode.openingCardTarget != nil { scroll.startReading() }
       if composerFocused { composerFocused = false }
     })
     .accessibilityIdentifier("conversationTranscript")
@@ -267,10 +268,9 @@ extension ConversationView {
       ForEach(store.conversation?.attention ?? []) { request in
         let target = "attention-" + request.id
         AttentionView(request: request, botId: bot.id, interacted: {
-          if scroll.mode.openingCardTarget != nil { scroll.mode = .reading }
-          if scroll.atEnd { scroll.mode = .following(jumpingUntil: nil) }
+          scroll.cardInteracted(atEnd: scroll.atEnd)
         }, sendStarted: {
-          scroll.mode = .following(jumpingUntil: nil)
+          scroll.follow()
           scrollToLatest(proxy)
         }).id(target)
           .onGeometryChange(for: OpeningCardMetrics?.self) { OpeningCardMetrics($0) } action: { openingCardMoved($0, target, proxy) }
@@ -443,16 +443,28 @@ extension ConversationView {
     // jitter never turns off following on launch. iOS 17 has no scroll phase and falls back to position.
     if scroll.mode.isFollowing {
       if #unavailable(iOS 18) {
-        if !atLatest && jumpToLatestTask == nil && Date() >= scroll.mode.jumpingUntil { scroll.mode = .reading }
+        if !atLatest && jumpToLatestTask == nil && Date() >= scroll.mode.jumpingUntil { scroll.startReading() }
       } else if !atLatest && !userInteracting && Date() >= scroll.mode.jumpingUntil && !scroll.placed {
         settleAtLatest(proxy, restart: false)
       }
-    } else if TranscriptEnd.remaining(top: next.top, height: next.height, viewport: viewportHeight) < 24
-      && anchorRoom == 0 && scroll.mode.openingCardTarget == nil && !userInteracting && next.top < 0
+    } else if scroll.resumesFollowing(top: next.top, height: next.height, viewport: viewportHeight,
+      anchorRoom: anchorRoom, userInteracting: userInteracting)
     {
-      scroll.mode = .following(jumpingUntil: nil)
+      scroll.follow()
     }
     if atLatest && scroll.needsReachedLatest { scroll.reachedLatest() }
+  }
+
+  /// Follows again when the transcript already rests at its true end, for a change to `.reading` that
+  /// moves nothing, so no scroll callback would ask: a hold ending, or a send the server never named.
+  /// Otherwise a short chat stays put while the next reply grows below the box. Only from `.reading`:
+  /// a send's anchor can have no room laid out yet, and must not be taken for the end.
+  func resumeFollowingIfAtEnd() {
+    guard scroll.mode == .reading, viewportHeight > 0, bookkeeping.content.height > 0,
+      scroll.resumesFollowing(top: bookkeeping.content.top, height: bookkeeping.content.height, viewport: viewportHeight,
+        anchorRoom: anchorRoom, userInteracting: bookkeeping.userInteracting)
+    else { return }
+    scroll.follow()
   }
 
   /// Scrolls to a message even when its enclosing `ConversationTurnView` has not yet been
@@ -475,9 +487,9 @@ extension ConversationView {
     }
   }
 
-  /// Puts the sent message at the top of the transcript.
+  /// Puts the sent message at the top of the transcript, unless the reader dragged away from it.
   func scrollToAnchor(_ proxy: ScrollViewProxy) {
-    guard let id = anchoredMessage else { return }
+    guard scroll.mode.pinsSentAnchor, let id = anchoredMessage else { return }
     visibleMessage = nil
     Task { @MainActor in
       if reduceMotion { proxy.scrollTo(id, anchor: .top) } else { withAnimation(.easeOut(duration: 0.3)) { proxy.scrollTo(id, anchor: .top) } }
@@ -504,12 +516,13 @@ extension ConversationView {
     let epoch = scroll.botEpoch
     highlighted = id
     if scroll.mode.heldMessageId != id {
-      scroll.mode = .holdingFocus(messageId: id)
+      scroll.holdFocus(messageId: id)
     }
     highlightTask = Task { @MainActor in
       try? await Task.sleep(for: .seconds(2.5))
       guard !Task.isCancelled, scroll.botEpoch == epoch else { return }
       scroll.releaseFocus(messageId: id)
+      resumeFollowingIfAtEnd()
       guard highlighted == id else { return }
       if reduceMotion { highlighted = nil } else { withAnimation(.easeOut(duration: 0.4)) { highlighted = nil } }
     }
@@ -522,7 +535,7 @@ extension ConversationView {
     let target = store.conversation?.attention?.first.map { "attention-" + $0.id }
       ?? store.conversation?.confirmations?.first.map { "confirmation-" + $0.id }
     guard let target else { return }
-    scroll.mode = .reading
+    scroll.startReading()
     Task { @MainActor in
       if reduceMotion { proxy.scrollTo(target, anchor: .top) } else { withAnimation(.easeOut(duration: 0.3)) { proxy.scrollTo(target, anchor: .top) } }
     }
@@ -624,7 +637,7 @@ extension ConversationView {
     // the ScrollView back to the old top turn on the state update that hides the jump pill.
     if visibleMessage != nil { visibleMessage = nil }
     let hasAnchorRoom = anchorRoom > 0
-    scroll.beginJumpToLatest(hasAnchorRoom: hasAnchorRoom, now: Date())
+    scroll.beginJumpToLatest(anchorRoomOpen: hasAnchorRoom, now: Date())
     // A short trip glides; a long one jumps rather than scrolling through pages of history.
     let remaining = bookkeeping.remainingToEnd(viewport: viewportHeight)
     if remaining >= 0 && remaining < viewportHeight * 3 && !reduceMotion {
@@ -638,14 +651,13 @@ extension ConversationView {
   }
 
   func loadEarlier(_ proxy: ScrollViewProxy) {
-    let epoch = scroll.botEpoch
     // Hold the reader's current turn (never a day divider that shifts onto the new page) in view
     // after prepending earlier history into `LazyVStack`, and block chained auto-loads until the
     // scroll position has settled off the top edge.
     let anchor = visibleMessage.flatMap { id in store.turns.contains { $0.id == id } ? id : nil } ?? store.turns.first?.id
-    scroll.anchoringEarlier = true
+    let epoch = scroll.beginLoadEarlier()
     Task { @MainActor in
-      defer { if scroll.botEpoch == epoch { scroll.anchoringEarlier = false } }
+      defer { scroll.endLoadEarlier(epoch: epoch) }
       let result = await store.loadEarlier()
       scroll.applyLoadEarlier(result, epoch: epoch)
       guard result == .loaded, scroll.botEpoch == epoch, !scroll.mode.isFollowing else { return }

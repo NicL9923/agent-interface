@@ -91,7 +91,7 @@ extension ConversationView {
     inspectedToolCall = InspectedToolCall(turnId: turn.id, callId: callId)
     let targetId = hasCallInTurn ? "tool-call-\(callId)" : "turn-work-\(turn.id)"
     jumpToLatestTask?.cancel(); jumpToLatestTask = nil
-    scroll.mode = .reading
+    scroll.startReading()
     Task { @MainActor in
       proxy.scrollTo(turn.id, anchor: .center)
       await Task.yield()
