@@ -145,6 +145,31 @@ export function isAlwaysBlockedIp(address: string): boolean {
   return false;
 }
 
+export function isLoopbackIp(address: string): boolean {
+  const normalized = normalizeHost(address);
+  const ipv4 = parseIpv4Octets(normalized);
+  if (ipv4) return ipv4[0] === 127;
+  const words = parseIpv6Words(normalized);
+  if (!words) return false;
+  const mapped = mappedIpv4FromIpv6(words);
+  if (mapped) return mapped[0] === 127;
+  return (
+    words[0] === 0 &&
+    words[1] === 0 &&
+    words[2] === 0 &&
+    words[3] === 0 &&
+    words[4] === 0 &&
+    words[5] === 0 &&
+    words[6] === 0 &&
+    words[7] === 1
+  );
+}
+
+export function isLoopbackHostnameOrIp(hostname: string): boolean {
+  const host = normalizeHost(hostname);
+  return host === "localhost" || host.endsWith(".localhost") || isLoopbackIp(host);
+}
+
 export function isPrivateOrLoopbackIp(address: string): boolean {
   const normalized = normalizeHost(address);
   const ipv4 = parseIpv4Octets(normalized);
@@ -170,17 +195,239 @@ export function isPrivateOrLoopbackIp(address: string): boolean {
   return false;
 }
 
+const DNS_LABEL_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+const PRIVATE_WILDCARD_SINGLE_LABELS = new Set(["home", "internal", "lan", "local", "localdomain"]);
+
+function hasControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f) return true;
+  }
+  return false;
+}
+
+function isValidDnsHostname(host: string): boolean {
+  if (!host || host.length > 253) return false;
+  return host.split(".").every((label) => DNS_LABEL_PATTERN.test(label));
+}
+
+/**
+ * Validates and canonicalizes an entry for a private-host allowlist (exact hostname, `*.domain`
+ * wildcard suffix, or non-loopback non-metadata IP literal). Rejects schemes, ports, paths,
+ * loopback addresses, cloud metadata/link-local addresses, and IPv4-mapped IPv6 literals.
+ */
+export function parseAllowedPrivateHostPattern(raw: string): string {
+  const trimmed = raw.trim().toLowerCase();
+  if (!trimmed || /[\s/?#@\\]/.test(trimmed) || hasControlChar(trimmed)) {
+    throw new InvalidInput(
+      `Invalid private host entry "${raw}": enter a hostname, *.domain pattern, or IP address without scheme, port, or path.`,
+    );
+  }
+  if (trimmed.includes("://")) {
+    throw new InvalidInput(
+      `Invalid private host entry "${raw}": omit the http:// or https:// scheme.`,
+    );
+  }
+  if (trimmed.startsWith("*.")) {
+    const rawSuffix = trimmed.slice(2).replace(/\.+$/, "");
+    if (
+      !rawSuffix ||
+      rawSuffix.includes("*") ||
+      rawSuffix.includes(":") ||
+      rawSuffix.includes("[") ||
+      rawSuffix.includes("]")
+    ) {
+      throw new InvalidInput(
+        `Invalid private host wildcard "${raw}": use *.domain with a valid DNS suffix.`,
+      );
+    }
+    let parsed: URL;
+    try {
+      parsed = new URL(`http://${rawSuffix}/`);
+    } catch {
+      throw new InvalidInput(`Invalid private host wildcard "${raw}".`);
+    }
+    if (
+      parsed.port ||
+      parsed.username ||
+      parsed.password ||
+      parsed.pathname !== "/" ||
+      parsed.search ||
+      parsed.hash
+    ) {
+      throw new InvalidInput(`Invalid private host wildcard "${raw}".`);
+    }
+    const suffix = normalizeHost(parsed.hostname);
+    if (
+      !suffix ||
+      isIpLiteral(suffix) ||
+      !isValidDnsHostname(suffix) ||
+      BLOCKED_HOSTS.has(suffix) ||
+      suffix === "localhost" ||
+      suffix.endsWith(".localhost")
+    ) {
+      throw new InvalidInput(
+        `Private host wildcard "${raw}" is not allowed: use a non-localhost DNS suffix.`,
+      );
+    }
+    if (!suffix.includes(".") && !PRIVATE_WILDCARD_SINGLE_LABELS.has(suffix)) {
+      throw new InvalidInput(
+        `Private host wildcard "${raw}" is too broad: use a multi-label domain (such as *.mesh.example.com) or a private local suffix (${[...PRIVATE_WILDCARD_SINGLE_LABELS].join(", ")}).`,
+      );
+    }
+    return `*.${suffix}`;
+  }
+  if (trimmed.includes("*")) {
+    throw new InvalidInput(
+      `Invalid private host entry "${raw}": wildcards are only supported as a leading *.domain prefix.`,
+    );
+  }
+  let forUrl: string;
+  const colonCount = (trimmed.match(/:/g) ?? []).length;
+  if (trimmed.startsWith("[")) {
+    if (!trimmed.endsWith("]")) {
+      throw new InvalidInput(`Invalid IPv6 host entry "${raw}".`);
+    }
+    const inner = trimmed.slice(1, -1);
+    if (!inner || inner.includes("[") || inner.includes("]") || !parseIpv6Words(inner)) {
+      throw new InvalidInput(`Invalid IPv6 host entry "${raw}".`);
+    }
+    forUrl = trimmed;
+  } else if (colonCount === 1) {
+    throw new InvalidInput(
+      `Invalid private host entry "${raw}": omit port numbers from private host entries.`,
+    );
+  } else if (colonCount > 1) {
+    if (trimmed.includes("[") || trimmed.includes("]") || !parseIpv6Words(trimmed)) {
+      throw new InvalidInput(`Invalid IPv6 host entry "${raw}".`);
+    }
+    forUrl = `[${trimmed}]`;
+  } else {
+    if (trimmed.includes("[") || trimmed.includes("]")) {
+      throw new InvalidInput(`Invalid private host entry "${raw}".`);
+    }
+    forUrl = trimmed.replace(/\.+$/, "");
+    if (!forUrl) {
+      throw new InvalidInput(`Invalid private host entry "${raw}".`);
+    }
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(`http://${forUrl}/`);
+  } catch {
+    throw new InvalidInput(`Invalid private host entry "${raw}".`);
+  }
+  if (
+    parsed.port ||
+    parsed.username ||
+    parsed.password ||
+    parsed.pathname !== "/" ||
+    parsed.search ||
+    parsed.hash
+  ) {
+    throw new InvalidInput(
+      `Invalid private host entry "${raw}": omit port numbers, credentials, and paths.`,
+    );
+  }
+  const host = normalizeHost(parsed.hostname);
+  if (!host || BLOCKED_HOSTS.has(host) || isAlwaysBlockedIp(host)) {
+    throw new InvalidInput(
+      `Host "${raw}" cannot be allowlisted because metadata, link-local, unspecified, and multicast addresses are always blocked.`,
+    );
+  }
+  if (isLoopbackHostnameOrIp(host)) {
+    throw new InvalidInput(
+      `Host "${raw}" cannot be allowlisted because loopback addresses are never allowed.`,
+    );
+  }
+  if (isIpLiteral(host)) {
+    const words = parseIpv6Words(host);
+    if (words && mappedIpv4FromIpv6(words)) {
+      throw new InvalidInput(
+        `Invalid private host entry "${raw}": specify the IPv4 address directly instead of an IPv4-mapped IPv6 literal.`,
+      );
+    }
+    if (isIP(host) === 4 && forUrl !== host) {
+      throw new InvalidInput(
+        `Invalid private host entry "${raw}": use standard dotted-quad IPv4 notation.`,
+      );
+    }
+    return host;
+  }
+  if (!isValidDnsHostname(host)) {
+    throw new InvalidInput(`Invalid private host entry "${raw}".`);
+  }
+  return host;
+}
+
+/**
+ * Checks whether a hostname or IP literal matches an allowlist of private-host patterns.
+ * Always returns false for metadata/link-local/always-blocked hosts and loopback hosts/IPs.
+ */
+export function matchesAllowedPrivateHost(
+  hostname: string,
+  allowedPatterns: readonly string[] = [],
+): boolean {
+  if (!allowedPatterns.length) return false;
+  const normalized = normalizeHost(hostname);
+  if (
+    !normalized ||
+    normalized.includes("%") ||
+    BLOCKED_HOSTS.has(normalized) ||
+    isAlwaysBlockedIp(normalized) ||
+    isLoopbackHostnameOrIp(normalized)
+  ) {
+    return false;
+  }
+  const hostWords = parseIpv6Words(normalized);
+  if (hostWords && mappedIpv4FromIpv6(hostWords)) {
+    return false;
+  }
+  let host = normalized;
+  if (hostWords) {
+    try {
+      host = normalizeHost(new URL(`http://[${normalized}]/`).hostname);
+    } catch {
+      return false;
+    }
+  }
+  for (const rawPattern of allowedPatterns) {
+    let pattern: string;
+    try {
+      pattern = parseAllowedPrivateHostPattern(rawPattern);
+    } catch {
+      continue;
+    }
+    if (pattern.startsWith("*.")) {
+      if (isIpLiteral(host)) continue;
+      const suffix = pattern.slice(2);
+      if (host.endsWith(`.${suffix}`) && host.length > suffix.length + 1) {
+        return true;
+      }
+    } else if (host === pattern) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Synchronously checks whether a hostname or IP literal is blocked under the outbound policy.
  * Always blocks unspecified, metadata, link-local, multicast, and mapped equivalents.
- * When `allowPrivate` is false, also blocks localhost, `*.localhost`, loopback, RFC1918, CGNAT, and IPv6 ULA.
+ * When `allowPrivate` is false, also blocks localhost, `*.localhost`, loopback, RFC1918, CGNAT, and IPv6 ULA
+ * unless `allowPrivateNonLoopback` is true (which still blocks localhost and all loopback IPs).
  */
-export function isBlockedOrPrivateHost(hostname: string, allowPrivate = false): boolean {
+export function isBlockedOrPrivateHost(
+  hostname: string,
+  allowPrivate = false,
+  allowPrivateNonLoopback = false,
+): boolean {
   const host = normalizeHost(hostname);
   if (!host) return true;
   if (BLOCKED_HOSTS.has(host) || isAlwaysBlockedIp(host)) return true;
   if (!allowPrivate) {
-    if (host === "localhost" || host.endsWith(".localhost") || isPrivateOrLoopbackIp(host)) {
+    if (isLoopbackHostnameOrIp(host)) return true;
+    if (!allowPrivateNonLoopback && isPrivateOrLoopbackIp(host)) {
       return true;
     }
   }
@@ -202,24 +449,27 @@ export function assertAllowedAddress(address: string, allowPrivate: boolean, lab
 }
 
 /**
- * Resolves a hostname via DNS and verifies every returned IP address is permitted under `allowPrivate`.
+ * Resolves a hostname via DNS and verifies every returned IP address is permitted under `allowPrivate`
+ * (or `allowPrivateNonLoopback`, which permits RFC1918/CGNAT/ULA while still rejecting loopback).
  * Literal IPs are validated without a DNS query.
  */
 export async function assertHostResolvesSafely(
   hostname: string,
   options: {
     allowPrivate: boolean;
+    allowPrivateNonLoopback?: boolean;
     label: string;
     blockedMessage?: string;
     lookupFn?: DnsLookup;
   },
 ): Promise<void> {
   const host = normalizeHost(hostname);
+  const allowPrivateNonLoopback = options.allowPrivateNonLoopback ?? false;
   const blockedError = () =>
     new InvalidInput(
       options.blockedMessage ?? `Private or loopback address is not allowed for ${options.label}.`,
     );
-  if (isBlockedOrPrivateHost(host, options.allowPrivate)) {
+  if (isBlockedOrPrivateHost(host, options.allowPrivate, allowPrivateNonLoopback)) {
     throw blockedError();
   }
   if (isIpLiteral(host)) return;
@@ -237,8 +487,13 @@ export async function assertHostResolvesSafely(
     if (isAlwaysBlockedIp(entry.address)) {
       throw blockedError();
     }
-    if (!options.allowPrivate && isPrivateOrLoopbackIp(entry.address)) {
-      throw blockedError();
+    if (!options.allowPrivate) {
+      if (isLoopbackIp(entry.address)) {
+        throw blockedError();
+      }
+      if (!allowPrivateNonLoopback && isPrivateOrLoopbackIp(entry.address)) {
+        throw blockedError();
+      }
     }
   }
 }

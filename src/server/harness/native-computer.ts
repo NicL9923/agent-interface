@@ -30,6 +30,7 @@ import type { McpToolContext } from "../mcp/mac-tools.js";
 import {
   assertHostResolvesSafely,
   isBlockedOrPrivateHost,
+  matchesAllowedPrivateHost,
   type DnsLookup,
 } from "../net/safe-http.js";
 import {
@@ -60,7 +61,29 @@ const DEFAULT_VNC_BIN = "/usr/bin/Xtigervnc";
 const BLOCKED_BROWSER_HOST_MESSAGE =
   "The shared browser cannot navigate to local or private network addresses.";
 
-export function assertSafeBrowserUrl(raw: string, allowPrivateHosts = false): string {
+export interface BrowserUrlPolicy {
+  allowPrivateHosts?: boolean;
+  allowedPrivateHosts?: readonly string[];
+}
+
+function resolveBrowserUrlPolicy(policy: boolean | BrowserUrlPolicy = false): {
+  allowPrivateHosts: boolean;
+  allowedPrivateHosts: readonly string[];
+} {
+  if (typeof policy === "boolean") {
+    return { allowPrivateHosts: policy, allowedPrivateHosts: [] };
+  }
+  return {
+    allowPrivateHosts: policy.allowPrivateHosts ?? false,
+    allowedPrivateHosts: policy.allowedPrivateHosts ?? [],
+  };
+}
+
+export function assertSafeBrowserUrl(
+  raw: string,
+  policy: boolean | BrowserUrlPolicy = false,
+): string {
+  const { allowPrivateHosts, allowedPrivateHosts } = resolveBrowserUrlPolicy(policy);
   let url: URL;
   try {
     url = new URL(raw);
@@ -69,20 +92,26 @@ export function assertSafeBrowserUrl(raw: string, allowPrivateHosts = false): st
   }
   if (url.protocol !== "http:" && url.protocol !== "https:")
     throw new InvalidInput("The shared browser only opens http:// and https:// pages.");
-  if (isBlockedOrPrivateHost(url.hostname, allowPrivateHosts))
+  const allowPrivateNonLoopback =
+    !allowPrivateHosts && matchesAllowedPrivateHost(url.hostname, allowedPrivateHosts);
+  if (isBlockedOrPrivateHost(url.hostname, allowPrivateHosts, allowPrivateNonLoopback))
     throw new InvalidInput(BLOCKED_BROWSER_HOST_MESSAGE);
   return url.href;
 }
 
 export async function assertSafeBrowserUrlAsync(
   raw: string,
-  allowPrivateHosts = false,
+  policy: boolean | BrowserUrlPolicy = false,
   lookupFn?: DnsLookup,
 ): Promise<string> {
-  const href = assertSafeBrowserUrl(raw, allowPrivateHosts);
+  const { allowPrivateHosts, allowedPrivateHosts } = resolveBrowserUrlPolicy(policy);
+  const href = assertSafeBrowserUrl(raw, policy);
   const url = new URL(href);
+  const allowPrivateNonLoopback =
+    !allowPrivateHosts && matchesAllowedPrivateHost(url.hostname, allowedPrivateHosts);
   await assertHostResolvesSafely(url.hostname, {
     allowPrivate: allowPrivateHosts,
+    allowPrivateNonLoopback,
     label: "shared browser navigation",
     blockedMessage: BLOCKED_BROWSER_HOST_MESSAGE,
     lookupFn,
@@ -254,6 +283,7 @@ export function createNativeComputerService(
   config: ComputerDesktopConfig | undefined,
   options: {
     allowPrivateHosts?: boolean;
+    allowedPrivateHosts?: readonly string[];
     /** Tests can inject an external VNC/CDP pair without spawning Xtigervnc or Chrome. */
     externalProcesses?: boolean;
     /** Resolves an internal bot ID to its display name for status banners. */
@@ -285,6 +315,7 @@ export function createNativeComputerService(
   let control: ControlLease = { kind: "idle" };
   let botQueue: Promise<void> = Promise.resolve();
   const allowPrivateHosts = options.allowPrivateHosts ?? false;
+  const allowedPrivateHosts = options.allowedPrivateHosts ?? config?.allowedPrivateHosts ?? [];
   const vncReadyTimeoutMs = options.vncReadyTimeoutMs ?? 8_000;
   const chromeReadyTimeoutMs = options.chromeReadyTimeoutMs ?? 10_000;
   const shutdownGraceMs = options.shutdownGraceMs ?? 2_000;
@@ -326,6 +357,7 @@ export function createNativeComputerService(
     send: CdpSend,
     onEvent: CdpEventSubscribe,
     url: string,
+    hopPolicy: BrowserUrlPolicy,
   ): Promise<{ url: string; title: string }> {
     let blocked: Error | undefined;
     const intercepts = new Set<Promise<void>>();
@@ -340,7 +372,7 @@ export function createNativeComputerService(
       const requestUrl = typeof request?.url === "string" ? request.url : "";
       const task = (async () => {
         try {
-          await assertSafeBrowserUrlAsync(requestUrl, allowPrivateHosts, options.lookup);
+          await assertSafeBrowserUrlAsync(requestUrl, hopPolicy, options.lookup);
         } catch (error) {
           blocked ??=
             error instanceof Error ? error : new InvalidInput(BLOCKED_BROWSER_HOST_MESSAGE);
@@ -374,7 +406,7 @@ export function createNativeComputerService(
       ) as { url?: string; title?: string };
       if (parsed.url && /^https?:/i.test(parsed.url)) {
         try {
-          await assertSafeBrowserUrlAsync(parsed.url, allowPrivateHosts, options.lookup);
+          await assertSafeBrowserUrlAsync(parsed.url, hopPolicy, options.lookup);
         } catch (error) {
           await send("Page.navigate", { url: "about:blank" }).catch(() => undefined);
           throw error;
@@ -838,13 +870,21 @@ export function createNativeComputerService(
               return { scrolled: { deltaX: action.args.deltaX ?? 0, deltaY: action.args.deltaY } };
             }
             case "browser_navigate": {
+              const initialPolicy: BrowserUrlPolicy = { allowPrivateHosts, allowedPrivateHosts };
               const url = await assertSafeBrowserUrlAsync(
                 action.args.url,
-                allowPrivateHosts,
+                initialPolicy,
                 options.lookup,
               );
+              const initialHost = new URL(url).hostname;
+              const hopPolicy: BrowserUrlPolicy = {
+                allowPrivateHosts,
+                allowedPrivateHosts: matchesAllowedPrivateHost(initialHost, allowedPrivateHosts)
+                  ? allowedPrivateHosts
+                  : [],
+              };
               await send("Page.enable");
-              return await navigateGuarded(send, onEvent, url);
+              return await navigateGuarded(send, onEvent, url, hopPolicy);
             }
             case "browser_snapshot": {
               const evalResult = await send("Runtime.evaluate", {
