@@ -485,26 +485,26 @@ it("keeps showing the last good read after a failed background read, and asks ag
   expect(reads()).toBe(3);
 });
 
-it("shows the failure once the last good read is five minutes old, so a signed-out account stops looking current", async () => {
+it("shows the failure once reads have failed for five minutes, so a signed-out account stops looking current", async () => {
   const s = await setup({ probes: { "cred-codex": weekly(40) } });
   const reads = () => s.probeCalls.filter((id) => id === "cred-codex").length;
   await s.get();
-  // Every read from here fails the way a signed-out CLI does.
+  // Every read from here fails the way a signed-out CLI does. The first failure starts the clock.
   s.probes["cred-codex"] = { windows: [], transient: true };
   s.advance(USAGE_KEPT_MS);
   expect(codex((await s.get()).json() as Overview).windows[0]?.usedPercent).toBe(40);
   await vi.waitFor(() => expect(reads()).toBe(2));
 
-  // Just short of five minutes the good read still stands in for the failures.
-  s.advance(USAGE_HELD_MS - USAGE_KEPT_MS - 1);
+  // A failure short of five minutes in still leaves the good read standing in.
+  s.advance(USAGE_HELD_MS - USAGE_REFRESH_MS - 1);
   expect(codex((await s.get()).json() as Overview).windows[0]?.usedPercent).toBe(40);
   await vi.waitFor(() => expect(reads()).toBe(3));
   const young = (await s.get()).json() as Overview;
   expect(young.refreshing).toBe(true);
   expect(codex(young).windows[0]?.usedPercent).toBe(40);
 
-  // The next failure finds it five minutes old and takes its place.
-  s.advance(USAGE_REFRESH_MS);
+  // The failure that lands exactly five minutes after the first one takes its place.
+  s.advance(USAGE_REFRESH_MS + 1);
   await s.get();
   await vi.waitFor(() => expect(reads()).toBe(4));
   const old = (await s.get()).json() as Overview;
@@ -518,6 +518,38 @@ it("shows the failure once the last good read is five minutes old, so a signed-o
   expect(back).not.toHaveProperty("refreshing");
   expect(codex(back).windows[0]?.usedPercent).toBe(65);
 });
+
+it.each([
+  ["an idle stretch", false],
+  ["a restart", true],
+])(
+  "keeps the last good read through one failed read after %s longer than five minutes",
+  async (_name, restart) => {
+    const s = await setup({ probes: { "cred-codex": weekly(40) } });
+    const reads = () => s.probeCalls.filter((id) => id === "cred-codex").length;
+    await s.get();
+    // Nobody opens the panel for six minutes, which is how people use it.
+    s.advance(USAGE_HELD_MS + USAGE_KEPT_MS);
+    if (restart) await s.restart();
+    s.probes["cred-codex"] = { windows: [], transient: true };
+    expect(codex((await s.get()).json() as Overview).windows[0]?.usedPercent).toBe(40);
+    await vi.waitFor(() => expect(reads()).toBe(2));
+
+    // One blip does not blank the panel; the old numbers stay, marked as waiting on newer ones.
+    const after = (await s.get()).json() as Overview;
+    expect(after.refreshing).toBe(true);
+    expect(codex(after).windows[0]?.usedPercent).toBe(40);
+
+    s.advance(USAGE_REFRESH_MS);
+    s.probes["cred-codex"] = weekly(65);
+    await s.get();
+    await vi.waitFor(async () => {
+      const body = (await s.get()).json() as Overview;
+      expect(body).not.toHaveProperty("refreshing");
+      expect(codex(body).windows[0]?.usedPercent).toBe(65);
+    });
+  },
+);
 
 it("keeps account reads in the database without credentials, and forgets unreadable or month-old ones", async () => {
   const s = await setup();
