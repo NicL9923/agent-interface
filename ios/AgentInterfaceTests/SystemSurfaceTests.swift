@@ -234,7 +234,7 @@ import XCTest
     for key in [
       "NSCameraUsageDescription", "NSMicrophoneUsageDescription",
       "NSCalendarsFullAccessUsageDescription", "NSRemindersFullAccessUsageDescription",
-      "NSFaceIDUsageDescription", "NSAlarmKitUsageDescription",
+      "NSFaceIDUsageDescription", "NSAlarmKitUsageDescription", "NSPhotoLibraryAddUsageDescription",
     ] {
       let purpose = Bundle.main.object(forInfoDictionaryKey: key) as? String
       XCTAssertFalse(purpose?.isEmpty ?? true, key)

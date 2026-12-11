@@ -14,6 +14,7 @@ import type { QueuedMessage } from "../shared/queue";
 import type { VoiceState } from "../shared/voice";
 import { Icon } from "../components/Icon";
 import { VoiceControls } from "../components/VoiceControls";
+import { useDictationSession, type Dictation } from "../components/dictation";
 import { QueuePanel } from "../components/QueuePanel";
 import { TalkPanel } from "../components/TalkPanel";
 import { useTalk } from "./use-talk";
@@ -34,6 +35,13 @@ import {
   type Pending,
 } from "./storage";
 import { sendingDraft } from "./sent-echo";
+import {
+  fixedDraft,
+  isDraftSource,
+  sameFacts,
+  useDraftSelector,
+  type DraftSource,
+} from "./use-draft";
 import { StatusDock, type DockItem } from "./StatusDock";
 import { ownPrompts, recallStep, type Recall } from "./prompt-recall";
 import { largePasteFile } from "./large-paste";
@@ -281,7 +289,7 @@ export const Composer = memo(function Composer({
   active,
   connectionLost,
   connectionShown,
-  draft,
+  draft: draftInput,
   setDraft,
   draftReady,
   uploads,
@@ -304,6 +312,7 @@ export const Composer = memo(function Composer({
   stopping,
   onStop,
   waiting,
+  dictation,
 }: {
   boot: Bootstrap;
   selected: Bot;
@@ -318,7 +327,11 @@ export const Composer = memo(function Composer({
   connectionLost: boolean;
   /** The chat shows it is disconnected, and the dock's connection notice explains it. */
   connectionShown: boolean;
-  draft: Draft;
+  /**
+   * The open draft. App passes its source, so a keystroke renders only the message box; a caller that
+   * renders again for each change may pass the draft itself.
+   */
+  draft: DraftSource | Draft;
   setDraft: (update: (current: Draft) => Draft) => void;
   draftReady: boolean;
   uploads: LocalUpload[];
@@ -343,6 +356,8 @@ export const Composer = memo(function Composer({
   dock?: DockItem[];
   stopping: boolean;
   onStop: () => void;
+  /** The app's dictation, which keeps recording for this chat after the person opens another. */
+  dictation?: Dictation;
 }) {
   const [voiceState, setVoiceState] = useState<VoiceState>("idle");
   const talk = useTalk(botId, selected.name);
@@ -360,22 +375,37 @@ export const Composer = memo(function Composer({
   const idempotencyCap = botCapability(boot, selected, "idempotency");
   const canSendWhileActive = steeringCap.supported || queueCap.supported;
   const queueOnlyActive = active && !steeringCap.supported && queueCap.supported;
-  const textTooLong = draft.text.length > MAX_MESSAGE_TEXT;
-  const overLimitBy = draft.text.length - MAX_MESSAGE_TEXT;
+  const draftSource = useMemo(
+    () => (isDraftSource(draftInput) ? draftInput : fixedDraft(draftInput)),
+    [draftInput],
+  );
+  const readDraft = draftSource.get;
+  // Facts the footer needs, which change at discrete moments such as empty to non-empty, never per keystroke.
+  const facts = useDraftSelector(
+    draftSource,
+    (draft) => ({
+      botId: draft.botId,
+      userId: draft.userId,
+      hasContent: Boolean(draft.text.trim() || draft.attachments.length),
+      textTooLong: draft.text.length > MAX_MESSAGE_TEXT,
+      attachments: draft.attachments,
+      // The transcript shows a message on its way, so the composer reads empty until Hermes answers.
+      // The draft itself keeps the message until then, and is read-only so it stays the sent copy.
+      handedOff: sendingDraft(draft, pending, sending),
+    }),
+    sameFacts,
+  );
+  const { textTooLong, hasContent, handedOff } = facts;
+  const draftShown = facts.botId === botId;
   // Keep Stop available whenever a turn is active (even with a non-empty draft), alongside Send when content is present.
-  const hasContent = Boolean(draft.text.trim() || draft.attachments.length);
   const stopOnly = active && !sending && !hasContent;
   const showStopAlongsideSend = active && !sending && hasContent;
-  // The transcript shows a message on its way, so the composer reads empty until Hermes answers.
-  // The draft itself keeps the message until then, and is read-only so it stays the sent copy.
-  const handedOff = sendingDraft(draft, pending, sending);
-  const shown = draft.botId === botId && !handedOff ? draft : { text: "", attachments: [] };
-  const inputRef = useComposerInput(shown.text, botId, voiceState, showStopAlongsideSend);
+  const shownAttachments = draftShown && !handedOff ? facts.attachments : NO_FILES;
   const fileInput = useRef<HTMLInputElement>(null);
-  const slots = MAX_ATTACHMENTS - draft.attachments.length - uploads.length;
+  const slots = MAX_ATTACHMENTS - facts.attachments.length - uploads.length;
   const attachUnavailable = !uploadsCap.supported
     ? uploadsCap.reason || "Uploads are unavailable right now."
-    : !draftReady || draft.botId !== botId
+    : !draftReady || !draftShown
       ? "Your draft is still loading."
       : sending
         ? "Wait a moment for your message to send."
@@ -421,27 +451,14 @@ export const Composer = memo(function Composer({
   const footer = useRef<HTMLElement>(null);
   const drop = useFileDrop(footer, addFiles);
   useComposerOverlap(footer);
-  // Up and Down in an empty composer browse this person's earlier messages here, newest first.
-  const [recall, setRecall] = useState<Recall>(null);
-  // An edit from elsewhere, such as another device or a send, ends browsing.
-  const activeRecall = recall && shown.text === prompts[recall.index] ? recall : null;
-  const caret = useRef<"start" | "end" | null>(null);
-  useLayoutEffect(() => {
-    const field = document.getElementById("message") as HTMLTextAreaElement | null;
-    if (!caret.current || !field) return;
-    const at = caret.current === "start" ? 0 : field.value.length;
-    field.setSelectionRange(at, at);
-    caret.current = null;
-  }, [shown.text]);
-  const recallTo = (text: string, next: Recall, at: "start" | "end") => {
-    caret.current = at;
-    setRecall(next);
-    setDraft((previous) => ({ ...previous, dirty: true, text }));
-  };
   // The status line under the message box: a long paste that became a file, or a send refused while
   // the connection is checked. It is a polite live region that is always present, so a screen reader
   // hears each new line once.
   const [status, setStatus] = useState("");
+  const statusRef = useRef(status);
+  useInsertionEffect(() => {
+    statusRef.current = status;
+  });
   const shownStatus = connectionShown && status === NOT_SENT_CHECKING ? "" : status;
   useEffect(() => {
     if (!shownStatus) return;
@@ -457,9 +474,7 @@ export const Composer = memo(function Composer({
     : undefined;
   // Send has something to reassure about only when the message box holds words or files.
   const sendReason =
-    connectionShown && connectionLost && (draft.text.trim() || draft.attachments.length)
-      ? WAITING_WITH_DRAFT
-      : connectionReason;
+    connectionShown && connectionLost && hasContent ? WAITING_WITH_DRAFT : connectionReason;
   // A send refused during the grace period says so where the person is looking. Once the chat shows it
   // is disconnected, the dock's connection notice explains, so the line steps aside for it.
   const refusedForConnection = () => {
@@ -565,7 +580,7 @@ export const Composer = memo(function Composer({
         </label>
       ),
     });
-  const ownerId = boot.user?.id ?? draft.userId ?? "";
+  const ownerId = boot.user?.id ?? facts.userId ?? "";
   // Per-bot durable handoff slot for cancelled queue items ("Move to draft"), backed by both an
   // in-memory ref and localStorage so a cancel that resolves after switching bots, starting a send,
   // or unmounting never drops the user's message.
@@ -606,6 +621,7 @@ export const Composer = memo(function Composer({
   );
   const applyRestoredItems = useStableCallback((items: QueuedMessage[], focusField: boolean) => {
     if (!items.length) return;
+    const draft = readDraft();
     let skipped = 0;
     const seenIds = new Set(draft.attachments.map((kept) => kept.id));
     let availableSlots = Math.max(0, MAX_ATTACHMENTS - draft.attachments.length - uploads.length);
@@ -648,18 +664,75 @@ export const Composer = memo(function Composer({
   });
   const restoreToDraft = useStableCallback((item: QueuedMessage, targetBotId: string = botId) => {
     stagePendingRestore(targetBotId, item);
-    if (targetBotId !== botId || !draftReady || draft.botId !== botId || sending || handedOff) {
+    if (
+      targetBotId !== botId ||
+      !draftReady ||
+      readDraft().botId !== botId ||
+      sending ||
+      handedOff
+    ) {
       return;
     }
     const drained = takePendingRestores(botId);
     applyRestoredItems(drained, true);
   });
   useEffect(() => {
-    if (!draftReady || draft.botId !== botId || sending || handedOff) return;
+    if (!draftReady || !draftShown || sending || handedOff) return;
     const drained = takePendingRestores(botId);
     if (!drained.length) return;
     applyRestoredItems(drained, false);
-  }, [botId, draftReady, draft.botId, sending, handedOff, takePendingRestores, applyRestoredItems]);
+  }, [botId, draftReady, draftShown, sending, handedOff, takePendingRestores, applyRestoredItems]);
+  // A send ends the notice that dictation added to the draft, as an edit does.
+  useEffect(() => {
+    if (sending) dictation?.clearNotice(botId);
+  }, [sending, dictation, botId]);
+  const dictating = useDictationSession(dictation);
+  // What the message box asks of the footer. Stable, so typing never renders the footer through them.
+  const fieldSend = useStableCallback(() => {
+    const draft = readDraft();
+    const filled = Boolean(draft.text.trim() || draft.attachments.length);
+    if (
+      !(
+        pending ||
+        sending ||
+        uploading ||
+        connectionLost ||
+        textTooLong ||
+        !chatCap.supported ||
+        (state === "interrupted" && !reviewed) ||
+        (active && !canSendWhileActive)
+      ) &&
+      filled
+    )
+      void send();
+    else if (filled) refusedForConnection();
+  });
+  const fieldEdited = useStableCallback(() => {
+    if (statusRef.current) setStatus("");
+    dictation?.clearNotice(botId);
+  });
+  const fieldPaste = useStableCallback((event: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    const files = event.clipboardData ? pastedFiles(event.clipboardData) : [];
+    if (files.length) {
+      event.preventDefault();
+      const at = new Date();
+      addFiles(files.map((file, index) => namePastedFile(file, at, index)));
+      return;
+    }
+    // A very long paste travels as a text file; when files cannot attach now, it inserts as before.
+    const existingNames = [
+      ...shownAttachments.map((file) => file.name),
+      ...uploads.map((item) => item.file.name),
+    ];
+    const pasted = largePasteFile(event.clipboardData?.getData("text/plain") ?? "", existingNames);
+    if (!pasted || attachUnavailable) return;
+    event.preventDefault();
+    if (addFiles([pasted]) > 0) {
+      setStatus(
+        `Your paste was long, so it is attached as ${pasted.name} (${formatBytes(pasted.size)}).`,
+      );
+    }
+  });
   return (
     <footer className="composer-area" ref={footer}>
       {drop.over &&
@@ -676,7 +749,7 @@ export const Composer = memo(function Composer({
         active={active}
         disabled={connectionLost}
         onMoveToDraft={restoreToDraft}
-        canMoveToDraft={!handedOff && !sending && draftReady && draft.botId === botId}
+        canMoveToDraft={!handedOff && !sending && draftReady && draftShown}
       />
       <form
         className="composer"
@@ -710,19 +783,9 @@ export const Composer = memo(function Composer({
               </button>
             </div>
           )}
-          <p
-            id="composer-paste-status"
-            className="composer-status m-0 text-xs text-muted-text not-empty:mb-2"
-            role="status"
-          >
-            {textTooLong
-              ? `Message is ${overLimitBy.toLocaleString("en-US")} characters over the ${MAX_MESSAGE_TEXT.toLocaleString("en-US")}-character limit.`
-              : draft.text.length >= MAX_MESSAGE_TEXT - 5_000
-                ? `${(MAX_MESSAGE_TEXT - draft.text.length).toLocaleString("en-US")} characters remaining.`
-                : shownStatus}
-          </p>
+          <ComposerStatus draftSource={draftSource} status={shownStatus} />
           <AttachmentTray
-            attachments={shown.attachments}
+            attachments={shownAttachments}
             uploads={uploads}
             previews={previews}
             canOpen={generatedFilesCap.supported}
@@ -769,109 +832,27 @@ export const Composer = memo(function Composer({
         <label className="sr-only" htmlFor="message">
           Message {selected.name}
         </label>
-        <textarea
-          ref={inputRef}
-          id="message"
-          value={shown.text}
+        <ComposerField
+          draftSource={draftSource}
+          setDraft={setDraft}
+          botId={botId}
+          prompts={prompts}
           placeholder={
             handedOff
               ? "Sending…"
               : (waiting ??
                 (queueOnlyActive ? "Queue for next turn…" : active ? "Guide…" : "Message…"))
           }
-          aria-describedby={shownStatus || textTooLong ? "composer-paste-status" : undefined}
-          // Read-only rather than disabled, so focus stays here for the next message.
-          readOnly={handedOff}
-          onChange={(event) => {
-            setRecall(null);
-            setStatus("");
-            setDraft((previous) => ({
-              ...previous,
-              dirty: true,
-              text: event.target.value,
-            }));
-          }}
-          onPaste={(event) => {
-            const files = event.clipboardData ? pastedFiles(event.clipboardData) : [];
-            if (files.length) {
-              event.preventDefault();
-              const at = new Date();
-              addFiles(files.map((file, index) => namePastedFile(file, at, index)));
-              return;
-            }
-            // A very long paste travels as a text file; when files cannot attach now, it inserts as before.
-            const existingNames = [
-              ...shown.attachments.map((file) => file.name),
-              ...uploads.map((item) => item.file.name),
-            ];
-            const pasted = largePasteFile(
-              event.clipboardData?.getData("text/plain") ?? "",
-              existingNames,
-            );
-            if (!pasted || attachUnavailable) return;
-            event.preventDefault();
-            if (addFiles([pasted]) > 0) {
-              setStatus(
-                `Your paste was long, so it is attached as ${pasted.name} (${formatBytes(pasted.size)}).`,
-              );
-            }
-          }}
-          onKeyDown={(event) => {
-            // Keys an input method is using, including the Enter that confirms a word, are its own.
-            if (imeKey(event.nativeEvent)) return;
-            if (
-              (event.key === "ArrowUp" || event.key === "ArrowDown") &&
-              !event.shiftKey &&
-              !event.altKey &&
-              !event.metaKey &&
-              !event.ctrlKey &&
-              !submitting &&
-              !handedOff
-            ) {
-              const field = event.currentTarget;
-              const collapsed = field.selectionStart === field.selectionEnd;
-              const move = recallStep(
-                activeRecall,
-                event.key,
-                prompts,
-                field.value,
-                collapsed && field.selectionStart === 0,
-                collapsed && field.selectionEnd === field.value.length,
-              );
-              if (move) {
-                event.preventDefault();
-                recallTo(move.text, move.recall, event.key === "ArrowUp" ? "start" : "end");
-                return;
-              }
-            }
-            if (event.key === "Escape" && activeRecall) {
-              event.preventDefault();
-              recallTo(activeRecall.draft, null, "end");
-              return;
-            }
-            if (sendsOnKey(event.nativeEvent, enterSends)) {
-              event.preventDefault();
-              if (
-                !(
-                  pending ||
-                  sending ||
-                  uploading ||
-                  connectionLost ||
-                  textTooLong ||
-                  !chatCap.supported ||
-                  (state === "interrupted" && !reviewed) ||
-                  (active && !canSendWhileActive)
-                ) &&
-                (draft.text.trim() || draft.attachments.length)
-              )
-                void send();
-              else if (draft.text.trim() || draft.attachments.length) refusedForConnection();
-            }
-          }}
-          rows={1}
-          // Labels the on-screen keyboard's Return key with what it does here.
-          enterKeyHint={enterSends ? "send" : "enter"}
-          disabled={!draftReady || draft.botId !== botId}
+          describedBy={shownStatus || textTooLong ? "composer-paste-status" : undefined}
+          handedOff={handedOff}
+          submitting={submitting}
+          disabled={!draftReady || !draftShown}
+          enterSends={enterSends}
+          voiceState={voiceState}
+          showSecondaryStop={showStopAlongsideSend}
+          onEdited={fieldEdited}
+          onPaste={fieldPaste}
+          onSendKey={fieldSend}
         />
 
         <VoiceControls
@@ -879,9 +860,9 @@ export const Composer = memo(function Composer({
           name={selected.name}
           key={`${boot.user.id}:${botId}`}
           botId={botId}
-          disabled={!draftReady || draft.botId !== botId || pending !== null || sending || talking}
+          disabled={!draftReady || !draftShown || pending !== null || sending || talking}
           connectionLost={connectionLost}
-          draftKey={`${shown.text.length}:${sending}`}
+          dictation={dictation}
           extra={
             liveVoice && (
               <button
@@ -889,7 +870,7 @@ export const Composer = memo(function Composer({
                 className="talk-start aria-pressed:!text-brand"
                 aria-label={`Talk live with ${selected.name}`}
                 aria-pressed={talking}
-                disabled={(connectionLost && !talking) || voiceState !== "idle"}
+                disabled={(connectionLost && !talking) || voiceState !== "idle" || !!dictating}
                 title={
                   talking
                     ? "End the live conversation"
@@ -911,13 +892,7 @@ export const Composer = memo(function Composer({
             )
           }
           onStateChange={setVoiceState}
-          onTranscript={(text) =>
-            setDraft((previous) => ({
-              ...previous,
-              dirty: true,
-              text: previous.text.trim() ? `${previous.text}\n${text}` : text,
-            }))
-          }
+          onTranscript={(text) => setDraft((previous) => withTranscript(previous, text))}
         />
         <div className="composer-send-actions flex shrink-0 items-center gap-1 justify-self-end [grid-area:send]">
           {showStopAlongsideSend && (
@@ -976,7 +951,7 @@ export const Composer = memo(function Composer({
                 !chatCap.supported ||
                 (active && !canSendWhileActive) ||
                 (state === "interrupted" && !reviewed) ||
-                (!draft.text.trim() && !draft.attachments.length)
+                !hasContent
               }
             >
               <Icon
@@ -989,5 +964,166 @@ export const Composer = memo(function Composer({
         </div>
       </form>
     </footer>
+  );
+});
+
+const NO_FILES: Draft["attachments"] = [];
+
+/** A dictated transcript joins the draft on a line of its own. */
+export function withTranscript(draft: Draft, text: string): Draft {
+  return { ...draft, dirty: true, text: draft.text.trim() ? `${draft.text}\n${text}` : text };
+}
+
+const LIMIT_WARNING = MAX_MESSAGE_TEXT - 5_000;
+
+/**
+ * The status line under the message box. It reads the draft's length only near the limit, so ordinary
+ * typing does not render it.
+ */
+const ComposerStatus = memo(function ComposerStatus({
+  draftSource,
+  status,
+}: {
+  draftSource: DraftSource;
+  status: string;
+}) {
+  const length = useDraftSelector(draftSource, (draft) =>
+    draft.text.length >= LIMIT_WARNING ? draft.text.length : -1,
+  );
+  return (
+    <p
+      id="composer-paste-status"
+      className="composer-status m-0 text-xs text-muted-text not-empty:mb-2"
+      role="status"
+    >
+      {length > MAX_MESSAGE_TEXT
+        ? `Message is ${(length - MAX_MESSAGE_TEXT).toLocaleString("en-US")} characters over the ${MAX_MESSAGE_TEXT.toLocaleString("en-US")}-character limit.`
+        : length >= 0
+          ? `${(MAX_MESSAGE_TEXT - length).toLocaleString("en-US")} characters remaining.`
+          : status}
+    </p>
+  );
+});
+
+/**
+ * The message box itself: the only part of the composer that reads the draft's text, so a keystroke
+ * renders it alone. Up and Down recall this person's earlier messages here.
+ */
+const ComposerField = memo(function ComposerField({
+  draftSource,
+  setDraft,
+  botId,
+  prompts,
+  placeholder,
+  describedBy,
+  handedOff,
+  submitting,
+  disabled,
+  enterSends,
+  voiceState,
+  showSecondaryStop,
+  onEdited,
+  onPaste,
+  onSendKey,
+}: {
+  draftSource: DraftSource;
+  setDraft: (update: (current: Draft) => Draft) => void;
+  botId: string;
+  prompts: readonly string[];
+  placeholder: string;
+  describedBy?: string;
+  handedOff: boolean;
+  submitting: boolean;
+  disabled: boolean;
+  enterSends: boolean;
+  voiceState: VoiceState;
+  showSecondaryStop: boolean;
+  onEdited: () => void;
+  onPaste: (event: React.ClipboardEvent<HTMLTextAreaElement>) => void;
+  onSendKey: () => void;
+}) {
+  const text = useDraftSelector(draftSource, (draft) =>
+    draft.botId === botId && !handedOff ? draft.text : "",
+  );
+  const inputRef = useComposerInput(text, botId, voiceState, showSecondaryStop);
+  // Up and Down in an empty composer browse this person's earlier messages here, newest first.
+  const [recall, setRecall] = useState<Recall>(null);
+  // An edit from elsewhere, such as another device or a send, ends browsing.
+  const activeRecall = recall && text === prompts[recall.index] ? recall : null;
+  const caret = useRef<"start" | "end" | null>(null);
+  useLayoutEffect(() => {
+    const field = document.getElementById("message") as HTMLTextAreaElement | null;
+    if (!caret.current || !field) return;
+    const at = caret.current === "start" ? 0 : field.value.length;
+    field.setSelectionRange(at, at);
+    caret.current = null;
+  }, [text]);
+  const recallTo = (next: string, nextRecall: Recall, at: "start" | "end") => {
+    caret.current = at;
+    setRecall(nextRecall);
+    setDraft((previous) => ({ ...previous, dirty: true, text: next }));
+  };
+  return (
+    <textarea
+      ref={inputRef}
+      id="message"
+      value={text}
+      placeholder={placeholder}
+      aria-describedby={describedBy}
+      // Read-only rather than disabled, so focus stays here for the next message.
+      readOnly={handedOff}
+      onChange={(event) => {
+        setRecall(null);
+        onEdited();
+        setDraft((previous) => ({
+          ...previous,
+          dirty: true,
+          text: event.target.value,
+        }));
+      }}
+      onPaste={onPaste}
+      onKeyDown={(event) => {
+        // Keys an input method is using, including the Enter that confirms a word, are its own.
+        if (imeKey(event.nativeEvent)) return;
+        if (
+          (event.key === "ArrowUp" || event.key === "ArrowDown") &&
+          !event.shiftKey &&
+          !event.altKey &&
+          !event.metaKey &&
+          !event.ctrlKey &&
+          !submitting &&
+          !handedOff
+        ) {
+          const field = event.currentTarget;
+          const collapsed = field.selectionStart === field.selectionEnd;
+          const move = recallStep(
+            activeRecall,
+            event.key,
+            prompts,
+            field.value,
+            collapsed && field.selectionStart === 0,
+            collapsed && field.selectionEnd === field.value.length,
+          );
+          if (move) {
+            event.preventDefault();
+            recallTo(move.text, move.recall, event.key === "ArrowUp" ? "start" : "end");
+            return;
+          }
+        }
+        if (event.key === "Escape" && activeRecall) {
+          event.preventDefault();
+          recallTo(activeRecall.draft, null, "end");
+          return;
+        }
+        if (sendsOnKey(event.nativeEvent, enterSends)) {
+          event.preventDefault();
+          onSendKey();
+        }
+      }}
+      rows={1}
+      // Labels the on-screen keyboard's Return key with what it does here.
+      enterKeyHint={enterSends ? "send" : "enter"}
+      disabled={disabled}
+    />
   );
 });

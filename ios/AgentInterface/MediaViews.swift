@@ -2,6 +2,7 @@ import CryptoKit
 import ImageIO
 import QuickLook
 import SwiftUI
+import UniformTypeIdentifiers
 import os
 
 struct AuthenticatedImage: View {
@@ -71,6 +72,10 @@ struct AuthenticatedImage: View {
       }
     }
     throw CancellationError()
+  }
+  /// The transcript's decode of a picture when it is still in memory, for the viewer to show while it loads a sharper one.
+  static func cachedImage(_ path: String, _ store: AppStore) -> UIImage? {
+    cache.object(forKey: cacheKey(path, scope: store.scope, maxPixelSize: maxPixelSize) as NSString)
   }
   /// The views waiting for this image on the current client.
   static func waiting(_ path: String, _ store: AppStore, maxPixelSize: Int = AuthenticatedImage.maxPixelSize) -> Int {
@@ -332,13 +337,30 @@ struct FileAttachmentView: View {
   @Environment(\.openURL) private var openURL
   @Environment(\.zoomNamespace) private var zoomNamespace
   @Environment(\.openManagedFile) private var openManagedFile
+  @State private var viewing: ImageViewerItem?
+  /// A picture from the app server, which opens in the image viewer and offers Save to Photos on a long press.
+  private var picture: ImageViewerItem? {
+    guard ImageViewerRules.opensInViewer(mime: file.mime), file.location(origin: store?.api?.baseURL) == .managed else { return nil }
+    return ImageViewerItem(path: file.managedPath, name: file.name, label: file.name)
+  }
   var body: some View {
+    Group {
+      if let picture {
+        attachment.contextMenu { ImageContextActions(item: picture, open: { presentImageViewer(picture, in: $viewing) }) }
+      } else {
+        attachment
+      }
+    }.imageViewer($viewing, store: store)
+  }
+  @ViewBuilder private var attachment: some View {
     let location = file.location(origin: store?.api?.baseURL)
     let sourceId = "file-\(file.id)"
     let base = Button {
       switch location {
       case .managed:
-        if let openManagedFile {
+        if let picture {
+          presentImageViewer(picture, in: $viewing)
+        } else if let openManagedFile {
           openManagedFile(file, sourceId)
         } else {
           store?.open(file, sourceId: sourceId)
@@ -357,7 +379,8 @@ struct FileAttachmentView: View {
       }.frame(maxWidth: .infinity, alignment: .leading)
     }.buttonStyle(.plain).disabled(location == .unsupported)
       .zoomSource(id: sourceId, in: zoomNamespace)
-      .accessibilityHint(location == .managed ? "Download and preview this file. Share or save it from the preview."
+      .accessibilityHint(picture != nil ? "Opens the picture. Touch and hold to save it to Photos."
+        : location == .managed ? "Download and preview this file. Share or save it from the preview."
         : "Opens the file's source in your browser.")
     if location == .managed, let item = DraggableManagedFile.make(file: file, store: store) {
       base.draggable(item) {
@@ -418,7 +441,7 @@ struct FilePreview: UIViewControllerRepresentable {
 }
 
 /// Native block rendering of the web's Markdown (MessageMarkdown.tsx): paragraphs, headings,
-/// nested lists, quotes, rules, code and GFM tables. Links are handled by SwiftUI's attributed
+/// nested lists, quotes, rules, code, GFM tables, math and Mermaid diagrams. Links are handled by SwiftUI's attributed
 /// text, never an embedded web view.
 struct MarkdownView: View {
   let text: String
@@ -512,6 +535,10 @@ struct MarkdownBlockView: View {
       Rectangle().fill(Palette.line).frame(height: 1).padding(.vertical, 4).accessibilityHidden(true)
     case .table(let table):
       MarkdownTableView(table: table)
+    case .mermaid(let source):
+      MermaidFigure(source: source)
+    case .math(let source):
+      MathFigure(source: source)
     }
   }
   @ViewBuilder private func paragraphView(_ text: String) -> some View {
@@ -597,34 +624,40 @@ struct MarkdownListView: View {
 struct MarkdownTableView: View {
   var table: MarkdownTable
   @Environment(\.markdownSettled) private var settled
+  @Environment(\.colorScheme) private var scheme
+  @Environment(\.displayScale) private var displayScale
+  @Environment(\.layoutDirection) private var layoutDirection
   var body: some View {
     ScrollView(.horizontal) {
-      Grid(alignment: .leading, horizontalSpacing: 20, verticalSpacing: 10) {
-        GridRow {
-          ForEach(Array(table.header.enumerated()), id: \.offset) { column, cell in
-            Text(MarkdownCache.shared.attributed(cell, keep: settled)).font(.headline).textSelection(.enabled)
-              .gridColumnAlignment(Self.alignment(table.alignments[column]))
-          }
-        }
-        ForEach(Array(table.rows.enumerated()), id: \.offset) { _, row in
-          GridRow {
-            ForEach(Array(row.enumerated()), id: \.offset) { _, cell in
-              Text(MarkdownCache.shared.attributed(cell, keep: settled)).textSelection(.enabled)
-            }
-          }
-        }
-      }.padding(8)
+      MarkdownTableGrid(table: table, settled: settled, selectable: true).padding(8)
     }.accessibilityLabel("Table")
       .contextMenu {
         Button("Copy as Markdown", systemImage: "doc.on.doc") { copy(table.markdown, "Table copied as Markdown.") }
         Button("Copy as CSV", systemImage: "tablecells") { copy(table.csv, "Table copied as CSV.") }
+        Button("Copy as HTML", systemImage: "chevron.left.forwardslash.chevron.right", action: copyHTML)
+        Button("Copy as image", systemImage: "photo", action: copyImage)
       }
       .accessibilityAction(named: "Copy as Markdown") { copy(table.markdown, "Table copied as Markdown.") }
       .accessibilityAction(named: "Copy as CSV") { copy(table.csv, "Table copied as CSV.") }
+      .accessibilityAction(named: "Copy as HTML", copyHTML)
+      .accessibilityAction(named: "Copy as image", copyImage)
   }
   private func copy(_ text: String, _ announcement: String) {
     UIPasteboard.general.string = text
     AccessibilityNotification.Announcement(announcement).post()
+  }
+  private func copyHTML() {
+    let markup = TableExport.html(table, rightToLeft: layoutDirection == .rightToLeft)
+    UIPasteboard.general.setItems([TableExport.htmlItem(markup)])
+    AccessibilityNotification.Announcement("Table copied as HTML.").post()
+  }
+  private func copyImage() {
+    guard let png = TableExport.png(table, scheme: scheme, displayScale: displayScale, layoutDirection: layoutDirection) else {
+      AccessibilityNotification.Announcement("The table could not be copied as an image.").post()
+      return
+    }
+    UIPasteboard.general.setItems([[UTType.png.identifier: png]])
+    AccessibilityNotification.Announcement("Table copied as an image.").post()
   }
   static func alignment(_ value: MarkdownTable.Alignment) -> HorizontalAlignment {
     switch value {
@@ -634,20 +667,163 @@ struct MarkdownTableView: View {
     }
   }
 }
-/// Inline thumbnail for a first-party `/api/files/...` Markdown image, opening in Quick Look on tap.
+/// A table's cells in a grid, for the reply and for its copied image.
+private struct MarkdownTableGrid: View {
+  var table: MarkdownTable
+  var settled: Bool
+  var selectable: Bool
+  var body: some View {
+    Grid(alignment: .leading, horizontalSpacing: 20, verticalSpacing: 10) {
+      GridRow {
+        ForEach(Array(table.header.enumerated()), id: \.offset) { column, cell in
+          cellText(cell).font(.headline)
+            .gridColumnAlignment(MarkdownTableView.alignment(table.alignments.indices.contains(column) ? table.alignments[column] : .leading))
+        }
+      }
+      ForEach(Array(table.rows.enumerated()), id: \.offset) { _, row in
+        GridRow {
+          ForEach(Array(row.enumerated()), id: \.offset) { _, cell in cellText(cell) }
+        }
+      }
+    }
+  }
+  @ViewBuilder private func cellText(_ cell: String) -> some View {
+    let text = Text(MarkdownCache.shared.attributed(cell, keep: settled))
+    if selectable { text.textSelection(.enabled) } else { text }
+  }
+}
+/// A table copied for another app, beside its Markdown and CSV copies: HTML that pastes as a real table into mail,
+/// notes and documents, and a picture of the table as the transcript draws it, as the web's Copy as HTML and PNG.
+enum TableExport {
+  /// The table as HTML, each cell's inline Markdown turned into its tags. A right-to-left reader's table says so,
+  /// so it pastes with its columns in the same order.
+  static func html(_ table: MarkdownTable, rightToLeft: Bool = false) -> String {
+    func cell(_ tag: String, _ text: String, _ alignment: MarkdownTable.Alignment?) -> String {
+      let style = switch alignment {
+      case .center?: #" style="text-align: center""#
+      case .trailing?: #" style="text-align: right""#
+      case .leading?, nil: ""
+      }
+      return "<\(tag)\(style)>\(inlineHTML(text))</\(tag)>"
+    }
+    func alignment(_ column: Int) -> MarkdownTable.Alignment? {
+      table.alignments.indices.contains(column) ? table.alignments[column] : nil
+    }
+    let head = "<thead><tr>" + table.header.enumerated().map { cell("th", $1, alignment($0)) }.joined() + "</tr></thead>"
+    let body = table.rows.isEmpty ? "" : "<tbody>" + table.rows.map { row in
+      "<tr>" + row.enumerated().map { cell("td", $1, alignment($0)) }.joined() + "</tr>"
+    }.joined() + "</tbody>"
+    return "<table\(rightToLeft ? #" dir="rtl""# : "")>" + head + body + "</table>"
+  }
+  /// One pasteboard item holding the markup twice: as HTML for rich editors, and as its plain text for a code
+  /// editor or terminal, which takes the markup itself, as the web writes it.
+  static func htmlItem(_ markup: String) -> [String: Any] {
+    [UTType.html.identifier: #"<meta charset="utf-8">"# + markup, UTType.utf8PlainText.identifier: markup]
+  }
+  /// A cell's inline Markdown as HTML: emphasis, code, strikethrough and links become tags, and line breaks `<br>`.
+  static func inlineHTML(_ markdown: String) -> String {
+    let value = Markdown.attributed(markdown)
+    var result = ""
+    for run in value.runs {
+      var text = escape(String(value[run.range].characters)).replacingOccurrences(of: "\n", with: "<br>")
+      let intent = run.inlinePresentationIntent ?? []
+      if intent.contains(.code) { text = "<code>\(text)</code>" }
+      if intent.contains(.strikethrough) { text = "<del>\(text)</del>" }
+      if intent.contains(.emphasized) { text = "<em>\(text)</em>" }
+      if intent.contains(.stronglyEmphasized) { text = "<strong>\(text)</strong>" }
+      if let link = run.link, ["http", "https", "mailto"].contains(link.scheme?.lowercased() ?? "") {
+        text = "<a href=\"\(escape(link.absoluteString))\">\(text)</a>"
+      }
+      result += text
+    }
+    return result
+  }
+  static func escape(_ text: String) -> String {
+    text.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "<", with: "&lt;")
+      .replacingOccurrences(of: ">", with: "&gt;").replacingOccurrences(of: "\"", with: "&quot;")
+      .replacingOccurrences(of: "'", with: "&#39;")
+  }
+  /// The longest side a copied picture may take, in pixels. A table far wider than the screen draws at a lower
+  /// density instead of making a picture other apps refuse.
+  static let maxPixels: CGFloat = 8_192
+  /// The screen's density, lowered only as far as keeps the picture within `maxPixels`.
+  static func pngScale(size: CGSize, displayScale: CGFloat, maxPixels: CGFloat = TableExport.maxPixels) -> CGFloat {
+    let longest = max(size.width, size.height)
+    guard longest > 0 else { return max(displayScale, 1) }
+    return max(min(max(displayScale, 1), maxPixels / longest), 0.1)
+  }
+  /// The table drawn as the transcript draws it, in the reader's appearance, with a margin of 16 points, as PNG data.
+  @MainActor static func png(_ table: MarkdownTable, scheme: ColorScheme, displayScale: CGFloat,
+    layoutDirection: LayoutDirection = .leftToRight) -> Data? {
+    let renderer = ImageRenderer(content: TableSnapshot(table: table, scheme: scheme)
+      .environment(\.colorScheme, scheme).environment(\.layoutDirection, layoutDirection))
+    var size = CGSize.zero
+    renderer.render { measured, _ in size = measured }
+    renderer.scale = pngScale(size: size, displayScale: displayScale)
+    renderer.isOpaque = true
+    return renderer.uiImage?.pngData()
+  }
+}
+/// A table laid out flat for a picture: every column at its full width, with no scrolling, on the page's color.
+struct TableSnapshot: View {
+  var table: MarkdownTable
+  var scheme: ColorScheme
+  var body: some View {
+    Grid(alignment: .leading, horizontalSpacing: 20, verticalSpacing: 10) {
+      GridRow {
+        ForEach(Array(table.header.enumerated()), id: \.offset) { column, cell in
+          Text(MarkdownCache.shared.attributed(cell)).font(.headline)
+            .gridColumnAlignment(MarkdownTableView.alignment(table.alignments.indices.contains(column) ? table.alignments[column] : .leading))
+        }
+      }
+      Rectangle().fill(Palette.line).frame(height: 1).gridCellUnsizedAxes(.horizontal)
+      ForEach(Array(table.rows.enumerated()), id: \.offset) { _, row in
+        GridRow {
+          ForEach(Array(row.enumerated()), id: \.offset) { _, cell in
+            Text(MarkdownCache.shared.attributed(cell)).fixedSize(horizontal: false, vertical: true)
+          }
+        }
+      }
+    }
+    .foregroundStyle(Color.primary)
+    .padding(16)
+    .background(Palette.surface(scheme))
+  }
+}
+
+/// Inline thumbnail for a first-party `/api/files/...` Markdown image, opening in the image viewer on tap.
 struct MarkdownInlineImageView: View {
   var image: Markdown.ManagedImage
   @Environment(AppStore.self) private var store: AppStore?
   @Environment(\.zoomNamespace) private var zoomNamespace
   @Environment(\.openManagedFile) private var openManagedFile
+  @State private var viewing: ImageViewerItem?
+  private var file: FileRef? {
+    guard let fileId = image.fileId else { return nil }
+    return store?.conversation?.files.first { $0.id == fileId }
+      ?? FileRef(id: fileId, name: image.alt.isEmpty ? "Image" : image.alt, mime: "image/png", url: image.path)
+  }
+  /// The picture for the viewer, unless its file is a kind the viewer cannot draw, which opens in Quick Look.
+  private var picture: ImageViewerItem? {
+    guard let file, ImageViewerRules.opensInViewer(mime: file.mime) else { return nil }
+    return ImageViewerItem(path: file.managedPath, name: file.name, label: image.alt.isEmpty ? file.name : image.alt)
+  }
   var body: some View {
+    if let picture {
+      thumbnail.contextMenu { ImageContextActions(item: picture, open: { presentImageViewer(picture, in: $viewing) }) }
+        .imageViewer($viewing, store: store)
+    } else {
+      thumbnail
+    }
+  }
+  private var thumbnail: some View {
     let fileId = image.fileId
     let sourceId = fileId.map { "md-file-\($0)" } ?? "md-file"
-    Button {
-      guard let fileId else { return }
-      let file = store?.conversation?.files.first { $0.id == fileId }
-        ?? FileRef(id: fileId, name: image.alt.isEmpty ? "Image" : image.alt, mime: "image/png", url: image.path)
-      if let openManagedFile {
+    return Button {
+      guard let file else { return }
+      if let picture {
+        presentImageViewer(picture, in: $viewing)
+      } else if let openManagedFile {
         openManagedFile(file, sourceId)
       } else {
         store?.open(file, sourceId: sourceId)
@@ -661,7 +837,7 @@ struct MarkdownInlineImageView: View {
     .disabled(fileId == nil)
     .zoomSource(id: sourceId, in: zoomNamespace)
     .accessibilityLabel(image.alt.isEmpty ? "View image" : "View image: \(image.alt)")
-    .accessibilityHint("Download and preview this image in Quick Look.")
+    .accessibilityHint("Opens the picture. Touch and hold to save it to Photos.")
   }
 }
 

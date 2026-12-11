@@ -80,20 +80,20 @@ import UIKit
         let server = NativeMockServer(), value = try store(server); defer { clean(server, value) }
         server.serveHistory(ids(1...30))
         await value.refreshConversation()
-        XCTAssertEqual(server.conversationQueries, ["turns=20"])
+        XCTAssertEqual(server.conversationQueries, ["turns=20&compactTools=1"])
         XCTAssertEqual(value.conversation?.messages.first?.id, "m11"); XCTAssertEqual(value.conversation?.earlier, 10)
         await value.loadEarlier()
-        XCTAssertEqual(server.conversationQueries.last, "before=m11&turns=20", "An earlier page reads only the turns before the first loaded message")
+        XCTAssertEqual(server.conversationQueries.last, "before=m11&turns=20&compactTools=1", "An earlier page reads only the turns before the first loaded message")
         XCTAssertEqual(value.conversation?.messages.map(\.id), ids(1...30), "The page goes in front of what is loaded")
         XCTAssertEqual(value.conversation?.earlier, 0)
         XCTAssertEqual(value.conversationCache["bot"], value.conversation, "The saved copy holds the page too")
         await value.refreshConversation()
-        XCTAssertEqual(server.conversationQueries.last, "start=m01", "Polling keeps the loaded window")
+        XCTAssertEqual(server.conversationQueries.last, "start=m01&compactTools=1", "Polling keeps the loaded window")
         let requests = server.conversationQueries.count
         await value.loadEarlier()
         XCTAssertEqual(server.conversationQueries.count, requests, "Nothing is requested once the start is loaded")
         server.user = "two"; await value.refreshBootstrap()
-        XCTAssertEqual(server.conversationQueries.dropFirst(requests).first, "turns=20", "Another person starts from the latest page")
+        XCTAssertEqual(server.conversationQueries.dropFirst(requests).first, "turns=20&compactTools=1", "Another person starts from the latest page")
     }
 
     func testNewTurnsBetweenPollsDoNotSlideTheWindowPastTheTurnBeingRead() async throws {
@@ -104,7 +104,7 @@ import UIKit
         for next in 26...28 {
             server.appendHistory(String(format: "m%02d", next))
             await value.refreshConversation()
-            XCTAssertEqual(server.conversationQueries.last, "start=m06")
+            XCTAssertEqual(server.conversationQueries.last, "start=m06&compactTools=1")
             XCTAssertEqual(value.conversation?.messages.first?.id, "m06", "The oldest loaded turn stays put")
             XCTAssertEqual(value.conversation?.messages.last?.id, String(format: "m%02d", next))
         }
@@ -120,11 +120,11 @@ import UIKit
         try await server.waitForHeld(path)
         await value.loadEarlier()
         XCTAssertEqual(value.conversation?.messages.count, 30)
-        XCTAssertEqual(server.conversationQueries.last, "start=m01", "The poll the page outran is dropped, so the window is read again")
+        XCTAssertEqual(server.conversationQueries.last, "start=m01&compactTools=1", "The poll the page outran is dropped, so the window is read again")
         server.release(path); await poll.value
         XCTAssertEqual(value.conversation?.messages.count, 30, "The late response asked for the narrower window")
         await value.refreshConversation()
-        XCTAssertEqual(server.conversationQueries.last, "start=m01")
+        XCTAssertEqual(server.conversationQueries.last, "start=m01&compactTools=1")
     }
 
     func testFilesFromBeforeTheWindowLoadOnDemandAndMergeWithoutDuplicates() async throws {
@@ -162,10 +162,10 @@ import UIKit
         let server = NativeMockServer(), value = try store(server); defer { clean(server, value) }
         server.serveHistory(ids(1...60)); server.serveReadAnchor("m35")
         await value.refreshConversation()
-        XCTAssertEqual(server.conversationQueries, ["turns=20"], "Opening never waits on a second page for an old position")
+        XCTAssertEqual(server.conversationQueries, ["turns=20&compactTools=1"], "Opening never waits on a second page for an old position")
         XCTAssertEqual(value.conversation?.messages.first?.id, "m41")
         await value.refreshConversation()
-        XCTAssertEqual(server.conversationQueries.last, "start=m41", "The window then stays where it opened")
+        XCTAssertEqual(server.conversationQueries.last, "start=m41&compactTools=1", "The window then stays where it opened")
     }
 
     func testInflightPatchesTheTranscriptWithoutFetchingAndRosterRefreshesBootstrap() async throws {
@@ -825,7 +825,7 @@ import UIKit
         XCTAssertEqual(value.conversation?.messages.map(\.id), ids(1...31), "The page goes in front of the newer view, which an older snapshot must not undo")
         XCTAssertEqual(server.conversationQueries.count, reads, "No read overtook the page, so none follows it")
         await value.refreshConversation()
-        XCTAssertEqual(server.conversationQueries.last, "start=m01", "Later reads cover the whole loaded window")
+        XCTAssertEqual(server.conversationQueries.last, "start=m01&compactTools=1", "Later reads cover the whole loaded window")
     }
 
     func testAnEarlierPageNamedForALostMessageReplacesTheViewWithTheLatestPage() async throws {
@@ -835,11 +835,11 @@ import UIKit
         // The history was replaced: m11 is gone, so the server answers the latest page without `before`.
         server.serveHistory(ids(101...130))
         await value.loadEarlier()
-        XCTAssertEqual(server.conversationQueries.last, "before=m11&turns=20")
+        XCTAssertEqual(server.conversationQueries.last, "before=m11&turns=20&compactTools=1")
         XCTAssertEqual(value.conversation?.messages.map(\.id), ids(111...130), "An answer that does not name the message is the latest page, not an earlier one")
         XCTAssertEqual(value.conversation?.earlier, 10)
         await value.refreshConversation()
-        XCTAssertEqual(server.conversationQueries.last, "start=m111", "The window then starts at the page's first message")
+        XCTAssertEqual(server.conversationQueries.last, "start=m111&compactTools=1", "The window then starts at the page's first message")
     }
 
     func testAReadAskedBeforeAPageCannotShrinkTheWindowEvenWhenTheReadAfterThePageFails() async throws {
@@ -894,7 +894,7 @@ import UIKit
         XCTAssertEqual(value.conversation?.messages.first?.id, "m05")
         server.releaseResponse(path); await earlier.value
         XCTAssertEqual(value.conversation?.messages.first?.id, "m05", "The answer for the window before the open does not replace it")
-        XCTAssertEqual(server.conversationQueries.last, "start=m05")
+        XCTAssertEqual(server.conversationQueries.last, "start=m05&compactTools=1")
     }
 
     func testALostMessageAnswerRepeatsTheReadItDroppedWhenTheWindowMoves() async throws {
@@ -912,7 +912,7 @@ import UIKit
         try await server.waitForHeld(path)
         server.releaseResponse(path); await earlier.value
         XCTAssertEqual(value.conversation?.messages.first?.id, "m111")
-        XCTAssertEqual(server.conversationQueries.last, "start=m111", "The window the answer moved is read again")
+        XCTAssertEqual(server.conversationQueries.last, "start=m111&compactTools=1", "The window the answer moved is read again")
         server.release(path); await poll.value
     }
 
@@ -931,7 +931,7 @@ import UIKit
         server.releaseResponse(path); await earlier.value
         XCTAssertEqual(value.conversation?.messages.map(\.id), ids(5...50), "The page for the old window is not mixed into the one asked for")
         await value.refreshConversation()
-        XCTAssertEqual(server.conversationQueries.last, "start=m05")
+        XCTAssertEqual(server.conversationQueries.last, "start=m05&compactTools=1")
     }
 
     func testALostMessagePageAnsweringAfterANewerReadIsReadFreshInsteadOfShown() async throws {
@@ -949,7 +949,7 @@ import UIKit
         XCTAssertEqual(value.conversation?.messages.last?.id, "m131")
         server.releaseResponse(path); await earlier.value
         XCTAssertEqual(value.conversation?.messages.map(\.id), ids(111...131), "The older snapshot must not undo the newer turn")
-        XCTAssertEqual(server.conversationQueries.last, "start=m111", "The window the page moved is read fresh")
+        XCTAssertEqual(server.conversationQueries.last, "start=m111&compactTools=1", "The window the page moved is read fresh")
     }
 
     func testAnEarlierPageIsReadWholeWhenTheViewNoLongerHoldsItsMessage() async throws {
@@ -966,7 +966,7 @@ import UIKit
         XCTAssertEqual(value.conversation?.messages.first?.id, "m111")
         server.serveHistory(ids(1...30))
         server.releaseResponse(path); await earlier.value
-        XCTAssertEqual(Array(server.conversationQueries.suffix(3)), ["before=m11&turns=20", "start=m11", "start=m11&turns=20"],
+        XCTAssertEqual(Array(server.conversationQueries.suffix(3)), ["before=m11&turns=20&compactTools=1", "start=m11&compactTools=1", "start=m11&turns=20&compactTools=1"],
             "The page, the read that took the view over, then the page again the old way")
         XCTAssertEqual(value.conversation?.messages.map(\.id), ids(1...30), "The whole read replaces the view instead of mixing histories")
         XCTAssertEqual(value.conversation?.earlier, 0)
@@ -1197,7 +1197,7 @@ import UIKit
         XCTAssertNotNil(value.error); XCTAssertTrue(value.connected)
         XCTAssertEqual(value.conversation?.messages.first?.id, "m11")
         server.failConversation(false); await value.refreshConversation()
-        XCTAssertEqual(server.conversationQueries.last, "start=m11", "A failed page leaves the window where it was")
+        XCTAssertEqual(server.conversationQueries.last, "start=m11&compactTools=1", "A failed page leaves the window where it was")
     }
 
     func testForegroundResumeOnlyRetriesALaunchThatHasNoBootstrap() async throws {

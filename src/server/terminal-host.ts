@@ -5,6 +5,7 @@ import { spawnSync } from "node:child_process";
 import { isAbsolute } from "node:path";
 import { parseArgs } from "node:util";
 import { resolvePosixUser } from "./posix-user.js";
+import { coalesceOutput } from "./terminal-output.js";
 
 declare const Bun: {
   spawn: (
@@ -131,6 +132,8 @@ async function main(): Promise<void> {
   }
 
   const decoder = new TextDecoder("utf-8");
+  // Bursty commands write hundreds of small PTY reads a second; each message carries a burst instead.
+  const output = coalesceOutput((data) => emit({ type: "output", data }));
   const child = Bun.spawn(
     [...baseCommand, "new-session", "-A", "-s", session!, "-c", cwd, env.SHELL, "-l"],
     {
@@ -141,8 +144,7 @@ async function main(): Promise<void> {
         rows: 24,
         name: "xterm-256color",
         data(_term, data) {
-          const text = decoder.decode(data, { stream: true });
-          if (text) emit({ type: "output", data: text });
+          output.write(decoder.decode(data, { stream: true }));
         },
       },
     },
@@ -177,8 +179,8 @@ async function main(): Promise<void> {
     };
 
     void child.exited.then(() => {
-      const tail = decoder.decode();
-      if (tail) emit({ type: "output", data: tail });
+      output.write(decoder.decode());
+      output.flush();
       process.stdin.pause();
       finish();
     });

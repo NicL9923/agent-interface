@@ -23,35 +23,69 @@ export const USAGE_REFRESH_MS = 15_000;
 /** Answers nobody has asked for in this long are dropped, so removed assistants and replaced credentials do not pile up. */
 export const USAGE_FORGET_MS = 10 * 60_000;
 
+type Entry<T> = { pending?: Promise<T>; value?: T; settledAt?: number; lifetime?: number };
+
 /**
  * Remembers loads by key. A load still running is always shared, however long it takes; a settled answer
  * is fresh for its own lifetime, counted from when it settled. A failed load is forgotten.
+ *
+ * `seed` supplies an answer kept elsewhere, such as the database, for a key this has not loaded since it
+ * started, and `settled` hears each answer a load settles on, to keep it there.
  */
 class Kept<T> {
-  private entries = new Map<
-    string,
-    { pending?: Promise<T>; value?: T; settledAt?: number; lifetime?: number }
-  >();
-  constructor(private now: () => number) {}
-  get(
+  private entries = new Map<string, Entry<T>>();
+  constructor(
+    private now: () => number,
+    private keep: {
+      seed?: (key: string) => { value: T; settledAt: number } | undefined;
+      settled?: (key: string, value: T, settledAt: number) => void;
+    } = {},
+  ) {}
+  /**
+   * The answer for `key`: the kept one while it is younger than `maxAge` and its lifetime, else a new
+   * load's. An older answer that `stale` accepts comes back at once marked `refreshing` while one shared
+   * load replaces it in the background; any other waits for the load.
+   */
+  async read(
     key: string,
     maxAge: number,
     load: () => Promise<T>,
     lifetime: (value: T) => number = () => USAGE_KEPT_MS,
-  ): Promise<T> {
-    const entry = this.entries.get(key);
-    if (entry?.pending) return entry.pending;
+    stale: (value: T) => boolean = () => false,
+  ): Promise<{ value: T; refreshing: boolean }> {
+    let entry = this.entries.get(key);
+    if (!entry && this.keep.seed) {
+      const seeded = this.keep.seed(key);
+      if (seeded) {
+        entry = { ...seeded, lifetime: lifetime(seeded.value) };
+        this.entries.set(key, entry);
+      }
+    }
     if (
       entry?.settledAt !== undefined &&
       this.now() - entry.settledAt < Math.min(maxAge, entry.lifetime!)
     )
-      return Promise.resolve(entry.value!);
+      return { value: entry.value!, refreshing: false };
+    const pending = entry?.pending ?? this.start(key, entry, load, lifetime);
+    if (entry?.value !== undefined && stale(entry.value))
+      return { value: entry.value, refreshing: true };
+    return { value: await pending, refreshing: false };
+  }
+  private start(
+    key: string,
+    entry: Entry<T> | undefined,
+    load: () => Promise<T>,
+    lifetime: (value: T) => number,
+  ) {
     const pending = load();
+    // The older answer stays, for stale reads while this runs.
     this.entries.set(key, { pending, value: entry?.value });
     pending.then(
       (value) => {
-        if (this.entries.get(key)?.pending === pending)
-          this.entries.set(key, { value, settledAt: this.now(), lifetime: lifetime(value) });
+        if (this.entries.get(key)?.pending !== pending) return;
+        const settledAt = this.now();
+        this.entries.set(key, { value, settledAt, lifetime: lifetime(value) });
+        this.keep.settled?.(key, value, settledAt);
       },
       () => {
         if (this.entries.get(key)?.pending === pending) this.entries.delete(key);
@@ -91,7 +125,23 @@ export async function installAccountUsageRoutes(
     typeof nowOrOptions === "function"
       ? probeNativeAccountUsage
       : (nowOrOptions.probeNativeUsage ?? probeNativeAccountUsage);
-  const snapshots = new Kept<AccountSnapshot>(now);
+  // The last good read of each account outlives a restart, so Usage opens on it at once while the
+  // provider is asked again. A failed read is never kept there: it would replace a good one.
+  const snapshots = new Kept<AccountSnapshot>(now, {
+    seed: (key) => {
+      const kept = store.usage.accountSnapshot(key);
+      return kept && { value: kept.snapshot, settledAt: kept.settledAt };
+    },
+    settled: (key, value, settledAt) => {
+      if (value.transient) return;
+      // A background refresh has no request to fail; a full disk only costs the next restart its head start.
+      try {
+        store.usage.saveAccountSnapshot(key, value, settledAt);
+      } catch (error) {
+        app.log.warn({ err: error }, "Could not keep the account usage read");
+      }
+    },
+  });
 
   apiRoute(app, "GET /usage/accounts", {}, async (req) => {
     const { refresh } = z
@@ -101,6 +151,8 @@ export async function installAccountUsageRoutes(
     const maxAge = refresh ? USAGE_REFRESH_MS : USAGE_KEPT_MS;
     snapshots.prune();
     if (!providerAccounts) return { accounts: [], unavailableBots: [] };
+    // Whether any account answered from an older read while a new one runs.
+    let refreshing = false;
 
     const userId = signedIn(req).id;
     const bots = await visibleBots(runtime, store, userId);
@@ -134,8 +186,8 @@ export async function installAccountUsageRoutes(
       const provider = harnessProvider(acc.harnesses[0] ?? acc.vendor, acc.vendor);
       const target =
         acc.state === "connected" ? providerAccounts.resolveUsageTarget(actor, acc.id) : undefined;
-      const liveSnapshot = target
-        ? await snapshots.get(
+      const read = target
+        ? await snapshots.read(
             `native:${acc.id}`,
             maxAge,
             async (): Promise<AccountSnapshot> => {
@@ -158,8 +210,13 @@ export async function installAccountUsageRoutes(
               };
             },
             (value) => (value.transient ? USAGE_REFRESH_MS : USAGE_KEPT_MS),
+            // Refresh is a person asking for the provider's word now, so it waits for it, and a failed
+            // read is no answer worth showing while the next one runs.
+            (value) => !refresh && !value.transient,
           )
         : undefined;
+      if (read?.refreshing) refreshing = true;
+      const liveSnapshot = read?.value;
       const details = [
         `${sourceLabel} · ${acc.scope === "household" ? "Household" : "Personal"}`,
         `${turns7d} turn${turns7d === 1 ? "" : "s"} in 7 days · ${turns30d} in 30 days`,
@@ -184,6 +241,6 @@ export async function installAccountUsageRoutes(
       };
     });
     accounts.sort((a, b) => used(b) - used(a) || a.provider.localeCompare(b.provider));
-    return { accounts, unavailableBots: [] };
+    return { accounts, unavailableBots: [], ...(refreshing ? { refreshing: true } : {}) };
   });
 }

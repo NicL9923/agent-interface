@@ -18,6 +18,8 @@ import UserNotifications
             ? .dark : store.bootstrap?.preferences.theme == "light" ? .light : nil
         )
         .task {
+          // Whether a widget is placed decides if snapshot changes reload timelines; asked off the launch path.
+          Task { await InstalledWidgets.refresh() }
           NotificationController.shared.store = store
           store.onBootstrapReady = {
             guard NotificationController.shared.hasPendingNavigation else { return nil }
@@ -40,6 +42,8 @@ import UserNotifications
           if phase == .active {
             MinuteClock.shared.tick()
             DeviceActivity.shared.foregrounded()
+            // A widget may have been placed or removed while the app was away.
+            Task { await InstalledWidgets.refresh() }
             Task {
               // A control that ran in the widget extension left its link for the app.
               if let link = IntentLinks.takePending() { await NotificationController.shared.open(link.url, at: link.at) }
@@ -138,6 +142,8 @@ class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDele
     _ application: UIApplication,
     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
   ) -> Bool {
+    // Font and SF Symbol caches fill off the main thread while the first frame is built.
+    RenderWarmup.start()
     UNUserNotificationCenter.current().delegate = self
     // Before any notification can be shown, so its actions are always there.
     UNUserNotificationCenter.current().setNotificationCategories(NotificationActions.categories)
@@ -197,7 +203,8 @@ class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDele
     let tags = (userInfo["clear"] as? [String: Any])?["tags"] as? [String] ?? []
     let badge = AppBadge.cleared(userInfo)
     // The open app keeps the snapshot current from what it shows.
-    let widgets = BackgroundRefresh.requested(by: userInfo) && application.applicationState != .active
+    // Read only while a widget, a Watch or Critical Alarms can use what it brings.
+    let widgets = BackgroundRefresh.requested(by: userInfo) && application.applicationState != .active && BackgroundRefresh.wanted
     guard !tags.isEmpty || badge != nil || widgets else { completionHandler(.noData); return }
     Task { @MainActor in
       if !tags.isEmpty { await NotificationController.shared.removeDelivered(tags: Set(tags)) }

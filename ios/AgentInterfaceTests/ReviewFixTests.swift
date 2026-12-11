@@ -347,7 +347,7 @@ import XCTest
     XCTAssertEqual(value.focusedMessage?.messageId, "m2", "The obsolete selection never takes the focus back")
     XCTAssertEqual(value.conversation?.messages.first?.id, "m2")
     await value.refreshConversation()
-    XCTAssertEqual(lastStart(host), "start=m2", "Polls keep the newer window")
+    XCTAssertEqual(lastStart(host), "start=m2&compactTools=1", "Polls keep the newer window")
   }
 
   func testAnOpenAtObsoletedByLeavingAndReturningNeverRefocuses() async throws {
@@ -371,7 +371,7 @@ import XCTest
     await value.refreshConversation()
     XCTAssertGreaterThan(host.requests.count, reads)
     XCTAssertNotEqual(value.conversationRefreshedAt, before, "The poll answered and applied")
-    XCTAssertEqual(lastStart(host), "start=m3")
+    XCTAssertEqual(lastStart(host), "start=m3&compactTools=1")
     XCTAssertEqual(value.conversation?.messages.map(\.id), ["m3", "m4", "m5", "m6"], "m4 stays loaded after the next poll")
   }
 
@@ -387,7 +387,7 @@ import XCTest
     XCTAssertEqual(value.conversation?.messages.map(\.id), ["m5", "m6"], "The older window never lands")
     XCTAssertEqual(value.focusedMessage?.messageId, "m5")
     await value.refreshConversation()
-    XCTAssertNotEqual(lastStart(host), "start=m3", "Polls keep the window that is loaded")
+    XCTAssertNotEqual(lastStart(host), "start=m3&compactTools=1", "Polls keep the window that is loaded")
     XCTAssertEqual(value.conversation?.messages.first?.id, "m5")
   }
 
@@ -402,7 +402,7 @@ import XCTest
     XCTAssertNil(value.focusedMessage)
     XCTAssertEqual(value.conversation?.messages.map(\.id), ["m5", "m6"], "The window it asked for is dropped")
     await value.refreshConversation()
-    XCTAssertNotEqual(lastStart(host), "start=m3")
+    XCTAssertNotEqual(lastStart(host), "start=m3&compactTools=1")
     XCTAssertEqual(value.conversation?.messages.first?.id, "m5")
   }
 

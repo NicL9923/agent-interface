@@ -8,6 +8,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import WebSocket, { WebSocketServer } from "ws";
 import { installAuth, hash } from "../src/server/auth.js";
 import { installComputerRoutes, socketFrameLimit } from "../src/server/computer.js";
+import { rawDataText } from "../src/server/raw-data-text.js";
 import { loadConfig } from "../src/server/config.js";
 import { Store } from "../src/server/store.js";
 import type { ComputerStatus } from "../src/shared/computer.js";
@@ -797,4 +798,158 @@ it("names the acting assistant on the desktop only to members who can see it, ch
     kind: "human",
     mine: false,
   });
+});
+
+// A host double that answers input `a|b|c` with an output line per part, all in one write, and
+// `later:<text>` with that output 50 ms later, so output can arrive while no page holds the shell.
+const ECHO_HOST = `
+let pending = "";
+process.stdin.setEncoding("utf8");
+process.stdin.on("data", (data) => {
+  pending += data;
+  let end;
+  while ((end = pending.indexOf("\\n")) !== -1) {
+    const message = JSON.parse(pending.slice(0, end));
+    pending = pending.slice(end + 1);
+    if (message.type !== "input") continue;
+    if (message.data.startsWith("later:"))
+      setTimeout(() => process.stdout.write(JSON.stringify({ type: "output", data: message.data.slice(6) }) + "\\n"), 50);
+    else process.stdout.write(message.data.split("|").map((data) => JSON.stringify({ type: "output", data }) + "\\n").join(""));
+  }
+});
+process.stdin.on("end", () => process.exit(0));
+`;
+function echoTerminals() {
+  const double = terminalDouble();
+  const children: ReturnType<typeof spawn>[] = [];
+  return Object.assign(double, {
+    children,
+    attach: () => {
+      const child = spawn(process.execPath, ["-e", ECHO_HOST]);
+      children.push(child);
+      return child;
+    },
+  });
+}
+/** A terminal socket and the messages it received, parsed, as they arrive. */
+async function terminalSocket(url: string, headers: Record<string, string>) {
+  const ws = new WebSocket(url, { headers });
+  const messages: Record<string, unknown>[] = [];
+  ws.on("message", (data) => messages.push(JSON.parse(rawDataText(data))));
+  await once(ws, "open");
+  return { ws, messages };
+}
+
+it("lets a dropped terminal page come back to its shell for only the output it missed", async () => {
+  const terminals = echoTerminals();
+  const s = await setup({ admins: "one@example.invalid,two@example.invalid", terminals });
+  const base = (await s.app.listen({ port: 0, host: "127.0.0.1" })).replace("http:", "ws:");
+  const open = async (query: string, headers = s.one) => {
+    const { path } = (
+      await s.app.inject({ method: "POST", url: "/api/computer/terminal", headers, payload: {} })
+    ).json();
+    return terminalSocket(base + path + query, headers);
+  };
+  const first = await open("&stream=new");
+  await vi.waitFor(() => expect(first.messages[0]).toMatchObject({ type: "attached" }));
+  const { stream } = first.messages[0] as { stream: string };
+  expect(first.messages[0]).toEqual({ type: "attached", stream, offset: 0, resumed: false });
+  expect(stream).toMatch(/^[a-f0-9]{32}$/);
+  first.ws.send(JSON.stringify({ type: "input", data: "hay|bales|" }));
+  // The host's lines from one read reach the page as one message.
+  await vi.waitFor(() => expect(first.messages).toHaveLength(2));
+  expect(first.messages[1]).toEqual({ type: "output", data: "haybales" });
+  first.ws.send(JSON.stringify({ type: "input", data: "later:fence" }));
+  const dropped = once(first.ws, "close");
+  first.ws.close();
+  await dropped;
+  // The shell's output lands while no page holds it.
+  await new Promise((resolve) => setTimeout(resolve, 150));
+
+  const back = await open(`&stream=${stream}&offset=8`);
+  await vi.waitFor(() => expect(back.messages).toHaveLength(2));
+  expect(back.messages).toEqual([
+    { type: "attached", stream, offset: 8, resumed: true },
+    { type: "output", data: "fence" },
+  ]);
+  expect(terminals.children).toHaveLength(1);
+  back.ws.send(JSON.stringify({ type: "input", data: "post" }));
+  await vi.waitFor(() => expect(back.messages.at(-1)).toEqual({ type: "output", data: "post" }));
+
+  // Another member, and another sign-in, cannot take that shell's output; they get their own attachment.
+  const stranger = await open(`&stream=${stream}&offset=0`, s.two);
+  await vi.waitFor(() => expect(stranger.messages[0]).toMatchObject({ type: "attached" }));
+  expect(stranger.messages[0]).toMatchObject({ resumed: false, offset: 0 });
+  expect((stranger.messages[0] as { stream: string }).stream).not.toBe(stream);
+  expect(terminals.children).toHaveLength(2);
+  stranger.ws.close();
+
+  // A second page from the same sign-in takes the shell over; the first is told it moved.
+  const replaced = once(back.ws, "close");
+  const again = await open(`&stream=${stream}&offset=13`);
+  expect((await replaced)[0]).toBe(4000);
+  await vi.waitFor(() => expect(again.messages[0]).toMatchObject({ resumed: true }));
+  expect(terminals.children).toHaveLength(2);
+
+  // A place the attachment does not hold starts a fresh attachment, whose redraw the page shows instead.
+  const firstChild = terminals.children[0];
+  const exited = once(firstChild, "exit");
+  again.ws.close();
+  await once(again.ws, "close");
+  const behind = await open(`&stream=${stream}&offset=999`);
+  await vi.waitFor(() => expect(behind.messages[0]).toMatchObject({ type: "attached" }));
+  expect(behind.messages[0]).toMatchObject({ resumed: false, offset: 0 });
+  await exited;
+  expect(terminals.children).toHaveLength(3);
+  behind.ws.close();
+});
+
+it("detaches at once a terminal page that cannot resume, or that broke the input rules", async () => {
+  const terminals = echoTerminals();
+  const s = await setup({ admins: "one@example.invalid", terminals });
+  const base = (await s.app.listen({ port: 0, host: "127.0.0.1" })).replace("http:", "ws:");
+  const open = async (query: string) => {
+    const { path } = (
+      await s.app.inject({
+        method: "POST",
+        url: "/api/computer/terminal",
+        headers: s.one,
+        payload: {},
+      })
+    ).json();
+    return terminalSocket(base + path + query, s.one);
+  };
+  // An older page sends no stream: it hears nothing new, and its shell client detaches as it leaves.
+  const legacy = await open("");
+  legacy.ws.send(JSON.stringify({ type: "input", data: "hi" }));
+  await vi.waitFor(() => expect(legacy.messages).toEqual([{ type: "output", data: "hi" }]));
+  const legacyExit = once(terminals.children[0], "exit");
+  legacy.ws.close();
+  await legacyExit;
+
+  const rude = await open("&stream=new");
+  const rudeExit = once(terminals.children[1], "exit");
+  const closed = once(rude.ws, "close");
+  rude.ws.send(JSON.stringify({ type: "launch" }));
+  expect((await closed)[0]).toBe(1008);
+  await rudeExit;
+
+  // A malformed resume request is refused before any shell attaches.
+  const { path } = (
+    await s.app.inject({
+      method: "POST",
+      url: "/api/computer/terminal",
+      headers: s.one,
+      payload: {},
+    })
+  ).json();
+  for (const query of ["&stream=NOPE", "&stream=new&offset=-1", "&stream=new&offset=01"]) {
+    const ws = new WebSocket(base + path + query, { headers: s.one });
+    const [, response] = (await once(ws, "unexpected-response")) as [
+      unknown,
+      { statusCode: number },
+    ];
+    expect(response.statusCode).toBe(400);
+  }
+  expect(terminals.children).toHaveLength(2);
 });

@@ -237,7 +237,7 @@ private struct ActivityGroupDisclosure: View {
       if advanced {
         ToolActivityView(message: message, inspectedCall: inspectedCall)
       } else {
-        ActionReceiptView(call: call, inspectedCall: inspectedCall)
+        ActionReceiptView(call: call, inspectedCall: inspectedCall, messageId: message.id)
       }
     } else {
       DisclosureGroup(activityTitle(message)) {

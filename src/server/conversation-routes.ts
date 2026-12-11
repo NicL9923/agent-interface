@@ -23,6 +23,7 @@ import {
   type Runtime,
   type Submission,
   type SubmissionReceipt,
+  type Message,
   type TurnEvent,
 } from "../shared/types.js";
 import { MAX_MESSAGE_TEXT } from "../shared/api.js";
@@ -49,6 +50,7 @@ import type { Store } from "./store.js";
 import { withAdmission } from "./store-submissions.js";
 import { nameRequesters } from "./vault.js";
 import { shownMessages } from "./conversation-view.js";
+import { compactToolMessage } from "./tool-preview.js";
 
 /**
  * The least time between two live updates on a legacy `?inflight=1` or `?inflight=2` stream.
@@ -122,11 +124,12 @@ export function installConversationRoutes(
   const { config, runtime, store, roster, streams, requireCapability } = collaborators;
   apiRoute(app, "GET /bots/:id/conversation", {}, async (req) => {
     // Without a window, as for the native app, the whole history is returned. `before` asks for an earlier page only.
-    const window = z
+    const query = z
       .object({
         start: z.string().min(1).max(512).optional(),
         turns: z.coerce.number().int().min(0).max(MAX_HISTORY_TURNS).optional(),
         before: z.string().min(1).max(512).optional(),
+        compactTools: z.literal("1").optional(),
       })
       .refine((value) => value.start === undefined || value.before === undefined, {
         message: "Ask for a window from a start or before a message, not both.",
@@ -138,6 +141,7 @@ export function installConversationRoutes(
           : value,
       )
       .parse(req.query);
+    const { compactTools, ...window } = query;
     const windowed =
       window.start !== undefined || window.turns !== undefined || window.before !== undefined;
     const { window: cut, ...result } = await runtime.conversation(
@@ -208,6 +212,8 @@ export function installConversationRoutes(
     );
     const retry = claims.find((claim) => claim.retryOf === retried?.id);
     const confirmations = store.confirmations.listPendingForBots([req.params.id], 20);
+    // Previews only after redaction, which reads each call whole. The running turn's calls stay whole.
+    if (compactTools) result.messages = result.messages.map(compactToolMessage);
     return {
       ...result,
       ...(confirmations.length ? { confirmations } : {}),
@@ -217,6 +223,26 @@ export function installConversationRoutes(
       draft: store.drafts.draft(signedIn(req).id, req.params.id),
       readPosition: store.personalState.personal("read_positions", signedIn(req).id, req.params.id),
     };
+  });
+  // One saved tool call whole, for a client that read a preview of it. Shown exactly as a whole read would show it.
+  apiRoute(app, "GET /bots/:id/tool-calls/:callId", {}, async (req) => {
+    const { messageId } = z
+      .object({ messageId: z.string().min(1).max(512).optional() })
+      .parse(req.query);
+    const { id: botId, callId } = req.params;
+    const holds = (message: Message) => message.toolCall?.id === callId;
+    const saved = runtime.toolCallMessage
+      ? await runtime.toolCallMessage(botId, callId, messageId)
+      : (await runtime.conversation(botId)).messages.findLast(
+          (message) => holds(message) && (messageId === undefined || message.id === messageId),
+        );
+    const redact = await redactAgents(store, roster, signedIn(req).id);
+    const call = saved && holds(saved) && shownMessages(store, botId, redact, [saved])[0]?.toolCall;
+    if (!call)
+      throw httpError(404, "That tool call is no longer in this conversation.", {
+        code: "tool_call_not_found",
+      });
+    return call;
   });
   // Files of the history before a window, for the artifacts list.
   apiRoute(app, "GET /bots/:id/files", {}, async (req) => {

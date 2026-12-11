@@ -32,17 +32,16 @@ vi.mock("../src/client-api", async (original) =>
     write: vi.fn(),
   }),
 );
-// Each text React Markdown parses, in order. remark-gfm is the plugin the app hands every parse; this
-// runs it unchanged and adds a step that records the source, so the real parser and components run.
+// Each text the Markdown parser reads, in order. This wraps the real parser, so the real parse and
+// render still run, and records the source of every parse the app asks for.
 const parses = vi.hoisted(() => [] as string[]);
-vi.mock("remark-gfm", async (original) => {
-  const real = (await original<typeof import("remark-gfm")>()).default;
+vi.mock("../src/components/markdown-parser", async (original) => {
+  const real = await original<typeof import("../src/components/markdown-parser")>();
   return {
-    default: function (this: unknown, ...args: Parameters<typeof real>) {
-      real.apply(this as never, args);
-      return (_tree: unknown, file: { value: unknown }) => {
-        parses.push(String(file.value));
-      };
+    ...real,
+    parseMarkdown: (...args: Parameters<typeof real.parseMarkdown>) => {
+      parses.push(args[0]);
+      return real.parseMarkdown(...args);
     },
   };
 });

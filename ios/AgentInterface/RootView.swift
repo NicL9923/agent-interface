@@ -581,7 +581,10 @@ struct BotListView: View {
           if bootstrap.bots.isEmpty { emptyHome }
         }
       }.padding(16)
-    }.background(homeBackground).accessibilityIdentifier("assistantHome")
+    }
+    // Saving the offline library waits while home is dragged or decelerating.
+    .modifier(OfflineWritesWaitForScroll())
+    .background(homeBackground).accessibilityIdentifier("assistantHome")
       .sheet(isPresented: $choosingMain) { MainAssistantPicker(makePersonal: edit).appStore(store) }
       .navigationTitle("Your assistants").navigationBarTitleDisplayMode(.inline).homeTitleHidden()
       .legacyToolbarBackground(homeBackground)

@@ -51,6 +51,7 @@ import {
   type StatFs,
 } from "./health.js";
 import { installEtags } from "./etag.js";
+import { installCompression } from "./compression.js";
 import { installSecurityHeaders } from "./security-headers.js";
 import { installInlineUi } from "./inline-ui.js";
 import {
@@ -348,6 +349,9 @@ export async function createApp(
     eventLoop.start();
   }
   app.addHook("onClose", () => appScope.close());
+  // Last of the onSend hooks: Fastify runs them in the order they were added, and the others read or
+  // replace a plain body, ETags included, which name the body before it is encoded.
+  installCompression(app);
   return { app, store, worker, health, eventLoop, routes, directRoutes, macs, snapshot };
 }
 

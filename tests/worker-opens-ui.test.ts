@@ -200,7 +200,7 @@ describe("a notification tapped while the app is open", () => {
 
   it("opens a link to a message at that message, as a search result does", async () => {
     await hear({ type: "OPEN_CHAT", url: "/?bot=ranch&message=ranch-1" });
-    expect(calls).toContain("GET /bots/ranch/conversation?start=ranch-1");
+    expect(calls).toContain("GET /bots/ranch/conversation?start=ranch-1&compactTools=1");
   });
 
   it("opens a routine's results over its chat", async () => {

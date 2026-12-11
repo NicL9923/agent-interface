@@ -48,7 +48,8 @@ the conversation offers **Watch**, which opens the computer without taking contr
 
 The **Terminal** tab opens a real shell on the host VPS. Its host and starting
 folder appear above it. Each terminal administrator gets a separate persistent tmux
-session. Closing the panel or reconnecting preserves the shell and running commands;
+session. Closing the panel or reconnecting preserves the shell and running commands,
+and a page that reconnects within 30 seconds gets only the output it missed, scrollback intact;
 its separate terminal supervisor also preserves them during app restarts and deployments.
 **End shell** explicitly ends that session. This shell has the existing VPS service
 account's access. The app's service/provider environment is removed before launch.

@@ -121,7 +121,7 @@ describe("useDraft per-bot upload queue and retry guards", () => {
       resolveRetryUpload({ id: "file-1", name: "hello.txt", mime: "text/plain", size: 5 });
     });
     expect(draftApi.uploads).toHaveLength(0);
-    expect(draftApi.draft.attachments).toEqual([
+    expect(draftApi.draftSource.get().attachments).toEqual([
       expect.objectContaining({ id: "file-1", name: "hello.txt" }),
     ]);
   });
@@ -228,7 +228,7 @@ describe("useDraft per-bot upload queue and retry guards", () => {
     // Still only 1 POST /bots/a/uploads (never re-uploaded!)
     expect(uploadUrls.filter((url) => url === "/bots/a/uploads")).toHaveLength(1);
     expect(draftApi.uploads).toHaveLength(0);
-    expect(draftApi.draft.attachments).toEqual([
+    expect(draftApi.draftSource.get().attachments).toEqual([
       expect.objectContaining({ id: "file-a", name: "a.txt" }),
     ]);
   });

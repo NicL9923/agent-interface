@@ -684,12 +684,16 @@
     }
   }
 
-  /* CSS Custom Highlight API for Find in chat. */
-  ::highlight(find-match) {
+  /* CSS Custom Highlight API for Find in chat. A bare ::highlight rule makes every element compute a
+     highlight style each time it restyles, such as a reply under the pointer while a long chat
+     scrolls. These sit under the marker the transcript carries only while Find is open. */
+  [data-find-highlights]::highlight(find-match),
+  [data-find-highlights] ::highlight(find-match) {
     background-color: color-mix(in srgb, var(--attention) 30%, transparent);
     color: inherit;
   }
-  ::highlight(find-current) {
+  [data-find-highlights]::highlight(find-current),
+  [data-find-highlights] ::highlight(find-current) {
     background-color: var(--attention);
     color: var(--surface);
   }

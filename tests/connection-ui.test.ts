@@ -152,7 +152,7 @@ describe("setup and recovery interface", () => {
       await advance(20);
       expect(container.querySelector<HTMLElement>(".transcript")!.scrollTop).toBe(2000);
       expect(container.querySelector(".jump-latest")).toBeNull();
-      expect(api).toHaveBeenCalledWith("/bots/shared/conversation?turns=20");
+      expect(api).toHaveBeenCalledWith("/bots/shared/conversation?turns=20&compactTools=1");
     } finally {
       size.mockRestore();
     }
@@ -191,8 +191,8 @@ describe("setup and recovery interface", () => {
       await renderApp();
       await changed();
       expect(paths.slice(0, 2)).toEqual([
-        "/bots/shared/conversation?turns=20",
-        "/bots/shared/conversation?start=p1",
+        "/bots/shared/conversation?turns=20&compactTools=1",
+        "/bots/shared/conversation?start=p1&compactTools=1",
       ]);
       const transcript = container.querySelector<HTMLElement>(".transcript")!;
       transcript.scrollTop = 300;
@@ -201,7 +201,7 @@ describe("setup and recovery interface", () => {
         (button) => button.textContent === "Show earlier messages",
       )!;
       await act(async () => earlier.click());
-      expect(paths).toContain("/bots/shared/conversation?before=p1&turns=20");
+      expect(paths).toContain("/bots/shared/conversation?before=p1&turns=20&compactTools=1");
       expect(
         [...container.querySelectorAll("[data-message-id]")].map(
           (item) => (item as HTMLElement).dataset.messageId,
@@ -212,7 +212,7 @@ describe("setup and recovery interface", () => {
         "This is the start of your conversation with Shared.",
       );
       await changed();
-      expect(paths.at(-1)).toBe("/bots/shared/conversation?start=p0");
+      expect(paths.at(-1)).toBe("/bots/shared/conversation?start=p0&compactTools=1");
     } finally {
       size.mockRestore();
       rects.mockRestore();
@@ -277,7 +277,7 @@ describe("setup and recovery interface", () => {
     expect(container.querySelector('[data-message-id="p1"]')).toBeNull();
     await act(async () => answer());
     await advance(0);
-    expect(paths.at(-1)).toBe("/bots/shared/conversation?start=p1&turns=20");
+    expect(paths.at(-1)).toBe("/bots/shared/conversation?start=p1&turns=20&compactTools=1");
     expect(
       [...container.querySelectorAll("[data-message-id]")].map(
         (item) => (item as HTMLElement).dataset.messageId,
@@ -317,8 +317,8 @@ describe("setup and recovery interface", () => {
       await scrolled(transcript);
       await act(async () => respond());
       expect(paths).toEqual([
-        "/bots/shared/conversation?turns=20",
-        "/bots/shared/conversation?start=p0",
+        "/bots/shared/conversation?turns=20&compactTools=1",
+        "/bots/shared/conversation?start=p0&compactTools=1",
       ]);
       expect(container.querySelector('[data-message-id="p0"]')).not.toBeNull();
       expect(container.querySelector('[data-message-id="a2"]')).not.toBeNull();

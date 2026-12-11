@@ -206,6 +206,31 @@ export class TranscriptRepository {
     };
   }
 
+  /**
+   * The saved message holding tool call `callId`: the one `messageId` names, or else the latest that holds it, since a
+   * provider may reuse a call ID across turns.
+   */
+  toolCallMessage(
+    botId: string,
+    callId: string,
+    messageId?: string,
+  ): TranscriptMessage | undefined {
+    const row = (
+      messageId === undefined
+        ? this.db
+            .prepare(
+              `SELECT * FROM transcript_messages WHERE bot_id=? AND tool_call_json IS NOT NULL
+               AND json_extract(tool_call_json,'$.id')=? ORDER BY seq DESC LIMIT 1`,
+            )
+            .get(botId, callId)
+        : this.db
+            .prepare("SELECT * FROM transcript_messages WHERE bot_id=? AND message_id=?")
+            .get(botId, messageId)
+    ) as MessageRow | undefined;
+    const message = row && messageFromRow(row);
+    return message?.toolCall?.id === callId ? message : undefined;
+  }
+
   messageSeq(botId: string, messageId: string): number | undefined {
     const row = this.db
       .prepare("SELECT seq FROM transcript_messages WHERE bot_id=? AND message_id=?")

@@ -4,6 +4,7 @@ import "@xterm/xterm/css/xterm.css";
 import "./native-terminal.css";
 import { isDesktopKey, limitPaste } from "./lib/desktop-keys";
 import { chunkInput, controlCharacter, keySequence, terminalOptions } from "./lib/terminal-input";
+import { attachedMessage, terminalResumeUrl, type TerminalPosition } from "./lib/terminal-stream";
 
 /**
  * The system terminal the iOS app loads in a WKWebView, with no session of its own.
@@ -16,6 +17,8 @@ import { chunkInput, controlCharacter, keySequence, terminalOptions } from "./li
  * The app types with its own keyboard through `terminalInput({text} | {key}, control?)` and
  * `terminalPaste(text)`, which send nothing unless the shell is connected and say whether they sent.
  * A finger drag scrolls the shell's output, or reaches a full-screen program as a mouse wheel does.
+ * The page keeps its place in the server's output, so a new ticket after a dropped connection gets
+ * only what it missed while the server still holds it, and the scrollback stays.
  */
 type Report =
   | { type: "connected" | "ended" | "focus" }
@@ -38,7 +41,10 @@ let emulator: Terminal | undefined,
 let socket: WebSocket | undefined,
   path = "",
   connected = false,
-  ended = false;
+  ended = false,
+  // Where this page is in the attachment it last held, and whether it has shown any output.
+  position: TerminalPosition | null = null,
+  shown = false;
 
 function report(value: Report, text?: string) {
   if (value.type !== "focus" && value.type !== "error")
@@ -118,12 +124,9 @@ async function connect(next: string) {
   }
   // Another hash change replaced this ticket while the emulator loaded.
   if (path !== next) return;
-  // A fresh attachment redraws the shell. Modes a previous program left on, such as application
-  // cursor keys, must not change what the next keys send.
-  emulator!.reset();
   const url = new URL(next, location.href);
   url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
-  const client = new WebSocket(url.href);
+  const client = new WebSocket(terminalResumeUrl(url.href, position));
   socket = client;
   client.addEventListener("open", () => {
     if (socket !== client) return;
@@ -139,9 +142,17 @@ async function connect(next: string) {
     } catch {
       return;
     }
-    if (message.type === "output" && typeof message.data === "string")
+    const attached = attachedMessage(message);
+    if (attached) {
+      // A fresh attachment redraws the shell. Modes a previous program left on, such as application
+      // cursor keys, must not change what the next keys send.
+      if (!attached.resumed && shown) emulator!.reset();
+      position = { stream: attached.stream, offset: attached.offset };
+    } else if (message.type === "output" && typeof message.data === "string") {
       emulator!.write(message.data);
-    else if (message.type === "error")
+      shown = true;
+      if (position) position.offset += message.data.length;
+    } else if (message.type === "error")
       report({
         type: "error",
         message:
@@ -152,6 +163,7 @@ async function connect(next: string) {
     else if (message.type === "exit") {
       ended = true;
       connected = false;
+      position = null;
       report({ type: "ended" }, "The shell ended.");
     }
   });

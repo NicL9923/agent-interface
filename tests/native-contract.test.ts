@@ -157,6 +157,7 @@ const apiRouteManifest = {
   "GET /bots/:id/skills": { fixture: "bot-skills" },
   "PUT /bots/:id/skills": { exempt: "void-action" },
   "GET /bots/:id/conversation": { fixture: "conversation" },
+  "GET /bots/:id/tool-calls/:callId": { fixture: "tool-call" },
   "GET /bots/:id/files": { fixture: "bot-files" },
   "POST /bots/:id/messages": { fixture: "message-submit" },
   "GET /bots/:id/queue": { fixture: "queue" },
@@ -301,12 +302,18 @@ const cards = {
     },
   ],
 };
+// Long enough that a read asking for previews (`compactTools=1`) sends a preview of the result.
+const searchResult = JSON.stringify({
+  ok: true,
+  url: "https://recipes.example.test",
+  snippet: "Five easy vegetarian dinners for a busy week. ".repeat(14).trim(),
+});
 const searchCall = {
   id: "call-search",
   name: "web_search",
   arguments: '{"query":"easy dinners"}',
   status: "completed",
-  result: '{"ok":true,"url":"https://recipes.example.test"}',
+  result: searchResult,
   startedAt: at("11:01"),
   completedAt: at("11:02"),
 } satisfies ToolCall;
@@ -1363,6 +1370,22 @@ it("keeps the server responses the iOS app decodes in sync with the committed co
     }, "bots to return to idle");
 
     await record("bot-files", "GET", "/api/bots/household/files?before=message-assistant");
+    // Previews of settled tool calls, and one call read whole on demand.
+    const compact = (await record(
+      "conversation-compact",
+      "GET",
+      "/api/bots/household/conversation?compactTools=1",
+    )) as { messages: Message[] };
+    const preview = compact.messages.find((message) => message.id === "message-tool")?.toolCall;
+    expect(preview?.compacted).toBe(true);
+    expect(preview!.result!.length).toBeLessThan(searchResult.length);
+    const whole = (await record(
+      "tool-call",
+      "GET",
+      "/api/bots/household/tool-calls/call-search?messageId=message-tool",
+    )) as ToolCall;
+    expect(whole.result).toBe(searchResult);
+    expect(whole.compacted).toBeUndefined();
     const card = "/api/bots/household/messages/message-assistant/cards/groceries/state";
     await record("card-state-save", "PUT", card, { checkedIds: ["milk"], notes: {} });
     await record("card-state", "GET", card);

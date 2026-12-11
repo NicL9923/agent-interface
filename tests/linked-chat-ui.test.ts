@@ -212,13 +212,13 @@ describe("a link that names a chat", () => {
     saveHint({ until: NOW + 60_000, user: "one", bots: ["home", "ranch"] });
     await open("/?bot=ranch");
     expect(calls).toContain("GET /bootstrap?roster=lean");
-    expect(conversationReads()).toEqual(["GET /bots/ranch/conversation?turns=20"]);
+    expect(conversationReads()).toEqual(["GET /bots/ranch/conversation?turns=20&compactTools=1"]);
     expect(bootstrapReads()).toHaveLength(1);
     await answerChat("ranch", page("ranch", "The north gate is latched."));
     await answerBootstrap(bootstrap);
     expect(transcript()).toContain("The north gate is latched.");
     // The opened chat joined the read already made rather than asking again.
-    expect(conversationReads()).toEqual(["GET /bots/ranch/conversation?turns=20"]);
+    expect(conversationReads()).toEqual(["GET /bots/ranch/conversation?turns=20&compactTools=1"]);
   });
 
   it("joins the read when bootstrap answers first", async () => {
@@ -247,8 +247,8 @@ describe("a link that names a chat", () => {
       expect(transcript()).not.toContain("One's private draft");
       // Read again, as the person bootstrap signed in.
       expect(conversationReads()).toEqual([
-        "GET /bots/ranch/conversation?turns=20",
-        "GET /bots/ranch/conversation?turns=20",
+        "GET /bots/ranch/conversation?turns=20&compactTools=1",
+        "GET /bots/ranch/conversation?turns=20&compactTools=1",
       ]);
       await answerChat("ranch", page("ranch", "Two's own chat"));
       expect(transcript()).toContain("Two's own chat");
@@ -382,7 +382,9 @@ describe("a link that names a chat", () => {
     saveHint({ until: NOW + 60_000, user: "one", bots: ["ranch"] });
     await open("/?bot=ranch&message=ranch-1");
     await answerBootstrap(bootstrap);
-    expect(conversationReads()).toEqual(["GET /bots/ranch/conversation?start=ranch-1"]);
+    expect(conversationReads()).toEqual([
+      "GET /bots/ranch/conversation?start=ranch-1&compactTools=1",
+    ]);
   });
 
   it("drops a read for a chat the person can no longer see, says so once, and stops reading it next time", async () => {
@@ -395,8 +397,8 @@ describe("a link that names a chat", () => {
       "That assistant is no longer available to you.",
     );
     expect(conversationReads()).toEqual([
-      "GET /bots/ranch/conversation?turns=20",
-      "GET /bots/home/conversation?turns=20",
+      "GET /bots/ranch/conversation?turns=20&compactTools=1",
+      "GET /bots/home/conversation?turns=20&compactTools=1",
     ]);
     expect(hint()?.bots).toEqual(["home"]);
   });

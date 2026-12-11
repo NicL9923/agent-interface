@@ -16,7 +16,8 @@ const sameCall = (a?: ToolCall, b?: ToolCall) =>
     a.result === b.result &&
     a.error === b.error &&
     a.startedAt === b.startedAt &&
-    a.completedAt === b.completedAt);
+    a.completedAt === b.completedAt &&
+    a.compacted === b.compacted);
 const sameOrigin = (a?: Message["origin"], b?: Message["origin"]) =>
   a === b ||
   (!!a &&
