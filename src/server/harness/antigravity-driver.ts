@@ -864,6 +864,7 @@ class AntigravitySession implements HarnessSession {
         this.attachClient(respawned);
       } catch (error) {
         this.failTurn(turn, error, false);
+        this.finalizeClosed(acpErrorMessage(error), true);
         return;
       }
     }
@@ -1608,53 +1609,73 @@ export function createAntigravityDriver(options: AntigravityDriverOptions = {}):
             reasoningByModel.set(initialModelId, reasoningFromConfigOptions(initialConfig));
           }
           let switched = false;
-          const switchProbeModel = async (modelId: string): Promise<boolean> => {
-            if (!probeSessionId) return false;
+          const probeSwitchTimeoutMs = Math.min(options.requestTimeoutMs ?? 30_000, 3_000);
+          const probeBudgetMs = Math.min(options.requestTimeoutMs ?? 30_000, 10_000);
+          const probeDeadline = (options.now ?? Date.now)() + probeBudgetMs;
+          const switchProbeModel = async (modelId: string): Promise<"ok" | "skip" | "abort"> => {
+            if (!probeSessionId) return "abort";
+            const remainingMs = probeDeadline - (options.now ?? Date.now)();
+            if (remainingMs <= 0) return "abort";
+            const callTimeoutMs = Math.min(probeSwitchTimeoutMs, remainingMs);
             latestConfigOptions = undefined;
             try {
               const response = acpRecord(
-                await client.request("session/set_model", { sessionId: probeSessionId, modelId }),
+                await client.request(
+                  "session/set_model",
+                  { sessionId: probeSessionId, modelId },
+                  { timeoutMs: callTimeoutMs },
+                ),
               );
               if (Array.isArray(response?.configOptions)) {
                 latestConfigOptions = acpRecords(response.configOptions);
               }
-              return true;
+              return "ok";
             } catch (error) {
               if (!isUnsupportedAcpOption(error)) {
-                if (error instanceof AcpRpcError) return false;
-                throw error;
+                return error instanceof AcpRpcError ? "skip" : "abort";
               }
-              if (!modelOption || typeof modelOption.id !== "string") return false;
+              if (!modelOption || typeof modelOption.id !== "string") return "skip";
+              const fallbackRemainingMs = probeDeadline - (options.now ?? Date.now)();
+              if (fallbackRemainingMs <= 0) return "abort";
               try {
                 const response = acpRecord(
-                  await client.request("session/set_config_option", {
-                    sessionId: probeSessionId,
-                    configId: modelOption.id,
-                    value: modelId,
-                  }),
+                  await client.request(
+                    "session/set_config_option",
+                    {
+                      sessionId: probeSessionId,
+                      configId: modelOption.id,
+                      value: modelId,
+                    },
+                    { timeoutMs: Math.min(probeSwitchTimeoutMs, fallbackRemainingMs) },
+                  ),
                 );
                 if (Array.isArray(response?.configOptions)) {
                   latestConfigOptions = acpRecords(response.configOptions);
                 }
-                return true;
+                return "ok";
               } catch (fallbackError) {
-                if (isUnsupportedAcpOption(fallbackError) || fallbackError instanceof AcpRpcError) {
-                  return false;
-                }
-                throw fallbackError;
+                return isUnsupportedAcpOption(fallbackError) || fallbackError instanceof AcpRpcError
+                  ? "skip"
+                  : "abort";
               }
             }
           };
           if (probeSessionId) {
+            let aborted = false;
             for (const { id } of advertised) {
               if (id === initialModelId) continue;
-              if (await switchProbeModel(id)) {
+              const outcome = await switchProbeModel(id);
+              if (outcome === "abort") {
+                aborted = true;
+                break;
+              }
+              if (outcome === "ok") {
                 switched = true;
                 if (latestConfigOptions !== undefined) currentConfig = latestConfigOptions;
                 reasoningByModel.set(id, reasoningFromConfigOptions(currentConfig));
               }
             }
-            if (switched && initialModelId) {
+            if (!aborted && switched && initialModelId) {
               await switchProbeModel(initialModelId).catch(() => undefined);
             }
           }

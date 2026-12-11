@@ -37,6 +37,7 @@ describe("sanitizeStderrExcerpt and stderrExcerpt", () => {
       "Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.secret.sig",
       "Authorization: Basic dXNlcjpwYXNz",
       "x-api-key: ant-secret-key-999",
+      "api_key=generic-secret-42 AIzaSyDummyGoogleApiKey1234567890",
       "keys sk-proj-abc123def456 ghp_1234567890abcdef1234 xoxb-123456-789012-abcdef",
       "visit https://accounts.google.com/o/oauth2/v2/auth?client_id=123&state=secret now",
       `reading ${home}/.config/app/token.json and /Users/alice/work and /Users/alice2/keep`,
@@ -47,6 +48,8 @@ describe("sanitizeStderrExcerpt and stderrExcerpt", () => {
     expect(sanitized).not.toContain("eyJhbGciOiJIUzI1NiJ9");
     expect(sanitized).not.toContain("dXNlcjpwYXNz");
     expect(sanitized).not.toContain("ant-secret-key-999");
+    expect(sanitized).not.toContain("generic-secret-42");
+    expect(sanitized).not.toContain("AIzaSyDummyGoogleApiKey1234567890");
     expect(sanitized).not.toContain("sk-proj-abc123def456");
     expect(sanitized).not.toContain("ghp_1234567890abcdef1234");
     expect(sanitized).not.toContain("xoxb-123456-789012-abcdef");
@@ -55,6 +58,7 @@ describe("sanitizeStderrExcerpt and stderrExcerpt", () => {
     expect(sanitized).toContain("Authorization: Bearer [REDACTED]");
     expect(sanitized).toContain("Authorization: Basic [REDACTED]");
     expect(sanitized).toContain("x-api-key: [REDACTED]");
+    expect(sanitized).toContain("api_key=[REDACTED]");
     expect(sanitized).toContain("reading ~/.config/app/token.json");
     expect(sanitized).toContain("and ~/work");
     // Boundary check: sibling username must not be corrupted into ~2.

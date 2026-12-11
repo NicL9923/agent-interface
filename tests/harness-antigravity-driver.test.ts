@@ -1187,4 +1187,165 @@ for await (const line of createInterface({ input: process.stdin })) {
       await session.close();
     }
   });
+
+  it("keeps all advertised models when one model switch times out during listModels", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "wildbots-agy-probe-timeout-"));
+    dirs.push(dir);
+    const script = join(dir, "mock-agy.mjs");
+    writeFileSync(
+      script,
+      `
+import { createInterface } from "node:readline";
+if (process.argv.includes("--version")) {
+  process.stdout.write("agy 1.5.28\\n");
+  process.exit(0);
+}
+const send = (msg) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...msg }) + "\\n");
+createInterface({ input: process.stdin }).on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    send({ id: msg.id, result: { protocolVersion: 1, authMethods: [{ id: "oauth-personal" }] } });
+  } else if (msg.method === "authenticate") {
+    send({ id: msg.id, result: {} });
+  } else if (msg.method === "session/new") {
+    send({
+      id: msg.id,
+      result: {
+        sessionId: "sess-timeout",
+        configOptions: [
+          {
+            id: "model",
+            category: "model",
+            type: "select",
+            currentValue: "gemini-4-neon",
+            options: [
+              { value: "gemini-4-neon", name: "Gemini 4 Neon" },
+              { value: "gemini-4-carbon", name: "Gemini 4 Carbon" },
+              { value: "gemini-3.8-flash", name: "Gemini 3.8 Flash" },
+            ],
+          },
+          {
+            id: "thought_level",
+            category: "thought_level",
+            type: "select",
+            currentValue: "high",
+            options: [
+              { value: "low", name: "Low" },
+              { value: "high", name: "High" },
+            ],
+          },
+        ],
+      },
+    });
+  } else if (msg.method === "session/set_model") {
+    if (msg.params?.modelId === "gemini-4-carbon") {
+      // Intentionally never answer so the per-model switch times out.
+      return;
+    }
+    send({ id: msg.id, result: {} });
+  }
+});
+`,
+      "utf8",
+    );
+
+    const driver = createAntigravityDriver({
+      command: process.execPath,
+      args: [script],
+      geminiDir: join(dir, "profile"),
+      requestTimeoutMs: 250,
+    });
+
+    const providers = await driver.listModels();
+    expect(providers).toHaveLength(1);
+    expect(providers[0]!.authenticated).toBe(true);
+    expect(providers[0]!.models.map((m) => m.id)).toEqual([
+      "gemini-4-neon",
+      "gemini-4-carbon",
+      "gemini-3.8-flash",
+    ]);
+    expect(providers[0]!.models[0]!.reasoning?.levels).toEqual(["low", "high"]);
+  });
+
+  it("emits session.closed when respawning after an interrupt fails so the coordinator retires the slot", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "wildbots-agy-respawn-fail-"));
+    dirs.push(dir);
+    const script = join(dir, "mock-agy.mjs");
+    writeFileSync(
+      script,
+      `
+import { createInterface } from "node:readline";
+if (process.argv.includes("--version")) {
+  process.stdout.write("agy 1.5.28\\n");
+  process.exit(0);
+}
+const send = (msg) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...msg }) + "\\n");
+let activePromptId = null;
+createInterface({ input: process.stdin }).on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    send({ id: msg.id, result: { protocolVersion: 1, authMethods: [{ id: "oauth-personal" }] } });
+  } else if (msg.method === "authenticate") {
+    send({ id: msg.id, result: {} });
+  } else if (msg.method === "session/new") {
+    send({ id: msg.id, result: { sessionId: "sess-ephemeral", configOptions: [] } });
+  } else if (msg.method === "session/set_model") {
+    send({ id: msg.id, result: {} });
+  } else if (msg.method === "session/resume" || msg.method === "session/load") {
+    send({ id: msg.id, error: { code: -32001, message: "session not found" } });
+  } else if (msg.method === "session/prompt") {
+    activePromptId = msg.id;
+  } else if (msg.method === "session/cancel") {
+    if (activePromptId !== null) {
+      const id = activePromptId;
+      activePromptId = null;
+      send({ id, result: { stopReason: "cancelled" } });
+    }
+  }
+});
+`,
+      "utf8",
+    );
+
+    const driver = createAntigravityDriver({
+      command: process.execPath,
+      args: [script],
+      geminiDir: join(dir, "profile"),
+    });
+    const session = await driver.openSession({
+      botId: "bot-1",
+      sessionKey: "sess-respawn-fail",
+      cwd: dir,
+      model: "gemini-4-neon",
+      fullPermissions: true,
+    });
+    const events: HarnessEvent[] = [];
+    session.events((event) => events.push(event));
+
+    try {
+      await session.startTurn({ turnId: "t1", text: "hi" });
+      await session.interrupt("t1");
+      await vi.waitFor(() =>
+        expect(
+          events.some((e) => e.type === "turn.completed" && e.stopReason === "interrupted"),
+        ).toBe(true),
+      );
+      expect(events.some((e) => e.type === "session.closed")).toBe(false);
+
+      // Next turn attempts respawn via session/resume -> fails -> must emit turn.failed AND session.closed.
+      await session.startTurn({ turnId: "t2", text: "after interrupt" });
+      await vi.waitFor(() => {
+        expect(
+          events.some(
+            (e) => e.type === "turn.failed" && e.turnId === "t2" && e.recoverable === false,
+          ),
+        ).toBe(true);
+        expect(events.some((e) => e.type === "session.closed" && e.unexpected === true)).toBe(true);
+      });
+    } finally {
+      await session.close();
+    }
+  });
 });

@@ -1,5 +1,6 @@
 import {
   chmodSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -557,7 +558,8 @@ process.exit(1);
 `,
     );
 
-    const signInResult = await probeNativeAccountUsage(
+    // 1. Isolated GEMINI_HOME account without a token must NOT spawn agy against host HOME.
+    const isolatedSignIn = await probeNativeAccountUsage(
       {
         harness: "antigravity",
         vendor: "google",
@@ -566,14 +568,33 @@ process.exit(1);
       },
       { agyCommand: signInAgy, now: () => now },
     );
-    expect(signInResult).toEqual({
+    expect(isolatedSignIn).toEqual({
       windows: [],
       unavailableReason: "Sign in with Google to see Antigravity limits.",
     });
-    // Without a staged token file, real HOME is preserved for host/Keychain logins.
+    expect(existsSync(homeCapturePath)).toBe(false);
+
+    // 2. Host-home account (no GEMINI_HOME override) without a token preserves real HOME for Keychain/host login.
+    const hostSignIn = await probeNativeAccountUsage(
+      {
+        harness: "antigravity",
+        vendor: "google",
+        source: "cli_login",
+        env: { WILDBOTS_ANTIGRAVITY_GEMINI_DIR: profileDir, HOME: "/custom/real-home" },
+      },
+      { agyCommand: signInAgy, now: () => now },
+    );
+    expect(hostSignIn).toEqual({
+      windows: [],
+      unavailableReason: "Sign in with Google to see Antigravity limits.",
+    });
     expect(JSON.parse(readFileSync(homeCapturePath, "utf8"))).toEqual({
       HOME: "/custom/real-home",
     });
+
+    // Give the isolated profile a token so the following CLI error cases actually invoke agy.
+    mkdirSync(join(profileDir, "antigravity-acp"), { recursive: true });
+    writeFileSync(join(profileDir, "antigravity-acp", "antigravity-oauth-token"), "tok-test");
 
     const oldAgy = makeFakeNodeCli(
       dir,
@@ -615,6 +636,31 @@ process.exit(1);
       { agyCommand: brokenAgy, now: () => now },
     );
     expect(brokenNoHit).toEqual({ windows: [], transient: true });
+
+    // Removing the source token also clears the staged usage-home copy so signed-out accounts stay clean.
+    const stagedToken = join(
+      profileDir,
+      "usage-home",
+      ".gemini",
+      "antigravity-cli",
+      "antigravity-oauth-token",
+    );
+    expect(existsSync(stagedToken)).toBe(true);
+    rmSync(join(profileDir, "antigravity-acp", "antigravity-oauth-token"));
+    const afterSignOut = await probeNativeAccountUsage(
+      {
+        harness: "antigravity",
+        vendor: "google",
+        source: "cli_login",
+        env: { GEMINI_HOME: profileDir },
+      },
+      { agyCommand: brokenAgy, now: () => now },
+    );
+    expect(afterSignOut.unavailableReason).toBe("Sign in with Google to see Antigravity limits.");
+    expect(existsSync(stagedToken)).toBe(false);
+
+    // Restore token for reactive-hit fallback assertions across old CLI, error, and ENOENT.
+    writeFileSync(join(profileDir, "antigravity-acp", "antigravity-oauth-token"), "tok-test");
 
     // With an active reactive hit, both old CLI and generic failure fall back to the recorded hit.
     recordAntigravityQuotaHit(

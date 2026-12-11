@@ -100,8 +100,9 @@ export function sanitizeStderrExcerpt(text: string, homeDir?: string): string {
   );
   out = out.replace(/\b(Bearer)\s+[^\s'",;)}\]]+/gi, "$1 [REDACTED]");
   out = out.replace(/\b(x-api-key["']?\s*[:=]\s*["']?)[^\s'",;)}\]]+/gi, "$1[REDACTED]");
+  out = out.replace(/\b(api[_-]?key["']?\s*[:=]\s*["']?)[^\s'",;)}\]]+/gi, "$1[REDACTED]");
   out = out.replace(
-    /\b(?:sk-[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9_]{8,}|github_pat_[A-Za-z0-9_]{8,}|xox[A-Za-z0-9-]{8,})/g,
+    /\b(?:sk-[A-Za-z0-9_-]{8,}|AIza[0-9A-Za-z_-]{20,}|gh[pousr]_[A-Za-z0-9_]{8,}|github_pat_[A-Za-z0-9_]{8,}|xox[A-Za-z0-9-]{8,})/g,
     "[REDACTED]",
   );
   const homes = [

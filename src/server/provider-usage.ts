@@ -1,6 +1,6 @@
 import { execFile, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { chmod, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { promisify } from "node:util";
@@ -673,17 +673,23 @@ function buildAntigravityUsageEnv(
 
 async function stageAntigravityUsageHome(profileDir: string): Promise<string | undefined> {
   const tokenPath = join(profileDir, "antigravity-acp", "antigravity-oauth-token");
-  let tokenBytes: Buffer;
-  try {
-    tokenBytes = await readFile(tokenPath);
-  } catch {
-    return undefined;
-  }
   const usageHome = join(profileDir, "usage-home");
   const cliDir = join(usageHome, ".gemini", "antigravity-cli");
+  const destPath = join(cliDir, "antigravity-oauth-token");
+  let tokenBytes: Buffer;
+  try {
+    const info = await lstat(tokenPath);
+    if (!info.isFile() || info.isSymbolicLink()) {
+      await rm(destPath, { force: true }).catch(() => undefined);
+      return undefined;
+    }
+    tokenBytes = await readFile(tokenPath);
+  } catch {
+    await rm(destPath, { force: true }).catch(() => undefined);
+    return undefined;
+  }
   await mkdir(cliDir, { recursive: true, mode: 0o700 });
   await chmod(cliDir, 0o700).catch(() => undefined);
-  const destPath = join(cliDir, "antigravity-oauth-token");
   const tmpPath = `${destPath}.${randomUUID()}.tmp`;
   try {
     await writeFile(tmpPath, tokenBytes, { mode: 0o600 });
@@ -724,7 +730,7 @@ async function probeAntigravityUsage(
   profileDir: string,
   baseEnv: NodeJS.ProcessEnv,
   timeoutMs: number,
-  options?: { now?: () => number; agyCommand?: string },
+  options?: { now?: () => number; agyCommand?: string; isolatedProfile?: boolean },
 ): Promise<ProviderUsageProbeResult> {
   const now = options?.now ?? Date.now;
   let usageHome: string | undefined;
@@ -732,6 +738,16 @@ async function probeAntigravityUsage(
     usageHome = await stageAntigravityUsageHome(profileDir);
   } catch {
     usageHome = undefined;
+  }
+  // Never fall back to the server's real HOME for an isolated GEMINI_HOME account, or host
+  // credentials/Keychain quotas would bleed onto another account's card.
+  if (options?.isolatedProfile && !usageHome) {
+    return (
+      antigravityQuotaHitResult(profileDir, now()) ?? {
+        windows: [],
+        unavailableReason: "Sign in with Google to see Antigravity limits.",
+      }
+    );
   }
   const cleanEnv = buildAntigravityUsageEnv(baseEnv, usageHome);
   const command = options?.agyCommand ?? "agy";
@@ -794,9 +810,11 @@ export async function probeNativeAccountUsage(
   }
   if (target.harness === "antigravity" && target.source === "cli_login") {
     const baseEnv = buildProbeEnv(target.env, target.unsetEnv);
-    const profileDir = target.env?.GEMINI_HOME?.trim() || defaultAntigravityProfileDir(baseEnv);
+    const explicitProfileDir = target.env?.GEMINI_HOME?.trim() || undefined;
+    const profileDir = explicitProfileDir || defaultAntigravityProfileDir(baseEnv);
     return probeAntigravityUsage(profileDir, baseEnv, timeoutMs, {
       now,
+      isolatedProfile: Boolean(explicitProfileDir),
       ...(options?.agyCommand !== undefined ? { agyCommand: options.agyCommand } : {}),
     });
   }
