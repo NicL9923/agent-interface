@@ -87,12 +87,15 @@ profile controlled over the Chrome DevTools Protocol (CDP), and streams the desk
 web and iOS over `/api/computer/desktop/ws` using session-bound, single-use 30-second
 tickets. Neither VNC nor CDP needs a public firewall or Caddy port.
 
-By default, the shared browser blocks navigation to local and private network addresses.
+By default, the shared browser cannot reach local or private network addresses. Chrome
+sends every connection, including page requests, popups, and desktop input, through a
+loopback proxy in the server that checks each resolved address before connecting.
 To allow specific LAN or tailnet devices (such as a KVM), set
 `COMPUTER_ALLOWED_PRIVATE_HOSTS` to a comma-separated list of hostnames, `*.domain`
-wildcards, or non-loopback private IP literals. Loopback, link-local, multicast, cloud
-metadata addresses, and HTTP or immediate redirects from public pages to private hosts
-stay blocked.
+wildcards, or non-loopback private IP literals. Any page can then reach them, but
+loopback, link-local, multicast, cloud metadata addresses, and assistant navigations
+redirected there from public pages stay blocked. A browser the server did not start on
+the debugging port is asked to quit; if it stays, the computer does not start.
 
 Control and attachment requests require household authentication, and terminal
 attachments (`/api/computer/terminal/ws`) additionally require a terminal

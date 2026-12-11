@@ -448,6 +448,14 @@ export function assertAllowedAddress(address: string, allowPrivate: boolean, lab
   }
 }
 
+export interface HostResolutionPolicy {
+  allowPrivate: boolean;
+  allowPrivateNonLoopback?: boolean;
+  label: string;
+  blockedMessage?: string;
+  lookupFn?: DnsLookup;
+}
+
 /**
  * Resolves a hostname via DNS and verifies every returned IP address is permitted under `allowPrivate`
  * (or `allowPrivateNonLoopback`, which permits RFC1918/CGNAT/ULA while still rejecting loopback).
@@ -455,14 +463,21 @@ export function assertAllowedAddress(address: string, allowPrivate: boolean, lab
  */
 export async function assertHostResolvesSafely(
   hostname: string,
-  options: {
-    allowPrivate: boolean;
-    allowPrivateNonLoopback?: boolean;
-    label: string;
-    blockedMessage?: string;
-    lookupFn?: DnsLookup;
-  },
+  options: HostResolutionPolicy,
 ): Promise<void> {
+  await resolveVettedAddresses(hostname, options);
+}
+
+/**
+ * Same policy as `assertHostResolvesSafely`, but returns the vetted addresses so a caller can
+ * connect to one of them directly instead of resolving the name again (which would reopen a DNS
+ * rebinding window). Throws `InvalidInput` when any answer is blocked and `Conflict` when the name
+ * does not resolve. An IP literal comes back as its only entry.
+ */
+export async function resolveVettedAddresses(
+  hostname: string,
+  options: HostResolutionPolicy,
+): Promise<DnsLookupEntry[]> {
   const host = normalizeHost(hostname);
   const allowPrivateNonLoopback = options.allowPrivateNonLoopback ?? false;
   const blockedError = () =>
@@ -472,7 +487,11 @@ export async function assertHostResolvesSafely(
   if (isBlockedOrPrivateHost(host, options.allowPrivate, allowPrivateNonLoopback)) {
     throw blockedError();
   }
-  if (isIpLiteral(host)) return;
+  if (isIpLiteral(host)) {
+    const family = isIP(host);
+    if (family === 0) throw blockedError();
+    return [{ address: host, family }];
+  }
   const resolve = options.lookupFn ?? ((name, opts) => lookup(name, opts));
   let entries: readonly DnsLookupEntry[];
   try {
@@ -496,6 +515,7 @@ export async function assertHostResolvesSafely(
       }
     }
   }
+  return entries.map(({ address, family }) => ({ address, family }));
 }
 
 export function canonicalResourceUrl(raw: string): string {

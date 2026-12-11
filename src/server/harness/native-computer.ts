@@ -40,6 +40,11 @@ import {
   MAX_SNAPSHOT_TEXT,
 } from "./browser-eval.js";
 import { CdpClient, type CdpEventSubscribe, type CdpSend } from "./cdp-client.js";
+import {
+  acquireBrowserEgressProxy,
+  browserEgressChromeArgs,
+  type BrowserEgressProxy,
+} from "./browser-egress-proxy.js";
 import { acquireProcess } from "./process-spawn.js";
 import { TcpRfbBridge } from "./rfb-bridge.js";
 
@@ -60,6 +65,8 @@ const DEFAULT_CHROME_BINS = [
 const DEFAULT_VNC_BIN = "/usr/bin/Xtigervnc";
 const BLOCKED_BROWSER_HOST_MESSAGE =
   "The shared browser cannot navigate to local or private network addresses.";
+const UNMANAGED_BROWSER_MESSAGE =
+  "Another browser is using the shared browser's debugging port and did not quit. Stop it so the shared browser can restart behind its network guard.";
 
 export interface BrowserUrlPolicy {
   allowPrivateHosts?: boolean;
@@ -312,6 +319,10 @@ export function createNativeComputerService(
   let vncReady = false;
   const isManagedVncAlive = () =>
     Boolean(vncReady && vncProc && vncProc.exitCode === null && vncProc.signalCode === null);
+  let chromeProc: ChildProcess | undefined;
+  const isManagedChromeAlive = () =>
+    Boolean(chromeProc && chromeProc.exitCode === null && chromeProc.signalCode === null);
+  let egressProxy: BrowserEgressProxy | undefined;
   let control: ControlLease = { kind: "idle" };
   let botQueue: Promise<void> = Promise.resolve();
   const allowPrivateHosts = options.allowPrivateHosts ?? false;
@@ -352,6 +363,12 @@ export function createNativeComputerService(
    * Fetch so its host is checked, DNS answers included, before Chrome connects. A blocked
    * document fails the navigation; the page is left on about:blank if it still lands somewhere
    * private (for example through a script redirect after load).
+   *
+   * This is the per-navigation hop policy layered on top of the browser egress proxy
+   * (`browser-egress-proxy.ts`), which checks every connection Chrome makes, including
+   * subresources, popups, workers, and VNC input. The proxy cannot tell hops apart, so it
+   * always permits allowlisted private hosts; this guard is what stops a public first hop from
+   * redirecting an agent navigation into them.
    */
   async function navigateGuarded(
     send: CdpSend,
@@ -491,9 +508,37 @@ export function createNativeComputerService(
           vncReady = true;
         }
 
-        if (cdp && !(yield* fromPromise(() => cdp.isReady())) && chromeBin) {
+        if (cdp && chromeBin && !isManagedChromeAlive()) {
           if (closed)
             return yield* Effect.fail(new Conflict("The shared desktop service is closed."));
+          // Fail closed: a browser this service did not launch (an orphan from an earlier server
+          // process, or anything else on the port) has no egress proxy, and Chrome's profile lock
+          // would hand our launch to it, dropping the proxy flags. Ask it to quit and launch ours.
+          if (yield* fromPromise(() => cdp.isReady())) {
+            yield* fromPromise(() => cdp.closeBrowser());
+            const gone = yield* waitForEffect(
+              async () => !(await cdp.isReady()),
+              chromeReadyTimeoutMs,
+              () => closed,
+            );
+            if (closed)
+              return yield* Effect.fail(new Conflict("The shared desktop service is closed."));
+            if (!gone) return yield* Effect.fail(new Conflict(UNMANAGED_BROWSER_MESSAGE));
+          }
+          if (!egressProxy) {
+            const proxy = yield* acquireBrowserEgressProxy({
+              allowPrivateHosts,
+              allowedPrivateHosts,
+              ...(options.lookup ? { lookup: options.lookup } : {}),
+            });
+            egressProxy = proxy;
+            yield* Effect.addFinalizer(() =>
+              Effect.sync(() => {
+                if (egressProxy === proxy) egressProxy = undefined;
+              }),
+            );
+          }
+          const proxyPort = egressProxy.port;
           const [width, height] = cfg.geometry.split("x");
           const xdgConfig = join(cfg.stateDirectory, "xdg", "config");
           const xdgCache = join(cfg.stateDirectory, "xdg", "cache");
@@ -513,6 +558,7 @@ export function createNativeComputerService(
                   "--disable-dev-shm-usage",
                   "--window-position=0,0",
                   `--window-size=${width},${height}`,
+                  ...browserEgressChromeArgs(proxyPort),
                   "about:blank",
                 ],
                 {
@@ -529,6 +575,10 @@ export function createNativeComputerService(
             { graceMs: shutdownGraceMs },
           );
           proc.on("error", () => {});
+          chromeProc = proc;
+          proc.once("exit", () => {
+            if (chromeProc === proc) chromeProc = undefined;
+          });
           const ready = yield* waitForEffect(
             () => cdp.isReady(),
             chromeReadyTimeoutMs,
@@ -1090,6 +1140,7 @@ export function createNativeComputerService(
     closed = true;
     vncProc = undefined;
     vncReady = false;
+    chromeProc = undefined;
     for (const timer of disconnectReleaseTimers.values()) clearTimeout(timer);
     disconnectReleaseTimers.clear();
     for (const bridges of [...activeDisplayBridges.values()]) {
