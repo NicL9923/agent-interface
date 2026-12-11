@@ -120,7 +120,7 @@ struct SecureRequest: Codable, Equatable {
   }
   var binding: String { [epoch, sessionId, method].joined(separator: "|") }
 }
-/// Everything but the requester is the assistant's own text. Hermes checks only the address.
+/// Everything but the requester is the assistant's own text. The server checks only the address.
 struct ExplicitLoginRequest: Codable, Equatable {
   struct Requester: Codable, Equatable { var id: String; var name: String? }
   var label: String
@@ -688,7 +688,7 @@ private struct AddVaultSecretView: View {
   /// What the card shows while an answer is on its way: the visible identifier, never the secret.
   var sendingIdentifier: String?
   var sendingCancel = false
-  /// The confirmation after Hermes took the answer.
+  /// The confirmation after the server took the answer.
   var accepted: String?
   @ObservationIgnored private var generation = UUID()
   func clear() { identifier = ""; value = "" }
@@ -809,7 +809,7 @@ struct SecureAttentionView: View {
   }
 }
 
-/// What the assistant asked for, as the web card shows it. The address is the only part Hermes checks.
+/// What the assistant asked for, as the web card shows it. The address is the only part the server checks.
 struct ExplicitLoginDetails: View {
   var origin: String
   var request: ExplicitLoginRequest
@@ -837,7 +837,7 @@ struct ExplicitLoginDetails: View {
 }
 
 /// Requests this device just settled. A settled card folds to one line, and that line stays a
-/// moment after Hermes stops listing the request, so the outcome never vanishes with the card.
+/// moment after the server stops listing the request, so the outcome never vanishes with the card.
 /// Holds only the confirmation text, never entered values.
 @MainActor @Observable final class SettledRequests {
   static let shared = SettledRequests()
@@ -848,7 +848,7 @@ struct ExplicitLoginDetails: View {
     var text: String
     /// The card has shown its confirmation and now shows only this line.
     var collapsed = false
-    /// Still shown after Hermes stops listing the request.
+    /// Still shown after the server stops listing the request.
     var lingering = true
   }
   private(set) var items: [Item] = []
@@ -860,7 +860,7 @@ struct ExplicitLoginDetails: View {
       // Timer: the confirmation reads in the card, then folds to its line.
       try? await Task.sleep(for: .seconds(1.2))
       update(item.id) { $0.collapsed = true }
-      // Timer: how long the line outlasts a request Hermes no longer lists.
+      // Timer: how long the line outlasts a request the server no longer lists.
       try? await Task.sleep(for: .seconds(1.3))
       update(item.id) { $0.lingering = false }
       try? await Task.sleep(for: .seconds(60))

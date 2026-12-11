@@ -411,7 +411,7 @@ import UIKit
     XCTAssertTrue(app.buttons["Change server"].waitForExistence(timeout: 5), "A wrong address must not strand anyone: " + app.debugDescription)
     XCTAssertFalse(app.buttons["householdSignIn"].exists)
   }
-  func testHomeWithoutHermesShowsSetupPanelAndExplainsBlockedCreate() {
+  func testHomeWithoutARuntimeShowsSetupPanelAndExplainsBlockedCreate() {
     let app = launch(["DISCONNECTED"])
     XCTAssertTrue(app.staticTexts["Set up an assistant runtime"].waitForExistence(timeout: 10), app.debugDescription)
     XCTAssertTrue(app.staticTexts["Pick up with your assistants"].exists)

@@ -21,7 +21,7 @@ final class OwnSendsTests: XCTestCase {
     SentEcho.next(nil, pending: request(words, id: id), receipt: nil, sending: true, conversation: conversation ?? self.conversation([hi]),
       sender: sender, now: start)!
   }
-  /// The send as the app records it when Hermes accepts it.
+  /// The send as the app records it when the server accepts it.
   private func recorded(_ words: String, id: String = "req", receipt: Receipt? = nil, sends: [OwnSend] = []) -> [OwnSend] {
     let echo = sending(words, id: id)
     return SentEcho.nextSends(sends, before: [echo], after: [echo], receipt: receipt ?? accept(id), sender: sender, conversation: nil)
@@ -31,7 +31,7 @@ final class OwnSendsTests: XCTestCase {
     return messages.map(\.id).filter(rows.contains)
   }
 
-  func testRecordsASendWhenHermesAcceptsItFromTheEchoItHadUntilThen() {
+  func testRecordsASendWhenTheServerAcceptsItFromTheEchoItHadUntilThen() {
     XCTAssertEqual(recorded("Avoid flights"),
       [OwnSend(requestId: "req", messageId: "row-9", botId: "bot", senderId: "one", text: "Avoid flights", after: "a")])
   }
@@ -49,7 +49,7 @@ final class OwnSendsTests: XCTestCase {
     let echo = sending("Avoid flights")
     let none = Receipt(requestId: "req", status: "accepted", messageId: "row-9", turn: "none")
     XCTAssertEqual(SentEcho.nextSends([], before: [echo], after: [echo], receipt: none, sender: sender, conversation: nil), [],
-      "Hermes ended its voice chat and saved no copy, so there is no send to claim a row")
+      "A stop phrase's receipt saved no copy, so there is no send to claim a row")
     for turn in [nil, "started", "queued", "joined", "unknown", "from-a-newer-server"] {
       let receipt = Receipt(requestId: "req", status: "accepted", messageId: "row-9", turn: turn)
       XCTAssertEqual(recorded("Avoid flights", receipt: receipt).map(\.requestId), ["req"], "turn \(turn ?? "absent")")
@@ -92,7 +92,7 @@ final class OwnSendsTests: XCTestCase {
     XCTAssertEqual(claimed(sends, [user("elsewhere", "Avoid flights")]), [])
   }
 
-  func testARowHermesNamedForTheSendOrBoundToThePersonTakesTheClaimBeforeANoSenderRow() {
+  func testARowTheServerNamedForTheSendOrBoundToThePersonTakesTheClaimBeforeANoSenderRow() {
     let sends = recorded("Avoid flights")
     XCTAssertEqual(claimed(sends, [hi, user("bound", "Avoid flights", from: sender), user("native", "Avoid flights")]), ["bound"])
     XCTAssertEqual(claimed(sends, [hi, user("native", "Avoid flights"), user("row-9", "Avoid flights, please", from: sender)]), ["row-9"])
@@ -106,9 +106,9 @@ final class OwnSendsTests: XCTestCase {
     XCTAssertEqual(claimed(recorded("   ", id: "photo"), [hi, user("blank", "")]), [])
   }
 
-  func testASendRestoredBeforeTheChatWasReadClaimsOnlyARowHermesNamedForIt() {
+  func testASendRestoredBeforeTheChatWasReadClaimsOnlyARowTheServerNamedForIt() {
     // The app relaunches while the outcome is unknown: the pending send comes back while the conversation
-    // is still nil, so its echo has no anchor, and Hermes then queues it under no row ID.
+    // is still nil, so its echo has no anchor, and its copy then arrives under no row ID it was told.
     let echo = SentEcho.next(nil, pending: request("Thanks"), receipt: nil, sending: true, conversation: nil, sender: sender, now: start)!
     XCTAssertNil(echo.after)
     var queued = Receipt(requestId: "req", status: "accepted")
@@ -119,7 +119,7 @@ final class OwnSendsTests: XCTestCase {
     XCTAssertEqual(claimed(sends, [hi, user("older", "Thanks"), user("row-9", "Thanks, then")]), ["row-9"])
   }
 
-  // MARK: A send Hermes never saves under its own words ends with its echo.
+  // MARK: A send the runtime never saves under its own words ends with its echo.
 
   /// Both lists after a change, together so a send ends in the same step as its echo, as `AppStore.updateEcho` does.
   private struct State: Equatable { var echoes: [SentEcho] = []; var sends: [OwnSend] = [] }
@@ -145,7 +145,7 @@ final class OwnSendsTests: XCTestCase {
   }
 
   func testARecordEndsWithItsEchoSoItCannotClaimAnotherMembersIdenticalWordsLater() {
-    // Hermes wrote both steers as one row, so neither echo finds its copy and both leave when the work ends.
+    // The retired runtime wrote both steers as one row, so neither echo finds its copy and both leave when the work ends.
     let state = afterJoined([user("joined", "Avoid flights\nUse trains")])
     XCTAssertEqual(state.echoes, [])
     XCTAssertEqual(state.sends, [])
@@ -175,7 +175,7 @@ final class OwnSendsTests: XCTestCase {
   func testTheEchoStillMatchesACopyTheSameWayAfterSharingItsRule() {
     // `shown(in:)` and the record share one matcher: a named row, or words after the anchor from no one else.
     var echo = sending("Avoid flights")
-    XCTAssertFalse(echo.shown(in: conversation([hi, user("x", "Avoid flights")])), "Words count only once Hermes accepted it")
+    XCTAssertFalse(echo.shown(in: conversation([hi, user("x", "Avoid flights")])), "Words count only once the server accepted it")
     XCTAssertTrue(echo.shown(in: conversation([hi, user("req", "")])), "A row named by the request ID counts at any time")
     echo.status = .accepted
     XCTAssertTrue(echo.shown(in: conversation([hi, user("x", "Avoid flights")])))

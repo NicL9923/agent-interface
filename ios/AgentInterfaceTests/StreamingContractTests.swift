@@ -64,7 +64,7 @@ import UIKit
         // One chat's failed read asks bootstrap once what is down, and clears with the chat's own read.
         expected += 1
         try await until { bootstraps() == expected }
-        XCTAssertFalse(value.appUnavailable, "Bootstrap found the app and Hermes well")
+        XCTAssertFalse(value.appUnavailable, "Bootstrap found the app and its runtime well")
         server.failConversation(false)
         // The poll leaves the chat to its retry, whose read clears it.
         try await until { pauses.waiting == 1 }

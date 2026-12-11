@@ -140,24 +140,24 @@ struct Receipt: Codable, Equatable {
   var message: String?
   /// The text the server recorded under this request ID, sent only to its sender by `GET /submissions/:id`.
   var text: String? = nil
-  /// Whether the message joined the running task. Nil from an older add-on.
+  /// Whether the message was steered into the running task. The server sets it only on a steer.
   var steered: Bool? = nil
-  /// What the runtime did with an accepted new task's turn (src/shared/types.ts AdmissionTurn): `started`,
-  /// `queued` (its busy queue, no separate later turn promised), `joined` (put into the running turn),
-  /// `none` (a typed stop phrase ended the voice chat and nothing was admitted) or `unknown`.
-  /// Nil when nobody can say: an older add-on, a receipt recovered by lookup, a steer, or a receipt
-  /// that is not accepted.
+  /// What the runtime did with an accepted new task's turn (src/shared/types.ts AdmissionTurn): `started` or
+  /// `queued` (its busy queue, no separate later turn promised). `joined` (put into the running turn),
+  /// `none` (a typed stop phrase ended the voice chat) and `unknown` appear only on receipts the retired
+  /// runtime recorded. Nil for a steer or a receipt that is not accepted.
   var turn: String? = nil
   /// The server's structural version when the runtime's admission answer reached it. This client has no early
   /// "thinking" row to end with it, so it is only decoded, as the web's `SubmissionReceipt` carries it.
   var admittedVersion: String? = nil
 
-  /// A typed stop phrase ended the voice chat: accepted, but nothing reached the assistant, so no
+  /// `turn: none`, which only the retired runtime recorded for a typed stop phrase: accepted, but
+  /// nothing reached the assistant, so no
   /// copy of the message is coming and its words belong back in the draft.
   var admittedNothing: Bool { status == "accepted" && turn == "none" }
   /// The runtime took the message into the assistant's turn: accepted and not a stop phrase.
   var admitted: Bool { status == "accepted" && turn != "none" }
-  /// The message went into work already running, by the add-on's steer or by the runtime into the running turn.
+  /// The message went into work already running, by a steer or, on a retired runtime's receipt, a `joined` turn.
   var joinedRunningWork: Bool { steered == true || turn == "joined" }
 }
 

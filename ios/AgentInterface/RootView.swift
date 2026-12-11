@@ -676,7 +676,7 @@ struct BotListView: View {
         }.contentShape(Circle())
     }.buttonStyle(.plain).accessibilityLabel("Account menu").accessibilityIdentifier("openSettings")
   }
-  /// Home while there are no assistants: the setup panel if Hermes is out of reach, else the web's empty list.
+  /// Home while there are no assistants: the setup panel while the connection is lost, else the web's empty list.
   @ViewBuilder private var emptyHome: some View {
     if lost {
       HermesConnectionPanel(connection: store.bootstrap?.connection, offline: store.deviceOffline,
@@ -726,7 +726,7 @@ struct BotListView: View {
   }
   private func state(_ bot: Bot) -> ActivityState {
     // The open conversation is read only while on screen; otherwise the roster's state is the current one.
-    // The open chat's own loss stays in that chat, so its row shows what Hermes last said.
+    // The open chat's own loss stays in that chat, so its row shows what the server last said.
     lost ? .disconnected : bot.id == store.followedBotId ? store.listedActivity : bot.activity
   }
   private func open(_ bot: Bot) {

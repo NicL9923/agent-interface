@@ -2,16 +2,17 @@ import SwiftUI
 
 // When the screen shows a lost connection, as the web's `App.tsx` decides it with `useOutage`.
 // What is lost is a fact at once (`connected`); what the app shows of it waits out a loss that may be
-// a blip. Two outages are timed: the household's (the app, Hermes or the device's network) and the
+// a blip. Two outages are timed: the household's (the app server, its runtime's status or the device's network) and the
 // open chat's own failed reads, scoped to that chat while it is on screen.
 extension AppStore {
-  /// The household is lost: the device is offline, or the app or Hermes cannot be reached. A sign-in
+  /// The household is lost: the device is offline, the app cannot be reached, or its runtime reports
+  /// not connected (closing or not configured). A sign-in
   /// that ended has its own prompt, and before the first household read the launch screen speaks.
   var householdDown: Bool {
     bootstrap != nil && !sessionExpired && (deviceOffline || !householdConnected)
   }
-  /// Nothing waits when there is nothing to wait out: a loss that needs a person, or Hermes never
-  /// reached in this session once a household read has answered.
+  /// Nothing waits when there is nothing to wait out: a loss that needs a person, or a runtime
+  /// never reported connected in this session once a household read has answered.
   var householdDownForCertain: Bool {
     (bootstrapAnswered && !everConnected)
       || (!deviceOffline && !appUnavailable && ConnectionCopy.needsSetup(bootstrap?.connection))
@@ -140,7 +141,7 @@ extension AppStore {
   // MARK: Failed conversation reads
 
   /// A conversation read for `id` failed. It is retried after `ReadRetry.delay`, and the first
-  /// failure in a row asks bootstrap what is down: while it finds Hermes connected, the loss is the
+  /// failure in a row asks bootstrap what is down: while it finds the runtime connected, the loss is the
   /// chat's alone.
   func conversationReadFailed(_ id: String) {
     let first = readFailedFor != id

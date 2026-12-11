@@ -149,7 +149,7 @@ import XCTest
     composer.wait(until: "value == %@", "Fixture transcript: check the north gate.")
     XCTAssertEqual(composer.value as? String, "Fixture transcript: check the north gate.")
   }
-  /// The Talk to assistant control's link where Hermes offers no live Talk: the chat opens from
+  /// The Talk to assistant control's link where the server offers no live Talk: the chat opens from
   /// home and a voice message starts.
   func testTalkLinkOpensTheChatAndStartsRecording() throws {
     let app = launch(liveVoice: false)

@@ -19,7 +19,7 @@ import UIKit
         XCTAssertFalse(value.connected)
         try await until { server.requestCount("/api/bootstrap") == bootstraps + 1 && pauses.waiting == 1 }
         XCTAssertEqual(pauses.waits, [.seconds(1)], "The first retry is a second after the failure")
-        XCTAssertTrue(value.householdConnected, "Bootstrap found Hermes connected, so the loss stays in the chat")
+        XCTAssertTrue(value.householdConnected, "Bootstrap found the runtime connected, so the loss stays in the chat")
         let reads = conversationReads(server)
         pauses.release()
         try await until { conversationReads(server) == reads + 1 && pauses.waiting == 1 && pauses.waits.count == 2 }
@@ -120,12 +120,12 @@ import UIKit
         XCTAssertNil(value.readFailedFor)
     }
 
-    func testAHermesLossAfterItWasReachedWaitsItsGracePeriodAndOneBeforeShowsAtOnce() async throws {
+    func testARuntimeLossAfterItWasReachedWaitsItsGracePeriodAndOneBeforeShowsAtOnce() async throws {
         let server = NativeMockServer(), value = try store(server); defer { clean(server, value) }
         var time = ContinuousClock.now
         value.now = { time }
         server.disconnect(); await value.refreshBootstrap()
-        XCTAssertTrue(value.appOutage.shown, "Hermes was never reached in this session: that is the state, not a blip")
+        XCTAssertTrue(value.appOutage.shown, "The runtime was never connected in this session: that is the state, not a blip")
         server.disconnect(false); await value.refreshBootstrap()
         // Its notice stays out its second, then goes.
         time += .seconds(2); value.updateActivity()
@@ -159,7 +159,7 @@ import UIKit
     /// Review finding 6: native kept the previous roster whole while the backend was down, so an assistant
     /// made private stayed listed. Round 3: who is listed is the server's word, but a cached roster's
     /// omission clears nothing; see `testACachedRosterThatLeavesOutTheOpenChatKeepsItAndClearsNothing`.
-    func testAHermesDownRosterTakesTheServersMembershipAndCarriesOnlyTheRowsItKeeps() async throws {
+    func testANotConnectedRosterTakesTheServersMembershipAndCarriesOnlyTheRowsItKeeps() async throws {
         let server = NativeMockServer(), value = try store(server); defer { clean(server, value) }
         var time = ContinuousClock.now
         value.now = { time }
@@ -239,7 +239,7 @@ import UIKit
 
     /// Review finding 4, the other half: the app answering that the backend is down is one loss going on.
     /// Applied apart, clearing the app's flag would end it and the backend loss would wait a new grace period.
-    func testAnAppLossThatTurnsIntoAHermesLossIsOneLoss() async throws {
+    func testAnAppLossThatTurnsIntoARuntimeLossIsOneLoss() async throws {
         let server = NativeMockServer(), value = try store(server); defer { clean(server, value) }
         var time = ContinuousClock.now
         value.now = { time }

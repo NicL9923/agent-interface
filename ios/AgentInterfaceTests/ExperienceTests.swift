@@ -1,7 +1,7 @@
 import XCTest
 @testable import AgentInterface
 
-/// What the Hermes app server answers the voice and Today acknowledgement calls with.
+/// What the app server answers the voice and Today acknowledgement calls with.
 private func experienceServer() -> FakeServer {
   FakeServer { request in
     .init(body: request.url?.path == "/api/today/seen" ? #"{"ok":true}"# : #"{"text":"Check the pasture gate","provider":"fixture"}"#)
@@ -115,7 +115,7 @@ final class ExperienceTests: XCTestCase {
     let decoded = try JSONDecoder().decode(RoutineRunReceipt.self, from: JSONEncoder().encode(receipt))
     XCTAssertEqual(decoded.requestId, receipt.requestId); XCTAssertEqual(decoded.status, "uncertain")
   }
-  func testMemoryDraftSizeMatchesHermesUnicodeScalarsAndKnownSeparatorOverhead() {
+  func testMemoryDraftSizeMatchesServerUnicodeScalarsAndKnownSeparatorOverhead() {
     let document = MemoryDocument(target: "memory", label: "Assistant notes", revision: "rev", enabled: true,
       entries: [MemoryEntry(id: "1", text: "🧑‍🌾"), MemoryEntry(id: "2", text: "élève")], charLimit: 2200, charCount: 11)
     let edited = [MemoryEntry(id: "1", text: " 🧑‍🌾 "), MemoryEntry(id: "2", text: "🍏")].map(MemoryDraft.init)

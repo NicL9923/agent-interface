@@ -80,7 +80,7 @@ import Foundation
         XCTAssertTrue(server.requests.filter { $0.httpMethod == "PUT" && $0.url?.path.hasSuffix("/draft") == true }.isEmpty)
     }
 
-    func testASendHermesSavesWithoutASenderStaysTheirsAfterItsEchoLeavesAndEndsWithTheSession() async throws {
+    func testASendSavedWithoutASenderStaysTheirsAfterItsEchoLeavesAndEndsWithTheSession() async throws {
         let server = NativeMockServer(), value = try store(server); defer { clean(server, value) }
         // The chat already shows a message when the send goes out, which anchors the send.
         let hi = Message(id: "a", role: "assistant", text: "Hi")
@@ -94,7 +94,7 @@ import Foundation
         var rows = try XCTUnwrap(value.conversation)
         rows.messages = [hi, Message(id: "queued-row", role: "user", text: "Send this")]
         value.conversation = rows
-        XCTAssertEqual(value.echoes, [], "Hermes's copy replaced the echo")
+        XCTAssertEqual(value.echoes, [], "The server's copy replaced the echo")
         XCTAssertEqual(value.ownRows, ["queued-row"], "The row is this person's own send, so it carries no household label")
         XCTAssertEqual(value.ownSends.map(\.text), ["Send this"])
         // Another member's later message with the same words has no send of this person's behind it.
@@ -107,7 +107,7 @@ import Foundation
         XCTAssertEqual(value.ownSends, []); XCTAssertEqual(value.ownRows, [])
     }
 
-    func testASendWhoseChatIsLeftBeforeHermesAnswersStaysTheirsWhenAcceptedThere() throws {
+    func testASendWhoseChatIsLeftBeforeTheServerAnswersStaysTheirsWhenAcceptedThere() throws {
         let server = NativeMockServer(), value = try store(server); defer { clean(server, value) }
         let hi = Message(id: "a", role: "assistant", text: "Hi")
         var chat = try XCTUnwrap(value.conversation)
@@ -165,8 +165,9 @@ import Foundation
     func testASendThatNeverGetsItsOwnCopyEndsItsRecordWhenItsEchoLeaves() async throws {
         let server = NativeMockServer(), value = try store(server); defer { clean(server, value) }
         await value.send()
-        XCTAssertEqual(value.ownSends.map(\.text), ["Send this"], "Recorded when Hermes accepted it, from the echo it had until then")
-        // The turn runs and ends without the backend saving the words as their own row, as for a steer joined with another.
+        XCTAssertEqual(value.ownSends.map(\.text), ["Send this"], "Recorded when the server accepted it, from the echo it had until then")
+        // The turn runs and ends without the runtime saving the words as their own row, as the retired
+        // runtime did for a steer joined with another.
         var running = try XCTUnwrap(value.conversation)
         running.activity = Activity(state: .working)
         value.conversation = running
@@ -211,7 +212,7 @@ import Foundation
             XCTAssertEqual(value.receipt?.admittedVersion, turn == nil ? nil : "9:4", label)
             XCTAssertEqual(value.draft.text, "", label)
             XCTAssertEqual(value.haptic?.kind, .sent, label)
-            XCTAssertEqual(value.echoes.first?.steered, turn == "joined", "Only a message Hermes put into the running turn reads as guidance, \(label)")
+            XCTAssertEqual(value.echoes.first?.steered, turn == "joined", "Only a message the runtime put into the running turn reads as guidance, \(label)")
         }
     }
 
@@ -226,19 +227,19 @@ import Foundation
         }
     }
 
-    func testASentMessageShowsAtOnceAndHandsItsPlaceToHermessCopy() async throws {
+    func testASentMessageShowsAtOnceAndHandsItsPlaceToTheServersCopy() async throws {
         let server = NativeMockServer(), value = try store(server); defer { clean(server, value) }
         let path = "/api/bots/bot/messages"; server.hold(path)
         let operation = Task { await value.send() }
         try await server.waitForHeld(path)
         let requestId = try XCTUnwrap(value.pending?.requestId)
-        XCTAssertTrue(value.sending, "Send keeps spinning until Hermes answers")
+        XCTAssertTrue(value.sending, "Send keeps spinning until the server answers")
         XCTAssertEqual(value.outgoing, SentEcho.Delivery(id: requestId, status: .sending))
         XCTAssertEqual(value.transcript?.messages.last?.text, "Send this")
         XCTAssertEqual(value.turns.last?.id, requestId)
         XCTAssertTrue(value.sendingDraft, "The composer is read-only while its draft is on its way")
         XCTAssertEqual(value.composerDraft.text, "", "The transcript shows the message, so the composer reads empty")
-        XCTAssertEqual(value.draft.text, "Send this", "The draft keeps the message until Hermes accepts it")
+        XCTAssertEqual(value.draft.text, "Send this", "The draft keeps the message until the server accepts it")
         XCTAssertEqual(value.attachUnavailable("bot"), AppStore.attachWhileSending)
         // The sent copy must stay as sent: a draft and its send are told apart by content.
         value.editComposer { $0.text = "Typed over" }
@@ -246,7 +247,7 @@ import Foundation
         server.release(path); await operation.value
         XCTAssertEqual(value.echoes.map(\.status), [.accepted])
         XCTAssertNil(value.outgoing)
-        XCTAssertEqual(value.transcript?.messages.map(\.id), [requestId], "Accepted, it stands in until Hermes's copy arrives")
+        XCTAssertEqual(value.transcript?.messages.map(\.id), [requestId], "Accepted, it stands in until the server's copy arrives")
         XCTAssertEqual(value.draft.text, ""); XCTAssertFalse(value.sendingDraft)
         value.editComposer { $0.text = "Next message" }
         XCTAssertEqual(value.draft.text, "Next message", "Once the send settles, the composer takes typing again")

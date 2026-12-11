@@ -186,7 +186,7 @@ extension APIClient {
 }
 
 /// Messages sent during a turn on a harness without native steering wait here for the next turn. It
-/// shows above the message box only while at least one waits, and never for a Hermes bot.
+/// shows above the message box only while at least one waits, and only when the bot's runtime reports queue management.
 struct MessageQueuePanel: View {
   var bot: Bot
   /// Called after moving a queued item into the composer draft so the composer can take focus.

@@ -97,7 +97,7 @@ final class ReplyActionCardsTests: XCTestCase {
     return ToolCall(id: "c1", name: name, arguments: launchArgs, status: status, result: status == "completed" ? result ?? wrapped : nil, error: error)
   }
 
-  func testT3ThreadLaunchesReadHermesWrappingAndOpenOnlyHostedLinks() throws {
+  func testT3ThreadLaunchesReadWrappedResultsAndOpenOnlyHostedLinks() throws {
     let thread = try XCTUnwrap(T3Thread.from(launch()))
     XCTAssertEqual(thread.state, .started)
     XCTAssertEqual(thread.title, "Fix the gate sensor")

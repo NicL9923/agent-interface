@@ -60,9 +60,9 @@ extension WidgetSnapshot {
   }
 }
 extension AppStore {
-  /// Called whenever bootstrap changes. Signing out removes the snapshot. A roster from the server's cache,
-  /// while Hermes is down or after its roster read failed, keeps the last good snapshot whole, with its real
-  /// age: that roster can be stale either way, so an assistant it leaves out may not have left. A connected
+  /// Called whenever bootstrap changes. Signing out removes the snapshot. A roster `servedFromCache` marks,
+  /// with the runtime not connected or a row `disconnected`, keeps the last good snapshot whole, with its real
+  /// age: such a roster is unconfirmed, so an assistant it leaves out may not have left. A connected
   /// roster replaces the snapshot with a newer `generatedAt`, which a background read that started earlier
   /// cannot overwrite. Spotlight, Siri's assistant names, Quick Actions, Apple Watch, and notification
   /// sender pictures follow it.
@@ -78,7 +78,7 @@ extension AppStore {
       guard let scope else { return }
       if !bootstrap.connection.connected || rosterFromCache {
         // Only this account's snapshot is kept. Signing in as somebody else must clear the previous
-        // person's names and previews even while Hermes is down.
+        // person's names and previews even while the runtime is not connected.
         if WidgetSnapshotStore.read(from: widgetSnapshotURL)?.scope != scope {
           if WidgetSnapshotStore.write(nil, to: widgetSnapshotURL) { WidgetCenter.shared.reloadAllTimelines() }
           RoutineSnapshotStore.write(nil)

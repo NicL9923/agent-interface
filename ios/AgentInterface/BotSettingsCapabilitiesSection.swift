@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// The MCP server switches: every server the profile has, plus any enabled one it no longer lists.
+/// The MCP server switches: every server the assistant has, plus any enabled one it no longer lists.
 enum McpServerChoices {
   static func names(available: [String], enabled: [String]) -> [String] {
     Array(Set(available).union(enabled)).sorted()

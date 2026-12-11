@@ -1,12 +1,13 @@
 import Foundation
 
-/// A message this person sent and Hermes accepted, kept after its echo leaves. A steer and a send
-/// Hermes queued or redirected are saved without the sender, so once the echo is gone the row would
-/// otherwise read as another member's. It lives in memory with the session that sent it, so it ends
+/// A message this person sent and the server accepted, kept after its echo leaves. A row saved without
+/// its sender, as the retired runtime saved steers and queued or redirected sends, would otherwise read
+/// as another member's once the echo is gone; the server now saves the sender on each row it writes.
+/// It lives in memory with the session that sent it, so it ends
 /// with the account, and a chat keeps its newest `SentEcho.ownSendsKept`. The anchor keeps an older row
 /// with the same words from matching, so a send without one (restored after a relaunch, before the
-/// chat was read) claims only a row Hermes named for it. A record ends with its echo when the echo
-/// leaves with its copy not shown (see `nextSends`), as for a send Hermes never saved under its own
+/// chat was read) claims only a row the server named for it. A record ends with its echo when the echo
+/// leaves with its copy not shown (see `nextSends`), as for a send the runtime never saved under its own
 /// words, such as a steer joined with another into one row. Equal words cannot tell two rows apart,
 /// so the label is a hint, not a binding. Ported from the web's src/app/sent-echo.ts.
 struct OwnSend: Equatable {
@@ -30,8 +31,9 @@ extension SentEcho {
   /// What a person who cannot be told from a no-sender row is called: it could be any member's.
   static let unknownSender = "Household member"
 
-  /// The index of Hermes's copy of a message in the conversation, or nil. Hermes names a staged
-  /// prompt by its request ID. Other rows, such as image-only prompts, are matched by their words
+  /// The index of the server's copy of a message in the conversation, or nil. The server names it by
+  /// the receipt's `messageId`, and the retired runtime named a staged prompt by its request ID. Other
+  /// rows, such as image-only prompts, are matched by their words
   /// after the message that was last when it was sent; empty `text` matches no words. A row another
   /// member sent is never the copy, and `skipping` holds rows already claimed.
   static func copyIndex(requestId: String, messageId: String?, text: String, after: String?, senderId: String,
@@ -68,11 +70,12 @@ extension SentEcho {
     return claimed
   }
 
-  /// The person's sends after a change: one is added when Hermes accepts it, from the echo it had until
+  /// The person's sends after a change: one is added when the server accepts it, from the echo it had until
   /// then, and the other person's, or sends past a chat's newest `ownSendsKept`, are dropped. A send ends
   /// with its echo when the echo leaves while its own chat is open and its copy is not shown, the evidence
-  /// the echo itself uses that no copy is coming: Hermes joined it with other steers, or merged or dropped
-  /// its queued text. Time cannot bound it, since a queued send may wait as long as the work before it.
+  /// the echo itself uses that no copy is coming: the retired runtime joined it with other steers, or
+  /// the queue merged or dropped its queued text. Time cannot bound it, since a queued send may wait as
+  /// long as the work before it.
   /// `before` and `after` are the echoes of the same change.
   static func nextSends(_ sends: [OwnSend], before: [SentEcho], after: [SentEcho], receipt: Receipt?, sender: Sender?,
     conversation: Conversation?) -> [OwnSend]
@@ -106,7 +109,7 @@ extension SentEcho {
     var sending = false
   }
   /// Every echo and send after a change. Each echo steps with its own chat's send and receipt, not the open
-  /// chat's, so a send whose chat was left before Hermes answered keeps its echo and its anchor, and its
+  /// chat's, so a send whose chat was left before the server answered keeps its echo and its anchor, and its
   /// acceptance records it as the person's. Only the open chat's send starts an echo, since only it shows
   /// what was last when it was sent. `chat` gives a chat's send by its assistant's ID.
   static func advance(_ echoes: [SentEcho], _ sends: [OwnSend], chat: (String) -> ChatSend, open: String?,

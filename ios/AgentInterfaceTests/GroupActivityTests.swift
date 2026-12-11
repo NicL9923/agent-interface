@@ -43,7 +43,7 @@ import XCTest
     XCTAssertEqual(GroupActivity.lines(nil, members: members, advanced: true), [])
   }
 
-  func testComposerHintCoversAttentionOlderHermesAndALead() {
+  func testComposerHintCoversAttentionWorkBeforeAnyTurnAndALead() {
     XCTAssertEqual(GroupActivity.status(GroupDriver(working: false, blocked: true, pending_actions: []), context: nil, members: members), "Discussion needs attention.")
     XCTAssertEqual(GroupActivity.status(GroupDriver(working: true, blocked: false, pending_actions: []), context: nil, members: members), "Assistants are discussing…")
     XCTAssertEqual(GroupActivity.status(driver([GroupMemberActivity(member_id: "ranch", status: "running")]), context: nil, members: members), "Type @ to address one assistant.")
@@ -106,7 +106,7 @@ import XCTest
     XCTAssertEqual(GroupActivity.routineRoomChoices(catalog, bot: diary, bots: [ranch, diary]).map(\.id), ["mine"])
     let choices = catalog.rooms
     XCTAssertEqual(RoutineRooms.saved(["open", "gone"], catalog: catalog, choices: choices), ["open"])
-    // Unknown rooms, or a Hermes that cannot post in rooms, send nothing, so the server keeps what it has.
+    // Unknown rooms, or a catalog without routine delivery, send nothing, so the server keeps what it has.
     XCTAssertNil(RoutineRooms.saved(nil, catalog: catalog, choices: choices))
     var older = catalog; older.routineDelivery = nil
     XCTAssertNil(RoutineRooms.saved(["open"], catalog: older, choices: choices))

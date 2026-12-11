@@ -118,7 +118,7 @@ import XCTest
           return .init(body: #"{"available":true,"control":\#(desktop.owner)}"#)
         }
         let owner = desktop.owner.replacingOccurrences(of: "Tester", with: "Fresh read")
-        return .init(body: desktop.available ? #"{"available":true,"control":\#(owner)}"# : #"{"available":false,"reason":"Hermes did not answer","control":{"kind":"idle"}}"#)
+        return .init(body: desktop.available ? #"{"available":true,"control":\#(owner)}"# : #"{"available":false,"reason":"The desktop did not answer","control":{"kind":"idle"}}"#)
       }
     }, holding: { request, body in
       let action = body.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }?["action"] as? String
@@ -185,7 +185,7 @@ import XCTest
     control.opened(value, viewerId: "viewer-1")
     await control.take(value)
     XCTAssertTrue(control.input)
-    // One status read fails in Hermes; the server answers 200 with the desktop unavailable.
+    // One status read finds the desktop unavailable; the server answers 200 all the same.
     desktop.lock.withLock { desktop.available = false }
     await value.refreshComputer()
     control.statusChanged(value.computerStatus)

@@ -613,7 +613,7 @@ extension AppStore {
     flushDraft(inBackground: true)
     saveOfflineLibrary(immediately: true)
   }
-  /// Bootstrap costs the server several Hermes calls, so the poll loop asks for it only when it
+  /// Bootstrap costs the server a roster read and harness probes, so the poll loop asks for it only when it
   /// is due. A failure, an outage or a missing roster is always due, because recovery needs it.
   private var bootstrapDue: Bool {
     guard let last = bootstrapRefreshedAt, bootstrap != nil, failures == 0, !appUnavailable,
@@ -649,24 +649,24 @@ extension AppStore {
         guard var value = response.value ?? bootstrap else { return }
         defer { updateActivity() }
         var applied = false
-        // A roster from the server's cache: Hermes is down, or its roster read failed. The server's cache can
-        // be stale either way, as when a read a change overtook never updated it. An unchanged body is the
+        // A roster `servedFromCache` marks: the runtime is not connected (closing or not configured), or a row is
+        // `disconnected` because the server is closing or that assistant's harness has no driver. The server lists
+        // from its database either way, but such a roster is treated as unconfirmed. An unchanged body is the
         // roster applied last, whose rows may carry what they were doing.
         let cached = response.value?.servedFromCache ?? rosterFromCache
         if response.value != nil {
           // Assistants a connected roster says left this person's roster.
           var removed: Set<String> = []
-          // The web's `rosterFrom`. Who is listed is the server's word even from its cache: it filters its
-          // last roster for each member. A bootstrap that knows no roster keeps the rows as they were, whatever it
-          // lists: the server has none from its current Hermes connection, or, from an older server that does
-          // not say, Hermes is down and it lists no one.
+          // The web's `rosterFrom`. Who is listed is the server's word: it filters the roster for each member.
+          // A bootstrap that is not connected and lists no one keeps the rows as they were. The server lists
+          // from its database even when not connected, so only an installation with no assistants sends that.
           if let previous = bootstrap, previous.user.id == value.user.id {
             let carried = carryActivity(value.bots, from: previous.bots)
             let knowsNoRoster = !value.connection.connected && value.bots.isEmpty
             value.bots = knowsNoRoster ? previous.bots : carried
             let listed = Set(value.bots.map(\.id))
             if cached {
-              // Left out of a cached roster is not proof of leaving: each keeps its last row, and nothing of it
+              // Left out of an unconfirmed roster is not proof of leaving: each keeps its last row, and nothing of it
               // is cleared, until a connected roster says so.
               for bot in previous.bots where !listed.contains(bot.id) { unconfirmedDepartures[bot.id] = bot }
             } else {
@@ -729,7 +729,7 @@ extension AppStore {
         saveOfflineLibrary()
         loadPendings(value.bots)
         // A chat off a connected roster leaves, as its assistant did; leaving drops any read on its way. One a
-        // cached roster leaves out stays open on its last row, as the web keeps it behind its notice.
+        // unconfirmed roster leaves out stays open on its last row, as the web keeps it behind its notice.
         if let open = selectedBotId, !cached, !value.bots.contains(where: { $0.id == open }) {
           await leave(open)
         } else if !stayHome, selectedBotId == nil, automaticReadAllowed(in: generation) {
@@ -758,8 +758,8 @@ extension AppStore {
     }
   }
   /// How long after the first stale roster in a row each row keeps what its assistant was doing,
-  /// as the web's `ROSTER_CARRY_MS`. With Hermes connected, the server marks rows `disconnected`
-  /// when it could list only its last roster, as after a roster read that failed. Longer than a
+  /// as the web's `ROSTER_CARRY_MS`. The server marks a row `disconnected` while it is closing
+  /// or when that assistant's harness has no driver. Longer than a
   /// bootstrap's retries take, so one stale roster never dims anyone; short enough that an
   /// assistant is not shown working long after nobody can tell.
   static let rosterCarry: Duration = .seconds(30)

@@ -128,7 +128,7 @@ struct ComposerView: View {
   }
   private var input: some View {
     // While a message is on its way the transcript shows it, so the box reads empty and is
-    // read-only until Hermes answers. It keeps focus, so the next message can start at once.
+    // read-only until the server answers. It keeps focus, so the next message can start at once.
     ComposerTextView(
       text: Binding(
         get: { store.composerDraft.text },
@@ -265,7 +265,7 @@ struct ComposerView: View {
   private var voiceDisabled: Bool {
     !store.draftReady || store.pending != nil || store.sending || !store.connected
   }
-  /// The Talk to assistant control opened this chat: live Talk where Hermes offers it, otherwise a
+  /// The Talk to assistant control opened this chat: live Talk where the server offers it, otherwise a
   /// voice message. A kept recording waits for review instead, and a request that cannot start
   /// soon lapses.
   private func startRequestedRecording() {

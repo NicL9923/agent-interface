@@ -76,7 +76,7 @@ import XCTest
     XCTAssertTrue(send.wait(until: "isEnabled == true"))
     send.tapWhenReady()
     XCTAssertTrue(app.staticTexts[#"extras: ["Hay","Feed"]; note: Bring gloves; plan: Second"#].waitForExistence(timeout: 10),
-      "Several choices go to Hermes as one JSON array")
+      "Several choices go to the server as one JSON array")
   }
 
   func testAFailedTurnRetriesAndLeavesTheDraftAlone() throws {

@@ -318,7 +318,7 @@ final class AvatarShapeTests: XCTestCase {
     return counts
   }
   @MainActor func testAnEyeStyleThisBuildDoesNotHaveDrawsAsOvalEyes() throws {
-    // Hermes metadata is not validated on the way in, so a newer or stray style can arrive.
+    // Avatar metadata is not validated on the way in, so a newer or stray style can arrive.
     let laser = AvatarEyes(rawValue: "laser")
     let brush = try XCTUnwrap(AvatarCatalog.art[.paintBrush]?.face)
     // Tuned past the brush's edge, the fit depends on the style's width.

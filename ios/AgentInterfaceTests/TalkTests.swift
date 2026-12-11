@@ -462,11 +462,11 @@ final class TalkPlaybackTests: XCTestCase {
     XCTAssertTrue(denied.requests.isEmpty, "No session is minted without the microphone")
     XCTAssertNil(MicrophoneOwnership.shared.owner)
 
-    let signedOut = FakeServer { _ in .init(status: 409, body: #"{"error":"Sign in to ChatGPT in Hermes to use live Talk."}"#) }
+    let signedOut = FakeServer { _ in .init(status: 409, body: #"{"error":"Sign in to ChatGPT to use live Talk."}"#) }
     let second = talk(signedOut, socket: socket, audio: audio)
     second.start()
     try await until { second.status == .idle }
-    XCTAssertEqual(second.error, "Sign in to ChatGPT in Hermes to use live Talk.")
+    XCTAssertEqual(second.error, "Sign in to ChatGPT to use live Talk.")
     XCTAssertNil(socket.opened)
 
     let server = FakeServer { _ in .init(body: self.session) }

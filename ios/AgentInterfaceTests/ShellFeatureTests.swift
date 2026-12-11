@@ -31,7 +31,7 @@ import XCTest
   func testRecallInASharedChatSkipsANoSenderRowUnlessItIsThisPersonsOwnSend() throws {
     let messages = try [
       #"{"id":"1","role":"user","text":"Check the hay","sender":{"id":"me","name":"Me"}}"#,
-      #"{"id":"2","role":"user","text":"From a native Hermes client"}"#,
+      #"{"id":"2","role":"user","text":"With no sender"}"#,
       #"{"id":"3","role":"user","text":"My queued send"}"#,
       #"{"id":"4","role":"user","text":"From my spouse","sender":{"id":"spouse","name":"Spouse"}}"#,
     ].map(message)
@@ -414,7 +414,7 @@ import XCTest
     XCTAssertEqual(GroupRows.memberNames(room("a", "A")), "Ranch hand, Kitchen companion and Meal planner")
     XCTAssertEqual(GroupRows.memberNames(GroupRoom(room_id: "p", name: "P", members: Array(members.prefix(2)))), "Ranch hand and Kitchen companion")
   }
-  func testHomeOffersANewGroupOnlyWhereHermesHostsThemAndTwoAssistantsExist() throws {
+  func testHomeOffersANewGroupOnlyWhereTheServerHostsThemAndTwoAssistantsExist() throws {
     let two = try [bot("ranch"), bot("kitchen")]
     func catalog(supported: Bool = true, canSend: Bool = true, reason: String? = nil) -> GroupCatalog { GroupCatalog(supported: supported, canSend: canSend, reason: reason, rooms: []) }
     XCTAssertTrue(GroupRows.canCreate(catalog(), bots: two, pending: false))
@@ -437,7 +437,7 @@ import XCTest
     XCTAssertFalse(InferenceChoice.segmented(1))
   }
   func testSpeedsOfferAutoBeforeFastAndNeverTheFirstTurnOnlyMode() throws {
-    // The server's `serviceTiers` is the contract: it answers 400 to any other word, and Hermes's
+    // The server's `serviceTiers` is the contract: it answers 400 to any other word, and a
     // first-turn-only "cold" mode is deliberately not offered.
     XCTAssertEqual(InferenceSettings.speeds, ["normal", "auto", "fast", "ultrafast"])
     let auto = try JSONDecoder().decode(InferenceSettings.self, from: Data(#"{"reasoning":"high","speed":"auto"}"#.utf8))

@@ -270,7 +270,7 @@ final class ConnectionCopyTests: XCTestCase {
     let cases: [(String, (Bool) -> ConnectionCopy, String)] = [
       ("offline", { .of(connection: self.down("unreachable"), offline: true, hasDraft: $0) }, "Your draft is kept on this device. "),
       ("the app unreachable", { .of(connection: self.down("unreachable"), appUnavailable: true, lasting: true, hasDraft: $0) }, "Your draft is kept. "),
-      ("Hermes not answering", { .of(connection: self.down("unreachable"), lasting: true, hasDraft: $0) }, "Your draft is kept. "),
+      ("the runtime not answering", { .of(connection: self.down("unreachable"), lasting: true, hasDraft: $0) }, "Your draft is kept. "),
       ("one chat failing", { .of(connection: self.up, chatOnly: true, lasting: true, hasDraft: $0) }, "Your draft is kept. "),
     ]
     for (name, copy, sentence) in cases {
@@ -304,7 +304,7 @@ final class ConnectionCopyTests: XCTestCase {
   func testCallsAServerThatJustStartedConnectingNotReconnecting() {
     XCTAssertEqual(ConnectionCopy.of(connection: down("connecting")), ConnectionCopy(title: "Connecting…"))
     XCTAssertEqual(ConnectionCopy.of(connection: down("connecting"), lasting: true).title, "Connecting to the server")
-    // The app being unreachable says nothing about Hermes, whatever the last answer said of it.
+    // The app being unreachable says nothing about the runtime, whatever the last answer said of it.
     XCTAssertEqual(ConnectionCopy.of(connection: down("connecting"), appUnavailable: true).title, "Reconnecting…")
   }
 
@@ -314,7 +314,7 @@ final class ConnectionCopyTests: XCTestCase {
     }
     XCTAssertEqual(everything(true).title, "You're offline")
     XCTAssertFalse(everything(true).setup, "Setup steps don't help someone who is offline")
-    // What bootstrap last said of Hermes is stale while the app cannot be reached.
+    // What bootstrap last said of the runtime is stale while the app cannot be reached.
     XCTAssertEqual(everything(false).title, "Can't reach the app")
   }
 
@@ -324,14 +324,14 @@ final class ConnectionCopyTests: XCTestCase {
     XCTAssertEqual(copy.title, "The server didn't accept the connection")
   }
 
-  func testTreatsACodeItDoesNotKnowOrNoneAsHermesNotAnswering() {
+  func testTreatsACodeItDoesNotKnowOrNoneAsTheServerNotAnswering() {
     for code in ["something_new", "reconnecting", nil] {
       XCTAssertFalse(ConnectionCopy.needsSetup(down(code)))
       XCTAssertEqual(ConnectionCopy.of(connection: down(code), lasting: true).title, "The server isn't answering", code ?? "no code")
     }
   }
 
-  func testNeedsSetupOnlyWhileHermesIsDownForAReasonAPersonMustFix() {
+  func testNeedsSetupOnlyWhileTheRuntimeIsDownForAReasonAPersonMustFix() {
     XCTAssertTrue(ConnectionCopy.needsSetup(down("not_configured")))
     XCTAssertFalse(ConnectionCopy.needsSetup(down("unreachable")))
     // Connected is connected, whatever code came with it.
@@ -362,7 +362,7 @@ final class ConnectionCopyTests: XCTestCase {
     value.announce = { [unowned self] in self.said.append($0) }
     let json = #"{"user":{"id":"one","name":"One","email":"one@example.test"},"household":[],"preferences":{"presentation":"simple","theme":"system","favorites":[],"sections":[],"followBots":[]},"bots":[{"id":"ranch","name":"Ranch","model":"m","shared":true,"activity":"working"},{"id":"barn","name":"Barn","model":"m","shared":true,"activity":"idle"}],"capabilities":{},"connection":\#(connection),"csrfToken":null}"#
     value.bootstrap = try JSONDecoder().decode(Bootstrap.self, from: Data(json.utf8))
-    // A session in which a household read has answered with Hermes connected, unless told otherwise.
+    // A session in which a household read has answered with the runtime connected, unless told otherwise.
     value.bootstrapAnswered = worked
     value.everConnected = worked
     value.selectedBotId = "ranch"
@@ -383,7 +383,7 @@ final class ConnectionCopyTests: XCTestCase {
     said = []
   }
 
-  /// Hermes needing setup shows at once. Leaving that account clears the loss without showing it again on the
+  /// A runtime needing setup shows at once. Leaving that account clears the loss without showing it again on the
   /// way out, so VoiceOver hears neither the loss nor a recovery during the change.
   func testLeavingAnAccountWhoseHouseholdNeedsSetupSaysNothing() throws {
     let value = try store(connection: #"{"connected":false,"code":"not_configured"}"#)
@@ -399,7 +399,7 @@ final class ConnectionCopyTests: XCTestCase {
     value.appUnavailable = true
     XCTAssertFalse(value.connected)
     XCTAssertEqual(value.connectionReason, AppStore.checkingConnection, "Send says why before anything shows")
-    XCTAssertEqual(value.activity, .working, "The chat still shows what Hermes last said")
+    XCTAssertEqual(value.activity, .working, "The chat still shows what the server last said")
     XCTAssertFalse(value.connectionCardShown)
     try await until { timers.waits.count == 1 }
     XCTAssertEqual(timers.waits, [start + .seconds(3)], "The timer waits for the end of the grace period")
@@ -431,7 +431,7 @@ final class ConnectionCopyTests: XCTestCase {
     XCTAssertTrue(value.connected)
   }
 
-  func testALaunchFromTheSavedCopyWaitsForItsFirstAnswerAndALossBeforeHermesWasReachedShowsAtOnce() async throws {
+  func testALaunchFromTheSavedCopyWaitsForItsFirstAnswerAndALossBeforeTheServerWasReachedShowsAtOnce() async throws {
     let value = try store(worked: false)
     // A cold launch shows the roster saved on the device before any household read has answered.
     value.appUnavailable = true
@@ -442,7 +442,7 @@ final class ConnectionCopyTests: XCTestCase {
     XCTAssertEqual(said, ["Can't reach the app. We'll keep trying."])
   }
 
-  func testASetupProblemShowsAtOnceAndOtherHermesLossesWait() async throws {
+  func testASetupProblemShowsAtOnceAndOtherRuntimeLossesWait() async throws {
     let setup = try store(connection: #"{"connected":false,"code":"unauthorized"}"#)
     XCTAssertTrue(setup.appOutage.shown)
     XCTAssertEqual(setup.connectionCopy(hasDraft: false).title, "The server didn't accept the connection")
@@ -489,7 +489,7 @@ final class ConnectionCopyTests: XCTestCase {
     try await move(to: 3_000, value)
     XCTAssertTrue(value.chatOutage.shown); XCTAssertFalse(value.appOutage.shown)
     XCTAssertEqual(value.activity, .disconnected, "The chat's own avatar dims")
-    XCTAssertEqual(value.listedActivity, .working, "Home lists what Hermes last said")
+    XCTAssertEqual(value.listedActivity, .working, "Home lists what the server last said")
     XCTAssertTrue(value.householdConnected, "Home, settings and other assistants stay live")
     try await move(to: 10_000, value)
     XCTAssertEqual(value.connectionCopy(hasDraft: false).title, "Can't refresh this chat")
@@ -538,7 +538,7 @@ final class ConnectionCopyTests: XCTestCase {
     value.deviceOffline = true
     XCTAssertFalse(value.connected, "Nothing can be written without a network")
     XCTAssertEqual(value.connectionReason, AppStore.checkingConnection, "Send says why before the notice shows")
-    XCTAssertEqual(value.activity, .working, "The chat still shows what Hermes last said during the grace period")
+    XCTAssertEqual(value.activity, .working, "The chat still shows what the server last said during the grace period")
     value.deviceOffline = false
     XCTAssertTrue(value.connected)
   }
@@ -559,7 +559,7 @@ final class ConnectionCopyTests: XCTestCase {
     let value = try store()
     XCTAssertTrue(value.activityRowShown)
     value.readFailedFor = "ranch"
-    XCTAssertTrue(value.activityRowShown, "During the grace period the chat shows what Hermes last said")
+    XCTAssertTrue(value.activityRowShown, "During the grace period the chat shows what the server last said")
     try await move(to: 3_000, value)
     XCTAssertFalse(value.activityRowShown)
     value.readFailedFor = nil
@@ -574,7 +574,7 @@ final class ConnectionCopyTests: XCTestCase {
   func testAFailedPollIsTheNoticesNewsAndOtherErrorsAreTheBanners() async throws {
     let value = try store()
     value.readFailedFor = "ranch"
-    value.reportPoll(APIError(message: "Hermes timed out. Try again.", status: 502), .chat)
+    value.reportPoll(APIError(message: "The server timed out. Try again.", status: 502), .chat)
     XCTAssertNotNil(value.error)
     XCTAssertFalse(value.chatErrorShown, "Hidden with the loss during the grace period")
     try await move(to: 3_000, value)

@@ -561,8 +561,8 @@ import CryptoKit
         value.draft.attachments = (0..<10).map { FileRef(id: "file-\($0)", name: "File.txt", mime: "text/plain") }
         await value.uploads.attach(urls: [file])
         XCTAssertEqual(value.uploads.notice, ["A message can carry up to 10 attachments."])
-        value.bootstrap?.capabilities["uploads"] = Capability(supported: false, reason: "This Hermes cannot store files.")
-        XCTAssertEqual(value.attachUnavailable("bot"), "This Hermes cannot store files.")
+        value.bootstrap?.capabilities["uploads"] = Capability(supported: false, reason: "This server cannot store files.")
+        XCTAssertEqual(value.attachUnavailable("bot"), "This server cannot store files.")
         XCTAssertEqual(server.requestCount("/api/bots/bot/uploads"), 0)
     }
     func testPastedAndPhotographedImagesGetReadableNames() {
