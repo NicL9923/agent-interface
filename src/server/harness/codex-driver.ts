@@ -77,6 +77,38 @@ const API_KEY_PROVIDER_ARGS = [
   "-c",
   `model_providers.${API_KEY_PROVIDER}.requires_openai_auth=false`,
 ] as const;
+const APP_SERVER_CONFIG_ARGS = ["-c", "thread_unload_delay_secs=0"] as const;
+const ARCHIVED_THREAD_ERROR = /\bsession \S+ is archived\b|\bcodex unarchive\b/i;
+const GPT_6_ASTRA_MODEL = /^gpt-6-astra(?=$|[-@])/i;
+const CODEX_RESET_DATE_TIME_RE =
+  /\btry again at\s+([a-z]+)\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(\d{4})(?:,|\s+at)?\s+(\d{1,2}):(\d{2})\s*(am|pm)\b/i;
+const CODEX_RESET_TIME_ONLY_RE = /\btry again at\s+(\d{1,2}):(\d{2})\s*(am|pm)\b/i;
+const CODEX_RESET_MONTHS: Record<string, number> = {
+  jan: 1,
+  january: 1,
+  feb: 2,
+  february: 2,
+  mar: 3,
+  march: 3,
+  apr: 4,
+  april: 4,
+  may: 5,
+  jun: 6,
+  june: 6,
+  jul: 7,
+  july: 7,
+  aug: 8,
+  august: 8,
+  sep: 9,
+  sept: 9,
+  september: 9,
+  oct: 10,
+  october: 10,
+  nov: 11,
+  november: 11,
+  dec: 12,
+  december: 12,
+};
 const SIGNED_OUT_WARNING = "Sign in to Codex with ChatGPT or connect an OpenAI API key.";
 type Rpc = ReturnType<typeof openJsonRpcStdio>;
 type WireObject = Record<string, unknown>;
@@ -116,7 +148,8 @@ interface ActiveTurn {
   failure?: string;
   inputTokens?: number;
   outputTokens?: number;
-  lastUsageTotalKey?: string;
+  lastContextTokens?: number;
+  lastContextWindow?: number;
 }
 
 interface PendingQuestion {
@@ -177,10 +210,11 @@ function turnInput(input: HarnessTurnInput) {
   return [...(prompt ? [{ type: "text", text: prompt, text_elements: [] }] : []), ...images];
 }
 
-/** Codex tier IDs WildBots offers: Standard is `normal`; Fast (or priority processing) is `fast`. */
+/** Codex tier IDs WildBots offers: Standard is `normal`, Fast/priority is `fast`, Ultrafast is `ultrafast`. */
 function codexSpeed(tierId: string): ServiceTier | undefined {
   if (tierId === "default") return "normal";
   if (tierId === "fast" || tierId === "priority") return "fast";
+  if (tierId === "ultrafast") return "ultrafast";
   return undefined;
 }
 
@@ -207,7 +241,11 @@ function mapModel(model: WireObject, authenticated: boolean): CodexModelProvider
   if (!tiers.length && Array.isArray(model.additionalSpeedTiers)) {
     for (const id of model.additionalSpeedTiers) {
       if (typeof id === "string" && id !== "default")
-        tiers.push({ id, name: id === "fast" ? "Fast" : id, description: undefined });
+        tiers.push({
+          id,
+          name: id === "fast" ? "Fast" : id === "ultrafast" ? "Ultrafast" : id,
+          description: undefined,
+        });
     }
   }
   if (!tiers.some((tier) => tier.id === "default"))
@@ -215,7 +253,11 @@ function mapModel(model: WireObject, authenticated: boolean): CodexModelProvider
   const supportedReasoningEfforts = objects(model.supportedReasoningEfforts).flatMap(
     ({ reasoningEffort }) => (typeof reasoningEffort === "string" ? [reasoningEffort] : []),
   );
-  const defaultReasoningEffort = string(model.defaultReasoningEffort);
+  const overrideDefaultEffort = codexDefaultReasoningEffortOverride(id);
+  const defaultReasoningEffort =
+    overrideDefaultEffort && supportedReasoningEfforts.includes(overrideDefaultEffort)
+      ? overrideDefaultEffort
+      : string(model.defaultReasoningEffort);
   const defaultServiceTier =
     tiers.find((tier) => tier.id === model.defaultServiceTier)?.id ?? "default";
   const levels = supportedReasoningEfforts.flatMap((effort) => codexReasoning(effort) ?? []);
@@ -242,14 +284,26 @@ function mapModel(model: WireObject, authenticated: boolean): CodexModelProvider
 
 type CodexModel = CodexModelProvider["models"][number];
 
-/** Effort Codex accepts for this model, dropping a stored level the catalog says it lacks. */
+/** Default reasoning effort override for Codex model families that should not inherit the catalog default. */
+export function codexDefaultReasoningEffortOverride(modelId: string): string | undefined {
+  return GPT_6_ASTRA_MODEL.test(modelId.trim()) ? "medium" : undefined;
+}
+
+/**
+ * Effort Codex accepts for this model: uses the requested level when supported, otherwise falls
+ * back to the model's catalog default effort (with any family override) when supported.
+ */
 export function codexEffort(
   reasoning: string | undefined,
   model: CodexModel | undefined,
 ): string | undefined {
-  if (!reasoning) return undefined;
-  if (!model) return reasoning;
-  return model.supportedReasoningEfforts.includes(reasoning) ? reasoning : undefined;
+  if (!model) return reasoning || undefined;
+  if (reasoning && model.supportedReasoningEfforts.includes(reasoning)) return reasoning;
+  const override = codexDefaultReasoningEffortOverride(model.id);
+  if (override && model.supportedReasoningEfforts.includes(override)) return override;
+  const fallback = model.defaultReasoningEffort;
+  if (fallback && model.supportedReasoningEfforts.includes(fallback)) return fallback;
+  return undefined;
 }
 
 /** The thread's service tier, translated to this model's tier IDs and dropped when unsupported. */
@@ -259,10 +313,168 @@ export function codexServiceTier(
 ): string | undefined {
   if (speed === undefined || speed === "auto") return undefined;
   if (speed === "normal") return "default";
-  if (!model) return speed === "ultrafast" ? "fast" : speed;
-  if (speed === "fast" || speed === "ultrafast")
+  if (!model) return speed;
+  if (speed === "ultrafast") {
+    if (model.serviceTiers.some((tier) => tier.id === "ultrafast")) return "ultrafast";
+    return model.serviceTiers.find((tier) => codexSpeed(tier.id) === "fast")?.id;
+  }
+  if (speed === "fast")
     return model.serviceTiers.find((tier) => codexSpeed(tier.id) === "fast")?.id;
   return model.serviceTiers.some((tier) => tier.id === speed) ? speed : undefined;
+}
+
+function zonedParts(ms: number, formatter: Intl.DateTimeFormat) {
+  let year = 0;
+  let month = 0;
+  let day = 0;
+  let hour = 0;
+  let minute = 0;
+  let second = 0;
+  for (const part of formatter.formatToParts(new Date(ms))) {
+    switch (part.type) {
+      case "year":
+        year = Number(part.value);
+        break;
+      case "month":
+        month = Number(part.value);
+        break;
+      case "day":
+        day = Number(part.value);
+        break;
+      case "hour":
+        hour = Number(part.value);
+        break;
+      case "minute":
+        minute = Number(part.value);
+        break;
+      case "second":
+        second = Number(part.value);
+        break;
+    }
+  }
+  if (hour === 24) hour = 0;
+  return { year, month, day, hour, minute, second };
+}
+
+function zonedWallClockToUtcMs(
+  year: number,
+  month: number,
+  day: number,
+  hour: number,
+  minute: number,
+  formatter: Intl.DateTimeFormat,
+): number {
+  const targetUtc = Date.UTC(year, month - 1, day, hour, minute, 0, 0);
+  let guess = targetUtc;
+  for (let i = 0; i < 3; i++) {
+    const actual = zonedParts(guess, formatter);
+    const actualAsUtc = Date.UTC(
+      actual.year,
+      actual.month - 1,
+      actual.day,
+      actual.hour,
+      actual.minute,
+      actual.second,
+      0,
+    );
+    const diff = targetUtc - actualAsUtc;
+    if (diff === 0) break;
+    guess += diff;
+  }
+  return guess;
+}
+
+function isValidCalendarDate(year: number, month: number, day: number): boolean {
+  const check = new Date(Date.UTC(year, month - 1, day));
+  return (
+    check.getUTCFullYear() === year &&
+    check.getUTCMonth() + 1 === month &&
+    check.getUTCDate() === day
+  );
+}
+
+/**
+ * Parses a Codex `"Try again at ..."` reset timestamp into an ISO-8601 UTC string.
+ * Supports both time-only (`"Try again at 3:37 PM."` for today in the given or local timezone)
+ * and dated timestamps (`"try again at Nov 11th, 2026 3:37 PM."`), adding one minute because
+ * Codex drops seconds, and returns `undefined` when the resolved instant is not after `failedAtMs`.
+ */
+export function codexMessageResetAt(
+  message: string,
+  failedAtMs: number = Date.now(),
+  timeZone?: string,
+): string | undefined {
+  if (!Number.isFinite(failedAtMs)) return undefined;
+
+  let formatter: Intl.DateTimeFormat | undefined;
+  if (timeZone !== undefined) {
+    try {
+      formatter = new Intl.DateTimeFormat("en-US", {
+        timeZone,
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit",
+        hourCycle: "h23",
+      });
+    } catch {
+      return undefined;
+    }
+  }
+
+  let year: number;
+  let month: number;
+  let day: number;
+  let hour12: number;
+  let minute: number;
+  let meridiem: string;
+
+  const datedMatch = CODEX_RESET_DATE_TIME_RE.exec(message);
+  if (datedMatch) {
+    const parsedMonth = CODEX_RESET_MONTHS[datedMatch[1]!.toLowerCase()];
+    if (parsedMonth === undefined) return undefined;
+    month = parsedMonth;
+    day = Number(datedMatch[2]);
+    year = Number(datedMatch[3]);
+    hour12 = Number(datedMatch[4]);
+    minute = Number(datedMatch[5]);
+    meridiem = datedMatch[6]!.toUpperCase();
+    if (!isValidCalendarDate(year, month, day)) return undefined;
+  } else {
+    const timeMatch = CODEX_RESET_TIME_ONLY_RE.exec(message);
+    if (!timeMatch) return undefined;
+    hour12 = Number(timeMatch[1]);
+    minute = Number(timeMatch[2]);
+    meridiem = timeMatch[3]!.toUpperCase();
+    if (formatter) {
+      const today = zonedParts(failedAtMs, formatter);
+      year = today.year;
+      month = today.month;
+      day = today.day;
+    } else {
+      const today = new Date(failedAtMs);
+      year = today.getFullYear();
+      month = today.getMonth() + 1;
+      day = today.getDate();
+    }
+  }
+
+  if (hour12 < 1 || hour12 > 12 || minute < 0 || minute > 59) return undefined;
+  const hour24 = (hour12 % 12) + (meridiem === "PM" ? 12 : 0);
+
+  const wallMs = formatter
+    ? zonedWallClockToUtcMs(year, month, day, hour24, minute, formatter)
+    : new Date(year, month - 1, day, hour24, minute, 0, 0).getTime();
+  const resetMs = wallMs + 60_000;
+  if (!Number.isFinite(resetMs) || resetMs <= failedAtMs) return undefined;
+  return new Date(resetMs).toISOString();
+}
+
+function isArchivedThreadError(error: unknown): boolean {
+  if (!(error instanceof JsonRpcError)) return false;
+  return ARCHIVED_THREAD_ERROR.test(error.peerMessage ?? error.message);
 }
 
 function accountLabel(account: WireObject): string | undefined {
@@ -287,7 +499,11 @@ function accountStatus(response: WireObject, apiKey: boolean): HarnessAuthStatus
 async function initialize(rpc: Rpc) {
   await rpc.request("initialize", {
     clientInfo: { name: "wildbots", title: "WildBots", version: "0.1.0" },
-    capabilities: { experimentalApi: true, requestAttestation: false },
+    capabilities: {
+      experimentalApi: true,
+      requestAttestation: false,
+      optOutNotificationMethods: ["turn/diff/updated"],
+    },
   });
   await rpc.notify("initialized");
 }
@@ -302,7 +518,12 @@ export function createCodexDriver(options: CodexDriverOptions = {}): HarnessDriv
   const requestTimeoutMs = options.requestTimeoutMs ?? 15_000;
   const transportFor = (env: Record<string, string> | undefined) => ({
     command,
-    args: withConfigArgs(args, usesApiKey(env) ? API_KEY_PROVIDER_ARGS : []),
+    args: withConfigArgs(args, [
+      ...(args.some((arg) => arg.startsWith("thread_unload_delay_secs="))
+        ? []
+        : APP_SERVER_CONFIG_ARGS),
+      ...(usesApiKey(env) ? API_KEY_PROVIDER_ARGS : []),
+    ]),
     requestTimeoutMs,
   });
   const clock = options.now ?? Date.now;
@@ -535,6 +756,7 @@ class CodexSession implements HarnessSession {
   #rpc: Rpc;
   #requestTimeoutMs: number;
   #turn?: ActiveTurn;
+  #usageBaseline?: { inputTokens: number; outputTokens: number };
   #starting = false;
   #questions = new Map<string, PendingQuestion>();
   #listeners = new Set<(event: HarnessEvent) => void>();
@@ -583,23 +805,34 @@ class CodexSession implements HarnessSession {
       };
       await initialize(this.#rpc);
       const resuming = Boolean(spec.resumeSessionId);
-      const response = object(
-        await this.#rpc.request(resuming ? "thread/resume" : "thread/start", {
-          ...(resuming ? { threadId: spec.resumeSessionId, excludeTurns: true } : {}),
-          cwd: spec.cwd,
-          model: spec.model || undefined,
-          modelProvider: this.launch.apiKey
-            ? API_KEY_PROVIDER
-            : spec.provider === "codex"
-              ? undefined
-              : spec.provider,
-          developerInstructions: spec.systemPrompt,
-          serviceTier: codexServiceTier(spec.speed, this.launch.model),
-          sandbox: spec.fullPermissions ? "danger-full-access" : "workspace-write",
-          approvalPolicy: spec.fullPermissions ? "never" : "on-request",
-          config,
-        }),
-      );
+      const threadParams = {
+        ...(resuming ? { threadId: spec.resumeSessionId, excludeTurns: true } : {}),
+        cwd: spec.cwd,
+        model: spec.model || undefined,
+        modelProvider: this.launch.apiKey
+          ? API_KEY_PROVIDER
+          : spec.provider === "codex"
+            ? undefined
+            : spec.provider,
+        developerInstructions: spec.systemPrompt,
+        serviceTier: codexServiceTier(spec.speed, this.launch.model),
+        sandbox: spec.fullPermissions ? "danger-full-access" : "workspace-write",
+        approvalPolicy: spec.fullPermissions ? "never" : "on-request",
+        config,
+      };
+      let rawResponse: unknown;
+      if (resuming) {
+        try {
+          rawResponse = await this.#rpc.request("thread/resume", threadParams);
+        } catch (error) {
+          if (!isArchivedThreadError(error)) throw error;
+          await this.#rpc.request("thread/unarchive", { threadId: spec.resumeSessionId });
+          rawResponse = await this.#rpc.request("thread/resume", threadParams);
+        }
+      } else {
+        rawResponse = await this.#rpc.request("thread/start", threadParams);
+      }
+      const response = object(rawResponse);
       const id = string(object(response.thread).id);
       if (!id || (resuming && id !== spec.resumeSessionId))
         throw new Error("Codex did not return the requested thread");
@@ -745,6 +978,10 @@ class CodexSession implements HarnessSession {
       if (typeof id === "number" || typeof id === "string") this.#rpc.cancelServerRequest(id);
       return;
     }
+    if (method === "thread/tokenUsage/updated") {
+      this.#onTokenUsage(params);
+      return;
+    }
     const turn = this.#turn;
     if (!turn) return;
     const reportedTurn = object(params.turn);
@@ -781,34 +1018,6 @@ class CodexSession implements HarnessSession {
         if (event) this.#emit(event);
         break;
       }
-      case "thread/tokenUsage/updated": {
-        const usage = object(params.tokenUsage);
-        const last = object(usage.last);
-        const total = object(usage.total);
-        const totalIn = count(total.inputTokens);
-        const totalOut = count(total.outputTokens);
-        const totalTokens = count(total.totalTokens);
-        const totalKey =
-          totalIn !== undefined || totalOut !== undefined || totalTokens !== undefined
-            ? `${totalIn ?? ""}:${totalOut ?? ""}:${totalTokens ?? ""}`
-            : undefined;
-        // Skip duplicate notifications carrying the exact same cumulative thread total.
-        if (totalKey && totalKey === turn.lastUsageTotalKey) break;
-        if (totalKey) turn.lastUsageTotalKey = totalKey;
-        const stepIn = count(last.inputTokens);
-        const stepOut = count(last.outputTokens);
-        if (stepIn !== undefined) turn.inputTokens = (turn.inputTokens ?? 0) + stepIn;
-        if (stepOut !== undefined) turn.outputTokens = (turn.outputTokens ?? 0) + stepOut;
-        this.#emit({
-          type: "usage.reported",
-          turnId,
-          inputTokens: turn.inputTokens,
-          outputTokens: turn.outputTokens,
-          contextTokens: count(last.totalTokens),
-          contextWindow: count(usage.modelContextWindow),
-        });
-        break;
-      }
       case "error":
         if (params.willRetry !== true) turn.failure = string(object(params.error).message);
         break;
@@ -835,6 +1044,68 @@ class CodexSession implements HarnessSession {
         break;
       }
     }
+  }
+
+  #onTokenUsage(params: WireObject) {
+    const usage = object(params.tokenUsage);
+    const last = object(usage.last);
+    const total = object(usage.total);
+    const totalIn = count(total.inputTokens);
+    const totalOut = count(total.outputTokens);
+    const stepIn = count(last.inputTokens);
+    const stepOut = count(last.outputTokens);
+    const hasTotal = totalIn !== undefined && totalOut !== undefined;
+
+    const reportedTurn = object(params.turn);
+    const providerTurnId = string(params.turnId ?? reportedTurn.id);
+    const turn = this.#turn;
+    const matchesActiveTurn =
+      turn !== undefined && providerTurnId !== undefined && turn.providerId === providerTurnId;
+
+    if (!matchesActiveTurn) {
+      // Advance the baseline even for late or idle updates so finished-turn tokens never bleed
+      // into the next turn's delta.
+      if (hasTotal) {
+        this.#usageBaseline = { inputTokens: totalIn, outputTokens: totalOut };
+      }
+      return;
+    }
+
+    const baseline = this.#usageBaseline;
+    const useTotalDelta =
+      hasTotal &&
+      baseline !== undefined &&
+      totalIn >= baseline.inputTokens &&
+      totalOut >= baseline.outputTokens;
+    const deltaIn = useTotalDelta ? totalIn - baseline.inputTokens : stepIn;
+    const deltaOut = useTotalDelta ? totalOut - baseline.outputTokens : stepOut;
+    if (hasTotal) {
+      this.#usageBaseline = { inputTokens: totalIn, outputTokens: totalOut };
+    }
+
+    const contextTokens = count(last.totalTokens);
+    const contextWindow = count(usage.modelContextWindow);
+    if (
+      useTotalDelta &&
+      deltaIn === 0 &&
+      deltaOut === 0 &&
+      contextTokens === turn.lastContextTokens &&
+      contextWindow === turn.lastContextWindow
+    ) {
+      return;
+    }
+    if (deltaIn !== undefined) turn.inputTokens = (turn.inputTokens ?? 0) + deltaIn;
+    if (deltaOut !== undefined) turn.outputTokens = (turn.outputTokens ?? 0) + deltaOut;
+    turn.lastContextTokens = contextTokens;
+    turn.lastContextWindow = contextWindow;
+    this.#emit({
+      type: "usage.reported",
+      turnId: turn.id,
+      inputTokens: turn.inputTokens,
+      outputTokens: turn.outputTokens,
+      contextTokens,
+      contextWindow,
+    });
   }
 
   #onRequest(

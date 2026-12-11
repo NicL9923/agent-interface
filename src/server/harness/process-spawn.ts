@@ -106,7 +106,8 @@ function explicitEnvironment(
   return env;
 }
 
-function signalGroup(pid: number, signal: NodeJS.Signals | 0): boolean {
+export function signalGroup(pid: number, signal: NodeJS.Signals | 0): boolean {
+  if (!Number.isSafeInteger(pid) || pid <= 1) return false;
   try {
     process.kill(-pid, signal);
     return true;
@@ -137,7 +138,7 @@ export const SUPERVISE_SCRIPT = `
   let killTimer;
   let pollTimer;
   function signal(value) {
-    if (!child.pid) return false;
+    if (!Number.isSafeInteger(child.pid) || child.pid <= 1) return false;
     try {
       process.kill(-child.pid, value);
       return true;
