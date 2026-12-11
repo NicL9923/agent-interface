@@ -357,6 +357,23 @@ interface ActiveTurn {
 
 type ReplyToQuestion = (answers?: Record<string, string>) => void;
 
+/**
+ * The ACP process behind a session. Only one process may exist at a time: a respawn waits for the
+ * recycled process to exit, and every turn that needs a process joins the one in-flight respawn.
+ */
+type ClientState =
+  | { readonly kind: "live"; readonly client: AcpStdio }
+  /** No usable process. `exited` settles once the previous process (if any) has exited. */
+  | { readonly kind: "recycling"; readonly exited: Promise<void> }
+  /** `owner` is the turn that started the respawn; `abort` stops it when the session closes. */
+  | {
+      readonly kind: "respawning";
+      readonly ready: Promise<AcpStdio>;
+      readonly owner: ActiveTurn;
+      readonly abort: AbortController;
+    }
+  | { readonly kind: "closed" };
+
 function isInteractionRequest(params: AcpObject | undefined): boolean {
   const toolCall = acpRecord(params?.toolCall);
   const id = acpString(toolCall?.toolCallId);
@@ -767,8 +784,7 @@ function reasoningFromConfigOptions(configOptions: AcpObject[]) {
 class AntigravitySession implements HarnessSession {
   private readonly listeners = new Set<(event: HarnessEvent) => void>();
   private readonly questions = new Map<string, ReplyToQuestion>();
-  private readonly recycledClients = new Set<Promise<void>>();
-  private client?: AcpStdio;
+  private state: ClientState;
   private turn?: ActiveTurn;
   private closedEvent?: Extract<HarnessEvent, { type: "session.closed" }>;
   private closing = false;
@@ -782,7 +798,7 @@ class AntigravitySession implements HarnessSession {
     private readonly fullPermissions: boolean,
     systemPrompt: string | undefined,
     private readonly promptTimeoutMs: number,
-    private readonly respawnClient: () => Promise<AcpStdio>,
+    private readonly respawnClient: (signal: AbortSignal) => Promise<AcpStdio>,
     private readonly tempDir?: string,
     private readonly logFile?: string,
     private readonly maxRateLimitRetries = DEFAULT_MAX_RATE_LIMIT_RETRIES,
@@ -793,21 +809,27 @@ class AntigravitySession implements HarnessSession {
     private readonly cancelSettleGraceMs = DEFAULT_CANCEL_SETTLE_GRACE_MS,
   ) {
     this.systemPrompt = systemPrompt?.trim() ? systemPrompt.trim() : undefined;
-    this.attachClient(initialClient);
+    this.state = this.attachClient(initialClient);
   }
 
-  private attachClient(client: AcpStdio) {
-    this.client = client;
+  private get client(): AcpStdio | undefined {
+    return this.state.kind === "live" ? this.state.client : undefined;
+  }
+
+  private attachClient(client: AcpStdio): ClientState {
+    const live: ClientState = { kind: "live", client };
+    this.state = live;
     void client.closed.then(({ reason, unexpected }) => {
       // Ignore close events from a client we intentionally detached and recycled.
-      if (this.client !== client) return;
-      this.client = undefined;
+      if (this.state !== live) return;
       this.finalizeClosed(reason.message, unexpected);
     });
+    return live;
   }
 
   private finalizeClosed(reason: string, unexpected: boolean) {
     if (this.closedEvent) return;
+    this.state = { kind: "closed" };
     this.closedEvent = { type: "session.closed", reason, unexpected };
     this.cancelQuestions();
     if (unexpected && this.turn) this.failTurn(this.turn, new Error(reason), false);
@@ -819,12 +841,66 @@ class AntigravitySession implements HarnessSession {
   }
 
   private recycleClient() {
-    const old = this.client;
-    if (!old) return;
-    this.client = undefined;
-    const closing = old.close().catch(() => undefined);
-    this.recycledClients.add(closing);
-    void closing.finally(() => this.recycledClients.delete(closing));
+    if (this.state.kind !== "live") return;
+    // AcpStdio.close() settles once the process exits (EOF, then SIGTERM and SIGKILL), so it is bounded.
+    this.state = { kind: "recycling", exited: this.state.client.close().catch(() => undefined) };
+  }
+
+  /** Starts the one respawn this session may run. It waits for the recycled process to exit first. */
+  private startRespawn(owner: ActiveTurn) {
+    if (this.state.kind !== "recycling") return;
+    const { exited } = this.state;
+    const abort = new AbortController();
+    const ready = exited.then(() => this.respawnClient(abort.signal));
+    const respawning: ClientState = { kind: "respawning", ready, owner, abort };
+    this.state = respawning;
+    // Registered before any turn awaits `ready`, so the state is settled when they resume.
+    void ready.then(
+      (client) => {
+        if (this.state !== respawning || this.closing || this.closedEvent) {
+          const closed = client.close().catch(() => undefined);
+          if (this.state === respawning) this.state = { kind: "recycling", exited: closed };
+          return;
+        }
+        this.attachClient(client);
+      },
+      () => {
+        if (this.state === respawning)
+          this.state = { kind: "recycling", exited: Promise.resolve() };
+      },
+    );
+  }
+
+  /**
+   * Returns the live client for `turn`, joining or starting the one respawn. A respawn failure
+   * fails only the turn that is current when it settles. A turn that joined a respawn started by
+   * an earlier (now stopped) turn retries once with its own respawn instead of inheriting that failure.
+   */
+  private async acquireClient(turn: ActiveTurn): Promise<AcpStdio | undefined> {
+    while (true) {
+      if (this.turn !== turn || this.closing || this.closedEvent) return undefined;
+      const state = this.state;
+      switch (state.kind) {
+        case "live":
+          return state.client;
+        case "closed":
+          return undefined;
+        case "recycling":
+          this.startRespawn(turn);
+          continue;
+        case "respawning":
+          try {
+            await state.ready;
+          } catch (error) {
+            if (this.turn !== turn || this.closing || this.closedEvent) return undefined;
+            if (state.owner !== turn && this.state !== state) continue;
+            this.failTurn(turn, error, false, true);
+            this.finalizeClosed(acpErrorMessage(error), true);
+            return undefined;
+          }
+          continue;
+      }
+    }
   }
 
   events(listener: (event: HarnessEvent) => void): () => void {
@@ -854,20 +930,9 @@ class AntigravitySession implements HarnessSession {
     };
     this.turn = turn;
     this.emit({ type: "turn.started", turnId: turn.id });
-    if (!this.client) {
-      try {
-        const respawned = await this.respawnClient();
-        if (this.turn !== turn || this.closing || this.closedEvent) {
-          void respawned.close().catch(() => undefined);
-          return;
-        }
-        this.attachClient(respawned);
-      } catch (error) {
-        this.failTurn(turn, error, false);
-        this.finalizeClosed(acpErrorMessage(error), true);
-        return;
-      }
-    }
+    // Read the log offset and SQLite start index only after any recycled process has exited.
+    const client = await this.acquireClient(turn);
+    if (!client) return;
     let attachments: AcpObject[];
     let initialLogOffset = 0;
     let checkOutcome: AntigravityOutcomeChecker | undefined;
@@ -895,7 +960,7 @@ class AntigravitySession implements HarnessSession {
       this.failTurn(turn, error, true);
       return;
     }
-    if (this.turn !== turn || this.closing || this.closedEvent || !this.client) return;
+    if (this.turn !== turn || this.closing || this.closedEvent || this.client !== client) return;
     turn.logOffset = initialLogOffset;
     turn.checkOutcome = checkOutcome;
 
@@ -904,7 +969,7 @@ class AntigravitySession implements HarnessSession {
     this.systemPrompt = undefined;
     turn.sent = true;
     this.startLogWatch(turn);
-    const request = this.client.request(
+    const request = client.request(
       "session/prompt",
       { sessionId: this.providerSessionId, prompt },
       { timeoutMs: this.promptTimeoutMs, signal: turn.abort.signal },
@@ -957,13 +1022,15 @@ class AntigravitySession implements HarnessSession {
   async close(): Promise<void> {
     this.closing = true;
     if (this.turn) this.clearTurn(this.turn);
-    const active = this.client;
-    if (active) {
-      await active.close();
+    // Leave no process behind: stop an in-flight respawn, then wait for whichever process remains.
+    let state = this.state;
+    while (state.kind === "respawning") {
+      state.abort.abort();
+      await state.ready.catch(() => undefined);
+      state = this.state;
     }
-    if (this.recycledClients.size > 0) {
-      await Promise.all([...this.recycledClients]);
-    }
+    if (state.kind === "live") await state.client.close();
+    else if (state.kind === "recycling") await state.exited;
     if (!this.closedEvent) {
       this.finalizeClosed("Antigravity session closed", false);
     }
@@ -1079,6 +1146,7 @@ class AntigravitySession implements HarnessSession {
         this.emitUsage(turn.id, update);
         if (
           !turn.cancelling &&
+          this.questions.size === 0 &&
           (turn.streamed || turn.pendingText.length > 0) &&
           this.unsettledReplyVerifyGraceMs > 0
         ) {
@@ -1105,9 +1173,10 @@ class AntigravitySession implements HarnessSession {
   }
 
   private async verifyUnsettledReply(turn: ActiveTurn) {
-    if (this.turn !== turn || turn.cancelling || !turn.sent) return;
+    // An open question means the prompt is waiting on the user, not silently finished.
+    if (this.turn !== turn || turn.cancelling || !turn.sent || this.questions.size > 0) return;
     const outcome = await turn.checkOutcome?.("end_turn", { retired: true }).catch(() => undefined);
-    if (this.turn !== turn || turn.cancelling) return;
+    if (this.turn !== turn || turn.cancelling || this.questions.size > 0) return;
     if (outcome === "completed") {
       if (!turn.streamed && turn.pendingText) {
         const inlineError = extractAntigravityInlineError(turn.pendingText);
@@ -1414,7 +1483,7 @@ class AntigravitySession implements HarnessSession {
     }
   }
 
-  private failTurn(turn: ActiveTurn, error: unknown, recoverable: boolean) {
+  private failTurn(turn: ActiveTurn, error: unknown, recoverable: boolean, resumeFailed = false) {
     if (this.turn !== turn) return;
     this.clearTurn(turn);
     this.emit({
@@ -1422,6 +1491,7 @@ class AntigravitySession implements HarnessSession {
       turnId: turn.id,
       message: acpErrorMessage(error),
       recoverable,
+      ...(resumeFailed ? { resumeFailed } : {}),
     });
   }
 
@@ -1773,8 +1843,12 @@ export function createAntigravityDriver(options: AntigravityDriverOptions = {}):
                   : undefined,
         });
 
-      const launchAndConfigure = async (resumeSessionId?: string) => {
+      const launchAndConfigure = async (resumeSessionId?: string, signal?: AbortSignal) => {
+        signal?.throwIfAborted();
         const nextClient = createClient();
+        // Closing the client rejects its pending requests, so an aborted launch fails fast.
+        const stop = () => void nextClient.close().catch(() => undefined);
+        signal?.addEventListener("abort", stop, { once: true });
         try {
           const initialized = await initialize(nextClient);
           const sessionSpec = resumeSessionId !== undefined ? { ...spec, resumeSessionId } : spec;
@@ -1792,6 +1866,8 @@ export function createAntigravityDriver(options: AntigravityDriverOptions = {}):
         } catch (error) {
           await nextClient.close().catch(() => undefined);
           throw error;
+        } finally {
+          signal?.removeEventListener("abort", stop);
         }
       };
 
@@ -1806,7 +1882,7 @@ export function createAntigravityDriver(options: AntigravityDriverOptions = {}):
           spec.fullPermissions,
           systemPromptApplied ? undefined : spec.systemPrompt,
           options.promptTimeoutMs ?? ACP_PROMPT_TIMEOUT_MS,
-          async () => (await launchAndConfigure(providerSessionId)).client,
+          async (signal) => (await launchAndConfigure(providerSessionId, signal)).client,
           sessionTempDir,
           logFile,
           options.maxRateLimitRetries ?? DEFAULT_MAX_RATE_LIMIT_RETRIES,

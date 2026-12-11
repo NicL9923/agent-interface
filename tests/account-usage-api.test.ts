@@ -453,6 +453,37 @@ it("never keeps a failed read across a restart, so it cannot replace the last go
   expect(codex(body).windows[0]?.usedPercent).toBe(40);
 });
 
+it("keeps showing the last good read after a failed background read, and asks again after 15 seconds", async () => {
+  const s = await setup({ probes: { "cred-codex": weekly(40) } });
+  const reads = () => s.probeCalls.filter((id) => id === "cred-codex").length;
+  await s.get();
+  s.advance(USAGE_KEPT_MS);
+  s.probes["cred-codex"] = { ...weekly(0), windows: [], transient: true };
+  expect(codex((await s.get()).json() as Overview).windows[0]?.usedPercent).toBe(40);
+  await vi.waitFor(() => expect(reads()).toBe(2));
+
+  // Within the retry window the good read still answers, marked as waiting on a newer one.
+  s.advance(1_000);
+  const held = (await s.get()).json() as Overview;
+  expect(held.refreshing).toBe(true);
+  expect(codex(held).windows[0]?.usedPercent).toBe(40);
+  // Refresh is throttled by the same window rather than waiting on the provider again.
+  const refreshed = (await s.get("?refresh=1")).json() as Overview;
+  expect(codex(refreshed).windows[0]?.usedPercent).toBe(40);
+  expect(reads()).toBe(2);
+
+  // Once the window passes the provider is asked again, and its good answer replaces the kept one.
+  s.advance(USAGE_REFRESH_MS);
+  s.probes["cred-codex"] = weekly(65);
+  expect(codex((await s.get()).json() as Overview).windows[0]?.usedPercent).toBe(40);
+  await vi.waitFor(async () => {
+    const body = (await s.get()).json() as Overview;
+    expect(body).not.toHaveProperty("refreshing");
+    expect(codex(body).windows[0]?.usedPercent).toBe(65);
+  });
+  expect(reads()).toBe(3);
+});
+
 it("keeps account reads in the database without credentials, and forgets unreadable or month-old ones", async () => {
   const s = await setup();
   await s.get();
