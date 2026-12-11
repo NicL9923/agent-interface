@@ -24,7 +24,8 @@ import { installTalkRoutes } from "./talk.js";
 import { installDiscoveryRoutes } from "./discovery.js";
 import { installAccountUsageRoutes } from "./account-usage.js";
 import { installExperienceRoutes } from "./experience.js";
-import { installComputerRoutes } from "./computer.js";
+import { installComputerRoutes, type Terminals } from "./computer.js";
+import { SystemTerminal } from "./terminal.js";
 import { installMacLink, MAX_FRAME } from "./mac-link.js";
 import { installCollaborationRoutes } from "./collaboration.js";
 import { installRoutineRoutes } from "./routine-routes.js";
@@ -104,6 +105,8 @@ export async function createApp(
     closeServices?: () => Promise<void>;
     /** Model provider sign-ins and keys for native harnesses. Without it the routes answer 409. */
     providerAccounts?: ProviderAccountsService;
+    /** Replaces the host system terminal bridge, so tests choose supervisor availability. */
+    terminals?: Terminals;
   } = {},
 ) {
   const store = options.store ?? new Store(config.database);
@@ -170,7 +173,8 @@ export async function createApp(
     service: options.providerAccounts,
     canManageHousehold: canManageIntegrations,
   });
-  await installComputerRoutes(app, config, store, runtime);
+  const terminals = options.terminals ?? new SystemTerminal(config.computerTerminal);
+  await installComputerRoutes(app, config, store, runtime, terminals);
   const macs = installMacLink(app, config, store);
   await installExperienceRoutes(app, runtime, store, roster);
   await installDiscoveryRoutes(app, runtime, store, roster);
@@ -327,6 +331,7 @@ export async function createApp(
     log: app.log,
     metadataProbe: options.metadataProbe ?? defaultMetadataProbe(config),
     statfs: options.statfs,
+    terminal: terminals,
   });
   const eventLoop = new EventLoopMonitor(app.log);
   installHealthRoutes(app, health, eventLoop);

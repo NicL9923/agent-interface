@@ -14,8 +14,12 @@ export interface Check {
   status: CheckStatus;
   detail: string;
 }
-type Name = "database" | "worker" | "push" | "backup" | "disk" | "metadataFloor";
+type Name = "database" | "worker" | "push" | "backup" | "disk" | "metadataFloor" | "terminal";
 export type Readiness = { ok: boolean; checks: Record<Name, Check> };
+export type TerminalHealth = {
+  isAvailable(): Promise<boolean>;
+  getReason(): Promise<string | undefined>;
+};
 // Completed copies written by .agents/tools/backup-app.mjs; never its .partial files.
 export const backupName = /^agent-interface-\d{4}-\d{2}-\d{2}T[\d.-]+Z-[a-f0-9-]{36}\.sqlite$/;
 const minute = 60_000,
@@ -29,6 +33,7 @@ const labels: Record<Name, string> = {
   backup: "App backups",
   disk: "Free disk space",
   metadataFloor: "The metadata egress floor",
+  terminal: "The system terminal",
 };
 const ago = (ms: number) =>
   ms < 2 * minute
@@ -132,6 +137,7 @@ export class HealthMonitor {
       log?: Log;
       metadataProbe?: MetadataProbe;
       statfs?: StatFs;
+      terminal?: TerminalHealth;
     },
   ) {}
   start() {
@@ -153,15 +159,16 @@ export class HealthMonitor {
       Promise.resolve()
         .then(check)
         .catch((error): Check => ({ status: "fail", detail: reason(error) }));
-    const [database, worker, push, backup, disk, metadataFloor] = await Promise.all([
+    const [database, worker, push, backup, disk, metadataFloor, terminal] = await Promise.all([
       settle(() => this.database()),
       settle(() => this.worker(now)),
       settle(() => this.push(now)),
       settle(() => this.backup(now)),
       settle(() => this.disk()),
       settle(() => this.metadataFloor(now)),
+      settle(() => this.terminal()),
     ]);
-    const checks = { database, worker, push, backup, disk, metadataFloor };
+    const checks = { database, worker, push, backup, disk, metadataFloor, terminal };
     this.track(checks, now);
     return { ok: required.every((name) => checks[name].status !== "fail"), checks };
   }
@@ -278,6 +285,18 @@ export class HealthMonitor {
           };
     this.metadataChecked = { at: now, check };
     return check;
+  }
+  private async terminal(): Promise<Check> {
+    if (!this.deps.config.computerTerminal || !this.deps.terminal)
+      return { status: "unconfigured", detail: "COMPUTER_TERMINAL_ENABLED is not enabled" };
+    if (await this.deps.terminal.isAvailable())
+      return { status: "ok", detail: "Supervisor reachable" };
+    return {
+      status: "warn",
+      detail:
+        (await this.deps.terminal.getReason()) ??
+        "The system terminal service is not running on this host.",
+    };
   }
   // Problems that last 10 minutes notify administrators once, and again when they clear.
   private track(checks: Record<Name, Check>, now: number) {

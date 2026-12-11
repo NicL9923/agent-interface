@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as webpush from "web-push";
 import { createApp } from "../src/server/app.js";
+import type { Terminals } from "../src/server/computer.js";
 import { loadConfig, type Config } from "../src/server/config.js";
 import {
   attemptConnect,
@@ -84,6 +85,7 @@ async function setup(
     lines?: string[];
     metadataProbe?: MetadataProbe;
     statfs?: StatFs;
+    terminals?: Terminals;
   } = {},
 ) {
   const config = loadConfig({ LOCAL_DEV_AUTH: "true", APP_DATABASE: ":memory:", ...env });
@@ -98,6 +100,7 @@ async function setup(
       : undefined,
     metadataProbe: options.metadataProbe,
     statfs: options.statfs ?? freeSpace(() => 100 * GiB),
+    terminals: options.terminals,
   });
   apps.push(result.app);
   return result;
@@ -131,6 +134,10 @@ describe("health", () => {
           detail: `100 GB free at ${process.cwd()}; minimum 5 GB`,
         },
         metadataFloor: { status: "unconfigured", detail: "Checked only in production" },
+        terminal: {
+          status: "unconfigured",
+          detail: "COMPUTER_TERMINAL_ENABLED is not enabled",
+        },
       },
       eventLoopP99Ms: null,
     });
@@ -213,6 +220,79 @@ describe("health", () => {
     });
     worker.push.success();
     expect((await app.inject("/api/health/ready")).json().checks.push.status).toBe("ok");
+  });
+
+  it("warns and alerts administrators when the system terminal supervisor is down, without failing readiness", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    let available = false;
+    const unexpected = (method: string) => () => {
+      throw new Error(`Unexpected terminal call: ${method}`);
+    };
+    const { app, store, worker, health } = await setup(
+      {
+        COMPUTER_TERMINAL_ENABLED: "true",
+        COMPUTER_STATE_DIR: "/private/terminal",
+        COMPUTER_TERMINAL_CWD: "/private/workspace",
+        COMPUTER_TERMINAL_RUNTIME: "/usr/local/bin/bun",
+        HOUSEHOLD_EMAILS: "one@example.test",
+        COMPUTER_TERMINAL_ADMINS: "one@example.test",
+      },
+      {
+        terminals: {
+          target: "test@host",
+          isAvailable: async () => available,
+          getReason: async () =>
+            available ? undefined : "The system terminal service is not running on this host.",
+          sessionId: unexpected("sessionId"),
+          sessions: unexpected("sessions"),
+          attach: unexpected("attach"),
+          end: unexpected("end"),
+          endSession: unexpected("endSession"),
+          close: () => {},
+        },
+      },
+    );
+    store.accounts.user({ id: "one", name: "One", email: "one@example.test" });
+
+    const start = Date.now();
+    const down = await app.inject("/api/health/ready");
+    expect(down.statusCode).toBe(200);
+    expect(down.json().checks.terminal).toEqual({
+      status: "warn",
+      detail: "The system terminal service is not running on this host.",
+    });
+
+    const at = async (offset: number) => {
+      vi.setSystemTime(start + offset);
+      worker.loop.success(start + offset);
+      await health.evaluate(start + offset);
+    };
+    await at(9 * minute);
+    expect(
+      store.db.prepare("SELECT 1 FROM outbox WHERE event_id LIKE 'health:terminal:%'").all(),
+    ).toEqual([]);
+    await at(10 * minute);
+    available = true;
+    await at(11 * minute);
+    const up = await app.inject("/api/health/ready");
+    expect(up.statusCode).toBe(200);
+    expect(up.json().checks.terminal).toEqual({
+      status: "ok",
+      detail: "Supervisor reachable",
+    });
+    const alerts = store.db
+      .prepare(
+        "SELECT event_id,user_id,payload FROM outbox WHERE event_id LIKE 'health:terminal:%' ORDER BY rowid",
+      )
+      .all() as { event_id: string; user_id: string; payload: string }[];
+    expect(alerts.map((row) => [row.event_id, row.user_id])).toEqual([
+      [`health:terminal:${start}`, "one"],
+      [`health:terminal:${start}:recovered`, "one"],
+    ]);
+    expect(JSON.parse(alerts[0].payload).body).toBe(
+      "The system terminal needs attention. The system terminal service is not running on this host.",
+    );
+    expect(JSON.parse(alerts[1].payload).body).toBe("The system terminal is working again.");
   });
 
   it("checks only completed backups written by the backup tool", async () => {
