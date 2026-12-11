@@ -264,6 +264,8 @@
         if environment["AGENT_INTERFACE_UI_BUBBLE_REVIEW"] == "1" { FixtureProtocol.messages = TranscriptFixtures.bubbleReview }
         // The same chat, then a reply that streams over the chat's event stream and is saved.
         if environment["AGENT_INTERFACE_UI_STREAM_SETTLE"] == "1" { FixtureProtocol.messages = TranscriptFixtures.bubbleReview + [TranscriptFixtures.streamAsk] }
+        // "short": only the question, so the chat fits on screen, then a reply taller than the screen.
+        if environment["AGENT_INTERFACE_UI_STREAM_SETTLE"] == "short" { FixtureProtocol.messages = [TranscriptFixtures.streamAsk] }
         if environment["AGENT_INTERFACE_UI_RETRY"] != nil { FixtureProtocol.messages = TranscriptFixtures.failed }
         if let presentation = environment["AGENT_INTERFACE_UI_LONG_TOOL"] {
           FixtureProtocol.preferences["presentation"] = presentation
@@ -603,6 +605,13 @@
         client?.urlProtocol(self, didLoad: data); client?.urlProtocolDidFinishLoading(self); return
       }
       let method = request.httpMethod ?? "GET"
+      // A chat on screen reports presence: its parked conversation reads go on.
+      if Self.conversationDelay != nil, method == "PUT", path.hasPrefix("/api/bots/"), path.hasSuffix("/presence") {
+        let botId = path.components(separatedBy: "/")[3]
+        Self.openedChats.insert(botId)
+        for read in Self.parkedReads where read.botId == botId { read.answer(after: Self.conversationDelay ?? 0) }
+        Self.parkedReads.removeAll { $0.botId == botId }
+      }
       var object: Any = ["ok": true]
       var status = 200
       let body: [String: Any]
@@ -654,7 +663,7 @@
         respond(raw: Data("event: groups\ndata: groups\n\n".utf8), type: "text/event-stream")
         return
       }
-      if ProcessInfo.processInfo.environment["AGENT_INTERFACE_UI_STREAM_SETTLE"] == "1", path.hasPrefix("/api/bots/"), path.hasSuffix("/events") {
+      if ProcessInfo.processInfo.environment["AGENT_INTERFACE_UI_STREAM_SETTLE"] != nil, path.hasPrefix("/api/bots/"), path.hasSuffix("/events") {
         streamReplyThenSave(started: Self.streamStarted)
         Self.streamStarted = true
         return
@@ -788,13 +797,18 @@
           object = (object as! [String: Any]).merging(["bots": [], "connection": ["connected": false, "code": "not_configured", "detail": "Fixture: no assistant harness is set up."]]) { $1 }
         }
       } else if path.hasSuffix("/conversation") {
-        if let delayMs = Double(ProcessInfo.processInfo.environment["AGENT_INTERFACE_UI_CONVERSATION_DELAY_MS"] ?? ""), delayMs > 0 {
-          Self.lock.unlock(); Thread.sleep(forTimeInterval: delayMs / 1000); Self.lock.lock()
+        if let delay = Self.conversationDelay, Self.delayedReads.remove(ObjectIdentifier(self)) == nil {
+          // Each read is answered after the delay, and a read of a chat not on screen yet, as Home's
+          // read-ahead is, only once it shows, so a slow host's tap still finds the chat uncached. Reads
+          // wait without blocking the one thread the fixture's reads share.
+          let read = Parked(read: self, runLoop: CFRunLoopGetCurrent(), botId: path.components(separatedBy: "/")[3])
+          if Self.openedChats.contains(read.botId) { read.answer(after: delay) } else { Self.parkedReads.append(read) }
+          return
         }
         object = [
           "botId": path.components(separatedBy: "/")[3], "messages": Self.messages,
           // The streamed reply's run stays active until its saved copy lands, so the live reply applies.
-          "activity": ProcessInfo.processInfo.environment["AGENT_INTERFACE_UI_STREAM_SETTLE"] == "1" && !Self.streamSaved
+          "activity": ProcessInfo.processInfo.environment["AGENT_INTERFACE_UI_STREAM_SETTLE"] != nil && !Self.streamSaved
             ? ["state": "thinking", "runId": "stream-run"] : ["state": "idle"],
           "approvals": [], "files": [], "attention": [],
           "draft": Self.draft, "readPosition": Self.readPosition,
@@ -1498,6 +1512,27 @@
       return (200, designMemory!)
     }
     nonisolated(unsafe) static var streamStarted = false
+    /// `AGENT_INTERFACE_UI_CONVERSATION_DELAY_MS`: how long each conversation read waits, in seconds.
+    static let conversationDelay = Double(ProcessInfo.processInfo.environment["AGENT_INTERFACE_UI_CONVERSATION_DELAY_MS"] ?? "")
+      .flatMap { $0 > 0 ? $0 / 1000 : nil }
+    /// The chats that have been on screen (reported presence); the conversation reads waiting for that;
+    /// and the reads whose wait is over, which load at once when started again.
+    nonisolated(unsafe) static var openedChats: Set<String> = []
+    nonisolated(unsafe) static var parkedReads: [Parked] = []
+    nonisolated(unsafe) static var delayedReads: Set<ObjectIdentifier> = []
+    /// A conversation read waiting to be answered, with the run loop that started it, which the URL
+    /// loading client must be called on.
+    struct Parked: @unchecked Sendable {
+      let read: FixtureProtocol, runLoop: CFRunLoop, botId: String
+      /// Starts the read again on its own run loop after `delay`, when it loads at once. Call under `lock`.
+      func answer(after delay: Double) {
+        FixtureProtocol.delayedReads.insert(ObjectIdentifier(read))
+        DispatchQueue.global().asyncAfter(deadline: .now() + delay) {
+          CFRunLoopPerformBlock(runLoop, CFRunLoopMode.commonModes.rawValue) { read.startLoading() }
+          CFRunLoopWakeUp(runLoop)
+        }
+      }
+    }
     /// The chat's event stream open now, and the run loop that started loading it, which the URL loading
     /// client must be called on. The app may reopen its stream, so each chunk goes to the newest one.
     nonisolated(unsafe) static weak var liveStream: FixtureProtocol?
@@ -1511,7 +1546,10 @@
       client?.urlProtocol(self, didLoad: Data(": ok\n\n".utf8))
       Self.liveStream = self; Self.liveRunLoop = CFRunLoopGetCurrent()
       guard !started else { return }
-      let text = TranscriptFixtures.streamReply, botId = request.url!.pathComponents[3]
+      // The short chat's reply waits longer, so a test can scroll first, and arrives in bigger pieces.
+      let short = ProcessInfo.processInfo.environment["AGENT_INTERFACE_UI_STREAM_SETTLE"] == "short"
+      let text = short ? TranscriptFixtures.longStreamReply : TranscriptFixtures.streamReply, botId = request.url!.pathComponents[3]
+      let pause = short ? 6.0 : 2.5, piece = short ? 160 : 12
       func send(after delay: Double, _ chunk: @escaping () -> Data) {
         DispatchQueue.global().asyncAfter(deadline: .now() + delay) {
           Self.lock.lock()
@@ -1523,15 +1561,15 @@
           CFRunLoopWakeUp(runLoop)
         }
       }
-      let steps = stride(from: 12, to: text.count, by: 12).map { $0 } + [text.count]
+      let steps = stride(from: piece, to: text.count, by: piece).map { $0 } + [text.count]
       for (index, length) in steps.enumerated() {
-        send(after: 2.5 + Double(index) * 0.25) {
+        send(after: pause + Double(index) * 0.25) {
           let patch: [String: Any] = ["botId": botId, "message": ["id": "stream-session-inflight", "role": "assistant", "text": String(text.prefix(length))],
             "activity": ["state": "thinking", "runId": "stream-run"], "toolCalls": []]
           return Data("event: inflight\ndata: ".utf8) + (try! JSONSerialization.data(withJSONObject: patch)) + Data("\n\n".utf8)
         }
       }
-      send(after: 2.5 + Double(steps.count) * 0.25 + 0.5) {
+      send(after: pause + Double(steps.count) * 0.25 + 0.5) {
         Self.messages.append(["id": "stream-saved", "role": "assistant", "text": text, "createdAt": "2026-10-01T07:21:10.000Z"])
         Self.streamSaved = true
         return Data("event: message\ndata: saved\n\n".utf8)
@@ -1647,6 +1685,10 @@
     ] }
     static var streamAsk: [String: Any] { ["id": "stream-ask", "role": "user", "text": "How did the gates do overnight?", "createdAt": "2026-10-01T07:20:00.000Z",
       "sender": ["id": "native-test", "name": "Local test member"]] }
+    /// Taller than a phone's screen, with a last line a test can look for.
+    static let longStreamReply = "Checking every gate on the ranch.\n\n"
+      + (1...24).map { "Gate \($0) held its charge overnight and the latch closed on the first try." }.joined(separator: "\n\n")
+      + "\n\nThat is every gate checked."
     static let streamReply = "Checking the gates now.\n\nNorth dropped overnight, so it goes first.\n\n| Gate | Battery |\n| --- | ---: |\n| North | 12% |\n| Barn | 61% |\n\nI'll remind you tonight."
     static var failed: [[String: Any]] { [
       ["id": "retry-prompt", "role": "user", "text": "Is the north gate closed?", "sender": ["id": "native-test", "name": "Local test member"]],

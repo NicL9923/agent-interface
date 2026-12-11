@@ -132,7 +132,7 @@ extension ConversationView {
     else { index = delta < 0 ? matches.count - 1 : matches.firstIndex(where: \.loaded) ?? 0 }
     let match = matches[index]
     jumpToLatestTask?.cancel(); jumpToLatestTask = nil
-    scroll.mode = .reading
+    scroll.startReading()
     findTarget = match.id
     if match.loaded { store.cancelOpeningAtMessage(); highlight(match.id) }
     else { Task { await store.openConversation(botId: bot.id, atMessage: match.id) } }
