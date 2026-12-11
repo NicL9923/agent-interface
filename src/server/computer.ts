@@ -58,7 +58,7 @@ const confirmationWindow = 2 * 3600000;
 // Cap retained desktop viewer IDs per member so long-running watch previews never grow unboundedly.
 const MAX_VIEWERS_PER_USER = 64;
 const VIEWER_TTL_MS = 24 * 3600_000;
-type Terminals = Pick<
+export type Terminals = Pick<
   SystemTerminal,
   | "isAvailable"
   | "target"

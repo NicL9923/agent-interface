@@ -92,6 +92,20 @@ ExecStart=
 ExecStart=/bin/sh scripts/bun-launch.sh run
 ```
 
+When `COMPUTER_TERMINAL_ENABLED=true`, run the separate persistent tmux supervisor unit
+(`~/.config/systemd/user/agent-interface-terminal.service`) through the same launcher so it uses
+the live release's pinned Bun and `dist/server/terminal-host.js` while keeping member shells alive
+across app restarts and deploys. Match `--socket` to `COMPUTER_STATE_DIR` (`tmux.sock`) and `--cwd`
+to `COMPUTER_TERMINAL_CWD`, and include `node` on `Environment=PATH=` so `ExecStartPre` can run the
+service check:
+
+```ini
+[Service]
+WorkingDirectory=APP_BASE/shared/computer/workspace
+ExecStartPre=/bin/sh APP_BASE/current/scripts/bun-launch.sh check
+ExecStart=/bin/sh APP_BASE/current/scripts/bun-launch.sh terminal --serve --socket APP_BASE/shared/computer/terminal/tmux.sock --cwd APP_BASE/shared/computer/workspace
+```
+
 `--no-env-file` disables Bun's automatic `.env` loading so systemd supplies `shared/app.env`
 (keep release-local `.env` files out of `WorkingDirectory`, since the app still reads `.env`
 explicitly). `--no-install` disables Bun's automatic package installation. Keep each pinned Bun
@@ -283,6 +297,8 @@ Warning-only checks (never fail readiness):
 - `push`: latest delivery failure is newer than latest success and <24 h old.
 - `backup`: newest backup in `APP_BACKUP_DIR` is >36 h old or absent (`unconfigured` if unset).
 - `disk`: <5 GB free on the `APP_DATABASE` filesystem.
+- `terminal`: `COMPUTER_TERMINAL_ENABLED=true` and the terminal supervisor tmux socket is
+  unreachable (`unconfigured` when disabled).
 
 Proxied requests through Caddy see only `ok`. Direct loopback requests without forwarding headers
 include check details and `eventLoopP99Ms`:

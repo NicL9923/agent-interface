@@ -6,6 +6,7 @@ import {
   copyFileSync,
   mkdirSync,
   mkdtempSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -35,9 +36,12 @@ function release(name: string, version: string) {
   return dir;
 }
 /** Runs the launcher the way systemd does: from APP_BASE/current. */
-function launch(mode: string) {
-  const current = join(appBase, "current");
-  return spawnSync("/bin/sh", ["scripts/bun-launch.sh", mode], { cwd: current, encoding: "utf8" });
+function launch(mode: string, args: string[] = [], cwd = join(appBase, "current")) {
+  const script =
+    cwd === join(appBase, "current")
+      ? "scripts/bun-launch.sh"
+      : join(appBase, "current", "scripts", "bun-launch.sh");
+  return spawnSync("/bin/sh", [script, mode, ...args], { cwd, encoding: "utf8" });
 }
 function point(target: string) {
   rmSync(join(appBase, "current"), { force: true });
@@ -45,7 +49,7 @@ function point(target: string) {
 }
 
 beforeEach(() => {
-  appBase = mkdtempSync(join(tmpdir(), "wildbots-bun-launch-"));
+  appBase = realpathSync(mkdtempSync(join(tmpdir(), "wildbots-bun-launch-")));
 });
 afterEach(() => rmSync(appBase, { recursive: true, force: true }));
 
@@ -67,11 +71,69 @@ it("runs and checks the Bun pinned by whichever release is current, before and a
   );
 });
 
+it("launches the terminal supervisor with the pinned Bun from /", () => {
+  const old = release("release-old", "1.4.5");
+  const next = release("release-next", "1.5.0");
+  const workspace = join(appBase, "shared", "computer", "workspace");
+  mkdirSync(workspace, { recursive: true });
+  const args = [
+    "--serve",
+    "--socket",
+    join(appBase, "shared", "computer", "terminal", "tmux.sock"),
+    "--cwd",
+    workspace,
+  ];
+  point(next);
+  expect(launch("check", [], workspace).stdout.trim()).toBe(
+    `checked ${appBase}/runtime/bun-v1.5.0/bun in ${next}`,
+  );
+  expect(launch("terminal", args, workspace).stdout.trim()).toBe(
+    `bun 1.5.0 run --no-env-file --no-install ${next}/dist/server/terminal-host.js ${args.join(" ")} in /`,
+  );
+  point(old);
+  expect(launch("terminal", args, workspace).stdout.trim()).toBe(
+    `bun 1.4.5 run --no-env-file --no-install ${old}/dist/server/terminal-host.js ${args.join(" ")} in /`,
+  );
+});
+
+it("ignores a bunfig.toml in the caller's cwd when launching the terminal supervisor", ({
+  skip,
+}) => {
+  const probe = spawnSync("bun", ["--no-env-file", "-p", "process.execPath"], {
+    encoding: "utf8",
+  });
+  if (probe.error || probe.status !== 0) skip("Bun is absent from PATH");
+  const realBun = probe.stdout.trim();
+  const dir = release("release-real", "1.4.5");
+  const bunLink = join(appBase, "runtime", "bun-v1.4.5", "bun");
+  rmSync(bunLink, { force: true });
+  symlinkSync(realBun, bunLink);
+  mkdirSync(join(dir, "dist", "server"), { recursive: true });
+  writeFileSync(
+    join(dir, "dist", "server", "terminal-host.js"),
+    "console.log(JSON.stringify({ cwd: process.cwd(), args: process.argv.slice(2) }));\n",
+  );
+  const workspace = join(appBase, "shared", "computer", "workspace");
+  mkdirSync(workspace, { recursive: true });
+  writeFileSync(join(workspace, "bunfig.toml"), 'preload = ["./missing.ts"]\n');
+  point(dir);
+  const result = launch(
+    "terminal",
+    ["--serve", "--socket", "/tmp/t.sock", "--cwd", workspace],
+    workspace,
+  );
+  expect(result.status, result.stderr).toBe(0);
+  expect(JSON.parse(result.stdout)).toEqual({
+    cwd: "/",
+    args: ["--serve", "--socket", "/tmp/t.sock", "--cwd", workspace],
+  });
+});
+
 it("refuses an unknown mode", () => {
   point(release("release-one", "1.4.5"));
   const result = launch("start");
   expect(result.status).toBe(2);
-  expect(result.stderr).toContain("Usage: bun-launch.sh check|run");
+  expect(result.stderr).toContain("Usage: bun-launch.sh check|run|terminal [args...]");
 });
 
 it("fails when the release's pinned Bun is not installed", () => {
