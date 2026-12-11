@@ -110,6 +110,18 @@ describe("documentation budget and Markdown link guard", () => {
     );
   });
 
+  it("ignores generated Playwright reports only at the project root", () => {
+    const rootDir = makeTempRepo({
+      "test-results/expected-failure/error-context.md": "Playwright trace",
+      "playwright-report/data/output.md": "Playwright report",
+      "docs/test-results/Guide.md": "Guide",
+    });
+    const config = { budgets: { "docs/test-results/Guide.md": 10 }, excluded: [] };
+    expect(checkDocBudget({ rootDir, config })).toEqual([
+      { file: "docs/test-results/Guide.md", words: 1, budget: 10 },
+    ]);
+  });
+
   it("rejects uncovered docs, stale entries, overlap, unsorted keys, and invalid config values", () => {
     const rootDir = makeTempRepo({
       "README.md": "# Root\n",

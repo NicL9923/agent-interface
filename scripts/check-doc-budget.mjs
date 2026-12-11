@@ -487,6 +487,9 @@ export function discoverMarkdownFiles(rootDir, coveredRoots = new Set(["docs"]))
     const entries = readdirSync(dir, { withFileTypes: true }).sort((a, b) => cmp(a.name, b.name));
     for (const entry of entries) {
       if (IGNORED_DIRS.has(entry.name)) continue;
+      // Even a passing run leaves Markdown for cases marked test.fail().
+      if (!relDir && (entry.name === "test-results" || entry.name === "playwright-report"))
+        continue;
       const fullPath = join(dir, entry.name);
       const relPath = relDir ? `${relDir}/${entry.name}` : entry.name;
       const stat = lstatSync(fullPath);
