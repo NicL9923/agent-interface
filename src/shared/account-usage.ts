@@ -45,6 +45,11 @@ export interface AccountUsageOverview {
   accounts: UsageAccount[];
   /** Assistants whose accounts could not be listed. */
   unavailableBots: string[];
+  /**
+   * Present and true when some account shows its last kept read while the server asks the provider
+   * again; reading again shortly gets the new one. Absent otherwise.
+   */
+  refreshing?: true;
 }
 
 /** The most-used limit that stops the whole account, else any limit; null when none reports a percentage. */

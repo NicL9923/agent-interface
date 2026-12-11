@@ -653,11 +653,11 @@ import XCTest
     let request = value.conversationRequest
     await value.openConversation(botId: "bot", atMessage: "m2")
     XCTAssertNotEqual(value.conversationRequest, request, "The open chat comes to the front")
-    XCTAssertEqual(server.lastRequest?.url?.query, "start=m2")
+    XCTAssertEqual(server.lastRequest?.url?.query, "start=m2&compactTools=1")
     XCTAssertEqual(value.conversation?.messages.map(\.id), ["m2", "m3", "m4", "m5", "m6"])
     XCTAssertEqual(value.focusedMessage?.messageId, "m2")
     await value.refreshConversation()
-    XCTAssertEqual(server.lastRequest?.url?.query, "start=m2", "Later reads keep the window that holds it")
+    XCTAssertEqual(server.lastRequest?.url?.query, "start=m2&compactTools=1", "Later reads keep the window that holds it")
 
     // A loaded message is focused without another read; a missing one is not focused.
     let reads = server.requests.count
@@ -683,6 +683,19 @@ import XCTest
     await value.deliverAdditions()
     XCTAssertTrue(value.draft.text.hasSuffix("> Later\n\n"))
     XCTAssertEqual(value.quoteInReply("   ", botId: "bot"), .refused)
+  }
+
+  /// Quote selection in the Select text sheet quotes only the chosen passage, through the same draft path.
+  func testAPassageQuoteAddsOnlyTheSelectedWordsToTheDraft() async throws {
+    let box = Box(); box.state = "idle"
+    let (value, _) = try await store(box)
+    let reply = "The north gate is latched.\n\nThe east gate needs a new chain."
+    let selected = PassageQuote.selection(in: reply, range: (reply as NSString).range(of: "The east gate needs a new chain."))
+    let passage = try XCTUnwrap(PassageQuote.passage(selected))
+    XCTAssertEqual(ReplyQuote.quote(passage, store: value), .added)
+    await value.deliverAdditions()
+    XCTAssertTrue(value.draft.text.hasSuffix("> The east gate needs a new chain.\n\n"))
+    XCTAssertFalse(value.draft.text.contains("north gate"), "Only the passage is quoted, not the whole reply")
   }
 
   func testRegenerateTargetFindsOnlyTheLatestSettledAssistantReplyWithPrecedingPrompt() {

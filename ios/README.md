@@ -186,6 +186,9 @@ node .agents/tools/publish-ios.mjs distribute VERSION BUILD
 
 `archive` refuses unless `VERSION`/`BUILD` match `ios/version.json` and a passing unfiltered
 full-suite receipt exists for the current inputs (recorded in `release.json`; no override).
+`archive` and `upload` also refuse a build whose shipped iOS inputs (everything under `ios/` except
+tests, docs and the build number) match one already uploaded or distributed, since only the build
+number changed; `--force` sends it anyway and records the override in `release.json`.
 Artifacts stay under `/Volumes/DevSSD/scratch/wildbots-testflight`. Never auto-retry an uncertain
 upload. `distribute` polls Apple processing for up to 45 minutes (`--no-wait` for one attempt),
 attaches the build to the internal **Household** group, verifies installable state, writes

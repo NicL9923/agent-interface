@@ -75,7 +75,7 @@ beforeEach(() => {
   peers.length = 0;
   let reads = 0;
   routes = {
-    "GET /api/bots/ranch/conversation?turns=20": () =>
+    "GET /api/bots/ranch/conversation?turns=20&compactTools=1": () =>
       page(++reads === 1 ? "Read as the page loaded." : "Read on return."),
     "GET /api/bots/ranch/draft": () => null,
   };

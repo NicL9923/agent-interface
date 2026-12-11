@@ -500,6 +500,11 @@ export interface ToolCall {
   error?: string;
   startedAt?: string;
   completedAt?: string;
+  /**
+   * Set when a conversation read asked for previews (`compactTools=1`) and cut this settled call's long
+   * `arguments` or `result` to one. `GET /bots/:id/tool-calls/:callId` answers the call whole.
+   */
+  compacted?: true;
 }
 export interface Activity {
   state: ActivityState;
@@ -785,6 +790,15 @@ export interface Runtime {
   /** A Realtime client secret for live Talk. */
   realtimeSession?: (input: RealtimeSessionInput) => Promise<TalkSession>;
   conversation: (botId: string, options?: ConversationOptions) => Promise<Conversation>;
+  /**
+   * The saved message that holds a tool call, whole. `messageId` names that message when the call's ID
+   * repeats across turns. Without it, `GET /bots/:id/tool-calls/:callId` reads the whole history.
+   */
+  toolCallMessage?: (
+    botId: string,
+    callId: string,
+    messageId?: string,
+  ) => Promise<Message | undefined>;
   /**
    * An inflight notice patches live state; an omitted kind means refetch. Unsubscribe with the returned function.
    */

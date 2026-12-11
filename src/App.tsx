@@ -25,7 +25,8 @@ import type { Panel, View } from "./app/view";
 import { chatStream, STREAM_NOTICE_MS, useStreamsDown } from "./app/stream-health";
 import { useOutage } from "./app/outage";
 import { GROUP_FALLBACK_POLL_MS, GROUPS_EVENT, useSession } from "./app/use-session";
-import { useDraft, useDraftPersistence } from "./app/use-draft";
+import { useDraft, useDraftPersistence, useDraftSelector } from "./app/use-draft";
+import { createDictation } from "./components/dictation";
 import {
   CHECKING_CONNECTION,
   useConversation,
@@ -59,7 +60,7 @@ import { UpdateNotice } from "./app/UpdateNotice";
 import { Sidebar, type HomeGroups } from "./app/Sidebar";
 import { ChatHeader } from "./app/ChatHeader";
 import { Conversation } from "./app/Conversation";
-import { Composer, useOwnPrompts, useStopResponse } from "./app/Composer";
+import { Composer, useOwnPrompts, useStopResponse, withTranscript } from "./app/Composer";
 import { chooseMain, saveCheckIns, saveMorningBrief } from "./app/main-assistant";
 import {
   findExchangeMatch,
@@ -256,8 +257,9 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
   );
   const notifications = useDeviceNotifications(userId, boot?.vapidPublicKey);
   const {
-    draft,
+    draftSource,
     setDraft,
+    editDraft,
     draftReady,
     uploads,
     refusals,
@@ -268,6 +270,18 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
     retryUpload,
     cancelUpload,
   } = useDraft({ botId, userId, identityEpoch, setError });
+  // One microphone for the app: a dictation outlives its chat's composer, so the person can open
+  // another chat while it records, and its transcript still lands in the draft it began in.
+  const [dictation] = useState(createDictation);
+  useEffect(
+    () =>
+      dictation.configure({
+        deliver: (target, text) => editDraft(target, (draft) => withTranscript(draft, text)),
+      }),
+    [dictation, editDraft],
+  );
+  // A dictation belongs to the account that began it.
+  useEffect(() => () => dictation.dispose(), [dictation, userId]);
   const {
     conversation,
     readFailed: conversationReadFailed,
@@ -335,7 +349,7 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
     botId,
     userId,
     identityEpoch,
-    draft,
+    readDraft: draftSource.get,
     setDraft,
     draftReady,
     reviewed,
@@ -343,7 +357,7 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
     setError,
   });
   useDraftPersistence({
-    draft,
+    draftSource,
     setDraft,
     draftReady,
     botId,
@@ -700,6 +714,7 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
   const discardSend = useStableCallback(discard);
   // The transcript is memoized too, so a keystroke in the composer does not re-render it through this.
   const addToDraft = useStableCallback((text: string, files: FileRef[] = []) => {
+    const draft = draftSource.get();
     // Drafts are known by their text, so one on its way must not change.
     if (sendingDraft(draft, pending, sending)) return false;
     // Files join those already there, as many as a message can carry.
@@ -750,8 +765,12 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
   const decisions =
     (ownConversation?.attention?.length ?? 0) + (ownConversation?.confirmations?.length ?? 0);
   const checkingConnection = session.checkingConnection;
-  const hasDraft =
-    inChat && draft.botId === botId && (!!draft.text.trim() || draft.attachments.length > 0);
+  // A fact about the draft, not the draft: App renders again when it flips, never per keystroke.
+  const draftFilled = useDraftSelector(
+    draftSource,
+    (draft) => draft.botId === botId && (!!draft.text.trim() || draft.attachments.length > 0),
+  );
+  const hasDraft = inChat && draftFilled;
   // Notices from the rest of the app, rebuilt only when one of them changes.
   const dock = useMemo(() => {
     const items: DockItem[] = [];
@@ -1128,7 +1147,7 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
                 active={active}
                 connectionLost={connectionLost}
                 connectionShown={connectionShown}
-                draft={draft}
+                draft={draftSource}
                 setDraft={setDraft}
                 draftReady={draftReady}
                 uploads={uploads}
@@ -1151,6 +1170,7 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
                 stopping={stopping}
                 onStop={stopShownRun}
                 dock={dock}
+                dictation={dictation}
               />
             )}
           </>

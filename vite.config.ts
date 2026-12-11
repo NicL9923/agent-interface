@@ -33,11 +33,6 @@ export default defineConfig({
               test: /[\\/]node_modules[\\/](?:react|react-dom|scheduler)[\\/]/,
               priority: 20,
             },
-            {
-              name: "vendor-markdown",
-              test: /[\\/]node_modules[\\/](?:react-markdown|remark-gfm|mdast-[^\\/]+|micromark[^\\/]*|unified|hast-[^\\/]+|unist-[^\\/]+)[\\/]/,
-              priority: 15,
-            },
           ],
         },
       },

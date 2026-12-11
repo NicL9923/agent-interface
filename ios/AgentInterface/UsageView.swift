@@ -29,7 +29,10 @@ struct UsageView: View {
         .householdListBackground().accessibilityIdentifier("usage.list")
         .viewHeader("Usage", "Plan limits and credits for the accounts your assistants use.")
         .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close") { close?() ?? dismiss() }.accessibilityIdentifier("usage.close") } }
-        .task { await load(refresh: false) }
+        // Numbers already read show at once and are read again quietly once a minute old; only a first read shows a spinner.
+        .task { if overview == nil { await load(refresh: false) } else { await store.refreshAccountUsageIfStale() } }
+        // The server may answer from its kept read while it asks the providers; the new numbers replace it when they arrive.
+        .task(id: overview?.refreshing == true) { await store.followAccountUsage() }
         .onChange(of: store.scope) { _, _ in dismiss() }
     }
   }
@@ -85,7 +88,8 @@ struct UsageView: View {
     Section {
       HStack {
         if let fetched = AccountUsage.newestFetch(overview.accounts) {
-          Text("Updated \(Self.relative(fetched, now: clock.now))").font(.footnote).foregroundStyle(Palette.muted)
+          Text("Updated \(Self.relative(fetched, now: clock.now))" + (overview.refreshing == true ? " \u{B7} Checking for newer numbers\u{2026}" : ""))
+            .font(.footnote).foregroundStyle(Palette.muted).accessibilityIdentifier("usage.updated")
         }
         Spacer(minLength: 8)
         if loading { ProgressView().controlSize(.small) }

@@ -175,6 +175,14 @@ private typealias Check = @MainActor (Data) throws -> Void
       XCTAssertEqual(reply.reasoning, "Balanced the week around the pantry list."); XCTAssertEqual(reply.files?.first?.size, 18432)
       XCTAssertEqual(ReplyCards.parse(reply.text).compactMap(\.cards).flatMap { $0 }.map(\.id), ["groceries"])
     },
+    "conversation-compact": check(Conversation.self, request: "GET /api/bots/household/conversation?compactTools=1") {
+      // A settled call's long result arrives as a preview the folded receipt still reads, and a live one stays whole.
+      let preview = try XCTUnwrap($0.messages.first { $0.id == "message-tool" }?.toolCall)
+      XCTAssertEqual(preview.compacted, true)
+      XCTAssertEqual(ActionReceiptView.receiptLabel(for: preview), "Tool reported success")
+      XCTAssertTrue(preview.result?.hasSuffix("…\"}") == true)
+      XCTAssertNil($0.messages.first { $0.id.hasSuffix("-call-calendar") }?.toolCall?.compacted)
+    },
     "deliverables": check(DeliverablesResponse.self) {
       XCTAssertEqual($0.items.map(\.kind), ["card", "file"])
       XCTAssertEqual($0.items.first?.title, "Groceries")
@@ -434,6 +442,11 @@ private typealias Check = @MainActor (Data) throws -> Void
       XCTAssertEqual(task.botId, "household"); XCTAssertEqual(task.botName, "Household")
       XCTAssertEqual(task.title, "Compare grocery prices"); XCTAssertEqual(task.notes, "Check Market and Co-op weekly ads.")
       XCTAssertEqual(task.summary, "Co-op is $14 cheaper this week."); XCTAssertEqual(task.status, "ready_for_review")
+    },
+    "tool-call": check(ToolCall.self, request: "GET /api/bots/household/tool-calls/call-search?messageId=message-tool") {
+      XCTAssertEqual($0.id, "call-search"); XCTAssertNil($0.compacted)
+      XCTAssertEqual($0.result?.hasPrefix(#"{"ok":true,"url":"https://recipes.example.test","snippet":"#), true)
+      XCTAssertGreaterThan($0.result?.count ?? 0, 512)
     },
     "today": check(TodayOverview.self) { overview in
       XCTAssertEqual(overview.items.map(\.botId), ["archive", "garden", "household"])

@@ -2,8 +2,8 @@ import SwiftUI
 import XCTest
 @testable import AgentInterface
 
-/// The native Markdown parser against what the web's react-markdown and remark-gfm render
-/// (src/components/MessageMarkdown.tsx).
+/// The native Markdown parser against what the web's CommonMark and GFM parser renders
+/// (src/components/markdown-parser.ts).
 @MainActor final class MarkdownTests: XCTestCase {
   func testCodeKeepsEqualGlyphWidthsUnderTheRoundedAppFontAndScales() throws {
     func width(_ text: String, size: DynamicTypeSize) throws -> CGFloat {

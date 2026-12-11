@@ -17,8 +17,10 @@ are locked in `pnpm-lock.yaml`. Node and Bun pins live in [`.node-version`](../.
   owns notification retry state, and uncertain submissions are never replayed automatically. No
   Effect platform or test adapter packages are used.
 - **Web client:** React and Vite power the UI, with unprefixed Tailwind CSS 4 utilities via
-  `src/ui.css`, Base UI for menus/popovers, `clsx`/`tailwind-merge`, `react-markdown` +
-  `remark-gfm`, and lazy-loaded `highlight.js` (common grammars only). `components.json` records
+  `src/ui.css`, Base UI for menus/popovers, `clsx`/`tailwind-merge`, and lazy-loaded
+  `highlight.js` (common grammars only). Chat Markdown uses the in-repo CommonMark + GFM parser
+  (`src/components/markdown-parser.ts`) rendered as escaped static HTML islands; `katex` (MathML
+  output) and `pele` (Mermaid to SVG) load only when a reply holds math or a diagram. `components.json` records
   shadcn Base UI conventions; customized components live in `src/components/ui`, and the shadcn CLI
   is not a runtime dependency.
 - **Auth and push:** `google-auth-library` verifies Google ID tokens, `web-push` sends Web Push,

@@ -533,4 +533,77 @@
     pointer-events: none;
     user-select: none;
   }
+  /* Math typesets as native MathML once KaTeX loads; until then its TeX shows in the code face. */
+  .markdown-math:not(:has(math)) {
+    font-family: var(--font-mono);
+    font-size: 0.88em;
+    color: var(--muted);
+  }
+  .markdown-math math {
+    font-size: 1.08em;
+  }
+  .markdown-math[data-math="display"] {
+    display: block;
+    max-width: 100%;
+    overflow-x: auto;
+    text-align: center;
+  }
+  /* A diagram or formula block shares the code block's frame, header and actions. */
+  .markdown-figure-body {
+    display: flex;
+    justify-content: center;
+    max-width: 100%;
+    padding: 16px;
+    overflow-x: auto;
+  }
+  .markdown-math-display math {
+    font-size: 1.2em;
+  }
+  /* Pele colors a diagram through these; they follow the app's theme. */
+  .markdown-mermaid {
+    --pele-bg: var(--raised);
+    --pele-fg: var(--ink);
+    --pele-muted: var(--muted);
+    --pele-line: var(--muted);
+    --pele-surface: var(--rail);
+    --pele-surface-alt: var(--surface);
+    --pele-border: var(--line);
+    --pele-accent: var(--accent);
+    --pele-font: var(--font-sans);
+    --pele-font-mono: var(--font-mono);
+  }
+  .markdown-mermaid svg {
+    max-width: 100%;
+    height: auto;
+  }
+  .markdown-figure-pending {
+    opacity: 0.6;
+  }
+  .markdown-figure-error {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 12px;
+    margin: 0;
+    padding: 10px 16px 0;
+    color: var(--danger);
+    font-size: 0.8125rem;
+  }
+  .markdown-figure-error button {
+    min-height: 32px;
+    padding: 4px 10px;
+    font-size: 0.75rem;
+  }
+  .markdown-footnote-ref {
+    margin-left: 0.1em;
+    color: var(--muted);
+    font-size: 0.75em;
+  }
+  .markdown-footnotes {
+    margin-top: 1.5em;
+    padding-top: 0.75em;
+    border-top: 1px solid var(--line);
+    color: var(--muted);
+    font-size: 0.875em;
+  }
 }

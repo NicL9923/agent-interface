@@ -15,6 +15,7 @@ import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { requireFullIosValidation, requireRepositoryRelease } from "./ios-release-gate.mjs";
+import { buildFingerprint, requireChangedBuild } from "./ios-build-fingerprint.mjs";
 import {
   all,
   app,
@@ -235,9 +236,12 @@ function checkSignedBundles(root, config, version, build) {
   }
 }
 
-async function archive(api, config, version, build, validation) {
+async function archive(api, config, version, build, validation, force) {
   fail(!run("git", ["status", "--porcelain"]).trim(), "Commit reviewed changes before archiving");
   const commit = run("git", ["rev-parse", "HEAD"]).trim();
+  // Before any Apple request: the same app under a new build number is refused unless forced.
+  const fingerprint = buildFingerprint(repo, commit);
+  const sameAs = requireChangedBuild(scratch, fingerprint, `${version}-${build}`, { force });
   const selectedApp = await app(api);
   const uploads = await all(
     api,
@@ -413,6 +417,8 @@ async function archive(api, config, version, build, validation) {
       commit,
       ipa,
       sha256: digest(ipa),
+      fingerprint,
+      ...(sameAs.length ? { forcedOver: sameAs } : {}),
       validation,
     });
     console.log(`Verified archive and IPA: ${destination}/release.json`);
@@ -435,11 +441,14 @@ async function archive(api, config, version, build, validation) {
 
 async function main() {
   const [command, version, number, ...flags] = process.argv.slice(2);
+  const allowed = { archive: ["--force"], upload: ["--force"], distribute: ["--no-wait"] };
   fail(
     ["status", "setup", "prepare", "archive", "upload", "distribute"].includes(command) &&
-      flags.every((flag) => command === "distribute" && flag === "--no-wait"),
-    "Usage: node .agents/tools/publish-ios.mjs status|setup|prepare|archive VERSION BUILD|upload VERSION BUILD|distribute VERSION BUILD [--no-wait]",
+      flags.every((flag) => allowed[command]?.includes(flag)),
+    "Usage: node .agents/tools/publish-ios.mjs status|setup|prepare|archive VERSION BUILD [--force]|upload VERSION BUILD [--force]|distribute VERSION BUILD [--no-wait]",
   );
+  // Sends an app identical to one already uploaded under an earlier build number.
+  const force = flags.includes("--force");
   // The release commands name a release. Archive proves the repository holds it, and that a full run
   // passed for these iOS inputs, before the host check, the credentials or any Apple request.
   const namesRelease = ["archive", "upload", "distribute"].includes(command);
@@ -491,7 +500,7 @@ async function main() {
   const build = Number(number),
     destination = join(scratch, `${version}-${build}`);
   if (command === "archive") {
-    await archive(api, config, version, build, validation);
+    await archive(api, config, version, build, validation, force);
     return;
   }
   const receiptPath = join(destination, "release.json");
@@ -508,6 +517,9 @@ async function main() {
       !release.uploadAttemptedAt,
       "Upload already attempted. Check Apple processing before considering a retry.",
     );
+    // Another build of the same inputs may have gone up since this one was archived.
+    if (release.fingerprint)
+      requireChangedBuild(scratch, release.fingerprint, `${version}-${build}`, { force });
     fail(
       config.keyFile.endsWith(`/AuthKey_${config.keyId}.p8`) && existsSync(config.keyFile),
       "altool needs AuthKey_KEYID.p8 in the configured key directory",

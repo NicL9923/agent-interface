@@ -181,7 +181,7 @@ import XCTest
     XCTAssertTrue(saved)
     let request = try XCTUnwrap(host.lastRequest)
     XCTAssertEqual(request.url?.path, "/api/bots/kitchen helper/conversation")
-    XCTAssertEqual(request.url?.query, "turns=20")
+    XCTAssertEqual(request.url?.query, "turns=20&compactTools=1")
     XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer prefetch-token")
     XCTAssertEqual(request.value(forHTTPHeaderField: "Cache-Control"), "no-store")
 

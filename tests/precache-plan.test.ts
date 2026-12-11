@@ -36,6 +36,20 @@ const manifest = {
   },
   "node_modules/@xterm/xterm/lib/xterm.mjs": { file: "assets/xterm-d.js", isDynamicEntry: true },
   "_remote-r.js": { file: "assets/remote-r.js" },
+  // The math and diagram renderers. Pele loads one chunk per diagram type, each through a dynamic import.
+  "src/components/math-render.ts": { file: "assets/math-render-k.js", isDynamicEntry: true },
+  "src/components/mermaid-render.ts": {
+    file: "assets/mermaid-render-m.js",
+    isDynamicEntry: true,
+    imports: ["_shared-s.js"],
+    dynamicImports: ["node_modules/pele/dist/esm/chunks/FLOW.js"],
+  },
+  "node_modules/pele/dist/esm/chunks/FLOW.js": {
+    file: "assets/FLOW-f.js",
+    isDynamicEntry: true,
+    imports: ["_pele-layout-y.js", "_lazy-shared-l.js"],
+  },
+  "_pele-layout-y.js": { file: "assets/pele-layout-y.js" },
 };
 const files = [
   "index.html",
@@ -56,6 +70,10 @@ const files = [
   "assets/rfb-c.js",
   "assets/xterm-d.js",
   "assets/remote-r.js",
+  "assets/math-render-k.js",
+  "assets/mermaid-render-m.js",
+  "assets/FLOW-f.js",
+  "assets/pele-layout-y.js",
   "voice-previews/marin.m4a",
   "voice-previews/cedar.m4a",
 ].sort();
@@ -89,10 +107,25 @@ describe("service worker precache plan", () => {
     expect(install).not.toContain("assets/BotSettings-b.js");
   });
 
-  it("leaves the terminal and remote desktop code to first use", () => {
+  it("leaves the terminal, remote desktop, math and diagram code to first use", () => {
     const { onDemand, install, warm } = precachePlan(manifest, files);
-    expect(onDemand).toEqual(["assets/remote-r.js", "assets/rfb-c.js", "assets/xterm-d.js"]);
+    expect(onDemand).toEqual([
+      "assets/FLOW-f.js",
+      "assets/math-render-k.js",
+      "assets/mermaid-render-m.js",
+      "assets/pele-layout-y.js",
+      "assets/remote-r.js",
+      "assets/rfb-c.js",
+      "assets/xterm-d.js",
+    ]);
     expect([...install, ...warm].filter((file) => onDemand.includes(file))).toEqual([]);
+    // A chunk a diagram shares with a lazy screen stays warm, so the screen still opens offline.
+    expect(warm).toContain("assets/lazy-shared-l.js");
+  });
+
+  it("fails the build when the math or diagram renderer is not its own chunk, instead of warming it again", () => {
+    const { "src/components/math-render.ts": _math, ...withoutMath } = manifest;
+    expect(() => precachePlan(withoutMath, files)).toThrow(/math and diagram renderer/);
   });
 
   it("caches self-hosted fonts on first use instead of eagerly precaching them", () => {
@@ -155,15 +188,14 @@ describe("service worker precache plan", () => {
         Object.fromEntries(
           Object.entries(manifest).map(([key, entry]) => {
             const file = key.replace(/^node_modules\//, "");
-            return [key.startsWith("node_modules/") ? keyFor(file, form) : key, entry];
+            return [
+              /^node_modules\/@(?:novnc|xterm)\//.test(key) ? keyFor(file, form) : key,
+              entry,
+            ];
           }),
         );
       const plain = precachePlan(withKeys("plain"), files);
-      expect(plain.onDemand).toEqual([
-        "assets/remote-r.js",
-        "assets/rfb-c.js",
-        "assets/xterm-d.js",
-      ]);
+      expect(plain.onDemand).toEqual(precachePlan(manifest, files).onDemand);
       expect(precachePlan(withKeys("absolute"), files)).toEqual(plain);
       expect(precachePlan(withKeys("relative"), files)).toEqual(plain);
     } finally {

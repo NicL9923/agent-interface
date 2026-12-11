@@ -48,6 +48,8 @@ struct UsageOverview: Decodable, Equatable {
   var accounts: [UsageAccount]
   /// Assistants whose accounts could not be listed.
   var unavailableBots: [String]
+  /// True while the server answers from its last kept read and asks the providers again; reading again shortly gets the new one.
+  var refreshing: Bool? = nil
 }
 
 enum AccountUsage {

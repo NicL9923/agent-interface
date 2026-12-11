@@ -223,6 +223,7 @@ struct ReplyActions: ViewModifier {
             .disabled(!connected && speech.current?.id != message.id)
         }
         Button("Quote in reply", systemImage: "text.quote", action: quote)
+        Button("Quote a passage", systemImage: "quote.opening") { actions?.selectMessageText(message) }
         ShareLink(item: message.text) { Label("Share answer", systemImage: "square.and.arrow.up") }
         Button(saveTitle, systemImage: isSaved ? "bookmark.fill" : "bookmark", action: toggleSave)
           .disabled(isSaving || !connected || !hasSession)
@@ -234,6 +235,7 @@ struct ReplyActions: ViewModifier {
       .accessibilityAction(named: "Copy answer", copy)
       .accessibilityAction(named: speech?.current?.id == message.id ? "Stop speaking" : "Listen to reply") { speech?.toggle(message) }
       .accessibilityAction(named: "Quote in reply", quote)
+      .accessibilityAction(named: "Quote a passage") { actions?.selectMessageText(message) }
       .accessibilityAction(named: isSaved ? "Remove from saved" : "Save reply", toggleSave)
       .accessibilityAction(named: "Try again") { if canTryAgain { tryAgain() } }
       .accessibilityAction(named: "Select text") { actions?.selectMessageText(message) }
@@ -254,12 +256,7 @@ struct ReplyActions: ViewModifier {
     store?.reuseMessageInComposer(message)
   }
   private func quote() {
-    guard let store, let botId = store.selectedBotId else { return }
-    switch store.quoteInReply(message.text, botId: botId) {
-    case .added: AccessibilityNotification.Announcement("Quote added to your draft.").post()
-    case .waiting: store.notice = ReplyQuote.waitingNotice; AccessibilityNotification.Announcement(ReplyQuote.waitingNotice).post()
-    case .refused: break
-    }
+    ReplyQuote.quote(message.text, store: store)
   }
   private func toggleSave() {
     savedReplies?.toggle(message, store: store, connected: connected)
@@ -272,22 +269,67 @@ struct ReplyActions: ViewModifier {
 /// The message in a text view that selects any range, which SwiftUI's `Text` cannot: its
 /// `.textSelection` copies a whole block at a time. Replies show as rendered, without Markdown
 /// marks, so a selection copies the words the reader saw.
+/// A reply's passages can be quoted from here: select the words, then Quote selection, or Quote in reply in the
+/// selection's own edit menu, and just those words join the draft as a block quote.
 struct SelectTextSheet: View {
   var message: Message
   @Environment(\.dismiss) private var dismiss
   @Environment(\.dynamicTypeSize) private var typeSize
+  @Environment(AppStore.self) private var store: AppStore?
+  @State private var selection = ""
+  private var quotable: Bool { PassageQuote.quotable(message) && store?.selectedBotId != nil }
   var body: some View {
+    let passage = PassageQuote.passage(selection)
     NavigationStack {
-      SelectableTextView(text: SelectableText(size: typeSize).attributed(message))
+      SelectableTextView(text: SelectableText(size: typeSize).attributed(message), selection: $selection,
+        quote: quotable ? { quote($0) } : nil)
         .ignoresSafeArea(.container, edges: .bottom)
         .navigationTitle("Select text").navigationBarTitleDisplayMode(.inline)
-        .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+        .toolbar {
+          ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
+          if quotable {
+            ToolbarItem(placement: .bottomBar) {
+              HStack {
+                Text(passage == nil ? "Select a passage to quote it." : PassageQuote.summary(passage ?? ""))
+                  .font(.footnote).foregroundStyle(Palette.muted).lineLimit(1)
+                Spacer()
+                Button("Quote selection", systemImage: "text.quote") { if let passage { quote(passage) } }
+                  .labelStyle(.titleAndIcon).buttonStyle(.borderedProminent)
+                  .disabled(passage == nil)
+                  .accessibilityIdentifier("quoteSelection")
+              }
+            }
+          }
+        }
     }.presentationDragIndicator(.visible)
+  }
+  private func quote(_ text: String) {
+    guard let passage = PassageQuote.passage(text) else { return }
+    if ReplyQuote.quote(passage, store: store, added: "Passage quoted in your draft.") != .refused { dismiss() }
   }
 }
 private struct SelectableTextView: UIViewRepresentable {
   var text: NSAttributedString
-  final class Coordinator { var shown: NSAttributedString? }
+  @Binding var selection: String
+  /// Offered as Quote in reply in the selection's edit menu, when the message can be quoted.
+  var quote: ((String) -> Void)? = nil
+  @MainActor final class Coordinator: NSObject, UITextViewDelegate {
+    var shown: NSAttributedString?
+    /// Set while the text is replaced, so the selection UIKit resets meanwhile is not reported during a view update.
+    var replacing = false
+    var selection: (String) -> Void = { _ in }
+    var quote: ((String) -> Void)?
+    func textViewDidChangeSelection(_ textView: UITextView) {
+      guard !replacing else { return }
+      selection(PassageQuote.selection(in: textView.attributedText.string, range: textView.selectedRange))
+    }
+    func textView(_ textView: UITextView, editMenuForTextIn range: NSRange, suggestedActions: [UIMenuElement]) -> UIMenu? {
+      guard quote != nil, let passage = PassageQuote.passage(PassageQuote.selection(in: textView.attributedText.string, range: range))
+      else { return nil }
+      let action = UIAction(title: "Quote in reply", image: UIImage(systemName: "text.quote")) { [weak self] _ in self?.quote?(passage) }
+      return UIMenu(children: [action] + suggestedActions)
+    }
+  }
   func makeCoordinator() -> Coordinator { Coordinator() }
   func makeUIView(context: Context) -> UITextView {
     let view = UITextView()
@@ -298,14 +340,21 @@ private struct SelectableTextView: UIViewRepresentable {
     view.textContainerInset = UIEdgeInsets(top: 16, left: 16, bottom: 32, right: 16)
     view.dataDetectorTypes = []
     view.accessibilityIdentifier = "selectableMessage"
+    view.delegate = context.coordinator
     return view
   }
   /// Compared with what was last set rather than the view's own text, which UIKit normalizes, so
   /// a render that changes nothing keeps the reader's selection.
   func updateUIView(_ view: UITextView, context: Context) {
-    guard context.coordinator.shown != text else { return }
-    context.coordinator.shown = text
+    let coordinator = context.coordinator
+    let binding = $selection
+    coordinator.selection = { value in if binding.wrappedValue != value { binding.wrappedValue = value } }
+    coordinator.quote = quote
+    guard coordinator.shown != text else { return }
+    coordinator.shown = text
+    coordinator.replacing = true
     view.attributedText = text
+    coordinator.replacing = false
   }
 }
 /// A message as styled text for `SelectTextSheet`. A person's own message is plain, as the
@@ -369,8 +418,11 @@ struct SelectableText {
     case .paragraph(let text): chunk = inline(text, font: body)
     case .heading(let level, let text):
       chunk = inline(text, font: Self.bold(font(level == 1 ? .title2 : level == 2 ? .title3 : .headline)))
-    case .code(_, let text):
+    case .code(_, let text), .mermaid(let text):
       chunk = plain(text, font: .monospacedSystemFont(ofSize: body.pointSize * 0.9, weight: .regular))
+    case .math(let text):
+      // The formula as it reads, not its TeX, as the rest of the reply shows without its marks.
+      chunk = plain(TeX.unicode(text), font: body)
     case .quote(let inner):
       chunk = blocks(inner, indent: indent + 16)
       chunk.addAttribute(.foregroundColor, value: UIColor.secondaryLabel, range: NSRange(location: 0, length: chunk.length))
@@ -459,10 +511,47 @@ struct SelectableText {
   }
 }
 
+/// A passage of a reply, chosen in `SelectTextSheet`, quoted on its own.
+enum PassageQuote {
+  /// Replies, as Quote in reply offers them, can be quoted a passage at a time.
+  static func quotable(_ message: Message) -> Bool {
+    message.role == "assistant" && !message.isProgressLine && !message.isInternalActivity && !message.isToolActivity
+      && !message.id.hasSuffix("-inflight") && !message.text.isEmpty
+  }
+  /// The selected text, safe for a range UIKit reports past the end, as after the text changed under it.
+  static func selection(in text: String, range: NSRange) -> String {
+    let source = text as NSString
+    guard range.location != NSNotFound, range.length > 0, range.location < source.length else { return "" }
+    let clamped = NSRange(location: range.location, length: min(range.length, source.length - range.location))
+    return source.substring(with: clamped)
+  }
+  /// The words to quote: the selection without the blank lines around it, or nil when it holds no words.
+  static func passage(_ selection: String) -> String? {
+    let trimmed = selection.trimmingCharacters(in: .whitespacesAndNewlines)
+    return trimmed.isEmpty ? nil : trimmed
+  }
+  /// A short line beside Quote selection saying how much is selected.
+  static func summary(_ passage: String) -> String {
+    let words = passage.split(whereSeparator: \.isWhitespace).count
+    return words == 1 ? "1 word selected" : "\(words) words selected"
+  }
+}
+
 /// A reply quoted into the draft as a Markdown block quote, with a blank line below for the answer.
 enum ReplyQuote {
   enum Outcome { case added, waiting, refused }
   static let waitingNotice = "The quote joins your draft once your message is sent."
+  /// Quotes `text` into the open assistant's draft, saying how it went.
+  @MainActor @discardableResult static func quote(_ text: String, store: AppStore?, added: String = "Quote added to your draft.") -> Outcome {
+    guard let store, let botId = store.selectedBotId else { return .refused }
+    let outcome = store.quoteInReply(text, botId: botId)
+    switch outcome {
+    case .added: AccessibilityNotification.Announcement(added).post()
+    case .waiting: store.notice = waitingNotice; AccessibilityNotification.Announcement(waitingNotice).post()
+    case .refused: break
+    }
+    return outcome
+  }
   static func block(_ text: String) -> String {
     let lines = text.trimmingCharacters(in: .whitespacesAndNewlines).components(separatedBy: .newlines)
     return lines.map { $0.isEmpty ? ">" : "> " + $0 }.joined(separator: "\n") + "\n\n"
