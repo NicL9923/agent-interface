@@ -24,6 +24,7 @@ import {
   type Submission,
   type SubmissionReceipt,
   type Message,
+  type ToolCall,
   type TurnEvent,
 } from "../shared/types.js";
 import { MAX_MESSAGE_TEXT } from "../shared/api.js";
@@ -44,6 +45,7 @@ import type { Config } from "./config.js";
 import { compareVersions } from "../shared/inflight.js";
 import { eventStreamConnection, type EventStream } from "./event-stream.js";
 import { httpError } from "./http-error.js";
+import { isToolSnapshot } from "./live-tools.js";
 import { routePattern } from "./route-path.js";
 import { fileRef, id } from "./schemas.js";
 import type { Store } from "./store.js";
@@ -353,6 +355,19 @@ export function installConversationRoutes(
     const queueChanged = () => {
       stream?.send("event: queue\ndata: queue\n\n");
     };
+    // Each viewer has their own projection. Let it go with the turn's immutable snapshot.
+    const toolViews = new WeakMap<
+      ToolCall[],
+      { privacy: number; calls: ToolCall[]; json: string }
+    >();
+    const visibleTools = (calls: ToolCall[], project: (call: ToolCall) => ToolCall) => {
+      const cached = toolViews.get(calls);
+      if (cached?.privacy === seen) return cached;
+      const visible = calls.map(project);
+      const view = { privacy: seen, calls: visible, json: deltas ? JSON.stringify(visible) : "" };
+      if (isToolSnapshot(calls)) toolViews.set(calls, view);
+      return view;
+    };
     // What this stream last sent of the live reply, after redaction, so growth is measured on what
     // the viewer may see and never on the raw reply.
     // A turn stream's growth is based on the version its last whole event carried.
@@ -417,15 +432,15 @@ export function installConversationRoutes(
       // A structural read is already pending when its snapshot was invalidated. On a turn stream that read is
       // the server's own, and the reply it restores goes at once.
       if (!value) return { hasValue: false };
-      const message = currentRedact.message(value.message),
-        toolCalls = value.toolCalls.map(currentRedact.call);
+      const message = currentRedact.message(value.message);
+      const { calls: toolCalls, json } = visibleTools(value.toolCalls, currentRedact.call);
       if (deltas) {
         const reasoning = message.reasoning ?? "";
         const next = {
           id: message.id,
           text: message.text,
           reasoning,
-          tools: JSON.stringify(toolCalls),
+          tools: json,
           // Everything else about the message, which a growth notice cannot carry.
           rest: JSON.stringify({ ...message, text: "", reasoning: undefined }),
           activity: JSON.stringify(value.activity),
@@ -540,12 +555,13 @@ export function installConversationRoutes(
             // Privacy can change through another assistant's settings while this stream stays open.
             if (store.privacyVersion !== seen) {
               const version = store.privacyVersion;
-              redact = await redactAgents(store, roster, signedIn(req).id);
+              const refreshed = await redactAgents(store, roster, signedIn(req).id);
               // Changed again while rebuilding: leave it stale for the next tick and have the client refetch.
               if (store.privacyVersion !== version) {
                 sendHeld();
                 return;
               }
+              redact = refreshed;
               seen = version;
             }
             const result = redact ? emitLive(redact) : { hasValue: false };
@@ -607,6 +623,8 @@ export function installConversationRoutes(
       teardown,
     });
     if (sendState && optedIn && redact) {
+      // Privacy changed while opening. Rebuild before sending the initial view.
+      if (store.privacyVersion !== seen) return notice("inflight");
       try {
         const initial = emitLive(redact);
         if (initial.hasValue) liveLast = Date.now();

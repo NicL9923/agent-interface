@@ -105,7 +105,7 @@ final class AppStore: NSObject, ASWebAuthenticationPresentationContextProviding 
       guard changed else { return }
       if let oldValue, let conversation, Self.onlyLiveReplyGrew(from: oldValue, to: conversation) {
         // Only the streamed reply's words grew: files, revisions, activity, requests and the last
-        // visible message are as they were, so only the transcript is laid out again.
+        // visible message are as they were, so only the transcript needs the new words.
         updateEcho(conversationChanged: true, liveReplyOnly: true)
         return
       }
@@ -805,6 +805,21 @@ final class AppStore: NSObject, ASWebAuthenticationPresentationContextProviding 
 
   // MARK: Derived presentation state
 
+  /// After onlyLiveReplyGrew, the live row stays in its turn. Echoes can follow that turn and
+  /// synthetic tool receipts can follow the row. Keep any tool details merged into the row.
+  private func updateLiveReply() -> Bool {
+    guard let reply = conversation?.messages.last else { return false }
+    for turn in turns.indices.reversed() {
+      guard let row = turns[turn].messages.lastIndex(where: { $0.role == "assistant" && $0.id == reply.id }) else { continue }
+      var grown = turns[turn].messages[row]
+      grown.text = reply.text
+      grown.reasoning = reply.reasoning
+      turns[turn].messages[row] = grown
+      return true
+    }
+    return false
+  }
+
   /// Follows each assistant's submissions and keeps each echo until the runtime's copy replaces it.
   /// Every input it reads calls it when it changes.
   /// `liveReplyOnly` says only the streamed reply's words grew, which moves no file chip or revision.
@@ -825,8 +840,8 @@ final class AppStore: NSObject, ASWebAuthenticationPresentationContextProviding 
     if changed { echoes = next }
     if changed || conversationChanged {
       transcript = SentEcho.transcript(conversation, echoes)
-      turns = transcript?.presentationTurns ?? []
-      if changed || !liveReplyOnly {
+      if changed || !liveReplyOnly || !updateLiveReply() {
+        turns = transcript?.presentationTurns ?? []
         refreshReplyFiles()
         let revisions = DraftDiff.revisions(transcript?.messages ?? [])
         if revisions != draftRevisions { draftRevisions = revisions }

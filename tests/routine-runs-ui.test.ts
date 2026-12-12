@@ -4,6 +4,7 @@ import type { Root } from "react-dom/client";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { preferenceServer } from "./helpers/preference-server";
 import { App } from "../src/App";
+import { useRoutineRuns } from "../src/app/use-routine-runs";
 import { api, write } from "../src/client-api";
 import { defaultPreferences } from "../src/shared/types";
 import type { Bootstrap, Conversation, Message, Preferences } from "../src/shared/types";
@@ -159,7 +160,7 @@ beforeEach(() => {
           ? { text: "", attachments: [] }
           : path.startsWith("/bots/shared/conversation?")
             ? conversation
-            : path === "/bots/shared/routine-runs"
+            : path.split("?")[0] === "/bots/shared/routine-runs"
               ? { runs, unavailable: [] }
               : path === "/bots/shared/routines/cert/results/c2"
                 ? {
@@ -302,8 +303,52 @@ describe("routine runs in the conversation", () => {
   it("shows only runs inside the loaded history until it reaches the start", async () => {
     conversation.earlier = 4;
     await render();
+    const reads = vi
+      .mocked(api)
+      .mock.calls.map(([path]) => path)
+      .filter((path) => path.includes("routine-runs"));
+    expect(reads).toEqual(["/bots/shared/routine-runs?since=2026-10-06T08%3A00%3A00Z"]);
     // c1 ran before the oldest loaded message; it arrives with the earlier page.
     expect(cards().map((card) => card.dataset.runId)).toEqual(["c2", "s1"]);
+  });
+
+  it("reloads when only the oldest saved message or completeness changes and ignores late pages", async () => {
+    let finish!: (page: { runs: RoutineRun[] }) => void;
+    const pending = new Promise<{ runs: RoutineRun[] }>((resolve) => {
+      finish = resolve;
+    });
+    const requests: string[] = [];
+    vi.mocked(api).mockImplementation(async <T>(path: string) => {
+      requests.push(path);
+      return (requests.length === 1 ? pending : { runs }) as T;
+    });
+    function Feed({ messages, complete }: { messages: Message[]; complete: boolean }) {
+      const shown = useRoutineRuns({
+        botId: "shared",
+        enabled: true,
+        hiddenRoutines: [],
+        messages,
+        complete,
+      });
+      return shown.map((item) => item.id).join(",");
+    }
+    const show = async (messages: Message[], complete = false) =>
+      act(async () => root.render(createElement(Feed, { messages, complete })));
+    const live = answer("live-inflight", "Typing", "2026-10-06T09:00:00Z");
+    await show([live]);
+    expect(requests).toEqual([]);
+    const last = conversation.messages.slice(-1);
+    await show(last);
+    await show(conversation.messages);
+    expect(container.textContent).toBe("c2,s1");
+    await show(conversation.messages, true);
+    expect(requests).toEqual([
+      "/bots/shared/routine-runs?since=2026-10-06T10%3A00%3A05Z",
+      "/bots/shared/routine-runs?since=2026-10-06T08%3A00%3A00Z",
+      "/bots/shared/routine-runs",
+    ]);
+    await act(async () => finish({ runs: [] }));
+    expect(container.textContent).toBe("c1,c2,s1");
   });
 
   it("rereads runs on a new saved message and while one runs", async () => {

@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { loadConfig } from "../src/server/config.js";
 import { installAuth } from "../src/server/auth.js";
 import { Store } from "../src/server/store.js";
-import { installCollaborationRoutes } from "../src/server/collaboration.js";
+import { installCollaborationRoutes, RUNS_CACHE_MS } from "../src/server/collaboration.js";
 import { fakeRuntime, signIn } from "./helpers/server.js";
 import { errorHandler } from "../src/server/http-error.js";
 import type { RoutineResult } from "../src/shared/collaboration.js";
@@ -378,9 +378,12 @@ async function fixture() {
       { id: "c0", title: "Undated", previewOnly: true },
     ],
   };
-  const routineResults = vi.fn(async (_botId: string, routineId: string) => {
+  const routineResults = vi.fn(async (_botId: string, routineId: string, since?: number) => {
     if (routineId === "broken") throw new Error("The runtime refused");
-    return results[routineId] ?? [];
+    const rows = results[routineId] ?? [];
+    // A runtime can ignore the hint. The route must still filter those results.
+    if (routineId === "brief" || since === undefined) return rows;
+    return rows.filter((row) => Date.parse(row.startedAt ?? "") >= since);
   });
   const runtime = fakeRuntime({
     routines,
@@ -445,6 +448,11 @@ describe("GET /api/bots/:botId/routine-runs", () => {
         .json()
         .runs.map((run: RoutineRun) => run.id);
     expect(await ids("?since=2026-10-02T07:00:00Z")).toEqual(["c1", "b2"]);
+    expect(s.routineResults).toHaveBeenCalledWith(
+      "ranch",
+      "cert",
+      Date.parse("2026-10-02T07:00:00Z"),
+    );
     expect(await ids("?since=2026-10-02T09:00:00%2B02:00")).toEqual(["c1", "b2"]);
     expect(await ids("?since=2026-10-04T00:00:00Z")).toEqual([]);
     expect(s.routineResults).toHaveBeenCalledTimes(3);
@@ -464,6 +472,44 @@ describe("GET /api/bots/:botId/routine-runs", () => {
         })
       ).statusCode,
     ).toBe(400);
+  });
+  it("widens a cached partial read for earlier history and then for all history", async () => {
+    const s = await fixture();
+    const read = async (query: string) => {
+      const response = await s.app.inject({
+        url: `/api/bots/ranch/routine-runs${query}`,
+        headers: s.headers,
+      });
+      return response.json().runs.map((run: RoutineRun) => run.id);
+    };
+    expect(await read("?since=2026-10-03T00:00:00Z")).toEqual(["b2"]);
+    expect(await read("?since=2026-10-02T07:00:00Z")).toEqual(["c1", "b2"]);
+    expect(await read("")).toEqual(["b1", "c1", "b2"]);
+    expect(await read("?since=2026-10-03T00:00:00Z")).toEqual(["b2"]);
+    expect(s.routineResults).toHaveBeenCalledTimes(9);
+  });
+  it("refreshes an expired full page using the current partial window", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const s = await fixture();
+      const url = "/api/bots/ranch/routine-runs";
+      const partial = url + "?since=2026-10-03T07:00:00Z";
+      await s.app.inject({ url, headers: s.headers });
+      s.routineResults.mockClear();
+      vi.setSystemTime(Date.now() + RUNS_CACHE_MS - 1);
+      await s.app.inject({ url: partial, headers: s.headers });
+      expect(s.routineResults).not.toHaveBeenCalled();
+      vi.setSystemTime(Date.now() + 1);
+      const response = await s.app.inject({ url: partial, headers: s.headers });
+      expect(response.json().runs.map((run: RoutineRun) => run.id)).toEqual(["b2"]);
+      expect(s.routineResults).toHaveBeenCalledWith(
+        "ranch",
+        "brief",
+        Date.parse("2026-10-03T07:00:00Z"),
+      );
+    } finally {
+      vi.useRealTimers();
+    }
   });
   it("refuses someone else's personal assistant and a signed-out reader without reading the runtime", async () => {
     const s = await fixture();

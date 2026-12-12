@@ -1,7 +1,7 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { Conflict } from "../src/shared/errors.js";
 import { agentEnvelope, type GroupPage } from "../src/shared/collaboration.js";
 import { scheduledPost } from "../src/shared/group-activity.js";
@@ -601,6 +601,74 @@ describe("native delegation policy, main assistant check-ins, and routine group 
     expect(routines).toHaveLength(1);
     expect(routines[0].name).toBe("Check-ins");
     expect(store.checkIns.isCheckIn("alice-main", routines[0].id)).toBe(true);
+  });
+
+  it("reads inclusive native windows in newest-first tie order and scopes output to the bot and routine", async () => {
+    const { store, runtime } = await setup();
+    const botId = "alice-main";
+    const input = { botId, name: "Daily", prompt: "Check", schedule: "every 1h", enabled: true };
+    const routine = await runtime.saveRoutine(input);
+    const other = await runtime.saveRoutine({ ...input, name: "Other" });
+    const record = (time: number, text: string) => {
+      const { run } = store.nativeRoutines.claimManual(routine.id, time);
+      store.nativeRoutines.recordCompletion(run.id, time, text, false);
+      return run.id;
+    };
+    const old = record(-1, "older");
+    const first = record(0, "first");
+    const second = record(0, "second");
+    const newest = record(1, "newest");
+    const ids = async (since?: number) =>
+      (await runtime.routineResults(botId, routine.id, since)).map((row) => row.id);
+    expect(await ids(0)).toEqual([newest, second, first]);
+    expect(await ids(2)).toEqual([]);
+    expect(await ids()).toEqual([newest, second, first, old]);
+    expect((await runtime.routineOutput(botId, routine.id, old)).messages[0]?.text).toBe("older");
+    await expect(runtime.routineOutput(botId, other.id, old)).rejects.toThrow(
+      "Routine output not found.",
+    );
+    await expect(runtime.routineOutput("bob-private", routine.id, old)).rejects.toThrow(
+      "Routine not found.",
+    );
+  });
+
+  it("uses only the latest three runs of the same assistant for prompt context", async () => {
+    const { store, runtime, driver } = await setup();
+    const botId = "alice-main";
+    const input = { botId, prompt: "Check", schedule: "every 1h", enabled: true };
+    const source = await runtime.saveRoutine({ ...input, name: "Source" });
+    const stale = await runtime.saveRoutine({ ...input, name: "Stale" });
+    const foreign = await runtime.saveRoutine({ ...input, name: "Foreign", botId: "bob-private" });
+    const routine = await runtime.saveRoutine({
+      ...input,
+      name: "Daily",
+      contextFrom: [source.id, stale.id, foreign.id],
+    });
+    for (const [id, texts] of [
+      [source.id, ["older", "latest useful", " ", ""]],
+      [stale.id, ["too old", "", " ", ""]],
+      [foreign.id, ["private"]],
+    ] as const) {
+      for (const text of texts) {
+        const { run } = store.nativeRoutines.claimManual(id, 100);
+        store.nativeRoutines.recordCompletion(run.id, 100, text, false);
+      }
+    }
+    let prompt = "";
+    driver.nextReply = (_, input) => {
+      prompt = input.text;
+      return "Done";
+    };
+    await runtime.experienceRequest({
+      operation: "run",
+      profile: botId,
+      routineId: routine.id,
+      requestId: "run-context",
+      senderId: "local-one",
+    });
+    await vi.waitFor(() => expect(prompt).toContain("latest useful"));
+    expect(prompt).not.toContain("too old");
+    expect(prompt).not.toContain("private");
   });
 
   it("delivers routine output to target group chats as scheduledPost events and triggers @mentioned members", async () => {

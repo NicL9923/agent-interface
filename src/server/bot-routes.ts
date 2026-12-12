@@ -25,7 +25,8 @@ import { httpError } from "./http-error.js";
 import { avatar, botSaveRequest, id } from "./schemas.js";
 import { ALL_TALK_VOICES } from "../shared/voice.js";
 import type { Store } from "./store.js";
-import { withBotCapabilities } from "./runtime-snapshot.js";
+import { readRoster } from "./runtime-snapshot.js";
+import type { RosterPresentation } from "./store-presentation.js";
 import { endCheckInsBeforeSharing } from "./main-assistant.js";
 
 /** Marks a row unread when its latest message is newer than this person's last read of the chat. */
@@ -57,9 +58,14 @@ export class BotDirectory {
     return rest;
   }
   /** Applies household sharing, avatar, and Talk voice presentation stored in WildBots. */
-  decorate(bot: Bot, viewerId?: string): Bot {
-    const presentation = this.store.presentations.presentation(bot.id);
-    const voice = this.store.presentations.voice(bot.id) ?? bot.voice;
+  decorate(
+    bot: Bot,
+    viewerId?: string,
+    presentation: RosterPresentation = this.store.presentations
+      .rosterPresentations([bot.id])
+      .get(bot.id) ?? {},
+  ): Bot {
+    const voice = presentation.voice ?? bot.voice;
     const { voice: _, ...rest } = this.redactCredential(bot, viewerId);
     return {
       ...rest,
@@ -70,36 +76,45 @@ export class BotDirectory {
       ...(voice ? { voice } : {}),
     };
   }
-  lean(bots: Bot[]): Bot[] {
-    return bots.map(
-      ({
-        instructions,
-        enabledMcpServers,
-        availableMcpServers,
-        enabledTools,
-        enabledSkills,
-        credential,
-        ...bot
-      }) => bot,
-    );
+  private lean({
+    instructions,
+    enabledMcpServers,
+    availableMcpServers,
+    enabledTools,
+    enabledSkills,
+    credential,
+    ...bot
+  }: Bot): Bot {
+    return bot;
+  }
+  visibleRoster(
+    userId: string,
+    bots: Bot[],
+    lean: boolean,
+    presentations = this.store.presentations.rosterPresentations(bots.map((bot) => bot.id)),
+  ) {
+    return bots
+      .map((bot) => this.decorate(lean ? this.lean(bot) : bot, userId, presentations.get(bot.id)))
+      .filter((bot) => visible(bot, userId));
   }
   /** The roster this person may see, lean or with each assistant's writable configuration. */
   async rosterFor(userId: string, bots: Bot[], lean: boolean) {
     const ids = new Set(bots.map((bot) => bot.id));
     for (const id of this.details.keys()) if (!ids.has(id)) this.details.delete(id);
     const reads = this.store.notifications.chatReads(userId);
-    const rows = bots
-      .map((bot) => this.decorate(bot, userId))
-      .filter((bot) => visible(bot, userId))
-      .map((bot) => withUnread(bot, reads.get(bot.id)));
-    if (lean) return this.lean(rows);
+    const presentations = this.store.presentations.rosterPresentations([...ids]);
+    const rows = this.visibleRoster(userId, bots, lean, presentations).map((bot) =>
+      withUnread(bot, reads.get(bot.id)),
+    );
+    const readDetail = this.runtime.botDetail?.bind(this.runtime);
+    if (lean || !readDetail) return rows;
     // Build 5 and cached bundles initialize writable settings from these rows.
     // Missing configuration is unsafe for those clients, so full remains the default.
     const detailed = await Promise.all(
       rows.map(async (bot) => {
-        if (!this.runtime.botDetail) return bot;
         try {
-          const detail = this.decorate(this.remember(await this.runtime.botDetail(bot.id)), userId);
+          const value = this.remember(await readDetail(bot.id));
+          const detail = this.decorate(value, userId, presentations.get(value.id));
           // The runtime's detail does not name itself; the roster row does.
           const { harness, capabilities } = bot;
           return withUnread(
@@ -119,7 +134,7 @@ export class BotDirectory {
           const cached = this.details.get(bot.id);
           return {
             ...(cached ? this.redactCredential(cached, userId) : undefined),
-            ...this.lean([bot])[0],
+            ...this.lean(bot),
           };
         }
       }),
@@ -178,7 +193,7 @@ export function installBotRoutes(
     },
   );
   apiRoute(app, "GET /bots", {}, async (req) => {
-    const bots = await runtime.listBots().then((listed) => withBotCapabilities(runtime, listed));
+    const bots = await readRoster(runtime);
     return directory.rosterFor(
       signedIn(req).id,
       bots,

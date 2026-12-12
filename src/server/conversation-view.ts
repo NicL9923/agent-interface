@@ -15,18 +15,14 @@ export function shownMessages(
   redact: Redaction,
   messages: Message[],
 ): Message[] {
-  return messages
-    .map((message) => {
-      // Attribution augments the runtime's canonical history, never stores a transcript.
-      const attribution =
-        store.submissions.submissionForMessage(botId, message.id) ??
-        store.submissions.submission(message.id);
-      const user = attribution ? store.accounts.getUser(attribution.input.senderId) : undefined;
-      return user
-        ? { ...message, origin: undefined, sender: { id: user.id, name: user.name } }
-        : message;
-    })
-    .map(redact.message);
+  const senders = store.submissions.messageSenders(
+    botId,
+    messages.map((message) => message.id),
+  );
+  return messages.map((message) => {
+    const sender = senders.get(message.id);
+    return redact.message(sender ? { ...message, origin: undefined, sender } : message);
+  });
 }
 
 /**

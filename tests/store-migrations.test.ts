@@ -269,6 +269,11 @@ describe("rollback to the previous release", () => {
           // The previous release never writes either native routine table.
           expect(added.tableName, added.name).toBe(nativeTable);
           expect(oldTables.has(nativeTable), added.name).toBe(false);
+        } else if (added.name === "transcript_files") {
+          // Older writers maintain this non-unique index through the existing files column.
+          expect(added.sql.replace(/\s+/g, " ")).toBe(
+            "CREATE INDEX transcript_files ON transcript_messages(bot_id,seq) WHERE files_json IS NOT NULL",
+          );
         } else {
           // SQLite maintains plain, non-unique indexes transparently after rollback.
           expect(added.sql, added.name).toMatch(/^CREATE INDEX [a-z_]+ ON [a-z_]+\([a-z_, ]+\)$/);

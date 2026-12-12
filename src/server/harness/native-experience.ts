@@ -30,6 +30,31 @@ import type { Store } from "../store.js";
 
 const MAX_PREVIEW_RUNS = 5;
 
+export function searchNativeTranscripts(
+  store: Store,
+  bots: readonly Pick<ManagedBotRecord, "id" | "name">[],
+  query: string,
+  before?: { time: string; bot: string; seq: number },
+): SearchHit[] {
+  const names = new Map(bots.map((bot) => [bot.id, bot.name]));
+  const hits = store.transcripts.search([...names.keys()], query, {
+    limit: SEARCH_PAGE_SIZE + 1,
+    chronological: true,
+    before,
+    highlight: false,
+  });
+  return hits.map((hit) => ({
+    botId: hit.botId,
+    botName: names.get(hit.botId)!,
+    sessionId: hit.botId,
+    title: names.get(hit.botId)!,
+    snippet: store.secrets.redactForBot(hit.botId, hit.snippet),
+    messageId: hit.messageId,
+    seq: hit.seq,
+    ...(hit.createdAt ? { updatedAt: hit.createdAt } : {}),
+  }));
+}
+
 const publicMessage = ({
   seq: _seq,
   updatedAt: _updatedAt,
@@ -203,22 +228,8 @@ export function createNativeExperienceHandler({
       }
 
       case "search": {
-        const hits = store.transcripts.search([bot.id], input.query, {
-          limit: SEARCH_PAGE_SIZE + 1,
-          chronological: true,
-          before: input.before,
-          highlight: false,
-        });
-        const results: SearchHit[] = hits.map((hit) => ({
-          botId: bot.id,
-          botName: bot.name,
-          sessionId: bot.id,
-          title: bot.name,
-          snippet: store.secrets.redactForBot(bot.id, hit.snippet),
-          messageId: hit.messageId,
-          seq: hit.seq,
-          ...(hit.createdAt ? { updatedAt: hit.createdAt } : {}),
-        }));
+        const before = input.before && { ...input.before, bot: bot.id };
+        const results = searchNativeTranscripts(store, [bot], input.query, before);
         return results as ExperienceResult<R["operation"]>;
       }
 

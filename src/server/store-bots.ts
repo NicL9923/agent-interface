@@ -39,6 +39,10 @@ type BotRow = Omit<
   enabledMcpServers: string;
   archivedAt: number | null;
 };
+export type RosterBot = Pick<
+  ManagedBotRecord,
+  "id" | "name" | "description" | "harness" | "model" | "provider" | "ownerId" | "shared"
+>;
 type CredentialRow = Omit<
   CredentialRecord,
   | (typeof optionalCredentialFields)[number]
@@ -111,6 +115,17 @@ export class ManagedBotRepository {
         .prepare(`SELECT ${botColumns} FROM managed_bots ORDER BY created_at,id`)
         .all() as BotRow[]
     ).map(readBot);
+  }
+
+  /** The runtime snapshot needs neither instruction text nor the JSON configuration arrays. */
+  listRosterBots(): RosterBot[] {
+    const rows = this.db
+      .prepare(
+        `SELECT id,name,description,harness,model,provider,owner_id AS ownerId,shared
+         FROM managed_bots WHERE archived_at IS NULL ORDER BY created_at,id`,
+      )
+      .all() as (Omit<RosterBot, "shared"> & { shared: number })[];
+    return rows.map((row) => ({ ...row, shared: row.shared === 1 }));
   }
 
   getManagedBot(id: string): ManagedBotRecord | undefined {

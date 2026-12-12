@@ -603,13 +603,31 @@ export class NativeRoutineRepository {
     );
   }
 
-  listRuns(routineId: string): NativeRoutineRun[] {
-    return (
-      this.db
-        .prepare(`SELECT ${runColumns} FROM native_routine_runs WHERE routine_id=?
-      ORDER BY started_at DESC,rowid DESC`)
-        .all(routineId) as RunRow[]
-    ).map(readRun);
+  getRun(botId: string, routineId: string, runId: string): NativeRoutineRun | undefined {
+    const row = this.db
+      .prepare(
+        `SELECT ${runColumns} FROM native_routine_runs WHERE id=? AND routine_id=? AND bot_id=?`,
+      )
+      .get(runId, routineId, botId) as RunRow | undefined;
+    return row && readRun(row);
+  }
+
+  contextOutput(botId: string, routineId: string): string | undefined {
+    // Empty and in-progress runs count toward the three-run lookback.
+    const rows = this.db
+      .prepare(`SELECT output_text AS outputText FROM native_routine_runs
+        WHERE routine_id=? AND bot_id=? ORDER BY started_at DESC,rowid DESC LIMIT 3`)
+      .all(routineId, botId) as { outputText: string | null }[];
+    return rows.find((row) => row.outputText?.trim())?.outputText ?? undefined;
+  }
+
+  listRuns(routineId: string, sinceMs?: number): NativeRoutineRun[] {
+    const statement = this.db.prepare(`SELECT ${runColumns} FROM native_routine_runs
+      WHERE routine_id=?${sinceMs === undefined ? "" : " AND started_at>=?"}
+      ORDER BY started_at DESC,rowid DESC`);
+    const rows =
+      sinceMs === undefined ? statement.all(routineId) : statement.all(routineId, sinceMs);
+    return (rows as RunRow[]).map(readRun);
   }
 
   forgetBot(botId: string): void {

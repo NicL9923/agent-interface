@@ -4,6 +4,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Store, schemaVersion } from "../src/server/store.js";
+import { readConversationHistory } from "../src/server/harness/conversation-history.js";
 import type { TranscriptMessageInput } from "../src/server/store-transcripts.js";
 import type { Message } from "../src/shared/types.js";
 
@@ -85,6 +86,72 @@ describe("transcript repository", () => {
       /USING INDEX sqlite_autoindex_transcript_messages_\d+ \(bot_id=\? AND seq<\?\)/,
     );
     expect(plan).not.toContain("TEMP B-TREE");
+  });
+
+  it("seeks earlier attachments in a sparse index, excluding the boundary and other bots", () => {
+    const store = open();
+    const files = [{ id: "f", name: "gate.pdf", mime: "application/pdf" }];
+    store.transcripts.appendMessages(
+      bot,
+      [
+        message("first", { files }),
+        message("empty", { files: [] }),
+        message("plain"),
+        message("second", { files }),
+        message("boundary", { files }),
+      ],
+      runtime,
+    );
+    store.transcripts.appendMessages(otherBot, [message("private", { files })], runtime);
+    const prepare = vi.spyOn(store.db, "prepare");
+    expect(ids(store.transcripts.listFilesBeforeSeq(bot, 5))).toEqual(["first", "second"]);
+    const sql = prepare.mock.calls[0][0];
+    const plan = store.db
+      .prepare("EXPLAIN QUERY PLAN " + sql)
+      .all(bot, 5)
+      .map(({ detail }) => detail)
+      .join("\n");
+    expect(plan).toContain("USING INDEX transcript_files");
+    expect(plan).not.toContain("TEMP B-TREE");
+  });
+
+  it("reads only the requested turn across gaps, ignoring steering and unrelated payloads", () => {
+    const store = open();
+    const rows = [
+      message("welcome"),
+      message("old", { role: "user" }),
+      message("old-reply"),
+      message("prompt", { role: "user", steered: false }),
+      message("removed"),
+      message("steer", { role: "user", steered: true }),
+      message("reply"),
+      message("next", { role: "user" }),
+      message("last"),
+    ];
+    store.transcripts.appendMessages(bot, rows, runtime);
+    store.transcripts.deleteMessage(bot, "removed");
+    const read = (window: { start?: string; before?: string; turns?: number }) =>
+      readConversationHistory(store, bot, { window });
+    expect(ids(read({ start: "next" }).messages)).toEqual(["next", "last"]);
+    expect(ids(read({ start: "next", turns: 1 }).messages)).toEqual([
+      "prompt",
+      "steer",
+      "reply",
+      "next",
+      "last",
+    ]);
+    expect(read({ before: "welcome" })).toMatchObject({ messages: [], window: { earlier: 0 } });
+    for (const window of [{ start: "missing", turns: 0 }, { before: "missing" }]) {
+      const page = read(window);
+      expect(ids(page.messages)).toEqual(ids(rows).filter((id) => id !== "removed"));
+      expect(page.window).toEqual({ earlier: 0, context: [] });
+    }
+    store.db.exec(
+      "UPDATE transcript_messages SET origin_json='broken' WHERE message_id='old-reply'",
+    );
+    const page = read({ before: "next", turns: 1 });
+    expect(ids(page.messages)).toEqual(["prompt", "steer", "reply"]);
+    expect(page.window).toEqual({ earlier: 3, context: [], before: "next" });
   });
 
   it("keeps sequence and update time on retry, changes payload in place and counts each new ID once", () => {

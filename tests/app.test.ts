@@ -133,6 +133,65 @@ describe("default roster detail fallback", () => {
     enabledSkills: undefined,
     enabledMcpServers: undefined,
   });
+  it("batches lean roster presentation and keeps each viewer's sharing fresh across a cached snapshot", async () => {
+    const { runtime } = runtimeDouble();
+    const avatar: Avatar = {
+      mode: "geometric",
+      shape: "fox",
+      color: "#FF9800",
+      eyes: "round",
+      accessory: "none",
+    };
+    const bots: Bot[] = [
+      { ...row("voice-only"), voice: "echo" },
+      { ...row("mine"), avatar, voice: "ash" },
+      { ...row("theirs"), shared: false, ownerId: "another" },
+      row("private"),
+    ];
+    const list = vi.fn(async () => bots);
+    runtime.listBots = list;
+    runtime.botDetail = vi.fn(async (id) => ({ ...row(id), ...configuration }));
+    const { app, store } = await createApp(config(), runtime, { background: false });
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const headers = await login(app);
+      const ownerId = store.accounts.users()[0].id;
+      store.presentations.saveVoice("voice-only", "coral");
+      store.presentations.savePresentation("mine", { shared: false, ownerId });
+      store.presentations.savePresentation("private", { shared: false, ownerId: "another" });
+      store.personalState.savePreferences(ownerId, {
+        ...store.personalState.preferences(ownerId),
+        favorites: ["mine", "private", "voice-only"],
+        followBots: ["private", "mine"],
+      });
+      const prepare = vi.spyOn(store.db, "prepare");
+      const read = async (url: string) => (await app.inject({ url, headers })).json();
+      const lean = await read("/api/bootstrap?roster=lean");
+      expect(lean.bots).toMatchObject([
+        { id: "voice-only", voice: "coral" },
+        { id: "mine", shared: false, ownerId, avatar, voice: "ash" },
+      ]);
+      expect(lean.preferences).toMatchObject({
+        favorites: ["mine", "voice-only"],
+        followBots: ["mine"],
+      });
+      expect(
+        prepare.mock.calls.filter(([sql]) => /bot_presentation|bot_voices/.test(sql)).length,
+      ).toBeLessThanOrEqual(2);
+      prepare.mockRestore();
+      expect(runtime.botDetail).not.toHaveBeenCalled();
+      expect(list).toHaveBeenCalledWith({ lean: true });
+      store.presentations.savePresentation("mine", { shared: false, ownerId: "another" });
+      store.presentations.saveVoice("voice-only", "sage");
+      const full = await read("/api/bootstrap");
+      expect(full.bots).toMatchObject([{ id: "voice-only", voice: "sage", ...configuration }]);
+      expect(list).toHaveBeenCalledOnce();
+      expect(runtime.botDetail).toHaveBeenCalledExactlyOnceWith("voice-only");
+    } finally {
+      vi.useRealTimers();
+      await app.close();
+    }
+  });
   for (const url of ["/api/bootstrap", "/api/bots"]) {
     const botsFrom = (response: { json<T>(): T }): Bot[] =>
       url === "/api/bootstrap" ? response.json<{ bots: Bot[] }>().bots : response.json<Bot[]>();

@@ -297,6 +297,24 @@ export class MemorySkillsRepository {
       .get(id) as EntryRow | undefined;
     return row && entryFromRow(row);
   }
+  /** Configuration needs active slugs in display order, without any skill bodies. */
+  activeSkillSlugsByBot(botIds: string[]) {
+    const slugs = new Map<string, string[]>();
+    if (!botIds.length) return slugs;
+    const rows = this.db
+      .prepare(
+        `SELECT bot_id AS botId,slug FROM bot_skills
+         WHERE bot_id IN (SELECT value FROM json_each(?)) AND status='active'
+         ORDER BY bot_id,slug`,
+      )
+      .all(JSON.stringify(botIds)) as { botId: string; slug: string }[];
+    for (const { botId, slug } of rows) {
+      const active = slugs.get(botId);
+      if (active) active.push(slug);
+      else slugs.set(botId, [slug]);
+    }
+    return slugs;
+  }
   listSkills(botId: string, status?: LearningItemStatus): Skill[] {
     const rows = (
       status
@@ -764,12 +782,15 @@ export class MemorySkillsRepository {
       )
       .run(now, actor, row.id);
   }
-  private syncManagedBotSkills(botId: string) {
-    const active = (
+  activeSkillSlugs(botId: string) {
+    return (
       this.db
         .prepare("SELECT slug FROM bot_skills WHERE bot_id=? AND status='active' ORDER BY slug")
         .all(botId) as { slug: string }[]
     ).map((row) => row.slug);
+  }
+  private syncManagedBotSkills(botId: string) {
+    const active = this.activeSkillSlugs(botId);
     this.db
       .prepare("UPDATE managed_bots SET enabled_skills=? WHERE id=?")
       .run(JSON.stringify(active), botId);

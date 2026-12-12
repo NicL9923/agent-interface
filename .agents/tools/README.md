@@ -1,5 +1,6 @@
 # Repository tools
 
+- `pnpm exec tsx .agents/tools/read-performance.mjs` measures chat, search, roster, routine and streaming costs with synthetic data in an in-memory store.
 - `node .agents/tools/avatar-shapes.mjs [--check] [--sheet OUT.html]`: builds `src/components/avatar-shape-art.ts` from `.agents/tools/avatar-shapes/` (requires `paper@0.12.18`). See [docs/AvatarShapes.md](../../docs/AvatarShapes.md).
 - `node .agents/tools/season-tint.mjs [--write]`: prints or writes seasonal theme accents into `src/motion.css` at each base token's WCAG luminance; verified by `tests/css-guards.test.ts`.
 - `node .agents/tools/backup-app.mjs APP_DATABASE BACKUP_DIRECTORY`: takes an integrity-checked online SQLite backup (including WAL), retains 14 copies, and cleans stale `.partial` files. See [docs/Hosting.md](../../docs/Hosting.md).

@@ -386,6 +386,38 @@ it("narrows a search to one visible assistant and refuses a hidden or unknown on
   expect(s.experienceRequest).toHaveBeenCalledTimes(1);
 });
 
+it("isolates failing assistants when a scoped search fails and keeps routine matches", async () => {
+  const s = await setup();
+  const bots = await s.runtime.listBots();
+  s.runtime.listBots = async () => [...bots, botFixture({ id: "second", name: "Second" })];
+  const search = vi.fn(async () => {
+    throw Error("batch unavailable");
+  });
+  s.runtime.searchTranscripts = search;
+  s.experienceRequest.mockImplementation(
+    experienceRequester({
+      search: ({ profile }) => {
+        if (profile !== "shared") throw Error("offline");
+        return [
+          {
+            botId: profile,
+            botName: "Shared",
+            sessionId: profile,
+            title: "Dinners",
+            snippet: "menu",
+          },
+        ];
+      },
+    }),
+  );
+  const response = await s.app.inject({ url: "/api/search?q=dinners", headers: s.headers });
+  expect(search).toHaveBeenCalledExactlyOnceWith(["shared", "second"], "dinners", undefined);
+  expect(response.json()).toMatchObject({
+    unavailableBots: ["second"],
+    hits: [{ sessionId: "shared" }, { sessionId: "routine:routine:output" }],
+  });
+});
+
 it("orders replies and routine outputs together across assistants and reports a scheduler outage", async () => {
   const s = await setup();
   s.runtime.listBots = async () => [botFixture(), botFixture({ id: "second", name: "Second" })];

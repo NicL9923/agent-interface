@@ -818,6 +818,13 @@ it("keeps the server responses the iOS app decodes in sync with the committed co
           return target.conversation(botId, options);
         };
       }
+      if (prop === "searchTranscripts") {
+        return async (...args: Parameters<typeof target.searchTranscripts>) => {
+          // The batch fails first. The single-assistant retry below identifies the offline bot.
+          if (simulateArchiveOffline && args[0].includes("archive")) throw archiveOffline();
+          return target.searchTranscripts(...args);
+        };
+      }
       if (prop === "experienceRequest") {
         return async (input: Parameters<NonNullable<Runtime["experienceRequest"]>>[0]) => {
           if (

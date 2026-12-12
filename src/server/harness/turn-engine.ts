@@ -14,6 +14,7 @@ import type {
   SubmissionReceipt,
   ToolCall,
 } from "../../shared/types.js";
+import { LiveTools } from "../live-tools.js";
 import type { Store } from "../store.js";
 import {
   materializeMcpServers,
@@ -75,12 +76,13 @@ export type ActiveTurn = {
   handoffDepth: number;
   rawText: string;
   rawReasoning: string;
+  redactStream?: (rawText: string) => string;
   progressSeq: number;
   emittedProgressPrefix: string;
   lastProgress?: { id: string; rawText: string };
   usage: TurnUsageAccumulator;
   usageFlushed: boolean;
-  tools: Map<string, ToolCall>;
+  tools: LiveTools;
   artifacts: Map<string, FileRef>;
   unattachedArtifacts: Set<string>;
   questions: Map<string, PendingQuestion>;
@@ -194,7 +196,7 @@ export function createTurnEngine({
     runId.startsWith(eventPrefix) ? runId : `${eventPrefix}${runId}`;
   const active = (botId: string) => coordinator.active(botId);
 
-  function activity(bot: ManagedBotRecord): Activity {
+  function activity(bot: Pick<ManagedBotRecord, "id" | "harness">): Activity {
     const current = active(bot.id);
     if (current) return { ...current.activity };
     if (isClosed() || !launchPolicy.driverFor(bot)) return { state: "disconnected" };
@@ -316,6 +318,7 @@ export function createTurnEngine({
   function finish(turn: ActiveTurn, kind: Outcome, reason?: string, crashed = false) {
     const botId = turn.bot.id;
     if (active(botId) !== turn) return;
+    turn.redactStream = undefined;
     // Flush held-back trailing non-secret text only on normal completion; interrupted or failed turns
     // keep withheld trailing prefixes out of the transcript so a cut-off secret prefix is never saved.
     turn.reply.text =
@@ -586,12 +589,13 @@ export function createTurnEngine({
       case "text.delta":
       case "reasoning.delta": {
         // Keep raw accumulation private and hold back trailing prefixes of known secrets before publishing over SSE.
+        turn.redactStream ??= store.secrets.streamRedactor(botId);
         if (event.type === "text.delta") {
           turn.rawText += event.delta;
-          turn.reply.text = store.secrets.redactStreamForBot(botId, turn.rawText);
+          turn.reply.text = turn.redactStream(turn.rawText);
         } else {
           turn.rawReasoning += event.delta;
-          turn.reply.reasoning = store.secrets.redactStreamForBot(botId, turn.rawReasoning);
+          turn.reply.reasoning = turn.redactStream(turn.rawReasoning);
         }
         if (!turn.questions.size && !nativeVault.hasPending(botId)) turn.activity.state = "working";
         changed(botId, "inflight");
@@ -616,7 +620,7 @@ export function createTurnEngine({
           turn.rawText = "";
           turn.reply.text = "";
         }
-        turn.tools.set(event.callId, {
+        turn.tools.set({
           id: event.callId,
           name: event.name,
           arguments: event.arguments !== undefined ? redactText(botId, event.arguments) : undefined,
@@ -637,7 +641,7 @@ export function createTurnEngine({
           error: event.error !== undefined ? redactText(botId, event.error) : undefined,
           completedAt: nowIso(),
         };
-        turn.tools.set(event.callId, tool);
+        turn.tools.set(tool);
         const matchedFiles: FileRef[] = [];
         if (turn.unattachedArtifacts.size) {
           const output = event.output ?? tool.result ?? "";
@@ -874,7 +878,7 @@ export function createTurnEngine({
       usage: createTurnUsage(),
       usageFlushed: false,
       activity: { state: "thinking", runId, updatedAt: startedAt },
-      tools: new Map(),
+      tools: new LiveTools(),
       artifacts: new Map(),
       unattachedArtifacts: new Set(),
       questions: new Map(),
@@ -1145,7 +1149,7 @@ export function createTurnEngine({
         botId,
         message: { ...current.reply },
         activity: { ...current.activity },
-        toolCalls: [...current.tools.values()],
+        toolCalls: current.tools.snapshot(),
       }
     );
   }

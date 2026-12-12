@@ -38,15 +38,26 @@ export function useRoutineRuns({
   const saved = useSavedMessages(messages);
   const lastSaved = saved?.at(-1)?.id;
   const [running, setRunning] = useState(false);
-  const page = useResource(enabled ? routeUrl("GET /bots/:botId/routine-runs", { botId }) : null, {
-    load: (_, signal) => request("GET /bots/:botId/routine-runs", { params: { botId }, signal }),
+  const { oldest, query, path } = useMemo(() => {
+    const oldest = complete ? undefined : saved?.find((message) => message.createdAt)?.createdAt;
+    const query = complete ? undefined : { since: oldest };
+    // Wait for a dated saved row before making a partial read. The URL also identifies the
+    // window to useResource, so paging back cancels a pending read for the previous window.
+    const path =
+      enabled && saved && (complete || (oldest && Number.isFinite(Date.parse(oldest))))
+        ? routeUrl("GET /bots/:botId/routine-runs", { botId }, query)
+        : null;
+    return { oldest, query, path };
+  }, [botId, complete, enabled, saved]);
+  const page = useResource(path, {
+    load: (_, signal) =>
+      request("GET /bots/:botId/routine-runs", { params: { botId }, query, signal }),
     onData: (value) => setRunning(value.runs.some((run) => run.status === "running")),
     wake: true,
     deps: [lastSaved],
     // While a run is going, a quicker reread shows it finish.
     pollMs: running ? RUNS_RUNNING_POLL_MS : RUNS_POLL_MS,
   });
-  const oldest = saved?.find((message) => message.createdAt)?.createdAt;
   const hidden = hiddenRoutines.join("\n");
   return useMemo(() => {
     if (!saved || !page.data) return [];

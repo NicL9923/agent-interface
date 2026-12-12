@@ -467,6 +467,62 @@ describe("WildBots loopback MCP", () => {
 });
 
 describe("WildBots mini-vault", () => {
+  it("tracks scoped replacements, deletions, sharing, and owner changes within a stream", () => {
+    const stream = secrets.streamRedactor(personal.botId);
+    const own = botScope(personal.botId);
+    const input = 'alice-key bob-key shared-key bot-key "new-key"!';
+    expect(stream(input)).toBe(input);
+    secrets.setSecret(ownerScope("alice"), "key", "alice-key", "alice");
+    secrets.setSecret(ownerScope("bob"), "key", "bob-key", "bob");
+    const row = secrets.setSecret(household, "key", "shared-key", "alice");
+    secrets.setSecret(
+      own,
+      "mcp:site",
+      JSON.stringify({ oauth: { accessToken: "bot-key" } }),
+      "alice",
+    );
+    expect(stream(input)).toBe('[REDACTED] bob-key [REDACTED] [REDACTED] "new-key"!');
+    register(personal, { ownerId: "bob" });
+    expect(stream(input)).toBe('alice-key [REDACTED] [REDACTED] [REDACTED] "new-key"!');
+    register(personal, { shared: true });
+    store.secrets.setSecret(
+      own,
+      "mcp:site",
+      JSON.stringify({ oauth: { refreshToken: '"new-key"' } }),
+      "alice",
+    );
+    expect(stream(input)).toBe("alice-key bob-key [REDACTED] bot-key [REDACTED]!");
+    expect(stream(JSON.stringify([input]))).toBe(
+      '["alice-key bob-key [REDACTED] bot-key [REDACTED]!"]',
+    );
+    secrets.deleteSecretById(row.id, [household]);
+    expect(stream(input)).toBe("alice-key bob-key shared-key bot-key [REDACTED]!");
+    secrets.deleteSecret(own, "mcp:site");
+    expect(stream(input)).toBe(input);
+  });
+
+  it("never keeps rolled-back literals and picks up commits from another store", () => {
+    const peer = new Store(join(directory, "app.sqlite"));
+    try {
+      const stream = secrets.streamRedactor(personal.botId);
+      secrets.setSecret(household, "key", "original", "alice");
+      const input = "original temporary replacement!";
+      expect(stream(input)).toBe("[REDACTED] temporary replacement!");
+      expect(() =>
+        store.transaction(() => {
+          secrets.setSecret(household, "key", "temporary", "alice");
+          expect(stream(input)).toBe("original [REDACTED] replacement!");
+          throw new Error("rollback");
+        }),
+      ).toThrow("rollback");
+      expect(stream(input)).toBe("[REDACTED] temporary replacement!");
+      peer.secrets.setSecret(household, "key", "replacement", "alice");
+      expect(stream(input)).toBe("original temporary [REDACTED]!");
+    } finally {
+      peer.close();
+    }
+  });
+
   it("stores AES-GCM ciphertext with a persistent local key and authenticates scope, name, and data", async () => {
     const value = "synthetic.*credential";
     const scope = botScope(personal.botId);
@@ -583,7 +639,14 @@ describe("WildBots mini-vault", () => {
       },
     });
     repository.setSecret(household, "local", "local-value", "alice");
+    const stream = repository.streamRedactor(personal.botId);
+    expect(stream("used remote-value!")).toBe("used remote-value!");
     expect(await repository.getSecret(personal, "remote")).toBe("remote-value");
+    expect(stream("used remote-val")).toBe("used ");
+    expect(stream("used remote-value!")).toBe("used [REDACTED]!");
+    expect(repository.streamRedactor(shared.botId)("used remote-value!")).toBe(
+      "used remote-value!",
+    );
     expect(scopes.splice(0)).toEqual([botScope(personal.botId), ownerScope("alice")]);
     expect(await repository.getSecret(personal, "local")).toBe("local-value");
     expect(scopes.splice(0)).toEqual([botScope(personal.botId), ownerScope("alice")]);

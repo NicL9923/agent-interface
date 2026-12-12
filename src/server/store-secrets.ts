@@ -469,6 +469,36 @@ export class SecretRepository {
     return this.redactWithRanges(text, this.secretLiteralsForBot(botId), false);
   }
 
+  /** One active turn owns one set of plaintext literals, shared by its text and reasoning. */
+  streamRedactor(botId: string): (rawText: string) => string {
+    // total_changes covers this connection, including ownership changes, retention deletes and
+    // writes through other repositories. data_version covers commits from other connections.
+    // Read both before loading literals so a concurrent write can only cause an extra refresh.
+    const version = this.db.prepare(
+      "SELECT total_changes() AS writes, data_version AS external FROM pragma_data_version",
+    );
+    let cached:
+      | { writes: number; external: number; returned: number; literals: string[] }
+      | undefined;
+    return (rawText) => {
+      if (!rawText) return rawText;
+      // Never retain a snapshot of uncommitted secrets. A rollback need not advance either counter.
+      if (this.db.isTransaction) return this.redactStreamForBot(botId, rawText);
+      const { writes, external } = version.get() as { writes: number; external: number };
+      // The set is append-only, including values obtained from Headnet without a SQLite write.
+      const returned = this.returnedValues.get(botId)?.size ?? 0;
+      if (
+        !cached ||
+        cached.writes !== writes ||
+        cached.external !== external ||
+        cached.returned !== returned
+      ) {
+        cached = { writes, external, returned, literals: this.secretLiteralsForBot(botId) };
+      }
+      return this.redactWithRanges(rawText, cached.literals, true);
+    };
+  }
+
   /**
    * Redacts a live streaming buffer against the raw text and holds back any trailing suffix
    * that is a strict prefix of a known secret for `botId`. Computing both complete matches and

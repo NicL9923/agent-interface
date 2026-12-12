@@ -240,6 +240,8 @@ const additions = `
     -- SQLite scans the bot's seq range backward for newest-first reads.
     UNIQUE(bot_id,seq)
   );
+  CREATE INDEX IF NOT EXISTS transcript_files ON transcript_messages(bot_id,seq)
+    WHERE files_json IS NOT NULL;
   CREATE TABLE IF NOT EXISTS transcript_sync(
     bot_id TEXT PRIMARY KEY,
     source_runtime TEXT NOT NULL,

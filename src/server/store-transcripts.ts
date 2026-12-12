@@ -254,14 +254,23 @@ export class TranscriptRepository {
     return row?.seq;
   }
 
-  /** Counts messages for `botId` with `seq >= minSeq` and `seq < beforeSeq`. */
-  countInRange(botId: string, minSeq: number, beforeSeq: number): number {
+  /** Count back by prompts, skipping mid-turn steering. Include any leading rows if we run out. */
+  turnStartSeq(botId: string, beforeSeq: number, turns: number): number {
     const row = this.db
       .prepare(
-        "SELECT count(*) AS count FROM transcript_messages WHERE bot_id=? AND seq>=? AND seq<?",
+        `SELECT seq FROM transcript_messages
+         WHERE bot_id=? AND seq<? AND role='user' AND steered IS NOT 1
+         ORDER BY seq DESC LIMIT 1 OFFSET ?`,
       )
-      .get(botId, minSeq, beforeSeq) as { count: number };
-    return row.count;
+      .get(botId, beforeSeq, turns - 1) as { seq: number } | undefined;
+    return row?.seq ?? 0;
+  }
+
+  listRange(botId: string, minSeq: number, beforeSeq: number): TranscriptMessage[] {
+    const rows = this.db
+      .prepare("SELECT * FROM transcript_messages WHERE bot_id=? AND seq>=? AND seq<? ORDER BY seq")
+      .all(botId, minSeq, beforeSeq) as MessageRow[];
+    return rows.map(messageFromRow);
   }
 
   /** Counts messages for `botId` strictly before `beforeSeq`. */
@@ -349,7 +358,7 @@ export class TranscriptRepository {
       offset?: number;
       highlight?: boolean;
       chronological?: boolean;
-      before?: { time: string; seq: number };
+      before?: { time: string; bot: string; seq: number };
     },
   ): TranscriptSearchHit[] {
     if (!Number.isSafeInteger(limit) || limit < 1)
@@ -359,24 +368,29 @@ export class TranscriptRepository {
     const words = query.match(/[\p{L}\p{N}\p{Co}][\p{L}\p{N}\p{Co}\p{M}]*/gu);
     if (!botIds.length || !words) return [];
     const match = words.map((word) => `"${word}"`).join(" ");
-    // App search merges by UTC instant and uses seq to break ties. The
+    // App search breaks UTC ties by assistant, then by its local sequence. The
     // recall tool keeps its original insertion order and offset contract.
-    const time = "coalesce(strftime('%Y-%m-%dT%H:%M:%fZ',m.created_at),'')";
+    // SQLite rounds sub-millisecond fractions. Truncate them like Date.parse in
+    // the route's cursor, preserving the offset for conversion to UTC.
+    const time = `coalesce(strftime('%Y-%m-%dT%H:%M:%fZ',
+      CASE WHEN substr(m.created_at,20,5) GLOB '.[0-9][0-9][0-9][0-9]'
+        THEN substr(m.created_at,1,23)||ltrim(substr(m.created_at,24),'0123456789')
+        ELSE m.created_at END),'')`;
     return this.db
       .prepare(
         `SELECT m.bot_id AS botId, m.message_id AS messageId, m.seq, m.role, m.created_at AS createdAt,
           snippet(transcript_fts, -1, ?, ?, '…', 24) AS snippet
         FROM transcript_fts JOIN transcript_messages m ON m.row_id=transcript_fts.rowid
         WHERE transcript_fts MATCH ? AND m.bot_id IN (SELECT value FROM json_each(?))
-        ${before ? `AND (${time},m.seq)<(?,?)` : ""}
-        ORDER BY ${chronological ? `${time} DESC, m.seq` : "m.row_id"} DESC LIMIT ? OFFSET ?`,
+        ${before ? `AND (${time},m.bot_id,m.seq)<(?,?,?)` : ""}
+        ORDER BY ${chronological ? `${time} DESC, m.bot_id DESC, m.seq` : "m.row_id"} DESC LIMIT ? OFFSET ?`,
       )
       .all(
         highlight ? "[" : "",
         highlight ? "]" : "",
         match,
         JSON.stringify(botIds),
-        ...(before ? [before.time, before.seq] : []),
+        ...(before ? [before.time, before.bot, before.seq] : []),
         limit,
         offset,
       ) as TranscriptSearchHit[];

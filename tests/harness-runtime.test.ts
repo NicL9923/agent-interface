@@ -213,6 +213,38 @@ function nextSession(driver: FakeDriver, turnId: string | undefined) {
 }
 
 describe("native harness runtime", () => {
+  it("shares one vault read across text and reasoning deltas until a secret changes", async () => {
+    const { runtime, store, planner, codex } = await setup();
+    const scope = { kind: "bot" as const, id: planner.id };
+    store.secrets.setSecret(scope, "short", "shared-prefix", "sam");
+    store.secrets.setSecret(scope, "long", "shared-prefix-and-tail", "sam");
+    const { runId } = await runtime.submit(submission(planner.id, "secret-stream"));
+    const session = await nextSession(codex, runId);
+    const emit = (type: "text.delta" | "reasoning.delta", delta: string) =>
+      session.emit({ type, turnId: runId!, delta });
+    emit("text.delta", "Answer shared-prefix-and");
+    expect(runtime.inflight(planner.id)?.message.text).toBe("Answer ");
+    const prepare = vi.spyOn(store.db, "prepare");
+    emit("reasoning.delta", "Check shared-prefix");
+    expect(runtime.inflight(planner.id)?.message.reasoning).toBe("Check ");
+    emit("text.delta", "-tail.");
+    emit("reasoning.delta", "-and-tail.");
+    expect(runtime.inflight(planner.id)?.message).toMatchObject({
+      text: "Answer [REDACTED].",
+      reasoning: "Check [REDACTED].",
+    });
+    const vaultReads = prepare.mock.calls.filter(([sql]) => sql.includes("FROM bot_secrets"));
+    prepare.mockRestore();
+    expect(vaultReads).toHaveLength(0);
+
+    store.secrets.setSecret(scope, "login:site", JSON.stringify({ password: "just-added" }), "sam");
+    emit("text.delta", " just-add");
+    expect(runtime.inflight(planner.id)?.message.text).toBe("Answer [REDACTED]. ");
+    emit("text.delta", "ed!");
+    expect(runtime.inflight(planner.id)?.message.text).toBe("Answer [REDACTED]. [REDACTED]!");
+    session.emit({ type: "turn.completed", turnId: runId! });
+  });
+
   it("streams text, reasoning, and tools through watchers and persists the reply", async () => {
     const { runtime, store, planner, codex } = await setup();
     const notices: (string | undefined)[] = [];
@@ -225,13 +257,21 @@ describe("native harness runtime", () => {
     session.emit({ type: "reasoning.delta", turnId, delta: "Considering scope" });
     session.emit({ type: "text.delta", turnId, delta: "Checking scope." });
     session.emit({ type: "tool.started", turnId, callId: "call", name: "read", arguments: "{}" });
+    const running = runtime.inflight(planner.id)!.toolCalls;
+    expect(runtime.turn(planner.id)!.toolCalls).toBe(running);
+    expect(Object.isFrozen(running)).toBe(true);
+    expect(Object.isFrozen(running[0])).toBe(true);
     expect(runtime.inflight(planner.id)).toMatchObject({
       message: { runId: turnId, reasoning: "Considering scope", text: "" },
       activity: { state: "working", runId: turnId },
       toolCalls: [{ id: "call", arguments: "{}", status: "running" }],
     });
     session.emit({ type: "tool.completed", turnId, callId: "call", name: "read", output: "scope" });
+    const completed = runtime.turn(planner.id)!.toolCalls;
+    expect(completed).toMatchObject([{ status: "completed", result: "scope" }]);
+    expect(running[0].status).toBe("running");
     session.emit({ type: "text.delta", turnId, delta: "Here is the plan." });
+    expect(runtime.inflight(planner.id)!.toolCalls).toBe(completed);
     expect(runtime.turn(planner.id)).toMatchObject({
       turn: {
         after: null,
@@ -700,6 +740,49 @@ describe("native harness runtime", () => {
     expect(codex.opened[0].session.closed).toBe(true);
     expect(codex.opened[0].session.turns).toEqual([]);
     expect(await runtime.lookupSubmission(sent.requestId)).toMatchObject({ status: "interrupted" });
+  });
+
+  it("reads the roster once, skips lean configuration and excludes invalid, archived and deleting bots", async () => {
+    const { runtime, store, planner, writer } = await setup();
+    const bot = store.managedBots.getManagedBot(planner.id)!;
+    store.managedBots.upsertManagedBot({ ...bot, id: "../invalid" });
+    store.managedBots.upsertManagedBot({ ...bot, id: "old", archivedAt: 1 });
+    for (const slug of ["zulu", "alpha", "retired"]) {
+      const proposal = store.memory.proposeSkillEdit(
+        planner.id,
+        { op: "create", slug, title: slug, description: "An example", body: "Details" },
+        { origin: "learning", reason: "imported" },
+      );
+      if (proposal.status === "pending")
+        store.memory.approveSkillProposal(planner.id, proposal.revision.id, "user:test");
+    }
+    await runtime.setSkills(planner.id, ["zulu", "alpha"]);
+    const prepare = vi.spyOn(store.db, "prepare");
+    const lean = await runtime.listBots({ lean: true });
+    expect(lean.map(({ id }) => id)).toEqual([planner.id, writer.id]);
+    expect(lean[0]).toMatchObject({ ownerId: "sam", shared: false, model: planner.model });
+    expect(lean[0]).not.toHaveProperty("instructions");
+    expect(lean[0]).not.toHaveProperty("enabledSkills");
+    const registryReads = () =>
+      prepare.mock.calls.map(([sql]) => sql).filter((sql) => /managed_bots|bot_skills/.test(sql));
+    expect(registryReads()).toHaveLength(1);
+    expect(registryReads()[0]).not.toMatch(/instructions|enabled_|bot_skills/);
+    prepare.mockClear();
+    const full = await runtime.listBots();
+    expect(full).toMatchObject([
+      { id: planner.id, instructions: botInput.instructions, enabledSkills: ["alpha", "zulu"] },
+      { id: writer.id, enabledSkills: [] },
+    ]);
+    expect(registryReads()).toHaveLength(2);
+    expect(registryReads().join(" ")).not.toContain("body_markdown");
+    prepare.mockRestore();
+    expect(await runtime.botDetail(planner.id)).toMatchObject({
+      instructions: botInput.instructions,
+      enabledSkills: ["alpha", "zulu"],
+    });
+    const deleting = runtime.deleteBot(writer.id);
+    expect((await runtime.listBots({ lean: true })).map(({ id }) => id)).toEqual([planner.id]);
+    await deleting;
   });
 
   it("keeps bot configuration in the registry and reports each registered driver's capabilities", async () => {
