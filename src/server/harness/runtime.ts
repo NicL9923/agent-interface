@@ -784,7 +784,7 @@ export function createHarnessRuntime({
     store,
     requireBot,
     isBusy: (botId) => turnEngine.active(botId) !== undefined,
-    runRoutineNow: (routineId) => nativeRoutines.runNow(routineId),
+    runRoutineNow: nativeRoutines.startTrial,
     routineResults: nativeRoutines.routineResults,
     routineOutput: nativeRoutines.routineOutput,
     modelProviders: async (botId) => (await runtime.modelOptions(botId)).providers,

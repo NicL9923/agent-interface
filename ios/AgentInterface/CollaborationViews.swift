@@ -6,6 +6,7 @@ struct RoutineResultDestination: Identifiable {
 }
 struct RoutineResultRow: Decodable, Identifiable {
   var id: String; var title: String; var startedAt: String?; var preview: String?; var previewOnly: Bool
+  var status: String?; var skipReason: String?; var nextRunAt: String?
 }
 struct RoutineOutput: Decodable { var messages: [Message]; var previewOnly: Bool }
 struct RoutineResultsView: View {
@@ -39,6 +40,12 @@ struct RoutineResultsView: View {
           Picker("Run", selection: $selected) {
             ForEach(rows) { row in Text(row.startedAt.map { When.format($0) }.flatMap { $0.isEmpty ? nil : $0 } ?? row.title).tag(row.id) }
           }
+        }
+      }
+      if let row = rows.first(where: { $0.id == selected }), row.status == "skipped" {
+        Section("Skipped") {
+          if let reason = row.skipReason { Text(reason) }
+          if let next = row.nextRunAt { Text("Next run \(When.format(next, inline: true, relative: false))") }
         }
       }
       if !selected.isEmpty && output == nil && error == nil { Section { ProgressView("Loading output…") } }

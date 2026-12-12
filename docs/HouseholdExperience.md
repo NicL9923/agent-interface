@@ -77,6 +77,13 @@ Unreachable assistants show unknown activity while keeping loaded results visibl
 notice. Today refreshes every 30 seconds while open and active (and once on return; pull to
 refresh on iOS), skipping unchanged bodies via ETag.
 
+## Drafts and search
+
+If two devices edit a draft, compare both versions and choose which to keep. Sending and
+sync pause for that draft until you choose. Search includes attachment names and routine
+previews. **Load more results** continues from the oldest match shown. A warning appears
+when routine results are incomplete.
+
 ## Voice
 
 Web recording requires HTTPS or localhost, microphone permission, and `MediaRecorder`. Record up
@@ -215,15 +222,16 @@ credentials in generated views. Format instructions are injected automatically o
 
 Morning brief, weekly meal plan, and VPS health digest presets create paused routines with
 recipient selection (personal assistants deliver only to their owner) and a schedule preview
-showing timezone and next three runs (or one for one-shots). **Try once** runs through
-`NativeScheduler` with a durable request ID, keeping paused routines paused and blocking edits
-until uncertain outcomes resolve.
+showing the next runs in the selected timezone. **Try once** keeps paused routines paused
+and saves its receipt across restarts. A skipped run explains why and shows the next run
+when scheduled. Check the history before starting another trial if the outcome is unknown.
 
 ## Tracked tasks and routine options
 
 - **Tracked tasks:** Assistants and household members track ongoing work in SQLite via
   `/api/tasks` (surfaced in Today with `working`, `needs_input`, `ready_for_review`, and `done`
-  states; only household members can mark a task `done`).
+  states). Only household members can complete or reopen tasks. The sender can retry
+  unconfirmed or failed assignments from Today without adding feedback twice.
 - **Memory & skills:** Assistant settings > **Memory & learning** manages editable SQLite memory
   and skills injected into the assistant's system prompt.
 - **Routine Advanced options:** select skills, provider/model pin, toolsets, scripts, script-only

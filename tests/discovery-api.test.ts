@@ -104,6 +104,7 @@ async function setup() {
     store,
     headers,
     experienceRequest,
+    runtime,
     history,
     setRoutineEnabled,
     stopRoutineRun,
@@ -383,4 +384,41 @@ it("narrows a search to one visible assistant and refuses a hidden or unknown on
     expect([refused.statusCode, refused.json().code]).toEqual([404, "assistant_not_found"]);
   }
   expect(s.experienceRequest).toHaveBeenCalledTimes(1);
+});
+
+it("orders replies and routine outputs together across assistants and reports a scheduler outage", async () => {
+  const s = await setup();
+  s.runtime.listBots = async () => [botFixture(), botFixture({ id: "second", name: "Second" })];
+  s.experienceRequest.mockImplementation(
+    experienceRequester({
+      search: (input) => [
+        {
+          botId: input.profile,
+          botName: "Bot",
+          sessionId: input.profile,
+          title: "Dinners",
+          snippet: "menu",
+          updatedAt:
+            input.profile === "second" ? "2026-10-01T09:00:00-05:00" : "2026-10-01T12:00:00Z",
+        },
+      ],
+    }),
+  );
+  s.runtime.routineResults = async () => [
+    { id: "brief", title: "Dinners", previewOnly: false, finishedAt: "2026-10-01T13:00:00Z" },
+  ];
+  const read = async () =>
+    (await s.app.inject({ url: "/api/search?q=dinners", headers: s.headers })).json();
+  expect((await read()).hits.map((hit: { sessionId: string }) => hit.sessionId)).toEqual([
+    "second",
+    "routine:routine:brief",
+    "shared",
+  ]);
+  s.runtime.routines = async () => {
+    throw Error("offline");
+  };
+  expect(await read()).toMatchObject({
+    routinesUnavailable: true,
+    hits: [{ botId: "second" }, { botId: "shared" }],
+  });
 });

@@ -3,9 +3,31 @@ import SwiftUI
 struct SearchHit: Decodable, Identifiable {
   var botId: String; var botName: String; var sessionId: String; var title: String; var snippet: String; var routineId: String?; var resultId: String?; var messageId: String?; var offset: Int?
   var updatedAt: String? = nil
+  var seq: Int? = nil
   var id: String { "\(botId):\(sessionId):\(messageId ?? resultId ?? "\(offset ?? -1):\(title)")" }
 }
-struct SearchResponse: Decodable { var hits: [SearchHit]; var unavailableBots: [String] }
+struct SearchResponse: Decodable {
+  var hits: [SearchHit]
+  var unavailableBots: [String]
+  var nextCursor: String?
+  var routinesUnavailable: Bool?
+  func appending(_ page: SearchResponse) -> SearchResponse {
+    SearchResponse(hits: hits + page.hits, unavailableBots: Array(Set(unavailableBots + page.unavailableBots)),
+                   nextCursor: page.nextCursor, routinesUnavailable: routinesUnavailable == true || page.routinesUnavailable == true)
+  }
+  var warning: String? {
+    var messages: [String] = []
+    if !unavailableBots.isEmpty { messages.append("Could not search \(unavailableBots.count) assistant(s).") }
+    if routinesUnavailable == true { messages.append("Routine results may be incomplete.") }
+    return messages.isEmpty ? nil : messages.joined(separator: " ")
+  }
+  static func path(query: String, botId: String? = nil, cursor: String? = nil) -> String {
+    var path = "/search?q=\(query.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "")"
+    if let botId { path += "&botId=\(APIClient.component(botId))" }
+    if let cursor { path += "&cursor=\(APIClient.component(cursor))" }
+    return path
+  }
+}
 struct HistoryPage: Decodable { var botId: String; var sessionId: String; var messages: [Message]; var offset: Int; var hasMore: Bool; var targetMessageId: String? }
 struct SavedItem: Codable, Identifiable { var id: String; var botId: String; var kind: String; var sessionId: String?; var routineId: String?; var resultId: String?; var messageId: String?; var offset: Int?; var title: String; var createdAt: String }
 struct SavedPointer: Encodable { var botId: String; var kind: String; var sessionId: String?; var routineId: String?; var resultId: String?; var messageId: String?; var offset: Int?; var title: String }
@@ -31,7 +53,8 @@ struct DiscoveryView: View {
   @State private var pageTitle = "Conversation history"
   @State private var tab = "search"
   @State private var query = ""
-  @State private var hits: [SearchHit] = []
+  @State private var results: SearchResponse?
+  private var hits: [SearchHit] { results?.hits ?? [] }
   /// Each hit's snippet with its matches marked, parsed once when the hits arrive.
   @State private var snippets: [String: String] = [:]
   @State private var saved: [SavedItem] = []
@@ -143,6 +166,10 @@ struct DiscoveryView: View {
               }
             }.accessibilityIdentifier(Self.resultAccessibilityIdentifier(for: hit, duplicateSessions: duplicateSessions))
           }
+          if let nextCursor = results?.nextCursor, searchedQuery == Self.trimmed(query) {
+            Button("Load more results") { Task { await search(cursor: nextCursor) } }
+              .disabled(searching).accessibilityIdentifier("loadMoreSearch")
+          }
         } footer: { Text("Searches answers, attachment names and routine previews across your assistants.") }
       } else if tab == "saved" {
         Section {
@@ -214,7 +241,7 @@ struct DiscoveryView: View {
         if text.count < Self.minimumQuery { requests.queryChanged(); searching = false; clearResults(); return }
         if text != searchedQuery { await search() }
       }
-      .onChange(of:store.scope) { _,_ in loadId=UUID();setHits([]);saved=[];pinned=[];overview=nil;historyShown=false;page=nil;error=nil;Task { await load() } }
+      .onChange(of:store.scope) { _,_ in loadId=UUID();requests.queryChanged();searching=false;clearResults();saved=[];pinned=[];overview=nil;historyShown=false;page=nil;error=nil;Task { await load() } }
       .refreshable { await load() }
   }
   /// The read-only history pushed from a search hit or saved item.
@@ -251,14 +278,15 @@ struct DiscoveryView: View {
       }
     }
   }
-  private func setHits(_ next: [SearchHit]) {
-    hits = next
+  private func setResults(_ response: SearchResponse?) {
+    results = response
+    let next = response?.hits ?? []
     // Parsed once as results arrive, not on every redraw while the person types.
     snippets = Dictionary(next.map { ($0.id, EventCopy.excerpt($0.snippet, limit: 300)) }, uniquingKeysWith: { first, _ in first })
   }
   private func clearResults() {
     searchedQuery = ""
-    if !hits.isEmpty { setHits([]) }
+    setResults(nil)
     if notice != nil { notice = nil }
   }
   /// The web's search box `maxLength`; the query sent is the trimmed text.
@@ -390,7 +418,7 @@ struct DiscoveryView: View {
       store.handleSessionExpiryIfCurrent(error, client: api, token: startedToken)
       if scope==store.scope && request==loadId { self.error=error.localizedDescription }
     }
-    if scope != store.scope { setHits([]);saved=[];pinned=[];overview=nil;historyShown=false;page=nil;notice=nil }
+    if scope != store.scope { setResults(nil);saved=[];pinned=[];overview=nil;historyShown=false;page=nil;notice=nil }
   }
   private func load() async {
     await perform { api in
@@ -414,18 +442,19 @@ struct DiscoveryView: View {
   static let searchDelay: Duration = .milliseconds(300)
   static let minimumQuery = 2
   /// Searches for the current query. A slower answer to an earlier query is dropped.
-  private func search() async {
+  private func search(cursor: String? = nil) async {
     let text = Self.trimmed(query)
     guard !text.isEmpty, let api = store.api else { return }
     let request = requests.start(), scope = store.scope, startedToken = api.token
     searching = true; error = nil
     defer { if request == requests.token { searching = false } }
     do {
-      let result: SearchResponse = try await api.get("/search?q=\(text.addingPercentEncoding(withAllowedCharacters:.alphanumerics) ?? "")")
+      let result: SearchResponse = try await api.get(SearchResponse.path(query: text, cursor: cursor))
       guard !Task.isCancelled, requests.applies(request, asked: text, query: query), scope == store.scope else { return }
       searchedQuery = text
-      setHits(result.hits)
-      notice = result.unavailableBots.isEmpty ? (hits.isEmpty ? "No matching conversations." : nil) : "Could not search \(result.unavailableBots.count) assistant(s)."
+      let combined = cursor == nil ? result : (results?.appending(result) ?? result)
+      setResults(combined)
+      notice = combined.warning ?? (hits.isEmpty ? "No matching conversations." : nil)
       AccessibilityNotification.Announcement(Self.resultsAnnouncement(hits.count)).post()
     } catch {
       store.handleSessionExpiryIfCurrent(error, client: api, token: startedToken)

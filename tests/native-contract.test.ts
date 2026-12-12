@@ -230,7 +230,7 @@ const apiRouteManifest = {
   "DELETE /bots/:id/vault/secrets/:name": { fixture: "vault-secret-remove" },
   "POST /bots/:id/secure-requests/:requestId": { fixture: "vault-secure-answer" },
   "GET /tasks": { fixture: "tasks" },
-  "POST /tasks": { exempt: "web-only" },
+  "POST /tasks": { fixture: "task-create" },
   "PATCH /tasks/:id": { fixture: "task-update" },
   "DELETE /tasks/:id": { exempt: "void-action" },
   "GET /confirmations": { fixture: "confirmations" },
@@ -1549,6 +1549,7 @@ it("keeps the server responses the iOS app decodes in sync with the committed co
     await record("routine-preview", "POST", "/api/routines/preview", {
       botId: "household",
       schedule: "0 7 * * *",
+      timezone: "Pacific/Honolulu",
     });
     await record("routine-run", "POST", `/api/routines/${morningId}/run`, {
       requestId: ids.run,
@@ -1859,13 +1860,20 @@ it("keeps the server responses the iOS app decodes in sync with the committed co
       status: "ready_for_review",
       createdBy: "bot:household",
     });
-    store.tasks.update(
+    const reviewedTask = store.tasks.update(
       seededTask.id,
-      { summary: "Co-op is $14 cheaper this week." },
+      { revision: seededTask.revision, summary: "Co-op is $14 cheaper this week." },
       { id: "bot:household", allowComplete: false },
     );
     await record("tasks", "GET", "/api/tasks");
-    await record("task-update", "PATCH", `/api/tasks/${seededTask.id}`, { status: "done" });
+    await record("task-update", "PATCH", `/api/tasks/${seededTask.id}`, {
+      revision: reviewedTask.revision,
+      status: "done",
+    });
+    await record("task-create", "POST", "/api/tasks", {
+      botId: "household",
+      title: "Inventory pantry",
+    });
 
     const seededConfirmation = store.confirmations.createPending({
       botId: "household",

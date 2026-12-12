@@ -130,6 +130,17 @@ import XCTest
     XCTAssertTrue(app.buttons["Unpin"].waitForExistence(timeout: 5), app.debugDescription)
   }
 
+  func testSearchPagesRetainEarlierResultsAndExplainMissingRoutines() {
+    let app = launch(["SEARCH_PAGES"], home: true)
+    app.buttons["openDiscovery"].tapWhenReady(timeout: 15)
+    app.textFields["Search conversations"].typeWhenFocused("gate")
+    app.buttons["loadMoreSearch"].tapWhenReady()
+    XCTAssertTrue(app.buttons["nativeSearchResult-past"].waitForExistence(timeout: 5))
+    XCTAssertTrue(app.buttons["nativeSearchResult-recent"].exists)
+    XCTAssertTrue(app.staticTexts["Routine results may be incomplete."].exists)
+    XCTAssertFalse(app.buttons["loadMoreSearch"].exists)
+  }
+
   func testSearchRunsAsYouTypeAndOpensACurrentHitInTheLiveChat() throws {
     let app = launch(home: true)
     app.buttons["openDiscovery"].tapWhenReady(timeout: 15)

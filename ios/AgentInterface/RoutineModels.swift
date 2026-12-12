@@ -7,6 +7,18 @@ extension Bot {
   }
 }
 
+/// The exact settings a preview validated, shared by the request and the editor's save guard.
+struct RoutineScheduleRequest: Encodable, Equatable {
+  let botId: String
+  let schedule: String
+  let timezone: String?
+  init(_ routine: Routine) {
+    botId = routine.botId
+    schedule = routine.schedule
+    timezone = routine.timezone
+  }
+}
+
 struct RoutineQuietHours: Codable, Equatable, Hashable {
   var start: String
   var end: String

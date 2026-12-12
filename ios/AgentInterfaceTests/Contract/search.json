@@ -9,6 +9,7 @@
         "title": "Household",
         "snippet": "[Cron delivery: Morning brief] Five dinners and a grocery list.",
         "messageId": "routine-run-00000000-0000-4000-8000-000000000001",
+        "seq": 12,
         "updatedAt": "2026-10-01T12:00:00.000Z"
       },
       {
@@ -18,6 +19,7 @@
         "title": "Household",
         "snippet": "Updated the five dinners for this week.",
         "messageId": "harness-reply-00000000-0000-4000-8000-000000000002",
+        "seq": 9,
         "updatedAt": "2026-10-01T12:00:00.000Z"
       },
       {
@@ -27,6 +29,17 @@
         "title": "Household",
         "snippet": "Plan five dinners",
         "messageId": "harness-user-00000000-0000-4000-8000-000000000003",
+        "seq": 6,
+        "updatedAt": "2026-10-01T12:00:00.000Z"
+      },
+      {
+        "botId": "household",
+        "botName": "Household",
+        "sessionId": "routine:00000000-0000-4000-8000-000000000004:00000000-0000-4000-8000-000000000001",
+        "title": "Morning brief",
+        "snippet": "Five dinners and a grocery list.",
+        "routineId": "00000000-0000-4000-8000-000000000004",
+        "resultId": "00000000-0000-4000-8000-000000000001",
         "updatedAt": "2026-10-01T12:00:00.000Z"
       },
       {
@@ -36,6 +49,7 @@
         "title": "Household",
         "snippet": "Here are five dinners.",
         "messageId": "message-assistant",
+        "seq": 3,
         "updatedAt": "2026-10-01T11:05:00.000Z"
       },
       {
@@ -45,16 +59,8 @@
         "title": "Household",
         "snippet": "Plan five dinners",
         "messageId": "message-user",
+        "seq": 1,
         "updatedAt": "2026-10-01T11:00:00.000Z"
-      },
-      {
-        "botId": "household",
-        "botName": "Household",
-        "sessionId": "routine:00000000-0000-4000-8000-000000000004:00000000-0000-4000-8000-000000000001",
-        "title": "Morning brief",
-        "snippet": "Five dinners and a grocery list.",
-        "routineId": "00000000-0000-4000-8000-000000000004",
-        "resultId": "00000000-0000-4000-8000-000000000001"
       }
     ],
     "unavailableBots": ["archive"]

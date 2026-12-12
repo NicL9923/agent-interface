@@ -7,6 +7,7 @@ import type { SavedConversation } from "./storage";
 import { localMatches, mergeFindMatches } from "./transcript-logic";
 import type { FindMatch } from "./transcript-logic";
 import { shownMessages, matchRanges } from "./find-ranges";
+import { useStableCallback } from "./use-stable-callback";
 import { imeKey } from "./ime";
 
 /** Server search waits for a pause in typing, and needs at least this many characters. */
@@ -44,7 +45,10 @@ export function FindBar({
   const [remote, setRemote] = useState<{
     query: string;
     hits: SearchHit[];
-    status: "done" | "error" | "partial";
+    cursor?: string;
+    loading?: boolean;
+    partial?: boolean;
+    failed?: boolean;
   } | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const needle = query.trim().toLocaleLowerCase();
@@ -69,27 +73,39 @@ export function FindBar({
   }, [query, needle, conversation, scroll]);
   // Only the latest query's response counts; an older one that lands late is dropped.
   const latest = useRef(0);
+  const fetchPage = useStableCallback(
+    async (q: string, ticket: number, previous?: NonNullable<typeof remote>) => {
+      if (previous) setRemote({ ...previous, loading: true });
+      try {
+        const result = await request("GET /search", {
+          query: { q, botId, ...(previous?.cursor ? { cursor: previous.cursor } : {}) },
+        });
+        if (ticket !== latest.current) return;
+        setRemote({
+          query: q,
+          hits: previous ? [...previous.hits, ...result.hits] : result.hits,
+          cursor: result.nextCursor,
+          partial: previous?.partial || result.unavailableBots?.includes(botId),
+        });
+      } catch {
+        if (ticket === latest.current)
+          setRemote({
+            query: q,
+            hits: previous?.hits ?? [],
+            cursor: previous?.cursor,
+            partial: previous?.partial,
+            failed: true,
+          });
+      }
+    },
+  );
   useEffect(() => {
     const q = query.trim();
     const ticket = ++latest.current;
     if (q.length < SEARCH_MIN) return;
-    const timer = setTimeout(() => {
-      request("GET /search", { query: { q, botId } }).then(
-        (result) => {
-          if (ticket === latest.current)
-            setRemote({
-              query: q,
-              hits: result.hits,
-              status: result.unavailableBots?.includes(botId) ? "partial" : "done",
-            });
-        },
-        () => {
-          if (ticket === latest.current) setRemote({ query: q, hits: [], status: "error" });
-        },
-      );
-    }, SEARCH_DELAY);
+    const timer = setTimeout(() => void fetchPage(q, ticket), SEARCH_DELAY);
     return () => clearTimeout(timer);
-  }, [query, botId]);
+  }, [query, botId, fetchPage]);
   const local = useMemo(
     () => (localResult.needle === needle ? localResult.matches : []),
     [localResult, needle],
@@ -144,17 +160,18 @@ export function FindBar({
   };
   const remoteForQuery = remote?.query === query.trim() ? remote : null;
   const searching = query.trim().length >= SEARCH_MIN && !remoteForQuery;
-  const remoteIncomplete =
-    remoteForQuery?.status === "error" || remoteForQuery?.status === "partial";
+  const remoteIncomplete = remoteForQuery?.failed || remoteForQuery?.partial;
   const status = !needle
     ? ""
     : matches.length
       ? `${index + 1} of ${matches.length}${remoteIncomplete ? " (loaded only)" : ""}`
-      : searching
-        ? "Searching…"
-        : remoteIncomplete
-          ? "0 loaded · older history unavailable"
-          : "No matches";
+      : remoteForQuery?.cursor
+        ? "More history"
+        : searching
+          ? "Searching…"
+          : remoteIncomplete
+            ? "0 loaded · older history unavailable"
+            : "No matches";
   return (
     <div
       className="find-bar absolute top-2.5 right-[max(16px,calc((100%-760px)/2))] z-[3] flex w-[min(420px,calc(100%-32px))] items-center gap-1 rounded-xl border border-line bg-raised py-1 pr-1 pl-3 text-muted-text shadow-[0_8px_26px_rgb(0_0_0/12%)] focus-within:border-brand phone:right-2 phone:left-2 phone:z-[5] phone:w-auto"
@@ -187,6 +204,17 @@ export function FindBar({
           go(event.shiftKey ? 1 : -1);
         }}
       />
+      {remoteForQuery?.cursor && (
+        <button
+          type="button"
+          className="shrink-0 px-1 text-xs"
+          aria-label="Load older matches"
+          disabled={remoteForQuery.loading}
+          onClick={() => void fetchPage(remoteForQuery.query, ++latest.current, remoteForQuery)}
+        >
+          {remoteForQuery.loading ? "…" : "More"}
+        </button>
+      )}
       <span className="find-count shrink-0 text-xs whitespace-nowrap tabular-nums" role="status">
         {status}
       </span>

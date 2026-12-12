@@ -4,6 +4,7 @@ import type { RoutinePreview, RoutineRunReceipt } from "../shared/experience";
 import type { Routine } from "../shared/types";
 import { routineTrialKey } from "../app/storage";
 import { useStableCallback } from "../app/use-stable-callback";
+import { When } from "./When";
 import { FormMessage } from "./ui/form-message";
 function runTime(instant: string, timezone: string) {
   try {
@@ -13,42 +14,50 @@ function runTime(instant: string, timezone: string) {
   }
 }
 
+export const schedulePreviewKey = ({
+  schedule,
+  timezone,
+}: Pick<Routine, "schedule" | "timezone">) => JSON.stringify([schedule, timezone?.trim() || ""]);
+
 export function RoutineSchedulePreview({
   botId,
   schedule,
+  timezone,
   autoPreview = false,
   onReady,
 }: {
   botId: string;
   schedule: string;
+  timezone?: string | null;
   autoPreview?: boolean;
-  onReady?: (schedule: string) => void;
+  onReady?: (key: string) => void;
 }) {
   const [preview, setPreview] = useState<RoutinePreview | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const current = useRef({ botId, schedule });
+  const key = schedulePreviewKey({ schedule, timezone });
+  const current = useRef({ botId, key });
   const onReadyRef = useRef(onReady);
   useInsertionEffect(() => {
-    current.current = { botId, schedule };
+    current.current = { botId, key };
     onReadyRef.current = onReady;
   });
   const [requested, setRequested] = useState("");
-  const load = useStableCallback(async (targetSchedule: string = schedule) => {
-    const trimmed = targetSchedule.trim();
-    if (!trimmed) return;
-    const input = { botId, schedule: targetSchedule };
+  const load = useStableCallback(async () => {
+    if (!schedule.trim()) return;
+    const input = { botId, schedule, ...(timezone?.trim() && { timezone: timezone.trim() }) };
+    const matches = () => current.current.botId === botId && current.current.key === key;
+    setPreview(null);
     setBusy(true);
     setError("");
-    setRequested(targetSchedule);
+    setRequested(key);
     try {
       const result = await request("POST /routines/preview", { body: input });
-      if (current.current.botId !== input.botId || current.current.schedule !== input.schedule)
-        return;
+      if (!matches()) return;
       setPreview(result);
-      onReadyRef.current?.(input.schedule);
+      onReadyRef.current?.(key);
     } catch (e) {
-      if (current.current.schedule === input.schedule) setError((e as Error).message);
+      if (matches()) setError((e as Error).message);
     } finally {
       setBusy(false);
     }
@@ -56,11 +65,11 @@ export function RoutineSchedulePreview({
   useEffect(() => {
     if (!autoPreview || !schedule.trim()) return;
     const timer = setTimeout(() => {
-      void load(schedule);
+      void load();
     }, 450);
     return () => clearTimeout(timer);
-  }, [autoPreview, botId, schedule, load]);
-  const visible = preview && requested === schedule && preview.botId === botId;
+  }, [autoPreview, botId, schedule, key, load]);
+  const visible = preview && requested === key && preview.botId === botId;
   return (
     <div className="routine-preview-control [.routine-enhancement-actions>&]:contents [.routine-enhancement-actions_&>:not(button)]:order-1 [.routine-enhancement-actions_&>:not(button)]:basis-full">
       <button type="button" disabled={busy || !schedule.trim()} onClick={() => void load()}>
@@ -69,16 +78,17 @@ export function RoutineSchedulePreview({
       {visible && (
         <div className="routine-preview my-3 border-l-[3px] border-brand px-3.5 py-2.5 [&_ol]:pl-5 [&_small]:text-muted-text">
           <strong>{preview.kind === "once" ? "Scheduled run" : "Next runs"}</strong>
-          <p>Server timezone: {preview.timezone}</p>
+          <p>
+            {timezone ? "Routine timezone" : "Server timezone"}: {preview.timezone}
+          </p>
           <ol>
             {preview.nextRuns.map((instant) => (
               <li key={instant}>{runTime(instant, preview.timezone)}</li>
             ))}
           </ol>
-          <small>The WildBots server controls this timezone.</small>
         </div>
       )}
-      {error && requested === schedule && <FormMessage tone="error">{error}</FormMessage>}
+      {error && requested === key && <FormMessage tone="error">{error}</FormMessage>}
     </div>
   );
 }
@@ -110,7 +120,12 @@ export function RoutineEnhancements({
   const [missing, setMissing] = useState(false);
   const checking = useRef(false);
 
-  const canStart = !requestId || receipt?.status === "completed" || receipt?.status === "failed";
+  const canStart =
+    !requestId ||
+    receipt?.status === "completed" ||
+    receipt?.status === "failed" ||
+    receipt?.status === "skipped" ||
+    (receipt?.status === "uncertain" && receipt.ownerStatus === "unknown");
   const check = useStableCallback(async (id: string) => {
     if (checking.current) return;
     checking.current = true;
@@ -204,7 +219,11 @@ export function RoutineEnhancements({
             Retry the same request
           </button>
         )}
-        <RoutineSchedulePreview botId={routine.botId} schedule={routine.schedule} />
+        <RoutineSchedulePreview
+          botId={routine.botId}
+          schedule={routine.schedule}
+          timezone={routine.timezone}
+        />
         {onOpenResults ? (
           <button type="button" onClick={onOpenResults}>
             View results
@@ -242,10 +261,18 @@ export function RoutineEnhancements({
             ? "Trial run started. WildBots will finish it even if you close this screen."
             : receipt.status === "completed"
               ? "Trial run completed."
-              : receipt.status === "failed"
-                ? "Trial run failed."
-                : "The run's outcome is unknown. Review its result before starting another."}
+              : receipt.status === "skipped"
+                ? "Trial run skipped."
+                : receipt.status === "failed"
+                  ? "Trial run failed."
+                  : "The run's outcome is unknown. Review its result before starting another."}
           {receipt.message && ` ${receipt.message}`}
+          {receipt.nextRunAt && (
+            <>
+              {" "}
+              Next run <When value={receipt.nextRunAt} inline relative={false} />.
+            </>
+          )}
         </p>
       )}
       {error && <FormMessage tone="error">{error}</FormMessage>}

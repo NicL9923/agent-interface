@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { contentHash, mergeDraft, savedDraft } from "../src/app/draft-merge";
+import { contentHash, mergeDraft, resolveDraft, savedDraft } from "../src/app/draft-merge";
 import { isSentCopy, sameDraft, sentCopy } from "../src/app/storage";
 import type { SavedDraft } from "../src/shared/types";
 
@@ -64,20 +64,50 @@ describe("draft merge", () => {
     ).toBe("Typed here");
   });
 
-  it("keeps edits typed here over another device's newer edit and saves them on its revision", () => {
-    expect(
-      mergeDraft({ ...local, dirty: true, baseRevision: 2 }, server("Phone edit", 5, 1), {
-        authoritative: true,
-      }),
-    ).toMatchObject({
-      draft: { text: "Typed here", dirty: true, baseRevision: 5, baseHash: hashOf("Phone edit") },
-      push: true,
+  it("keeps both diverging edits until a choice, including attachment-only edits", () => {
+    const copy = { ...local, dirty: true, baseRevision: 2, baseHash: hashOf("Start") };
+    const other = {
+      ...server("", 5, 1),
+      attachments: [{ id: "pdf", name: "plan.pdf", mime: "application/pdf" }],
+    };
+    const conflict = mergeDraft(copy, other, { authoritative: true });
+    expect(conflict).toMatchObject({
+      draft: { text: "Typed here", dirty: true, baseRevision: 5, otherDraft: other },
+      push: false,
     });
+    expect(mergeDraft(conflict.draft, server("Older", 4)).draft).toBe(conflict.draft);
+    // The other device can edit and revert between polls. That doesn't authorize a choice.
+    expect(mergeDraft(conflict.draft, { ...other, revision: 7 })).toMatchObject({
+      draft: { otherDraft: { revision: 7 } },
+      push: false,
+    });
+    expect(mergeDraft(conflict.draft, server("Newer", 6))).toMatchObject({
+      draft: { text: "Typed here", otherDraft: { text: "Newer" } },
+      push: false,
+    });
+    const converged = mergeDraft(conflict.draft, server("Typed here", 6)).draft;
+    expect(converged.otherDraft).toBeUndefined();
+    expect(converged.dirty).toBe(false);
   });
 
   it("leaves unsaved edits alone while the server is still on their base", () => {
     const copy = { ...local, dirty: true, baseRevision: 2 };
     expect(mergeDraft(copy, server("Older text", 2))).toEqual({ draft: copy, push: false });
+  });
+
+  it("accepts the reviewed cache after reopening but never across chats, accounts or edits", () => {
+    const copy = mergeDraft({ ...local, dirty: true }, server("Phone", 2)).draft;
+    const reviewed = structuredClone(copy);
+    expect(resolveDraft(copy, reviewed, true)).toMatchObject({ text: "Phone", dirty: false });
+    for (const changed of [
+      { ...copy, userId: "two" },
+      { ...copy, botId: "kitchen" },
+      { ...copy, text: "Edited" },
+      { ...copy, otherDraft: server("Another", 3) },
+    ]) {
+      expect(resolveDraft(changed, reviewed, true)).toBe(changed);
+      expect(resolveDraft(changed, reviewed, false)).toBe(changed);
+    }
   });
 
   it("marks matching text saved instead of saving it again", () => {
@@ -91,10 +121,13 @@ describe("draft merge", () => {
   it("ignores a load older than this copy, but not the server's answer to a conflict", () => {
     const copy = { ...local, baseRevision: 7 };
     expect(mergeDraft(copy, server("Older read", 6))).toEqual({ draft: copy, push: false });
-    // After a database restore the server's revision is lower; edits still save on it.
+    // A restore can bring back an earlier draft that also needs review.
     expect(
       mergeDraft({ ...copy, dirty: true }, server("Restored", 2), { authoritative: true }),
-    ).toMatchObject({ draft: { text: "Typed here", baseRevision: 2 }, push: true });
+    ).toMatchObject({
+      draft: { text: "Typed here", baseRevision: 2, otherDraft: { text: "Restored" } },
+      push: false,
+    });
   });
 
   it("records a save without losing edits typed while it was in flight", () => {
@@ -102,8 +135,8 @@ describe("draft merge", () => {
       mergeDraft({ ...local, text: "Typed", dirty: true, baseRevision: 1 }, server("Typed", 2)),
     ).toMatchObject({ draft: { dirty: false, baseRevision: 2, baseHash: hashOf("Typed") } });
     expect(
-      mergeDraft({ ...local, dirty: true, baseRevision: 1 }, server("Typed", 2)),
-    ).toMatchObject({ draft: { text: "Typed here", dirty: true, baseRevision: 2 } });
+      mergeDraft({ ...local, dirty: true, baseRevision: 1 }, server("Typed", 2), { ownSave: true }),
+    ).toMatchObject({ draft: { text: "Typed here", dirty: true, baseRevision: 2 }, push: true });
   });
 
   it("keeps a copy unsaved while an older save may still land, even when the server matches it", () => {

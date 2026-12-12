@@ -17,7 +17,7 @@ afterEach(async () => {
   for (const fn of cleanups.splice(0).reverse()) await fn();
 });
 
-async function setupApp() {
+async function setupApp(submit?: Runtime["submit"]) {
   const bots = new Map<string, Bot>([
     [
       "sage",
@@ -66,6 +66,7 @@ async function setupApp() {
   let routineSeq = 0;
 
   const runtime = fakeRuntime({
+    ...(submit ? { submit } : {}),
     status: async () => ({ connected: true }),
     capabilities: async () => new Proxy({}, { get: () => ({ supported: true }) }) as never,
     listBots: async () => [...bots.values()],
@@ -194,6 +195,110 @@ async function mcpCall(
 }
 
 describe("Tasks with human-only Done gate", () => {
+  it("keeps failed assignments and replies retryable by the sender without resending feedback twice", async () => {
+    const attempts: Parameters<Runtime["submit"]>[0][] = [];
+    const { app, one, two } = await setupApp(async (input) => {
+      attempts.push(input);
+      if (attempts.length === 1) throw new Error("server disconnected");
+      return {
+        requestId: input.requestId,
+        status: attempts.length === 3 ? "rejected" : "accepted",
+      };
+    });
+    const created = await app.inject({
+      method: "POST",
+      url: "/api/tasks",
+      headers: one,
+      payload: { botId: "ranch", title: "Check fence", notify: true },
+    });
+    const task = created.json().task;
+    expect(task).toMatchObject({ revision: 1, delivery: "uncertain", deliverySender: "local-one" });
+    const url = `/api/tasks/${task.id}`;
+    const patch = (payload: Record<string, unknown>, headers = one) =>
+      app.inject({ method: "PATCH", url, headers, payload });
+    const retry = { revision: 1, retryDelivery: true };
+    const other = await patch(retry, two);
+    expect(other.statusCode).toBe(403);
+    expect(other.json().error).toContain("original sender");
+    const staleEdit = await patch({ revision: 1, title: "Different title" });
+    expect(staleEdit.statusCode).toBe(409);
+    expect(staleEdit.json().error).toContain("Retry delivery");
+    const ambiguous = await patch({ ...retry, status: "done" });
+    expect(ambiguous.statusCode).toBe(400);
+    expect(ambiguous.json().error).toContain("separately");
+    expect((await patch(retry)).json().task.delivery).toBe("accepted");
+    expect(attempts[1]).toEqual(attempts[0]);
+    const alreadySent = await patch(retry);
+    expect(alreadySent.statusCode).toBe(409);
+    expect(alreadySent.json().code).toBe("task_conflict");
+    const sent = await patch({
+      revision: 1,
+      status: "working",
+      feedback: "Inspect posts",
+      notify: true,
+    });
+    expect(sent.json().task).toMatchObject({ revision: 3, delivery: "failed" });
+    const read = await app.inject({ method: "GET", url: "/api/tasks", headers: one });
+    expect(read.json().tasks[0].delivery).toBe("failed");
+    const res = await patch({ ...retry, revision: 3 });
+    expect(res.json().task).toMatchObject({
+      delivery: "accepted",
+      notes: "Changes requested: Inspect posts",
+    });
+    expect(attempts).toHaveLength(4);
+    expect(attempts[2].requestId).not.toBe(attempts[0].requestId);
+    expect(attempts[2].text).toContain("Inspect posts");
+    expect(attempts[3]).toEqual({
+      ...attempts[2],
+      requestId: expect.not.stringMatching(attempts[2].requestId),
+    });
+  });
+
+  it("does not let a late delivery undo a human completion or send a second copy", async () => {
+    let started!: () => void, finish!: () => void;
+    const submitted = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    const gate = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    const { app, one } = await setupApp(async (input) => {
+      started();
+      await gate;
+      return { requestId: input.requestId, status: "accepted" };
+    });
+    const create = app
+      .inject({
+        method: "POST",
+        url: "/api/tasks",
+        headers: one,
+        payload: { title: "Check gate", botId: "ranch", notify: true },
+      })
+      .then((response) => response.json());
+    await submitted;
+    const list = await app.inject({ method: "GET", url: "/api/tasks", headers: one });
+    const task = list.json().tasks[0];
+    expect(task.delivery).toBe("pending");
+    const url = `/api/tasks/${task.id}`;
+    const retry = await app.inject({
+      method: "PATCH",
+      url,
+      headers: one,
+      payload: { retryDelivery: true, revision: 1 },
+    });
+    expect(retry.statusCode).toBe(409);
+    expect(retry.json().error).toContain("already being delivered");
+    const done = await app.inject({
+      method: "PATCH",
+      url,
+      headers: one,
+      payload: { status: "done", revision: 1 },
+    });
+    expect(done.json().task.status).toBe("done");
+    finish();
+    expect((await create).task).toEqual(done.json().task);
+  });
+
   it("allows bots to create and propose ready_for_review, blocks bot Done, and allows human Done", async () => {
     const { app, store, one, two } = await setupApp();
     const mcp = await createWildbotsMcpServer({
@@ -239,7 +344,7 @@ describe("Tasks with human-only Done gate", () => {
     const taskId = ((created.result?.structuredContent?.task ?? {}) as { id: string }).id;
 
     // Bot tries to mark Done directly -> refused!
-    const botDone = await mcpCall(spec, "task_update", { taskId, status: "done" });
+    const botDone = await mcpCall(spec, "task_update", { taskId, revision: 1, status: "done" });
     expect(botDone.result?.isError).toBe(true);
     expect(botDone.result?.content[0]?.text).toContain(
       "Only a household member can mark a task done",
@@ -248,6 +353,7 @@ describe("Tasks with human-only Done gate", () => {
     // Bot marks ready_for_review with summary -> succeeds
     const ready = await mcpCall(spec, "task_update", {
       taskId,
+      revision: 1,
       status: "ready_for_review",
       summary: "Best bid is SunPeak at $18.4k.",
     });
@@ -261,7 +367,7 @@ describe("Tasks with human-only Done gate", () => {
       method: "PATCH",
       url: `/api/tasks/${taskId}`,
       headers: two,
-      payload: { status: "done" },
+      payload: { revision: 2, status: "done" },
     });
     expect(twoPatch.statusCode).toBe(404);
 
@@ -270,25 +376,71 @@ describe("Tasks with human-only Done gate", () => {
       method: "PATCH",
       url: `/api/tasks/${taskId}`,
       headers: one,
-      payload: { status: "working", feedback: "Include battery backup pricing" },
+      payload: { revision: 2, status: "working", feedback: "Include battery backup pricing" },
     });
     expect(reqChanges.statusCode).toBe(200);
     expect(reqChanges.json().task.status).toBe("working");
     expect(reqChanges.json().task.notes).toContain("Include battery backup pricing");
 
+    for (const payload of [
+      { revision: 2, notes: "3 vendors" },
+      { revision: 2, status: "done" },
+      { notes: "stale" },
+    ]) {
+      const stale = await app.inject({
+        method: "PATCH",
+        url: `/api/tasks/${taskId}`,
+        headers: one,
+        payload,
+      });
+      expect(stale.statusCode).toBe(409);
+      expect(stale.json().code).toBe("task_conflict");
+    }
+    expect(store.tasks.get(taskId)?.notes).toContain("Include battery backup pricing");
+    const staleBot = await mcpCall(spec, "task_update", {
+      taskId,
+      revision: 2,
+      notes: "old notes",
+    });
+    expect(staleBot.result?.content[0]?.text).toContain("changed");
     // Owner marks done -> succeeds and records completedBy
     const done = await app.inject({
       method: "PATCH",
       url: `/api/tasks/${taskId}`,
       headers: one,
-      payload: { status: "done" },
+      payload: { revision: 3, status: "done" },
     });
     expect(done.statusCode).toBe(200);
     expect(done.json().task.status).toBe("done");
     expect(done.json().task.completedBy).toBe("user:local-one");
 
+    const botReopen = await mcpCall(spec, "task_update", {
+      taskId,
+      revision: 4,
+      status: "working",
+    });
+    expect(botReopen.result?.content[0]?.text).toContain("reopen");
+    expect(store.tasks.get(taskId)?.completedBy).toBe("user:local-one");
+    const reopen = await app.inject({
+      method: "PATCH",
+      url: `/api/tasks/${taskId}`,
+      headers: one,
+      payload: { revision: 4, reopen: true },
+    });
+    expect(reopen.json().task).toMatchObject({ revision: 5, status: "working", completedBy: null });
+    const staleDelete = await app.inject({
+      method: "DELETE",
+      url: `/api/tasks/${taskId}?revision=4`,
+      headers: one,
+    });
+    expect(staleDelete.statusCode).toBe(409);
+    expect(staleDelete.json().code).toBe("task_conflict");
     // Owner can delete task
-    const del = await app.inject({ method: "DELETE", url: `/api/tasks/${taskId}`, headers: one });
+    const del = await app.inject({
+      method: "DELETE",
+      url: `/api/tasks/${taskId}?revision=5`,
+      headers: one,
+    });
     expect(del.statusCode).toBe(200);
   });
 });

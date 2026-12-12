@@ -240,24 +240,6 @@ const additions = `
     -- SQLite scans the bot's seq range backward for newest-first reads.
     UNIQUE(bot_id,seq)
   );
-  CREATE VIRTUAL TABLE IF NOT EXISTS transcript_fts USING fts5(
-    text, reasoning, tool_name, content='transcript_messages', content_rowid='row_id'
-  );
-  CREATE TRIGGER IF NOT EXISTS transcript_fts_insert AFTER INSERT ON transcript_messages BEGIN
-    INSERT INTO transcript_fts(rowid,text,reasoning,tool_name)
-    VALUES(new.row_id,new.text,new.reasoning,new.tool_name);
-  END;
-  CREATE TRIGGER IF NOT EXISTS transcript_fts_delete AFTER DELETE ON transcript_messages BEGIN
-    INSERT INTO transcript_fts(transcript_fts,rowid,text,reasoning,tool_name)
-    VALUES('delete',old.row_id,old.text,old.reasoning,old.tool_name);
-  END;
-  CREATE TRIGGER IF NOT EXISTS transcript_fts_update AFTER UPDATE ON transcript_messages
-  WHEN old.row_id IS NOT new.row_id OR old.text IS NOT new.text OR old.reasoning IS NOT new.reasoning OR old.tool_name IS NOT new.tool_name BEGIN
-    INSERT INTO transcript_fts(transcript_fts,rowid,text,reasoning,tool_name)
-    VALUES('delete',old.row_id,old.text,old.reasoning,old.tool_name);
-    INSERT INTO transcript_fts(rowid,text,reasoning,tool_name)
-    VALUES(new.row_id,new.text,new.reasoning,new.tool_name);
-  END;
   CREATE TABLE IF NOT EXISTS transcript_sync(
     bot_id TEXT PRIMARY KEY,
     source_runtime TEXT NOT NULL,
@@ -530,6 +512,35 @@ const additions = `
   -- The last good provider usage read for each account, so Usage answers at once after a restart.
   CREATE TABLE IF NOT EXISTS account_usage_snapshots(key TEXT PRIMARY KEY,value TEXT NOT NULL,settled_at INTEGER NOT NULL);
 `;
+// FTS reads its content directly from the source table, including during rebuilds.
+// Maintain only the names with triggers so rollback writes keep the same index.
+const fileNames = (column: string) => `(SELECT group_concat(json_extract(value,'$.name'), ' ')
+  FROM json_each(CASE WHEN json_valid(${column}) THEN ${column} END) WHERE type='object')`;
+const transcriptSearch = `
+  CREATE VIRTUAL TABLE IF NOT EXISTS transcript_fts USING fts5(
+    text, reasoning, tool_name, file_names, content='transcript_messages', content_rowid='row_id'
+  );
+  CREATE TRIGGER IF NOT EXISTS transcript_fts_insert AFTER INSERT ON transcript_messages BEGIN
+    UPDATE transcript_messages SET file_names=${fileNames("new.files_json")}
+      WHERE row_id=new.row_id AND (new.files_json IS NOT NULL OR file_names IS NOT NULL);
+    INSERT INTO transcript_fts(rowid,text,reasoning,tool_name,file_names)
+    SELECT row_id,text,reasoning,tool_name,file_names FROM transcript_messages WHERE row_id=new.row_id;
+  END;
+  CREATE TRIGGER IF NOT EXISTS transcript_fts_delete AFTER DELETE ON transcript_messages BEGIN
+    INSERT INTO transcript_fts(transcript_fts,rowid,text,reasoning,tool_name,file_names)
+    VALUES('delete',old.row_id,old.text,old.reasoning,old.tool_name,old.file_names);
+  END;
+  CREATE TRIGGER IF NOT EXISTS transcript_fts_update AFTER UPDATE ON transcript_messages
+  WHEN old.row_id IS NOT new.row_id OR old.text IS NOT new.text OR old.reasoning IS NOT new.reasoning OR old.tool_name IS NOT new.tool_name OR old.files_json IS NOT new.files_json BEGIN
+    INSERT INTO transcript_fts(transcript_fts,rowid,text,reasoning,tool_name,file_names)
+    VALUES('delete',old.row_id,old.text,old.reasoning,old.tool_name,old.file_names);
+    UPDATE transcript_messages SET file_names=${fileNames("new.files_json")}
+      WHERE row_id=new.row_id AND (new.files_json IS NOT NULL OR file_names IS NOT NULL);
+    INSERT INTO transcript_fts(rowid,text,reasoning,tool_name,file_names)
+    SELECT row_id,text,reasoning,tool_name,file_names FROM transcript_messages WHERE row_id=new.row_id;
+  END;
+`;
+
 export const schemaVersion = migrations.length;
 export function savedItemPointerKey(pointer: {
   kind: string;
@@ -547,6 +558,35 @@ export function savedItemPointerKey(pointer: {
     pointer.routineId,
     pointer.resultId,
   ]);
+}
+// Older releases write native_tasks by named columns, so these additions allow rollback.
+function migrateTrackedTasks(db: DatabaseSync) {
+  addColumn(db, "native_tasks", "revision", "INTEGER NOT NULL DEFAULT 1");
+  addColumn(db, "native_tasks", "delivery_state", "TEXT");
+  addColumn(db, "native_tasks", "delivery_sender", "TEXT");
+  addColumn(db, "native_tasks", "delivery_text", "TEXT");
+}
+// Trial receipts outlive their routine's run history, which cascades on routine deletion.
+function migrateRoutineReceipts(db: DatabaseSync) {
+  addColumn(db, "native_routine_runs", "skip_reason", "TEXT");
+  db.exec(`CREATE TABLE IF NOT EXISTS native_trial_receipts(
+    request_id TEXT PRIMARY KEY NOT NULL,
+    bot_id TEXT NOT NULL,
+    routine_id TEXT NOT NULL,
+    sender_id TEXT NOT NULL,
+    run_id TEXT UNIQUE,
+    started_at INTEGER,
+    finished_at INTEGER,
+    status TEXT NOT NULL,
+    message TEXT
+  )`);
+  // Before durable receipts, even "uncertain" requests may already have delivered.
+  // Never dispatch these IDs again. Unknown outcomes have no invented timestamp.
+  db.exec(`INSERT OR IGNORE INTO native_trial_receipts(request_id, bot_id, routine_id, sender_id, status, message)
+    SELECT request_id, bot_id, routine_id, user_id,
+      CASE WHEN status IN ('completed','failed','skipped') THEN status ELSE 'uncertain' END,
+      'No detailed receipt was saved. Check the routine history before starting another trial.'
+    FROM routine_trials`);
 }
 function addColumn(db: DatabaseSync, table: string, column: string, definition: string) {
   const columns = db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[];
@@ -637,6 +677,26 @@ export class StoreDatabase {
     );
     migrate(this.db);
     this.db.exec(additions);
+    // Replace only the derived index, once. An older server's IF NOT EXISTS
+    // statements leave the new index and its maintenance triggers intact.
+    if (
+      !this.db
+        .prepare("SELECT 1 FROM pragma_table_info('transcript_fts') WHERE name='file_names'")
+        .get()
+    ) {
+      this.transaction(() => {
+        addColumn(this.db, "transcript_messages", "file_names", "TEXT");
+        this.db.exec(`DROP TRIGGER IF EXISTS transcript_fts_insert;
+          DROP TRIGGER IF EXISTS transcript_fts_update;
+          DROP TRIGGER IF EXISTS transcript_fts_delete;
+          DROP TABLE IF EXISTS transcript_fts;
+          UPDATE transcript_messages SET file_names=${fileNames("files_json")} WHERE files_json IS NOT NULL;
+          ${transcriptSearch}
+          INSERT INTO transcript_fts(transcript_fts) VALUES('rebuild');`);
+      });
+    }
+    migrateTrackedTasks(this.db);
+    migrateRoutineReceipts(this.db);
     // Provider account metadata. Rollback-safe: older releases ignore these nullable columns.
     addColumn(this.db, "bot_credentials", "source", "TEXT");
     addColumn(this.db, "bot_credentials", "use_host_home", "INTEGER");

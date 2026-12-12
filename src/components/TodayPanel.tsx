@@ -18,7 +18,7 @@ import { NativeSelect } from "./ui/native-select";
 import { eventHeadline } from "../shared/event-copy";
 import { mainBot } from "../shared/main-assistant";
 import { eventCalendarFile, eventGoogleCalendarUrl } from "../shared/reply-cards";
-import { TASK_STATUS_LABELS, type NativeTask } from "../shared/tasks";
+import { TASK_STATUS_LABELS, type NativeTask, type UpdateTaskInput } from "../shared/tasks";
 import type { Bootstrap, Bot } from "../shared/types";
 import type { TodayItem, TodayLearningProposal } from "../shared/experience";
 
@@ -159,11 +159,13 @@ function LearningProposalCard({
 
 function TaskCard({
   task,
+  userId,
   onDone,
   onOpen,
   onError,
 }: {
   task: NativeTask;
+  userId: string;
   onDone: () => void;
   onOpen: (botId: string, messageId?: string) => void;
   onError: (message: string) => void;
@@ -175,28 +177,27 @@ function TaskCard({
   const [editNotes, setEditNotes] = useState(task.notes);
   const [feedback, setFeedback] = useState("");
 
-  async function update(patch: {
-    title?: string;
-    notes?: string;
-    status?: NativeTask["status"];
-    feedback?: string;
-    notify?: boolean;
-  }) {
+  // Today refreshes while the form is open. Save against the version the person started editing.
+  const [editRevision, setEditRevision] = useState(task.revision);
+  const changedWhileEditing = (editing || askingChanges) && editRevision !== task.revision;
+  const deliveryPending = task.delivery && task.delivery !== "accepted";
+
+  async function update(patch: Omit<UpdateTaskInput, "revision">) {
     if (busy) return;
     setBusy(true);
     onError("");
     try {
       await request("PATCH /tasks/:id", {
         params: { id: task.id },
-        body: patch,
+        body: { ...patch, revision: editing || askingChanges ? editRevision : task.revision },
       });
       setAskingChanges(false);
       setEditing(false);
       setFeedback("");
-      onDone();
     } catch (err) {
       onError(err instanceof Error ? err.message : "Could not update task.");
     } finally {
+      onDone();
       setBusy(false);
     }
   }
@@ -206,11 +207,14 @@ function TaskCard({
     setBusy(true);
     onError("");
     try {
-      await request("DELETE /tasks/:id", { params: { id: task.id } });
-      onDone();
+      await request("DELETE /tasks/:id", {
+        params: { id: task.id },
+        query: { revision: task.revision },
+      });
     } catch (err) {
       onError(err instanceof Error ? err.message : "Could not delete task.");
     } finally {
+      onDone();
       setBusy(false);
     }
   }
@@ -223,18 +227,27 @@ function TaskCard({
         <span
           className={`${TODAY_PILL_CLASS} status-${task.status}${task.status === "needs_input" ? " bg-[color-mix(in_srgb,var(--attention)_16%,transparent)] text-attention" : ""}`}
         >
-          {TASK_STATUS_LABELS[task.status]}
+          {deliveryPending
+            ? task.delivery === "failed"
+              ? "Delivery failed"
+              : "Delivery unconfirmed"
+            : TASK_STATUS_LABELS[task.status]}
         </span>
         <small>
           {task.botName || task.botId} · <When value={task.updatedAt} inline />
         </small>
       </div>
+      {changedWhileEditing && (
+        <p role="alert">
+          This task changed. Copy your edits, then cancel to see the latest version.
+        </p>
+      )}
       {editing ? (
         <form
           className="today-triage-controls grid gap-2"
           onSubmit={(event) => {
             event.preventDefault();
-            if (!editTitle.trim()) return;
+            if (!editTitle.trim() || changedWhileEditing) return;
             void update({ title: editTitle.trim(), notes: editNotes });
           }}
         >
@@ -248,12 +261,17 @@ function TaskCard({
           <Input
             aria-label="Task notes"
             placeholder="Notes (optional)"
+            maxLength={10000}
             value={editNotes}
             disabled={busy}
             onChange={(event) => setEditNotes(event.target.value)}
           />
           <div className="today-triage-buttons flex flex-wrap items-center gap-2">
-            <Button type="submit" className="primary" disabled={busy || !editTitle.trim()}>
+            <Button
+              type="submit"
+              className="primary"
+              disabled={busy || changedWhileEditing || !editTitle.trim()}
+            >
               Save
             </Button>
             <Button
@@ -282,6 +300,7 @@ function TaskCard({
                 placeholder={
                   task.status === "needs_input" ? "Reply to continue…" : "What needs changes?"
                 }
+                maxLength={4000}
                 value={feedback}
                 disabled={busy}
                 onChange={(event) => setFeedback(event.target.value)}
@@ -289,7 +308,7 @@ function TaskCard({
               <div className="today-triage-buttons flex flex-wrap items-center gap-2">
                 <Button
                   className="primary"
-                  disabled={busy || !feedback.trim()}
+                  disabled={busy || changedWhileEditing || !feedback.trim()}
                   onClick={() =>
                     void update({
                       status: "working",
@@ -300,7 +319,13 @@ function TaskCard({
                 >
                   {task.status === "needs_input" ? "Send reply" : "Send back"}
                 </Button>
-                <Button disabled={busy} onClick={() => setAskingChanges(false)}>
+                <Button
+                  disabled={busy}
+                  onClick={() => {
+                    setAskingChanges(false);
+                    setFeedback("");
+                  }}
+                >
                   Cancel
                 </Button>
               </div>
@@ -308,7 +333,19 @@ function TaskCard({
           )}
           {!askingChanges && (
             <div className="today-triage-buttons flex flex-wrap items-center gap-2">
-              {task.status !== "done" && (
+              {deliveryPending &&
+                (task.deliverySender === userId ? (
+                  <Button disabled={busy} onClick={() => void update({ retryDelivery: true })}>
+                    Retry delivery
+                  </Button>
+                ) : (
+                  <span>Only the sender can retry delivery.</span>
+                ))}
+              {task.status === "done" ? (
+                <Button disabled={busy} onClick={() => void update({ reopen: true })}>
+                  Reopen
+                </Button>
+              ) : (
                 <Button
                   className={task.status === "ready_for_review" ? "primary" : undefined}
                   disabled={busy}
@@ -317,8 +354,14 @@ function TaskCard({
                   <Icon name="check" size={15} /> Mark done
                 </Button>
               )}
-              {canReply && (
-                <Button disabled={busy} onClick={() => setAskingChanges(true)}>
+              {canReply && !deliveryPending && (
+                <Button
+                  disabled={busy}
+                  onClick={() => {
+                    setEditRevision(task.revision);
+                    setAskingChanges(true);
+                  }}
+                >
                   {task.status === "needs_input" ? "Reply" : "Request changes"}
                 </Button>
               )}
@@ -328,12 +371,13 @@ function TaskCard({
               >
                 Open chat
               </Button>
-              {task.status !== "done" && (
+              {task.status !== "done" && !deliveryPending && (
                 <Button
                   disabled={busy}
                   onClick={() => {
                     setEditTitle(task.title);
                     setEditNotes(task.notes);
+                    setEditRevision(task.revision);
                     setEditing(true);
                   }}
                 >
@@ -413,7 +457,10 @@ export function TodayPanel({
       ["blocked", "interrupted", "failed"].includes(item.activity.state),
   );
   const actionableTasks = tasks.filter(
-    (task) => task.status === "ready_for_review" || task.status === "needs_input",
+    (task) =>
+      task.status === "ready_for_review" ||
+      task.status === "needs_input" ||
+      (task.delivery && task.delivery !== "accepted"),
   );
   const totalNeedsYou =
     attention.length + confirmations.length + learningProposals.length + actionableTasks.length;
@@ -737,6 +784,7 @@ export function TodayPanel({
                       </NativeSelect>
                       <Input
                         placeholder="Notes (optional)"
+                        maxLength={10000}
                         value={taskNotes}
                         onChange={(event) => setTaskNotes(event.target.value)}
                       />
@@ -755,6 +803,7 @@ export function TodayPanel({
                     {tasks.map((task) => (
                       <TaskCard
                         key={task.id}
+                        userId={bootstrap.user.id}
                         task={task}
                         onDone={() => void today.reload()}
                         onOpen={(id, messageId) => openAt(id, messageId)}
@@ -770,10 +819,15 @@ export function TodayPanel({
                 )}
                 {showCompleted && (
                   <div className="today-triage-stack mb-3 grid gap-2.5">
-                    {completedTasks.length ? (
+                    {completedTasksResource.error ? (
+                      <p role="alert">{completedTasksResource.error}</p>
+                    ) : completedTasksResource.loading && !completedTasks.length ? (
+                      <p role="status">Loading completed tasks…</p>
+                    ) : completedTasks.length ? (
                       completedTasks.map((task) => (
                         <TaskCard
                           key={task.id}
+                          userId={bootstrap.user.id}
                           task={task}
                           onDone={() => void today.reload()}
                           onOpen={(id, messageId) => openAt(id, messageId)}

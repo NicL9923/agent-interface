@@ -61,17 +61,18 @@ const definitions: readonly McpToolDefinition[] = [
   {
     name: "task_update",
     description:
-      "Update a task's progress or propose completion by setting status to 'ready_for_review' with a summary. Only a household member can mark a task 'done'.",
+      "Update a task's progress or propose completion by setting status to 'ready_for_review' with a summary. Use the current revision from task_list. Only a household member can mark a task 'done' or reopen it.",
     inputSchema: {
       type: "object",
       properties: {
+        revision: { type: "integer", minimum: 1 },
         taskId: { type: "string", minLength: 1, maxLength: 128 },
         title: { type: "string", minLength: 1, maxLength: 200 },
         notes: { type: "string", maxLength: 10_000 },
         status: { type: "string", enum: [...TASK_STATUSES] },
         summary: { type: "string", maxLength: 4_000 },
       },
-      required: ["taskId"],
+      required: ["taskId", "revision"],
       additionalProperties: false,
     },
   },
@@ -89,7 +90,10 @@ export function createTaskMcpTools(tasks: TaskRepository): McpToolProvider {
         )
           throw new InvalidInput("Choose a valid task status filter.");
         return textResult({
-          tasks: tasks.listForBots([ctx.botId], { status: raw as TaskStatus | "open" }),
+          tasks: tasks.listForBots([ctx.botId], {
+            status: raw as TaskStatus | "open",
+            forAssistant: true,
+          }),
         });
       }
       if (name === "task_create") {
@@ -116,9 +120,16 @@ export function createTaskMcpTools(tasks: TaskRepository): McpToolProvider {
         const status = args.status === undefined ? undefined : (args.status as TaskStatus);
         if (status !== undefined && !TASK_STATUSES.includes(status))
           throw new InvalidInput("Choose a valid task status.");
+        if (
+          typeof args.revision !== "number" ||
+          !Number.isSafeInteger(args.revision) ||
+          args.revision < 1
+        )
+          throw new InvalidInput("Provide the current revision from task_list.");
         const task = tasks.update(
           taskId,
           {
+            revision: args.revision,
             title: optionalText(args, "title", 200),
             notes: optionalText(args, "notes", 10_000),
             status,

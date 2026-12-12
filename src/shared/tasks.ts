@@ -9,7 +9,12 @@ export const TASK_LIMITS = {
   feedbackMax: 4_000,
 } as const;
 
+export type TaskDelivery = "pending" | "uncertain" | "failed" | "accepted";
+
 export interface NativeTask {
+  revision: number;
+  delivery?: TaskDelivery;
+  deliverySender?: string;
   id: string;
   botId: string;
   botName?: string;
@@ -34,6 +39,9 @@ export interface CreateTaskInput {
 }
 
 export interface UpdateTaskInput {
+  revision: number;
+  retryDelivery?: true;
+  reopen?: true;
   title?: string;
   notes?: string;
   status?: TaskStatus;

@@ -1,6 +1,7 @@
 import type { Message, Routine, ToolCall } from "./types.js";
 
 export const SEARCH_QUERY_LIMIT = 200;
+export const SEARCH_PAGE_SIZE = 20;
 export const HISTORY_PAGE_SIZE = 100;
 /** Incremental search waits this long after typing stops, and starts at this many characters. */
 export const SEARCH_DEBOUNCE_MS = 300;
@@ -12,6 +13,7 @@ export interface SearchHit {
   sessionId: string;
   title: string;
   snippet: string;
+  seq?: number;
   messageId?: string;
   offset?: number;
   routineId?: string;

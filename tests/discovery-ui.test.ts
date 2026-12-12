@@ -794,3 +794,63 @@ it("clears Saving when leaving history before a save finishes", async () => {
   );
   expect(container.querySelector("#history-answer .history-save")?.textContent).toBe("Save reply");
 });
+
+it("continues search without losing previous hits, warns about outages and discards a stale page", async () => {
+  let resolvePage!: (value: unknown) => void;
+  const pending = new Promise((done) => (resolvePage = done));
+  const hit = (title: string) => ({
+    botId: "ranch",
+    botName: "Ranch",
+    sessionId: title,
+    title,
+    snippet: "",
+  });
+  vi.mocked(api).mockImplementation(async (path) => {
+    if (path === "/search?q=gate")
+      return {
+        hits: [hit("First gate")],
+        nextCursor: "first",
+        unavailableBots: ["one", "two"],
+        routinesUnavailable: true,
+      };
+    if (path === "/search?q=gate&cursor=first")
+      return {
+        hits: [hit("Second gate")],
+        nextCursor: "second",
+        unavailableBots: ["two", "three"],
+      };
+    if (path === "/search?q=gate&cursor=second") return pending;
+    throw new Error("Unexpected " + path);
+  });
+  await act(async () =>
+    root.render(
+      createElement(DiscoveryPanel, {
+        bootstrap: {
+          user: { id: "one" },
+          bots: [{ id: "ranch", name: "Ranch" }],
+          household: [],
+        } as unknown as Bootstrap,
+        onRoutine: () => {},
+      }),
+    ),
+  );
+  const input = container.querySelector("input")!;
+  await typeInto(input, "gate");
+  await act(async () =>
+    container
+      .querySelector("form")!
+      .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })),
+  );
+  expect(container.textContent).toContain("Routine results may be incomplete");
+  const more = () =>
+    [...container.querySelectorAll("button")].find((b) => b.textContent === "Load more results")!;
+  await act(async () => more().click());
+  expect(container.textContent).toContain("First gate");
+  expect(container.textContent).toContain("Second gate");
+  expect(container.textContent).toContain("Routine results may be incomplete");
+  expect(container.textContent).toContain("Could not search 3 assistant(s)");
+  await act(async () => more().click());
+  await typeInto(input, "barn");
+  await act(async () => resolvePage({ hits: [hit("Third gate")], unavailableBots: [] }));
+  expect(container.textContent).not.toContain("Third gate");
+});

@@ -36,6 +36,23 @@ import XCTest
     return XCTWaiter.wait(for: [expectation], timeout: timeout) == .completed
   }
 
+  func testDivergingDraftsCanBeComparedAndSelectedBeforeSending() throws {
+    let app = launch(["AGENT_INTERFACE_UI_DRAFT_CONFLICT": "1"])
+    let composer = app.textViews["messageComposer"]
+    XCTAssertTrue(composer.waitForExistence(timeout: 15), app.debugDescription)
+    composer.typeWhenFocused("Phone draft")
+    let compare = app.buttons["compareDrafts"]
+    XCTAssertTrue(compare.waitForExistence(timeout: 10))
+    XCTAssertFalse(app.buttons["sendMessage"].isEnabled)
+    compare.tapWhenReady()
+    XCTAssertTrue(app.staticTexts["Phone draft"].waitForExistence(timeout: 5))
+    XCTAssertTrue(app.staticTexts["Saved on my laptop"].exists)
+    try capture(app, "draft-comparison")
+    app.buttons["useOtherDraft"].tapWhenReady()
+    XCTAssertTrue(composer.wait(until: "value == %@", "Saved on my laptop"))
+    XCTAssertTrue(app.buttons["sendMessage"].isEnabled)
+  }
+
   func testATypedStopPhraseKeepsTheDraftAndSaysNothingWasSent() throws {
     let app = launch(["AGENT_INTERFACE_UI_STOP_PHRASE": "1"])
     let composer = app.textViews["messageComposer"]
@@ -136,6 +153,16 @@ import XCTest
     app.buttons["Next match"].tapWhenReady()
     XCTAssertTrue(status.wait(until: "label == %@", "2 of 11"), status.label)
     XCTAssertTrue(app.staticTexts["Fixture question 30"].waitUntilHittable(timeout: 10))
+  }
+
+  func testQuietHoursExplainASkippedRunAndShowItsNextOccurrence() {
+    let app = launch(["AGENT_INTERFACE_UI_ROUTINE_RUNS": "1", "AGENT_INTERFACE_UI_SKIPPED_RUN": "1"])
+    let skipped = app.buttons["routineRun-rr-quiet"]
+    XCTAssertTrue(skipped.waitForExistence(timeout: 15))
+    XCTAssertTrue(skipped.label.hasPrefix("Feed inventory, Skipped"), skipped.label)
+    skipped.tapWhenReady()
+    XCTAssertTrue(app.staticTexts["Quiet hours prevented this run."].waitForExistence(timeout: 5))
+    XCTAssertTrue(app.staticTexts["routineRunNext"].waitForExistence(timeout: 5))
   }
 
   func testRoutineRunsSitAmongTurnsAndOpenToTheirOutput() throws {

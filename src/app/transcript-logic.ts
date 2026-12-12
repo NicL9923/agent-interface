@@ -248,7 +248,11 @@ export function mergeFindMatches(
         !seen.has(hit.messageId) &&
         !!seen.add(hit.messageId),
     )
-    .sort((a, b) => (a.hit.offset ?? Infinity) - (b.hit.offset ?? Infinity) || a.order - b.order)
+    .sort(
+      (a, b) =>
+        (a.hit.seq ?? a.hit.offset ?? Infinity) - (b.hit.seq ?? b.hit.offset ?? Infinity) ||
+        a.order - b.order,
+    )
     .map(({ hit }) => ({ messageId: hit.messageId!, loaded: false }));
   return [...earlier, ...local];
 }

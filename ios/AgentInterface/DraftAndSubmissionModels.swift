@@ -20,6 +20,8 @@ struct Draft: Codable, Equatable {
   /// `sentHash` marks the send as open, is that copy. Anything typed since, or the server's copy
   /// adopted since, is new work even in the same words. Kept after the send completes.
   var sentSeq: Int? = nil
+  /// A competing server edit, cached with this account's draft until the person chooses.
+  var otherDraft: SavedDraft? = nil
 
   /// Whether this copy may be the one this device sent, untouched since. Drafts are compared by
   /// content on the server, so only the edit sequence can tell the sent copy from the same words
@@ -49,9 +51,10 @@ struct Draft: Codable, Equatable {
   ///   content or the text this device sent: that text was sent, so adopt the server draft.
   /// - Matching content is clean, but only once no other save is in flight (`settled`): an older
   ///   save may still land and change the server copy.
-  /// - Otherwise unsaved edits here are new work and win. `push` asks the caller to save them
-  ///   on the new base.
-  static func merge(_ local: Draft, with server: SavedDraft?, authoritative: Bool = false, settled: Bool = true)
+  /// - A differing remote edit pauses saves until the person chooses. Our own earlier
+  ///   saves and clears after sends let newer typing continue to sync.
+  static func merge(_ local: Draft, with server: SavedDraft?, authoritative: Bool = false,
+    settled: Bool = true, ownSave: Bool = false)
     -> (draft: Draft, push: Bool)
   {
     let server = server ?? SavedDraft()
@@ -93,7 +96,10 @@ struct Draft: Codable, Equatable {
       return (saved, false)
     }
     if revision == base { return (current, false) }
-    return (kept, true)
+    let diverged = !ownSave && server.reason != "sent" &&
+      (local.otherDraft != nil || hash != local.baseHash && (sendShown || hash != local.sentHash))
+    kept.otherDraft = diverged ? server : nil
+    return (kept, !diverged)
   }
   /// This copy once its send was accepted: emptied if it is still the sent copy.
   func sent(_ submission: PendingSubmission) -> Draft {

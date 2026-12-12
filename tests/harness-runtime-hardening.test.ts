@@ -714,11 +714,24 @@ describe("persistent session continuity", () => {
       createdBy: "alice",
     });
 
+    // Newer failed deliveries must not occupy any of the 15 prompt slots.
+    for (let index = 0; index < 15; index++) {
+      const failed = store.tasks.create({
+        botId: bot.id,
+        title: "Undelivered " + index,
+        createdBy: "alice",
+        now: Date.now() + index + 1,
+      });
+      store.tasks.queueDelivery(failed, "alice", failed.title);
+      store.tasks.settleDelivery(failed.id, failed.revision, "failed");
+    }
+
     // Turn 2 receives delta prefix, then FAILS on the same live session.
     const r2 = await runtime.submit(submitReq(bot.id, "req-d2", "What tea do I like?"));
     await vi.waitFor(() => expect(s1.turns).toHaveLength(2));
     expect(s1.turns[1]!.text).toContain("Alice drinks oolong tea.");
     expect(s1.turns[1]!.text).toContain("Fix greenhouse latch");
+    expect(s1.turns[1]!.text).not.toContain("Undelivered");
     s1.emit({ type: "turn.failed", turnId: r2.runId!, message: "transient model error" });
     await vi.waitFor(async () => {
       const conv = await runtime.conversation(bot.id);

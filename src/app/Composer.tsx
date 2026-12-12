@@ -2,6 +2,7 @@ import {
   memo,
   useCallback,
   useEffect,
+  useId,
   useInsertionEffect,
   useLayoutEffect,
   useMemo,
@@ -13,6 +14,9 @@ import type { ActivityState, Bootstrap, Bot, Message, SubmissionReceipt } from "
 import type { QueuedMessage } from "../shared/queue";
 import type { VoiceState } from "../shared/voice";
 import { Icon } from "../components/Icon";
+import { Button } from "../components/ui/button";
+import { Dialog } from "../components/ui/dialog";
+import { resolveDraft } from "./draft-merge";
 import { VoiceControls } from "../components/VoiceControls";
 import { useDictationSession, type Dictation } from "../components/dictation";
 import { QueuePanel } from "../components/QueuePanel";
@@ -388,6 +392,7 @@ export const Composer = memo(function Composer({
       userId: draft.userId,
       hasContent: Boolean(draft.text.trim() || draft.attachments.length),
       textTooLong: draft.text.length > MAX_MESSAGE_TEXT,
+      conflict: draft.otherDraft,
       attachments: draft.attachments,
       // The transcript shows a message on its way, so the composer reads empty until the server answers.
       // The draft itself keeps the message until then, and is read-only so it stays the sent copy.
@@ -473,8 +478,11 @@ export const Composer = memo(function Composer({
       : CHECKING_CONNECTION
     : undefined;
   // Send has something to reassure about only when the message box holds words or files.
-  const sendReason =
-    connectionShown && connectionLost && hasContent ? WAITING_WITH_DRAFT : connectionReason;
+  const sendReason = facts.conflict
+    ? "Choose a draft before sending."
+    : connectionShown && connectionLost && hasContent
+      ? WAITING_WITH_DRAFT
+      : connectionReason;
   // A send refused during the grace period says so where the person is looking. Once the chat shows it
   // is disconnected, the dock's connection notice explains, so the line steps aside for it.
   const refusedForConnection = () => {
@@ -694,6 +702,7 @@ export const Composer = memo(function Composer({
     if (
       !(
         pending ||
+        draft.otherDraft ||
         sending ||
         uploading ||
         connectionLost ||
@@ -755,10 +764,18 @@ export const Composer = memo(function Composer({
         className="composer"
         onSubmit={(event) => {
           event.preventDefault();
-          if (!textTooLong) void send();
+          if (!textTooLong && !readDraft().otherDraft) void send();
         }}
       >
         <div className="composer-extras min-h-0 min-w-0 self-stretch overflow-y-auto overscroll-contain [grid-area:extras] has-[>:not(:empty)]:px-2 has-[>:not(:empty)]:py-1">
+          {draftShown && facts.conflict && !handedOff && (
+            <DraftChoice
+              key={JSON.stringify([facts.userId, botId, facts.conflict.revision])}
+              source={draftSource}
+              setDraft={setDraft}
+              disabled={submitting || uploading}
+            />
+          )}
           {!!attachProblems.length && (
             <div
               className="attachment-notice m-0 mb-3 flex items-start gap-2 rounded-[10px] bg-[color-mix(in_srgb,var(--danger)_9%,var(--raised))] py-[9px] pr-1.5 pl-3 text-xs leading-[1.45] text-danger [&>.icon]:mt-0.5 [&>.icon]:shrink-0 [&>div]:min-w-0 [&>div]:flex-1 [&>div]:[overflow-wrap:anywhere] [&_p]:m-0 [&_p+p]:mt-1 [&_.icon-button]:h-7 [&_.icon-button]:w-7 [&_.icon-button]:shrink-0 [&_.icon-button]:border-0 [&_.icon-button]:p-1 [&_.icon-button]:text-inherit [&_.icon-button:hover:enabled]:text-ink"
@@ -943,6 +960,7 @@ export const Composer = memo(function Composer({
               }
               disabled={
                 !draftReady ||
+                !!facts.conflict ||
                 pending !== null ||
                 sending ||
                 uploading ||
@@ -968,6 +986,82 @@ export const Composer = memo(function Composer({
 });
 
 const NO_FILES: Draft["attachments"] = [];
+
+function DraftChoice({
+  source,
+  setDraft,
+  disabled,
+}: {
+  source: DraftSource;
+  setDraft: (update: (current: Draft) => Draft) => void;
+  disabled: boolean;
+}) {
+  const [review, setReview] = useState(false);
+  const title = useId();
+  const local = useDraftSelector(source, (draft) => draft);
+  const other = local.otherDraft;
+  if (!other) return null;
+  const close = () => setReview(false);
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-raised px-3 py-1 text-sm">
+      <span role="status">Draft changed on another device. Sync paused.</span>
+      <Button className="min-h-11" onClick={() => setReview(true)}>
+        Compare drafts
+      </Button>
+      {review && (
+        <Dialog
+          className="settings-sheet"
+          aria-labelledby={title}
+          initialFocus=".sheet-close"
+          fallbackFocus=".composer textarea"
+          onClose={close}
+          onCancel={close}
+        >
+          <header className="sheet-header">
+            <h2 id={title}>Choose a draft</h2>
+            <Button className="sheet-close" aria-label="Close" onClick={close}>
+              <Icon name="close" size={18} />
+            </Button>
+          </header>
+          <div className="sheet-body grid gap-4">
+            <p className="m-0 text-sm text-muted-text">
+              Your choice replaces the other copy. Nothing will be sent.
+            </p>
+            {[local, other].map((draft) => (
+              <section
+                key={draft === other ? "other" : "local"}
+                className="grid min-w-0 gap-2 rounded-2xl bg-raised p-3"
+              >
+                <h3 className="m-0 text-sm">{draft === other ? "Other device" : "This device"}</h3>
+                <div
+                  tabIndex={0}
+                  className="max-h-[24dvh] overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere]"
+                >
+                  {draft.text || (!draft.attachments.length && "Empty draft")}
+                  {draft.attachments.map((file) => (
+                    <div key={file.id} className="text-sm text-muted-text">
+                      {file.name}
+                    </div>
+                  ))}
+                </div>
+                <Button
+                  disabled={disabled}
+                  className="min-h-11"
+                  onClick={() => {
+                    setDraft((current) => resolveDraft(current, local, draft === other));
+                    close();
+                  }}
+                >
+                  {draft === other ? "Use other draft" : "Keep this draft"}
+                </Button>
+              </section>
+            ))}
+          </div>
+        </Dialog>
+      )}
+    </div>
+  );
+}
 
 /** A dictated transcript joins the draft on a line of its own. */
 export function withTranscript(draft: Draft, text: string): Draft {

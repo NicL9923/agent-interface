@@ -8,7 +8,7 @@ import { contentHash } from "../src/app/draft-merge";
 import { defaultPreferences, type Bootstrap, type SavedDraft } from "../src/shared/types";
 import { advance, mountRoot, reducedMotionOnly, stubMatchMedia, typeInto } from "./ui-harness";
 import { FakeEventSource } from "./fake-event-source";
-import { DRAFT_POLL_MS } from "../src/app/use-draft";
+import { DRAFT_EVENT, DRAFT_POLL_MS } from "../src/app/use-draft";
 import { LIVE_POLL_MS } from "../src/app/stream-health";
 
 vi.mock("../src/client-api", async (original) =>
@@ -59,6 +59,16 @@ const draftPuts = (bot: string) =>
     .mocked(write)
     .mock.calls.filter(([path, , method]) => path === `/bots/${bot}/draft` && method === "PUT");
 beforeEach(() => {
+  for (const [name, open] of [
+    ["showModal", true],
+    ["close", false],
+  ] as const)
+    Object.defineProperty(HTMLDialogElement.prototype, name, {
+      configurable: true,
+      value(this: HTMLDialogElement) {
+        this.open = open;
+      },
+    });
   vi.useFakeTimers();
   vi.clearAllMocks();
   stubMatchMedia(reducedMotionOnly);
@@ -145,6 +155,21 @@ async function renderApp() {
   await advance(0);
 }
 const textarea = () => container.querySelector("textarea")!;
+const click = (name: string) =>
+  act(async () =>
+    [...container.querySelectorAll("button")]
+      .find((button) => button.textContent === name)!
+      .click(),
+  );
+const refreshDraft = () =>
+  act(async () => {
+    const current = draft("shared");
+    window.dispatchEvent(
+      new CustomEvent(DRAFT_EVENT, {
+        detail: { botId: "shared", revision: current.revision, draft: current },
+      }),
+    );
+  });
 const type = (text: string) => typeInto(textarea(), text);
 const open = (name: string) =>
   act(async () =>
@@ -292,6 +317,8 @@ describe("draft sync across devices", () => {
     await type("Newer");
     await act(async () => window.dispatchEvent(new Event("pagehide")));
     await advance(0);
+    await click("Compare drafts");
+    await click("Keep this draft");
     await act(async () => window.dispatchEvent(new Event("pagehide")));
     await advance(0);
     expect(draft("shared")).toMatchObject({ text: "Newer", revision: 3 });
@@ -396,13 +423,26 @@ describe("draft sync across devices", () => {
     expect(textarea().value).toBe("Second message");
   });
 
-  it("keeps the words typed here over a newer phone edit, and saves them on its revision", async () => {
+  it("waits for an explicit choice before replacing the phone draft, even across reload", async () => {
     phone.edit("shared", "Start");
     await renderApp();
     expect(textarea().value).toBe("Start");
     phone.edit("shared", "Phone words");
     await type("Laptop words");
     await advance(400);
+    await advance(400);
+    expect(draft("shared")).toMatchObject({ text: "Phone words", revision: 2 });
+    expect(
+      container.querySelector<HTMLButtonElement>('[aria-label="Send message"]')!.disabled,
+    ).toBe(true);
+    await act(async () => root.unmount());
+    ({ container, root } = mountRoot());
+    await renderApp();
+    expect(textarea().value).toBe("Laptop words");
+    await click("Compare drafts");
+    expect(container.querySelector("dialog")?.textContent).toContain("Phone words");
+    expect(container.querySelector("dialog")?.textContent).toContain("Laptop words");
+    await click("Keep this draft");
     await advance(400);
     expect(draftPuts("shared").map(([, body]) => body)).toEqual([
       { text: "Laptop words", attachments: [], baseRevision: 1 },
@@ -413,18 +453,42 @@ describe("draft sync across devices", () => {
     expect(cached("shared")).toMatchObject({ dirty: false, baseRevision: 3 });
   });
 
-  it("saves an edit again on the new revision when its save on leaving the assistant conflicts", async () => {
+  it("keeps a background conflict scoped to its chat and accepts the phone copy without a write", async () => {
     await renderApp();
     phone.edit("shared", "Phone words");
     await type("Laptop words");
     await open("Other");
     await advance(0);
-    expect(draftPuts("shared").map(([, body]) => body)).toEqual([
-      { text: "Laptop words", attachments: [], baseRevision: 0 },
-      { text: "Laptop words", attachments: [], baseRevision: 1 },
-    ]);
-    expect(draft("shared")).toMatchObject({ text: "Laptop words", revision: 2 });
-    expect(cached("shared")).toMatchObject({ text: "Laptop words", dirty: false, baseRevision: 2 });
+    expect(cached("shared")).toMatchObject({
+      text: "Laptop words",
+      otherDraft: { text: "Phone words" },
+    });
+    expect(container.textContent).not.toContain("Compare drafts");
+    await open("Shared");
+    await click("Compare drafts");
+    await click("Use other draft");
+    await advance(500);
+    expect(textarea().value).toBe("Phone words");
+    expect(draftPuts("shared")).toHaveLength(1);
+    expect(cached("shared")).toMatchObject({ text: "Phone words", dirty: false, baseRevision: 1 });
+    expect(cached("shared").otherDraft).toBeUndefined();
+  });
+
+  it("distinguishes an echo of a save in flight from an intervening phone edit", async () => {
+    await renderApp();
+    const release = holdNext(isDraftSave, "before");
+    await type("A");
+    await advance(400);
+    await type("AB");
+    await refreshDraft();
+    expect(container.textContent).not.toContain("Compare drafts");
+    phone.edit("shared", "Phone");
+    await refreshDraft();
+    await release();
+    await advance(500);
+    expect(draft("shared").text).toBe("Phone");
+    expect(textarea().value).toBe("AB");
+    expect(cached("shared").otherDraft.text).toBe("Phone");
   });
 
   it("keeps a message typed right after sending, although the server cleared the draft for that send", async () => {

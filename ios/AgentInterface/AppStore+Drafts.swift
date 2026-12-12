@@ -15,7 +15,7 @@ extension AppStore {
     persistDraftSoon()
     draftTask?.cancel()
     scheduledDraftSave = nil
-    guard draftReady, let botId = selectedBotId else { return }
+    guard draftReady, draft.otherDraft == nil, let botId = selectedBotId else { return }
     let token = UUID()
     scheduledDraftSave = token
     draftTask = Task {
@@ -31,6 +31,7 @@ extension AppStore {
     scheduledDraftSave = nil
     if !force, !settled(botId) { return nil }
     let snapshot = draft
+    guard snapshot.otherDraft == nil else { return nil }
     let sent = pendings[botId]
     guard sent == nil || !snapshot.isSentCopy || sent?.text != snapshot.text || sent?.attachments != snapshot.attachments
     else { return nil }
@@ -51,7 +52,7 @@ extension AppStore {
     var started: Task<Void, Never>?
     // The latest edit always goes, unless a save of exactly that edit is already in flight.
     if draftReady, draft.dirty == true, let botId = selectedBotId, let localKey = key(.draft, botId),
-      draftSavesInFlight[localKey]?.contains(draft.seq ?? 0) != true
+      draftSavesInFlight[localKey]?.contains(where: { $0.seq == draft.seq }) != true
     {
       started = startDraftSave(botId: botId, force: true)
     }
@@ -74,20 +75,24 @@ extension AppStore {
     return next
   }
   func settled(_ botId: String) -> Bool { key(.draft, botId).map { draftSavesInFlight[$0] == nil } ?? true }
-  /// Saves a draft on its base revision, then merges the response into the open copy and the
-  /// cached copy as they are now. Kept edits after a conflict save again on the new base.
+  private func echoesSave(_ server: SavedDraft?, botId: String) -> Bool {
+    guard let server, let revision = server.revision, let localKey = key(.draft, botId) else { return false }
+    return draftSavesInFlight[localKey]?.contains {
+      ($0.baseRevision ?? 0) + 1 == revision && $0.text == server.text && $0.attachments == server.attachments
+    } == true
+  }
+  /// Saves a draft on its base revision, then merges the response into the open and cached copies.
   /// `client` is the one the save was queued under, when it was queued before this runs.
   func saveDraft(_ snapshot: Draft, botId: String, retries: Int = 3, via client: APIClient? = nil) async throws {
-    guard let api = client ?? self.api, let localKey = key(.draft, botId) else { return }
+    guard snapshot.otherDraft == nil, let api = client ?? self.api, let localKey = key(.draft, botId) else { return }
     let currentGeneration = generation
-    let seq = snapshot.seq ?? 0
-    draftSavesInFlight[localKey, default: []].append(seq)
+    draftSavesInFlight[localKey, default: []].append(snapshot)
     let server: SavedDraft
     var conflict = false
     do {
       defer {
         var left = draftSavesInFlight[localKey] ?? []
-        if let index = left.firstIndex(of: seq) { left.remove(at: index) }
+        if let index = left.firstIndex(of: snapshot) { left.remove(at: index) }
         draftSavesInFlight[localKey] = left.isEmpty ? nil : left
         if draftSavesInFlight.isEmpty { endDraftBackgroundTask() }
       }
@@ -128,9 +133,12 @@ extension AppStore {
     draftRetryAt[localKey] = nil
     guard currentGeneration == generation else { return }
     let settled = draftSavesInFlight[localKey] == nil
+    let ownSave = !conflict || echoesSave(server, botId: botId)
     // A 409 answering the latest edit is the server's word, even if older than the copy.
     let update = { (local: Draft) in
-      Draft.merge(local, with: server, authoritative: conflict && settled && local.seq == snapshot.seq, settled: settled).draft
+      Draft.merge(local, with: server,
+        authoritative: conflict && settled && local.seq == snapshot.seq && local.baseRevision == snapshot.baseRevision,
+        settled: settled, ownSave: ownSave).draft
     }
     var next: Draft?
     if let cached: Draft = read(localKey) {
@@ -177,7 +185,7 @@ extension AppStore {
     if let retryAt = draftRetryAt[localKey], now() < retryAt { return }
     if selectedBotId == botId && draftReady {
       if draft.dirty == true, scheduledDraftSave == nil { startDraftSave(botId: botId) }
-    } else if let cached: Draft = read(localKey), cached.dirty == true, retries > 0 {
+    } else if let cached: Draft = read(localKey), cached.dirty == true, cached.otherDraft == nil, retries > 0 {
       let client = api
       Task { try? await self.saveDraft(cached, botId: botId, retries: retries, via: client) }
     }
@@ -242,13 +250,30 @@ extension AppStore {
   /// survive the merge, such as a draft recovered by Discard, then save on their base revision,
   /// so the server refuses them if it moved on.
   func loadDraft(_ remote: SavedDraft?, botId: String) {
-    let merged = Draft.merge(draftReady ? draft : read(key(.draft, botId)) ?? draft, with: remote, settled: settled(botId))
+    let merged = Draft.merge(draftReady ? draft : read(key(.draft, botId)) ?? draft, with: remote,
+      settled: settled(botId), ownSave: echoesSave(remote, botId: botId))
     let changed = merged.draft != draft
     if changed { draft = merged.draft }
     if !draftReady { draftReady = true }
     clearDraftLoadFailure()
     if changed { persistDraft() }
     if draft.dirty != true { save(Optional<Bool>.none, key(.recovered, botId)) }
+    ensureDraftSaved(botId)
+  }
+  /// A refresh or account switch during review makes the previous choice stale.
+  func chooseDraft(_ reviewed: Draft, useOther: Bool, botId: String, scope: String?) {
+    guard selectedBotId == botId, self.scope == scope, draftReady, !sending, pending == nil,
+      draft == reviewed, let other = reviewed.otherDraft else { return }
+    draftTask?.cancel()
+    scheduledDraftSave = nil
+    if useOther {
+      draft = Draft(text: other.text, attachments: other.attachments, dirty: false,
+        baseRevision: other.revision, baseHash: Draft.contentHash(other.text, other.attachments), sentSeq: draft.sentSeq)
+      save(Optional<Bool>.none, key(.recovered, botId))
+    } else {
+      draft.otherDraft = nil
+    }
+    persistDraft()
     ensureDraftSaved(botId)
   }
   /// Puts a pending message back in front of whatever the person has typed since, unless the

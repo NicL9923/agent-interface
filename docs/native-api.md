@@ -247,8 +247,15 @@ sign-in.
   `draftBaseRevision` clears the server draft (advancing `revision` with `reason: "sent"` and
   updating `sentRevision`) unless another device saved a newer edit or the receipt returned
   `turn: "none"`. Client merge invariants are shared by `src/app/draft-merge.ts` and `Draft.merge`
-  in `ios/AgentInterface/Models.swift` (flush pending edits on hide/switch; retry failed saves
-  with 1, 2, 4…30 s backoff; listen to `?drafts=1` with 30 s fallback).
+  in `ios/AgentInterface/DraftAndSubmissionModels.swift`. Divergent edits pause sends and saves
+  until resolved. Flush on hide/switch, retry with 1–30 s backoff, and listen to `?drafts=1`
+  with 30 s fallback.
+- **Search** returns newest first. Pass `nextCursor` as `cursor` with the same filters.
+  `routinesUnavailable` indicates partial results. History pages contain up to 100 messages.
+- **Tasks** require `revision` on PATCH and as a query parameter on DELETE. Refresh on
+  `409 task_conflict`. Send either `retryDelivery: true` or `reopen: true` alone with the revision.
+- **Routine previews** accept an optional IANA `timezone`. A trial can return `skipped` with
+  a reason in `message` and optional `nextRunAt`.
 
 ## Active API route index
 

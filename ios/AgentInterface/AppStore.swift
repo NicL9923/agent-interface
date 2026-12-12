@@ -696,7 +696,7 @@ final class AppStore: NSObject, ASWebAuthenticationPresentationContextProviding 
   }
   var canSend: Bool {
     let activeAllowed = supports(.steering, for: selectedBot) || supports(.queueManagement, for: selectedBot)
-    return draftReady && connected && !sending && !uploads.uploading && !uploads.items.contains { $0.botId == selectedBotId } && pending == nil
+    return draftReady && draft.otherDraft == nil && connected && !sending && !uploads.uploading && !uploads.items.contains { $0.botId == selectedBotId } && pending == nil
       && draft.text.utf16.count <= Self.maxMessageLength
       && (!draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         || !draft.attachments.isEmpty)
@@ -746,8 +746,8 @@ final class AppStore: NSObject, ASWebAuthenticationPresentationContextProviding 
   @ObservationIgnored var suspended = false
   @ObservationIgnored var cachedArtifacts: [Artifact]?
   /// Saves in flight per cached draft. A copy is not marked saved while an older save may land.
-  /// The edit sequences of the saves in flight, per cached draft.
-  @ObservationIgnored var draftSavesInFlight: [String: [Int]] = [:]
+  /// A conversation read can echo a save's content before its acknowledgment.
+  @ObservationIgnored var draftSavesInFlight: [String: [Draft]] = [:]
   /// Consecutive failed saves per cached draft, for the retry backoff: 1 s, 2 s, 4 s, up to 30 s.
   @ObservationIgnored var draftSaveFailures: [String: Int] = [:]
   /// When a failed draft may retry. Until then only a new edit saves it, not a poll.

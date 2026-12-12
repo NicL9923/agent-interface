@@ -42,13 +42,13 @@ export function contentHash(draft: Pick<Draft, "text" | "attachments">): string 
  *   content or the text this device sent: that text was sent, so adopt the server draft.
  * - Matching content is clean, but only once no other save is in flight (`settled`): an older
  *   save may still land and change the server copy.
- * - Otherwise unsaved edits here are new work and win. `push` asks the caller to save them on
- *   the new base.
+ * - A differing remote edit pauses saves until the person chooses. Acknowledgments of
+ *   our own earlier saves and clears after sends let newer typing continue to sync.
  */
 export function mergeDraft(
   local: Draft,
   server: SavedDraft,
-  { authoritative = false, settled = true } = {},
+  { authoritative = false, settled = true, ownSave = false } = {},
 ): { draft: Draft; push: boolean } {
   const base = local.baseRevision ?? 0;
   if (!authoritative && server.revision < base) return { draft: local, push: false };
@@ -114,7 +114,39 @@ export function mergeDraft(
     };
   }
   if (server.revision === base) return { draft: current, push: false };
-  return { draft: { ...current, baseRevision: server.revision, baseHash: hash }, push: true };
+  const diverged =
+    !ownSave &&
+    server.reason !== "sent" &&
+    (local.otherDraft !== undefined ||
+      (hash !== local.baseHash && (sendShown || hash !== local.sentHash)));
+  return {
+    draft: {
+      ...current,
+      baseRevision: server.revision,
+      baseHash: hash,
+      otherDraft: diverged ? server : undefined,
+    },
+    push: !diverged,
+  };
+}
+
+/** Only resolve the version the person reviewed. A later edit must be reviewed separately. */
+export function resolveDraft(local: Draft, reviewed: Draft, useOther: boolean): Draft {
+  // Switching back to a chat can deserialize the same cached copy twice before a read lands.
+  const other = local.otherDraft;
+  if (
+    !other ||
+    !reviewed.otherDraft ||
+    local.botId !== reviewed.botId ||
+    local.userId !== reviewed.userId ||
+    other.revision !== reviewed.otherDraft.revision ||
+    !sameDraft(local, reviewed) ||
+    !sameDraft(other, reviewed.otherDraft)
+  )
+    return local;
+  if (!useOther) return { ...local, otherDraft: undefined };
+  return mergeDraft({ ...local, dirty: false, sentHash: undefined, otherDraft: undefined }, other)
+    .draft;
 }
 
 /** A sequence for a local edit, increasing across reloads, so responses can tell the newest edit. */

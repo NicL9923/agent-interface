@@ -170,6 +170,27 @@ describe("durable native scheduler", () => {
     database.close();
   });
 
+  it("settles a trial interrupted by restart without accepting a second execution", () => {
+    const routine = create("restart");
+    const trial = { requestId: "trial", senderId: "owner", botId: "bot" };
+    const claim = repository.claimManual(routine.id, now, trial);
+    const receipt = (senderId = trial.senderId) =>
+      repository.trialReceipt(trial.requestId, senderId, routine.id, trial.botId);
+    expect(receipt()).toMatchObject({ status: "accepted", executionId: claim.run.id });
+    expect(() => receipt("someone-else")).toThrow("different routine or person");
+    repository.recoverInterruptedRuns(now + 1);
+    expect(receipt()).toMatchObject({
+      status: "failed",
+      message: "Scheduler restarted during execution.",
+      executionId: claim.run.id,
+    });
+    expect(() => repository.claimManual(routine.id, now + 2, trial)).toThrow("already in use");
+    expect(repository.listRuns(routine.id)).toMatchObject([
+      { status: "interrupted", id: claim.run.id },
+    ]);
+    expect(repository.get(routine.id)?.lastStatus).toBe("interrupted");
+  });
+
   it("prevents overlapping scheduled and manual runs and lets another routine proceed", async () => {
     const slow = create("slow");
     const fast = create("fast", { scheduleExpr: "2000" });
@@ -352,6 +373,7 @@ describe("durable native scheduler", () => {
     expect(repository.listRuns(routine.id)[0]).toMatchObject({
       status: "suppressed",
       outputText: " **HEARTBEAT_OK!** ",
+      skipReason: "The heartbeat found nothing to report.",
       delivered: false,
     });
     expect(onDeliver).not.toHaveBeenCalled();
@@ -416,6 +438,7 @@ describe("durable native scheduler", () => {
     await expect(running).resolves.toMatchObject({
       status: "suppressed",
       outputText: "The gate is open.",
+      skipReason: "Quiet hours started before delivery.",
       delivered: false,
     });
     expect(onDeliver).not.toHaveBeenCalled();

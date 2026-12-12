@@ -74,9 +74,22 @@ final class DraftMergeTests: XCTestCase {
         XCTAssertEqual(Draft.merge(cleared, with: server("Continue", 6, sent: 0)).draft, cleared, "Before the send shows, the guard holds")
     }
 
-    func testEditsHereWinOverANewerEditAndSaveOnItsRevision() {
-        let merged = Draft.merge(copy(), with: server("Phone edit", 5, sent: 1))
-        XCTAssertEqual(merged.draft, copy(base: 5, baseHash: hash("Phone edit"))); XCTAssertTrue(merged.push)
+    func testDivergingDraftsRetainTextAndFilesUntilReview() throws {
+        let file = FileRef(id: "map", name: "map.pdf", mime: "application/pdf")
+        let other = SavedDraft(attachments: [file], revision: 5, reason: "edit", sentRevision: 1)
+        let merged = Draft.merge(copy(), with: other)
+        XCTAssertFalse(merged.push)
+        XCTAssertEqual(merged.draft.text, "Typed here")
+        XCTAssertEqual(merged.draft.otherDraft, other)
+        let cached = try JSONDecoder().decode(Draft.self, from: JSONEncoder().encode(merged.draft))
+        XCTAssertEqual(Draft.merge(cached, with: server("Old", 3)).draft, merged.draft)
+        var reverted = other
+        reverted.revision = 7
+        XCTAssertEqual(Draft.merge(cached, with: reverted).draft.otherDraft, reverted)
+        XCTAssertEqual(Draft.merge(cached, with: server("New", 6)).draft.otherDraft?.text, "New")
+        let same = Draft.merge(cached, with: server("Typed here", 6)).draft
+        XCTAssertNil(same.otherDraft)
+        XCTAssertEqual(same.dirty, false)
     }
 
     func testUnsavedEditsOnAnUnchangedServerCopyAreLeftAlone() {
@@ -96,12 +109,14 @@ final class DraftMergeTests: XCTestCase {
         XCTAssertEqual(Draft.merge(copy(dirty: false, base: 3, baseHash: hash("Newer")), with: server("Older", 2)).draft.text, "Typed here",
                        "A late 409 from an older save leaves the newer copy")
         let restored = Draft.merge(copy(base: 7), with: server("Restored", 2), authoritative: true)
-        XCTAssertEqual(restored.draft, copy(base: 2, baseHash: hash("Restored"))); XCTAssertTrue(restored.push, "After a database restore, edits still save")
+        XCTAssertEqual(restored.draft.baseRevision, 2)
+        XCTAssertEqual(restored.draft.otherDraft?.text, "Restored")
+        XCTAssertFalse(restored.push, "An earlier draft after a database restore also needs review")
     }
 
     func testASaveKeepsEditsTypedWhileItWasInFlight() {
         XCTAssertEqual(Draft.merge(copy("Typed", base: 1), with: server("Typed", 2)).draft, copy("Typed", dirty: false, base: 2, baseHash: hash("Typed")))
-        XCTAssertEqual(Draft.merge(copy(base: 1), with: server("Typed", 2)).draft, copy(base: 2, baseHash: hash("Typed")))
+        XCTAssertEqual(Draft.merge(copy(base: 1), with: server("Typed", 2), ownSave: true).draft, copy(base: 2, baseHash: hash("Typed")))
     }
 
     func testASentCopyEmptiesButKeepsItsBase() {

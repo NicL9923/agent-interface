@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ManagedBotRecord } from "../src/shared/harness.js";
 import { createApp } from "../src/server/app.js";
 import { loadConfig } from "../src/server/config.js";
@@ -79,9 +79,9 @@ function fakeDriver() {
   return { driver, opened };
 }
 
-async function setup() {
+async function setup(path = ":memory:") {
   const dir = mkdtempSync(join(tmpdir(), "wildbots-native-exp-"));
-  const store = new Store(":memory:");
+  const store = new Store(path);
   const files = fileSigner(fileKeys(generateFileKey()));
   const { driver, opened } = fakeDriver();
   process.env.TEST_NATIVE_EXP_KEY = "sk-test-native-exp-value";
@@ -248,6 +248,126 @@ describe("native HarnessRuntime experience & automation migration", () => {
     expect(s.store.memory.listEntries("ranch", "active")).toHaveLength(1);
   });
 
+  it("keeps a single execution across fresh app instances, including after routine deletion", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "wildbots-receipts-"));
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+    const path = join(dir, "app.sqlite");
+    const s = await setup(path);
+    const { id } = await s.runtime.saveRoutine({
+      botId: "ranch",
+      name: "Test trial",
+      prompt: "Check",
+      schedule: "every 1h",
+      enabled: false,
+    });
+    const requestId = "11111111-1111-4111-8111-111111111111";
+    const trial = {
+      method: "POST" as const,
+      url: `/api/routines/${id}/run`,
+      payload: { requestId },
+    };
+    const receipt = { url: `/api/routines/${id}/runs/${requestId}` };
+    const [first, duplicate] = await Promise.all(
+      [1, 2].map(() => s.app.inject({ ...trial, headers: s.headers })),
+    );
+    expect(first.statusCode).toBe(200);
+    expect(duplicate.json().executionId).toBe(first.json().executionId);
+    const result = await vi.waitFor(async () => {
+      const reply = await s.app.inject({ ...receipt, headers: s.headers });
+      expect(reply.json().status).toBe("completed");
+      return reply.json();
+    });
+    // Before durable receipts, even a request that still read as uncertain may have executed.
+    const legacyId = "11111111-1111-4111-8111-222222222222";
+    s.store.routines.rememberRoutineTrial(legacyId, "one", id, "ranch");
+    await s.app.close();
+    const reopened = await setup(path);
+    const read = () => reopened.app.inject({ ...receipt, headers: reopened.headers });
+    expect((await read()).json()).toEqual(result);
+    expect((await reopened.app.inject({ ...trial, headers: reopened.headers })).json()).toEqual(
+      result,
+    );
+    const legacy = await reopened.app.inject({
+      ...trial,
+      headers: reopened.headers,
+      payload: { requestId: legacyId },
+    });
+    expect(legacy.json()).toMatchObject({ status: "uncertain", ownerStatus: "unknown" });
+    expect(reopened.store.nativeRoutines.listRuns(id).map((run) => run.id)).toEqual([
+      result.executionId,
+    ]);
+    expect(reopened.opened).toHaveLength(0);
+    expect(
+      (await reopened.app.inject({ ...receipt, headers: reopened.memberHeaders })).statusCode,
+    ).toBe(404);
+    reopened.store.nativeRoutines.delete(id);
+    expect((await read()).json()).toEqual(result);
+  });
+
+  it("uses the selected timezone for previews and maps a quiet-hours trial to a skipped result", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-12-11T00:00:00Z") });
+    cleanups.push(() => {
+      vi.useRealTimers();
+    });
+    const s = await setup();
+    const schedule = "0 7 * * *";
+    const preview = (timezone: string) =>
+      s.app.inject({
+        method: "POST",
+        url: "/api/routines/preview",
+        headers: s.headers,
+        payload: { botId: "ranch", schedule, timezone },
+      });
+    const zone = "Pacific/Honolulu";
+    const times = await preview(zone);
+    expect(times.statusCode).toBe(200);
+    expect(times.json().timezone).toBe(zone);
+    expect(times.json().nextRuns[0]).toBe("2026-12-11T17:00:00.000Z");
+    expect((await preview("Invalid/Zone")).statusCode).toBe(400);
+
+    const r = await s.runtime.saveRoutine({
+      botId: "ranch",
+      name: "Quiet",
+      schedule,
+      prompt: "Check",
+      enabled: true,
+      timezone: zone,
+      quietHours: { start: "14:00", end: "15:00" },
+    });
+    expect(r.nextRunAt).toBe(times.json().nextRuns[0]);
+    const requestId = "22222222-2222-4222-8222-222222222222";
+    const run = await s.app.inject({
+      method: "POST",
+      url: `/api/routines/${r.id}/run`,
+      headers: s.headers,
+      payload: { requestId },
+    });
+    expect(run.statusCode).toBe(200);
+    await vi.waitFor(async () => {
+      const result = await s.app.inject({
+        url: `/api/routines/${r.id}/runs/${requestId}`,
+        headers: s.headers,
+      });
+      expect(result.json()).toMatchObject({
+        status: "skipped",
+        message: expect.stringMatching(/quiet hours/i),
+        nextRunAt: r.nextRunAt,
+      });
+    });
+    const results = await s.app.inject({
+      url: `/api/bots/ranch/routines/${r.id}/results`,
+      headers: s.headers,
+    });
+    expect(results.json()).toMatchObject([
+      {
+        status: "skipped",
+        skipReason: expect.stringMatching(/quiet hours/i),
+        nextRunAt: r.nextRunAt,
+      },
+    ]);
+    expect(s.opened).toHaveLength(0);
+  });
+
   it("supports native search, history pagination, routine preview, trial run receipts, and usage", async () => {
     const s = await setup();
 
@@ -409,4 +529,54 @@ describe("native HarnessRuntime experience & automation migration", () => {
     expect(updated.statusCode).toBe(200);
     expect(s.store.memory.settings("ranch").autoApply).toBe(true);
   });
+});
+
+it("paginates equal-time search hits without losing older replies when new ones arrive", async () => {
+  const { app, store, headers } = await setup();
+  const replies = Array.from({ length: 25 }, (_, i) => ({
+    id: "note-" + i,
+    role: "assistant" as const,
+    text: "haystack",
+    createdAt: "2026-10-02T12:00:00Z",
+  }));
+  store.transcripts.appendMessages("ranch", replies, "native");
+  const get = async (cursor = "") =>
+    (await app.inject({ url: "/api/search?q=haystack" + cursor, headers })).json();
+  const first = await get();
+  expect(first.nextCursor).toBeTruthy();
+  store.transcripts.appendMessages("ranch", [{ ...replies[0], id: "late" }], "native");
+  const second = await get("&cursor=" + first.nextCursor);
+  expect([...first.hits, ...second.hits].map((hit) => hit.messageId)).toEqual(
+    replies.reverse().map((row) => row.id),
+  );
+  expect(second.nextCursor).toBeUndefined();
+  expect(
+    (await app.inject({ url: "/api/search?q=haystack&cursor=junk", headers })).statusCode,
+  ).toBe(400);
+});
+
+it("opens a target in its 100-message history page across sequence gaps and reads only that page", async () => {
+  const { app, store, headers } = await setup();
+  const messages = Array.from({ length: 205 }, (_, i) => ({
+    id: "m" + i,
+    role: "assistant" as const,
+    text: String(i),
+  }));
+  store.transcripts.appendMessages("ranch", messages.slice(0, 40), "native");
+  messages.splice(1, 3);
+  store.transcripts.replaceFromSnapshot("ranch", messages, "native");
+  // A damaged attachment in a different page must not prevent opening the target.
+  store.db
+    .prepare("UPDATE transcript_messages SET files_json=? WHERE message_id='m0'")
+    .run("broken");
+  const read = async (query: string) =>
+    (await app.inject({ url: "/api/bots/ranch/history/ranch?" + query, headers })).json();
+  const page = await read("messageId=m103");
+  expect(page).toMatchObject({ offset: 100, hasMore: true, targetMessageId: "m103" });
+  expect(page.messages.map((m: { id: string }) => m.id)).toEqual(
+    messages.slice(100, 200).map((m) => m.id),
+  );
+  const last = await read("offset=200&messageId=missing");
+  expect(last.hasMore).toBe(false);
+  expect(last.messages.map((m: { id: string }) => m.id)).toEqual(["m203", "m204"]);
 });

@@ -278,8 +278,13 @@ export interface ApiRoutes {
   "GET /today": { query: { since?: string; pending?: "1" }; response: TodayOverview };
   "PUT /today/seen": { body: { seenAt: string; frontier: string }; response: Ok };
   "GET /search": {
-    query: { q: string; botId?: string };
-    response: { hits: SearchHit[]; unavailableBots: string[] };
+    query: { q: string; botId?: string; cursor?: string };
+    response: {
+      hits: SearchHit[];
+      unavailableBots: string[];
+      nextCursor?: string;
+      routinesUnavailable?: boolean;
+    };
   };
   "GET /bots/:botId/history/:sessionId": {
     query: { offset?: number; messageId?: string };
@@ -304,7 +309,10 @@ export interface ApiRoutes {
   "PATCH /routines/:id/state": { body: { enabled: boolean }; response: Ok };
   "POST /routines/:id/stop": { response: { stopped: boolean } };
   "GET /routines/templates": { response: typeof routinePresets };
-  "POST /routines/preview": { body: { botId: string; schedule: string }; response: RoutinePreview };
+  "POST /routines/preview": {
+    body: { botId: string; schedule: string; timezone?: string };
+    response: RoutinePreview;
+  };
   "POST /routines/:id/run": { body: { requestId: string }; response: RoutineRunReceipt };
   "GET /routines/:id/runs/:requestId": { response: RoutineRunReceipt };
   "GET /bots/:botId/routines/:routineId/results": { response: RoutineResult[] };
@@ -562,7 +570,7 @@ export interface ApiRoutes {
   };
   "POST /tasks": { body: CreateTaskInput; response: { task: NativeTask } };
   "PATCH /tasks/:id": { body: UpdateTaskInput; response: { task: NativeTask } };
-  "DELETE /tasks/:id": { response: Ok };
+  "DELETE /tasks/:id": { query: { revision: number }; response: Ok };
   "GET /confirmations": { response: ConfirmationListResponse };
   "POST /bots/:id/confirmations/:confirmationId": {
     body: ConfirmationDecisionInput;

@@ -4,7 +4,7 @@ import SwiftUI
 enum RoutineRunStatus: String, Equatable, Hashable {
   // stopped was cancelled on request and missed never ran (only the retired runtime reported it):
   // neither succeeded nor failed.
-  case succeeded, failed, running, stopped, missed, unknown
+  case succeeded, failed, running, stopped, missed, skipped, unknown
 }
 
 /// One run of an assistant's routine, as `GET /bots/:botId/routine-runs` lists it.
@@ -15,13 +15,15 @@ struct RoutineRun: Decodable, Identifiable, Equatable, Hashable {
   var startedAt: String?
   var finishedAt: String?
   var status: RoutineRunStatus
+  var skipReason: String?
+  var nextRunAt: String?
   var deliveryFailed: Bool
   var error: String?
   var preview: String?
   var previewOnly: Bool
   /// Result IDs are unique within a routine, so the card's identity names both.
   var key: String { "run:\(routineId):\(id)" }
-  private enum CodingKeys: String, CodingKey { case id, routineId, routineName, startedAt, finishedAt, status, deliveryFailed, error, preview, previewOnly }
+  private enum CodingKeys: String, CodingKey { case id, routineId, routineName, startedAt, finishedAt, status, skipReason, nextRunAt, deliveryFailed, error, preview, previewOnly }
   init(id: String, routineId: String, routineName: String, startedAt: String? = nil, finishedAt: String? = nil, status: RoutineRunStatus = .unknown,
     deliveryFailed: Bool = false, error: String? = nil, preview: String? = nil, previewOnly: Bool = false) {
     self.id = id; self.routineId = routineId; self.routineName = routineName; self.startedAt = startedAt; self.finishedAt = finishedAt
@@ -35,6 +37,8 @@ struct RoutineRun: Decodable, Identifiable, Equatable, Hashable {
     startedAt = try container.decodeIfPresent(String.self, forKey: .startedAt)
     finishedAt = try container.decodeIfPresent(String.self, forKey: .finishedAt)
     status = RoutineRunStatus(rawValue: (try? container.decodeIfPresent(String.self, forKey: .status)) ?? "") ?? .unknown
+    skipReason = try container.decodeIfPresent(String.self, forKey: .skipReason)
+    nextRunAt = try container.decodeIfPresent(String.self, forKey: .nextRunAt)
     deliveryFailed = (try? container.decodeIfPresent(Bool.self, forKey: .deliveryFailed)) ?? false
     error = try container.decodeIfPresent(String.self, forKey: .error)
     preview = try container.decodeIfPresent(String.self, forKey: .preview)
@@ -55,13 +59,14 @@ enum RoutineRunRules {
     case .failed: return "Failed"
     case .running: return "Running"
     case .stopped: return "Stopped"
+    case .skipped: return "Skipped"
     case .missed: return "Didn't run"
     case .unknown: return "Status unknown"
     }
   }
   /// Whether the status word shows beside the name, because the run needs a look.
   static func flagged(_ run: RoutineRun) -> Bool {
-    run.status == .failed || run.status == .running || run.status == .succeeded && run.deliveryFailed
+    run.status == .skipped || run.status == .failed || run.status == .running || run.status == .succeeded && run.deliveryFailed
   }
   /// The app's status colors, each 3:1 or better against the card in both themes.
   static func color(_ run: RoutineRun) -> Color {
@@ -70,7 +75,7 @@ enum RoutineRunRules {
     case .succeeded: return Palette.accent
     case .failed: return Palette.danger
     case .running: return Palette.attention
-    case .stopped, .missed, .unknown: return Palette.muted
+    case .skipped, .stopped, .missed, .unknown: return Palette.muted
     }
   }
   static func hidden(_ preferences: Preferences?, botId: String, routineId: String) -> Bool {
@@ -226,6 +231,7 @@ struct RoutineRunCard: View, Equatable {
   nonisolated static func == (a: Self, b: Self) -> Bool { a.run == b.run && a.botId == b.botId }
   private var status: String { RoutineRunRules.label(run) }
   private var preview: String? {
+    if run.status == .skipped { return run.skipReason }
     let text = (run.status == .failed ? run.error ?? run.preview : run.preview)?.trimmingCharacters(in: .whitespacesAndNewlines)
     return text?.isEmpty == false ? text : nil
   }
@@ -274,6 +280,10 @@ struct RoutineRunCard: View, Equatable {
         if let started = run.startedAt { Text("Started \(When.format(started, inline: true))") }
       }.font(.caption).foregroundStyle(Palette.messageMetadata)
         .accessibilityElement(children: .combine).accessibilityIdentifier("routineRunStatus")
+      if run.status == .skipped {
+        if let reason = run.skipReason { Text(reason).font(.footnote) }
+        if let next = run.nextRunAt { Text("Next run \(When.format(next, inline: true, relative: false))").font(.footnote).accessibilityIdentifier("routineRunNext") }
+      }
       if run.status == .failed, let failure = run.error { Text(failure).font(.footnote).foregroundStyle(Palette.danger) }
       if run.deliveryFailed { Text("The server couldn't deliver this output where the routine sends it.").font(.footnote).foregroundStyle(Palette.muted) }
       if let error { Text(error).font(.footnote).foregroundStyle(Palette.danger) }

@@ -436,3 +436,58 @@ describe("transcript repository", () => {
     );
   });
 });
+
+it("indexes visible attachment names with message text, never signed links or file identifiers", () => {
+  const { transcripts } = open();
+  const attachment = {
+    name: "Paddock-Ångström.pdf",
+    mime: "application/pdf",
+    id: "unlisted",
+    url: "https://hidden.invalid",
+  };
+  transcripts.appendMessages(
+    bot,
+    [message("first", { text: "budget", files: [attachment] })],
+    runtime,
+  );
+  transcripts.appendMessages(otherBot, [message("other", { files: [attachment] })], runtime);
+  const search = (q: string) => transcripts.search([bot], q, { limit: 5 });
+  expect(search("budget paddock angstrom")).toMatchObject([{ messageId: "first" }]);
+  expect(search("paddock")[0].snippet).toContain("[Paddock]");
+  expect(search("unlisted")).toEqual([]);
+  expect(search("hidden")).toEqual([]);
+  transcripts.appendMessages(
+    bot,
+    [message("first", { files: [{ ...attachment, name: "Garden.pdf" }] })],
+    runtime,
+  );
+  expect(search("paddock")).toEqual([]);
+  expect(search("garden")).toHaveLength(1);
+  transcripts.replaceFromSnapshot(bot, [], runtime);
+  expect(search("garden")).toEqual([]);
+});
+
+it("backfills filenames on upgrade and maintains the index for older writers", () => {
+  const directory = mkdtempSync(join(tmpdir(), "wildbots-file-search-"));
+  directories.push(directory);
+  const path = join(directory, "app.sqlite");
+  const old = open(path);
+  old.db
+    .exec(`DROP TRIGGER transcript_fts_insert; DROP TRIGGER transcript_fts_update; DROP TRIGGER transcript_fts_delete;
+    DROP TABLE transcript_fts; ALTER TABLE transcript_messages DROP COLUMN file_names;
+    CREATE VIRTUAL TABLE transcript_fts USING fts5(text, reasoning, tool_name, content='transcript_messages', content_rowid='row_id');`);
+  old.transcripts.appendMessages(
+    bot,
+    [message("old", { files: [{ name: "delivery.pdf", id: "id", mime: "application/pdf" }] })],
+    runtime,
+  );
+  old.close();
+  stores.pop();
+  const upgraded = open(path);
+  expect(upgraded.transcripts.search([bot], "delivery", { limit: 1 })[0].messageId).toBe("old");
+  upgraded.db
+    .prepare("UPDATE transcript_messages SET files_json=NULL WHERE message_id=?")
+    .run("old");
+  expect(upgraded.transcripts.search([bot], "delivery", { limit: 1 })).toEqual([]);
+  checkIndex(upgraded);
+});

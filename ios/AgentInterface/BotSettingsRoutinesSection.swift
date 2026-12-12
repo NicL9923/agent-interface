@@ -160,14 +160,14 @@ struct RoutineEditor: View {
   @State private var busy = false
   @State private var error: String?
   @State private var deleteConfirm = false
-  @State private var previewedSchedule: String
+  @State private var previewedSchedule: RoutineScheduleRequest
   init(routine: Routine, onSaved: @escaping () -> Void) {
     _routine = State(initialValue: routine)
     self.onSaved = onSaved
-    _previewedSchedule = State(initialValue: routine.schedule)
+    _previewedSchedule = State(initialValue: RoutineScheduleRequest(routine))
   }
   private var schedulePreviewValid: Bool {
-    !routine.schedule.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && previewedSchedule == routine.schedule
+    !routine.schedule.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && previewedSchedule == RoutineScheduleRequest(routine)
   }
   var body: some View {
     NavigationStack {
@@ -184,7 +184,7 @@ struct RoutineEditor: View {
           }
         }
         Section {
-          RoutineSchedulePreview(botId: routine.botId, schedule: routine.schedule, onReady: { previewedSchedule = $0 })
+          RoutineSchedulePreview(request: RoutineScheduleRequest(routine), onReady: { previewedSchedule = $0 })
         }
         // Simple presentation keeps saved overrides on the routine and sends them back unchanged.
         if store.bootstrap?.preferences.presentation == "advanced" { Section { RoutineAdvancedFields(routine: $routine) } }

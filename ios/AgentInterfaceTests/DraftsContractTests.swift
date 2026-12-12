@@ -256,12 +256,18 @@ import CryptoKit
         XCTAssertEqual(value.draft.dirty, false)
     }
 
-    func testAnEditTypedHereWinsOverANewerEditFromAnotherDevice() async throws {
+    func testReplacingAnotherDevicesEditRequiresAnExplicitChoice() async throws {
         let server = NativeMockServer(), value = try store(server); defer { clean(server, value) }
         server.versionDrafts(text: "Start", revision: 1)
         value.draft = Draft(text: "Start", attachments: [], dirty: false, baseRevision: 1)
         server.otherDevice(edits: "Phone words")
         value.updateDraft(Draft(text: "Typed here", attachments: []))
+        try await until { value.draft.otherDraft?.text == "Phone words" }
+        XCTAssertFalse(value.canSend)
+        XCTAssertNil(value.flushDraft())
+        XCTAssertEqual(server.draftSaves(), [.init(text: "Typed here", baseRevision: 1)])
+        XCTAssertEqual(server.draftRecord()?["text"] as? String, "Phone words")
+        value.chooseDraft(value.draft, useOther: false, botId: "bot", scope: value.scope)
         try await until { server.draftRecord()?["revision"] as? Int == 3 && value.draft.dirty == false }
         XCTAssertEqual(server.draftSaves(), [.init(text: "Typed here", baseRevision: 1), .init(text: "Typed here", baseRevision: 2)])
         XCTAssertEqual(server.draftRecord()?["revision"] as? Int, 3)
@@ -270,6 +276,42 @@ import CryptoKit
         server.otherDevice(edits: "Phone again")
         await value.refreshConversation()
         XCTAssertEqual(value.draft, Draft(text: "Phone again", attachments: [], dirty: false, baseRevision: 4, baseHash: Draft.contentHash("Phone again", [])))
+    }
+
+    func testAStaleChoiceCannotResolveANewerConflictOrAnotherAccount() async throws {
+        let server = NativeMockServer(), value = try store(server); defer { clean(server, value) }
+        server.versionDrafts(text: "Phone words", revision: 1)
+        value.draft = Draft(text: "Local words", dirty: true, baseRevision: 0)
+        value.loadDraft(SavedDraft(text: "Earlier", revision: 1), botId: "bot")
+        let earlier = value.draft
+        server.otherDevice(edits: "Latest")
+        value.loadDraft(SavedDraft(text: "Latest", revision: 2), botId: "bot")
+        value.chooseDraft(earlier, useOther: true, botId: "bot", scope: value.scope)
+        value.chooseDraft(value.draft, useOther: true, botId: "bot", scope: "other")
+        value.chooseDraft(value.draft, useOther: true, botId: "other", scope: value.scope)
+        XCTAssertEqual(value.draft.text, "Local words")
+        XCTAssertEqual(value.draft.otherDraft?.text, "Latest")
+        value.chooseDraft(value.draft, useOther: true, botId: "bot", scope: value.scope)
+        XCTAssertEqual(value.draft.text, "Latest")
+        XCTAssertEqual(value.draft.dirty, false)
+        XCTAssertNil(value.draft.otherDraft)
+        XCTAssertEqual(server.draftSaves(), [])
+    }
+
+    func testAConversationEchoOfAnInFlightSaveDoesNotInterruptNewTyping() async throws {
+        let server = NativeMockServer(), value = try store(server); defer { clean(server, value) }
+        server.versionDrafts()
+        value.draft = Draft(baseRevision: 0)
+        let path = "/api/bots/bot/draft"
+        server.delayResponse(path)
+        value.editComposer { $0.text = "A" }
+        try await server.waitForDelayed(path)
+        value.editComposer { $0.text = "AB" }
+        value.loadDraft(SavedDraft(text: "A", revision: 1), botId: "bot")
+        XCTAssertNil(value.draft.otherDraft)
+        server.releaseResponse(path)
+        try await until { value.draft.dirty == false }
+        XCTAssertEqual(server.draftRecord()?["text"] as? String, "AB")
     }
 
     func testLeavingSendsAnEditTypedDuringASlowSaveThatThenFails() async throws {
