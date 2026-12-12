@@ -554,7 +554,7 @@ it("pages one visible transcript search by UTC, assistant and sequence across ro
     store.transcripts.appendMessages(bot, rows, "native");
     return rows.reverse().map((row) => row.id);
   };
-  const first = replies("ranch", 18, "2026-10-02T12:00:00Z");
+  const first = replies("ranch", 16, "2026-10-02T12:00:00Z");
   const second = replies("barn", 22, "2026-10-02T07:00:00.000999-05:00");
   replies("vault", 24, "2026-10-03T12:00:00Z");
   // The routine ends page one. At the same instant all of Barn's hits must still follow.
@@ -571,7 +571,14 @@ it("pages one visible transcript search by UTC, assistant and sequence across ro
   store.transcripts.appendMessages(
     "barn",
     [
-      { id: "newest", role: "user", text: "haystack", createdAt: "2026-10-02T07:00:00.001-05:00" },
+      { id: "tenths", role: "user", text: "haystack", createdAt: "2026-10-02T07:00:00.1-05:00" },
+      {
+        id: "hundredths",
+        role: "user",
+        text: "haystack",
+        createdAt: "2026-10-02T16:00:00.01+04:00",
+      },
+      { id: "millis", role: "user", text: "haystack", createdAt: "2026-10-02T07:00:00.001-05:00" },
       { id: "undated", role: "user", text: "haystack" },
     ],
     "native",
@@ -595,7 +602,7 @@ it("pages one visible transcript search by UTC, assistant and sequence across ro
   const three = await page("&cursor=" + two.nextCursor);
   expect(
     [...one.hits, ...two.hits, ...three.hits].map((hit) => hit.messageId ?? hit.resultId),
-  ).toEqual(["newest", ...first, run.id, ...second, "undated"]);
+  ).toEqual(["tenths", "hundredths", "millis", ...first, run.id, ...second, "undated"]);
   expect(three.nextCursor).toBeUndefined();
   expect((await page("&botId=barn")).hits.map((hit: { botId: string }) => hit.botId)).toEqual(
     Array(20).fill("barn"),

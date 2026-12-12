@@ -373,7 +373,7 @@ export class TranscriptRepository {
     // SQLite rounds sub-millisecond fractions. Truncate them like Date.parse in
     // the route's cursor, preserving the offset for conversion to UTC.
     const time = `coalesce(strftime('%Y-%m-%dT%H:%M:%fZ',
-      CASE WHEN length(m.created_at)>24 AND substr(m.created_at,20,1)='.'
+      CASE WHEN substr(m.created_at,20,5) GLOB '.[0-9][0-9][0-9][0-9]'
         THEN substr(m.created_at,1,23)||ltrim(substr(m.created_at,24),'0123456789')
         ELSE m.created_at END),'')`;
     return this.db
