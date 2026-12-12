@@ -56,6 +56,7 @@ export type ErrorCode =
   | "morning_brief_managed"
   | "already_decided"
   | "human_signoff_required"
+  | "task_conflict"
   // --- End main assistant ---
   // A runtime transport failure carries its connection diagnosis.
   | NonNullable<RuntimeStatus["code"]>

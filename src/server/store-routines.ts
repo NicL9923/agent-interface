@@ -111,7 +111,7 @@ export class RoutineRepository {
   }
   recordRoutineTrialStatus(
     requestId: string,
-    status: "accepted" | "completed" | "failed" | "uncertain" | "settled",
+    status: "accepted" | "completed" | "failed" | "skipped" | "uncertain" | "settled",
   ) {
     this.db.prepare("UPDATE routine_trials SET status=? WHERE request_id=?").run(status, requestId);
   }

@@ -109,6 +109,7 @@ describe("Task 1: retention and file-key rotation single-source invariants", () 
       "native_routine_runs",
       "native_routines",
       "native_tasks",
+      "native_trial_receipts",
       "push_action_tokens",
       "read_positions",
       "retry_claims",

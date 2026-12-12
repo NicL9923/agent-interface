@@ -1,4 +1,4 @@
-import type { FileRef } from "../shared/types";
+import type { FileRef, SavedDraft } from "../shared/types";
 import type { ConversationPage } from "../shared/api";
 /** A conversation page as the server answers it, with this person's draft and read position. */
 export type SavedConversation = ConversationPage;
@@ -9,6 +9,8 @@ export type Draft = {
   userId?: string;
   /** Unsaved edits, or a cleared copy whose clear the server has not confirmed. */
   dirty?: boolean;
+  /** A competing server edit. Keep both copies in this draft's scoped cache until resolved. */
+  otherDraft?: SavedDraft;
   /** The server revision this copy was loaded from or last saved as. Missing means 0. */
   baseRevision?: number;
   /** Fingerprint of the content at `baseRevision`, to tell whether this copy changed since. */

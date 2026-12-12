@@ -126,7 +126,7 @@ export function createPromptBuilder({
       baseSections.push(
         [
           "# Tasks & external actions",
-          "- For multi-step background work, create and update a tracked task via `task_create` / `task_update`. When work is ready for sign-off, set status to `ready_for_review` with a clear summary; only a household member can mark a task done.",
+          "- For multi-step background work, create and update a tracked task via `task_create` / `task_update`. When work is ready for sign-off, set status to `ready_for_review` with a clear summary. Use the latest revision from `task_list`. Only a household member can mark a task done or reopen it.",
           "- Before executing any irreversible external side effect (sending an email or message, deleting external data, publishing publicly, making a payment, or modifying external records), call `action_confirm` with the exact target and fields and wait for approval.",
         ].join("\n"),
       );
@@ -216,12 +216,14 @@ export function createPromptBuilder({
       );
     }
 
-    const openTasks = store.tasks.listForBots([bot.id], { status: "open", limit: 15 });
+    const openTasks = store.tasks
+      .listForBots([bot.id], { status: "open", limit: 15 })
+      .filter((task) => !task.delivery || task.delivery === "accepted");
     const tasksSection = openTasks.length
       ? `# Open tasks\n${openTasks
           .map((task) => {
             const detail = [task.summary, task.notes].filter((part) => part?.trim()).join(" — ");
-            return `- [${task.status}] \`${task.id}\` ${task.title}${detail ? `: ${detail.slice(0, 240)}` : ""}`;
+            return `- [${task.status}] \`${task.id}\` ${task.title} (revision ${task.revision})${detail ? `: ${detail.slice(0, 240)}` : ""}`;
           })
           .join("\n")}`
       : "";

@@ -452,6 +452,49 @@ it("discards a schedule preview if the caller edited the schedule while it was l
   expect(ready).not.toHaveBeenCalled();
   expect(container.textContent).not.toContain("Next runs");
 });
+it("validates the chosen timezone and drops a pending preview on timezone-only edits", async () => {
+  const schedule = "0 7 * * *";
+  const ready = vi.fn();
+  const show = (timezone: string) =>
+    render(
+      createElement(RoutineSchedulePreview, { botId: "ranch", schedule, timezone, onReady: ready }),
+    );
+  let resolve!: (value: unknown) => void;
+  const old = {
+    botId: "ranch",
+    schedule,
+    timezone: "America/Chicago",
+    kind: "cron",
+    nextRuns: ["2026-10-02T12:00:00Z"],
+  };
+  vi.mocked(write).mockReturnValueOnce(
+    new Promise((done) => {
+      resolve = done;
+    }),
+  );
+  await show(old.timezone);
+  await click("Preview schedule");
+  expect(write).toHaveBeenCalledWith("/routines/preview", {
+    botId: "ranch",
+    schedule,
+    timezone: old.timezone,
+  });
+  await show("Pacific/Honolulu");
+  await act(async () => resolve(old));
+  expect(ready).not.toHaveBeenCalled();
+  expect(container.textContent).not.toContain(old.timezone);
+  vi.mocked(write).mockResolvedValueOnce({
+    ...old,
+    timezone: "Pacific/Honolulu",
+    nextRuns: ["2026-10-02T17:00:00Z"],
+  });
+  await click("Preview schedule");
+  expect(container.textContent).toContain("Pacific/Honolulu");
+  expect(ready).toHaveBeenCalled();
+  await show("America/Chicago");
+  expect(container.textContent).not.toContain("Pacific/Honolulu");
+});
+
 it("renders schedules from a native system timezone abbreviation without crashing", async () => {
   vi.mocked(write).mockResolvedValue({
     botId: "ranch",

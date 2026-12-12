@@ -11,6 +11,7 @@ import { NativeScheduler } from "../scheduler.js";
 import {
   assertValidRoutineBody,
   type NativeRoutine,
+  type NativeTrial,
   type NativeRoutineRun,
 } from "../store-native-routines.js";
 import type { Store } from "../store.js";
@@ -56,12 +57,14 @@ export interface NativeRoutinesService {
   routineResults: (botId: string, routineId: string) => Promise<RoutineResult[]>;
   routineOutput: (botId: string, routineId: string, resultId: string) => Promise<RoutineOutput>;
   runNow: (routineId: string) => Promise<NativeRoutineRun | undefined>;
+  startTrial: (routineId: string, trial: NativeTrial) => void;
   start: () => void;
   stop: () => Promise<void>;
 }
 
 function mapRoutineRunStatus(status: NativeRoutineRun["status"]): RoutineRunStatus {
-  if (status === "completed" || status === "suppressed") return "succeeded";
+  if (status === "completed") return "succeeded";
+  if (status === "suppressed") return "skipped";
   if (status === "interrupted") return "stopped";
   return status;
 }
@@ -329,7 +332,10 @@ export function createNativeRoutinesService({
           name: input.name.trim(),
           kind: schedule.kind,
           scheduleExpr: schedule.expression,
-          timezone: input.timezone?.trim() || existing.timezone,
+          timezone:
+            input.timezone === undefined
+              ? existing.timezone
+              : input.timezone?.trim() || defaultTimezone,
           prompt,
           scriptCommand,
           modelOverride: input.model !== undefined ? input.model : existing.modelOverride,
@@ -384,6 +390,11 @@ export function createNativeRoutinesService({
         startedAt: new Date(run.startedAt).toISOString(),
         finishedAt: run.finishedAt ? new Date(run.finishedAt).toISOString() : undefined,
         status: mapRoutineRunStatus(run.status),
+        ...(run.status === "suppressed" && {
+          skipReason: run.skipReason ?? "Delivery was suppressed.",
+          nextRunAt:
+            existing.nextRunAt !== null ? new Date(existing.nextRunAt).toISOString() : undefined,
+        }),
         preview: run.outputText ? excerpt(run.outputText) : undefined,
         previewOnly: false,
         error: run.error ?? undefined,
@@ -417,6 +428,9 @@ export function createNativeRoutinesService({
 
     runNow(routineId) {
       return scheduler.runNow(routineId);
+    },
+    startTrial(routineId, trial) {
+      scheduler.startTrial(routineId, trial);
     },
 
     start() {

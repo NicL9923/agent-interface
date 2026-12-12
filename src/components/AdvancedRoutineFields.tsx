@@ -241,7 +241,7 @@ export function AdvancedRoutineFields({
                 Timezone (optional)
                 <Input
                   value={value.timezone ?? ""}
-                  onChange={(event) => set({ timezone: event.target.value || undefined })}
+                  onChange={(event) => set({ timezone: event.target.value || null })}
                   placeholder="America/Chicago"
                 />
               </label>

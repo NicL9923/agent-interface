@@ -300,6 +300,7 @@ export function useSubmission({
       pending ||
       sending ||
       !draftReady ||
+      draft.otherDraft ||
       !botId ||
       draft.botId !== botId ||
       draft.userId !== userId

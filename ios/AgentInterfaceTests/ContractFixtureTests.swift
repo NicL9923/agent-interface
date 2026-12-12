@@ -2,8 +2,6 @@ import XCTest
 @testable import AgentInterface
 
 private struct Envelope<T: Decodable>: Decodable { var request: String; var response: T }
-private struct TasksResponse: Decodable { var tasks: [TodayNativeTask] }
-private struct TaskEnvelope: Decodable { var task: TodayNativeTask }
 private struct ConfirmationsResponse: Decodable { var confirmations: [ActionConfirmation] }
 private struct ConfirmationEnvelope: Decodable { var confirmation: ActionConfirmation }
 private struct VoiceChoiceResponse: Decodable { var voice: String }
@@ -386,7 +384,7 @@ private typealias Check = @MainActor (Data) throws -> Void
       XCTAssertEqual($0.recipientIds, ["local-one", "local-two"]); XCTAssertEqual($0.roomIds, ["room-dinner"])
     },
     "routine-output": check(RoutineOutput.self) { XCTAssertEqual($0.messages.first?.role, "assistant"); XCTAssertFalse($0.previewOnly) },
-    "routine-preview": check(SchedulePreview.self) { XCTAssertEqual($0.timezone, "America/Chicago"); XCTAssertEqual($0.nextRuns.count, 5) },
+    "routine-preview": check(SchedulePreview.self) { XCTAssertEqual($0.timezone, "Pacific/Honolulu"); XCTAssertTrue($0.nextRuns.first?.contains("T17:00:00") == true); XCTAssertEqual($0.nextRuns.count, 5) },
     "routine-results": check([RoutineResultRow].self) { XCTAssertEqual($0.first?.preview, "Five dinners and a grocery list.") },
     "routine-run": check(RoutineRunReceipt.self) { XCTAssertEqual($0.status, "accepted"); XCTAssertEqual($0.botId, "household"); XCTAssertFalse($0.requestId.isEmpty) },
     "routine-run-receipt": check(RoutineRunReceipt.self) { XCTAssertEqual($0.status, "completed"); XCTAssertNotNil($0.finishedAt); XCTAssertEqual($0.botId, "household") },
@@ -419,6 +417,8 @@ private typealias Check = @MainActor (Data) throws -> Void
     "saved-routine": check(SavedItem.self) { XCTAssertEqual($0.kind, "routine"); XCTAssertNotNil($0.routineId); XCTAssertNotNil($0.resultId) },
     "saved-session": check(SavedItem.self) { XCTAssertEqual($0.messageId, "message-assistant"); XCTAssertEqual($0.offset, 0) },
     "search": check(SearchResponse.self) {
+      XCTAssertNotNil($0.hits.first?.seq)
+      XCTAssertNotNil($0.hits.first(where: { $0.routineId != nil })?.updatedAt)
       XCTAssertTrue($0.hits.contains(where: { $0.routineId == nil && $0.messageId != nil }))
       XCTAssertTrue($0.hits.contains(where: { $0.routineId != nil && $0.resultId != nil }))
       XCTAssertEqual($0.unavailableBots, ["archive"])
@@ -434,11 +434,16 @@ private typealias Check = @MainActor (Data) throws -> Void
       XCTAssertEqual($0.clientSecret, "ek_contract_fixture"); XCTAssertEqual($0.model, "gpt-realtime")
       XCTAssertEqual($0.voice, "sage"); XCTAssertEqual($0.provider, "openai")
     },
-    "task-update": check(TaskEnvelope.self) {
+    "task-create": check(TrackedTaskResponse.self) {
+      XCTAssertEqual($0.task.title, "Inventory pantry"); XCTAssertEqual($0.task.revision, 1)
+    },
+    "task-update": check(TrackedTaskResponse.self) {
+      XCTAssertEqual($0.task.revision, 3)
       XCTAssertEqual($0.task.status, "done"); XCTAssertEqual($0.task.botId, "household")
     },
-    "tasks": check(TasksResponse.self) {
+    "tasks": check(TrackedTaskList.self) {
       let task = try XCTUnwrap($0.tasks.first)
+      XCTAssertEqual(task.revision, 2); XCTAssertEqual(task.replyLabel, "Request changes")
       XCTAssertEqual(task.botId, "household"); XCTAssertEqual(task.botName, "Household")
       XCTAssertEqual(task.title, "Compare grocery prices"); XCTAssertEqual(task.notes, "Check Market and Co-op weekly ads.")
       XCTAssertEqual(task.summary, "Co-op is $14 cheaper this week."); XCTAssertEqual(task.status, "ready_for_review")
@@ -489,6 +494,24 @@ private typealias Check = @MainActor (Data) throws -> Void
     },
     "voice-transcript": check(VoiceTranscript.self) { XCTAssertEqual($0.text, "Add basil to the list."); XCTAssertEqual($0.provider, "whisper") },
   ] }
+
+  func testFailedTaskDeliveryAndRevisionBoundReply() throws {
+    let data = Data(#"{"id":"t","botId":"ranch","title":"Fence","status":"working","revision":4,"delivery":"failed","deliverySender":"one"}"#.utf8)
+    var task = try JSONDecoder().decode(TodayNativeTask.self, from: data)
+    XCTAssertEqual(task.label, "Delivery failed")
+    XCTAssertEqual(task.deliverySender, "one")
+    XCTAssertNil(task.replyLabel)
+    task.status = "needs_input"
+    task.delivery = "accepted"
+    XCTAssertEqual(task.replyLabel, "Reply")
+    let change = TaskChange.reply("Use oak", revision: try XCTUnwrap(task.revision))
+    let body = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(change)) as? [String: Any])
+    XCTAssertEqual(body["revision"] as? Int, 4)
+    XCTAssertEqual(body["status"] as? String, "working")
+    XCTAssertEqual(body["notify"] as? Bool, true)
+    XCTAssertEqual(body["feedback"] as? String, "Use oak")
+    XCTAssertNil(body["notes"])
+  }
 
   func testEveryServerFixtureDecodesIntoTheAppTypes() throws {
     let names = Set(try FileManager.default.contentsOfDirectory(at: Self.directory, includingPropertiesForKeys: nil)

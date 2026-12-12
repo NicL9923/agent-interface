@@ -9,6 +9,8 @@ export interface RoutineResult {
   /** Read a missing status as "unknown". */
   status?: import("./routine-runs.js").RoutineRunStatus;
   finishedAt?: string;
+  skipReason?: string;
+  nextRunAt?: string;
   /** The run finished but its output could not be delivered. */
   deliveryFailed?: boolean;
   error?: string;

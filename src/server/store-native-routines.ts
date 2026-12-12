@@ -1,3 +1,5 @@
+import { excerpt } from "../shared/event-copy.js";
+import type { RoutineRunReceipt } from "../shared/experience.js";
 import { randomUUID } from "node:crypto";
 import { Conflict, InvalidInput, NotFound } from "../shared/errors.js";
 import { assertRoutineGroupDeliveryAllowed } from "./credential-policy.js";
@@ -50,6 +52,7 @@ export interface NativeRoutineRun {
   outputText: string | null;
   error: string | null;
   delivered: boolean;
+  skipReason: string | null;
 }
 
 type RoutineDefaults =
@@ -97,6 +100,7 @@ export interface SaveRoutineExtras {
 const ROUTINE_ROOMS_PREFIX = "routine_rooms:";
 const ROUTINE_META_PREFIX = "native_routine_meta:";
 
+export type NativeTrial = { requestId: string; senderId: string; botId: string };
 export type NativeRoutineClaim = { routine: NativeRoutine; run: NativeRoutineRun };
 type RoutineRow = Omit<NativeRoutine, "enabled" | "tryOnce" | "quietHours"> & {
   enabled: number;
@@ -111,7 +115,7 @@ const routineColumns = `id,bot_id AS botId,name,kind,schedule_expr AS scheduleEx
   next_run_at AS nextRunAt,last_run_at AS lastRunAt,last_status AS lastStatus,
   created_at AS createdAt,updated_at AS updatedAt`;
 const runColumns = `id,routine_id AS routineId,bot_id AS botId,trigger,status,started_at AS startedAt,
-  finished_at AS finishedAt,output_text AS outputText,error,delivered`;
+  finished_at AS finishedAt,output_text AS outputText,error,delivered,skip_reason AS skipReason`;
 
 function readRoutine({ enabled, tryOnce, quietHours, ...row }: RoutineRow): NativeRoutine {
   return {
@@ -422,7 +426,46 @@ export class NativeRoutineRepository {
     });
   }
 
-  claimManual(id: string, now: number): NativeRoutineClaim {
+  trialReceipt(
+    requestId: string,
+    senderId: string,
+    routineId: string,
+    botId: string,
+  ): RoutineRunReceipt | undefined {
+    const row = this.db
+      .prepare(`SELECT sender_id, routine_id, bot_id, run_id, started_at, finished_at, status, message
+      FROM native_trial_receipts WHERE request_id=?`)
+      .get(requestId) as
+      | {
+          sender_id: string;
+          routine_id: string;
+          bot_id: string;
+          run_id: string | null;
+          started_at: number | null;
+          finished_at: number | null;
+          status: RoutineRunReceipt["status"];
+          message: string;
+        }
+      | undefined;
+    if (!row) return;
+    if (row.sender_id !== senderId || row.routine_id !== routineId || row.bot_id !== botId)
+      throw new Conflict("This trial request ID belongs to a different routine or person.");
+    const next = row.status === "skipped" ? this.get(routineId)?.nextRunAt : undefined;
+    return {
+      requestId,
+      routineId,
+      botId,
+      status: row.status,
+      startedAt: row.started_at === null ? "" : new Date(row.started_at).toISOString(),
+      ...(row.run_id && { executionId: row.run_id }),
+      message: row.message,
+      ...(row.finished_at !== null && { finishedAt: new Date(row.finished_at).toISOString() }),
+      ...(row.status === "uncertain" && { ownerStatus: "unknown" }),
+      ...(next != null && { nextRunAt: new Date(next).toISOString() }),
+    };
+  }
+
+  claimManual(id: string, now: number, trial?: NativeTrial): NativeRoutineClaim {
     return this.database.transaction(() => {
       const routine = this.get(id);
       if (!routine) throw new NotFound("Routine not found.");
@@ -438,7 +481,18 @@ export class NativeRoutineRepository {
         routine.enabled = false;
         routine.nextRunAt = null;
       }
-      return this.claim(routine, "manual", now);
+      const claim = this.claim(routine, "manual", now);
+      if (trial) {
+        if (trial.botId !== routine.botId) throw new NotFound("Routine not found.");
+        // The unique request ID and scheduler claim commit together, before any work starts.
+        const inserted = this.db
+          .prepare(`INSERT INTO native_trial_receipts
+          (request_id,bot_id,routine_id,sender_id,run_id,started_at,status,message)
+          VALUES(?,?,?,?,?,?,'accepted','Routine trial started.') ON CONFLICT(request_id) DO NOTHING`)
+          .run(trial.requestId, routine.botId, id, trial.senderId, claim.run.id, now);
+        if (!inserted.changes) throw new Conflict("This trial request ID is already in use.");
+      }
+      return claim;
     });
   }
 
@@ -475,6 +529,10 @@ export class NativeRoutineRepository {
         .prepare(`UPDATE native_routines SET last_status='interrupted',updated_at=?
         WHERE id IN (SELECT routine_id FROM native_routine_runs WHERE status='running')`)
         .run(now);
+      this.db
+        .prepare(`UPDATE native_trial_receipts SET status='failed',finished_at=?,
+        message='Scheduler restarted during execution.' WHERE status='accepted'`)
+        .run(now);
       return Number(
         this.db
           .prepare(`UPDATE native_routine_runs SET status='interrupted',finished_at=?,
@@ -488,8 +546,8 @@ export class NativeRoutineRepository {
     return this.settle(runId, "completed", now, outputText, null, delivered);
   }
 
-  recordSuppressed(runId: string, now: number, outputText: string | null = null) {
-    return this.settle(runId, "suppressed", now, outputText, null, false);
+  recordSuppressed(runId: string, now: number, outputText: string | null, reason: string) {
+    return this.settle(runId, "suppressed", now, outputText, null, false, reason);
   }
 
   recordFailure(runId: string, now: number, error: string, outputText: string | null = null) {
@@ -507,13 +565,29 @@ export class NativeRoutineRepository {
     outputText: string | null,
     error: string | null,
     delivered: boolean,
+    skipReason: string | null = null,
   ): NativeRoutineRun | undefined {
     return this.database.transaction(() => {
       const row = this.db
-        .prepare(`UPDATE native_routine_runs SET status=?,finished_at=?,output_text=?,error=?,delivered=?
+        .prepare(`UPDATE native_routine_runs SET status=?,finished_at=?,output_text=?,error=?,delivered=?,skip_reason=?
         WHERE id=? AND status='running' RETURNING ${runColumns}`)
-        .get(status, now, outputText, error, Number(delivered), runId) as RunRow | undefined;
+        .get(status, now, outputText, error, Number(delivered), skipReason, runId) as
+        | RunRow
+        | undefined;
       if (!row) return;
+      if (row.trigger === "manual") {
+        const result =
+          status === "completed" ? "completed" : status === "suppressed" ? "skipped" : "failed";
+        const message =
+          skipReason ??
+          error ??
+          (outputText ? excerpt(outputText, 240) : "Routine trial finished.");
+        this.db
+          .prepare(
+            "UPDATE native_trial_receipts SET status=?,finished_at=?,message=? WHERE run_id=?",
+          )
+          .run(result, now, message, runId);
+      }
       this.db
         .prepare("UPDATE native_routines SET last_status=?,updated_at=? WHERE id=?")
         .run(status, now, row.routineId);

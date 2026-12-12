@@ -196,6 +196,21 @@ const button = (scope: ParentNode, text: string) =>
   [...scope.querySelectorAll("button")].find((item) => item.textContent?.trim() === text)!;
 
 describe("routine runs in the conversation", () => {
+  it("shows the quiet-hours reason and the next run even when there is no delivery", async () => {
+    runs = [
+      run("c2", "cert", "Certificate check", "2026-10-06T09:30:00Z", {
+        status: "skipped",
+        skipReason: "Quiet hours prevented this run.",
+        nextRunAt: "2026-10-07T09:30:00Z",
+      }),
+    ];
+    await render();
+    expect(summary("c2").textContent).toContain("Skipped");
+    expect(summary("c2").textContent).toContain("Quiet hours");
+    await act(async () => summary("c2").click());
+    expect(cards()[0].textContent).toContain("Quiet hours");
+    expect(cards()[0].querySelector('time[datetime="2026-10-07T09:30:00Z"]')).not.toBeNull();
+  });
   it("places each run among the turns by time and leaves out the one its delivery already shows", async () => {
     await render();
     // The brief's run is the delivered message; the transcript shows it once.

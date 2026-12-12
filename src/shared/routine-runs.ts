@@ -13,6 +13,7 @@ export const routineRunStatuses = [
   "running",
   "stopped",
   "missed",
+  "skipped",
   "unknown",
 ] as const;
 export type RoutineRunStatus = (typeof routineRunStatuses)[number];
@@ -24,6 +25,8 @@ export interface RoutineRun {
   startedAt?: string;
   finishedAt?: string;
   status: RoutineRunStatus;
+  skipReason?: string;
+  nextRunAt?: string;
   /** It ran, but its output could not be delivered. */
   deliveryFailed?: boolean;
   error?: string;
@@ -51,6 +54,8 @@ export function routineRun(
     startedAt: result.startedAt,
     finishedAt: result.finishedAt,
     status: runStatus(result.status),
+    skipReason: result.skipReason,
+    nextRunAt: result.nextRunAt,
     deliveryFailed: result.deliveryFailed || undefined,
     error: result.error,
     preview: result.preview,
@@ -71,6 +76,7 @@ export function runStatusLabel(run: Pick<RoutineRun, "status" | "deliveryFailed"
     running: "Running",
     stopped: "Stopped",
     missed: "Didn't run",
+    skipped: "Skipped",
     unknown: "Status unknown",
   }[run.status];
 }

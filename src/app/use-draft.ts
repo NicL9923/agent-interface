@@ -171,8 +171,15 @@ type SetDraft = (update: (current: Draft) => Draft) => void;
 // save that does not fit is sent as an ordinary request instead.
 const KEEPALIVE_BYTES = 60_000;
 let keepaliveBytes = 0;
-// Saves in flight per draft. A copy is not marked saved while an older save may still land.
-const inFlight = new Map<string, number>();
+// A stream notice or a parallel save's 409 can echo our own write before its acknowledgment.
+const inFlight = new Map<
+  string,
+  Set<Pick<Draft, "text" | "attachments"> & { baseRevision: number }>
+>();
+const echoesSave = (key: string, saved: SavedDraft) =>
+  [...(inFlight.get(key) ?? [])].some(
+    (save) => save.baseRevision + 1 === saved.revision && sameDraft(save, saved),
+  );
 // Consecutive failed saves per draft, for the retry backoff: 1 s, 2 s, 4 s, up to 30 s.
 const failures = new Map<string, number>();
 // One background retry per draft: its timer, and the earliest moment any save of that draft may start
@@ -209,7 +216,7 @@ async function saveDraft(
   retries = 3,
 ): Promise<void> {
   const { userId, botId, draft, setDraft, live, shown, keepalive } = options;
-  if (!live()) return;
+  if (!live() || draft.otherDraft) return;
   const key = draftKey(userId, botId);
   const seq = draft.seq ?? 0;
   const body = {
@@ -219,7 +226,8 @@ async function saveDraft(
   };
   let server: SavedDraft;
   let conflict = false;
-  inFlight.set(key, (inFlight.get(key) ?? 0) + 1);
+  const writes = inFlight.get(key) ?? new Set<typeof body>();
+  inFlight.set(key, writes.add(body));
   const bytes = keepalive ? new Blob([JSON.stringify(body)]).size : 0;
   const budgeted = keepalive && keepaliveBytes + bytes <= KEEPALIVE_BYTES;
   if (budgeted) keepaliveBytes += bytes;
@@ -262,9 +270,8 @@ async function saveDraft(
     conflict = true;
   } finally {
     if (budgeted) keepaliveBytes -= bytes;
-    const left = (inFlight.get(key) ?? 1) - 1;
-    if (left > 0) inFlight.set(key, left);
-    else inFlight.delete(key);
+    writes.delete(body);
+    if (!writes.size) inFlight.delete(key);
   }
   failures.delete(key);
   clearRetry(key);
@@ -274,7 +281,12 @@ async function saveDraft(
   const update = (local: Draft) =>
     mergeDraft(local, server, {
       settled,
-      authoritative: conflict && settled && (local.seq ?? 0) === seq,
+      authoritative:
+        conflict &&
+        settled &&
+        (local.seq ?? 0) === seq &&
+        (local.baseRevision ?? 0) === body.baseRevision,
+      ownSave: !conflict || echoesSave(key, server),
     }).draft;
   const cached = localRead<Draft>(key);
   const next = cached ? update(cached) : undefined;
@@ -478,9 +490,13 @@ export function useDraft({
     /** Reconciles the copy with the server's draft, from a draft read or a conversation read. Older ones change nothing. */
     const apply = (saved: SavedDraft) => {
       draftLoaded = true;
+      const key = draftKey(userId, botId);
       setDraft(
         (current) =>
-          mergeDraft(current, saved, { settled: !inFlight.has(draftKey(userId, botId)) }).draft,
+          mergeDraft(current, saved, {
+            settled: !inFlight.has(key),
+            ownSave: echoesSave(key, saved),
+          }).draft,
       );
       setReadyFor(currentScope);
       setErrorRef.current((previous) =>
@@ -1018,6 +1034,7 @@ export function useDraftPersistence({
       localSave(draftKey(user, botId), draft);
       if (
         !draft.dirty ||
+        draft.otherDraft ||
         offline ||
         appUnavailable ||
         (pending && pending.botId === botId && isSentCopy(draft) && sameDraft(pending, draft))

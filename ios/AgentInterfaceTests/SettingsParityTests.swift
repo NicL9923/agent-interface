@@ -100,8 +100,23 @@ final class SettingsParityTests: XCTestCase {
     XCTAssertEqual(receipt("completed", "Done.").summary, "Trial run completed. Done.")
     XCTAssertEqual(receipt("accepted", nil).summary, "Trial run started. WildBots will finish it even if you close this screen.")
     XCTAssertEqual(receipt("uncertain", "").summary, "The run's outcome is unknown. Review its result before starting another.")
+    let skipped = receipt("skipped", "Quiet hours prevented this run.")
+    XCTAssertTrue(skipped.finished)
+    XCTAssertTrue(skipped.summary.contains("Quiet hours"))
     XCTAssertTrue(receipt("failed", nil).finished)
     XCTAssertFalse(receipt("accepted", nil).finished)
+  }
+  func testSchedulePreviewMustMatchTheSelectedTimezone() throws {
+    var routine = Routine.empty(botId: "ranch")
+    routine.schedule = "0 7 * * *"
+    let inherited = RoutineScheduleRequest(routine)
+    routine.timezone = "Pacific/Honolulu"
+    let selected = RoutineScheduleRequest(routine)
+    XCTAssertNotEqual(inherited, selected)
+    let body = try JSONDecoder().decode([String: String].self, from: JSONEncoder().encode(selected))
+    XCTAssertEqual(body, ["botId": "ranch", "schedule": "0 7 * * *", "timezone": "Pacific/Honolulu"])
+    routine.timezone = "America/Chicago"
+    XCTAssertNotEqual(selected, RoutineScheduleRequest(routine))
   }
   func testSchedulePreviewShowsFullRunTimesInTheRoutinesTimezone() {
     let en = Locale(identifier: "en_US")

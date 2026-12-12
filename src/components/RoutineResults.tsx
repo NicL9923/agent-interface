@@ -57,6 +57,7 @@ export function RoutineResults({
   );
   const save = useAction();
   const runs = list.data || [];
+  const selectedRun = runs.find((row) => row.id === selected);
   const loading = list.loading;
   const error = save.error || list.error || output.error;
   const refresh = () => {
@@ -108,6 +109,14 @@ export function RoutineResults({
           Refresh results
         </Button>
       </div>
+      {selectedRun?.status === "skipped" && (
+        <p role="status">
+          Skipped. {selectedRun.skipReason}{" "}
+          {selectedRun.nextRunAt && (
+            <>Next run {formatWhen(selectedRun.nextRunAt, { inline: true, relative: false })}.</>
+          )}
+        </p>
+      )}
       {selected && !output.data && !error && <p role="status">Loading output…</p>}
       {output.data && (
         <div className="routine-output mt-5 [overflow-wrap:anywhere] [&>article+article]:mt-5 [&>article+article]:border-t [&>article+article]:border-line [&>article+article]:pt-5">

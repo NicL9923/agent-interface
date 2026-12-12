@@ -178,6 +178,22 @@ export class TranscriptRepository {
     return state;
   }
 
+  /** Oldest-first public history. Use row positions, not seq arithmetic, since
+   * snapshot replacements can leave gaps in the sequence. */
+  historyPage(botId: string, offset: number, limit: number, messageId?: string) {
+    const seq = messageId ? this.messageSeq(botId, messageId) : undefined;
+    if (seq !== undefined) offset = Math.floor(this.countBeforeSeq(botId, seq) / limit) * limit;
+    const rows = this.db
+      .prepare("SELECT * FROM transcript_messages WHERE bot_id=? ORDER BY seq LIMIT ? OFFSET ?")
+      .all(botId, limit + 1, offset) as MessageRow[];
+    return {
+      offset,
+      hasMore: rows.length > limit,
+      messages: rows.slice(0, limit).map(messageFromRow),
+      ...(seq !== undefined ? { targetMessageId: messageId } : {}),
+    };
+  }
+
   /** Pages contain the newest eligible rows in conversation order, oldest first. */
   listPage(
     botId: string,
@@ -326,7 +342,15 @@ export class TranscriptRepository {
       limit,
       offset = 0,
       highlight = true,
-    }: { limit: number; offset?: number; highlight?: boolean },
+      chronological = false,
+      before,
+    }: {
+      limit: number;
+      offset?: number;
+      highlight?: boolean;
+      chronological?: boolean;
+      before?: { time: string; seq: number };
+    },
   ): TranscriptSearchHit[] {
     if (!Number.isSafeInteger(limit) || limit < 1)
       throw new RangeError("Invalid transcript limit.");
@@ -335,19 +359,24 @@ export class TranscriptRepository {
     const words = query.match(/[\p{L}\p{N}\p{Co}][\p{L}\p{N}\p{Co}\p{M}]*/gu);
     if (!botIds.length || !words) return [];
     const match = words.map((word) => `"${word}"`).join(" ");
+    // App search merges by UTC instant and uses seq to break ties. The
+    // recall tool keeps its original insertion order and offset contract.
+    const time = "coalesce(strftime('%Y-%m-%dT%H:%M:%fZ',m.created_at),'')";
     return this.db
       .prepare(
         `SELECT m.bot_id AS botId, m.message_id AS messageId, m.seq, m.role, m.created_at AS createdAt,
           snippet(transcript_fts, -1, ?, ?, '…', 24) AS snippet
         FROM transcript_fts JOIN transcript_messages m ON m.row_id=transcript_fts.rowid
         WHERE transcript_fts MATCH ? AND m.bot_id IN (SELECT value FROM json_each(?))
-        ORDER BY m.row_id DESC LIMIT ? OFFSET ?`,
+        ${before ? `AND (${time},m.seq)<(?,?)` : ""}
+        ORDER BY ${chronological ? `${time} DESC, m.seq` : "m.row_id"} DESC LIMIT ? OFFSET ?`,
       )
       .all(
         highlight ? "[" : "",
         highlight ? "]" : "",
         match,
         JSON.stringify(botIds),
+        ...(before ? [before.time, before.seq] : []),
         limit,
         offset,
       ) as TranscriptSearchHit[];

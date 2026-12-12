@@ -65,6 +65,7 @@ export function DiscoveryPanel({
   const [botFilter, setBotFilter] = useState("");
   const [usageDays, setUsageDays] = useState<7 | 30 | 90>(30);
   const [hits, setHits] = useState<SearchHit[]>([]);
+  const [nextCursor, setNextCursor] = useState<string>();
   const [saved, setSaved] = useState<SavedItem[]>([]);
   const [overview, setOverview] = useState<AutomationOverview | null>(null);
   const [page, setPage] = useState<HistoryPage | null>(null);
@@ -110,62 +111,64 @@ export function DiscoveryPanel({
   const [searchedKey, setSearchedKey] = useState("");
   const [searching, setSearching] = useState(false);
   const [searchError, setSearchError] = useState("");
-  const find = useStableCallback(async (text: string, filterBot: string = botFilter) => {
-    const seq = ++searchSeq.current;
-    const key = `${text.trim()}\0${filterBot}`;
-    searched.current = key;
-    setSearchedKey(key);
-    setSearching(true);
-    setSearchError("");
-    try {
-      const result = await request("GET /search", {
-        query: { q: text.trim(), ...(filterBot ? { botId: filterBot } : {}) },
-      });
-      if (seq !== searchSeq.current) return;
-      setHits(result.hits);
-      setNotice(
-        result.unavailableBots.length
-          ? `Could not search ${result.unavailableBots.length} assistant(s).`
-          : result.hits.length
-            ? ""
-            : "No matching conversations.",
-      );
-    } catch (cause) {
-      if (seq === searchSeq.current) setSearchError((cause as Error).message);
-    } finally {
-      if (seq === searchSeq.current) setSearching(false);
-    }
-  });
-  const trimmedQuery = query.trim();
-  const [prevSearchScope, setPrevSearchScope] = useState(`${tab}\0${trimmedQuery}\0${botFilter}`);
-  const searchScope = `${tab}\0${trimmedQuery}\0${botFilter}`;
-  if (prevSearchScope !== searchScope) {
-    setPrevSearchScope(searchScope);
-    if (tab === "search" && trimmedQuery.length < SEARCH_MIN_CHARS) {
-      setSearching(false);
-      setSearchedKey("");
-      if (!trimmedQuery) {
-        setHits([]);
-        setNotice("");
+  const find = useStableCallback(
+    async (text: string, filterBot: string = botFilter, cursor?: string) => {
+      const seq = ++searchSeq.current;
+      const key = `${text.trim()}\0${filterBot}`;
+      searched.current = key;
+      if (!cursor) setNextCursor(undefined);
+      setSearchedKey(key);
+      setSearching(true);
+      setSearchError("");
+      try {
+        const result = await request("GET /search", {
+          query: {
+            q: text.trim(),
+            ...(filterBot ? { botId: filterBot } : {}),
+            ...(cursor ? { cursor } : {}),
+          },
+        });
+        if (seq !== searchSeq.current) return;
+        setHits((current) => (cursor ? [...current, ...result.hits] : result.hits));
+        setNextCursor(result.nextCursor);
+        const warnings = [
+          result.unavailableBots.length
+            ? `Could not search ${result.unavailableBots.length} assistant(s).`
+            : "",
+          result.routinesUnavailable ? "Routine results may be incomplete." : "",
+        ].filter(Boolean);
+        setNotice(
+          warnings.join(" ") || (cursor || result.hits.length ? "" : "No matching conversations."),
+        );
+      } catch (cause) {
+        if (seq === searchSeq.current) setSearchError((cause as Error).message);
+      } finally {
+        if (seq === searchSeq.current) setSearching(false);
       }
-    }
-  }
+    },
+  );
+  const trimmedQuery = query.trim();
   useEffect(() => {
-    if (tab !== "search") return;
     const text = query.trim();
     const key = `${text}\0${botFilter}`;
-    if (key === searched.current) return;
-    if (text.length < SEARCH_MIN_CHARS) {
+    if (tab !== "search" || key !== searched.current) {
       searchSeq.current++;
       searched.current = "";
-      return;
+      setSearching(false);
+      setSearchError("");
+      setSearchedKey("");
+      setNextCursor(undefined);
+      setHits([]);
+      if (tab === "search") setNotice("");
     }
+    if (tab !== "search" || key === searched.current) return;
+    if (text.length < SEARCH_MIN_CHARS) return;
     // Enter may already have searched these words meanwhile.
     const timer = setTimeout(() => {
       if (key !== searched.current) void find(text, botFilter);
     }, SEARCH_DEBOUNCE_MS);
     return () => clearTimeout(timer);
-  }, [query, botFilter, tab, find]);
+  }, [query, botFilter, tab, find, setNotice]);
   // A pointer user opens search to type. On touch, focusing would cover the page with the keyboard.
   useEffect(() => {
     if (window.matchMedia?.("(pointer: fine)").matches) searchInput.current?.focus();
@@ -334,7 +337,7 @@ export function DiscoveryPanel({
     [bootstrap.bots, page],
   );
   return (
-    <div className="discovery-panel mx-auto box-border w-full max-w-[960px] overflow-y-auto [--discovery-padding:24px] [padding:var(--discovery-padding)_clamp(16px,5vw,64px)] max-[600px]:[--discovery-padding:16px] max-[600px]:p-[var(--discovery-padding)] [&>h3]:mt-8 [&_h2]:mt-[18px] [&_h2]:mb-1.5 [&_h2]:text-lg [&_h3]:m-0 [&_h3]:mb-1 [&_h3]:text-[0.9375rem] [&_button:not(.today-row)]:px-3 [&_button:not(.today-row)]:py-[7px] [&_button:not(.today-row)]:text-[0.8125rem] max-[600px]:[&_button:not(.today-row)]:min-h-[44px] [&_.today-row-copy_small]:text-[0.8125rem] [&_.today-row-copy_small]:leading-normal">
+    <div className="discovery-panel mx-auto min-h-0 flex-1 box-border w-full max-w-[960px] overflow-y-auto [--discovery-padding:24px] [padding:var(--discovery-padding)_clamp(16px,5vw,64px)] max-[600px]:[--discovery-padding:16px] max-[600px]:p-[var(--discovery-padding)] [&>h3]:mt-8 [&_h2]:mt-[18px] [&_h2]:mb-1.5 [&_h2]:text-lg [&_h3]:m-0 [&_h3]:mb-1 [&_h3]:text-[0.9375rem] [&_button:not(.today-row)]:px-3 [&_button:not(.today-row)]:py-[7px] [&_button:not(.today-row)]:text-[0.8125rem] max-[600px]:[&_button:not(.today-row)]:min-h-[44px] [&_.today-row-copy_small]:text-[0.8125rem] [&_.today-row-copy_small]:leading-normal">
       <nav
         className="view-tabs mb-[18px] inline-flex gap-0.5 rounded-[11px] border border-line bg-rail p-[3px] max-[600px]:flex"
         aria-label="Search, saved items and automations"
@@ -471,14 +474,14 @@ export function DiscoveryPanel({
           {tab === "search" && (
             <>
               <form
-                className="discovery-search flex gap-2"
+                className="discovery-search flex flex-wrap gap-2"
                 role="search"
                 onSubmit={(event) => {
                   event.preventDefault();
                   void find(query);
                 }}
               >
-                <div className="discovery-search-control relative min-w-0 flex-1">
+                <div className="discovery-search-control relative min-w-0 flex-[1_1_200px] phone:basis-full">
                   <input
                     ref={searchInput}
                     type="search"
@@ -505,6 +508,7 @@ export function DiscoveryPanel({
                 </div>
                 {bootstrap.bots.length > 1 && (
                   <NativeSelect
+                    className="min-w-0 max-w-[36%] phone:max-w-none phone:flex-1"
                     aria-label="Filter search by assistant"
                     value={botFilter}
                     onChange={(event) => setBotFilter(event.target.value)}
@@ -529,10 +533,10 @@ export function DiscoveryPanel({
               <p className="muted discovery-hint mt-2 mb-3">
                 Searches answers, attachment names and routine previews across your assistants.
               </p>
-              <div className="discovery-results" aria-busy={searching}>
+              <div className="discovery-results grid gap-2" aria-busy={searching}>
                 {hits.map((hit, hitIndex) => (
                   <button
-                    className="today-row"
+                    className="today-row flex min-w-0 items-center gap-3 bg-raised px-4 py-3 text-left"
                     key={`${hit.botId}:${hit.sessionId}:${hit.messageId ?? hit.resultId ?? hitIndex}`}
                     onClick={() =>
                       hit.routineId
@@ -549,10 +553,11 @@ export function DiscoveryPanel({
                             )
                     }
                   >
-                    <span className="today-row-copy">
+                    <span className="today-row-copy grid min-w-0 flex-1 gap-1 text-left [overflow-wrap:anywhere] [&_small]:text-muted-text">
                       <strong>{hit.title}</strong>
                       <small>
-                        {name(hit.botId, hit.botName)} ·{" "}
+                        {hit.title !== name(hit.botId, hit.botName) &&
+                          `${name(hit.botId, hit.botName)} · `}
                         {hit.routineId
                           ? "Routine output"
                           : live(hit)
@@ -567,12 +572,24 @@ export function DiscoveryPanel({
                           </>
                         )}
                       </small>
-                      <small className="discovery-snippet">{excerpt(hit.snippet, 300)}</small>
+                      <small className="discovery-snippet !text-[0.9375rem] !text-ink">
+                        {excerpt(hit.snippet, 300)}
+                      </small>
                     </span>
                     <span aria-hidden="true">›</span>
                   </button>
                 ))}
               </div>
+              {nextCursor && searchedKey === `${trimmedQuery}\0${botFilter}` && (
+                <button
+                  type="button"
+                  className="mt-3 min-h-[44px] w-full"
+                  disabled={searching}
+                  onClick={() => void find(query, botFilter, nextCursor)}
+                >
+                  {searching ? "Loading…" : "Load more results"}
+                </button>
+              )}
             </>
           )}
           {tab === "saved" && (
@@ -609,7 +626,7 @@ export function DiscoveryPanel({
                         : onRoutine(item.botId, item.routineId!, item.resultId)
                     }
                   >
-                    <span className="today-row-copy">
+                    <span className="today-row-copy grid min-w-0 flex-1 gap-1 text-left [overflow-wrap:anywhere] [&_small]:text-muted-text">
                       <strong>{item.title}</strong>
                       <small>
                         {name(item.botId)} ·{" "}

@@ -3,9 +3,27 @@ import SwiftUI
 struct SearchHit: Decodable, Identifiable {
   var botId: String; var botName: String; var sessionId: String; var title: String; var snippet: String; var routineId: String?; var resultId: String?; var messageId: String?; var offset: Int?
   var updatedAt: String? = nil
+  var seq: Int? = nil
   var id: String { "\(botId):\(sessionId):\(messageId ?? resultId ?? "\(offset ?? -1):\(title)")" }
 }
-struct SearchResponse: Decodable { var hits: [SearchHit]; var unavailableBots: [String] }
+struct SearchResponse: Decodable {
+  var hits: [SearchHit]
+  var unavailableBots: [String]
+  var nextCursor: String?
+  var routinesUnavailable: Bool?
+  var warning: String? {
+    var messages: [String] = []
+    if !unavailableBots.isEmpty { messages.append("Could not search \(unavailableBots.count) assistant(s).") }
+    if routinesUnavailable == true { messages.append("Routine results may be incomplete.") }
+    return messages.isEmpty ? nil : messages.joined(separator: " ")
+  }
+  static func path(query: String, botId: String? = nil, cursor: String? = nil) -> String {
+    var path = "/search?q=\(query.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "")"
+    if let botId { path += "&botId=\(APIClient.component(botId))" }
+    if let cursor { path += "&cursor=\(APIClient.component(cursor))" }
+    return path
+  }
+}
 struct HistoryPage: Decodable { var botId: String; var sessionId: String; var messages: [Message]; var offset: Int; var hasMore: Bool; var targetMessageId: String? }
 struct SavedItem: Codable, Identifiable { var id: String; var botId: String; var kind: String; var sessionId: String?; var routineId: String?; var resultId: String?; var messageId: String?; var offset: Int?; var title: String; var createdAt: String }
 struct SavedPointer: Encodable { var botId: String; var kind: String; var sessionId: String?; var routineId: String?; var resultId: String?; var messageId: String?; var offset: Int?; var title: String }
@@ -55,6 +73,7 @@ struct DiscoveryView: View {
   /// The query the shown results answer, so a debounce after Enter does not search again.
   @State private var searchedQuery = ""
   @State private var searching = false
+  @State private var nextCursor: String?
   init() {
     #if DEBUG
     if let captureTab = DebugFixtures.captureDiscoveryTab {
@@ -143,6 +162,10 @@ struct DiscoveryView: View {
               }
             }.accessibilityIdentifier(Self.resultAccessibilityIdentifier(for: hit, duplicateSessions: duplicateSessions))
           }
+          if let nextCursor, searchedQuery == Self.trimmed(query) {
+            Button("Load more results") { Task { await search(cursor: nextCursor) } }
+              .disabled(searching).accessibilityIdentifier("loadMoreSearch")
+          }
         } footer: { Text("Searches answers, attachment names and routine previews across your assistants.") }
       } else if tab == "saved" {
         Section {
@@ -214,7 +237,7 @@ struct DiscoveryView: View {
         if text.count < Self.minimumQuery { requests.queryChanged(); searching = false; clearResults(); return }
         if text != searchedQuery { await search() }
       }
-      .onChange(of:store.scope) { _,_ in loadId=UUID();setHits([]);saved=[];pinned=[];overview=nil;historyShown=false;page=nil;error=nil;Task { await load() } }
+      .onChange(of:store.scope) { _,_ in loadId=UUID();requests.queryChanged();searching=false;clearResults();saved=[];pinned=[];overview=nil;historyShown=false;page=nil;error=nil;Task { await load() } }
       .refreshable { await load() }
   }
   /// The read-only history pushed from a search hit or saved item.
@@ -258,6 +281,7 @@ struct DiscoveryView: View {
   }
   private func clearResults() {
     searchedQuery = ""
+    nextCursor = nil
     if !hits.isEmpty { setHits([]) }
     if notice != nil { notice = nil }
   }
@@ -414,18 +438,19 @@ struct DiscoveryView: View {
   static let searchDelay: Duration = .milliseconds(300)
   static let minimumQuery = 2
   /// Searches for the current query. A slower answer to an earlier query is dropped.
-  private func search() async {
+  private func search(cursor: String? = nil) async {
     let text = Self.trimmed(query)
     guard !text.isEmpty, let api = store.api else { return }
     let request = requests.start(), scope = store.scope, startedToken = api.token
     searching = true; error = nil
     defer { if request == requests.token { searching = false } }
     do {
-      let result: SearchResponse = try await api.get("/search?q=\(text.addingPercentEncoding(withAllowedCharacters:.alphanumerics) ?? "")")
+      let result: SearchResponse = try await api.get(SearchResponse.path(query: text, cursor: cursor))
       guard !Task.isCancelled, requests.applies(request, asked: text, query: query), scope == store.scope else { return }
       searchedQuery = text
-      setHits(result.hits)
-      notice = result.unavailableBots.isEmpty ? (hits.isEmpty ? "No matching conversations." : nil) : "Could not search \(result.unavailableBots.count) assistant(s)."
+      nextCursor = result.nextCursor
+      setHits(cursor == nil ? result.hits : hits + result.hits)
+      notice = result.warning ?? (hits.isEmpty ? "No matching conversations." : nil)
       AccessibilityNotification.Announcement(Self.resultsAnnouncement(hits.count)).post()
     } catch {
       store.handleSessionExpiryIfCurrent(error, client: api, token: startedToken)

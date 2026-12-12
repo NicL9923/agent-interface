@@ -9,7 +9,11 @@ import { Input } from "../../components/ui/input";
 import { NativeSelect } from "../../components/ui/native-select";
 import { Textarea } from "../../components/ui/textarea";
 import { When } from "../../components/When";
-import { RoutineEnhancements, RoutineSchedulePreview } from "../../components/RoutineEnhancements";
+import {
+  RoutineEnhancements,
+  RoutineSchedulePreview,
+  schedulePreviewKey,
+} from "../../components/RoutineEnhancements";
 import { AdvancedRoutineFields } from "../../components/AdvancedRoutineFields";
 import { routinePresets } from "../../shared/routine-presets";
 import { runsHidden, withRunsShown } from "../../shared/routine-runs";
@@ -86,6 +90,7 @@ export function RoutineManager({
   const { busy } = actions;
   const [deleteId, setDeleteId] = useState("");
   const [previewedSchedule, setPreviewedSchedule] = useState("");
+  const scheduleReady = previewedSchedule === schedulePreviewKey(form);
   const supported = bootstrap.capabilities.routines.supported;
   // Only its owner can receive a private assistant's results.
   const bot = bootstrap.bots.find((b) => b.id === botId);
@@ -126,7 +131,7 @@ export function RoutineManager({
             disabled={busy || !supported}
             onClick={() => {
               setEditing(null);
-              setPreviewedSchedule(preset.schedule);
+              setPreviewedSchedule(schedulePreviewKey(preset));
               setFocusEditor((count) => count + 1);
               setForm({
                 botId,
@@ -313,7 +318,7 @@ export function RoutineManager({
                 onClick={() => {
                   setEditing(routine.id);
                   setFocusEditor((count) => count + 1);
-                  setPreviewedSchedule(routine.schedule);
+                  setPreviewedSchedule(schedulePreviewKey(routine));
                   setForm(routine);
                 }}
               >
@@ -360,7 +365,7 @@ export function RoutineManager({
         aria-labelledby={`${editorId}-heading`}
         onSubmit={(e) => {
           e.preventDefault();
-          if (previewedSchedule !== form.schedule) {
+          if (!scheduleReady) {
             actions.setError("Preview the schedule before saving this routine.");
             return;
           }
@@ -453,7 +458,8 @@ export function RoutineManager({
           key={`schedule-${editing || "new"}`}
           botId={botId}
           schedule={form.schedule}
-          autoPreview={previewedSchedule !== form.schedule && !!form.schedule.trim()}
+          timezone={form.timezone}
+          autoPreview={!scheduleReady && !!form.schedule.trim()}
           onReady={setPreviewedSchedule}
         />
         {advanced && (
@@ -529,9 +535,7 @@ export function RoutineManager({
           <Button
             type="submit"
             className="primary"
-            disabled={
-              busy || !supported || previewedSchedule !== form.schedule || !form.schedule.trim()
-            }
+            disabled={busy || !supported || !scheduleReady || !form.schedule.trim()}
           >
             {busy ? "Saving…" : editing ? "Save routine" : "Add routine"}
           </Button>

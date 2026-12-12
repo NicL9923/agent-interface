@@ -17,6 +17,14 @@ import XCTest
     XCTAssertEqual(DiscoveryView.routineResultLabel("success"), "Succeeded")
     XCTAssertEqual(DiscoveryView.routineResultLabel("waiting_for_device"), "waiting_for_device")
   }
+  func testSearchContinuationPreservesScopeAndWarnings() throws {
+    let data = Data(#"{"hits":[],"unavailableBots":[],"nextCursor":"abc-123","routinesUnavailable":true}"#.utf8)
+    let response = try JSONDecoder().decode(SearchResponse.self, from: data)
+    XCTAssertEqual(response.warning, "Routine results may be incomplete.")
+    XCTAssertEqual(SearchResponse.path(query: "hay & gate", botId: "ranch", cursor: response.nextCursor),
+                   "/search?q=hay%20%26%20gate&botId=ranch&cursor=abc-123")
+  }
+
   func testSearchHitDecodesOptionalUpdateTime() throws {
     let data = Data(#"{"botId":"ranch","botName":"Ranch","sessionId":"history","title":"Gate","snippet":"Plan","updatedAt":"2026-10-28T12:00:00Z"}"#.utf8)
     XCTAssertEqual(try JSONDecoder().decode(SearchHit.self, from: data).updatedAt, "2026-10-28T12:00:00Z")

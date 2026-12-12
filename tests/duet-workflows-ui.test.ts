@@ -11,7 +11,7 @@ import { ChannelCreateDialog } from "../src/components/ChannelCreateDialog";
 import { BotDetails } from "../src/app/BotDetails";
 import type { TodayOverview } from "../src/shared/experience";
 import { defaultPreferences, type Bootstrap, type Bot } from "../src/shared/types";
-import { click, mountRoot, stubImmediateFrames, typeInto } from "./ui-harness";
+import { button, click, mountRoot, stubImmediateFrames, typeInto } from "./ui-harness";
 
 vi.mock("../src/client-api", async (original) =>
   (await import("./helpers/request-mock")).withRequest(
@@ -106,6 +106,7 @@ it("supports inline Today triage for confirmations, learning proposals, tasks, a
     tasks: [
       {
         id: "task-1",
+        revision: 2,
         botId: "sage",
         botName: "Sage",
         title: "Draft vendor comparison",
@@ -144,7 +145,55 @@ it("supports inline Today triage for confirmations, learning proposals, tasks, a
   expect(write).toHaveBeenCalledWith("/bots/sage/confirmations/conf-1", { decision: "approved" });
 
   await click("Mark done");
-  expect(write).toHaveBeenCalledWith("/tasks/task-1", { status: "done" }, "PATCH");
+  expect(write).toHaveBeenCalledWith("/tasks/task-1", { revision: 2, status: "done" }, "PATCH");
+});
+
+it("retains draft edits across Today refreshes and retries only the unanswered assignment", async () => {
+  const task = {
+    id: "assign",
+    botId: "sage",
+    title: "Inspect fence",
+    notes: "Original",
+    revision: 1,
+    status: "working",
+    delivery: "failed",
+    deliverySender: "one",
+    updatedAt: "2026-11-26T12:00:00Z",
+  };
+  const overview = {
+    generatedAt: "2026-11-26T12:00:00Z",
+    since: "2026-11-26T11:00:00Z",
+    frontier: "1",
+    hasMore: false,
+    items: [],
+    events: [],
+    unavailableBots: [],
+    tasks: [task],
+  };
+  vi.mocked(api).mockResolvedValue(overview);
+  vi.mocked(write).mockResolvedValue({});
+  await render(createElement(TodayPanel, { bootstrap, onOpen: vi.fn() }));
+  expect(container.textContent).toContain("Delivery failed");
+  expect(container.textContent).not.toContain("All clear");
+  vi.mocked(api).mockResolvedValue({ ...overview, tasks: [{ ...task, delivery: "accepted" }] });
+  await click("Retry delivery");
+  expect(write).toHaveBeenCalledWith(
+    "/tasks/assign",
+    { revision: 1, retryDelivery: true },
+    "PATCH",
+  );
+  await click("Edit");
+  const field = container.querySelector<HTMLInputElement>('[aria-label="Task notes"]')!;
+  await typeInto(field, "Unsaved notes");
+  vi.mocked(api).mockResolvedValue({
+    ...overview,
+    tasks: [{ ...task, delivery: "accepted", revision: 2, notes: "Feedback from phone" }],
+  });
+  await click("Refresh");
+  expect(field.value).toBe("Unsaved notes");
+  expect(button("Save").disabled).toBe(true);
+  await click("Cancel");
+  expect(container.textContent).toContain("Feedback from phone");
 });
 
 it("renders cross-assistant deliverables in OutputsPanel", async () => {

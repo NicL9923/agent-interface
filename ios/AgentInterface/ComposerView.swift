@@ -40,6 +40,10 @@ struct ComposerView: View {
       StatusDock(botId: bot.id, discardConfirm: $discardConfirm)
       TalkPanel(talk: talk, name: bot.name)
       MessageQueuePanel(bot: bot) { focused = true }
+      if store.selectedBotId == bot.id, store.draftReady, let other = store.draft.otherDraft, !store.sendingDraft {
+        DraftChoice(botId: bot.id, scope: store.scope)
+          .id("\(store.key(.draft, bot.id) ?? ""):\(other.revision ?? 0)")
+      }
       card.fixedSize(horizontal: false, vertical: true)
     }.glassContainer(spacing: 8)
       .padding(.horizontal, 12).padding(.top, 10).padding(.bottom, 8)
@@ -358,6 +362,56 @@ struct ComposerView: View {
       }
       if !dropped.images.isEmpty { await store.uploads.attach(images: dropped.images, named: "Pasted image") }
       if !dropped.files.isEmpty { await store.uploads.attach(urls: dropped.files) }
+    }
+  }
+}
+
+/// Read both complete copies before choosing which one resumes syncing.
+private struct DraftChoice: View {
+  let botId: String
+  let scope: String?
+  @Environment(AppStore.self) private var store
+  @State private var reviewing = false
+
+  var body: some View {
+    HStack {
+      Text("Draft changed on another device. Sync paused.").font(.footnote)
+      Spacer()
+      Button("Compare drafts") { reviewing = true }
+        .font(.subheadline.weight(.semibold)).frame(minHeight: 44)
+        .accessibilityIdentifier("compareDrafts")
+    }
+    .padding(.horizontal, 8)
+    .sheet(isPresented: $reviewing) {
+      NavigationStack {
+        let reviewed = store.draft
+        if store.scope == scope, store.selectedBotId == botId, let other = reviewed.otherDraft {
+          List {
+            Text("Your choice replaces the other copy. Nothing will be sent.")
+              .foregroundStyle(.secondary).font(.subheadline)
+            option("This device", text: reviewed.text, files: reviewed.attachments, useOther: false, reviewed: reviewed)
+            option("Other device", text: other.text, files: other.attachments, useOther: true, reviewed: reviewed)
+          }
+          .navigationTitle("Choose a draft").navigationBarTitleDisplayMode(.inline)
+          .toolbar {
+            ToolbarItem(placement: .cancellationAction) { Button("Close") { reviewing = false } }
+          }
+        }
+      }
+    }
+  }
+
+  private func option(_ title: String, text: String, files: [FileRef], useOther: Bool, reviewed: Draft) -> some View {
+    Section(title) {
+      if !text.isEmpty { Text(verbatim: text).textSelection(.enabled) }
+      if text.isEmpty && files.isEmpty { Text("Empty draft").foregroundStyle(.secondary) }
+      ForEach(files) { file in Label(file.name, systemImage: "paperclip").font(.subheadline) }
+      Button(useOther ? "Use other draft" : "Keep this draft") {
+        store.chooseDraft(reviewed, useOther: useOther, botId: botId, scope: scope)
+        reviewing = false
+      }
+      .disabled(store.sending || store.pending != nil || store.uploads.items.contains { $0.botId == botId })
+      .accessibilityIdentifier(useOther ? "useOtherDraft" : "keepThisDraft")
     }
   }
 }

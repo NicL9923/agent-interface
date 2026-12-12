@@ -95,7 +95,8 @@ export interface RoutineRunReceipt {
   requestId: string;
   routineId: string;
   botId: string;
-  status: "accepted" | "completed" | "failed" | "uncertain";
+  status: "accepted" | "completed" | "failed" | "uncertain" | "skipped";
+  nextRunAt?: string;
   message?: string;
   startedAt: string;
   finishedAt?: string;
@@ -103,7 +104,7 @@ export interface RoutineRunReceipt {
   ownerStatus?: string;
 }
 type ExperienceRequestUnion =
-  | { operation: "search"; profile: string; query: string }
+  | { operation: "search"; profile: string; query: string; before?: { time: string; seq: number } }
   | { operation: "history"; profile: string; sessionId: string; offset: number; messageId?: string }
   | { operation: "usage"; profile: string; days: number }
   | { operation: "routine_results"; profile: string; routineId: string }
@@ -124,7 +125,7 @@ type ExperienceRequestUnion =
       entryId: string;
     }
   | { operation: "model_names"; profile: string; models: { provider: string; model: string }[] }
-  | { operation: "preview"; profile: string; schedule: string }
+  | { operation: "preview"; profile: string; schedule: string; timezone?: string }
   | { operation: "run"; profile: string; routineId: string; requestId: string; senderId: string }
   | {
       operation: "run_receipt";

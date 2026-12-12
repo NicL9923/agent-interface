@@ -85,6 +85,26 @@ import XCTest
     XCTAssertTrue(app.buttons["settingsPage.learning"].waitForExistence(timeout: 5), "Discarding goes back to Memory & learning")
     XCTAssertFalse(back.exists)
   }
+  func testTodayCreatesCompletesAndReopensTask() {
+    let app = launch()
+    XCTAssertTrue(app.chatHeader("Ranch hand").waitForExistence(timeout: 10))
+    if !app.buttons["openToday"].canTap {
+      let back = app.navigationBars.buttons.matching(identifier: "Your assistants").firstMatch
+      if back.exists { back.tap() } else { app.navigationBars.buttons.firstMatch.tap() }
+    }
+    app.buttons["openToday"].tapWhenReady()
+    app.buttons["newTrackedTask"].tapWhenReady()
+    app.textFields["taskTitle"].typeWhenFocused("Inspect the fence")
+    app.buttons["saveTrackedTask"].tapWhenReady()
+    XCTAssertTrue(app.staticTexts["Inspect the fence"].waitForExistence(timeout: 10))
+    let done = app.buttons["completeTask.tracked-1"]
+    done.tapWhenReady()
+    XCTAssertTrue(done.waitForNonExistence(timeout: 10))
+    app.buttons["showCompletedTasks"].tapWhenReady()
+    app.buttons["Reopen"].tapWhenReady()
+    XCTAssertTrue(done.waitForExistence(timeout: 10))
+  }
+
   func testTodayOpensCanonicalAssistantAndVoiceTranscribesIntoTheDraft() {
     let app = launch()
     XCTAssertTrue(app.chatHeader("Ranch hand").waitForExistence(timeout: 10))

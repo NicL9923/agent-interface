@@ -1,0 +1,21 @@
+{
+  "request": "POST /api/tasks",
+  "response": {
+    "task": {
+      "id": "00000000-0000-4000-8000-000000000001",
+      "revision": 1,
+      "botId": "household",
+      "title": "Inventory pantry",
+      "notes": "",
+      "status": "working",
+      "summary": null,
+      "sourceMessageId": null,
+      "createdBy": "user:local-one",
+      "createdAt": "2026-10-01T12:00:00.000Z",
+      "updatedAt": "2026-10-01T12:00:00.000Z",
+      "completedAt": null,
+      "completedBy": null,
+      "botName": "Household"
+    }
+  }
+}

@@ -46,7 +46,7 @@ import { nameRequesters } from "./vault.js";
 import { contentEtag } from "./etag.js";
 import { readMessage } from "./conversation-view.js";
 import { httpError } from "./http-error.js";
-import { id, messageIdSchema } from "./schemas.js";
+import { id, messageIdSchema, ianaTimezone } from "./schemas.js";
 import { assertDeliveryPrivate, serialDelivery } from "./collaboration.js";
 import { limiter } from "./concurrency.js";
 const target = z.enum(["memory", "user"]);
@@ -563,9 +563,22 @@ export async function installExperienceRoutes(
   apiRoute(
     app,
     "POST /routines/preview",
-    { body: z.object({ botId: id, schedule: z.string().trim().min(1).max(500) }).strict() },
+    {
+      body: z
+        .object({
+          botId: id,
+          schedule: z.string().trim().min(1).max(500),
+          timezone: ianaTimezone.optional(),
+        })
+        .strict(),
+    },
     async (req, body) => {
-      return request({ operation: "preview", profile: body.botId, schedule: body.schedule });
+      return request({
+        operation: "preview",
+        profile: body.botId,
+        schedule: body.schedule,
+        timezone: body.timezone,
+      });
     },
   );
   const routine = async (routineId: string, userId: string) => {
@@ -603,6 +616,10 @@ export async function installExperienceRoutes(
             current ? (current.roomIds ?? []) : undefined,
           );
         store.routines.rememberRoutineTrial(requestId, userId, row.id, row.botId);
+        // A competing request may have reserved this ID while we were checking rooms.
+        const owner = store.routines.routineTrial(requestId)!;
+        if (owner.userId !== userId || owner.botId !== row.botId || owner.routineId !== row.id)
+          throw httpError(409, "This trial request ID belongs to a different routine or person");
         return request({
           operation: "run",
           profile: row.botId,

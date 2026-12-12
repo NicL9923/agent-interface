@@ -1,8 +1,12 @@
-import { randomUUID } from "node:crypto";
-import { Conflict, InvalidInput, NotFound } from "../../shared/errors.js";
-import { excerpt } from "../../shared/event-copy.js";
+import { InvalidInput, NotFound } from "../../shared/errors.js";
 import type { ManagedBotRecord } from "../../shared/harness.js";
-import type { HistoryPage, SearchHit, UsageSummary } from "../../shared/discovery.js";
+import {
+  HISTORY_PAGE_SIZE,
+  SEARCH_PAGE_SIZE,
+  type HistoryPage,
+  type SearchHit,
+  type UsageSummary,
+} from "../../shared/discovery.js";
 import type {
   ExperienceRequest,
   ExperienceRequester,
@@ -10,7 +14,6 @@ import type {
   MemoryDocument,
   ProfileMemory,
   RoutinePreview,
-  RoutineRunReceipt,
 } from "../../shared/experience.js";
 import type { RoutineOutput, RoutineResult } from "../../shared/collaboration.js";
 import type { MemoryKind } from "../../shared/memory.js";
@@ -20,12 +23,11 @@ import {
   nextRecurringRoutineTime,
   parseNativeSchedule,
 } from "../native-routine-schedule.js";
-import type { NativeRoutineRun } from "../store-native-routines.js";
+import type { NativeTrial } from "../store-native-routines.js";
 import { memoryEntryDigest } from "../store-memory.js";
 import type { TranscriptMessage } from "../store-transcripts.js";
 import type { Store } from "../store.js";
 
-const HISTORY_PAGE_SIZE = 50;
 const MAX_PREVIEW_RUNS = 5;
 
 const publicMessage = ({
@@ -76,7 +78,7 @@ export interface NativeExperienceOptions {
   store: Store;
   requireBot: (id: string) => ManagedBotRecord;
   isBusy: (botId: string) => boolean;
-  runRoutineNow: (routineId: string) => Promise<NativeRoutineRun | undefined>;
+  runRoutineNow: (routineId: string, trial: NativeTrial) => void;
   routineResults: (botId: string, routineId: string) => Promise<RoutineResult[]>;
   routineOutput: (botId: string, routineId: string, resultId: string) => Promise<RoutineOutput>;
   modelProviders?: (botId: string) => Promise<ModelProvider[]>;
@@ -97,8 +99,6 @@ export function createNativeExperienceHandler({
   modelProviders,
   now = Date.now,
 }: NativeExperienceOptions): ExperienceRequester {
-  const trials = new Map<string, RoutineRunReceipt>();
-
   function buildMemoryDocument(botId: string, kind: MemoryKind): MemoryDocument {
     const settings = store.memory.settings(botId);
     const active = store.memory.listEntries(botId, "active").filter((entry) => entry.kind === kind);
@@ -145,12 +145,6 @@ export function createNativeExperienceHandler({
           }
         : {}),
     };
-  }
-
-  function readAllMessages(botId: string): Message[] {
-    const count = store.transcripts.syncState(botId)?.messageCount ?? 0;
-    if (!count) return [];
-    return store.transcripts.listPage(botId, { limit: count }).messages.map(publicMessage);
   }
 
   function buildUsage(botId: string, days: number): UsageSummary {
@@ -210,7 +204,9 @@ export function createNativeExperienceHandler({
 
       case "search": {
         const hits = store.transcripts.search([bot.id], input.query, {
-          limit: 20,
+          limit: SEARCH_PAGE_SIZE + 1,
+          chronological: true,
+          before: input.before,
           highlight: false,
         });
         const results: SearchHit[] = hits.map((hit) => ({
@@ -220,99 +216,46 @@ export function createNativeExperienceHandler({
           title: bot.name,
           snippet: store.secrets.redactForBot(bot.id, hit.snippet),
           messageId: hit.messageId,
+          seq: hit.seq,
           ...(hit.createdAt ? { updatedAt: hit.createdAt } : {}),
         }));
         return results as ExperienceResult<R["operation"]>;
       }
 
       case "history": {
-        const all = readAllMessages(bot.id);
-        let offset = input.offset;
-        let targetMessageId: string | undefined;
-        if (input.messageId) {
-          const idx = all.findIndex((msg) => msg.id === input.messageId);
-          if (idx >= 0) {
-            offset = Math.floor(idx / HISTORY_PAGE_SIZE) * HISTORY_PAGE_SIZE;
-            targetMessageId = input.messageId;
-          }
-        }
-        const slice = all.slice(offset, offset + HISTORY_PAGE_SIZE);
+        const result = store.transcripts.historyPage(
+          bot.id,
+          input.offset,
+          HISTORY_PAGE_SIZE,
+          input.messageId,
+        );
         const page: HistoryPage = {
+          ...result,
           botId: bot.id,
           sessionId: input.sessionId,
-          messages: slice,
-          offset,
-          hasMore: offset + HISTORY_PAGE_SIZE < all.length,
-          ...(targetMessageId ? { targetMessageId } : {}),
+          messages: result.messages.map(publicMessage),
         };
         return page as ExperienceResult<R["operation"]>;
       }
 
       case "preview": {
-        const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+        const timezone =
+          input.timezone || Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
         return previewSchedule(bot.id, input.schedule, timezone, now()) as ExperienceResult<
           R["operation"]
         >;
       }
 
-      case "run": {
-        const existing = trials.get(input.requestId);
-        if (existing) {
-          if (existing.botId !== bot.id || existing.routineId !== input.routineId)
-            throw new Conflict("This trial request ID belongs to a different routine.");
-          return { ...existing } as ExperienceResult<R["operation"]>;
-        }
-        const routine = store.nativeRoutines.get(input.routineId);
-        if (!routine || routine.botId !== bot.id) throw new NotFound("Routine not found.");
-        const executionId = randomUUID();
-        const receipt: RoutineRunReceipt = {
-          requestId: input.requestId,
-          routineId: routine.id,
-          botId: bot.id,
-          status: "accepted",
-          startedAt: new Date(now()).toISOString(),
-          executionId,
-          message: "Routine trial started.",
-        };
-        trials.set(input.requestId, receipt);
-        void Promise.resolve()
-          .then(() => runRoutineNow(routine.id))
-          .then(
-            (run) => {
-              const finishedAt = new Date(now()).toISOString();
-              if (!run || run.status === "failed" || run.status === "interrupted") {
-                trials.set(input.requestId, {
-                  ...receipt,
-                  status: "failed",
-                  finishedAt,
-                  message: run?.error || "Routine trial did not complete.",
-                });
-                return;
-              }
-              trials.set(input.requestId, {
-                ...receipt,
-                status: "completed",
-                finishedAt,
-                message: run.outputText ? excerpt(run.outputText, 240) : "Routine trial finished.",
-              });
-            },
-            (error) => {
-              trials.set(input.requestId, {
-                ...receipt,
-                status: "failed",
-                finishedAt: new Date(now()).toISOString(),
-                message: error instanceof Error ? error.message : "Routine trial failed.",
-              });
-            },
-          );
-        return { ...receipt } as ExperienceResult<R["operation"]>;
-      }
-
+      case "run":
       case "run_receipt": {
-        const receipt = trials.get(input.requestId);
-        if (!receipt || receipt.botId !== bot.id || receipt.routineId !== input.routineId)
-          throw new NotFound("Trial receipt not found.");
-        return { ...receipt } as ExperienceResult<R["operation"]>;
+        const { requestId, senderId, routineId } = input;
+        const read = () =>
+          store.nativeRoutines.trialReceipt(requestId, senderId, routineId, bot.id);
+        const previous = read();
+        if (previous) return previous as ExperienceResult<R["operation"]>;
+        if (input.operation === "run_receipt") throw new NotFound("Trial receipt not found.");
+        runRoutineNow(routineId, { requestId, senderId, botId: bot.id });
+        return read()! as ExperienceResult<R["operation"]>;
       }
 
       case "routine_results":

@@ -11,6 +11,7 @@ import { When } from "./When";
 
 /** Whether the status word shows beside the name, because the run needs a look. */
 const flagged = (run: RoutineRun) =>
+  run.status === "skipped" ||
   run.status === "failed" ||
   run.status === "running" ||
   (run.status === "succeeded" && !!run.deliveryFailed);
@@ -54,7 +55,13 @@ export const RoutineRunCard = memo(function RoutineRunCard({
     },
   );
   const save = useAction();
-  const preview = (run.status === "failed" ? run.error || run.preview : run.preview)?.trim();
+  const preview = (
+    run.status === "skipped"
+      ? run.skipReason
+      : run.status === "failed"
+        ? run.error || run.preview
+        : run.preview
+  )?.trim();
   const dotClass = cn(
     "run-dot inline-block flex-none rounded-full bg-[var(--run-color)]",
     (tone === "unknown" || tone === "running") &&
@@ -144,6 +151,16 @@ export const RoutineRunCard = memo(function RoutineRunCard({
               </div>
             )}
           </dl>
+          {run.status === "skipped" && (
+            <p className="routine-run-note text-sm text-muted-text">
+              {run.skipReason}{" "}
+              {run.nextRunAt && (
+                <>
+                  Next run <When value={run.nextRunAt} inline relative={false} />.
+                </>
+              )}
+            </p>
+          )}
           {run.status === "failed" && run.error && (
             <p className="routine-run-error m-0 whitespace-pre-wrap text-[0.8125rem] text-danger [overflow-wrap:anywhere]">
               {run.error}

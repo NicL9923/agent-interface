@@ -79,6 +79,7 @@ export class RetentionRepository {
         "approval_resolutions",
         "retry_claims",
         "routine_trials",
+        "native_trial_receipts",
         "push_action_tokens",
         "native_tasks",
         "turn_usage",

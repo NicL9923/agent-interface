@@ -9,6 +9,7 @@ import {
 import { isInQuietHours } from "./native-routine-schedule.js";
 import type {
   NativeRoutine,
+  NativeTrial,
   NativeRoutineClaim,
   NativeRoutineRepository,
   NativeRoutineRun,
@@ -112,6 +113,16 @@ export class NativeScheduler {
     return this.launch(this.repository.claimManual(routineId, this.now()));
   }
 
+  /** Commit admission before returning so every retry, even during launch, sees this run. */
+  startTrial(routineId: string, trial: NativeTrial): void {
+    if (this.stopped) throw new InvalidInput("The native routine scheduler is stopped.");
+    const claim = this.repository.claimManual(routineId, this.now(), trial);
+    void this.launch(claim).catch((error: unknown) => {
+      this.repository.recordFailure(claim.run.id, this.now(), "Routine trial did not complete.");
+      this.options.onError?.(error);
+    });
+  }
+
   stopRun(routineId: string): boolean {
     const active = this.active.get(routineId);
     if (!active || active.controller.signal.aborted) return false;
@@ -170,17 +181,20 @@ export class NativeScheduler {
       const outcome = yield* Effect.exit(
         fromPromise<
           | { kind: "deleted" }
-          | { kind: "suppressed"; output: string | null }
+          | { kind: "suppressed"; output: string | null; reason: string }
           | { kind: "completed"; output: string; delivered: boolean }
         >(async () => {
           signal.throwIfAborted();
           if (!repository.isRunRunning(run.id)) return { kind: "deleted" };
           repository.assertRoutineGroupDeliveryAllowed(routine);
-          if (isQuietNow()) return { kind: "suppressed", output };
+          if (isQuietNow())
+            return { kind: "suppressed", output, reason: "Quiet hours prevented this run." };
           output = await options.executeRun(routine, run, signal);
           signal.throwIfAborted();
-          if (isQuietNow() || (routine.kind === "heartbeat" && isHeartbeatQuiet(output)))
-            return { kind: "suppressed", output };
+          if (isQuietNow())
+            return { kind: "suppressed", output, reason: "Quiet hours started before delivery." };
+          if (routine.kind === "heartbeat" && isHeartbeatQuiet(output))
+            return { kind: "suppressed", output, reason: "The heartbeat found nothing to report." };
           // A bot deleted during execution no longer owns a running row or a delivery destination.
           if (!repository.isRunRunning(run.id)) return { kind: "deleted" };
           repository.assertRoutineGroupDeliveryAllowed(routine);
@@ -206,7 +220,12 @@ export class NativeScheduler {
 
       if (outcome.value.kind === "deleted") return undefined;
       if (outcome.value.kind === "suppressed")
-        return repository.recordSuppressed(run.id, now(), outcome.value.output);
+        return repository.recordSuppressed(
+          run.id,
+          now(),
+          outcome.value.output,
+          outcome.value.reason,
+        );
       return repository.recordCompletion(
         run.id,
         now(),

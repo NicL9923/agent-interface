@@ -438,6 +438,7 @@
     nonisolated(unsafe) static var secureIndex = 0
     /// AGENT_INTERFACE_UI_HANDOFF: an assistant's computer handoff until it is handed back or declined.
     nonisolated(unsafe) static var handoffOpen = true
+    nonisolated(unsafe) static var trackedTasks: [[String: Any]] = []
     nonisolated(unsafe) static var todayReads = 0
     nonisolated(unsafe) static var todayFrontier = "0"
     nonisolated(unsafe) static var todaySince = "2026-09-30T13:30:00Z"
@@ -694,6 +695,12 @@
         object = ["url": "/api/voice/audio/\(UUID().uuidString.lowercased())", "mime": "audio/wav", "expiresAt": "2026-10-02T12:05:00Z"]
       } else if path == "/api/search", let hits = TranscriptFixtures.searchHits(request.url!, Self.messages) {
         object = ["hits": hits, "unavailableBots": []]
+      } else if path == "/api/search", ProcessInfo.processInfo.environment["AGENT_INTERFACE_UI_SEARCH_PAGES"] == "1" {
+        let older = request.url?.query?.contains("cursor=older") == true
+        var page: [String: Any] = ["hits": [["botId": "ranch", "botName": "Ranch", "sessionId": older ? "past" : "recent",
+          "title": older ? "Past gate" : "Recent gate", "snippet": "Gate work"]], "unavailableBots": [], "routinesUnavailable": true]
+        if !older { page["nextCursor"] = "older" }
+        object = page
       } else if path == "/api/search" {
         // The second hit is in Ranch hand's current conversation, so it opens the live chat.
         object = ["hits":[["botId":"ranch","botName":"Ranch","sessionId":"history-1","title":"Saved dinner plan","snippet":"Five easy dinners and a grocery list.","updatedAt":"2026-10-28T12:00:00Z","messageId":"history-saved","offset":0],
@@ -972,12 +979,28 @@
       } else if path.hasSuffix("/routine-runs") {
         // Routine runs among the turns: on with AGENT_INTERFACE_UI_ROUTINE_RUNS=1, empty otherwise.
         object = ["runs": ProcessInfo.processInfo.environment["AGENT_INTERFACE_UI_ROUTINE_RUNS"] == "1" ? TranscriptFixtures.routineRuns : [], "unavailable": []]
+      } else if path.hasSuffix("/results/rr-quiet") {
+        object = ["messages": [], "previewOnly": false]
       } else if path.contains("/routines/") && path.contains("/results/"), let output = TranscriptFixtures.routineOutputs[request.url!.lastPathComponent] {
         object = ["messages": [["id": "\(request.url!.lastPathComponent)-output", "role": "assistant", "text": output]], "previewOnly": false]
       } else if path.contains("/routines/") && path.hasSuffix("/results") {
         object = [["id": "fixture-run", "title": "Morning brief", "startedAt": "2026-10-02T12:00:00Z", "previewOnly": false]]
       } else if path.contains("/routines/") && path.contains("/results/") {
         object = ["messages": [["id": "fixture-output", "role": "assistant", "text": "Fixture saved routine output: the pasture gate is closed."]], "previewOnly": false]
+      } else if path == "/api/tasks", method == "POST", let title = body["title"] as? String,
+        let botId = body["botId"] as? String, body["notify"] as? Bool == true {
+        let task: [String: Any] = ["id": "tracked-1", "title": title, "botId": botId, "botName": "Ranch hand",
+          "status": "working", "revision": 1, "delivery": "accepted"]
+        Self.trackedTasks.append(task)
+        object = ["task": task]
+      } else if path == "/api/tasks/tracked-1", method == "PATCH", var task = Self.trackedTasks.first,
+        let revision = task["revision"] as? Int, revision == body["revision"] as? Int {
+        task["revision"] = revision + 1
+        task["status"] = body["reopen"] as? Bool == true ? "working" : body["status"] as? String
+        Self.trackedTasks[0] = task
+        object = ["task": task]
+      } else if path == "/api/tasks", method == "GET", request.url?.query == "status=done" {
+        object = ["tasks": Self.trackedTasks.filter { $0["status"] as? String == "done" }]
       } else if path == "/api/today", let overview = Self.designFixture?["overview"] {
         // Design-only transport states. A pending response lets the tour capture real loading UI.
         if Self.designFixture?["mode"] as? String == "loading" { return }
@@ -987,7 +1010,7 @@
         } else { object = overview }
       } else if path == "/api/today" {
         let events: [[String: Any]] = Self.todayFrontier == "0" ? [["id": "fixture-completed", "botId": "ranch", "kind": "completed", "title": "Fixture routine completed", "occurredAt": "2026-10-01T13:00:00Z"]] : Self.todayFrontier == "1" ? [["id": "fixture-late-import", "botId": "ranch", "kind": "completed", "title": "Fixture late imported completion", "occurredAt": "2026-09-28T13:00:00Z"]] : []
-        object = ["generatedAt": "2026-10-01T13:30:00Z", "since": Self.todaySince, "frontier": Self.todayFrontier == "0" ? "1" : "2", "hasMore": Self.todayFrontier == "0", "items": [["botId": "ranch", "botName": "Ranch hand", "activity": ["state": "done"], "approvals": [], "attention": [], "files": [], "latestMessage": ["id": "fixture-today", "text": "Fixture: pasture inspection finished.", "createdAt": "2026-10-01T13:00:00Z"]]], "events": events, "unavailableBots": []]
+        object = ["tasks": Self.trackedTasks.filter { $0["status"] as? String != "done" }, "generatedAt": "2026-10-01T13:30:00Z", "since": Self.todaySince, "frontier": Self.todayFrontier == "0" ? "1" : "2", "hasMore": Self.todayFrontier == "0", "items": [["botId": "ranch", "botName": "Ranch hand", "activity": ["state": "done"], "approvals": [], "attention": [], "files": [], "latestMessage": ["id": "fixture-today", "text": "Fixture: pasture inspection finished.", "createdAt": "2026-10-01T13:00:00Z"]]], "events": events, "unavailableBots": []]
       } else if path == "/api/today/seen" {
         let expectedFrontier = Self.todayFrontier == "0" ? "1" : "2"
         if body["frontier"] as? String != expectedFrontier || body["seenAt"] as? String != "2026-10-01T13:30:00Z" {
@@ -1022,7 +1045,7 @@
       } else if path == "/api/routines/templates" {
         object = [["id": "morning", "name": "Morning brief", "schedule": "0 7 * * *", "description": "Fixture morning brief from connected sources.", "prompt": "Read the calendar and report today's household tasks. Do not modify anything."]]
       } else if path == "/api/routines/preview" {
-        object = ["botId": "ranch", "schedule": body["schedule"] ?? "0 7 * * *", "timezone": "America/Chicago", "nextRuns": ["2026-10-02T12:00:00Z", "2026-10-03T12:00:00Z", "2026-10-04T12:00:00Z"], "kind": "cron"]
+        object = ["botId": "ranch", "schedule": body["schedule"] ?? "0 7 * * *", "timezone": body["timezone"] ?? "America/Chicago", "nextRuns": ["2026-10-02T12:00:00Z", "2026-10-03T12:00:00Z", "2026-10-04T12:00:00Z"], "kind": "cron"]
       } else if path == "/api/integrations" {
         object = ["profile": "ranch", "canManage": true, "connections": [
           ["id": "workspace", "name": "Google Workspace", "category": "productivity", "owner": "WildBots", "profile": "ranch", "account": "test@localhost.invalid", "status": Self.integrationDisconnected ? "not_connected" : Self.integrationChecked ? "connected" : "configured", "detail": "Explicit simulator fixture. Credentials are configured; permissions are checked separately.", "permissions": [["id": "drive", "name": "Drive", "granted": NSNull()]], "actions": ["connect": true, "check": true, "disconnect": !Self.integrationDisconnected], "setup": [], "capabilities": [], "botIds": ["ranch"]],
@@ -1070,8 +1093,15 @@
         object = ["available": true, "running": true, "browserReady": true, "label": "Fixture host", "reason": NSNull(),
           "control": Self.computerControl, "terminal": Self.terminalStatus]
       } else if path.hasSuffix("/draft") {
-        if method == "PUT" { Self.draft = body }
-        object = Self.draft
+        if method == "PUT", ProcessInfo.processInfo.environment["AGENT_INTERFACE_UI_DRAFT_CONFLICT"] == "1",
+          body["baseRevision"] as? Int == 0 {
+          Self.draft = ["text": "Saved on my laptop", "attachments": [], "revision": 1, "reason": "edit", "sentRevision": 0]
+          status = 409
+          object = ["code": "draft_conflict", "error": "Draft changed", "draft": Self.draft]
+        } else {
+          if method == "PUT" { Self.draft = body }
+          object = Self.draft
+        }
       } else if path.hasSuffix("/read-position") {
         if method == "PUT" { Self.readPosition = body }
         object = Self.readPosition
@@ -1617,7 +1647,10 @@
       ["id": "rr-brief", "routineId": "brief", "routineName": "Morning brief", "startedAt": "2026-10-02T15:00:00Z", "finishedAt": "2026-10-02T15:00:15Z", "status": "succeeded", "previewOnly": false],
       ["id": "rr-cert-2", "routineId": "cert", "routineName": "Certificate check", "startedAt": "2026-10-02T15:30:00Z", "finishedAt": "2026-10-02T15:30:04Z",
        "status": "succeeded", "preview": "All 3 certificates are valid for at least 60 days.", "previewOnly": false],
-      ["id": "rr-feed", "routineId": "feed", "routineName": "Feed inventory", "startedAt": "2026-10-02T16:30:00Z", "status": "running", "preview": "This run is still in progress.", "previewOnly": true],
+      ProcessInfo.processInfo.environment["AGENT_INTERFACE_UI_SKIPPED_RUN"] == "1"
+        ? ["id": "rr-quiet", "routineId": "quiet", "routineName": "Feed inventory", "startedAt": "2026-10-02T16:30:00Z",
+           "status": "skipped", "skipReason": "Quiet hours prevented this run.", "nextRunAt": "2026-10-03T16:30:00Z", "previewOnly": false]
+        : ["id": "rr-feed", "routineId": "feed", "routineName": "Feed inventory", "startedAt": "2026-10-02T16:30:00Z", "status": "running", "preview": "This run is still in progress.", "previewOnly": true],
     ] }
     static let routineOutputs = [
       "rr-cert-2": "## Certificates\n\n- **home.ranch.example** valid until Dec 19\n- **gate.ranch.example** valid until Jan 8\n- **cameras.ranch.example** renewed today",

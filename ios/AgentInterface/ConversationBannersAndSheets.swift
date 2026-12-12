@@ -64,6 +64,10 @@ extension ConversationView {
       Text(FindMatches.status(position: position, count: matches.count)).font(.caption).monospacedDigit()
         .accessibilityIdentifier("findStatus")
       HStack(spacing: 0) {
+        if let current = findHits, current.query == findQuery, let cursor = current.nextCursor {
+          Button { Task { await searchHistory(cursor: cursor) } } label: { FindBarGlyph(systemName: "ellipsis") }
+            .accessibilityLabel("Load older matches").disabled(current.loading)
+        }
         Button { find(-1) } label: { FindBarGlyph(systemName: "chevron.up") }.accessibilityLabel("Previous match").disabled(matches.isEmpty)
         Button { find(1) } label: { FindBarGlyph(systemName: "chevron.down") }.accessibilityLabel("Next match").disabled(matches.isEmpty)
         Button { findOpen = false; findTarget = nil; findHits = nil } label: { FindBarGlyph(systemName: "xmark") }.accessibilityLabel("Close find")
@@ -141,19 +145,25 @@ extension ConversationView {
   /// After a 300 ms pause in typing, moves to the first loaded match, so the chat does not jump on
   /// every keystroke, then asks the server for matches in this chat's history, as the web's find
   /// does, for two characters or more. A later query cancels this one, and a late answer is dropped.
-  func searchHistory() async {
+  func searchHistory(cursor: String? = nil) async {
     guard findOpen, !findQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { findHits = nil; return }
-    try? await Task.sleep(for: .milliseconds(300))
+    if cursor == nil { try? await Task.sleep(for: .milliseconds(300)) }
     guard !Task.isCancelled else { return }
     if findTarget == nil { find(0) }
     let query = findQuery.trimmingCharacters(in: .whitespacesAndNewlines)
     guard query.count >= 2, let api = store.api else { findHits = nil; return }
     let scope = store.scope, typed = findQuery
-    let path = "/search?q=\(query.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "")&botId=\(APIClient.component(bot.id))"
-    let result: SearchResponse? = try? await api.get(path)
-    guard !Task.isCancelled, scope == store.scope, typed == findQuery else { return }
+    let previous = cursor == nil ? nil : findHits
+    if let cursor {
+      guard previous?.query == typed, previous?.nextCursor == cursor, previous?.loading == false else { return }
+      findHits?.loading = true
+    }
+    let result: SearchResponse? = try? await api.get(SearchResponse.path(query: query, botId: bot.id, cursor: cursor))
+    guard !Task.isCancelled, findOpen, scope == store.scope, typed == findQuery else { return }
     let before = matches.count
-    findHits = FindHits(query: typed, hits: result?.hits ?? [], failed: result == nil)
+    let combined = (previous?.hits ?? []) + (result?.hits ?? [])
+    findHits = FindHits(query: typed, hits: combined, failed: result == nil || result?.unavailableBots.contains(bot.id) == true,
+                        nextCursor: result == nil ? cursor : result?.nextCursor)
     let after = matches.count
     if after != before { AccessibilityNotification.Announcement(after == 1 ? "1 match" : "\(after) matches").post() }
   }
@@ -526,6 +536,8 @@ struct FindHits {
   var query: String
   var hits: [SearchHit]
   var failed = false
+  var nextCursor: String? = nil
+  var loading = false
 }
 
 /// Find in chat's matches (contract C2): loaded messages match at once, and the server's hits from
@@ -554,7 +566,7 @@ enum FindMatches {
       guard hit.botId == botId, hit.sessionId == sessionId, let id = hit.messageId, !known.contains(id),
         seen.insert(id).inserted
       else { return nil }
-      return (hit.offset ?? Int.max, index, id)
+      return (hit.seq ?? hit.offset ?? Int.max, index, id)
     }.sorted { ($0.0, $0.1) < ($1.0, $1.1) }.map { Match(id: $0.2, loaded: false) }
     return older + local
   }

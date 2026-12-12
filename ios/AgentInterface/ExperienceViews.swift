@@ -82,15 +82,6 @@ struct TodayActionConfirmation: Decodable, Identifiable, Equatable {
   var fields: [ConfirmationField]? = nil
   var status: String
 }
-struct TodayNativeTask: Decodable, Identifiable, Equatable {
-  var id: String
-  var botId: String
-  var botName: String? = nil
-  var title: String
-  var notes: String? = nil
-  var summary: String? = nil
-  var status: String
-}
 struct TodayLearningRevisionState: Decodable {
   var text: String
 }
@@ -146,7 +137,6 @@ struct TodayView: View {
   /// greys out the rest of Today.
   @State private var refreshing = false
   @State private var busyProposals: Set<String> = []
-  @State private var busyTasks: Set<String> = []
   @State private var markingCaughtUp = false
   @State private var briefExpanded = false
   @State private var loadId = UUID()
@@ -265,39 +255,13 @@ struct TodayView: View {
           } header: { sectionTitle("Memory & skill updates") }
             .listRowBackground(Palette.raised(scheme))
         }
-        if let tasks = value.tasks, !tasks.isEmpty {
-          Section {
-            ForEach(tasks) { task in
-              VStack(alignment: .leading, spacing: 6) {
-                HStack {
-                  Text(task.title).font(.headline)
-                  Spacer()
-                  Text(task.status.replacingOccurrences(of: "_", with: " ")).font(.caption).foregroundStyle(Palette.muted)
-                }
-                if let notes = task.notes, !notes.isEmpty {
-                  Text(notes).font(.footnote).foregroundStyle(.secondary)
-                }
-                if let summary = task.summary, !summary.isEmpty {
-                  Text(summary).font(.caption).foregroundStyle(Palette.muted)
-                }
-                HStack(spacing: 12) {
-                  let working = busyTasks.contains(task.id)
-                  Button {
-                    Task { await completeTask(task.id) }
-                  } label: {
-                    HStack(spacing: 6) {
-                      if working { ProgressView().controlSize(.small) }
-                      Text("Mark done")
-                    }
-                  }.buttonStyle(.bordered).disabled(working)
-                  Button("Open \(task.botName ?? botName(task.botId))") { open(task.botId) }
-                    .font(.footnote).tint(Palette.accent)
-                }
-              }.padding(.vertical, 4).buttonStyle(.borderless)
-            }
-          } header: { sectionTitle("Tasks") }
-            .listRowBackground(Palette.raised(scheme))
-        }
+        TodayTasks(tasks: value.tasks ?? [], checkedAt: checkedAt, open: { task in
+          openBot()
+          Task { await store.openConversation(botId: task.botId, atMessage: task.sourceMessageId) }
+        }, refresh: {
+          applied = nil
+          await load(manual: true)
+        }).id(store.scope)
         Section {
           if value.events.isEmpty { Text("You're caught up. New results will appear here.").font(.subheadline).foregroundStyle(Palette.muted) }
           ForEach(value.events) { event in
@@ -373,10 +337,12 @@ struct TodayView: View {
     Text(title).font(.caption.weight(.semibold)).tracking(1.1).textCase(.uppercase).foregroundStyle(Palette.muted).fixedSize(horizontal: false, vertical: true)
   }
   @ViewBuilder private func counts(_ value: TodayOverview) -> some View {
-    if attention(value).isEmpty {
+    let actionableTasks = value.tasks?.filter { $0.awaitingDelivery || $0.replyLabel != nil }.count ?? 0
+    let pending = attention(value).count + actionableTasks
+    if pending == 0 {
       Label(value.unavailableBots.isEmpty ? "All clear" : "No requests in checked assistants", systemImage: "checkmark")
         .font(.subheadline.weight(.medium)).foregroundStyle(Palette.accent)
-    } else { count(attention(value).count, "need you") }
+    } else { count(pending, "need you") }
     count(active(value).filter { item in !attention(value).contains { $0.botId == item.botId } }.count, "at work")
     count(value.events.filter { $0.kind == "completed" }.count, "finished")
   }
@@ -452,15 +418,6 @@ struct TodayView: View {
         "/bots/\(APIClient.component(proposal.botId))/learning/proposals/\(APIClient.component(proposal.revision.id))/\(decision)",
         [String: String]()
       )
-    }
-    if ok != nil { store.buzz(.decided); applied = nil; await load(manual: true) }
-  }
-  private func completeTask(_ taskId: String) async {
-    struct Body: Encodable { var status: String }
-    guard !busyTasks.contains(taskId) else { return }
-    busyTasks.insert(taskId)
-    let ok: EmptyResponse? = await store.run(busy: flag($busyTasks, taskId), error: actionError) {
-      try await $0.api.write("/tasks/\(APIClient.component(taskId))", Body(status: "done"), method: "PATCH")
     }
     if ok != nil { store.buzz(.decided); applied = nil; await load(manual: true) }
   }
@@ -938,50 +895,53 @@ final class ScheduleFormatterCache: @unchecked Sendable {
 }
 struct RoutineRunReceipt: Codable {
   var requestId: String; var routineId: String; var botId: String; var status: String; var message: String?; var startedAt: String; var finishedAt: String?
+  var nextRunAt: String?; var ownerStatus: String?
   /// A finished trial no longer blocks starting another.
-  var finished: Bool { status == "completed" || status == "failed" }
+  var finished: Bool { status == "completed" || status == "failed" || status == "skipped" || (status == "uncertain" && ownerStatus == "unknown") }
   var summary: String {
     let head: String
     switch status {
     case "accepted": head = "Trial run started. WildBots will finish it even if you close this screen."
     case "completed": head = "Trial run completed."
     case "failed": head = "Trial run failed."
+    case "skipped": head = "Trial run skipped."
     default: head = "The run's outcome is unknown. Review its result before starting another."
     }
-    return message.flatMap { $0.isEmpty ? nil : head + " " + $0 } ?? head
+    let result = message.flatMap { $0.isEmpty ? nil : head + " " + $0 } ?? head
+    if let nextRunAt { return result + " Next run " + When.format(nextRunAt, inline: true, relative: false) + "." }
+    return result
   }
 }
 /// The button and result list under a routine's schedule, shared by the card and the editor.
 struct RoutineSchedulePreview: View {
-  var botId: String
-  var schedule: String
-  var onReady: ((String) -> Void)? = nil
+  var request: RoutineScheduleRequest
+  var onReady: ((RoutineScheduleRequest) -> Void)? = nil
   @Environment(AppStore.self) private var store
   @State private var preview: SchedulePreview?
-  @State private var requested = ""
+  @State private var requested: RoutineScheduleRequest?
   @State private var busy = false
   @State private var error: String?
   var body: some View {
     Button(busy ? "Checking schedule…" : "Preview schedule") { load() }
-      .disabled(busy || schedule.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !store.connected)
-    if let preview, requested == schedule, preview.botId == botId {
+      .disabled(busy || request.schedule.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !store.connected)
+      .onChange(of: request) { _, _ in requested = nil; preview = nil; error = nil }
+    if let preview, requested == request, preview.botId == request.botId {
       VStack(alignment: .leading, spacing: 4) {
         Text(preview.kind == "once" ? "Scheduled run" : "Next runs").font(.subheadline.bold())
-        Text("Server timezone: \(preview.timezone)").font(.footnote)
+        Text(request.timezone == nil ? "Server timezone: \(preview.timezone)" : "Routine timezone: \(preview.timezone)").font(.footnote)
         ForEach(preview.nextRuns, id: \.self) { Text(preview.label($0)).font(.footnote) }
-        Text("The WildBots server controls this timezone.").font(.caption).foregroundStyle(.secondary)
       }
     }
-    if let error, requested == schedule { ErrorBanner(message: error) }
+    if let error, requested == request { ErrorBanner(message: error) }
   }
   private func load() {
-    let asked = schedule
+    let asked = request
     busy = true; error = nil; preview = nil; requested = asked
     Task {
       let value: SchedulePreview? = await store.run(busy: $busy, error: $error, current: { requested == asked }) {
-        try await $0.api.write("/routines/preview", ["botId": botId, "schedule": asked])
+        try await $0.api.write("/routines/preview", asked)
       }
-      if let value { preview = value; onReady?(asked) }
+      if let value, requested == asked { preview = value; onReady?(asked) }
     }
   }
 }
@@ -997,7 +957,7 @@ struct RoutineEnhancements: View {
   @State private var retrySameRun = false
   private var receiptKey: String { "routine.run.\(store.scope ?? "").\(routine.id)" }
   var body: some View {
-    RoutineSchedulePreview(botId: routine.botId, schedule: routine.schedule)
+    RoutineSchedulePreview(request: RoutineScheduleRequest(routine))
     NavigationLink("View results") { RoutineResultsView(botId: routine.botId, routineId: routine.id) }
     if let receipt, !receipt.finished {
       Button(busy ? "Checking…" : "Check run status") { checkRun(receipt.requestId) }.disabled(busy || disabled || !store.connected)
