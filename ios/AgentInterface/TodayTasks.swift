@@ -51,7 +51,7 @@ struct TaskChange: Encodable {
   }
 }
 
-private struct TaskForm: Identifiable {
+struct TaskForm: Identifiable {
   let id = UUID()
   var task: TodayNativeTask?
   var replying = false
@@ -59,7 +59,7 @@ private struct TaskForm: Identifiable {
 }
 
 /// Keep the version captured at presentation, even when Today refreshes behind the form.
-private struct TaskEditor: View {
+struct TaskEditor: View {
   var form: TaskForm
   var saved: () async -> Void
   @Environment(AppStore.self) private var store
@@ -147,7 +147,7 @@ struct TodayTasks: View {
   var refresh: () async -> Void
   @Environment(AppStore.self) private var store
   @Environment(\.colorScheme) private var scheme
-  @State private var form: TaskForm?
+  @Binding var form: TaskForm?
   @State private var deleting: TodayNativeTask?
   @State private var completed: [TodayNativeTask]?
   @State private var showCompleted = false
@@ -165,6 +165,12 @@ struct TodayTasks: View {
         Button(showCompleted ? "Hide completed" : "Completed") { showCompleted.toggle() }
           .accessibilityIdentifier("showCompletedTasks")
       }.buttonStyle(.borderless)
+      .task(id: showCompleted ? checkedAt ?? .distantPast : nil) {
+        completedError = nil
+        guard showCompleted else { completed = nil; return }
+        let result: TrackedTaskList? = await store.run(error: $completedError) { try await $0.api.get("/tasks?status=done") }
+        if let result { completed = result.tasks }
+      }
       if let error { ErrorBanner(message: error) }
       ForEach(tasks) { task in row(task) }
       if showCompleted {
@@ -176,19 +182,6 @@ struct TodayTasks: View {
       }
     }
     .listRowBackground(Palette.raised(scheme))
-    .task(id: showCompleted ? checkedAt ?? .distantPast : nil) {
-      completedError = nil
-      guard showCompleted else { completed = nil; return }
-      let result: TrackedTaskList? = await store.run(error: $completedError) { try await $0.api.get("/tasks?status=done") }
-      if let result { completed = result.tasks }
-    }
-    .sheet(item: $form) { item in TaskEditor(form: item, saved: refresh).appStore(store) }
-    .confirmationDialog("Delete \(deleting?.title ?? "task")?",
-      isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
-      titleVisibility: .visible, presenting: deleting
-    ) { task in
-      Button("Delete task", role: .destructive) { mutate(task, .delete) }
-    }
   }
 
   private func row(_ task: TodayNativeTask) -> some View {
@@ -228,6 +221,12 @@ struct TodayTasks: View {
         } label: { Label("Task actions", systemImage: "ellipsis.circle").labelStyle(.iconOnly) }
       }.buttonStyle(.borderless).disabled(busy.contains(task.id))
     }.padding(.vertical, 4)
+    .confirmationDialog("Delete \(task.title)?",
+      isPresented: Binding(get: { deleting?.id == task.id }, set: { if !$0 { deleting = nil } }),
+      titleVisibility: .visible, presenting: deleting
+    ) { selected in
+      Button("Delete task", role: .destructive) { mutate(selected, .delete) }
+    }
   }
 
   private enum Action { case delete, reopen, retry, complete }

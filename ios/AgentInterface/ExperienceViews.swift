@@ -132,6 +132,7 @@ struct TodayView: View {
   @Environment(AppStore.self) private var store
   @Environment(\.colorScheme) private var scheme
   @State private var value: TodayOverview?
+  @State private var taskForm: TaskForm?
   @State private var error: String?
   /// A refresh the person asked for. Each action below has its own flag, so one item working never
   /// greys out the rest of Today.
@@ -258,10 +259,7 @@ struct TodayView: View {
         TodayTasks(tasks: value.tasks ?? [], checkedAt: checkedAt, open: { task in
           openBot()
           Task { await store.openConversation(botId: task.botId, atMessage: task.sourceMessageId) }
-        }, refresh: {
-          applied = nil
-          await load(manual: true)
-        }).id(store.scope)
+        }, refresh: refreshTasks, form: $taskForm).id(store.scope)
         Section {
           if value.events.isEmpty { Text("You're caught up. New results will appear here.").font(.subheadline).foregroundStyle(Palette.muted) }
           ForEach(value.events) { event in
@@ -327,11 +325,17 @@ struct TodayView: View {
           .labelStyle(.iconOnly).disabled(refreshing).accessibilityIdentifier("refreshToday")
       }
     }
+    // A Section can have several presentation hosts in a List. Present the editor once.
+    .sheet(item: $taskForm) { item in TaskEditor(form: item, saved: refreshTasks).appStore(store) }
     .refreshable { await load(manual: true) }
     // A split-view transition can cancel the view task while its first read is pending.
     .onAppear { Task { await load() } }
-    .onChange(of: store.scope) { _, _ in value = nil; applied = nil; checkedAt = nil; Task { await load() } }
+    .onChange(of: store.scope) { _, _ in taskForm = nil; value = nil; applied = nil; checkedAt = nil; Task { await load() } }
     .pollWhileActive(id: store.scope ?? "", every: .seconds(30)) { await load() }
+  }
+  private func refreshTasks() async {
+    applied = nil
+    await load(manual: true)
   }
   private func sectionTitle(_ title: String) -> some View {
     Text(title).font(.caption.weight(.semibold)).tracking(1.1).textCase(.uppercase).foregroundStyle(Palette.muted).fixedSize(horizontal: false, vertical: true)

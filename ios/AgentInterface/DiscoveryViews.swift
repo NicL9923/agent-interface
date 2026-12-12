@@ -11,6 +11,10 @@ struct SearchResponse: Decodable {
   var unavailableBots: [String]
   var nextCursor: String?
   var routinesUnavailable: Bool?
+  func appending(_ page: SearchResponse) -> SearchResponse {
+    SearchResponse(hits: hits + page.hits, unavailableBots: Array(Set(unavailableBots + page.unavailableBots)),
+                   nextCursor: page.nextCursor, routinesUnavailable: routinesUnavailable == true || page.routinesUnavailable == true)
+  }
   var warning: String? {
     var messages: [String] = []
     if !unavailableBots.isEmpty { messages.append("Could not search \(unavailableBots.count) assistant(s).") }
@@ -49,7 +53,8 @@ struct DiscoveryView: View {
   @State private var pageTitle = "Conversation history"
   @State private var tab = "search"
   @State private var query = ""
-  @State private var hits: [SearchHit] = []
+  @State private var results: SearchResponse?
+  private var hits: [SearchHit] { results?.hits ?? [] }
   /// Each hit's snippet with its matches marked, parsed once when the hits arrive.
   @State private var snippets: [String: String] = [:]
   @State private var saved: [SavedItem] = []
@@ -73,7 +78,6 @@ struct DiscoveryView: View {
   /// The query the shown results answer, so a debounce after Enter does not search again.
   @State private var searchedQuery = ""
   @State private var searching = false
-  @State private var nextCursor: String?
   init() {
     #if DEBUG
     if let captureTab = DebugFixtures.captureDiscoveryTab {
@@ -162,7 +166,7 @@ struct DiscoveryView: View {
               }
             }.accessibilityIdentifier(Self.resultAccessibilityIdentifier(for: hit, duplicateSessions: duplicateSessions))
           }
-          if let nextCursor, searchedQuery == Self.trimmed(query) {
+          if let nextCursor = results?.nextCursor, searchedQuery == Self.trimmed(query) {
             Button("Load more results") { Task { await search(cursor: nextCursor) } }
               .disabled(searching).accessibilityIdentifier("loadMoreSearch")
           }
@@ -274,15 +278,15 @@ struct DiscoveryView: View {
       }
     }
   }
-  private func setHits(_ next: [SearchHit]) {
-    hits = next
+  private func setResults(_ response: SearchResponse?) {
+    results = response
+    let next = response?.hits ?? []
     // Parsed once as results arrive, not on every redraw while the person types.
     snippets = Dictionary(next.map { ($0.id, EventCopy.excerpt($0.snippet, limit: 300)) }, uniquingKeysWith: { first, _ in first })
   }
   private func clearResults() {
     searchedQuery = ""
-    nextCursor = nil
-    if !hits.isEmpty { setHits([]) }
+    setResults(nil)
     if notice != nil { notice = nil }
   }
   /// The web's search box `maxLength`; the query sent is the trimmed text.
@@ -414,7 +418,7 @@ struct DiscoveryView: View {
       store.handleSessionExpiryIfCurrent(error, client: api, token: startedToken)
       if scope==store.scope && request==loadId { self.error=error.localizedDescription }
     }
-    if scope != store.scope { setHits([]);saved=[];pinned=[];overview=nil;historyShown=false;page=nil;notice=nil }
+    if scope != store.scope { setResults(nil);saved=[];pinned=[];overview=nil;historyShown=false;page=nil;notice=nil }
   }
   private func load() async {
     await perform { api in
@@ -448,9 +452,9 @@ struct DiscoveryView: View {
       let result: SearchResponse = try await api.get(SearchResponse.path(query: text, cursor: cursor))
       guard !Task.isCancelled, requests.applies(request, asked: text, query: query), scope == store.scope else { return }
       searchedQuery = text
-      nextCursor = result.nextCursor
-      setHits(cursor == nil ? result.hits : hits + result.hits)
-      notice = result.warning ?? (hits.isEmpty ? "No matching conversations." : nil)
+      let combined = cursor == nil ? result : (results?.appending(result) ?? result)
+      setResults(combined)
+      notice = combined.warning ?? (hits.isEmpty ? "No matching conversations." : nil)
       AccessibilityNotification.Announcement(Self.resultsAnnouncement(hits.count)).post()
     } catch {
       store.handleSessionExpiryIfCurrent(error, client: api, token: startedToken)

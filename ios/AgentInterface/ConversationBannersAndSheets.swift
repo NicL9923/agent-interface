@@ -57,19 +57,29 @@ extension ConversationView {
   var findBar: some View {
     let matches = matches
     let position = findTarget.flatMap { id in matches.firstIndex { $0.id == id } }
-    return HStack {
+    let current = findHits?.query == findQuery ? findHits : nil
+    return VStack(spacing: 0) {
+      if let current, current.failed || current.partial {
+        Text("Older matches may be missing.").font(.caption).foregroundStyle(.secondary)
+      }
+      findControls(position: position, count: matches.count, current: current)
+    }
+  }
+
+  private func findControls(position: Int?, count: Int, current: FindHits?) -> some View {
+    HStack {
       TextField("Find in chat", text: $findQuery).textFieldStyle(.roundedBorder).submitLabel(.search)
         .onSubmit { find(1) }
         .accessibilityIdentifier("findConversation").focused($findFocused)
-      Text(FindMatches.status(position: position, count: matches.count)).font(.caption).monospacedDigit()
+      Text(FindMatches.status(position: position, count: count)).font(.caption).monospacedDigit()
         .accessibilityIdentifier("findStatus")
       HStack(spacing: 0) {
-        if let current = findHits, current.query == findQuery, let cursor = current.nextCursor {
+        if let current, let cursor = current.nextCursor {
           Button { Task { await searchHistory(cursor: cursor) } } label: { FindBarGlyph(systemName: "ellipsis") }
             .accessibilityLabel("Load older matches").disabled(current.loading)
         }
-        Button { find(-1) } label: { FindBarGlyph(systemName: "chevron.up") }.accessibilityLabel("Previous match").disabled(matches.isEmpty)
-        Button { find(1) } label: { FindBarGlyph(systemName: "chevron.down") }.accessibilityLabel("Next match").disabled(matches.isEmpty)
+        Button { find(-1) } label: { FindBarGlyph(systemName: "chevron.up") }.accessibilityLabel("Previous match").disabled(count == 0)
+        Button { find(1) } label: { FindBarGlyph(systemName: "chevron.down") }.accessibilityLabel("Next match").disabled(count == 0)
         Button { findOpen = false; findTarget = nil; findHits = nil } label: { FindBarGlyph(systemName: "xmark") }.accessibilityLabel("Close find")
       }
     }.padding(.leading).padding(.trailing, 6).padding(.vertical, 4)
@@ -162,7 +172,8 @@ extension ConversationView {
     guard !Task.isCancelled, findOpen, scope == store.scope, typed == findQuery else { return }
     let before = matches.count
     let combined = (previous?.hits ?? []) + (result?.hits ?? [])
-    findHits = FindHits(query: typed, hits: combined, failed: result == nil || result?.unavailableBots.contains(bot.id) == true,
+    findHits = FindHits(query: typed, hits: combined, failed: result == nil,
+                        partial: previous?.partial == true || result?.unavailableBots.contains(bot.id) == true,
                         nextCursor: result == nil ? cursor : result?.nextCursor)
     let after = matches.count
     if after != before { AccessibilityNotification.Announcement(after == 1 ? "1 match" : "\(after) matches").post() }
@@ -536,6 +547,7 @@ struct FindHits {
   var query: String
   var hits: [SearchHit]
   var failed = false
+  var partial = false
   var nextCursor: String? = nil
   var loading = false
 }

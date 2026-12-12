@@ -698,7 +698,7 @@
       } else if path == "/api/search", ProcessInfo.processInfo.environment["AGENT_INTERFACE_UI_SEARCH_PAGES"] == "1" {
         let older = request.url?.query?.contains("cursor=older") == true
         var page: [String: Any] = ["hits": [["botId": "ranch", "botName": "Ranch", "sessionId": older ? "past" : "recent",
-          "title": older ? "Past gate" : "Recent gate", "snippet": "Gate work"]], "unavailableBots": [], "routinesUnavailable": true]
+          "title": older ? "Past gate" : "Recent gate", "snippet": "Gate work"]], "unavailableBots": [], "routinesUnavailable": !older]
         if !older { page["nextCursor"] = "older" }
         object = page
       } else if path == "/api/search" {

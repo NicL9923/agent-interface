@@ -108,6 +108,7 @@ export function DiscoveryPanel({
   // Each search outdates the ones before it, so a slow answer for older words never replaces newer results.
   const searchSeq = useRef(0);
   const searched = useRef("");
+  const missing = useRef({ bots: new Set<string>(), routines: false });
   const [searchedKey, setSearchedKey] = useState("");
   const [searching, setSearching] = useState(false);
   const [searchError, setSearchError] = useState("");
@@ -131,11 +132,15 @@ export function DiscoveryPanel({
         if (seq !== searchSeq.current) return;
         setHits((current) => (cursor ? [...current, ...result.hits] : result.hits));
         setNextCursor(result.nextCursor);
+        // A later page cannot fill gaps above its cursor.
+        if (!cursor) missing.current = { bots: new Set(), routines: false };
+        for (const id of result.unavailableBots) missing.current.bots.add(id);
+        missing.current.routines ||= !!result.routinesUnavailable;
         const warnings = [
-          result.unavailableBots.length
-            ? `Could not search ${result.unavailableBots.length} assistant(s).`
+          missing.current.bots.size
+            ? `Could not search ${missing.current.bots.size} assistant(s).`
             : "",
-          result.routinesUnavailable ? "Routine results may be incomplete." : "",
+          missing.current.routines ? "Routine results may be incomplete." : "",
         ].filter(Boolean);
         setNotice(
           warnings.join(" ") || (cursor || result.hits.length ? "" : "No matching conversations."),

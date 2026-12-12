@@ -72,7 +72,7 @@ export class TaskRepository {
 
   listForBots(
     botIds: readonly string[],
-    options: { status?: TaskStatus | "open"; limit?: number } = {},
+    options: { status?: TaskStatus | "open"; limit?: number; forAssistant?: boolean } = {},
   ): NativeTask[] {
     if (!botIds.length) return [];
     const placeholders = botIds.map(() => "?").join(",");
@@ -85,6 +85,8 @@ export class TaskRepository {
       filter = " AND status=?";
       params.push(options.status);
     }
+    if (options.forAssistant)
+      filter += " AND (delivery_state IS NULL OR delivery_state='accepted')";
     params.push(limit);
     const rows = this.db
       .prepare(

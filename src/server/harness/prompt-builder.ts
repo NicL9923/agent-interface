@@ -216,9 +216,11 @@ export function createPromptBuilder({
       );
     }
 
-    const openTasks = store.tasks
-      .listForBots([bot.id], { status: "open", limit: 15 })
-      .filter((task) => !task.delivery || task.delivery === "accepted");
+    const openTasks = store.tasks.listForBots([bot.id], {
+      status: "open",
+      limit: 15,
+      forAssistant: true,
+    });
     const tasksSection = openTasks.length
       ? `# Open tasks\n${openTasks
           .map((task) => {

@@ -46,7 +46,7 @@ function createExperience(store: Store, bots: Record<string, ManagedBotRecord>, 
       return bot;
     },
     isBusy: () => false,
-    runRoutineNow: async () => {
+    runRoutineNow: () => {
       throw new Error("Unexpected runRoutineNow call");
     },
     routineResults: async () => {

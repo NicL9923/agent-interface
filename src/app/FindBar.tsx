@@ -47,7 +47,8 @@ export function FindBar({
     hits: SearchHit[];
     cursor?: string;
     loading?: boolean;
-    status: "done" | "error" | "partial";
+    partial?: boolean;
+    failed?: boolean;
   } | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const needle = query.trim().toLocaleLowerCase();
@@ -84,7 +85,7 @@ export function FindBar({
           query: q,
           hits: previous ? [...previous.hits, ...result.hits] : result.hits,
           cursor: result.nextCursor,
-          status: result.unavailableBots?.includes(botId) ? "partial" : "done",
+          partial: previous?.partial || result.unavailableBots?.includes(botId),
         });
       } catch {
         if (ticket === latest.current)
@@ -92,7 +93,8 @@ export function FindBar({
             query: q,
             hits: previous?.hits ?? [],
             cursor: previous?.cursor,
-            status: "error",
+            partial: previous?.partial,
+            failed: true,
           });
       }
     },
@@ -158,8 +160,7 @@ export function FindBar({
   };
   const remoteForQuery = remote?.query === query.trim() ? remote : null;
   const searching = query.trim().length >= SEARCH_MIN && !remoteForQuery;
-  const remoteIncomplete =
-    remoteForQuery?.status === "error" || remoteForQuery?.status === "partial";
+  const remoteIncomplete = remoteForQuery?.failed || remoteForQuery?.partial;
   const status = !needle
     ? ""
     : matches.length

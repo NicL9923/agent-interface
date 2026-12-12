@@ -810,11 +810,15 @@ it("continues search without losing previous hits, warns about outages and disca
       return {
         hits: [hit("First gate")],
         nextCursor: "first",
-        unavailableBots: [],
+        unavailableBots: ["one", "two"],
         routinesUnavailable: true,
       };
     if (path === "/search?q=gate&cursor=first")
-      return { hits: [hit("Second gate")], nextCursor: "second", unavailableBots: [] };
+      return {
+        hits: [hit("Second gate")],
+        nextCursor: "second",
+        unavailableBots: ["two", "three"],
+      };
     if (path === "/search?q=gate&cursor=second") return pending;
     throw new Error("Unexpected " + path);
   });
@@ -843,6 +847,8 @@ it("continues search without losing previous hits, warns about outages and disca
   await act(async () => more().click());
   expect(container.textContent).toContain("First gate");
   expect(container.textContent).toContain("Second gate");
+  expect(container.textContent).toContain("Routine results may be incomplete");
+  expect(container.textContent).toContain("Could not search 3 assistant(s)");
   await act(async () => more().click());
   await typeInto(input, "barn");
   await act(async () => resolvePage({ hits: [hit("Third gate")], unavailableBots: [] }));

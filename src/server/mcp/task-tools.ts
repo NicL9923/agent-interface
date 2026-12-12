@@ -90,7 +90,10 @@ export function createTaskMcpTools(tasks: TaskRepository): McpToolProvider {
         )
           throw new InvalidInput("Choose a valid task status filter.");
         return textResult({
-          tasks: tasks.listForBots([ctx.botId], { status: raw as TaskStatus | "open" }),
+          tasks: tasks.listForBots([ctx.botId], {
+            status: raw as TaskStatus | "open",
+            forAssistant: true,
+          }),
         });
       }
       if (name === "task_create") {
