@@ -4,7 +4,7 @@ import { z } from "zod";
 import { assertNotManaged, managedRoutineKind } from "./main-assistant.js";
 import { assertRoutineEditable } from "./experience.js";
 import { signedIn } from "./auth.js";
-import type { Routine, Runtime } from "../shared/types.js";
+import type { Bot, Routine, Runtime } from "../shared/types.js";
 import { mapLimit } from "./concurrency.js";
 import {
   SEARCH_PAGE_SIZE,
@@ -91,11 +91,8 @@ export async function installDiscoveryRoutes(
       throw httpError(404, notFound.error, { code: notFound.code });
     const unavailable = new Set<string>();
     let routinesUnavailable = false;
-    // Native session FTS covers conversation text. Cron documents are owned by
-    // the scoped routine reader and contribute separately, including script previews.
-    // Both run at once, each reading at most four assistants or routines at a time.
-    const native = mapLimit(bots, 4, async (bot) => {
-      // When the runtime's search fails, the assistant reads as unavailable rather than failing the route.
+    const names = new Map(bots.map((bot) => [bot.id, bot.name]));
+    const searchOne = async (bot: Bot) => {
       try {
         // At the boundary instant, include all rows for later bots in
         // descending order and none for bots we have already passed.
@@ -111,12 +108,24 @@ export async function installDiscoveryRoutes(
             query: q,
             ...(before ? { before } : {}),
           })
-        ).map((hit) => ({ ...hit, botName: bot.name }));
+        ).filter((hit) => hit.botId === bot.id);
       } catch {
         unavailable.add(bot.id);
         return [];
       }
-    });
+    };
+    const native = (async () => {
+      if (bots.length > 1 && runtime.searchTranscripts) {
+        try {
+          const hits = await runtime.searchTranscripts([...names.keys()], q, cursor);
+          return hits.filter((hit) => names.has(hit.botId));
+        } catch {
+          // Retry individually so one unavailable assistant cannot hide the rest.
+        }
+      }
+      return (await mapLimit(bots, 4, searchOne)).flat();
+    })();
+    // Routine documents, including script previews, come from a separate scoped reader.
     const routineHits = (async (): Promise<SearchHit[][]> => {
       const readResults = runtime.routineResults?.bind(runtime);
       if (!readResults) {
@@ -125,9 +134,7 @@ export async function installDiscoveryRoutes(
       }
       let routines: Routine[];
       try {
-        routines = (await runtime.routines()).filter((row) =>
-          bots.some((bot) => bot.id === row.botId),
-        );
+        routines = (await runtime.routines()).filter((row) => names.has(row.botId));
       } catch {
         routinesUnavailable = true;
         return [];
@@ -144,7 +151,7 @@ export async function installDiscoveryRoutes(
             )
             .map((result) => ({
               botId: routine.botId,
-              botName: bots.find((bot) => bot.id === routine.botId)!.name,
+              botName: names.get(routine.botId)!,
               sessionId: `routine:${routine.id}:${result.id}`,
               title: result.title,
               snippet: result.preview || routine.name,
@@ -160,7 +167,7 @@ export async function installDiscoveryRoutes(
       });
     })();
     const [nativeHits, routineMatches] = await Promise.all([native, routineHits]);
-    const matches = [...nativeHits.flat(), ...routineMatches.flat()]
+    const matches = [...nativeHits, ...routineMatches.flat()]
       .map((hit) => ({ hit, at: searchPosition(hit) }))
       .filter(({ at }) => !cursor || compare(at, cursor) > 0)
       .sort((a, b) => compare(a.at, b.at));
@@ -177,6 +184,7 @@ export async function installDiscoveryRoutes(
       ...(routinesUnavailable ? { routinesUnavailable } : {}),
       hits: page.map(({ hit }) => ({
         ...hit,
+        botName: names.get(hit.botId)!,
         title: redact.text(hit.title),
         snippet: snippetPlain(redact.text(hit.snippet)),
       })),

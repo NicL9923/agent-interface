@@ -531,6 +531,89 @@ describe("native HarnessRuntime experience & automation migration", () => {
   });
 });
 
+it("pages one visible transcript search by UTC, assistant and sequence across routine results", async () => {
+  const { app, store, runtime, headers } = await setup();
+  const ranch = store.managedBots.getManagedBot("ranch")!;
+  store.managedBots.upsertManagedBot({ ...ranch, id: "barn", name: "Barn" });
+  store.managedBots.upsertManagedBot({
+    ...ranch,
+    id: "vault",
+    name: "Vault",
+    shared: false,
+    ownerId: "two",
+  });
+  const replies = (bot: string, count: number, createdAt: string) => {
+    const secret = "secret-canary-for-" + bot;
+    store.secrets.setSecret({ kind: "bot", id: bot }, "API_KEY", secret, "one");
+    const rows = Array.from({ length: count }, (_, i) => ({
+      id: bot + i,
+      role: "assistant" as const,
+      text: "haystack " + secret,
+      createdAt,
+    }));
+    store.transcripts.appendMessages(bot, rows, "native");
+    return rows.reverse().map((row) => row.id);
+  };
+  const first = replies("ranch", 18, "2026-10-02T12:00:00Z");
+  const second = replies("barn", 22, "2026-10-02T07:00:00.000999-05:00");
+  replies("vault", 24, "2026-10-03T12:00:00Z");
+  // The routine ends page one. At the same instant all of Barn's hits must still follow.
+  const routine = await runtime.saveRoutine({
+    botId: "ranch",
+    name: "Haystack",
+    prompt: "Check",
+    schedule: "every 1h",
+    enabled: false,
+  });
+  const at = Date.parse("2026-10-02T12:00:00Z");
+  const { run } = store.nativeRoutines.claimManual(routine.id, at - 1);
+  store.nativeRoutines.recordCompletion(run.id, at, "Ready", false);
+  store.transcripts.appendMessages(
+    "barn",
+    [
+      { id: "newest", role: "user", text: "haystack", createdAt: "2026-10-02T07:00:00.001-05:00" },
+      { id: "undated", role: "user", text: "haystack" },
+    ],
+    "native",
+  );
+  const prepare = vi.spyOn(store.db, "prepare");
+  const page = async (cursor = "") => {
+    prepare.mockClear();
+    const response = await app.inject({ url: "/api/search?q=haystack" + cursor, headers });
+    expect(response.statusCode).toBe(200);
+    expect(response.body).not.toContain("secret-canary");
+    expect(prepare.mock.calls.filter(([sql]) => sql.includes("transcript_fts MATCH"))).toHaveLength(
+      1,
+    );
+    return response.json();
+  };
+  const one = await page();
+  expect(one.hits.at(-1).resultId).toBe(run.id);
+  expect(one.nextCursor).toBeTruthy();
+  const two = await page("&cursor=" + one.nextCursor);
+  expect(two.nextCursor).toBeTruthy();
+  const three = await page("&cursor=" + two.nextCursor);
+  expect(
+    [...one.hits, ...two.hits, ...three.hits].map((hit) => hit.messageId ?? hit.resultId),
+  ).toEqual(["newest", ...first, run.id, ...second, "undated"]);
+  expect(three.nextCursor).toBeUndefined();
+  expect((await page("&botId=barn")).hits.map((hit: { botId: string }) => hit.botId)).toEqual(
+    Array(20).fill("barn"),
+  );
+});
+
+it("rejects a stale search scope before reading transcripts for an archived assistant", async () => {
+  const { runtime, store } = await setup();
+  const ranch = store.managedBots.getManagedBot("ranch")!;
+  store.managedBots.upsertManagedBot({ ...ranch, id: "archived", archivedAt: Date.now() });
+  const prepare = vi.spyOn(store.db, "prepare");
+  await expect(runtime.searchTranscripts(["ranch", "archived"], "haystack")).rejects.toMatchObject({
+    statusCode: 404,
+    code: "assistant_not_found",
+  });
+  expect(prepare.mock.calls.some(([sql]) => sql.includes("transcript_fts MATCH"))).toBe(false);
+});
+
 it("paginates equal-time search hits without losing older replies when new ones arrive", async () => {
   const { app, store, headers } = await setup();
   const replies = Array.from({ length: 25 }, (_, i) => ({

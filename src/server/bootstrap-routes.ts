@@ -4,7 +4,7 @@ import type { HarnessOption, Preferences, PreferencesPatch, Runtime } from "../s
 import { applyMergePatch, MERGE_PATCH } from "../shared/merge-patch.js";
 import { apiRoute } from "./api-route.js";
 import { signedIn } from "./auth.js";
-import { visibleTo } from "./bot-access.js";
+import { visible } from "./bot-access.js";
 import { mainEligible } from "../shared/main-assistant.js";
 import type { BotDirectory } from "./bot-routes.js";
 import { allowedIdentity, type Config } from "./config.js";
@@ -20,11 +20,18 @@ import type { Store } from "./store.js";
  */
 export function visiblePreferences(store: Store, userId: string): Preferences {
   const value = store.personalState.preferences(userId);
-  const seen = (botId: string) => visibleTo(store, botId, userId);
+  // Preferences can also name assistants missing from the current runtime snapshot.
+  let privateOwners: Map<string, string> | undefined;
+  const sharing = (botId: string) => {
+    privateOwners ??= new Map(
+      store.presentations.privateBots().map(({ botId, ownerId }) => [botId, ownerId]),
+    );
+    const ownerId = privateOwners.get(botId);
+    return ownerId ? { shared: false, ownerId } : {};
+  };
+  const seen = (botId: string) => visible(sharing(botId), userId);
   const main =
-    value.mainBotId && mainEligible(store.presentations.presentation(value.mainBotId), userId)
-      ? value.mainBotId
-      : undefined;
+    value.mainBotId && mainEligible(sharing(value.mainBotId), userId) ? value.mainBotId : undefined;
   return {
     ...value,
     favorites: value.favorites.filter(seen),

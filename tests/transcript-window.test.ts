@@ -57,6 +57,99 @@ const window: Message[] = [
 const calls = [call("c1", "completed"), call("c2", "running"), call("c9", "running")];
 
 describe("turns continued past the live rows", () => {
+  it("reuses reconciled receipts as a reply grows and falls back for presentation changes", () => {
+    const settled = settleTurns([window[2], window[3], window[6], window[9]], true);
+    const reply = { ...window.at(-1)!, text: "Hi", reasoning: "Plan" };
+    const updates = [call("c1", "completed"), call("fresh", "completed")];
+    const first = continueTurns(settled, [reply], updates);
+    const longer = { ...reply, text: "Hi again", reasoning: "Plan ahead" };
+    const second = continueTurns(settled, [longer], updates);
+    expect(second[0]).toBe(first[0]);
+    expect(second[1].tools).toBe(first[1].tools);
+    expect(second[1].messages.at(-1)).toBe(longer);
+    expect(second[1].reasoning).toEqual(["Plan ahead"]);
+    expect(second[1].order).toEqual(["u2", "t2", reply.id, "live-fresh"]);
+    expect(first[1].messages.at(-1)).toBe(reply);
+    expect(first[1].reasoning).toEqual(["Plan"]);
+    for (const change of [
+      { interim: true },
+      { text: " " },
+      { role: "user" },
+      { origin: { kind: "agent", visibility: "activity" } },
+      { toolCall: call("c1", "running") },
+    ] satisfies Partial<Message>[]) {
+      const next = { ...longer, ...change };
+      const whole = [window[2], window[3], window[6], window[9], next];
+      expect(continueTurns(settled, [next], updates)).toEqual(
+        continueTurns(settleTurns(whole, true), [], updates),
+      );
+    }
+    expect(continueTurns(settled, [longer], calls)[1].replyAt).toBeUndefined();
+  });
+
+  it("doesn't search saved receipts again for each call or each streamed word", () => {
+    let reads = 0;
+    const history = Array.from({ length: 50 }, (_, i): Message => ({
+      id: `row-${i}`,
+      role: "tool",
+      text: "",
+      toolCall: {
+        ...call(String(i), "running"),
+        get id() {
+          reads++;
+          return String(i);
+        },
+      },
+    }));
+    const settled = settleTurns([...history, window[6]], true);
+    const updates = history.map((_, i) => call(String(i), "completed"));
+    reads = 0;
+    for (const text of ["A", "AB", "ABC"]) {
+      const turns = continueTurns(
+        settled,
+        [{ id: "r-inflight", role: "assistant", text }],
+        updates,
+      );
+      expect(turns[0].tools.get("row-49")?.toolCall?.status).toBe("completed");
+      expect(turns[1].messages.at(-1)?.text).toBe(text);
+    }
+    for (const id of ["one", "two"]) {
+      const turns = continueTurns(
+        settled,
+        [{ id, role: "tool", text: "", toolCall: updates[0] }],
+        updates,
+      );
+      expect(turns[1].tools.get("live-0")?.toolCall).toBe(updates[0]);
+    }
+    expect(reads).toBeLessThanOrEqual(history.length);
+  });
+
+  it("keeps reused IDs ambiguous across turns and isolates each continuation's matches", () => {
+    const settled = settleTurns([window[2], window[3], window[6]], false);
+    const duplicate: Message = { ...window[2], id: "second" };
+    const updates = [call("c1", "completed"), call("c1", "running")];
+    const mixed = continueTurns(settled, [duplicate], updates);
+    expect(mixed[0]).toBe(settled.shown[0]);
+    expect(mixed[1].order).toEqual(["u2", "second", "live-c1"]);
+    expect(mixed[1].tools.get("second")).toBe(duplicate);
+    expect(mixed[1].tools.get("live-c1")?.toolCall).toBe(updates[1]);
+    const unique = continueTurns(settled, [], [updates[0]]);
+    expect(unique[0].tools.get("t1")?.toolCall).toBe(updates[0]);
+    expect(unique[0].replyAt).toBe("a1");
+    expect(unique[1].tools.size).toBe(0);
+  });
+
+  it("follows the row that survives a message ID collision, including a synthetic row", () => {
+    const settled = settleTurns([{ ...window[2], id: "live-new" }], false);
+    const updates = [call("new", "running"), call("c1", "completed"), call("new", "completed")];
+    const [turn] = continueTurns(settled, [], updates);
+    expect(turn.order).toEqual(["live-new", "live-c1"]);
+    expect([...turn.tools.values()].map((row) => row.toolCall)).toEqual([updates[2], updates[1]]);
+    const [replaced] = continueTurns(settled, [{ ...window[9], id: "live-new" }], [updates[1]]);
+    expect(replaced.tools.get("live-new")?.toolCall?.id).toBe("c2");
+    expect(replaced.tools.get("live-c1")?.toolCall).toBe(updates[1]);
+  });
+
   it("are the whole window's turns at every split, with and without the running turn's calls", () => {
     for (const advanced of [false, true])
       for (const running of [[], calls]) {

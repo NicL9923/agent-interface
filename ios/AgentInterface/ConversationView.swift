@@ -461,9 +461,13 @@ struct ConversationView: View {
   /// Counts taps on the run toast's Undo, for its haptic.
   @State var undoTaps = 0
 
-  var runsEnabled: Bool { store.supports(.routines) }
+  var routineRunsRequest: RoutineRunsRequest? {
+    guard store.supports(.routines) else { return nil }
+    return RoutineRunsRequest(scope: store.scope, botId: bot.id, conversation: store.conversation)
+  }
   var runSlots: [[RoutineRun]] {
-    guard runsEnabled, routineRuns.botId == bot.id, !routineRuns.runs.isEmpty, let conversation = store.conversation, conversation.botId == bot.id else { return [] }
+    guard !routineRuns.runs.isEmpty, let request = routineRunsRequest, request.window == routineRuns.window,
+      let conversation = store.conversation else { return [] }
     let hidden = Set((store.currentPreferences?.hiddenRoutineRuns ?? []).filter { $0.botId == bot.id }.map(\.routineId))
     let shown = RoutineRunRules.shown(routineRuns.runs, conversation: conversation, hidden: hidden)
     return shown.isEmpty ? [] : RoutineRunRules.place(turnTimes: store.turns.map(\.startedAt), runs: shown)

@@ -4,6 +4,18 @@ import { isTalkVoice, type TalkVoice } from "../shared/voice.js";
 import { visible } from "./bot-access.js";
 import type { StoreDatabase } from "./store-database.js";
 
+type PresentationRow = { ownerId: string | null; shared: number | null; avatar: string | null };
+function readPresentation(row: PresentationRow | undefined) {
+  return row?.shared != null
+    ? {
+        ownerId: row.ownerId ?? undefined,
+        shared: !!row.shared,
+        avatar: row.avatar ? currentAvatar(JSON.parse(row.avatar) as Avatar) : undefined,
+      }
+    : {};
+}
+export type RosterPresentation = ReturnType<typeof readPresentation> & { voice?: TalkVoice };
+
 /**
  * Who may see each assistant, now and over time, its avatar and its names. Sharing writes carry
  * an in-memory version so a request can tell whether sharing changed while it ran.
@@ -33,14 +45,27 @@ export class PresentationRepository {
     if (!botId) return {};
     const row = this.db
       .prepare("SELECT owner_id AS ownerId,shared,avatar FROM bot_presentation WHERE bot_id=?")
-      .get(botId) as { ownerId: string | null; shared: number; avatar: string | null } | undefined;
-    return row
-      ? {
-          ownerId: row.ownerId ?? undefined,
-          shared: !!row.shared,
-          avatar: row.avatar ? currentAvatar(JSON.parse(row.avatar) as Avatar) : undefined,
-        }
-      : {};
+      .get(botId) as PresentationRow | undefined;
+    return readPresentation(row);
+  }
+  /** A saved voice need not have a sharing record, and vice versa. */
+  rosterPresentations(botIds: string[]) {
+    const result = new Map<string, RosterPresentation>();
+    if (!botIds.length) return result;
+    const rows = this.db
+      .prepare(
+        `SELECT ids.value AS botId,p.owner_id AS ownerId,p.shared,p.avatar,v.voice
+         FROM json_each(?) ids
+         LEFT JOIN bot_presentation p ON p.bot_id=ids.value
+         LEFT JOIN bot_voices v ON v.bot_id=ids.value`,
+      )
+      .all(JSON.stringify(botIds)) as (PresentationRow & { botId: string; voice: string | null })[];
+    for (const row of rows)
+      result.set(row.botId, {
+        ...readPresentation(row),
+        ...(isTalkVoice(row.voice) ? { voice: row.voice } : {}),
+      });
+    return result;
   }
   /** Advances whenever an assistant's sharing or owner changes, so a request can tell it changed meanwhile. */
   privacyVersion = 0;

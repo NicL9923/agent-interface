@@ -43,6 +43,32 @@ import XCTest
     XCTAssertEqual(shown.hiddenRoutineRuns, [])
   }
 
+  func testRequestsTrackSavedWindowChangesEvenWithTheSameNewestMessage() throws {
+    let live = Message(id: "reply-inflight", role: "assistant", text: "Typing", createdAt: "2026-10-03T12:00:00Z")
+    var chat = Conversation(botId: "ranch", messages: [live], earlier: 3, activity: Activity(state: .idle), files: [])
+    func request() -> RoutineRunsRequest? {
+      RoutineRunsRequest(scope: "one", botId: "ranch", conversation: chat)
+    }
+    XCTAssertNil(request())
+    chat.messages.insert(Message(id: "last", role: "user", text: "Hi", createdAt: "2026-10-03T09:00:00+02:00"), at: 0)
+    let partial = try XCTUnwrap(request())
+    XCTAssertEqual(partial.window.path, "/bots/ranch/routine-runs?since=2026-10-03T09%3A00%3A00%2B02%3A00")
+    chat.messages.removeLast()
+    XCTAssertEqual(partial, request())
+    chat.messages.insert(Message(id: "first", role: "user", text: "Earlier", createdAt: "2026-10-01T07:00:00Z"), at: 0)
+    let wider = try XCTUnwrap(request())
+    XCTAssertNotEqual(wider, partial)
+    XCTAssertEqual(wider.window.path, "/bots/ranch/routine-runs?since=2026-10-01T07%3A00%3A00Z")
+    chat.earlier = 0
+    let all = try XCTUnwrap(request())
+    XCTAssertNotEqual(all, wider)
+    XCTAssertEqual(all.window.path, "/bots/ranch/routine-runs")
+    XCTAssertNil(RoutineRunsRequest(scope: "one", botId: "other", conversation: chat))
+    XCTAssertNotEqual(all.window, RoutineRunsRequest(scope: "two", botId: "ranch", conversation: chat)?.window)
+    chat.messages = []
+    XCTAssertEqual(request()?.window.path, "/bots/ranch/routine-runs")
+  }
+
   func testWindowShowsRunsFromTheOldestLoadedMessageUntilHistoryReachesTheStart() {
     let runs = [run("old", "2026-10-01T07:00:00Z"), run("new", "2026-10-03T07:00:00Z"), run("undated", nil), run("cert", "2026-10-03T08:00:00Z", routine: "cert", name: "Certificates")]
     let ids: (String?, Bool, Set<String>) -> [String] = { oldest, complete, hidden in

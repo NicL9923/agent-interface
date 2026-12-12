@@ -1,5 +1,5 @@
 import { submissionConflictMessage, type ErrorCode } from "../shared/errors.js";
-import type { Submission, SubmissionReceipt } from "../shared/types.js";
+import type { Submission, SubmissionReceipt, User } from "../shared/types.js";
 import { httpError } from "./http-error.js";
 import type { DraftRepository } from "./store-drafts.js";
 import type { StoreDatabase } from "./store-database.js";
@@ -128,6 +128,29 @@ export class SubmissionRepository {
       )
       .get(botId, messageId) as { request_id: string } | undefined;
     return row ? this.submission(row.request_id) : undefined;
+  }
+  /** Canonical IDs are local to a bot. Only a miss falls back to a globally unique request ID. */
+  messageSenders(botId: string, messageIds: string[]) {
+    const senders = new Map<string, Pick<User, "id" | "name">>();
+    if (!messageIds.length) return senders;
+    // Drive both index probes from the window, keeping the first matching receipt as .get() does.
+    const rows = this.db
+      .prepare(
+        `SELECT ids.value AS messageId,u.id,u.name FROM json_each(?) AS ids
+         JOIN users u ON u.id=coalesce(
+           (SELECT sender_id FROM submissions
+            WHERE bot_id=? AND json_extract(receipt,'$.messageId')=ids.value
+            ORDER BY rowid LIMIT 1),
+           (SELECT sender_id FROM submissions WHERE request_id=ids.value)
+         )`,
+      )
+      .all(JSON.stringify([...new Set(messageIds)]), botId) as {
+      messageId: string;
+      id: string;
+      name: string;
+    }[];
+    for (const { messageId, id, name } of rows) senders.set(messageId, { id, name });
+    return senders;
   }
   pending() {
     // Matches the submissions_status expression index; settled history is never scanned.

@@ -6,6 +6,7 @@ import { createApp } from "../src/server/app.js";
 import { LIVE_TICK_MS, TURN_HOLD_MS, TURN_TICK_MS } from "../src/server/conversation-routes.js";
 import { loadConfig } from "../src/server/config.js";
 import { hash } from "../src/server/auth.js";
+import { LiveTools } from "../src/server/live-tools.js";
 import type { Activity, Bot, Inflight, Message, Runtime, ToolCall } from "../src/shared/types.js";
 const origin = "http://127.0.0.1:3000";
 const apps: { close(): Promise<unknown>; server: { closeAllConnections(): void } }[] = [];
@@ -383,6 +384,114 @@ describe("conversation change stream", () => {
           "inflight",
           live("Howdy y'all, again!", { createdAt: "2026-10-25T00:00:00Z" }, "next-inflight"),
         ],
+      ]);
+      await events.close();
+    });
+
+    it("reuses the viewer's tool snapshot for growth until privacy or tool state changes", async () => {
+      const s = await setup();
+      const events = await stream(`${s.base}/api/bots/shared/events?inflight=2`, s.cookie);
+      await events.until(() => events.text.includes("retry"));
+      const tools = new LiveTools();
+      let serialized = 0;
+      const call = {
+        id: "tool",
+        name: "read",
+        status: "completed" as const,
+        result: "hidden's data",
+        toJSON() {
+          serialized++;
+          return { ...this };
+        },
+      };
+      tools.set(call);
+      const grow = (text: string) => send(s, events, live(text, {}, "reply", tools.snapshot()));
+      expect(await grow("Hi")).toContain("hidden's data");
+      serialized = 0;
+      expect(await grow("Hi!")).not.toContain("toolCalls");
+      expect(serialized).toBe(0);
+      s.store.presentations.savePresentation("hidden", { shared: false, ownerId: "local-two" });
+      const hidden = await grow("Hi!!");
+      expect(hidden).toContain("another member's assistant");
+      expect(hidden).not.toContain("hidden's data");
+      tools.set({ id: "tool", name: "read", status: "completed", result: "public result" });
+      expect(await grow("Hi!!!")).toContain("public result");
+      await events.close();
+    });
+
+    it("refreshes privacy before sending initial tools if sharing changed during setup", async () => {
+      const s = await setup();
+      s.store.presentations.savePresentation("already-private", {
+        shared: false,
+        ownerId: "local-two",
+      });
+      // A disconnected roster makes redaction fetch names again after the route's access check.
+      let reads = 0;
+      s.runtime.listBots = async () => {
+        if (++reads === 2)
+          s.store.presentations.savePresentation("new-private", {
+            shared: false,
+            ownerId: "local-two",
+          });
+        return s.bots.map((bot) => ({ ...bot, activity: "disconnected" as const }));
+      };
+      const tools = new LiveTools();
+      tools.set({ id: "call", name: "read", status: "completed", result: "new-private output" });
+      s.runtime.inflight = () => live("Hi", {}, "reply", tools.snapshot());
+      const events = await stream(`${s.base}/api/bots/shared/events?inflight=2&state=1`, s.cookie);
+      await events.until(() => events.text.includes("event: inflight"));
+      expect(events.text).not.toContain("new-private output");
+      expect(events.text).toContain("another member's assistant");
+      await events.close();
+    });
+
+    it("keeps one tool snapshot private across viewers and whole turn updates", async () => {
+      const s = await setup();
+      const login = await fetch(`${s.base}/api/auth/local`, {
+        method: "POST",
+        headers: { origin, "content-type": "application/json" },
+        body: JSON.stringify({ member: "two" }),
+      });
+      const other = login.headers.getSetCookie()[0].split(";")[0];
+      s.store.presentations.savePresentation("private-bot", {
+        shared: false,
+        ownerId: "local-one",
+      });
+      const tools = new LiveTools();
+      tools.set({ id: "call", name: "read", status: "completed", result: "private-bot output" });
+      let version = "b:1:1";
+      s.runtime.turn = () => ({
+        ...live("Hi", {}, "reply", tools.snapshot()),
+        version,
+        turn: { messages: [], after: null },
+      });
+      const url = `${s.base}/api/bots/shared/events?inflight=3&state=1`;
+      const mine = await stream(url, s.cookie);
+      await mine.until(() => mine.text.includes("private-bot output"));
+      const theirs = await stream(url, other);
+      await theirs.until(() => theirs.text.includes("event: turn"));
+      version = "b:1:2";
+      s.change("shared", "inflight");
+      for (const opened of [mine, theirs]) await opened.until(() => opened.text.includes(version));
+      expect(frames(mine.text).map(([, data]) => data.toolCalls[0].result)).toEqual([
+        "private-bot output",
+        "private-bot output",
+      ]);
+      expect(theirs.text).not.toContain("private-bot");
+      expect(theirs.text).toContain("another member's assistant");
+      await Promise.all([mine.close(), theirs.close()]);
+    });
+
+    it("detects in-place changes from runtimes that reuse mutable tool arrays", async () => {
+      const s = await setup();
+      const events = await stream(`${s.base}/api/bots/shared/events?inflight=2`, s.cookie);
+      await events.until(() => events.text.includes("retry"));
+      const calls: ToolCall[] = [{ id: "tool", name: "read", status: "running" }];
+      await send(s, events, live("Hi", {}, "reply", calls));
+      calls[0].status = "failed";
+      calls[0].error = "unavailable";
+      expect(frames(await send(s, events, live("Hi!", {}, "reply", calls)))).toMatchObject([
+        ["inflight-delta", { appendText: "!", toolCalls: calls }],
       ]);
       await events.close();
     });

@@ -499,13 +499,14 @@ export async function installCollaborationRoutes(
       await runtime.routineResults(p.botId, p.routineId),
     );
   });
-  // Every run of one assistant's routines, for its conversation. The runtime reads one routine at a
-  // time, so a read is shared for a few seconds across viewers and polls; access and redaction
-  // stay per request.
-  const runReads = new Map<string, { at: number; value: Promise<RoutineRunPage> }>();
-  function assistantRuns(botId: string) {
+  // Keep one read per assistant across viewers and polls. A broader window covers a narrower
+  // request, but paging back past the cached start needs a new read. Access and redaction stay per request.
+  const runReads = new Map<string, { at: number; from: number; value: Promise<RoutineRunPage> }>();
+  function assistantRuns(botId: string, sinceMs?: number) {
+    const from = sinceMs ?? -Infinity;
     const cached = runReads.get(botId);
-    if (cached && Date.now() - cached.at < RUNS_CACHE_MS) return cached.value;
+    if (cached && cached.from <= from && Date.now() - cached.at < RUNS_CACHE_MS)
+      return cached.value;
     const value = (async () => {
       const routines = (await runtime.routines(botId)).filter((routine) => routine.botId === botId);
       const runs: RoutineRun[] = [],
@@ -514,11 +515,8 @@ export async function installCollaborationRoutes(
         await Promise.all(
           routines.slice(index, index + 4).map(async (routine) => {
             try {
-              runs.push(
-                ...(await runtime.routineResults!(botId, routine.id)).map((result) =>
-                  routineRun(routine, result),
-                ),
-              );
+              const results = await runtime.routineResults!(botId, routine.id, sinceMs);
+              for (const result of results) runs.push(routineRun(routine, result));
             } catch {
               unavailable.push(routine.id);
             }
@@ -531,7 +529,7 @@ export async function installCollaborationRoutes(
         unavailable,
       };
     })();
-    runReads.set(botId, { at: Date.now(), value });
+    runReads.set(botId, { at: Date.now(), from, value });
     value.catch(() => {
       if (runReads.get(botId)?.value === value) runReads.delete(botId);
     });
@@ -546,8 +544,9 @@ export async function installCollaborationRoutes(
     await profile(signedIn(req).id, botId);
     if (!runtime.routineResults)
       throw httpError(409, "Routine history is unavailable on this WildBots runtime.");
-    const page = await assistantRuns(botId);
-    const from = since ? Date.parse(since) : -Infinity;
+    const sinceMs = since ? Date.parse(since) : undefined;
+    const page = await assistantRuns(botId, sinceMs);
+    const from = sinceMs ?? -Infinity;
     // A check-in that found something is its own message in the chat, and one that found nothing says
     // nothing, so only a check-in that went wrong shows as a run card.
     const checkIn = (run: RoutineRun) =>

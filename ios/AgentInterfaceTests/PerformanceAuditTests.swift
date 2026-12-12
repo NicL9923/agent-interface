@@ -155,6 +155,75 @@ import XCTest
 
   // MARK: A streamed reply renders the transcript only
 
+  func testStreamedReplyKeepsSettledTurnsAndReceiptsBeforeAndAfterAnEcho() throws {
+    let server = NativeMockServer(), value = try store(server); defer { clean(server, value) }
+    let activity = Activity(state: .working, runId: "run")
+    let saved = ToolCall(id: "read", name: "read_file", arguments: "note", status: "running")
+    let finished = ToolCall(id: "read", name: "read_file", status: "completed", result: "Ready")
+    var reply = Inflight(
+      botId: "bot", message: Message(id: "run-inflight", role: "assistant", text: "Hi"),
+      activity: activity, toolCalls: [finished, ToolCall(id: "new", name: "search", status: "completed")])
+    value.conversation = Conversation(botId: "bot", messages: [
+      Message(id: "first", role: "user", text: "Read"),
+      Message(id: "tool", role: "tool", text: "", toolCall: saved),
+      Message(id: "answer", role: "assistant", text: "Ready"),
+      Message(id: "next", role: "user", text: "Hello"),
+    ], activity: activity, files: [])
+    value.showLive(reply)
+    for echo in [false, true] {
+      if echo {
+        value.submissions["bot"] = .sending(PendingSubmission(requestId: "echo", botId: "bot",
+          text: "Follow up", attachments: [], reviewedInterruption: false))
+      }
+      let settled = try XCTUnwrap(value.turns.first).messages
+      reply.message.text += " there"
+      reply.message.reasoning = (reply.message.reasoning ?? "") + "Thinking."
+      value.showLive(reply)
+      let transcript = try XCTUnwrap(value.transcript)
+      XCTAssertEqual(transcript.messages.last?.id, echo ? "echo" : "run-inflight")
+      XCTAssertEqual(value.turns, transcript.presentationTurns)
+      XCTAssertEqual(value.turns[1].messages.last(where: { $0.role == "assistant" }), reply.message)
+      XCTAssertEqual(value.turns.last?.messages.last?.id, "live-new")
+      XCTAssertEqual(value.turns[0].messages[1].toolCall?.arguments, "note")
+      XCTAssertEqual(value.turns[0].messages[1].toolCall?.result, "Ready")
+      // Holding the original buffer alive distinguishes reuse from rebuilding an equal turn.
+      settled.withUnsafeBufferPointer { before in
+        value.turns[0].messages.withUnsafeBufferPointer { after in
+          XCTAssertEqual(before.baseAddress, after.baseAddress)
+        }
+      }
+    }
+  }
+
+  func testChangingStreamPresentationRecomputesTheReplyStartAndVisibility() throws {
+    let server = NativeMockServer(), value = try store(server); defer { clean(server, value) }
+    let activity = Activity(state: .working, runId: "run")
+    value.conversation = Conversation(botId: "bot", messages: [
+      Message(id: "ask", role: "user", text: "Check"),
+      Message(id: "result", role: "tool", text: "Ready"),
+    ], activity: activity, files: [])
+    var reply = Inflight(botId: "bot", message: Message(id: "run-inflight", role: "assistant", text: " ", reasoning: "Plan"),
+      activity: activity, toolCalls: [])
+    value.showLive(reply)
+    XCTAssertNil(value.turns.first?.replyStart)
+    reply.message.text += "Ready"
+    value.showLive(reply)
+    XCTAssertEqual(value.turns.first?.replyStart, "run-inflight")
+    reply.message.interim = true
+    value.showLive(reply)
+    XCTAssertNil(value.turns.first?.replyStart)
+    XCTAssertEqual(value.lastVisibleMessageId, "ask")
+    reply.message.interim = nil
+    reply.message.origin = MessageOrigin(kind: "agent", visibility: "activity")
+    value.showLive(reply)
+    XCTAssertEqual(value.turns.first?.visibleMessages.map(\.id), ["ask"])
+    reply.message.origin = nil
+    reply.message.role = "user"
+    value.showLive(reply)
+    XCTAssertEqual(value.turns.map(\.id), ["ask", "run-inflight"])
+    XCTAssertEqual(value.turns, try XCTUnwrap(value.transcript).presentationTurns)
+  }
+
   func testStreamedWordsLeaveTheNarrowConversationReadsAlone() async throws {
     let server = NativeMockServer(), value = try store(server); defer { clean(server, value) }
     value.conversation?.activity = Activity(state: .working, runId: "run-one")

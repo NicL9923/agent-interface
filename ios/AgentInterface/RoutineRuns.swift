@@ -190,9 +190,12 @@ enum RoutineRunRules {
     }
     return slots
   }
+  static func oldestSaved(_ conversation: Conversation) -> String? {
+    conversation.messages.first { $0.createdAt != nil && !$0.id.hasSuffix("-inflight") }?.createdAt
+  }
   /// The runs shown in a conversation: in its window and not already shown by a delivery.
   static func shown(_ runs: [RoutineRun], conversation: Conversation, hidden: Set<String>) -> [RoutineRun] {
-    let window = inWindow(runs, oldest: conversation.messages.first { $0.createdAt != nil }?.createdAt,
+    let window = inWindow(runs, oldest: oldestSaved(conversation),
       complete: (conversation.earlier ?? 0) == 0, hidden: hidden)
     let delivered = delivered(window, messages: conversation.messages)
     return window.filter { !delivered.contains($0.key) }
@@ -343,17 +346,47 @@ private struct RunDot: View {
   }
 }
 
-/// Reads the open assistant's routine runs while its chat is on screen: every minute, every 15
-/// seconds while one is running, and again when a new saved message arrives.
+/// A new saved message refreshes the current page. A different window needs its own page.
+struct RoutineRunsRequest: Equatable {
+  struct Window: Equatable {
+    let scope: String?
+    let botId: String
+    let since: String?
+    var path: String {
+      let base = "/bots/\(APIClient.component(botId))/routine-runs"
+      return base + (since.map { "?since=\(APIClient.component($0))" } ?? "")
+    }
+  }
+  let window: Window
+  let lastSaved: String?
+
+  init?(scope: String?, botId: String, conversation: Conversation?) {
+    guard let conversation, conversation.botId == botId else { return nil }
+    let complete = (conversation.earlier ?? 0) == 0
+    let since = complete ? nil : RoutineRunRules.oldestSaved(conversation)
+    guard complete || since != nil else { return nil }
+    window = Window(scope: scope, botId: botId, since: since)
+    lastSaved = conversation.messages.last { !$0.id.hasSuffix("-inflight") }?.id
+  }
+}
+
+/// Reads the open assistant's routine runs while its chat is on screen.
 @MainActor @Observable final class RoutineRunsFeed {
   private(set) var runs: [RoutineRun] = []
-  private(set) var botId: String?
-  var running: Bool { runs.contains { $0.status == .running } }
-  func load(_ store: AppStore, botId: String) async {
-    let page: RoutineRunPage? = try? await store.api?.get("/bots/\(APIClient.component(botId))/routine-runs")
-    guard let page, !Task.isCancelled else { return }
-    self.botId = botId
-    runs = page.runs
+  private(set) var window: RoutineRunsRequest.Window?
+
+  func poll(_ store: AppStore, request: RoutineRunsRequest?) async {
+    guard !Task.isCancelled else { return }
+    if window != request?.window { runs = []; window = request?.window }
+    guard let request else { return }
+    if let since = request.window.since, ServerDate.parse(since) == nil { return }
+    while !Task.isCancelled {
+      let page: RoutineRunPage? = try? await store.api?.get(request.window.path)
+      guard !Task.isCancelled, window == request.window,
+        request == RoutineRunsRequest(scope: store.scope, botId: request.window.botId, conversation: store.conversation) else { return }
+      if let page { runs = page.runs }
+      let running = runs.contains { $0.status == .running }
+      try? await Task.sleep(for: running ? RoutineRunRules.runningPoll : RoutineRunRules.poll)
+    }
   }
-  func reset(_ botId: String) { if self.botId != botId { runs = []; self.botId = botId } }
 }

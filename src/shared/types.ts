@@ -6,6 +6,7 @@ import {
 import type { ActionConfirmation } from "./confirmations.js";
 import type { TopicChannel } from "./channels.js";
 import type { ExperienceRequester } from "./experience.js";
+import type { SearchHit } from "./discovery.js";
 import type {
   IntegrationRequest,
   IntegrationCatalog,
@@ -733,7 +734,7 @@ export interface Runtime {
   setRoutineEnabled?: (botId: string, routineId: string, enabled: boolean) => Promise<void>;
   /** Stops the routine's run in flight, leaving its schedule alone. Whether a run was stopped. */
   stopRoutineRun?: (botId: string, routineId: string) => Promise<boolean>;
-  routineResults?: (botId: string, routineId: string) => Promise<RoutineResult[]>;
+  routineResults?: (botId: string, routineId: string, sinceMs?: number) => Promise<RoutineResult[]>;
   routineOutput?: (botId: string, routineId: string, resultId: string) => Promise<RoutineOutput>;
   groupRequest?: (input: GroupRequest) => Promise<GroupResponse>;
   /** Announces a change to one group chat (messages, turn activity, settings, stop). Unsubscribe with the returned function. */
@@ -747,6 +748,12 @@ export interface Runtime {
     text: string,
   ) => Promise<{ data: Buffer; mime: string; provider?: string }>;
   experienceRequest?: ExperienceRequester;
+  /** One page across the caller's visible assistants, newest first. */
+  searchTranscripts?: (
+    botIds: readonly string[],
+    query: string,
+    before?: { time: string; bot: string; seq: number },
+  ) => Promise<SearchHit[]>;
   vaultRequest?: (input: VaultRequest) => Promise<VaultResponse>;
   computerRequest?: (
     input: ComputerRequest,
@@ -768,7 +775,7 @@ export interface Runtime {
    */
   capabilities: (botId?: string) => Promise<Capabilities>;
   canonicalSubmit?: (botId?: string) => Promise<boolean>;
-  listBots: () => Promise<Bot[]>;
+  listBots: (options?: { lean?: boolean }) => Promise<Bot[]>;
   botDetail?: (botId: string) => Promise<Bot>;
   watchRoster?: (changed: () => void) => () => void;
   saveBot: (input: BotInput, id?: string) => Promise<Bot>;

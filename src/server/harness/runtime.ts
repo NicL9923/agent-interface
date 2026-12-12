@@ -27,7 +27,7 @@ import { createLaunchPolicy, DEFAULT_FALLBACK_COOLDOWN_MS } from "./launch-polic
 import { createMaintenanceScheduler } from "./maintenance.js";
 import { createModelCatalog, DEFAULT_PROBE_TTL_MS } from "./model-catalog.js";
 import type { NativeComputerService } from "./native-computer.js";
-import { createNativeExperienceHandler } from "./native-experience.js";
+import { createNativeExperienceHandler, searchNativeTranscripts } from "./native-experience.js";
 import { createNativeGroupAdapter } from "./native-groups.js";
 import { createNativeIntegrationsHandler } from "./native-integrations.js";
 import { createNativeRoutinesService } from "./native-routines.js";
@@ -177,9 +177,11 @@ export function createHarnessRuntime({
 
   const version = (botId: string) => `${bootId}:0:${store.queue.version(botId)}`;
   const registered = HARNESS_DRIVER_IDS.flatMap((id) => (drivers[id] ? [drivers[id]] : []));
+  const availableBot = ({ id, archivedAt }: Pick<ManagedBotRecord, "id" | "archivedAt">) =>
+    validBotId(id) && archivedAt == null && !deleting.has(id);
   const getBot = (id: string) => {
     const bot = store.managedBots.getManagedBot(id);
-    return validBotId(id) && bot && bot.archivedAt == null && !deleting.has(id) ? bot : undefined;
+    return bot && availableBot(bot) ? bot : undefined;
   };
   const requireBot = (id: string) => {
     const bot = getBot(id);
@@ -402,7 +404,7 @@ export function createHarnessRuntime({
     nativeVault,
     maintenance,
     mcpServersFor,
-    getBot,
+    availableBot,
     requireBot,
     assertOpen,
     activity: turnEngine.activity,
@@ -659,6 +661,15 @@ export function createHarnessRuntime({
     experienceRequest: (input) => {
       assertOpen();
       return nativeExperience(input);
+    },
+    async searchTranscripts(botIds, query, before?) {
+      assertOpen();
+      const scope = new Set(botIds);
+      const bots = store.managedBots
+        .listRosterBots()
+        .filter((bot) => scope.has(bot.id) && availableBot(bot));
+      if (bots.length !== scope.size) throw missingBot();
+      return searchNativeTranscripts(store, bots, query, before);
     },
     requestSecret,
     requestLogin,

@@ -35,28 +35,13 @@ export function readConversationHistory(
 
   const boundary = window.before ?? window.start;
   const seq = boundary === undefined ? undefined : store.transcripts.messageSeq(botId, boundary);
-  let remaining = Math.min(MAX_HISTORY_TURNS, Math.max(0, window.turns ?? HISTORY_PAGE_TURNS));
-  if (window.start && seq === undefined) remaining = Math.max(HISTORY_PAGE_TURNS, remaining);
-  if (window.start && seq !== undefined && window.turns === undefined) remaining = 0;
-  let from = window.start ? seq : undefined;
-  let before = seq;
-  while (remaining > 0) {
-    const page = store.transcripts.listPage(botId, { limit: 128, beforeSeq: before });
-    for (const row of page.messages.reverse()) {
-      from = row.seq;
-      if (row.role === "user" && !row.steered && --remaining === 0) break;
-    }
-    if (!page.hasMore) break;
-    before = page.oldestSeq ?? undefined;
-  }
+  let turns = Math.min(MAX_HISTORY_TURNS, Math.max(0, window.turns ?? HISTORY_PAGE_TURNS));
+  if (window.start && seq === undefined) turns = Math.max(HISTORY_PAGE_TURNS, turns);
+  if (window.start && seq !== undefined && window.turns === undefined) turns = 0;
   const upper = window.before && seq !== undefined ? seq : Number.MAX_SAFE_INTEGER;
-  const lower = from ?? upper;
-  const count = store.transcripts.countInRange(botId, lower, upper);
-  const messages = count
-    ? store.transcripts
-        .listPage(botId, { limit: count, beforeSeq: upper })
-        .messages.map(publicMessage)
-    : [];
+  const anchor = seq ?? upper;
+  const lower = turns > 0 ? store.transcripts.turnStartSeq(botId, anchor, turns) : anchor;
+  const messages = store.transcripts.listRange(botId, lower, upper).map(publicMessage);
   const earlier = store.transcripts.countBeforeSeq(botId, lower);
   const context = store.transcripts.listFilesBeforeSeq(botId, lower).map(publicMessage);
   return {

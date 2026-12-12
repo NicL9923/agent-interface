@@ -139,6 +139,7 @@ extension ConversationView {
       if scroll.mode.openingCardTarget != nil { scroll.startReading() }
       scrollToMessage(id, anchor: .center, animated: true, proxy: proxy)
     }
+    let runsRequest = routineRunsRequest
     return ScrollView {
       // LazyVStack virtualizes off-screen turns so tapping a cached chat only builds and measures
       // the bottom turns visible on Frame 0 and never stalls scrolling after opening.
@@ -172,15 +173,7 @@ extension ConversationView {
     .transcriptInitialBottomAnchor()
     .scrollPosition(id: $visibleMessage, anchor: .top)
     .coordinateSpace(name: "transcript")
-    // Runs reread every minute, every 15 seconds while one runs, and when a saved message arrives.
-    .task(id: "\(store.scope ?? ""):\(bot.id):\(runsEnabled):\(store.conversation?.messages.last { !$0.id.hasSuffix("-inflight") }?.id ?? "")") {
-      guard runsEnabled else { return }
-      routineRuns.reset(bot.id)
-      while !Task.isCancelled {
-        await routineRuns.load(store, botId: bot.id)
-        try? await Task.sleep(for: routineRuns.running ? RoutineRunRules.runningPoll : RoutineRunRules.poll)
-      }
-    }
+    .task(id: runsRequest) { await routineRuns.poll(store, request: runsRequest) }
     .onGeometryChange(for: CGFloat.self) {
       // The whole frame, under the message box too: the transcript's end includes room for the box.
       $0.size.height

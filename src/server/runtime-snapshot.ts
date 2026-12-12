@@ -37,10 +37,11 @@ const runtimeUnavailable: Capabilities = {
 /**
  * The roster with each assistant's own runtime capabilities, read once per runtime, not once per assistant.
  */
-export async function withBotCapabilities(
-  runtime: Pick<Runtime, "capabilities">,
-  bots: Bot[],
+export async function readRoster(
+  runtime: Pick<Runtime, "capabilities" | "listBots" | "botDetail">,
 ): Promise<Bot[]> {
+  // Both bootstrap modes share this read. Only omit settings if full callers can fetch them by ID.
+  const bots = await runtime.listBots({ lean: !!runtime.botDetail });
   const first = new Map<string, string>();
   for (const bot of bots)
     if (bot.harness && !first.has(bot.harness)) first.set(bot.harness, bot.id);
@@ -56,7 +57,9 @@ export async function withBotCapabilities(
   return bots.map((bot) => (bot.harness ? { ...bot, capabilities: read.get(bot.harness) } : bot));
 }
 /** Runtime reads shared by every bootstrap and event stream. */
-export function runtimeSnapshots(runtime: Pick<Runtime, "listBots" | "capabilities" | "status">) {
+export function runtimeSnapshots(
+  runtime: Pick<Runtime, "listBots" | "botDetail" | "capabilities" | "status">,
+) {
   let snapshotRead: Promise<RuntimeSnapshot> | undefined;
   let snapshotKept: { value: RuntimeSnapshot; at: number } | undefined;
   let readsStarted = 0,
@@ -83,7 +86,7 @@ export function runtimeSnapshots(runtime: Pick<Runtime, "listBots" | "capabiliti
     const began = begin();
     const reading: Promise<RuntimeSnapshot> = (async () => {
       const [bots, capabilities, connection] = await Promise.all([
-        runtime.listBots().then((listed) => withBotCapabilities(runtime, listed)),
+        readRoster(runtime),
         runtime.capabilities(),
         runtime.status(),
       ]);

@@ -54,7 +54,7 @@ export interface NativeRoutinesService {
   deleteRoutine: (id: string, botId: string) => Promise<void>;
   setRoutineEnabled: (botId: string, routineId: string, enabled: boolean) => Promise<void>;
   stopRoutineRun: (botId: string, routineId: string) => Promise<boolean>;
-  routineResults: (botId: string, routineId: string) => Promise<RoutineResult[]>;
+  routineResults: (botId: string, routineId: string, sinceMs?: number) => Promise<RoutineResult[]>;
   routineOutput: (botId: string, routineId: string, resultId: string) => Promise<RoutineOutput>;
   runNow: (routineId: string) => Promise<NativeRoutineRun | undefined>;
   startTrial: (routineId: string, trial: NativeTrial) => void;
@@ -132,13 +132,10 @@ export function createNativeRoutinesService({
       const snippets: string[] = [];
       for (const ref of meta.contextFrom) {
         const targetRoutineId = ref === "self" ? routine.id : ref;
-        const latest = store.nativeRoutines
-          .listRuns(targetRoutineId)
-          .slice(0, 3)
-          .find((run) => run.outputText?.trim());
-        if (latest?.outputText) {
+        const latest = store.nativeRoutines.contextOutput(bot.id, targetRoutineId);
+        if (latest) {
           snippets.push(
-            `Previous run (${ref === "self" ? routine.name : targetRoutineId}):\n${latest.outputText.slice(0, 2000)}`,
+            `Previous run (${ref === "self" ? routine.name : targetRoutineId}):\n${latest.slice(0, 2000)}`,
           );
         }
       }
@@ -380,11 +377,11 @@ export function createNativeRoutinesService({
       return scheduler.stopRun(routineId);
     },
 
-    async routineResults(botId, routineId) {
+    async routineResults(botId, routineId, sinceMs) {
       const bot = requireBot(botId);
       const existing = store.nativeRoutines.get(routineId);
       if (!existing || existing.botId !== bot.id) throw new NotFound("Routine not found.");
-      return store.nativeRoutines.listRuns(routineId).map((run) => ({
+      return store.nativeRoutines.listRuns(routineId, sinceMs).map((run) => ({
         id: run.id,
         title: existing.name,
         startedAt: new Date(run.startedAt).toISOString(),
@@ -405,7 +402,7 @@ export function createNativeRoutinesService({
       const bot = requireBot(botId);
       const existing = store.nativeRoutines.get(routineId);
       if (!existing || existing.botId !== bot.id) throw new NotFound("Routine not found.");
-      const run = store.nativeRoutines.listRuns(routineId).find((item) => item.id === resultId);
+      const run = store.nativeRoutines.getRun(bot.id, routineId, resultId);
       if (!run) throw new NotFound("Routine output not found.");
       const text = run.outputText ?? run.error ?? "";
       const files = store.transcripts.getMessageFiles(bot.id, `routine-run-${run.id}`);

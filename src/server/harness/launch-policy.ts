@@ -221,7 +221,7 @@ export function createLaunchPolicy({
   const credentialRevisions = new Map<string, number>();
   const primaryCooldownUntil = new Map<string, number>();
 
-  const driverFor = (bot: ManagedBotRecord): HarnessDriver | undefined => {
+  const driverFor = (bot: Pick<ManagedBotRecord, "harness">): HarnessDriver | undefined => {
     const id = normalizeHarnessId(bot.harness);
     return id ? drivers[id] : undefined;
   };

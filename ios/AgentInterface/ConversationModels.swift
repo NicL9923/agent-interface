@@ -633,7 +633,12 @@ struct Conversation: Codable, Equatable {
     }
   }
   var presentationTurns: [ConversationTurn] {
+    enum ToolRow {
+      case unique(turn: Int, message: Int)
+      case reused
+    }
     var turns: [ConversationTurn] = []
+    var tools: [String: ToolRow] = [:]
     var sawActivity = false
     for message in messages {
       if turns.isEmpty || message.role == "user" && !message.isAgentExchange {
@@ -648,13 +653,14 @@ struct Conversation: Codable, Equatable {
         sawActivity = true
         turns[turns.count - 1].replyStart = nil
       }
+      if let id = message.toolCall?.id, toolCalls?.isEmpty == false {
+        let turn = turns.count - 1
+        tools[id] = tools[id] == nil ? .unique(turn: turn, message: turns[turn].messages.count) : .reused
+      }
       turns[turns.count - 1].messages.append(message)
     }
     for call in toolCalls ?? [] {
-      let matches = turns.indices.flatMap { turn in
-        turns[turn].messages.indices.filter { turns[turn].messages[$0].toolCall?.id == call.id }.map { (turn, $0) }
-      }
-      if matches.count == 1, let (turn, message) = matches.first,
+      if case let .unique(turn, message)? = tools[call.id],
         let previous = turns[turn].messages[message].toolCall
       {
         var merged = call
@@ -667,11 +673,14 @@ struct Conversation: Codable, Equatable {
         turns[turn].messages[message].toolCall = merged
       } else {
         if turns.isEmpty { turns.append(ConversationTurn(id: "live-activity", messages: [])) }
-        turns[turns.count - 1].messages.append(Message(id: "live-" + call.id, role: "tool", text: "", toolCall: call))
+        let turn = turns.count - 1
+        // A later receipt can update this live row only if the ID was absent, never if history reused it.
+        if tools[call.id] == nil { tools[call.id] = .unique(turn: turn, message: turns[turn].messages.count) }
+        turns[turn].messages.append(Message(id: "live-" + call.id, role: "tool", text: "", toolCall: call))
       }
     }
     // Appended live calls must not become a new history position for the reply.
-    for index in turns.indices where turns[index].activityGroups.contains(where: { $0.messages.contains(where: { $0.toolCall?.status == "running" }) }) {
+    for index in turns.indices where turns[index].messages.contains(where: { $0.toolCall?.status == "running" }) {
       turns[index].replyStart = nil
     }
     return turns

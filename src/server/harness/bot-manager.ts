@@ -14,6 +14,7 @@ import {
 } from "../../shared/types.js";
 import { assertCredentialPolicy } from "../credential-policy.js";
 import type { Store } from "../store.js";
+import type { RosterBot } from "../store-bots.js";
 import {
   normalizeHarnessId,
   type HarnessDriver,
@@ -52,10 +53,10 @@ export interface BotManagerOptions {
   nativeVault: NativeVaultService;
   maintenance: MaintenanceScheduler;
   mcpServersFor: (bot: ManagedBotRecord) => HarnessMcpServerSpec[];
-  getBot: (botId: string) => ManagedBotRecord | undefined;
+  availableBot: (bot: Pick<ManagedBotRecord, "id" | "archivedAt">) => boolean;
   requireBot: (botId: string) => ManagedBotRecord;
   assertOpen: () => void;
-  activity: (bot: ManagedBotRecord) => Activity;
+  activity: (bot: RosterBot) => Activity;
   active: (botId: string) => ActiveTurn | undefined;
   finish: (turn: ActiveTurn, kind: Outcome, reason?: string, crashed?: boolean) => void;
   deleting: Set<string>;
@@ -77,7 +78,7 @@ export function createBotManager({
   nativeVault,
   maintenance,
   mcpServersFor,
-  getBot,
+  availableBot,
   requireBot,
   assertOpen,
   activity,
@@ -102,15 +103,13 @@ export function createBotManager({
     };
   }
 
-  function toBot(bot: ManagedBotRecord, detail = false): Bot {
+  function rosterRow(bot: RosterBot): Bot {
     const preview = store.transcripts.latestPreview(bot.id);
-    const activeSkills = store.memory.listSkills(bot.id, "active").map((skill) => skill.slug);
     return {
       id: bot.id,
       name: bot.name,
       harness: normalizeHarnessId(bot.harness),
       description: bot.description,
-      instructions: bot.instructions,
       model: bot.model,
       modelName: modelCatalog.modelNameFor(bot),
       provider: bot.provider || undefined,
@@ -119,23 +118,36 @@ export function createBotManager({
       activity: activity(bot).state,
       sessionId: bot.id,
       lastMessage: preview && { text: preview.text, at: preview.at },
-      enabledMcpServers: bot.enabledMcpServers,
-      enabledSkills: activeSkills,
-      enabledTools: bot.enabledTools,
-      ...(detail && { availableMcpServers: mcpServersFor(bot).map(({ name }) => name) }),
-      ...(detail && credentialSummary(bot)),
     };
   }
 
-  async function listBots(): Promise<Bot[]> {
-    return store.managedBots
-      .listManagedBots()
-      .filter(({ id }) => getBot(id))
-      .map((bot) => toBot(bot));
+  function configuredBot(bot: ManagedBotRecord, enabledSkills: string[]): Bot {
+    return {
+      ...rosterRow(bot),
+      instructions: bot.instructions,
+      enabledMcpServers: bot.enabledMcpServers,
+      enabledSkills,
+      enabledTools: bot.enabledTools,
+    };
+  }
+
+  function detailRow(bot: ManagedBotRecord): Bot {
+    return {
+      ...configuredBot(bot, store.memory.activeSkillSlugs(bot.id)),
+      availableMcpServers: mcpServersFor(bot).map(({ name }) => name),
+      ...credentialSummary(bot),
+    };
+  }
+
+  async function listBots({ lean = false } = {}): Promise<Bot[]> {
+    if (lean) return store.managedBots.listRosterBots().filter(availableBot).map(rosterRow);
+    const bots = store.managedBots.listManagedBots().filter(availableBot);
+    const skills = store.memory.activeSkillSlugsByBot(bots.map((bot) => bot.id));
+    return bots.map((bot) => configuredBot(bot, skills.get(bot.id) ?? []));
   }
 
   async function botDetail(botId: string): Promise<Bot> {
-    return toBot(requireBot(botId), true);
+    return detailRow(requireBot(botId));
   }
 
   async function saveBot(input: ManagedBotInput, id?: string): Promise<Bot> {
@@ -263,7 +275,7 @@ export function createBotManager({
       shared: input.shared,
       credentialId: credential.id,
       enabledTools: input.enabledTools ?? previous?.enabledTools ?? [],
-      enabledSkills: store.memory.listSkills(botId, "active").map((skill) => skill.slug),
+      enabledSkills: store.memory.activeSkillSlugs(botId),
       enabledMcpServers: input.enabledMcpServers ?? previous?.enabledMcpServers ?? [],
       createdAt: previous?.createdAt ?? Date.now(),
       updatedAt: Date.now(),
@@ -319,7 +331,7 @@ export function createBotManager({
       });
     }
     rosterChanged();
-    return toBot(saved, true);
+    return detailRow(saved);
   }
 
   async function deleteBot(id: string): Promise<void> {

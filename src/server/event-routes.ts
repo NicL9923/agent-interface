@@ -4,7 +4,7 @@ import { z } from "zod";
 import type { Bot, Runtime } from "../shared/types.js";
 import type { GroupState } from "../shared/collaboration.js";
 import { signedIn, stillSignedIn } from "./auth.js";
-import { visible, visibleTo, type Roster } from "./bot-access.js";
+import { visibleTo, type Roster } from "./bot-access.js";
 import type { BotDirectory } from "./bot-routes.js";
 import { roomAccessible } from "./collaboration.js";
 import type { Config } from "./config.js";
@@ -12,7 +12,7 @@ import { eventStreamConnection, type EventStream } from "./event-stream.js";
 import type { GroupCatalogWatch } from "./group-catalog-watch.js";
 import type { GroupWatch } from "./group-watch.js";
 import { routePattern } from "./route-path.js";
-import { changesRoster, withBotCapabilities, type RuntimeSnapshots } from "./runtime-snapshot.js";
+import { changesRoster, readRoster, type RuntimeSnapshots } from "./runtime-snapshot.js";
 import { id } from "./schemas.js";
 import type { Store } from "./store.js";
 
@@ -51,11 +51,7 @@ export function installEventRoutes(
   let unwatchRoster: (() => void) | undefined;
   const rosterProjection = (bots: Bot[], userId: string) =>
     JSON.stringify(
-      directory
-        .lean(
-          bots.map((bot) => directory.decorate(bot, userId)).filter((bot) => visible(bot, userId)),
-        )
-        .sort((a, b) => a.id.localeCompare(b.id)),
+      directory.visibleRoster(userId, bots, true).sort((a, b) => a.id.localeCompare(b.id)),
     );
   const evaluateRoster = () => {
     if (!rosterListeners.size) return;
@@ -70,7 +66,7 @@ export function installEventRoutes(
         rosterLast = Date.now();
         const began = snapshot.begin();
         void Promise.all([
-          runtime.listBots().then((bots) => withBotCapabilities(runtime, bots)),
+          readRoster(runtime),
           runtime.capabilities(),
           runtime.status().catch(() => undefined),
         ])

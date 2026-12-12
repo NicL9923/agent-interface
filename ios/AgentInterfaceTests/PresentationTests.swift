@@ -39,6 +39,28 @@ final class PresentationTests: XCTestCase {
     XCTAssertEqual(turn.activityGroups[0].messages[0].toolCall?.status, "completed")
     XCTAssertEqual(turn.replyStart, "answer1")
   }
+  func testReusedToolIDsAcrossTurnsStaySeparateWhileNewReceiptsMergeInPlace() {
+    let saved = ToolCall(id: "same", name: "read", status: "completed", result: "Saved")
+    let started = ToolCall(id: "new", name: "search", arguments: "Barn", status: "running")
+    let conversation = Conversation(botId: "b", messages: [
+      Message(id: "one", role: "tool", text: "", toolCall: saved),
+      Message(id: "ask", role: "user", text: "Check again"),
+      Message(id: "two", role: "tool", text: "", toolCall: saved),
+      Message(id: "reply", role: "assistant", text: "Done"),
+    ], activity: Activity(state: .working), files: [], toolCalls: [
+      started,
+      ToolCall(id: "same", name: "read", status: "completed", result: "Live"),
+      ToolCall(id: "new", name: "search", status: "completed", result: "Found"),
+    ])
+    let turns = conversation.presentationTurns
+    XCTAssertEqual(turns[0].messages.first?.toolCall, saved)
+    XCTAssertEqual(turns[1].messages.map(\.id), ["ask", "two", "reply", "live-new", "live-same"])
+    XCTAssertEqual(turns[1].messages[1].toolCall, saved)
+    XCTAssertEqual(turns[1].messages[3].toolCall?.arguments, "Barn")
+    XCTAssertEqual(turns[1].messages[3].toolCall?.result, "Found")
+    XCTAssertEqual(turns[1].messages[4].toolCall?.result, "Live")
+    XCTAssertEqual(turns[1].replyStart, "reply")
+  }
   func testToolActivityPrecedesSplitFinalReplyAndLiveDuplicatesDoNotMoveIt() {
     for status in ["completed", "running"] {
       let call = ToolCall(id: "reused", name: "terminal", status: status, result: "Result")
