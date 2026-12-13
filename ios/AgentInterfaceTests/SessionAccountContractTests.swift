@@ -234,6 +234,7 @@ import Foundation
         let other = NativeMockServer(signIn: true), fresh = AppStore()
         defer { clean(server, value); forgetSignIn(server); clean(other, fresh); forgetSignIn(other) }
         // More of member one's state, in properties the switch must clear.
+        value.brainDumpDrafts["bot", default: BrainDumpDraft()].notes = "Member one's private notes"
         value.leftBotId = "family"; value.deletedBotId = "family"
         value.notice = "Member one's notice"; value.earlierFilesFailure = "Member one's failure"
         value.openedFile = PreviewFile(url: FileManager.default.temporaryDirectory.appendingPathComponent("one.txt"))
@@ -315,7 +316,7 @@ import Foundation
         additionsAgain additionsDrain announce announcedRecoveries announcements api appOutage appUnavailable
         appliedBootstrapRead appliedBootstrapTag appliedConversationRead appliedConversationTags attentionScrollRequest
         authConfig authSession awaitingDesktopCleanup bootSnapshotHydrated bootstrap bootstrapAnswered bootstrapReads
-        bootstrapRefreshStartedAt bootstrapRefreshedAt bootstrapRefreshing bot
+        bootstrapRefreshStartedAt bootstrapRefreshedAt bootstrapRefreshing bot brainDumpDrafts
         cachedArtifacts cachedChats canSend chatCovers chatOutage chatReadAt chatReadFailed commandCount computerEpoch
         computerStatus computerWrites confirmingIdentity connected connectionError connectionNews conversation
         conversationBoot conversationCache conversationCapturedAt conversationReadAsks conversationReads
