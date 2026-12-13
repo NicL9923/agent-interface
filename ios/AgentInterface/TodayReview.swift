@@ -130,17 +130,24 @@ struct TodaySummary: View {
     count(agenda.completedCount, "completed", .results)
   }
 
-  private func count(_ number: Int, _ label: String, _ destination: TodayAgenda.Destination?) -> some View {
-    Button {
-      if let destination { scroll.scrollTo(destination, anchor: .top) }
-    } label: {
-      VStack(spacing: 2) {
-        Text("\(number)").font(.headline).monospacedDigit()
-          .foregroundStyle(number == 0 ? Palette.muted : Palette.accent)
-        Text(label).font(.caption.weight(.medium)).foregroundStyle(Palette.muted)
-          .fixedSize(horizontal: false, vertical: true)
-      }.frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
-    }.buttonStyle(.plain).disabled(number == 0).accessibilityLabel("\(number) \(label)")
+  @ViewBuilder private func count(_ number: Int, _ label: String, _ destination: TodayAgenda.Destination?) -> some View {
+    let content = VStack(spacing: 2) {
+      Text("\(number)").font(.headline).monospacedDigit()
+        .foregroundStyle(number == 0 ? Palette.muted : Palette.accent)
+      Text(label).font(.caption.weight(.medium)).foregroundStyle(Palette.muted)
+        .fixedSize(horizontal: false, vertical: true)
+    }.frame(maxWidth: .infinity, minHeight: 44)
+    if number > 0, let destination {
+      Button {
+        scroll.scrollTo(destination, anchor: .top)
+      } label: {
+        content.contentShape(Rectangle())
+      }.buttonStyle(.plain).accessibilityLabel("\(number) \(label)")
+    } else {
+      // A disabled button dims the count even though it is still useful information.
+      content.accessibilityElement(children: .ignore).accessibilityLabel("\(number) \(label)")
+        .accessibilityAddTraits(.isStaticText)
+    }
   }
 }
 

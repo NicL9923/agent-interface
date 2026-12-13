@@ -98,6 +98,9 @@ import XCTest
     XCTAssertTrue(app.buttons["refreshToday"].waitForExistence(timeout: 10))
     // The toolbar appears before the overview loads. Audit the populated summary.
     XCTAssertTrue(app.staticTexts["All clear"].waitForExistence(timeout: 10))
+    XCTAssertTrue(app.staticTexts["0 decisions"].exists)
+    XCTAssertTrue(app.staticTexts["0 follow-ups due"].exists)
+    XCTAssertTrue(app.buttons["1 completed"].isEnabled)
     let summary = XCTAttachment(screenshot: app.screenshot())
     summary.name = "Today at accessibility XL"
     summary.lifetime = .keepAlways
