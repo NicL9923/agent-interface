@@ -250,7 +250,7 @@ struct RoutineRunCard: View, Equatable {
       } label: { summary }
         .buttonStyle(.plain)
         .accessibilityLabel("\(run.routineName), \(status), \((run.startedAt ?? run.finishedAt).map { When.format($0) } ?? "")")
-        .accessibilityValue(open ? "Expanded" : [preview, "Collapsed"].compactMap { $0 }.joined(separator: ". "))
+        .accessibilityValue(open ? "Expanded" : ["Collapsed", preview].compactMap { $0 }.joined(separator: ". "))
         .accessibilityHint(open ? "Hides the run's output" : "Shows the run's output")
         .accessibilityIdentifier("routineRun-\(run.id)")
       if open { details.padding(.horizontal, 14).padding(.bottom, 14).transition(.opacity) }

@@ -174,7 +174,8 @@ import XCTest
     XCTAssertFalse(app.buttons["routineRun-rr-brief"].exists, "The delivered run shows once, as its message")
     XCTAssertTrue(app.buttons["routineRun-rr-cert-1"].label.hasPrefix("Certificate check, Failed"), app.buttons["routineRun-rr-cert-1"].label)
     XCTAssertTrue(valid.label.hasPrefix("Certificate check, Succeeded"), valid.label)
-    XCTAssertEqual(valid.value as? String, "Collapsed")
+    let collapsed = "Collapsed. All 3 certificates are valid for at least 60 days."
+    XCTAssertEqual(valid.value as? String, collapsed)
     XCTAssertGreaterThanOrEqual(valid.frame.height, 44)
     XCTAssertTrue(app.staticTexts["All 3 certificates are valid for at least 60 days."].exists)
     try capture(app, "routine-runs-collapsed")
@@ -189,7 +190,7 @@ import XCTest
     XCTAssertFalse(app.staticTexts["All 3 certificates are valid for at least 60 days."].exists, "Opened, the output replaces the preview")
     try capture(app, "routine-runs-expanded")
     valid.tapWhenReady()
-    XCTAssertTrue(valid.wait(until: "value == %@", "Collapsed"))
+    XCTAssertTrue(valid.wait(until: "value == %@", collapsed))
     XCTAssertTrue(app.buttons["routineRunSave"].waitForDisappearance())
 
     // Hiding the routine takes both its runs out of this chat, and Undo brings them back.

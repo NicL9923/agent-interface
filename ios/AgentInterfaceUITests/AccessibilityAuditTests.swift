@@ -39,11 +39,10 @@ import XCTest
            ("settings", .textClipped, "Chat style", _),
            ("settings", .dynamicType, "Bubbles", _),
            ("settings", .textClipped, "Bubbles", _): return true
-      // #412: Today heading and notice scaling and section clipping remain under investigation.
+      // #412: Today heading and notice scaling remain under investigation.
       case ("today", .dynamicType, "Today", _),
            ("today", .dynamicType, "Your assistants, at a glance", _),
-           ("today", .dynamicType, "More results are waiting. Mark this page caught up to see them.", _),
-           ("today", .textClipped, "SINCE YOU WERE AWAY", _): return true
+           ("today", .dynamicType, "More results are waiting. Mark this page caught up to see them.", _): return true
       // #412: chat heading and timestamp still report partial scaling.
       case ("chat", .dynamicType, "Ranch hand", _), ("chat", .dynamicType, "Sep 30, 07:30", _): return true
       // #412: system toolbar Done still reports contrast and partial scaling.

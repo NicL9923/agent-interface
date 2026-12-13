@@ -334,7 +334,9 @@ struct TodayView: View {
     await load(manual: true)
   }
   private func sectionTitle(_ title: String) -> some View {
-    Text(title).font(.caption.weight(.semibold)).tracking(1.1).textCase(.uppercase).foregroundStyle(Palette.muted).fixedSize(horizontal: false, vertical: true)
+    Text(title).font(.headline).textCase(nil)
+      .lineLimit(nil).fixedSize(horizontal: false, vertical: true)
+      .foregroundStyle(.primary).accessibilityAddTraits(.isHeader)
   }
   private func tasks(_ agenda: TodayAgenda, priority: Bool) -> some View {
     TodayTasks(agenda: agenda, priority: priority, checkedAt: checkedAt, open: { task in
