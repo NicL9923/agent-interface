@@ -38,30 +38,6 @@ jobs:
       - name: Lint, format, typecheck, build and tests in parallel
         run: pnpm run verify:ci
 
-  node-26:
-    if: github.event_name != 'pull_request'
-    # Validate Node 26 compatibility on server/Node tests without repeating lint, format, typecheck, build, or jsdom.
-    name: Node 26.13.0 (Node tests)
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          filter: blob:none
-      - uses: ./.github/actions/setup-node-pnpm
-        with:
-          node-version: "26.13.0"
-      - name: Run non-jsdom Node tests
-        shell: bash
-        run: |
-          mapfile -t node_tests < <(grep -rL '@vitest-environment jsdom' tests --include='*.test.ts' | sort)
-          if [ "${#node_tests[@]}" -eq 0 ]; then
-            echo "No Node test files found" >&2
-            exit 1
-          fi
-          pnpm exec vitest run "${node_tests[@]}"
-
   bun:
     # Production runs the Bun in .bun-version. Verify the server bundle, the systemd preflight, the smoke check, and the Bun server build test directly.
     name: Bun (.bun-version)

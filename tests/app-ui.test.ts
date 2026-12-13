@@ -1969,11 +1969,10 @@ describe("conversation state", () => {
   it("spins Send without a status bar until a send ends without a receipt", async () => {
     conversation = { ...conversation, activity: { state: "idle" } };
     let finish!: (receipt: { requestId: string; status: "uncertain" }) => void;
-    vi.mocked(write).mockImplementation(async <T>(path: string, value?: unknown) =>
+    vi.mocked(write).mockImplementation(async <T>(path: string, _value?: unknown) =>
       path === "/bots/shared/messages"
         ? await new Promise<T>((resolve) => {
             finish = (receipt) => resolve(receipt as T);
-            void value;
           })
         : ({} as T),
     );

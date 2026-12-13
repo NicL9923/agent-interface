@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useInsertionEffect, useMemo, useRef, useState } from "react";
 import { request } from "../client-api";
 import { getCachedModelCatalog, modelCatalogKey, setCachedModelCatalog } from "../app/model-cache";
 import type { NativeHarnessKind } from "../shared/harness";
@@ -110,9 +110,15 @@ export function ModelSelector({
   const [error, setError] = useState("");
   const [retry, setRetry] = useState(0);
   const [manualRefresh, setManualRefresh] = useState(0);
-  const lastRefreshPairRef = useRef(`${refreshToken}:0`);
+  const refreshPair = `${refreshToken}:${manualRefresh}`;
+  const requestKey = `${cacheKey}|${retry}|${refreshPair}`;
+  const [fetchMeta, setFetchMeta] = useState({
+    requestKey,
+    refreshPair,
+    forceRefresh: false,
+  });
   const [loading, setLoading] = useState(() => !getCachedModelCatalog(cacheKey));
-  const [refreshing, setRefreshing] = useState(false);
+  const [refreshing, setRefreshing] = useState(() => !!getCachedModelCatalog(cacheKey));
   const [explicitRefresh, setExplicitRefresh] = useState(false);
   const [search, setSearch] = useState("");
   const [activeProvider, setActiveProvider] = useState<string>("all");
@@ -122,36 +128,47 @@ export function ModelSelector({
   const [savingFavorite, setSavingFavorite] = useState(false);
   const [favoriteError, setFavoriteError] = useState("");
   const onCatalogRef = useRef(onCatalog);
-  onCatalogRef.current = onCatalog;
+  useInsertionEffect(() => {
+    onCatalogRef.current = onCatalog;
+  });
 
   // Keep local favorites synced when parent preferences change, unless a local save is in flight.
   const propFavKey = JSON.stringify(initialFavorites);
-  useEffect(() => {
+  const [prevPropFavKey, setPrevPropFavKey] = useState(propFavKey);
+  if (propFavKey !== prevPropFavKey) {
+    setPrevPropFavKey(propFavKey);
     if (!savingFavorite) setFavorites(initialFavorites);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [propFavKey]);
+  }
 
-  useEffect(() => {
-    const controller = new AbortController();
+  if (requestKey !== fetchMeta.requestKey) {
     const cached = getCachedModelCatalog(cacheKey);
-    const refreshPair = `${refreshToken}:${manualRefresh}`;
-    const forceRefresh = refreshPair !== lastRefreshPairRef.current;
-    lastRefreshPairRef.current = refreshPair;
+    const forceRefresh = refreshPair !== fetchMeta.refreshPair;
+    setFetchMeta({ requestKey, refreshPair, forceRefresh });
     if (cached && !forceRefresh) {
       setCatalog(cached);
-      onCatalogRef.current?.(cached);
       setLoading(false);
       setRefreshing(true);
       setExplicitRefresh(false);
     } else if (!cached) {
       setCatalog(undefined);
       setLoading(true);
+      setRefreshing(false);
       setExplicitRefresh(forceRefresh);
     } else {
+      setLoading(false);
       setRefreshing(true);
       setExplicitRefresh(true);
     }
     setError("");
+  }
+
+  const { forceRefresh } = fetchMeta;
+  useEffect(() => {
+    const controller = new AbortController();
+    const cached = getCachedModelCatalog(cacheKey);
+    if (cached && !forceRefresh) {
+      onCatalogRef.current?.(cached);
+    }
     const query: {
       botId?: string;
       scope?: "bot" | "all";
@@ -186,7 +203,7 @@ export function ModelSelector({
         }
       });
     return () => controller.abort();
-  }, [cacheKey, queryParams, retry, refreshToken, manualRefresh]);
+  }, [cacheKey, queryParams, retry, refreshToken, manualRefresh, forceRefresh]);
 
   const effectiveHarness = value.harness || currentHarness || catalog?.harness;
   const sameChoice = (left: ModelChoice, right: ModelChoice) => {

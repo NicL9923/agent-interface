@@ -50,7 +50,7 @@ export function buildRemoteScript(options: {
 
   return `set -euo pipefail
 ROOT=${qRoot}
-for candidate in $(ls -1d "$ROOT"/runtime/node-v24*/bin "$ROOT"/runtime/node-v26*/bin "$ROOT"/runtime/bun-v* 2>/dev/null | sort -V); do
+for candidate in $(ls -1d "$ROOT"/runtime/node-v26*/bin "$ROOT"/runtime/bun-v* 2>/dev/null | sort -V); do
   if [ -d "$candidate" ]; then
     PATH="$candidate:$PATH"
   fi

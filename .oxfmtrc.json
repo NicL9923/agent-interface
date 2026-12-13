@@ -1,4 +1,12 @@
 {
   "$schema": "./node_modules/oxfmt/configuration_schema.json",
-  "printWidth": 100
+  "printWidth": 100,
+  "ignorePatterns": [
+    "pnpm-lock.yaml",
+    "tests/fixtures/",
+    "ios/AgentInterfaceTests/Avatar/avatar-art.json",
+    "ios/AgentInterfaceTests/Motion/avatar-motion.json",
+    "src/components/avatar-shape-art.ts",
+    "src/motion.css"
+  ]
 }

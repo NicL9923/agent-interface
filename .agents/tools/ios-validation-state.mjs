@@ -261,26 +261,24 @@ function partial(options) {
 function validReceipt(value) {
   try {
     const args = value?.arguments;
-    if (
-      !(
-        value &&
-        typeof value === "object" &&
-        !Array.isArray(value) &&
-        value.schema === 2 &&
-        value.exit === 0 &&
-        typeof value.source === "string" &&
-        Array.isArray(args) &&
-        args.every((a) => typeof a === "string") &&
-        args.filter((a) => a === "--test-invocation--").length === 1 &&
-        args.filter((a) => a === "-scheme").length === 1 &&
-        args[args.indexOf("-scheme") + 1] === "AgentInterface" &&
-        args.includes("build-for-testing") &&
-        args.includes("test-without-building") &&
-        value.full === !partial(args) &&
-        statSync(value.result).isDirectory() &&
-        statSync(value.summary).isFile()
-      )
-    ) {
+    if (!(
+      value &&
+      typeof value === "object" &&
+      !Array.isArray(value) &&
+      value.schema === 2 &&
+      value.exit === 0 &&
+      typeof value.source === "string" &&
+      Array.isArray(args) &&
+      args.every((a) => typeof a === "string") &&
+      args.filter((a) => a === "--test-invocation--").length === 1 &&
+      args.filter((a) => a === "-scheme").length === 1 &&
+      args[args.indexOf("-scheme") + 1] === "AgentInterface" &&
+      args.includes("build-for-testing") &&
+      args.includes("test-without-building") &&
+      value.full === !partial(args) &&
+      statSync(value.result).isDirectory() &&
+      statSync(value.summary).isFile()
+    )) {
       return false;
     }
     const counts = evidenceCounts(value.result);

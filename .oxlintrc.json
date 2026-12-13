@@ -47,6 +47,7 @@
     {
       "files": [
         "src/app/render-cache.ts",
+        "src/app/reply-keys.ts",
         "src/app/transcript-window.ts",
         "src/app/use-saved-messages.ts"
       ],
