@@ -186,8 +186,9 @@ export function accountStart(): AccountStart {
   guarding = true;
   const next = accountOf(record);
   const leftAccount = addressLeaves(addressFor, next);
+  // A background tab can miss the signed-out record and wake up under another member.
+  if (leftAccount && addressFor?.user) clearBrainDumps(addressFor.user);
   addressFor = next;
-  // Local storage is shared, but each tab must clear its own session drafts.
   if (record?.signedOut && record.user) clearBrainDumps(record.user);
   const out = !!record?.signedOut && generation > 0;
   return { start: out ? "signed-out" : "bootstrap", leftAccount };
@@ -223,6 +224,10 @@ export function accountNamed(user: string, drawnByBootstrap: string | undefined)
   const record = parseEpoch(now);
   if (now !== held) return false;
   const addressUser = addressFor?.user;
+  // A changed cookie can identify a different member before another tab writes its epoch.
+  for (const previous of new Set([addressUser, drawnByBootstrap, record?.user])) {
+    if (previous && previous !== user) clearBrainDumps(previous);
+  }
   if (
     (drawnByBootstrap !== undefined && drawnByBootstrap !== user) ||
     (addressUser !== undefined && addressUser !== user)

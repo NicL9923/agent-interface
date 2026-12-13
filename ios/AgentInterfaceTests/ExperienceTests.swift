@@ -8,6 +8,46 @@ private func experienceServer() -> FakeServer {
   }
 }
 final class ExperienceTests: XCTestCase {
+  func testInterruptedSaveRetriesTheLatestEditsForTheSameMember() throws {
+    var edits = ReplyCardEdits()
+    edits.status = .ready
+    let first = ReplyCardState(checkedIds: ["milk"])
+    let latest = ReplyCardState(checkedIds: ["milk", "hay"])
+    let writer = try XCTUnwrap(edits.enqueue(first))
+    XCTAssertEqual(edits.take(writer, sameAccount: true), first)
+    XCTAssertNil(edits.enqueue(latest))
+    edits.finish(writer, nil, sameAccount: true)
+    XCTAssertEqual(edits.status, .failed)
+    XCTAssertNotNil(edits.error)
+    XCTAssertEqual(edits.pendingSave, latest)
+    XCTAssertNil(edits.take(writer, sameAccount: true))
+    let retry = try XCTUnwrap(edits.enqueue(edits.draft))
+    XCTAssertEqual(edits.take(retry, sameAccount: true), latest)
+    edits.finish(retry, .success(latest), sameAccount: true)
+    XCTAssertEqual(edits.saved, latest)
+    XCTAssertEqual(edits.status, .ready)
+    XCTAssertNil(edits.error)
+    XCTAssertNil(edits.pendingSave)
+  }
+
+  func testInterruptedNoteCannotReachAnotherAccountOrReplaceANewerSave() throws {
+    var edits = ReplyCardEdits()
+    edits.status = .ready
+    let note = ReplyCardState(notes: ["stop": "Private"])
+    let old = try XCTUnwrap(edits.enqueue(note))
+    XCTAssertEqual(edits.take(old, sameAccount: true), note)
+    edits.finish(old, nil, sameAccount: false)
+    XCTAssertNil(edits.pendingSave)
+    XCTAssertTrue(edits.draft.notes.isEmpty)
+    edits.status = .ready
+    let other = ReplyCardState(notes: ["stop": "New member"])
+    let writer = try XCTUnwrap(edits.enqueue(other))
+    edits.finish(old, .success(note), sameAccount: false)
+    XCTAssertEqual(edits.take(writer, sameAccount: true), other)
+    edits.finish(writer, .success(other), sameAccount: true)
+    XCTAssertEqual(edits.saved, other)
+  }
+
   func testTodayHeadlinesKeepTheServersPlainWordsAndApprovalSecretsInChat() {
     let approval = TodayEvent(id: "a", botId: "b", kind: "approval", title: "Approval requested", body: "Run secret-token=123", occurredAt: "2026-10-01")
     XCTAssertEqual(EventCopy.headline(approval), "Needs your approval to continue.")

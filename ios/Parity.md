@@ -164,14 +164,11 @@ camera photos are named "Photo HH.MM.SS" rather than the web's "Pasted image".
 Native copy says "Allow it in
 iOS Settings" where the web names the browser.
 
-## Known gaps against the web client
+## Today tasks and approvals
 
-These web features have a server route and no native screen yet. They are not covered by
-the parity rows above, so a claim of full parity excludes them:
-
-| Area            | Web                                                                           | iOS today                                                                                                                                             |
-| --------------- | ----------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Task management | Create, edit, reopen and delete tasks (`POST`, `PATCH`, `DELETE /api/tasks`). | Today lists open tasks, marks one done (`PATCH /api/tasks/:id`) and opens its assistant. Creating, editing, reopening and deleting are not available. |
+Today supports task creation, edits, follow-ups, delivery retries and confirmed deletion.
+Members can page through open and completed tasks. Reopening updates the tracker.
+Asking an assistant to resume also sends the current notes.
 
 Today's pending action confirmations (`GET /api/today`, decided through
 `POST /api/bots/:botId/confirmations/:confirmationId`) are native and share the server's

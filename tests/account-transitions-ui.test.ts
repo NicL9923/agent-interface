@@ -555,6 +555,50 @@ async function elsewhere(record: object) {
   await deliver();
 }
 
+describe("session notes after an account change", () => {
+  const mine = "wildbots:braindump:one:sage";
+  const other = "wildbots:braindump:two:sage";
+  afterEach(() => {
+    sessionStorage.removeItem(mine);
+    sessionStorage.removeItem(other);
+  });
+
+  it.each(["logout", "switch", "renewal", "cookie"] as const)(
+    "clears only the departed member's notes on %s",
+    async (transition) => {
+      signedInAs("one");
+      sessionStorage.setItem(mine, "My draft");
+      sessionStorage.setItem(other, "Another draft");
+      if (transition === "cookie") cookie = "two";
+      const tab = await openTab("/?bot=ranch");
+      if (transition === "logout" || transition === "switch") {
+        cookie = null;
+        sharedStorage.setItem(
+          authEpochKey,
+          JSON.stringify({ id: "gone", at: NOW, signedOut: true, user: "one" }),
+        );
+        if (transition === "switch") {
+          // Both writes land before this tab can process either storage event.
+          cookie = "two";
+          sharedStorage.setItem(authEpochKey, JSON.stringify({ id: "back", at: NOW, user: "two" }));
+        }
+        await deliver("reversed");
+      } else if (transition === "renewal") {
+        await elsewhere({ id: "again", at: NOW, user: "one" });
+      }
+      expect(tab.text()).toContain(
+        cookie === "one"
+          ? "Gate code is 4471"
+          : cookie === "two"
+            ? "Barn door sticks"
+            : "Enter local workspace",
+      );
+      expect(sessionStorage.getItem(mine)).toBe(transition === "renewal" ? "My draft" : null);
+      expect(sessionStorage.getItem(other)).toBe("Another draft");
+    },
+  );
+});
+
 describe("the address after a change", () => {
   it("opens member two's own chat, not the one member one was at, when another tab signs member two in", async () => {
     signedInAs("one");

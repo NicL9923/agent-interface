@@ -366,6 +366,57 @@ struct ReplyContentView: View {
   }
 }
 
+/// One writer drains the latest edits. A reload replaces the writer, so its old
+/// completion cannot erase a new account's draft or end a newer save.
+struct ReplyCardEdits {
+  enum Status { case loading, ready, saving, failed }
+  var saved = ReplyCardState()
+  var draft = ReplyCardState()
+  var pendingSave: ReplyCardState?
+  var status = Status.loading
+  var error: String?
+  var editing: String?
+  private var writer: UUID?
+
+  mutating func enqueue(_ value: ReplyCardState) -> UUID? {
+    guard status != .loading else { return nil }
+    draft = value
+    pendingSave = value
+    guard writer == nil else { return nil }
+    status = .saving
+    error = nil
+    writer = UUID()
+    return writer
+  }
+
+  mutating func take(_ id: UUID, sameAccount: Bool) -> ReplyCardState? {
+    guard writer == id else { return nil }
+    guard sameAccount else { self = ReplyCardEdits(); return nil }
+    defer { pendingSave = nil }
+    return pendingSave
+  }
+
+  mutating func finish(_ id: UUID, _ result: Result<ReplyCardState, Error>?, sameAccount: Bool) {
+    guard writer == id else { return }
+    guard sameAccount else { self = ReplyCardEdits(); return }
+    switch result {
+    case .success(let value)?:
+      saved = value
+      guard pendingSave == nil else { return }
+      draft = value
+      editing = nil
+      status = .ready
+    case .failure(_)?, nil:
+      // Reauthentication can invalidate an in-flight response without returning an error.
+      pendingSave = draft
+      status = .failed
+      if case .failure(let failure)? = result { error = "Changes not saved. " + failure.localizedDescription }
+      else { error = "Couldn’t confirm the save. Try again." }
+    }
+    writer = nil
+  }
+}
+
 struct InteractiveReplyCard: View {
   var card: ReplyCard
   var messageId: String
@@ -374,17 +425,11 @@ struct InteractiveReplyCard: View {
   @Environment(\.transcriptConnected) private var connected
   @Environment(\.draftRevisions) private var revisions
   @Environment(\.colorScheme) private var scheme
-  @State private var saved = ReplyCardState()
-  @State private var draft = ReplyCardState()
-  @State private var pendingSave: ReplyCardState?
-  @State private var status = Status.loading
-  @State private var error: String?
-  @State private var editing: String?
+  @State private var edits = ReplyCardEdits()
   @State private var eventOpen = false
   /// Counts checklist taps, so each plays one selection tick.
   @State private var checks = 0
-  enum Status { case loading, ready, saving, failed }
-  private var busy: Bool { status == .loading || status == .saving || !connected }
+  private var busy: Bool { edits.status == .loading || edits.status == .saving || !connected }
   private var typeLabel: String {
     switch card.type { case "event": "Calendar proposal"; case "itinerary": "Itinerary"; case "email": "Email draft"; case "form": "Questions"; default: "Checklist" }
   }
@@ -393,7 +438,7 @@ struct InteractiveReplyCard: View {
       HStack {
         Text(typeLabel).font(.caption2.weight(.semibold)).textCase(.uppercase).foregroundStyle(.secondary)
         Spacer()
-        if card.type == "checklist" { Text("\(draft.checkedIds.count) / \(card.items?.count ?? 0)").font(.caption).foregroundStyle(.secondary).monospacedDigit() }
+        if card.type == "checklist" { Text("\(edits.draft.checkedIds.count) / \(card.items?.count ?? 0)").font(.caption).foregroundStyle(.secondary).monospacedDigit() }
       }
       Text(card.title).font(.headline)
       if card.type == "event" {
@@ -413,31 +458,31 @@ struct InteractiveReplyCard: View {
           if card.type == "checklist" {
             Button {
               checks += 1
-              var next = draft
+              var next = edits.draft
               if next.checkedIds.contains(item.id) { next.checkedIds.removeAll { $0 == item.id } } else { next.checkedIds.append(item.id) }
               // A failed write leaves a local draft. Keep collecting edits for Retry.
-              if status == .failed { draft = next; pendingSave = next }
+              if edits.status == .failed { edits.draft = next; edits.pendingSave = next }
               else { save(next) }
             } label: {
-              Label(item.text ?? "", systemImage: draft.checkedIds.contains(item.id) ? "checkmark.circle.fill" : "circle")
+              Label(item.text ?? "", systemImage: edits.draft.checkedIds.contains(item.id) ? "checkmark.circle.fill" : "circle")
                 .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).padding(.vertical, 2).contentShape(Rectangle())
-            }.buttonStyle(TactilePressButtonStyle(scale: 0.98, pressedOpacity: 0.8)).accessibilityIdentifier("checklist.\(card.id).\(item.id)").accessibilityValue(draft.checkedIds.contains(item.id) ? "Checked" : "Unchecked").disabled(!connected || status == .loading || (status == .failed && pendingSave == nil))
+            }.buttonStyle(TactilePressButtonStyle(scale: 0.98, pressedOpacity: 0.8)).accessibilityIdentifier("checklist.\(card.id).\(item.id)").accessibilityValue(edits.draft.checkedIds.contains(item.id) ? "Checked" : "Unchecked").disabled(!connected || edits.status == .loading || (edits.status == .failed && edits.pendingSave == nil))
           } else { itineraryItem(item) }
         }
-        if ReplyCards.hasProgress(card: card, state: draft), store != nil {
+        if ReplyCards.hasProgress(card: card, state: edits.draft), store != nil {
           Button {
-            store?.addOutputDraft(ReplyCards.progressText(card: card, state: draft), source: source, announcement: "Added your update to your draft.")
+            store?.addOutputDraft(ReplyCards.progressText(card: card, state: edits.draft), source: source, announcement: "Added your update to your draft.")
           } label: {
             Label("Share update", systemImage: "paperplane")
           }.buttonStyle(.bordered).accessibilityIdentifier("cardShareUpdate.\(card.id)")
         }
         Text("Checks and notes are saved for your account. The assistant's proposal stays in the conversation.").font(.caption).foregroundStyle(.secondary)
-        if status == .saving { ProgressView("Saving…") }
-        if status == .loading && error == nil { ProgressView("Loading saved choices…") }
+        if edits.status == .saving { ProgressView("Saving…") }
+        if edits.status == .loading && edits.error == nil { ProgressView("Loading saved choices…") }
       }
-      if let error {
+      if let error = edits.error {
         ErrorBanner(message: error)
-        if pendingSave != nil { Button("Retry saving") { save(draft) }.buttonStyle(.bordered).disabled(!connected) }
+        if edits.pendingSave != nil { Button("Retry saving") { save(edits.draft) }.buttonStyle(.bordered).disabled(!connected) }
         else { Button("Reload saved state") { Task { await load() } }.buttonStyle(.bordered).disabled(!connected) }
       }
     }.padding(14).background(Palette.raised(scheme), in: RoundedRectangle(cornerRadius: 14))
@@ -446,27 +491,27 @@ struct InteractiveReplyCard: View {
       .sheet(isPresented: $eventOpen) { CalendarProposalEditor(card: card) }
   }
   private func itineraryItem(_ item: ReplyCardItem) -> some View {
-    let note = draft.notes[item.id] ?? ""
+    let note = edits.draft.notes[item.id] ?? ""
     return VStack(alignment: .leading, spacing: 5) {
       if let time = item.time { Text(time).font(.caption.weight(.semibold)).textCase(.uppercase).foregroundStyle(.secondary) }
       Text(item.title ?? "").font(.subheadline.bold())
       if let detail = item.detail { Text(detail).font(.footnote) }
-      if !note.isEmpty && editing != item.id { Text("Your note: \(note)").font(.footnote) }
+      if !note.isEmpty && edits.editing != item.id { Text("Your note: \(note)").font(.footnote) }
       if let url = item.url.flatMap(URL.init(string:)) {
         Link(destination: url) {
           Label("Open details", systemImage: "arrow.up.right.square").font(.caption.weight(.semibold))
             .frame(minHeight: 44).contentShape(Rectangle())
         }
       }
-      if editing == item.id {
-        TextField("Your itinerary note", text: Binding(get: { draft.notes[item.id] ?? "" }, set: { draft.notes[item.id] = String($0.prefix(2000)) }), axis: .vertical)
+      if edits.editing == item.id {
+        TextField("Your itinerary note", text: Binding(get: { edits.draft.notes[item.id] ?? "" }, set: { edits.draft.notes[item.id] = String($0.prefix(2000)) }), axis: .vertical)
           .lineLimit(3...8).textFieldStyle(.roundedBorder).disabled(busy)
         HStack {
-          Button("Save note") { save(draft) }.disabled(busy)
-          Button("Cancel") { draft = saved; pendingSave = nil; status = .ready; error = nil; editing = nil }.disabled(busy)
+          Button("Save note") { save(edits.draft) }.disabled(busy)
+          Button("Cancel") { edits.draft = edits.saved; edits.pendingSave = nil; edits.status = .ready; edits.error = nil; edits.editing = nil }.disabled(busy)
         }.buttonStyle(.bordered)
       } else {
-        Button(note.isEmpty ? "Add note" : "Edit note") { editing = item.id }.buttonStyle(.bordered).disabled(busy || status == .failed)
+        Button(note.isEmpty ? "Add note" : "Edit note") { edits.editing = item.id }.buttonStyle(.bordered).disabled(busy || edits.status == .failed)
       }
     }
   }
@@ -474,33 +519,22 @@ struct InteractiveReplyCard: View {
   private func load() async {
     // Only checklists and itineraries save per-person state on the server.
     guard card.type == "checklist" || card.type == "itinerary", let store, store.api != nil else { return }
-    pendingSave = nil; status = .loading; error = nil
+    edits = ReplyCardEdits()
     switch await store.attempt(current: { source?.isCurrent(store) ?? true }, { (context) -> ReplyCardState in try await context.api.get(path) }) {
-    case .success(let value)?: saved = value; draft = value; status = .ready
-    case .failure(let failure)?: error = failure.localizedDescription; status = .failed
+    case .success(let value)?: edits.saved = value; edits.draft = value; edits.status = .ready
+    case .failure(let failure)?: edits.error = failure.localizedDescription; edits.status = .failed
     case nil: break
     }
   }
   private func save(_ value: ReplyCardState) {
-    guard let store, store.api != nil, connected, status != .loading else { return }
-    draft = value
-    pendingSave = value
-    guard status != .saving else { return }
-    let route = path, scope = store.scope
-    status = .saving; error = nil
+    guard let store, store.api != nil, connected, let scope = store.scope, let id = edits.enqueue(value) else { return }
+    let route = path
     Task {
-      while let next = pendingSave, scope == store.scope {
-        pendingSave = nil
-        switch await store.attempt(current: { source?.isCurrent(store) ?? true }, { (context) -> ReplyCardState in try await context.api.write(route, next, method: "PUT") }) {
-        case .success(let result)?:
-          saved = result
-          if pendingSave == nil { draft = result; status = .ready; editing = nil }
-        case .failure(let failure)?:
-          pendingSave = draft
-          error = "Changes not saved. " + failure.localizedDescription; status = .failed
-          return
-        case nil: return
-        }
+      while let next = edits.take(id, sameAccount: store.scope == scope) {
+        let result = await store.attempt(current: { source?.isCurrent(store) ?? true }, { (context) -> ReplyCardState in
+          try await context.api.write(route, next, method: "PUT")
+        })
+        edits.finish(id, result, sameAccount: store.scope == scope)
       }
     }
   }
