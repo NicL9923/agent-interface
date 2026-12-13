@@ -23,7 +23,7 @@ import XCTest
       // Scaling them would only overflow the circle, but the audit inspects hidden text too.
       case ("home", .dynamicType, "LT", _): return true
       // The system subheadline grows from normal to the largest accessibility size;
-      // testSharedAssistantSummaryScalesWithDynamicType exercises the rendered label.
+      // testHomeSummaryAndTodayHeadingScaleWithDynamicType measures the rendered labels.
       case ("home", .dynamicType, "Shared assistant", _): return true
       // #412: the system toolbar Close. Its accent label on dark glass measures 5.2:1 from the pixels of
       // ios/evidence/issue-412-before-settings-default.png; the audit misreads the translucent material.
@@ -52,9 +52,9 @@ import XCTest
     }
   }
 
-  func testSharedAssistantSummaryScalesWithDynamicType() throws {
+  func testHomeSummaryAndTodayHeadingScaleWithDynamicType() throws {
     continueAfterFailure = false
-    func summaryHeight(_ size: String) throws -> CGFloat {
+    func heights(_ size: String) -> (summary: CGFloat, heading: CGFloat) {
       let app = XCUIApplication()
       app.launchArguments += ["-UIPreferredContentSizeCategoryName", size]
       app.launchEnvironment["AGENT_INTERFACE_UI_FIXTURE"] = "1"
@@ -66,12 +66,26 @@ import XCTest
       XCTAssertTrue(app.buttons["bot.ranch"].waitForExistence(timeout: 15))
       let summary = app.staticTexts["Shared assistant"].firstMatch
       XCTAssertTrue(summary.waitForExistence(timeout: 5))
-      return summary.frame.height
+      let summaryHeight = summary.frame.height
+      app.buttons["openToday"].tapWhenReady()
+      app.buttons["1 recap result"].tapWhenReady()
+      let heading = app.staticTexts["Since you were away"].firstMatch
+      XCTAssertTrue(heading.waitForFrame())
+      heading.waitForStableFrame()
+      let frame = heading.frame
+      XCTAssertTrue(app.frame.contains(frame), "The full recap heading should be on screen at \(size): \(frame)")
+      let evidence = XCTAttachment(screenshot: app.screenshot())
+      evidence.name = "Today recap at \(size)"
+      evidence.lifetime = .keepAlways
+      add(evidence)
+      return (summaryHeight, frame.height)
     }
-    let normal = try summaryHeight("UICTContentSizeCategoryL")
-    let largest = try summaryHeight("UICTContentSizeCategoryAccessibilityXXXL")
-    XCTAssertGreaterThan(normal, 0)
-    XCTAssertGreaterThan(largest, normal, "The shared assistant summary must grow with Dynamic Type")
+    let normal = heights("UICTContentSizeCategoryL")
+    let largest = heights("UICTContentSizeCategoryAccessibilityXXXL")
+    XCTAssertGreaterThan(normal.summary, 0)
+    XCTAssertGreaterThan(largest.summary, normal.summary, "The shared assistant summary must grow with Dynamic Type")
+    XCTAssertGreaterThan(normal.heading, 0)
+    XCTAssertGreaterThan(largest.heading, normal.heading * 1.5, "The recap heading must grow with Dynamic Type")
   }
 
   func testLargeTextAccessibility() throws {

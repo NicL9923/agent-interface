@@ -142,12 +142,15 @@ struct TodaySummary: View {
   }
 
   @ViewBuilder private func count(_ number: Int, _ label: String, _ destination: TodayAgenda.Destination?) -> some View {
-    let content = VStack(spacing: 2) {
-      Text("\(number)").font(.headline).monospacedDigit()
+    // When each count already has its own row, keep its number beside its wrapping label.
+    let stacked = typeSize.isAccessibilitySize
+    let layout = stacked ? AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 10)) : AnyLayout(VStackLayout(spacing: 2))
+    let content = layout {
+      Text("\(number)").font(.headline).monospacedDigit().layoutPriority(1)
         .foregroundStyle(number == 0 ? Palette.muted : Palette.accent)
       Text(label).font(.caption.weight(.medium)).foregroundStyle(Palette.muted)
-        .fixedSize(horizontal: false, vertical: true)
-    }.frame(maxWidth: .infinity, minHeight: 44)
+        .lineLimit(nil).fixedSize(horizontal: false, vertical: true)
+    }.frame(maxWidth: .infinity, minHeight: 44, alignment: stacked ? .leading : .center)
     if number > 0, let destination {
       Button {
         scroll.scrollTo(destination, anchor: .top)
