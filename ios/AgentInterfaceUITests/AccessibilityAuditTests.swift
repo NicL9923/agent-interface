@@ -74,6 +74,7 @@ import XCTest
       heading.waitForStableFrame()
       let frame = heading.frame
       XCTAssertTrue(app.frame.contains(frame), "The full recap heading should be on screen at \(size): \(frame)")
+      XCTAssertGreaterThanOrEqual(frame.minY, app.navigationBars.firstMatch.frame.maxY)
       let evidence = XCTAttachment(screenshot: app.screenshot())
       evidence.name = "Today recap at \(size)"
       evidence.lifetime = .keepAlways
@@ -85,7 +86,7 @@ import XCTest
     XCTAssertGreaterThan(normal.summary, 0)
     XCTAssertGreaterThan(largest.summary, normal.summary, "The shared assistant summary must grow with Dynamic Type")
     XCTAssertGreaterThan(normal.heading, 0)
-    XCTAssertGreaterThan(largest.heading, normal.heading * 1.5, "The recap heading must grow with Dynamic Type")
+    XCTAssertGreaterThan(largest.heading, normal.heading * 2.5, "The recap heading must grow beyond a two-line wrap")
   }
 
   func testLargeTextAccessibility() throws {

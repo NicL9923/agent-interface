@@ -238,6 +238,17 @@ struct TodayView: View {
             .listRowBackground(Palette.raised(scheme))
         }
         Section {
+          // A section ID scrolls to its first row, leaving a tall supplementary
+          // header behind the navigation bar. Make the heading itself the target.
+          VStack(alignment: .leading, spacing: 4) {
+            sectionTitle("Since you were away")
+            Text("Since \(When.format(value.since, inline: true))")
+              .font(.caption).foregroundStyle(Palette.muted)
+              .lineLimit(nil).fixedSize(horizontal: false, vertical: true)
+          }
+          .accessibilityElement(children: .contain)
+          .listRowSeparator(.hidden)
+          .id(TodayAgenda.Destination.results)
           if value.events.isEmpty && !value.hasMore {
             Text(agenda.caughtUp && value.unavailableBots.isEmpty ? "You're caught up. New results will appear here." : "No new recap results.")
               .font(.subheadline).foregroundStyle(Palette.muted)
@@ -259,12 +270,7 @@ struct TodayView: View {
               if markingCaughtUp { ProgressView().controlSize(.small).accessibilityLabel("Marking caught up") }
             }
           }
-        } header: {
-          VStack(alignment: .leading, spacing: 4) {
-            sectionTitle("Since you were away")
-            Text("Since \(When.format(value.since, inline: true))").font(.caption).textCase(nil).foregroundStyle(Palette.muted)
-          }
-        }.listRowBackground(Color.clear).id(TodayAgenda.Destination.results)
+        }.listRowBackground(Color.clear)
         let working = agenda.working
         if !working.isEmpty || !(value.upcoming ?? []).isEmpty {
           Section {
