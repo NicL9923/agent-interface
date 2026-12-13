@@ -6,8 +6,8 @@ are locked in `pnpm-lock.yaml`. Node and Bun pins live in [`.node-version`](../.
 
 ## Runtime and stack choices
 
-- **Node and Bun:** `.node-version` pins the tested Node 24 LTS release; `package.json` allows
-  Node 24.22.2+ and 26.13.0+ (excluding odd majors). Production runs as a bundled Bun server
+- **Node and Bun:** `.node-version` pins the tested Node 26 LTS release; `package.json` requires
+  Node 26.13.0+ (`^26.13.0`). Production runs as a bundled Bun server
   (`pnpm run build:server:bun`) on the exact Bun version in `.bun-version`.
 - **Database:** SQLite runs through Node's and Bun's built-in SQLite bindings, with no
   third-party native SQLite driver.

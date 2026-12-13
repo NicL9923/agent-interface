@@ -1,5 +1,14 @@
 import { matchCombo, shortcuts } from "./shortcuts";
-import { lazy, memo, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  lazy,
+  memo,
+  Suspense,
+  useEffect,
+  useInsertionEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import type { RefCallback, RefObject } from "react";
 import type { ActivityState, Bootstrap, Bot, FileRef, Message } from "../shared/types";
 import { Avatar } from "../components/Avatar";
@@ -30,7 +39,7 @@ import type { SentEcho } from "./sent-echo";
 import { CHECKING_CONNECTION, type useConversation } from "./use-conversation";
 import { useStableCallback } from "./use-stable-callback";
 import { useTurnRetry } from "./use-turn-retry";
-import { emptyReplyKeys, replyKeys } from "./reply-keys";
+import { useReplyKeys } from "./reply-keys";
 import { AttentionList } from "./AttentionList";
 import { ActionConfirmationCard } from "../components/ActionConfirmationCard";
 import { botCapability } from "./harness";
@@ -218,25 +227,30 @@ export const Conversation = memo(function Conversation({
     captured: boolean;
     anchor: UnreadAnchor | null;
   }>({ botId, captured: false, anchor: null });
-  const activeAnchor = visitAnchor.botId === botId ? visitAnchor.anchor : null;
-  useEffect(() => {
-    if (visitAnchor.botId !== botId) {
-      setVisitAnchor({ botId, captured: false, anchor: null });
-      return;
-    }
-    if (!visitAnchor.captured && canonical?.botId === botId) {
-      setVisitAnchor({
-        botId,
-        captured: true,
-        anchor: captureUnreadAnchor(canonical.messages, canonical.readPosition, readThroughAt),
-      });
-    }
-  }, [botId, canonical, readThroughAt, visitAnchor.botId, visitAnchor.captured]);
-  useEffect(() => {
-    if (echo && visitAnchor.botId === botId && visitAnchor.anchor) {
-      setVisitAnchor({ botId, captured: true, anchor: null });
-    }
-  }, [echo, botId, visitAnchor.botId, visitAnchor.anchor]);
+  if (visitAnchor.botId !== botId) {
+    setVisitAnchor(
+      canonical?.botId === botId
+        ? {
+            botId,
+            captured: true,
+            anchor: echo
+              ? null
+              : captureUnreadAnchor(canonical.messages, canonical.readPosition, readThroughAt),
+          }
+        : { botId, captured: false, anchor: null },
+    );
+  } else if (echo && visitAnchor.anchor) {
+    setVisitAnchor({ botId, captured: true, anchor: null });
+  } else if (!visitAnchor.captured && canonical?.botId === botId) {
+    setVisitAnchor({
+      botId,
+      captured: true,
+      anchor: echo
+        ? null
+        : captureUnreadAnchor(canonical.messages, canonical.readPosition, readThroughAt),
+    });
+  }
+  const activeAnchor = visitAnchor.botId === botId && !echo ? visitAnchor.anchor : null;
   const dividers = useMemo(
     () =>
       planTurnDividers(
@@ -250,16 +264,6 @@ export const Conversation = memo(function Conversation({
   const openFile = useStableCallback((fileId?: string) => setArtifactFocus({ fileId }));
   const jumpToArtifactMessage = useStableCallback((messageId: string) => {
     history.openMessage(messageId);
-  });
-  const attachArtifactToDraft = useStableCallback((file: FileRef) => {
-    const left = onDraft("", [file]);
-    if (left === false) return announce("Your message is still sending. Attach once it has gone.");
-    announce(
-      left
-        ? `Couldn't attach ${file.name}: a message can carry only ${MAX_ATTACHMENTS} files.`
-        : `Attached ${file.name} to your message.`,
-    );
-    requestAnimationFrame(() => document.getElementById("message")?.focus());
   });
   // Routine runs sit among the turns by time. See src/shared/routine-runs.ts for the rules.
   const hiddenRoutines = useMemo(
@@ -305,6 +309,16 @@ export const Conversation = memo(function Conversation({
   const announce = useStableCallback((text: string) =>
     setNotice((previous) => ({ id: (previous?.id ?? 0) + 1, text })),
   );
+  const attachArtifactToDraft = useStableCallback((file: FileRef) => {
+    const left = onDraft("", [file]);
+    if (left === false) return announce("Your message is still sending. Attach once it has gone.");
+    announce(
+      left
+        ? `Couldn't attach ${file.name}: a message can carry only ${MAX_ATTACHMENTS} files.`
+        : `Attached ${file.name} to your message.`,
+    );
+    requestAnimationFrame(() => document.getElementById("message")?.focus());
+  });
   const focusComposerEnd = () => {
     // The composer is outside the transcript; its field takes the caret at the end.
     requestAnimationFrame(() => {
@@ -394,13 +408,15 @@ export const Conversation = memo(function Conversation({
         : undefined,
     [canonical, botId, regenBlocked],
   );
-  const [regenerating, setRegenerating] = useState(false);
+  const [regeneratingBotId, setRegeneratingBotId] = useState<string | null>(null);
+  const regenerating = regeneratingBotId === botId;
   const regenInFlight = useRef(false);
   const botRef = useRef(botId);
-  botRef.current = botId;
+  useInsertionEffect(() => {
+    botRef.current = botId;
+  });
   useEffect(() => {
     regenInFlight.current = false;
-    setRegenerating(false);
   }, [botId]);
   const regenerate = useStableCallback((replyId: string) => {
     if (
@@ -414,7 +430,7 @@ export const Conversation = memo(function Conversation({
     const forBot = botId;
     const promptMessage = regenTarget.prompt;
     regenInFlight.current = true;
-    setRegenerating(true);
+    setRegeneratingBotId(forBot);
     setError("");
     void (async () => {
       try {
@@ -443,8 +459,8 @@ export const Conversation = memo(function Conversation({
       } finally {
         if (botRef.current === forBot) {
           regenInFlight.current = false;
-          setRegenerating(false);
         }
+        setRegeneratingBotId((current) => (current === forBot ? null : current));
       }
     })();
   });
@@ -501,10 +517,16 @@ export const Conversation = memo(function Conversation({
   });
   // Find in chat takes Cmd/Ctrl+F while a conversation is on screen. Covered by a dialog or the
   // phone's assistant list, the browser's own find stays.
-  const [finding, setFinding] = useState(false);
+  const [findingBotId, setFindingBotId] = useState<string | null>(null);
+  if (findingBotId !== null && findingBotId !== botId) {
+    setFindingBotId(null);
+  }
+  const finding = findingBotId === botId;
   const findReturn = useRef<HTMLElement | null>(null);
+  useEffect(() => {
+    findReturn.current = null;
+  }, [botId]);
   const findable = !!selected && !!conversation;
-  useEffect(() => setFinding(false), [botId]);
   useEffect(() => {
     if (!findable) return;
     const open = (event: KeyboardEvent) => {
@@ -516,7 +538,7 @@ export const Conversation = memo(function Conversation({
       if (field) return field.select();
       findReturn.current =
         document.activeElement instanceof HTMLElement ? document.activeElement : null;
-      setFinding(true);
+      setFindingBotId(botId);
     };
     // Assistant details and the palette ask for find in chat by event, once this chat is on screen.
     const requested = (event: Event) => {
@@ -525,7 +547,7 @@ export const Conversation = memo(function Conversation({
       if (field) return field.select();
       findReturn.current =
         document.activeElement instanceof HTMLElement ? document.activeElement : null;
-      setFinding(true);
+      setFindingBotId(botId);
     };
     const openArtifacts = (event: Event) => {
       const detail = (event as CustomEvent<{ botId?: string }>).detail;
@@ -546,7 +568,7 @@ export const Conversation = memo(function Conversation({
     [boot.bots, botId],
   );
   const closeFind = useStableCallback(() => {
-    setFinding(false);
+    setFindingBotId(null);
     const back = findReturn.current;
     findReturn.current = null;
     (back?.isConnected ? back : scroll.current)?.focus({ preventScroll: true });
@@ -1106,11 +1128,7 @@ const TurnView = memo(function TurnView({
   // Each row is keyed by its own identity. A streamed reply's saved copy takes the live row's key
   // when the hand-off is unambiguous (see replyKeys), so React keeps the row's node, with any
   // selection in it, instead of building the reply again.
-  const handoff = useRef(emptyReplyKeys());
-  const { key: rowKey, record } = replyKeys(handoff.current, block.messages);
-  useLayoutEffect(() => {
-    handoff.current = record;
-  });
+  const rowKey = useReplyKeys(block.messages);
   const positions = new Map(ordered.map((message, index) => [message.id, index]));
   const consecutive = (earlier: Message, later: Message) =>
     positions.get(later.id) === positions.get(earlier.id)! + 1;

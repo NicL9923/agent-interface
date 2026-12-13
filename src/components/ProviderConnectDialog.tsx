@@ -163,13 +163,13 @@ export function ProviderConnectDialog({
   const [label, setLabel] = useState("");
   const [apiKey, setApiKey] = useState("");
   const [envVar, setEnvVar] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const [copyStatus, setCopyStatus] = useState("");
   const flowStorageKey = providerFlowStorageKey(userId, existingAccount?.id ?? harness);
   const [flow, setFlow] = useState<ProviderLoginFlow | undefined>(() =>
     readStoredFlow(flowStorageKey),
   );
+  const [busy, setBusy] = useState(() => Boolean(existingAccount && !flow));
+  const [error, setError] = useState("");
+  const [copyStatus, setCopyStatus] = useState("");
   const [retrySignIn, setRetrySignIn] = useState(0);
   const [pendingAccount, setPendingAccount] = useState<ProviderAccount | undefined>(
     existingAccount,
@@ -197,10 +197,16 @@ export function ProviderConnectDialog({
     setPendingAccount(existingAccount);
   };
 
-  useEffect(() => {
-    const controller = new AbortController();
+  const loadKey = `${initialHarness ?? ""}|${existingAccount?.id ?? ""}|${userId ?? ""}`;
+  const [prevLoadKey, setPrevLoadKey] = useState(loadKey);
+  if (loadKey !== prevLoadKey) {
+    setPrevLoadKey(loadKey);
     setLoading(true);
     setError("");
+  }
+
+  useEffect(() => {
+    const controller = new AbortController();
     void request("GET /provider-accounts", { signal: controller.signal })
       .then((result) => {
         if (controller.signal.aborted) return;
@@ -232,25 +238,35 @@ export function ProviderConnectDialog({
   const options = buildMethodOptions(method, harness, canManageHousehold);
   const selectedOption = options.find((item) => item.kind === methodKey) ?? options[0];
 
-  useEffect(() => {
-    if (loading || !selectedOption) return;
-    if (!methodKey || !options.some((item) => item.kind === methodKey)) {
-      setMethodKey(selectedOption.kind);
-      setLabel(defaultLabelFor(harness, selectedOption));
+  const defaultsKey = `${loading}|${harness}|${method?.hostLoginDetected ?? ""}|${method?.defaultEnvVar ?? ""}`;
+  const [prevDefaultsKey, setPrevDefaultsKey] = useState("");
+  if (defaultsKey !== prevDefaultsKey) {
+    setPrevDefaultsKey(defaultsKey);
+    if (!loading && selectedOption) {
+      if (!methodKey || !options.some((item) => item.kind === methodKey)) {
+        setMethodKey(selectedOption.kind);
+        setLabel(defaultLabelFor(harness, selectedOption));
+      }
+      if (selectedOption.kind === "host_env" && !envVar.trim() && method?.defaultEnvVar) {
+        setEnvVar(method.defaultEnvVar);
+      }
     }
-    if (selectedOption.kind === "host_env" && !envVar.trim() && method?.defaultEnvVar) {
-      setEnvVar(method.defaultEnvVar);
-    }
-    // Reset defaults when harness or loaded methods change.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [loading, harness, method?.hostLoginDetected, method?.defaultEnvVar]);
+  }
 
   // If re-signing into an existing cli_login account, start its sign-in flow immediately.
+  const autoSignInKey = existingAccount && !flow ? `${existingAccount.id}|${retrySignIn}` : "";
+  const [prevAutoSignInKey, setPrevAutoSignInKey] = useState(autoSignInKey);
+  if (autoSignInKey !== prevAutoSignInKey) {
+    setPrevAutoSignInKey(autoSignInKey);
+    if (autoSignInKey) {
+      setBusy(true);
+      setError("");
+    }
+  }
+
   useEffect(() => {
     if (!existingAccount || flow) return;
     const controller = new AbortController();
-    setBusy(true);
-    setError("");
     void request("POST /provider-accounts/:id/sign-in", {
       params: { id: existingAccount.id },
       signal: controller.signal,

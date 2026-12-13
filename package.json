@@ -62,10 +62,10 @@
     "husky": "9.1.7",
     "jsdom": "31.0.0",
     "lint-staged": "17.6.0",
-    "oxfmt": "0.77.0",
-    "oxlint": "1.94.0",
+    "oxfmt": "0.82.0",
+    "oxlint": "1.97.0",
     "tailwindcss": "4.3.5",
-    "tsrs": "0.25.0-ts7.1.0-beta",
+    "tsrs": "7.1.0-rc.4",
     "tsx": "4.23.15",
     "typescript": "7.0.2",
     "vite": "8.3.8",
@@ -88,7 +88,7 @@
     ]
   },
   "engines": {
-    "node": "^24.22.2 || ^26.13.0"
+    "node": "^26.13.0"
   },
   "packageManager": "pnpm@11.16.0"
 }

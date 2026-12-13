@@ -249,13 +249,12 @@ type NotificationSettings = NonNullable<Preferences["notifications"]>;
  */
 export type PreferencesPatch = {
   [K in Exclude<keyof Preferences, RoutedPreference>]?: K extends "notifications"
-    ?
-        | {
-            [N in keyof NotificationSettings]?: N extends "quietStart" | "quietEnd"
-              ? NotificationSettings[N] | null
-              : NotificationSettings[N];
-          }
-        | null
+    ? | {
+          [N in keyof NotificationSettings]?: N extends "quietStart" | "quietEnd"
+            ? NotificationSettings[N] | null
+            : NotificationSettings[N];
+        }
+      | null
     : K extends ClearablePreference
       ? Preferences[K] | null
       : Preferences[K];

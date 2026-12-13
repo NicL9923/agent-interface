@@ -467,7 +467,7 @@ describe("typed route requests", () => {
 });
 
 // Compiled with the suite. Invalid calls must stay compile errors as routes evolve.
-function checkFeatureRouteTypes() {
+function _checkFeatureRouteTypes() {
   const memory: Promise<import("../src/shared/experience").ProfileMemory> = request(
     "GET /bots/:id/memory",
     { params: { id: "ranch" } },
@@ -478,4 +478,3 @@ function checkFeatureRouteTypes() {
   // @ts-expect-error A routine saved item needs its native output locator.
   void request("POST /saved", { body: { kind: "routine", botId: "ranch", title: "Output" } });
 }
-void checkFeatureRouteTypes;

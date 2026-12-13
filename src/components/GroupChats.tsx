@@ -1,4 +1,13 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useInsertionEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { ApiError, openManagedStream, request } from "../client-api";
 import { insertMention, matchMembers, mentionAt } from "../app/mentions";
 import { useAction } from "../app/use-action";
@@ -80,32 +89,40 @@ export function groupEventFiles(payload: Record<string, unknown>): FileRef[] {
   return files;
 }
 
-/**
- * One group chat, open in the main pane. Home lists the rooms and creates them; this shows the
- * room chosen there: its messages, thread replies, approvals and stop control, and the composer.
- * `onChanged` tells home to refresh its preview when the room gets a message.
- */
-export function GroupRoomView({
-  bootstrap,
-  roomId,
-  canSend,
-  reason,
-  onChanged,
-  onArchived,
-}: {
+interface GroupRoomViewProps {
   bootstrap: Bootstrap;
   roomId: string;
   canSend: boolean;
   reason?: string;
   onChanged: () => void;
   onArchived?: () => void;
-}) {
+}
+
+/**
+ * One group chat, open in the main pane. Home lists the rooms and creates them; this shows the
+ * room chosen there: its messages, thread replies, approvals and stop control, and the composer.
+ * `onChanged` tells home to refresh its preview when the room gets a message.
+ */
+export function GroupRoomView(props: GroupRoomViewProps) {
+  const key = groupSendKey(props.bootstrap.user.id, props.roomId);
+  return <GroupRoomViewInner key={key} {...props} />;
+}
+
+function GroupRoomViewInner({
+  bootstrap,
+  roomId,
+  canSend,
+  reason,
+  onChanged,
+  onArchived,
+}: GroupRoomViewProps) {
+  const key = groupSendKey(bootstrap.user.id, roomId);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const bubbles = bootstrap.preferences.chatStyle !== "classic";
   const [events, setEvents] = useState<GroupEvent[]>([]);
   const [more, setMore] = useState(false);
-  const [draft, setDraft] = useState("");
-  const [pending, setPending] = useState<PendingMessage | null>(null);
+  const [draft, setDraft] = useState(() => saved<string>(`${key}:draft`) || "");
+  const [pending, setPending] = useState<PendingMessage | null>(() => saved<PendingMessage>(key));
   const [threadId, setThreadId] = useState("");
   const [replyToId, setReplyToId] = useState("");
   const [filterThreadId, setFilterThreadId] = useState("");
@@ -132,11 +149,12 @@ export function GroupRoomView({
   const [gone, setGone] = useState(false);
   const action = useAction();
   const { busy, error, setError } = action;
-  const key = groupSendKey(bootstrap.user.id, roomId);
   const scope = useRef(key);
-  scope.current = key;
   const changed = useRef(onChanged);
-  changed.current = onChanged;
+  useInsertionEffect(() => {
+    scope.current = key;
+    changed.current = onChanged;
+  });
   // The room log is read from a cursor, so each check adds only newer events to what is shown.
   const cursor = useRef(0);
   const announce = useCallback(
@@ -211,7 +229,9 @@ export function GroupRoomView({
   const state = room.data?.state ?? null;
   // While a room is open, its stream asks the server to watch it, and a `group` notice names new events.
   const reloadRoom = useRef(room.reload);
-  reloadRoom.current = room.reload;
+  useInsertionEffect(() => {
+    reloadRoom.current = room.reload;
+  });
   useEffect(() => {
     if (!roomId) return;
     // Notices that arrive while the room loads share one more load after it, instead of each
@@ -301,29 +321,6 @@ export function GroupRoomView({
     field.current.setSelectionRange(caret.current, caret.current);
     caret.current = null;
   }, [draft]);
-  useEffect(() => {
-    cursor.current = 0;
-    scrollLatest.current = false;
-    pendingJumpId.current = null;
-    setEvents([]);
-    setMore(false);
-    setError("");
-    setThreadId("");
-    setReplyToId("");
-    setFilterThreadId("");
-    setAtLatest(true);
-    setUnseen(0);
-    setCopiedId(null);
-    setFoundEventId(null);
-    setFinding(false);
-    setFindQuery("");
-    setFindSelectedId(null);
-    setGone(false);
-    setNotice("");
-    setSettingsOpen(false);
-    setDraft(saved<string>(`${key}:draft`) || "");
-    setPending(saved<PendingMessage>(key));
-  }, [roomId, key, setError]);
   const send = () => {
     const input = pending || {
       requestId: crypto.randomUUID(),
@@ -606,15 +603,18 @@ export function GroupRoomView({
     : -1;
   const findIndex = findChosenIndex >= 0 ? findChosenIndex : findMatches.length - 1;
   const currentFindMatch = findMatches[findIndex];
+  if (finding && currentFindMatch && findChosenIndex < 0) {
+    setFindSelectedId(currentFindMatch.event_id);
+  }
   useEffect(() => {
-    if (finding && currentFindMatch && findChosenIndex < 0) {
-      setFindSelectedId(currentFindMatch.event_id);
-    }
-  }, [finding, currentFindMatch, findChosenIndex]);
-  useEffect(() => {
-    if (finding && currentFindMatch && findNeedle) {
-      jumpToEvent(currentFindMatch.event_id, true);
-    }
+    if (!finding || !currentFindMatch || !findNeedle) return;
+    const controller = new AbortController();
+    queueMicrotask(() => {
+      if (!controller.signal.aborted) jumpToEvent(currentFindMatch.event_id, true);
+    });
+    return () => {
+      controller.abort();
+    };
   }, [finding, currentFindMatch, findNeedle, jumpToEvent]);
   useEffect(() => {
     const registry = highlights(),

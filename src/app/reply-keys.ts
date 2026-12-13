@@ -1,3 +1,4 @@
+import { useLayoutEffect, useRef } from "react";
 import type { Message } from "../shared/types";
 
 /**
@@ -74,4 +75,14 @@ export function replyKeys(
           : (handed.get(message.id) ?? message.id),
     record: { shown: [...ids], live: live && { key: liveKey, text: live.text }, handed, lives },
   };
+}
+
+/** Keeps per-turn live-to-saved key handoff state across commits without triggering extra renders. */
+export function useReplyKeys(rows: Message[]): (message: Message) => string {
+  const handoff = useRef(emptyReplyKeys());
+  const { key, record } = replyKeys(handoff.current, rows);
+  useLayoutEffect(() => {
+    handoff.current = record;
+  });
+  return key;
 }

@@ -1,4 +1,11 @@
-import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from "react";
+import {
+  forwardRef,
+  useEffect,
+  useImperativeHandle,
+  useInsertionEffect,
+  useRef,
+  useState,
+} from "react";
 import type { ComponentProps, RefObject } from "react";
 import { OverlayContainerContext } from "../../lib/overlay-container";
 import { cn } from "../../lib/utils";
@@ -85,7 +92,9 @@ export const Dialog = forwardRef<HTMLDialogElement, DialogProps>(function Dialog
   const [element, setElement] = useState<HTMLDialogElement | null>(null);
   const previous = useRef<HTMLElement | null>(null);
   const options = useRef({ initialFocus, fallbackFocus });
-  options.current = { initialFocus, fallbackFocus };
+  useInsertionEffect(() => {
+    options.current = { initialFocus, fallbackFocus };
+  });
   useImperativeHandle(ref, () => element!, [element]);
 
   function restoreFocus(dialog: HTMLDialogElement) {
