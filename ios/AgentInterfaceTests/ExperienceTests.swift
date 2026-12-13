@@ -8,6 +8,34 @@ private func experienceServer() -> FakeServer {
   }
 }
 final class ExperienceTests: XCTestCase {
+  func testAccountChangeBeforeCardWriteDropsTheQueuedNote() throws {
+    var edits = ReplyCardEdits()
+    edits.status = .ready
+    let writer = try XCTUnwrap(edits.enqueue(ReplyCardState(notes: ["stop": "Private"])))
+    XCTAssertNil(edits.take(writer, sameAccount: false))
+    XCTAssertNil(edits.pendingSave)
+    XCTAssertTrue(edits.draft.notes.isEmpty)
+    XCTAssertEqual(edits.status, .loading)
+  }
+
+  func testChecklistKeepsSavingNewerEditsAfterTheFirstWriteSucceeds() throws {
+    var edits = ReplyCardEdits()
+    edits.status = .ready
+    let first = ReplyCardState(checkedIds: ["milk"])
+    let latest = ReplyCardState(checkedIds: ["milk", "eggs"])
+    let writer = try XCTUnwrap(edits.enqueue(first))
+    XCTAssertEqual(edits.take(writer, sameAccount: true), first)
+    XCTAssertNil(edits.enqueue(latest))
+    edits.finish(writer, .success(first), sameAccount: true)
+    XCTAssertEqual(edits.status, .saving)
+    XCTAssertEqual(edits.draft, latest)
+    XCTAssertEqual(edits.take(writer, sameAccount: true), latest)
+    edits.finish(writer, .success(latest), sameAccount: true)
+    XCTAssertEqual(edits.saved, latest)
+    XCTAssertEqual(edits.status, .ready)
+    XCTAssertNil(edits.take(writer, sameAccount: true))
+  }
+
   func testInterruptedSaveRetriesTheLatestEditsForTheSameMember() throws {
     var edits = ReplyCardEdits()
     edits.status = .ready
