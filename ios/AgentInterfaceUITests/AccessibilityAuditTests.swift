@@ -39,6 +39,11 @@ import XCTest
            ("settings", .textClipped, "Chat style", _),
            ("settings", .dynamicType, "Bubbles", _),
            ("settings", .textClipped, "Bubbles", _): return true
+      // iOS 27 flags this system headline even when it grows from one line to two.
+      // testHomeSummaryAndTodayHeadingScaleWithDynamicType checks its rendered growth
+      // and visibility after scrolling. Keep clipping and all other audits active.
+      case ("today", .dynamicType, "Since you were away", _):
+        return ProcessInfo.processInfo.operatingSystemVersion.majorVersion == 27
       // #412: Today heading and notice scaling remain under investigation.
       case ("today", .dynamicType, "Today", _),
            ("today", .dynamicType, "Your assistants, at a glance", _),
