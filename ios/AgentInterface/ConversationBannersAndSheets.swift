@@ -93,14 +93,18 @@ extension ConversationView {
         AvatarView(avatar: bot.avatar ?? AvatarConfig(), state: headerState == .blocked ? .idle : headerState, size: 32, name: bot.name, botId: bot.id)
         VStack(alignment: .leading, spacing: 1) {
           Text(bot.name).font(.subheadline.weight(.semibold)).foregroundStyle(.primary).lineLimit(1)
-          Text(bot.chatAudience).font(.caption2).foregroundStyle(.secondary).lineLimit(1).layoutPriority(1)
+          if chatTextSize <= .xLarge {
+            Text(bot.chatAudience).font(.caption2.weight(.medium)).foregroundStyle(Color.primary).lineLimit(1).layoutPriority(1)
+          }
         }
       }.frame(maxWidth: 220, minHeight: 44).contentShape(Rectangle())
       // The bar does not grow with text, so the name stops at a size the bar can hold.
       .dynamicTypeSize(...DynamicTypeSize.xLarge)
     }.buttonStyle(.plain)
       .zoomSource(id: "profile-\(bot.id)", in: profileZoom)
-      .accessibilityElement(children: .ignore).accessibilityLabel(bot.name).accessibilityValue(bot.chatAudience).accessibilityAddTraits(.isButton)
+      .accessibilityElement(children: .ignore).accessibilityLabel(bot.name)
+      .accessibilityValue(chatTextSize <= .xLarge ? bot.chatAudience : "")
+      .accessibilityAddTraits(.isButton)
       .accessibilityHint("Shows find, pin, artifacts and settings").accessibilityIdentifier("botProfile")
   }
 
@@ -593,5 +597,6 @@ enum FindMatches {
 
 
 extension Bot {
-  var chatAudience: String { !shared && ownerId?.isEmpty == false ? "Only you" : "Household" }
+  var hasPrivateAudience: Bool { !shared && ownerId?.isEmpty == false }
+  var chatAudience: String { hasPrivateAudience ? "Only you" : "Household" }
 }
