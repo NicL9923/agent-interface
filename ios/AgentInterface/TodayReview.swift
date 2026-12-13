@@ -112,8 +112,14 @@ struct TodaySummary: View {
         HStack(alignment: .top, spacing: 8) { counts }
       }
       if agenda.decisionCount == 0 && agenda.due.isEmpty {
-        Label(checkedAll ? "All clear" : "No requests in checked assistants", systemImage: "checkmark")
-          .font(.subheadline.weight(.medium)).foregroundStyle(Palette.accent)
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+          Image(systemName: "checkmark").accessibilityHidden(true)
+          Text(checkedAll ? "All clear" : "No requests in checked assistants")
+            .lineLimit(nil)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .font(.subheadline.weight(.medium)).foregroundStyle(Palette.accent)
       }
     }
   }
