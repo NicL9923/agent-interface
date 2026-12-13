@@ -279,7 +279,7 @@ it("keeps disconnected assistants named and opens their conversation to reconnec
   });
   const onOpen = vi.fn();
   await render(createElement(TodayPanel, { bootstrap, onOpen }));
-  expect(container.querySelector(".today-summary")?.textContent).toContain("1 need you");
+  expect(container.querySelector(".today-summary")?.textContent).toContain("1 decision");
   const row = container.querySelector<HTMLButtonElement>(".today-attention-list .today-row")!;
   expect(row.querySelector("strong")?.textContent).toContain("Open it to reconnect");
   expect(row.textContent).toContain("Ranch · Disconnected");

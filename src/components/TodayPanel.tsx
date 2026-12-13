@@ -1,5 +1,5 @@
 import { routeUrl } from "../shared/api";
-import { useEffect, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 import { pollWhileVisible, request } from "../client-api";
 import { useAction } from "../app/use-action";
 import { useResource } from "../app/use-resource";
@@ -20,7 +20,7 @@ import { mainBot } from "../shared/main-assistant";
 import { eventCalendarFile, eventGoogleCalendarUrl } from "../shared/reply-cards";
 import { TASK_STATUS_LABELS, type NativeTask, type UpdateTaskInput } from "../shared/tasks";
 import type { Bootstrap, Bot } from "../shared/types";
-import type { TodayItem, TodayLearningProposal } from "../shared/experience";
+import type { TodayItem, TodayLearningProposal, TodayReadyDraft } from "../shared/experience";
 
 const TODAY_SECTION_CLASS =
   "today-section mt-7 [&>h3]:mb-3 [&_h3]:m-0 [&_h3]:text-xs [&_h3]:leading-[1.5] [&_h3]:font-[650] [&_h3]:tracking-[0.07em] [&_h3]:text-muted-text [&_h3]:uppercase [&_h3>span]:ml-1 [&_h3>span]:tabular-nums";
@@ -29,7 +29,7 @@ const TODAY_HEADING_CLASS =
 const TODAY_ROW_CLASS =
   "today-row flex min-h-[72px] w-full items-center gap-3 rounded-[10px] border-0 px-3 py-3.5 text-left phone:px-2 [&>.icon]:text-muted-text [&_small]:mt-1 [&_small]:block [&_small]:text-[0.8125rem] [&_small]:leading-[1.5] [&_small]:text-muted-text [&_small]:[overflow-wrap:anywhere] [&_strong]:block [&_strong]:text-[0.9375rem] [&_strong]:leading-[1.5] [&_strong]:font-semibold [&_strong]:[overflow-wrap:anywhere]";
 const TODAY_TRIAGE_CARD_CLASS =
-  "today-triage-card grid gap-2 rounded-2xl border border-line bg-raised px-4 py-3.5";
+  "today-triage-card grid min-w-0 gap-2 rounded-2xl border border-line bg-raised px-4 py-3.5 [overflow-wrap:anywhere] [&_button]:inline-flex [&_button]:min-h-9 [&_button]:items-center [&_button]:gap-1.5 [&_button]:px-3 [&_button]:py-2 [&_button]:text-sm phone:[&_button]:min-h-[44px]";
 const TODAY_TRIAGE_TOP_CLASS =
   "today-triage-top flex items-center justify-between gap-2 text-[0.8125rem] text-muted-text";
 const TODAY_PILL_CLASS =
@@ -157,72 +157,177 @@ function LearningProposalCard({
   );
 }
 
+function draftKey(entry: TodayReadyDraft) {
+  return JSON.stringify([entry.botId, entry.messageId, entry.card.id]);
+}
+
+function ReviewCard({
+  entry,
+  onReviewed,
+  onOpen,
+}: {
+  entry: TodayReadyDraft;
+  onReviewed: () => void;
+  onOpen: () => void;
+}) {
+  const { botId, messageId, card } = entry;
+  const review = useAction();
+  return (
+    <article className={TODAY_TRIAGE_CARD_CLASS} aria-label={card.title}>
+      <div className={TODAY_TRIAGE_TOP_CLASS}>
+        <span className={TODAY_PILL_CLASS}>
+          {card.type === "email" ? "Email draft" : "Calendar proposal"}
+        </span>
+        <small>
+          {entry.botName}
+          {entry.createdAt && (
+            <>
+              {" "}
+              · <When value={entry.createdAt} inline />
+            </>
+          )}
+        </small>
+      </div>
+      <strong>{card.title}</strong>
+      {card.type === "email" ? (
+        <div className="grid min-w-0 gap-2 text-sm [&_.actions]:my-1 [&_.actions]:gap-2 [&_.button-link]:px-3 [&_.button-link]:py-2">
+          <EmailDraftCard card={card} previous={entry.previous} />
+        </div>
+      ) : (
+        <>
+          <p className="m-0 text-sm">
+            <When value={card.start} relative={false} />
+            {card.end && (
+              <>
+                {" "}
+                to <When value={card.end} from={card.start} relative={false} />
+              </>
+            )}
+            {card.location && ` · ${card.location}`}
+          </p>
+          {card.description && <p className={TODAY_PREVIEW_CLASS}>{card.description}</p>}
+          <div className="flex flex-wrap items-center gap-2">
+            <a
+              className="primary inline-flex min-h-10 items-center gap-1.5 rounded-[10px] px-3 py-2 text-sm no-underline"
+              href={eventGoogleCalendarUrl(card)}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              <Icon name="today" size={16} /> Open in Calendar
+            </a>
+            <Button onClick={() => downloadIcs(card.title, eventCalendarFile(card))}>
+              <Icon name="download" size={16} /> Download ICS
+            </Button>
+          </div>
+          <small className="muted">Save the event in your calendar to add it.</small>
+        </>
+      )}
+      <div className="mt-1 flex flex-wrap items-center justify-between gap-2 border-t border-line pt-3">
+        <Button className="border-transparent text-brand" onClick={onOpen}>
+          Open source
+        </Button>
+        <Button
+          title="Remove from Today without sending or scheduling anything"
+          disabled={review.busy}
+          onClick={() =>
+            void review.run(
+              async () => {
+                const receipt = await request("PUT /today/reviewed", {
+                  body: { botId, messageId, cardId: card.id },
+                });
+                if (!receipt?.ok) throw new Error("Could not mark this item reviewed. Try again.");
+              },
+              { onSuccess: onReviewed },
+            )
+          }
+        >
+          <Icon name="check" size={16} /> {review.busy ? "Saving…" : "Mark reviewed"}
+        </Button>
+      </div>
+      {review.error && <FormMessage tone="error">{review.error}</FormMessage>}
+    </article>
+  );
+}
+
+// A datetime-local input takes a wall time. Use the offset on the chosen day, including DST.
+function localTime(date: Date) {
+  if (!Number.isFinite(date.getTime())) return "";
+  return new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
+}
+
 function TaskCard({
   task,
   userId,
+  due = false,
   onDone,
   onOpen,
-  onError,
 }: {
   task: NativeTask;
   userId: string;
-  onDone: () => void;
+  due?: boolean;
+  onDone: (saved?: NativeTask) => Promise<void>;
   onOpen: (botId: string, messageId?: string) => void;
-  onError: (message: string) => void;
 }) {
-  const [busy, setBusy] = useState(false);
-  const [askingChanges, setAskingChanges] = useState(false);
-  const [editing, setEditing] = useState(false);
+  const { busy, error, run, setError } = useAction();
+  const [form, setForm] = useState<"edit" | "reply" | "followUp" | null>(null);
+  const [followUp, setFollowUp] = useState("");
+  const localDate = new Date(followUp);
+  const validTime = !!followUp && localTime(localDate) === followUp;
   const [editTitle, setEditTitle] = useState(task.title);
   const [editNotes, setEditNotes] = useState(task.notes);
   const [feedback, setFeedback] = useState("");
 
   // Today refreshes while the form is open. Save against the version the person started editing.
   const [editRevision, setEditRevision] = useState(task.revision);
-  const changedWhileEditing = (editing || askingChanges) && editRevision !== task.revision;
+  const changedWhileEditing = !!form && editRevision !== task.revision;
   const deliveryPending = task.delivery && task.delivery !== "accepted";
 
-  async function update(patch: Omit<UpdateTaskInput, "revision">) {
-    if (busy) return;
-    setBusy(true);
-    onError("");
-    try {
-      await request("PATCH /tasks/:id", {
-        params: { id: task.id },
-        body: { ...patch, revision: editing || askingChanges ? editRevision : task.revision },
-      });
-      setAskingChanges(false);
-      setEditing(false);
-      setFeedback("");
-    } catch (err) {
-      onError(err instanceof Error ? err.message : "Could not update task.");
-    } finally {
-      onDone();
-      setBusy(false);
-    }
+  function openForm(next: typeof form) {
+    setError("");
+    setEditRevision(task.revision);
+    setForm(next);
   }
 
-  async function remove() {
-    if (busy) return;
-    setBusy(true);
-    onError("");
-    try {
-      await request("DELETE /tasks/:id", {
-        params: { id: task.id },
-        query: { revision: task.revision },
-      });
-    } catch (err) {
-      onError(err instanceof Error ? err.message : "Could not delete task.");
-    } finally {
-      onDone();
-      setBusy(false);
-    }
+  function update(patch: Omit<UpdateTaskInput, "revision">) {
+    if (changedWhileEditing) return;
+    void run(async () => {
+      let saved: NativeTask | undefined;
+      try {
+        const result = await request("PATCH /tasks/:id", {
+          params: { id: task.id },
+          body: { ...patch, revision: form ? editRevision : task.revision },
+        });
+        saved = result.task;
+        setForm(null);
+        setFeedback("");
+      } finally {
+        await onDone(saved);
+      }
+    });
+  }
+
+  function remove() {
+    void run(async () => {
+      try {
+        await request("DELETE /tasks/:id", {
+          params: { id: task.id },
+          query: { revision: task.revision },
+        });
+      } finally {
+        await onDone();
+      }
+    });
   }
 
   const canReply = task.status === "ready_for_review" || task.status === "needs_input";
 
   return (
-    <article className={`${TODAY_TRIAGE_CARD_CLASS} today-task-card status-${task.status}`}>
+    <article
+      id={`today-task-${task.id}`}
+      aria-label={task.title}
+      tabIndex={-1}
+      className={`${TODAY_TRIAGE_CARD_CLASS} today-task-card mb-2.5 scroll-mt-4 status-${task.status}${due ? " border-l-4 border-l-attention" : ""}`}
+    >
       <div className={TODAY_TRIAGE_TOP_CLASS}>
         <span
           className={`${TODAY_PILL_CLASS} status-${task.status}${task.status === "needs_input" ? " bg-[color-mix(in_srgb,var(--attention)_16%,transparent)] text-attention" : ""}`}
@@ -237,18 +342,19 @@ function TaskCard({
           {task.botName || task.botId} · <When value={task.updatedAt} inline />
         </small>
       </div>
+      {error && <FormMessage tone="error">{error}</FormMessage>}
       {changedWhileEditing && (
         <p role="alert">
           This task changed. Copy your edits, then cancel to see the latest version.
         </p>
       )}
-      {editing ? (
+      {form === "edit" ? (
         <form
           className="today-triage-controls grid gap-2"
           onSubmit={(event) => {
             event.preventDefault();
             if (!editTitle.trim() || changedWhileEditing) return;
-            void update({ title: editTitle.trim(), notes: editNotes });
+            update({ title: editTitle.trim(), notes: editNotes });
           }}
         >
           <Input
@@ -280,7 +386,7 @@ function TaskCard({
               onClick={() => {
                 setEditTitle(task.title);
                 setEditNotes(task.notes);
-                setEditing(false);
+                openForm(null);
               }}
             >
               Cancel
@@ -290,11 +396,63 @@ function TaskCard({
       ) : (
         <>
           <strong>{task.title}</strong>
+          {task.followUpAt && task.status !== "done" && (
+            <p
+              className={`m-0 flex flex-wrap items-center gap-1.5 text-sm font-medium ${due ? "text-attention" : "text-muted-text"}`}
+            >
+              <Icon name="bell" size={15} />
+              {due ? "Follow-up due" : "Follow up"}{" "}
+              <When value={task.followUpAt} relative={false} inline />
+            </p>
+          )}
           {task.summary && <p className={TODAY_SUMMARY_TEXT_CLASS}>{task.summary}</p>}
           {task.notes && (
             <p className={`${TODAY_SUMMARY_TEXT_CLASS} muted preserve-lines`}>{task.notes}</p>
           )}
-          {askingChanges && (
+          {form === "followUp" && (
+            <form
+              className="grid min-w-0 gap-2"
+              onSubmit={(event) => {
+                event.preventDefault();
+                if (validTime) update({ followUpAt: localDate.toISOString() });
+              }}
+            >
+              <label className="grid min-w-0 gap-1 text-sm">
+                Follow-up date and time (local)
+                <Input
+                  type="datetime-local"
+                  required
+                  disabled={busy}
+                  value={followUp}
+                  onChange={(event) => setFollowUp(event.target.value)}
+                />
+              </label>
+              {followUp && !validTime && (
+                <FormMessage tone="error">Choose a valid time in your time zone.</FormMessage>
+              )}
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  type="submit"
+                  className="primary"
+                  disabled={busy || changedWhileEditing || !validTime}
+                >
+                  Save follow-up
+                </Button>
+                {task.followUpAt && (
+                  <Button
+                    disabled={busy || changedWhileEditing}
+                    onClick={() => update({ followUpAt: null })}
+                  >
+                    Clear follow-up
+                  </Button>
+                )}
+                <Button disabled={busy} onClick={() => openForm(null)}>
+                  Cancel
+                </Button>
+              </div>
+            </form>
+          )}
+          {form === "reply" && (
             <div className="today-triage-controls grid gap-2">
               <Input
                 placeholder={
@@ -310,7 +468,7 @@ function TaskCard({
                   className="primary"
                   disabled={busy || changedWhileEditing || !feedback.trim()}
                   onClick={() =>
-                    void update({
+                    update({
                       status: "working",
                       feedback: feedback.trim(),
                       notify: true,
@@ -322,7 +480,7 @@ function TaskCard({
                 <Button
                   disabled={busy}
                   onClick={() => {
-                    setAskingChanges(false);
+                    openForm(null);
                     setFeedback("");
                   }}
                 >
@@ -331,38 +489,45 @@ function TaskCard({
               </div>
             </div>
           )}
-          {!askingChanges && (
+          {!form && (
             <div className="today-triage-buttons flex flex-wrap items-center gap-2">
               {deliveryPending &&
                 (task.deliverySender === userId ? (
-                  <Button disabled={busy} onClick={() => void update({ retryDelivery: true })}>
+                  <Button disabled={busy} onClick={() => update({ retryDelivery: true })}>
                     Retry delivery
                   </Button>
                 ) : (
                   <span>Only the sender can retry delivery.</span>
                 ))}
               {task.status === "done" ? (
-                <Button disabled={busy} onClick={() => void update({ reopen: true })}>
+                <Button disabled={busy} onClick={() => update({ reopen: true })}>
                   Reopen
                 </Button>
               ) : (
                 <Button
                   className={task.status === "ready_for_review" ? "primary" : undefined}
                   disabled={busy}
-                  onClick={() => void update({ status: "done" })}
+                  onClick={() => update({ status: "done" })}
                 >
                   <Icon name="check" size={15} /> Mark done
                 </Button>
               )}
               {canReply && !deliveryPending && (
+                <Button disabled={busy} onClick={() => openForm("reply")}>
+                  {task.status === "needs_input" ? "Reply" : "Request changes"}
+                </Button>
+              )}
+              {task.status !== "done" && !deliveryPending && (
                 <Button
                   disabled={busy}
                   onClick={() => {
-                    setEditRevision(task.revision);
-                    setAskingChanges(true);
+                    const date = task.followUpAt ? new Date(task.followUpAt) : new Date();
+                    if (!task.followUpAt) date.setDate(date.getDate() + 1);
+                    setFollowUp(localTime(date));
+                    openForm("followUp");
                   }}
                 >
-                  {task.status === "needs_input" ? "Reply" : "Request changes"}
+                  <Icon name="bell" size={15} /> {task.followUpAt ? "Reschedule" : "Follow up"}
                 </Button>
               )}
               <Button
@@ -377,14 +542,13 @@ function TaskCard({
                   onClick={() => {
                     setEditTitle(task.title);
                     setEditNotes(task.notes);
-                    setEditRevision(task.revision);
-                    setEditing(true);
+                    openForm("edit");
                   }}
                 >
                   Edit
                 </Button>
               )}
-              <Button disabled={busy} onClick={() => void remove()}>
+              <Button disabled={busy} onClick={remove}>
                 Delete
               </Button>
             </div>
@@ -392,6 +556,73 @@ function TaskCard({
         </>
       )}
     </article>
+  );
+}
+
+function useTaskAgenda(tasks: NativeTask[], checkedAt: string) {
+  const [lastDeadline, setLastDeadline] = useState(0);
+  const now = Math.max(lastDeadline, checkedAt ? Date.parse(checkedAt) : 0);
+  const due: NativeTask[] = [];
+  const needsDecision: NativeTask[] = [];
+  const remaining: NativeTask[] = [];
+  let nextDeadline = Infinity;
+  let taskDecisions = 0;
+  const isDecision = (task: NativeTask) =>
+    task.status === "ready_for_review" ||
+    task.status === "needs_input" ||
+    (task.delivery && task.delivery !== "accepted");
+  for (const task of tasks) {
+    const decision = isDecision(task);
+    if (decision) taskDecisions++;
+    const deadline = task.followUpAt ? Date.parse(task.followUpAt) : Infinity;
+    if (deadline <= now) due.push(task);
+    else {
+      if (deadline < nextDeadline) nextDeadline = deadline;
+      (decision ? needsDecision : remaining).push(task);
+    }
+  }
+  due.sort((a, b) => Date.parse(a.followUpAt!) - Date.parse(b.followUpAt!));
+  // A deadline can pass between polls, or while an unchanged overview is cached.
+  useEffect(() => {
+    if (!Number.isFinite(nextDeadline)) return;
+    const delay = nextDeadline - now;
+    if (delay > 2_147_483_647) return; // A later poll will bring it within setTimeout's range.
+    const timeout = setTimeout(() => setLastDeadline(nextDeadline), delay);
+    return () => clearTimeout(timeout);
+  }, [nextDeadline, now]);
+  const firstTask = due.find(isDecision) ?? needsDecision[0];
+  return { due, needsDecision, remaining, taskDecisions, firstTask };
+}
+
+function SummaryCount({
+  count,
+  label,
+  target,
+  icon,
+}: {
+  count: number;
+  label: string;
+  target: string;
+  icon: "hand" | "bell" | "check";
+}) {
+  return (
+    <Button
+      className="grid min-w-0 content-start gap-1 rounded-none border-0 px-4 py-3 text-left text-[0.8125rem] leading-snug text-muted-text disabled:cursor-default disabled:opacity-100 phone:px-2 phone:text-xs"
+      disabled={!count}
+      onClick={() => {
+        const destination = document.getElementById(target);
+        destination?.focus({ preventScroll: true });
+        destination?.scrollIntoView?.({ block: "start" });
+      }}
+    >
+      <strong
+        className={`flex items-center gap-2 text-xl font-semibold tabular-nums ${count ? (icon === "bell" ? "text-attention" : "text-brand") : "text-muted-text"}`}
+      >
+        <Icon name={icon} size={17} />
+        {count}
+      </strong>{" "}
+      <span>{label}</span>
+    </Button>
   );
 }
 
@@ -446,7 +677,7 @@ export function TodayPanel({
   const items = overview?.items || [];
   const confirmations = overview?.confirmations || [];
   const learningProposals = overview?.learningProposals || [];
-  const tasks = overview?.tasks || [];
+  const tasks = overview?.tasks?.filter((task) => task.status !== "done") ?? [];
   const readyDrafts = overview?.readyDrafts || [];
   const morningBrief = overview?.morningBrief;
   const main = mainBot(bootstrap.preferences, bootstrap.bots);
@@ -456,14 +687,17 @@ export function TodayPanel({
       item.attention.length ||
       ["blocked", "interrupted", "failed"].includes(item.activity.state),
   );
-  const actionableTasks = tasks.filter(
-    (task) =>
-      task.status === "ready_for_review" ||
-      task.status === "needs_input" ||
-      (task.delivery && task.delivery !== "accepted"),
+  const attentionCount = attention.length + confirmations.length + learningProposals.length;
+  const { due, needsDecision, remaining, taskDecisions, firstTask } = useTaskAgenda(
+    tasks,
+    checkedAt,
   );
-  const totalNeedsYou =
-    attention.length + confirmations.length + learningProposals.length + actionableTasks.length;
+  const decisions = attentionCount + readyDrafts.length + taskDecisions;
+  const firstDecision = firstTask
+    ? `today-task-${firstTask.id}`
+    : attentionCount
+      ? "today-attention-title"
+      : "today-drafts-title";
   const active = items.filter(
     (item) => !item.error && ["thinking", "working", "waiting"].includes(item.activity.state),
   );
@@ -498,6 +732,57 @@ export function TodayPanel({
     return pollWhileVisible(() => void reload(), TODAY_RECHECK_MS);
   }, [waiting, reload]);
 
+  function refreshTasks(saved?: NativeTask) {
+    // Keep the acknowledged revision usable even if the subsequent overview fails.
+    if (saved) {
+      today.setData(
+        (current) =>
+          current && {
+            ...current,
+            tasks: current.tasks?.map((item) =>
+              item.id === saved.id && item.revision <= saved.revision ? saved : item,
+            ),
+          },
+      );
+    }
+    return reload();
+  }
+
+  // One flat list of keyed cards preserves the editor and its opening revision
+  // when a task moves between groups during a refresh.
+  const taskRows = (group: NativeTask[], title?: string) =>
+    group.map((task, index) => (
+      <Fragment key={`task-${task.id}`}>
+        {title && index === 0 && (
+          <div className={TODAY_SECTION_CLASS}>
+            <h3>
+              {title} <span>{group.length}</span>
+            </h3>
+          </div>
+        )}
+        <TaskCard
+          userId={bootstrap.user.id}
+          task={task}
+          due={group === due}
+          onDone={refreshTasks}
+          onOpen={openAt}
+        />
+      </Fragment>
+    ));
+
+  function reviewed(entry: TodayReadyDraft) {
+    // Drop any poll started before this receipt. Keep other cards and newer revisions.
+    const key = draftKey(entry);
+    today.setData(
+      (current) =>
+        current && {
+          ...current,
+          readyDrafts: current.readyDrafts?.filter((item) => draftKey(item) !== key),
+        },
+    );
+    void reload();
+  }
+
   async function submitNewTask(event: React.FormEvent) {
     event.preventDefault();
     const target = taskBotId || bootstrap.bots[0]?.id;
@@ -527,9 +812,9 @@ export function TodayPanel({
   return (
     <div className="today-panel min-h-0 flex-1 overflow-y-auto px-8 pt-6 pb-12 phone:px-4 phone:pt-5 phone:pb-9">
       <div className="today-content mx-auto w-full max-w-[720px]">
-        <div className="today-status mb-5 flex items-center justify-between gap-3 phone:mb-4 [&>button]:inline-flex [&>button]:min-h-9 [&>button]:shrink-0 [&>button]:items-center [&>button]:gap-1.5 [&>button]:px-2.5 [&>button]:py-[7px] [&>button]:text-[0.8125rem] phone:[&>button]:min-h-[44px]">
+        <div className="today-status mb-5 flex flex-wrap items-center justify-between gap-3 phone:mb-4 phone:gap-1 [&>button]:inline-flex [&>button]:min-h-9 [&>button]:shrink-0 [&>button]:items-center [&>button]:gap-1.5 [&>button]:px-2.5 [&>button]:py-[7px] [&>button]:text-[0.8125rem] phone:[&>button]:min-h-[44px]">
           <p
-            className="muted today-timestamp m-0 leading-[1.5]"
+            className="muted today-timestamp m-0 text-[0.8125rem] leading-[1.5]"
             role={overview ? undefined : "status"}
             title="Updates every 30 seconds"
           >
@@ -567,36 +852,262 @@ export function TodayPanel({
         )}
         {overview && (
           <>
-            <div
-              className="today-summary mb-7 flex flex-wrap items-center gap-x-5 gap-y-2 text-[0.8125rem] leading-[1.5] text-muted-text phone:mb-6 phone:gap-x-4 [&_strong]:font-[650] [&_strong]:text-ink [&_strong]:tabular-nums"
-              role="group"
-              aria-label="Household activity"
-            >
-              {!totalNeedsYou && (
-                <span className="today-clear inline-flex items-center gap-1.5 font-semibold text-brand">
-                  <Icon name="check" size={18} />
-                  {overview.unavailableBots.length
-                    ? "No requests in checked assistants"
-                    : "All clear"}
-                </span>
-              )}
-              {!!totalNeedsYou && (
-                <span>
-                  <strong>{totalNeedsYou}</strong> need you
-                </span>
-              )}
-              <span>
-                <strong>{working.length}</strong> at work
-              </span>
-              {!!tasks.length && (
-                <span>
-                  <strong>{tasks.length}</strong> open tasks
-                </span>
-              )}
-              <span>
-                <strong>{completed.length}</strong> finished
-              </span>
+            <div className="today-summary mb-5" role="group" aria-label="Household activity">
+              <div className="grid grid-cols-3 divide-x divide-line rounded-2xl border border-line bg-raised p-1">
+                <SummaryCount
+                  icon="hand"
+                  count={decisions}
+                  label={decisions === 1 ? "decision" : "decisions"}
+                  target={firstDecision}
+                />
+                <SummaryCount
+                  icon="bell"
+                  count={due.length}
+                  label={due.length === 1 ? "follow-up due" : "follow-ups due"}
+                  target={`today-task-${due[0]?.id}`}
+                />
+                <SummaryCount
+                  icon="check"
+                  count={completed.length}
+                  label="completed"
+                  target="today-recap-title"
+                />
+              </div>
+              <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 px-1 text-[0.8125rem] text-muted-text tabular-nums">
+                {!today.error && !decisions && !due.length && (
+                  <span className="today-clear inline-flex items-center gap-1.5 font-semibold text-brand">
+                    <Icon name="check" size={16} />
+                    {overview.unavailableBots.length
+                      ? "No requests in checked assistants"
+                      : "All clear"}
+                  </span>
+                )}
+                <span>{working.length} at work</span>
+                {!!tasks.length && (
+                  <span>
+                    {tasks.length} open {tasks.length === 1 ? "task" : "tasks"}
+                  </span>
+                )}
+              </div>
             </div>
+
+            {[
+              ...taskRows(due, "Follow-ups due"),
+              ...taskRows(needsDecision, "Tasks needing you"),
+              <Fragment key="other-decisions">
+                {!!attentionCount && (
+                  <section
+                    className={`${TODAY_SECTION_CLASS} today-attention`}
+                    aria-labelledby="today-attention-title"
+                  >
+                    <h3 id="today-attention-title" tabIndex={-1} className="scroll-mt-4">
+                      Needs your attention <span>{attentionCount}</span>
+                    </h3>
+                    {confirmations.length > 0 && (
+                      <div className="today-triage-stack mb-3 grid gap-2.5">
+                        {confirmations.map((item) => (
+                          <ActionConfirmationCard
+                            key={item.id}
+                            item={item}
+                            showBotName
+                            onDone={() => void today.reload()}
+                            onOpen={(id) => onOpen(id)}
+                            onError={setTriageError}
+                          />
+                        ))}
+                      </div>
+                    )}
+                    {!!attention.length && (
+                      <div className="today-attention-list rounded-2xl border border-line bg-raised px-[11px] phone:px-[7px] [&_.today-attention-entry+.today-attention-entry_.today-row]:before:absolute [&_.today-attention-entry+.today-attention-entry_.today-row]:before:top-0 [&_.today-attention-entry+.today-attention-entry_.today-row]:before:right-0 [&_.today-attention-entry+.today-attention-entry_.today-row]:before:left-12 [&_.today-attention-entry+.today-attention-entry_.today-row]:before:h-px [&_.today-attention-entry+.today-attention-entry_.today-row]:before:bg-line [&_.today-attention-entry+.today-attention-entry_.today-row]:before:content-['']">
+                        {attention.map((item) => {
+                          const copy = attentionCopy(item);
+                          const clarify = copy.inlineClarify
+                            ? item.attention.find((req) => req.kind === "clarify")
+                            : undefined;
+                          const isExpanded =
+                            clarify && expandedQuestion === `${item.botId}:${clarify.id}`;
+                          return (
+                            <div key={item.botId} className="today-attention-entry">
+                              <button
+                                className={`${TODAY_ROW_CLASS} relative rounded-none px-0 py-4 hover:enabled:bg-[color-mix(in_srgb,var(--accent-soft)_45%,var(--raised))] focus-visible:rounded-[10px] focus-visible:outline-offset-[-3px] phone:gap-3 phone:px-0`}
+                                type="button"
+                                onClick={() =>
+                                  clarify
+                                    ? setExpandedQuestion(
+                                        isExpanded ? null : `${item.botId}:${clarify.id}`,
+                                      )
+                                    : onOpen(item.botId)
+                                }
+                              >
+                                {avatar(item.botId, item.botName)}
+                                <span className="today-row-copy min-w-0 flex-1">
+                                  <strong>{copy.title}</strong>
+                                  <small>
+                                    {item.botName} ·{" "}
+                                    <span
+                                      className={
+                                        copy.failed
+                                          ? "today-reason failed text-danger"
+                                          : "today-reason text-attention"
+                                      }
+                                    >
+                                      {copy.reason}
+                                    </span>
+                                  </small>
+                                </span>
+                                <span className="today-row-action flex-none rounded-full bg-accent-soft px-[9px] py-[5px] text-xs leading-[1.5] font-semibold text-brand">
+                                  {clarify ? (isExpanded ? "Hide" : "Answer inline") : copy.action}
+                                </span>
+                              </button>
+                              {isExpanded && clarify && (
+                                <div className="today-inline-question grid gap-2 px-1 pt-0 pb-3">
+                                  <AttentionCard
+                                    request={clarify}
+                                    botId={item.botId}
+                                    report={(message) => {
+                                      setTriageError(message);
+                                      if (!message) void today.reload();
+                                    }}
+                                  />
+                                  <div className="today-inline-question-footer flex justify-end">
+                                    <Button onClick={() => onOpen(item.botId)}>
+                                      Open {item.botName}
+                                    </Button>
+                                  </div>
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                    {learningProposals.length > 0 && (
+                      <div className="today-triage-stack mb-3 grid gap-2.5">
+                        {learningProposals.map((item) => {
+                          const targetBot = bot(item.botId);
+                          return (
+                            <LearningProposalCard
+                              key={`${item.botId}:${item.revision.id}`}
+                              item={item}
+                              onDone={() => void today.reload()}
+                              onOpenMemory={
+                                targetBot && onOpenBotMemory
+                                  ? () => onOpenBotMemory(targetBot)
+                                  : undefined
+                              }
+                              onError={setTriageError}
+                            />
+                          );
+                        })}
+                      </div>
+                    )}
+                  </section>
+                )}
+
+                {readyDrafts.length > 0 && (
+                  <section className={TODAY_SECTION_CLASS} aria-labelledby="today-drafts-title">
+                    <h3 id="today-drafts-title" tabIndex={-1} className="scroll-mt-4">
+                      Ready to review <span>{readyDrafts.length}</span>
+                    </h3>
+                    <div className="today-triage-stack mb-3 grid gap-2.5">
+                      {readyDrafts.map((entry) => (
+                        <ReviewCard
+                          key={draftKey(entry)}
+                          entry={entry}
+                          onOpen={() => openAt(entry.botId, entry.messageId)}
+                          onReviewed={() => reviewed(entry)}
+                        />
+                      ))}
+                    </div>
+                  </section>
+                )}
+              </Fragment>,
+              (tasks.length > 0 || addingTask || bootstrap.bots.length > 0) && (
+                <div key="tasks" className={TODAY_SECTION_CLASS}>
+                  <div className={TODAY_HEADING_CLASS}>
+                    <h3 id="today-tasks-title">
+                      Tasks {remaining.length > 0 && <span>{remaining.length}</span>}
+                    </h3>
+                    <div className="today-status-actions inline-flex flex-wrap items-center gap-2 [&>button]:inline-flex [&>button]:min-h-9 [&>button]:items-center [&>button]:gap-1.5 [&>button]:px-2.5 [&>button]:py-[7px] [&>button]:text-[0.8125rem]">
+                      <button type="button" onClick={() => setShowCompleted((visible) => !visible)}>
+                        {showCompleted ? "Hide completed" : "Completed"}
+                      </button>
+                      {bootstrap.bots.length > 0 && (
+                        <button type="button" onClick={() => setAddingTask((open) => !open)}>
+                          {addingTask ? "Cancel" : "+ New task"}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  {addingTask && (
+                    <form
+                      className="today-task-form mb-3 grid gap-2 rounded-[14px] border border-line bg-raised px-3.5 py-3"
+                      onSubmit={(event) => void submitNewTask(event)}
+                    >
+                      <Input
+                        placeholder="Task title"
+                        value={taskTitle}
+                        maxLength={200}
+                        onChange={(event) => setTaskTitle(event.target.value)}
+                      />
+                      <div className="today-task-form-row grid items-center gap-2 [grid-template-columns:minmax(120px,180px)_1fr_auto] max-[720px]:grid-cols-1">
+                        <NativeSelect
+                          aria-label="Assign assistant"
+                          value={taskBotId}
+                          onChange={(event) => setTaskBotId(event.target.value)}
+                        >
+                          {bootstrap.bots.map((entry) => (
+                            <option key={entry.id} value={entry.id}>
+                              {entry.name}
+                            </option>
+                          ))}
+                        </NativeSelect>
+                        <Input
+                          placeholder="Notes (optional)"
+                          maxLength={10000}
+                          value={taskNotes}
+                          onChange={(event) => setTaskNotes(event.target.value)}
+                        />
+                        <Button
+                          type="submit"
+                          className="primary"
+                          disabled={creatingTask || !taskTitle.trim()}
+                        >
+                          Add
+                        </Button>
+                      </div>
+                    </form>
+                  )}
+                  {!tasks.length && !addingTask && (
+                    <p className={TODAY_EMPTY_CLASS}>
+                      No open tasks. Assistants add background tasks here for your sign-off.
+                    </p>
+                  )}
+                </div>
+              ),
+              ...taskRows(remaining),
+            ]}
+            {showCompleted && (
+              <div className="today-triage-stack mb-3">
+                {completedTasksResource.error ? (
+                  <p role="alert">{completedTasksResource.error}</p>
+                ) : completedTasksResource.loading && !completedTasks.length ? (
+                  <p role="status">Loading completed tasks…</p>
+                ) : completedTasks.length ? (
+                  completedTasks.map((task) => (
+                    <TaskCard
+                      key={task.id}
+                      userId={bootstrap.user.id}
+                      task={task}
+                      onDone={reload}
+                      onOpen={openAt}
+                    />
+                  ))
+                ) : (
+                  <p className={TODAY_EMPTY_CLASS}>No completed tasks yet.</p>
+                )}
+              </div>
+            )}
 
             {morningBrief && (
               <section
@@ -620,288 +1131,17 @@ export function TodayPanel({
                     </small>
                   </div>
                   <div className="today-brief-body m-0 text-sm leading-[1.55] whitespace-pre-wrap [overflow-wrap:anywhere]">
-                    <MessageMarkdown
-                      text={morningBrief.text}
-                      botId={morningBrief.botId}
-                      messageId={morningBrief.messageId}
-                      userId={bootstrap.user.id}
-                      inlineUi
-                    />
+                    <MessageMarkdown text={morningBrief.text} hideInteractive />
                   </div>
                 </article>
               </section>
             )}
 
-            {!!(attention.length + confirmations.length + learningProposals.length) && (
-              <section
-                className={`${TODAY_SECTION_CLASS} today-attention`}
-                aria-labelledby="today-attention-title"
-              >
-                <h3 id="today-attention-title">
-                  Needs your attention{" "}
-                  <span>{attention.length + confirmations.length + learningProposals.length}</span>
-                </h3>
-                {confirmations.length > 0 && (
-                  <div className="today-triage-stack mb-3 grid gap-2.5">
-                    {confirmations.map((item) => (
-                      <ActionConfirmationCard
-                        key={item.id}
-                        item={item}
-                        showBotName
-                        onDone={() => void today.reload()}
-                        onOpen={(id) => onOpen(id)}
-                        onError={setTriageError}
-                      />
-                    ))}
-                  </div>
-                )}
-                {!!attention.length && (
-                  <div className="today-attention-list rounded-2xl border border-line bg-raised px-[11px] phone:px-[7px] [&_.today-attention-entry+.today-attention-entry_.today-row]:before:absolute [&_.today-attention-entry+.today-attention-entry_.today-row]:before:top-0 [&_.today-attention-entry+.today-attention-entry_.today-row]:before:right-0 [&_.today-attention-entry+.today-attention-entry_.today-row]:before:left-12 [&_.today-attention-entry+.today-attention-entry_.today-row]:before:h-px [&_.today-attention-entry+.today-attention-entry_.today-row]:before:bg-line [&_.today-attention-entry+.today-attention-entry_.today-row]:before:content-['']">
-                    {attention.map((item) => {
-                      const copy = attentionCopy(item);
-                      const clarify = copy.inlineClarify
-                        ? item.attention.find((req) => req.kind === "clarify")
-                        : undefined;
-                      const isExpanded =
-                        clarify && expandedQuestion === `${item.botId}:${clarify.id}`;
-                      return (
-                        <div key={item.botId} className="today-attention-entry">
-                          <button
-                            className={`${TODAY_ROW_CLASS} relative rounded-none px-0 py-4 hover:enabled:bg-[color-mix(in_srgb,var(--accent-soft)_45%,var(--raised))] focus-visible:rounded-[10px] focus-visible:outline-offset-[-3px] phone:gap-3 phone:px-0`}
-                            type="button"
-                            onClick={() =>
-                              clarify
-                                ? setExpandedQuestion(
-                                    isExpanded ? null : `${item.botId}:${clarify.id}`,
-                                  )
-                                : onOpen(item.botId)
-                            }
-                          >
-                            {avatar(item.botId, item.botName)}
-                            <span className="today-row-copy min-w-0 flex-1">
-                              <strong>{copy.title}</strong>
-                              <small>
-                                {item.botName} ·{" "}
-                                <span
-                                  className={
-                                    copy.failed
-                                      ? "today-reason failed text-danger"
-                                      : "today-reason text-attention"
-                                  }
-                                >
-                                  {copy.reason}
-                                </span>
-                              </small>
-                            </span>
-                            <span className="today-row-action flex-none rounded-full bg-accent-soft px-[9px] py-[5px] text-xs leading-[1.5] font-semibold text-brand">
-                              {clarify ? (isExpanded ? "Hide" : "Answer inline") : copy.action}
-                            </span>
-                          </button>
-                          {isExpanded && clarify && (
-                            <div className="today-inline-question grid gap-2 px-1 pt-0 pb-3">
-                              <AttentionCard
-                                request={clarify}
-                                botId={item.botId}
-                                report={(message) => {
-                                  setTriageError(message);
-                                  if (!message) void today.reload();
-                                }}
-                              />
-                              <div className="today-inline-question-footer flex justify-end">
-                                <Button onClick={() => onOpen(item.botId)}>
-                                  Open {item.botName}
-                                </Button>
-                              </div>
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-                {learningProposals.length > 0 && (
-                  <div className="today-triage-stack mb-3 grid gap-2.5">
-                    {learningProposals.map((item) => {
-                      const targetBot = bot(item.botId);
-                      return (
-                        <LearningProposalCard
-                          key={`${item.botId}:${item.revision.id}`}
-                          item={item}
-                          onDone={() => void today.reload()}
-                          onOpenMemory={
-                            targetBot && onOpenBotMemory
-                              ? () => onOpenBotMemory(targetBot)
-                              : undefined
-                          }
-                          onError={setTriageError}
-                        />
-                      );
-                    })}
-                  </div>
-                )}
-              </section>
-            )}
-
-            {(tasks.length > 0 || addingTask || bootstrap.bots.length > 0) && (
-              <section className={TODAY_SECTION_CLASS} aria-labelledby="today-tasks-title">
-                <div className={TODAY_HEADING_CLASS}>
-                  <h3 id="today-tasks-title">
-                    Tasks {tasks.length > 0 && <span>{tasks.length}</span>}
-                  </h3>
-                  <div className="today-status-actions inline-flex flex-wrap items-center gap-2 [&>button]:inline-flex [&>button]:min-h-9 [&>button]:items-center [&>button]:gap-1.5 [&>button]:px-2.5 [&>button]:py-[7px] [&>button]:text-[0.8125rem]">
-                    <button type="button" onClick={() => setShowCompleted((visible) => !visible)}>
-                      {showCompleted ? "Hide completed" : "Completed"}
-                    </button>
-                    {bootstrap.bots.length > 0 && (
-                      <button type="button" onClick={() => setAddingTask((open) => !open)}>
-                        {addingTask ? "Cancel" : "+ New task"}
-                      </button>
-                    )}
-                  </div>
-                </div>
-                {addingTask && (
-                  <form
-                    className="today-task-form mb-3 grid gap-2 rounded-[14px] border border-line bg-raised px-3.5 py-3"
-                    onSubmit={(event) => void submitNewTask(event)}
-                  >
-                    <Input
-                      placeholder="Task title"
-                      value={taskTitle}
-                      maxLength={200}
-                      onChange={(event) => setTaskTitle(event.target.value)}
-                    />
-                    <div className="today-task-form-row grid items-center gap-2 [grid-template-columns:minmax(120px,180px)_1fr_auto] max-[720px]:grid-cols-1">
-                      <NativeSelect
-                        aria-label="Assign assistant"
-                        value={taskBotId}
-                        onChange={(event) => setTaskBotId(event.target.value)}
-                      >
-                        {bootstrap.bots.map((entry) => (
-                          <option key={entry.id} value={entry.id}>
-                            {entry.name}
-                          </option>
-                        ))}
-                      </NativeSelect>
-                      <Input
-                        placeholder="Notes (optional)"
-                        maxLength={10000}
-                        value={taskNotes}
-                        onChange={(event) => setTaskNotes(event.target.value)}
-                      />
-                      <Button
-                        type="submit"
-                        className="primary"
-                        disabled={creatingTask || !taskTitle.trim()}
-                      >
-                        Add
-                      </Button>
-                    </div>
-                  </form>
-                )}
-                {tasks.length > 0 && (
-                  <div className="today-triage-stack mb-3 grid gap-2.5">
-                    {tasks.map((task) => (
-                      <TaskCard
-                        key={task.id}
-                        userId={bootstrap.user.id}
-                        task={task}
-                        onDone={() => void today.reload()}
-                        onOpen={(id, messageId) => openAt(id, messageId)}
-                        onError={setTriageError}
-                      />
-                    ))}
-                  </div>
-                )}
-                {!tasks.length && !addingTask && (
-                  <p className={TODAY_EMPTY_CLASS}>
-                    No open tasks. Assistants add background tasks here for your sign-off.
-                  </p>
-                )}
-                {showCompleted && (
-                  <div className="today-triage-stack mb-3 grid gap-2.5">
-                    {completedTasksResource.error ? (
-                      <p role="alert">{completedTasksResource.error}</p>
-                    ) : completedTasksResource.loading && !completedTasks.length ? (
-                      <p role="status">Loading completed tasks…</p>
-                    ) : completedTasks.length ? (
-                      completedTasks.map((task) => (
-                        <TaskCard
-                          key={task.id}
-                          userId={bootstrap.user.id}
-                          task={task}
-                          onDone={() => void today.reload()}
-                          onOpen={(id, messageId) => openAt(id, messageId)}
-                          onError={setTriageError}
-                        />
-                      ))
-                    ) : (
-                      <p className={TODAY_EMPTY_CLASS}>No completed tasks yet.</p>
-                    )}
-                  </div>
-                )}
-              </section>
-            )}
-
-            {readyDrafts.length > 0 && (
-              <section className={TODAY_SECTION_CLASS} aria-labelledby="today-drafts-title">
-                <h3 id="today-drafts-title">
-                  Ready to review <span>{readyDrafts.length}</span>
-                </h3>
-                <div className="today-triage-stack mb-3 grid gap-2.5">
-                  {readyDrafts.map((entry) => (
-                    <article
-                      className={TODAY_TRIAGE_CARD_CLASS}
-                      key={`${entry.botId}:${entry.messageId}:${entry.card.id}`}
-                    >
-                      <div className={TODAY_TRIAGE_TOP_CLASS}>
-                        <span className={TODAY_PILL_CLASS}>
-                          {entry.card.type === "email" ? "Email draft" : "Calendar event"}
-                        </span>
-                        <small>{entry.botName}</small>
-                      </div>
-                      {entry.card.type === "email" ? (
-                        <EmailDraftCard card={entry.card} />
-                      ) : (
-                        <div className="today-event-draft">
-                          <strong>{entry.card.title}</strong>
-                          <p className="muted">
-                            <When value={entry.card.start} relative={false} inline />
-                            {entry.card.location ? ` · ${entry.card.location}` : ""}
-                          </p>
-                          <div className="today-triage-buttons flex flex-wrap items-center gap-2">
-                            <a
-                              className="button primary"
-                              href={eventGoogleCalendarUrl(entry.card)}
-                              target="_blank"
-                              rel="noreferrer"
-                            >
-                              Open in Calendar
-                            </a>
-                            <Button
-                              onClick={() =>
-                                downloadIcs(
-                                  entry.card.title,
-                                  eventCalendarFile(entry.card as never),
-                                )
-                              }
-                            >
-                              Download ICS
-                            </Button>
-                            <Button onClick={() => openAt(entry.botId, entry.messageId)}>
-                              Open chat
-                            </Button>
-                          </div>
-                        </div>
-                      )}
-                    </article>
-                  ))}
-                </div>
-              </section>
-            )}
-
             <section className={TODAY_SECTION_CLASS} aria-labelledby="today-recap-title">
               <div className={TODAY_HEADING_CLASS}>
-                <h3 id="today-recap-title">Since you were away</h3>
+                <h3 id="today-recap-title" tabIndex={-1} className="scroll-mt-4">
+                  Since you were away
+                </h3>
                 <button type="button" disabled={seen.busy} onClick={() => void caughtUp()}>
                   {overview.hasMore ? "Mark this page caught up" : "Mark caught up"}
                 </button>

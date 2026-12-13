@@ -729,6 +729,13 @@ export interface RuntimeStatus {
   lastConnectedAt?: string;
 }
 
+/** An inflight notice may flag the first nonblank reply text so it can skip the batching delay. */
+export type ConversationListener = (
+  kind?: "inflight" | "urgent",
+  turnVersion?: string,
+  firstText?: boolean,
+) => void;
+
 /** One agent harness behind the app. A refusal the person can act on is a `RuntimeRefusal` (`shared/errors.ts`). */
 export interface Runtime {
   setRoutineEnabled?: (botId: string, routineId: string, enabled: boolean) => Promise<void>;
@@ -800,10 +807,7 @@ export interface Runtime {
   /**
    * An inflight notice patches live state; an omitted kind means refetch. Unsubscribe with the returned function.
    */
-  watch?: (
-    botId: string,
-    changed: (kind?: "inflight" | "urgent", turnVersion?: string) => void,
-  ) => () => void;
+  watch?: (botId: string, changed: ConversationListener) => () => void;
   /** The live reply, built only on what a client's conversation read stored, for `?inflight=1` and `?inflight=2`. */
   inflight?: (botId: string) => Inflight | undefined;
   /**

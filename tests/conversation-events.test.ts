@@ -7,7 +7,15 @@ import { LIVE_TICK_MS, TURN_HOLD_MS, TURN_TICK_MS } from "../src/server/conversa
 import { loadConfig } from "../src/server/config.js";
 import { hash } from "../src/server/auth.js";
 import { LiveTools } from "../src/server/live-tools.js";
-import type { Activity, Bot, Inflight, Message, Runtime, ToolCall } from "../src/shared/types.js";
+import type {
+  Activity,
+  Bot,
+  ConversationListener,
+  Inflight,
+  Message,
+  Runtime,
+  ToolCall,
+} from "../src/shared/types.js";
 const origin = "http://127.0.0.1:3000";
 const apps: { close(): Promise<unknown>; server: { closeAllConnections(): void } }[] = [];
 // Under concurrent load on Node 24, app.close() waited on an accepted socket that had sent no request, which
@@ -36,7 +44,7 @@ async function pass(ms: number) {
 
 // An app contract double whose watched conversations change when a test says so.
 function runtimeDouble() {
-  const watchers = new Map<string, Set<(kind?: "inflight", turnVersion?: string) => void>>();
+  const watchers = new Map<string, Set<ConversationListener>>();
   const rosterWatchers = new Set<() => void>();
   const bots: Bot[] = [
     { id: "shared", name: "Shared", model: "test", shared: true, activity: "idle" },
@@ -93,8 +101,8 @@ function runtimeDouble() {
       for (const changed of rosterWatchers) changed();
     },
     runtime: fixed as Runtime,
-    change: (botId: string, kind?: "inflight", turnVersion?: string) => {
-      for (const changed of watchers.get(botId) ?? []) changed(kind, turnVersion);
+    change: (botId: string, ...args: Parameters<ConversationListener>) => {
+      for (const changed of watchers.get(botId) ?? []) changed(...args);
     },
     watchers,
   };
@@ -545,8 +553,43 @@ describe("conversation change stream", () => {
       await events.close();
     });
 
-    // Turn streams feed the web client's paced reveal, which hides the shorter wait; the iOS app and older
-    // bundles show each update as it lands, so theirs stays as it was.
+    it("delivers first text over pending reasoning immediately, then batches growth from that frame", async () => {
+      const s = await setup();
+      let value = live("");
+      s.runtime.turn = () => ({ ...value, version: "b:1:1", turn: { messages: [], after: null } });
+      s.runtime.inflight = () => value;
+      const url = `${s.base}/api/bots/shared/events?state=1&inflight=`;
+      const events = await stream(url + "3", s.cookie);
+      const legacy = await stream(url + "2", s.cookie);
+      await pass(0);
+      expect(frames(events.text)[0]?.[0]).toBe("turn");
+      expect(frames(legacy.text)[0]?.[0]).toBe("inflight");
+      value = live("", { reasoning: "Thinking" });
+      s.change("shared", "inflight");
+      await pass(5);
+      expect(frames(events.text)).toHaveLength(1);
+      value = live("Hi", { reasoning: "Thinking" });
+      s.change("shared", "inflight", undefined, true);
+      await pass(0);
+      expect(frames(events.text).slice(1)).toMatchObject([
+        ["inflight-delta", { baseTextLength: 0, appendText: "Hi", appendReasoning: "Thinking" }],
+      ]);
+      value = live("Hi there", { reasoning: "Thinking" });
+      s.change("shared", "inflight");
+      await pass(TURN_TICK_MS - 1);
+      expect(frames(events.text)).toHaveLength(2);
+      await pass(1);
+      expect(frames(events.text).slice(2)).toMatchObject([
+        ["inflight-delta", { baseTextLength: 2, appendText: " there" }],
+      ]);
+      expect(frames(legacy.text)).toHaveLength(1);
+      await pass(LIVE_TICK_MS);
+      expect(frames(legacy.text).slice(1)).toMatchObject([
+        ["inflight-delta", { baseTextLength: 0, appendText: "Hi there" }],
+      ]);
+      await Promise.all([events.close(), legacy.close()]);
+    });
+
     it.each([
       ["1", LIVE_TICK_MS],
       ["2", LIVE_TICK_MS],

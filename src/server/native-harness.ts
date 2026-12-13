@@ -242,7 +242,7 @@ export async function composeServerRuntime({
         transcripts: store.transcripts,
         redact: (botId, value) => store.secrets.redactForBot(botId, value),
       }),
-      createTaskMcpTools(store.tasks),
+      createTaskMcpTools(store.tasks, harnessRuntime.taskSourceMessageId),
       createConfirmationMcpTools(store.confirmations),
       createMacMcpTools({ store, relay }),
       createVaultMcpTools({
@@ -275,10 +275,18 @@ export async function composeServerRuntime({
     const mcp = await createWildbotsMcpServer({
       store,
       secrets: store.secrets,
+      onToolDispatch: ({ botId, sessionKey }) => {
+        if (sessionKey) harnessRuntime.recordToolDispatch(botId, sessionKey);
+      },
       onSecretRequest: ({ name, prompt, context }, signal) =>
         harnessRuntime.requestSecret({ botId: context.botId, name, prompt }, signal),
       onMessageBot: ({ source, targetBotId, message }) =>
-        harnessRuntime.deliverBotMessage({ sourceBotId: source.botId, targetBotId, message }),
+        harnessRuntime.deliverBotMessage({
+          sourceBotId: source.botId,
+          sourceSessionKey: source.sessionKey,
+          targetBotId,
+          message,
+        }),
       onArtifactCreated,
       ...(openAiImageKey
         ? {

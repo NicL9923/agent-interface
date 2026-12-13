@@ -12,6 +12,7 @@ import { signedIn } from "./auth.js";
 import { assistantNotFoundError, visibleBots, visibleTo } from "./bot-access.js";
 import { httpError } from "./http-error.js";
 import { id } from "./schemas.js";
+import { followUpAtSchema } from "./store-tasks.js";
 import type { Store } from "./store.js";
 
 export function installTaskRoutes(
@@ -29,8 +30,10 @@ export function installTaskRoutes(
       throw httpError(409, "This assignment is already being delivered.");
     sending.add(input.requestId);
     let delivery: TaskDelivery = "uncertain";
+    let messageId: string | undefined;
     try {
       const receipt = await runtime.submit(input);
+      messageId = receipt.messageId;
       delivery =
         receipt.status === "accepted"
           ? "accepted"
@@ -42,7 +45,7 @@ export function installTaskRoutes(
     } finally {
       sending.delete(input.requestId);
     }
-    const task = store.tasks.settleDelivery(id, revision, delivery);
+    const task = store.tasks.settleDelivery(id, revision, delivery, messageId);
     if (!visibleTo(store, task.botId, userId)) throw assistantNotFoundError();
     return task;
   }
@@ -80,6 +83,7 @@ export function installTaskRoutes(
           title: z.string().trim().min(1).max(TASK_LIMITS.titleMax),
           notes: z.string().trim().max(TASK_LIMITS.notesMax).optional(),
           status: z.enum(BOT_TASK_STATUSES).optional(),
+          followUpAt: followUpAtSchema,
           notify: z.boolean().optional(),
         })
         .strict(),
@@ -95,12 +99,14 @@ export function installTaskRoutes(
           title: body.title,
           notes: body.notes,
           status: body.status,
+          followUpAt: body.followUpAt,
           createdBy: `user:${userId}`,
         });
         if (body.notify) {
           const lines = [
             `[Tracked task created: ${task.title} (id: ${task.id})]`,
             ...(task.notes.trim() ? [`Notes: ${task.notes.trim()}`] : []),
+            ...(task.followUpAt ? [`Follow up at ${task.followUpAt}.`] : []),
             "Please work on this task and update it via `task_update` when you need input or are ready for review.",
           ];
           store.tasks.queueDelivery(task, userId, lines.join("\n"));
@@ -130,6 +136,7 @@ export function installTaskRoutes(
           title: z.string().trim().min(1).max(TASK_LIMITS.titleMax).optional(),
           notes: z.string().trim().max(TASK_LIMITS.notesMax).optional(),
           status: z.enum(TASK_STATUSES).optional(),
+          followUpAt: followUpAtSchema,
           summary: z.string().trim().max(TASK_LIMITS.summaryMax).nullable().optional(),
           feedback: z.string().trim().max(TASK_LIMITS.feedbackMax).optional(),
           notify: z.boolean().optional(),
@@ -161,6 +168,7 @@ export function installTaskRoutes(
               const lines = [
                 `[Tracked task update: ${updated.title} (id: ${updated.id})]`,
                 `Requested changes: ${body.feedback.trim()}`,
+                ...(updated.followUpAt ? [`Follow up at ${updated.followUpAt}.`] : []),
                 "Please address these changes and update the task via `task_update` when ready for review.",
               ];
               store.tasks.queueDelivery(updated, userId, lines.join("\n"));

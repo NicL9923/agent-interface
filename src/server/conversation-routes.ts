@@ -18,6 +18,7 @@ import { messageOrigin } from "../shared/message-origin.js";
 import { isRetryRequestId, retryRequestId } from "../shared/retry-id.js";
 import {
   ACTIVE_ACTIVITY_STATES,
+  type ConversationListener,
   type InflightDelta,
   type RequireCapability,
   type Runtime,
@@ -60,9 +61,8 @@ import { compactToolMessage } from "./tool-preview.js";
  */
 export const LIVE_TICK_MS = 250;
 /**
- * The least time between two live updates on a `?inflight=3` turn stream (used by web and iOS).
- * Tightened to 50 ms to cut streaming latency while keeping coalesced frames bounded; web paces
- * reveal over CATCH_UP_MS (src/components/streaming-reveal.ts).
+ * Time between ordinary growth updates on web and iOS. Structural reads and the first visible
+ * reply text can go sooner.
  */
 export const TURN_TICK_MS = 50;
 /**
@@ -499,7 +499,7 @@ export function installConversationRoutes(
     const holds = turns && !!runtime.turn && !!runtime.followTurns;
     // The server's own turn read has landed, and the next tick answers it.
     let restoredRead = false;
-    const notice = (kind?: "inflight" | "urgent", turnVersion?: string) => {
+    const notice: ConversationListener = (kind, turnVersion, firstText) => {
       if (!optedIn || kind !== "inflight") {
         const hadPendingLive = livePending !== undefined;
         clearTimeout(livePending);
@@ -537,6 +537,12 @@ export function installConversationRoutes(
             hold(turnVersion);
         } else changed();
         return;
+      }
+      if (turns && firstText) {
+        // Replace a pending reasoning tick. Keep the usual drain, privacy and delta checks below.
+        clearTimeout(livePending);
+        livePending = undefined;
+        liveLast = 0;
       }
       livePending ??= setTimeout(
         () => {

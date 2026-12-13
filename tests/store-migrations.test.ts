@@ -255,6 +255,11 @@ describe("rollback to the previous release", () => {
       ["native_routine_single_flight", "native_routine_runs"],
     ]);
     for (const added of current.filter((object) => !known.has(object.name))) {
+      if (added.type === "trigger" && /^today_(insert|update)$/.test(added.name)) {
+        expect(added.tableName).toBe("transcript_messages");
+        expect(added.sql).toContain("INSERT INTO today_pending");
+        continue;
+      }
       if (added.type === "trigger" && /^transcript_fts_(insert|update|delete)$/.test(added.name)) {
         expect(added.tableName).toBe("transcript_messages");
         continue;

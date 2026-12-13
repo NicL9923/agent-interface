@@ -11,7 +11,7 @@ import { ChannelCreateDialog } from "../src/components/ChannelCreateDialog";
 import { BotDetails } from "../src/app/BotDetails";
 import type { TodayOverview } from "../src/shared/experience";
 import { defaultPreferences, type Bootstrap, type Bot } from "../src/shared/types";
-import { button, click, mountRoot, stubImmediateFrames, typeInto } from "./ui-harness";
+import { advance, button, click, mountRoot, stubImmediateFrames, typeInto } from "./ui-harness";
 
 vi.mock("../src/client-api", async (original) =>
   (await import("./helpers/request-mock")).withRequest(
@@ -194,6 +194,292 @@ it("retains draft edits across Today refreshes and retries only the unanswered a
   expect(button("Save").disabled).toBe(true);
   await click("Cancel");
   expect(container.textContent).toContain("Feedback from phone");
+});
+
+const today: TodayOverview = {
+  generatedAt: "2026-11-26T14:00:00Z",
+  since: "2026-11-25T14:00:00Z",
+  frontier: "1",
+  hasMore: false,
+  items: [],
+  events: [],
+  unavailableBots: [],
+};
+const source = { botId: "sage", botName: "Sage", messageId: "brief-1" };
+const email = {
+  type: "email" as const,
+  id: "vet",
+  title: "Vet visit",
+  subject: "Appointment",
+  body: "Meet Friday",
+};
+const proposal = {
+  type: "event" as const,
+  id: "visit",
+  title: "Visit clinic",
+  start: "2026-11-27T14:30:00Z",
+};
+const task = {
+  id: "fence",
+  revision: 4,
+  botId: "sage",
+  title: "Check fence",
+  notes: "",
+  status: "working" as const,
+  summary: null,
+  sourceMessageId: null,
+  createdBy: "one",
+  createdAt: today.since,
+  updatedAt: today.generatedAt,
+  completedAt: null,
+  completedBy: null,
+};
+
+it("reviews individual proposals from the brief, keeping source navigation and external handoff separate", async () => {
+  const cards = [email, proposal];
+  const morningBrief = {
+    ...source,
+    createdAt: today.generatedAt,
+    cards,
+    text:
+      "Your plans for Friday.\n\n~~~agent-ui\n" +
+      JSON.stringify({ version: 1, cards }) +
+      "\n~~~\n\nBring records.\n\n~~~wildbots-html\nunfinished widget",
+  };
+  const event = { ...source, card: proposal };
+  vi.mocked(api).mockResolvedValue({
+    ...today,
+    morningBrief,
+    readyDrafts: [{ ...source, card: email, previous: { ...email, body: "Meet Monday" } }, event],
+  });
+  const onOpenMessage = vi.fn();
+  await render(createElement(TodayPanel, { bootstrap, onOpen: vi.fn(), onOpenMessage }));
+  expect(container.querySelector(".today-summary")?.textContent).toContain("2 decisions");
+  expect(container.textContent).toContain("Your plans for Friday.");
+  expect(container.querySelectorAll('a[href^="mailto:"]')).toHaveLength(1);
+  expect(container.querySelector("ins")?.textContent).toContain("Friday");
+  expect(container.querySelector("del")?.textContent).toContain("Monday");
+  const brief = container.querySelector(".today-brief")!;
+  expect(brief.textContent).toContain("Bring records.");
+  expect(brief.textContent).not.toContain("unfinished widget");
+  expect(brief.textContent).not.toContain("Visit clinic");
+  expect(brief.textContent).not.toContain("Meet Friday");
+  await click("Open source");
+  expect(onOpenMessage).toHaveBeenCalledWith("sage", "brief-1");
+  expect(write).not.toHaveBeenCalled();
+
+  vi.mocked(write).mockResolvedValue({ ok: true });
+  vi.mocked(api).mockResolvedValue({ ...today, morningBrief, readyDrafts: [event] });
+  await click("Mark reviewed");
+  expect(write).toHaveBeenCalledWith(
+    "/today/reviewed",
+    { botId: "sage", messageId: "brief-1", cardId: "vet" },
+    "PUT",
+  );
+  expect(container.querySelector(".today-summary")?.textContent).toContain("1 decision");
+  expect(container.querySelector('a[href^="mailto:"]')).toBeNull();
+  expect(container.textContent).toContain("Visit clinic");
+  await click("Open source");
+  expect(onOpenMessage).toHaveBeenLastCalledWith("sage", "brief-1");
+  vi.mocked(api).mockResolvedValue({ ...today, morningBrief });
+  await click("Mark reviewed");
+  expect(write).toHaveBeenLastCalledWith(
+    "/today/reviewed",
+    { botId: "sage", messageId: "brief-1", cardId: "visit" },
+    "PUT",
+  );
+  expect(container.textContent).not.toContain("Visit clinic");
+  expect(container.textContent).toContain("All clear");
+});
+
+it("guards double review, keeps failures retryable, and accepts a newer draft with the same card ID", async () => {
+  const entry = { ...source, card: email };
+  vi.mocked(api).mockResolvedValue({ ...today, readyDrafts: [entry] });
+  let rejectReview!: (error: Error) => void;
+  vi.mocked(write).mockImplementationOnce(
+    () =>
+      new Promise((_, reject) => {
+        rejectReview = reject;
+      }),
+  );
+  await render(createElement(TodayPanel, { bootstrap, onOpen: vi.fn() }));
+  const review = button("Mark reviewed");
+  await act(async () => {
+    review.click();
+    review.click();
+  });
+  expect(write).toHaveBeenCalledTimes(1);
+  expect(review.disabled).toBe(true);
+  await act(async () => rejectReview(new Error("No connection")));
+  expect(container.querySelector('[role="alert"]')?.textContent).toContain("No connection");
+  vi.mocked(write).mockResolvedValueOnce({ ok: false }).mockResolvedValue({ ok: true });
+  await click("Mark reviewed");
+  expect(container.querySelector('[role="alert"]')?.textContent).toContain("Could not mark");
+  vi.mocked(api).mockResolvedValue({
+    ...today,
+    readyDrafts: [{ ...entry, messageId: "next", card: { ...email, body: "Now Saturday" } }],
+  });
+  await click("Mark reviewed");
+  expect(container.textContent).toContain("Now Saturday");
+  expect(container.textContent).not.toContain("No connection");
+});
+
+it("keeps acknowledged changes if an old poll finishes after the next refresh fails", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date(today.generatedAt));
+  const original = {
+    ...today,
+    tasks: [task],
+    readyDrafts: [
+      { ...source, card: email },
+      { ...source, card: proposal },
+    ],
+  };
+  let finishPoll!: () => void;
+  vi.mocked(api)
+    .mockResolvedValueOnce(original)
+    .mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finishPoll = () => resolve(original);
+        }),
+    )
+    .mockRejectedValue(new Error("Refresh failed"));
+  await render(createElement(TodayPanel, { bootstrap, onOpen: vi.fn() }));
+  await advance(30_000);
+  vi.mocked(write).mockResolvedValueOnce({ ok: true });
+  await click("Mark reviewed");
+  await act(async () => finishPoll());
+  expect(container.querySelector('[role="alert"]')?.textContent).toContain("Refresh failed");
+  expect(container.textContent).not.toContain("Vet visit");
+  expect(container.textContent).toContain("Visit clinic");
+
+  const saved = { ...task, revision: 5, followUpAt: new Date(2026, 10, 25, 10).toISOString() };
+  vi.mocked(write).mockResolvedValueOnce({ task: saved });
+  await click("Follow up");
+  await typeInto(
+    container.querySelector<HTMLInputElement>('input[type="datetime-local"]')!,
+    "2026-11-25T10:00",
+  );
+  await click("Save follow-up");
+  expect(container.querySelector(".today-summary")?.textContent).toContain("1 follow-up due");
+  await click("Reschedule");
+  vi.mocked(write).mockResolvedValueOnce({ task: { ...task, revision: 6, followUpAt: null } });
+  await click("Clear follow-up");
+  expect(write).toHaveBeenLastCalledWith(
+    "/tasks/fence",
+    { revision: 5, followUpAt: null },
+    "PATCH",
+  );
+});
+
+it("moves a follow-up ahead of decisions when due even if the server returns an unchanged overview", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date("2026-11-26T13:59:59Z"));
+  vi.mocked(api).mockResolvedValue({
+    ...today,
+    readyDrafts: [{ ...source, card: proposal }],
+    events: [
+      {
+        botId: "sage",
+        id: "done",
+        kind: "completed",
+        title: "Report ready",
+        occurredAt: today.generatedAt,
+      },
+    ],
+    tasks: [
+      { ...task, id: "later", title: "Routine work" },
+      { ...task, followUpAt: today.generatedAt },
+      { ...task, id: "review", title: "Review plan", status: "needs_input" },
+    ],
+  });
+  await render(createElement(TodayPanel, { bootstrap, onOpen: vi.fn() }));
+  const summary = container.querySelector(".today-summary")!;
+  expect(summary.textContent).toContain("2 decisions");
+  expect(summary.textContent).toContain("0 follow-ups due");
+  expect(summary.textContent).toContain("1 completed");
+  expect(container.querySelector("article")?.textContent).toContain("Review plan");
+  await click("Reschedule");
+  const picker = container.querySelector<HTMLInputElement>('input[type="datetime-local"]')!;
+  await typeInto(picker, "2026-12-01T16:10");
+  await advance(1000);
+  expect(container.querySelector<HTMLInputElement>('input[type="datetime-local"]')?.value).toBe(
+    "2026-12-01T16:10",
+  );
+  expect(summary.textContent).toContain("1 follow-up due");
+  const first = container.querySelector("article")!;
+  expect(first.textContent).toContain("Check fence");
+  expect(first.textContent).toContain("Follow-up due");
+  await click("1 follow-up due", summary);
+  expect(document.activeElement).toBe(first);
+  await click("2 decisions", summary);
+  expect(document.activeElement?.textContent).toContain("Review plan");
+  await click("1 completed", summary);
+  expect(document.activeElement?.textContent).toContain("Since you were away");
+});
+
+it("saves local follow-ups with the opening revision, blocks stale edits, reschedules and clears", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date(2026, 10, 26, 8, 31, 56));
+  const local = "2026-11-27T09:15";
+  const followUpAt = new Date(2026, 10, 27, 9, 15).toISOString();
+  const picker = () => container.querySelector<HTMLInputElement>('input[type="datetime-local"]')!;
+  const overview = (revision: number, at?: string) => ({
+    ...today,
+    tasks: [{ ...task, revision, followUpAt: at }],
+  });
+  vi.mocked(api).mockResolvedValue(overview(4));
+  await render(createElement(TodayPanel, { bootstrap, onOpen: vi.fn() }));
+  await click("Follow up");
+  expect(picker().value).toBe("2026-11-27T08:31");
+  await typeInto(picker(), "");
+  expect(button("Save follow-up").disabled).toBe(true);
+  await typeInto(picker(), local);
+  vi.mocked(api).mockResolvedValue(overview(5));
+  await click("Refresh");
+  expect(picker().value).toBe(local);
+  expect(button("Save follow-up").disabled).toBe(true);
+  expect(container.querySelector('[role="alert"]')?.textContent).toContain("task changed");
+  await click("Cancel");
+  expect(write).not.toHaveBeenCalled();
+  await click("Follow up");
+  await typeInto(picker(), local);
+  vi.mocked(write).mockRejectedValueOnce(new Error("Offline"));
+  await click("Save follow-up");
+  expect(container.querySelector('[role="alert"]')?.textContent).toContain("Offline");
+  expect(picker().value).toBe(local);
+  vi.mocked(api).mockResolvedValue(overview(6, followUpAt));
+  vi.mocked(write).mockResolvedValueOnce({ task: overview(6, followUpAt).tasks[0] });
+  const save = button("Save follow-up");
+  await act(async () => {
+    save.click();
+    save.click();
+  });
+  expect(write).toHaveBeenCalledTimes(2);
+  expect(write).toHaveBeenLastCalledWith("/tasks/fence", { revision: 5, followUpAt }, "PATCH");
+  await click("Reschedule");
+  expect(picker().value).toBe(local);
+  await typeInto(picker(), "2027-06-02T14:30");
+  const next = new Date(2027, 5, 2, 14, 30).toISOString();
+  vi.mocked(api).mockResolvedValue(overview(7, next));
+  vi.mocked(write).mockResolvedValueOnce({ task: overview(7, next).tasks[0] });
+  await click("Save follow-up");
+  expect(write).toHaveBeenLastCalledWith(
+    "/tasks/fence",
+    { revision: 6, followUpAt: next },
+    "PATCH",
+  );
+  await click("Reschedule");
+  vi.mocked(api).mockResolvedValue(overview(8));
+  vi.mocked(write).mockResolvedValueOnce({ task: overview(8).tasks[0] });
+  await click("Clear follow-up");
+  expect(write).toHaveBeenLastCalledWith(
+    "/tasks/fence",
+    { revision: 7, followUpAt: null },
+    "PATCH",
+  );
+  expect(container.textContent).not.toContain("Reschedule");
 });
 
 it("renders cross-assistant deliverables in OutputsPanel", async () => {

@@ -5,6 +5,7 @@ import type { QueueItem } from "../../shared/queue.js";
 import type {
   Activity,
   AttentionRequest,
+  ConversationListener,
   FileRef,
   Inflight,
   LiveTurn,
@@ -28,6 +29,7 @@ import {
   createLaunchPolicy,
   createTurnUsage,
   errorText,
+  type CollectedTurn,
   type LaunchTarget,
   type TurnUsageAccumulator,
 } from "./launch-policy.js";
@@ -74,8 +76,10 @@ export type ActiveTurn = {
   reply: Message;
   handoffOrigin?: MessageOrigin;
   handoffDepth: number;
+  toolDispatched?: boolean;
   rawText: string;
   rawReasoning: string;
+  sentFirstText?: boolean;
   redactStream?: (rawText: string) => string;
   progressSeq: number;
   emittedProgressPrefix: string;
@@ -158,7 +162,7 @@ export interface TurnEngineOptions {
   scheduleMaintenance: (botId: string, opts?: { forceFlush?: boolean }) => void;
   trackPreparation: <T>(botId: string, work: Promise<T>) => Promise<T>;
   version: (botId: string) => string;
-  changed: (botId: string, kind?: "inflight" | "urgent", turnVersion?: string) => void;
+  changed: (botId: string, ...args: Parameters<ConversationListener>) => void;
   structural: (botId: string, turn?: ActiveTurn, urgent?: boolean) => void;
   notifyTurnFollowers: (botId: string) => void;
   rosterChanged: () => void;
@@ -191,7 +195,7 @@ export function createTurnEngine({
   onTurnUsage,
   logStage,
 }: TurnEngineOptions) {
-  const oneShotArtifacts = new Map<string, FileRef[]>();
+  const collectedTurns = new Map<string, CollectedTurn>();
   const eventId = (runId: string) =>
     runId.startsWith(eventPrefix) ? runId : `${eventPrefix}${runId}`;
   const active = (botId: string) => coordinator.active(botId);
@@ -425,14 +429,29 @@ export function createTurnEngine({
     }
   }
 
+  function toolTurn(botId: string, sessionKey?: string) {
+    const current = active(botId);
+    if (sessionKey === undefined) return current;
+    const collected = collectedTurns.get(sessionKey);
+    if (collected?.botId === botId) return collected;
+    if (
+      current?.sessionId === sessionKey &&
+      !current.stopping &&
+      coordinator.session(botId)?.id === sessionKey
+    )
+      return current;
+    return undefined;
+  }
+
   function recordArtifact(input: {
     botId: string;
     sessionKey?: string;
     scheduled?: boolean;
     file: FileRef;
   }) {
-    if (input.sessionKey && oneShotArtifacts.has(input.sessionKey)) {
-      const list = oneShotArtifacts.get(input.sessionKey)!;
+    const collected = input.sessionKey && collectedTurns.get(input.sessionKey);
+    if (collected && collected.botId === input.botId) {
+      const list = collected.files;
       if (!list.some(({ id }) => id === input.file.id)) list.push(input.file);
       return;
     }
@@ -452,6 +471,22 @@ export function createTurnEngine({
     }
   }
 
+  // A driver can reject startTurn even after work has run. Apply the same guard to
+  // rejected starts, terminal errors and resume recovery, including out-of-band MCP effects.
+  function canRetry(turn: ActiveTurn) {
+    return (
+      !turn.rawText &&
+      !turn.tools.size &&
+      !turn.progressSeq &&
+      !turn.toolDispatched &&
+      !turn.artifacts.size &&
+      !turn.questions.size &&
+      !turn.steering &&
+      // A replacement session would receive only the original, uncorrected request.
+      !turn.messages.some((message) => message.steered)
+    );
+  }
+
   /**
    * Retries a turn on a fresh session with history when its resumed session failed before any
    * output. `driverResumeFailed` covers a session the coordinator sees as live whose driver had
@@ -463,9 +498,7 @@ export function createTurnEngine({
       turn.stopping ||
       !(turn.resumedSession || driverResumeFailed) ||
       turn.resumeFallbackAttempted ||
-      turn.reply.text ||
-      turn.tools.size ||
-      turn.progressSeq > 0
+      !canRetry(turn)
     ) {
       return false;
     }
@@ -516,7 +549,7 @@ export function createTurnEngine({
         failureMessage,
         Boolean(turn.fallbackAttempted),
       );
-      if (target && !turn.reply.text && !turn.tools.size && !turn.progressSeq) {
+      if (target && canRetry(turn)) {
         turn.fallbackAttempted = true;
         emitTurnUsage(turn.bot.id, turn.runId, turn.model, turn.usage);
         turn.rawText = "";
@@ -590,15 +623,20 @@ export function createTurnEngine({
       case "reasoning.delta": {
         // Keep raw accumulation private and hold back trailing prefixes of known secrets before publishing over SSE.
         turn.redactStream ??= store.secrets.streamRedactor(botId);
+        let firstText = false;
         if (event.type === "text.delta") {
           turn.rawText += event.delta;
           turn.reply.text = turn.redactStream(turn.rawText);
+          if (!turn.sentFirstText && /\S/.test(turn.reply.text)) {
+            turn.sentFirstText = true;
+            firstText = true;
+          }
         } else {
           turn.rawReasoning += event.delta;
           turn.reply.reasoning = turn.redactStream(turn.rawReasoning);
         }
         if (!turn.questions.size && !nativeVault.hasPending(botId)) turn.activity.state = "working";
-        changed(botId, "inflight");
+        changed(botId, "inflight", undefined, firstText);
         return;
       }
       case "tool.started": {
@@ -714,7 +752,7 @@ export function createTurnEngine({
       errorText(error),
       Boolean(turn.fallbackAttempted),
     );
-    if (target && !isClosed()) {
+    if (target && !isClosed() && canRetry(turn)) {
       turn.fallbackAttempted = true;
       await coordinator.retireSession(turn.bot.id).catch((retireError: unknown) => {
         logStage(
@@ -754,7 +792,9 @@ export function createTurnEngine({
         ? await prepareMcpServersFor(bot)
         : undefined;
       if (isClosed() || active(bot.id) !== turn || turn.stopping) return;
-      const promptParts = promptBuilder.promptPartsFor(bot);
+      const promptParts = promptBuilder.promptPartsFor(bot, {
+        topic: isBotHandoff ? "" : turn.item.text,
+      });
       const session = await coordinator.open(
         bot.id,
         turn,
@@ -809,9 +849,10 @@ export function createTurnEngine({
       }
       turn.sessionId = session.id;
       // Some drivers resolve startTurn on admission and others hold it for the turn.
-      void Promise.resolve(session.startTurn(input)).catch((error: unknown) =>
-        failStart(turn, error),
-      );
+      void Promise.resolve(session.startTurn(input)).catch((error: unknown) => {
+        // A terminal event may already have retired this attempt and launched its replacement.
+        if (coordinator.session(bot.id) === session) return failStart(turn, error);
+      });
     } catch (error: unknown) {
       await failStart(turn, error);
     }
@@ -935,7 +976,8 @@ export function createTurnEngine({
         subscribe: (listener) => session.events(listener),
         onUsage: (usage) => emitTurnUsage(bot.id, turnId, target.model, usage),
         redactText: (value) => redactText(bot.id, value),
-        artifacts: { registry: oneShotArtifacts, key: sessionKey },
+        registry: collectedTurns,
+        botId: bot.id,
       });
       if (result.files.length) onArtifacts?.([...result.files]);
       return result.text;
@@ -1027,7 +1069,8 @@ export function createTurnEngine({
           retireOnExit = true;
         },
         redactText: (value) => redactText(bot.id, value),
-        artifacts: { registry: oneShotArtifacts, key: session.id },
+        registry: collectedTurns,
+        botId: bot.id,
       });
       return {
         text: result.text,
@@ -1175,6 +1218,7 @@ export function createTurnEngine({
     append,
     appendForTurn,
     finish,
+    toolTurn,
     recordArtifact,
     terminal,
     drain,

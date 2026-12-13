@@ -603,6 +603,97 @@ describe("native delegation policy, main assistant check-ins, and routine group 
     expect(store.checkIns.isCheckIn("alice-main", routines[0].id)).toBe(true);
   });
 
+  it("recalls only shared personal facts for a topic when other assistants have more than fits", async () => {
+    const { store, runtime, driver } = await setup();
+    const add = (botId: string, key: string, content: string, kind: "user" | "memory" = "user") => {
+      store.memory.updateSettings(botId, { autoApply: true });
+      expect(
+        store.memory.proposeMemoryEdit(
+          botId,
+          { op: "add", key, content, kind },
+          { origin: "learning", reason: "Preference" },
+        ).status,
+      ).toBe("applied");
+    };
+    add("alice-side", "orchard", "Use cedar in the orchard.");
+    for (let i = 0; i < 5; i++) add("alice-side", "other-" + i, "Other plans. ".repeat(80));
+    add("alice-side", "orchard.other", "Orchard budget is private.", "memory");
+    add("bob-private", "orchard.bob", "Bob prefers elm for the orchard.");
+    add("shared-ops", "orchard.public", "Shared orchard note.");
+    await runtime.submit({
+      botId: "alice-main",
+      requestId: "recall",
+      text: "Which material for the orchard?",
+      attachments: [],
+      senderId: "local-one",
+    });
+    await vi.waitFor(() =>
+      expect(driver.specs[0]?.systemPrompt).toContain("Use cedar in the orchard."),
+    );
+    const prompt = driver.specs[0]!.systemPrompt!;
+    expect(prompt).not.toMatch(/Orchard budget|Bob prefers elm|Shared orchard note/);
+    expect(prompt.split("# Shared personal memory\n")[1].length).toBeLessThanOrEqual(4000);
+  });
+
+  it("observes local check-in hours and only carries delivered reminders into the next check", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    cleanups.push(() => vi.useRealTimers());
+    vi.setSystemTime(new Date("2026-12-10T03:59:00Z"));
+    const { store, runtime, driver } = await setup();
+    const botId = "alice-main",
+      userId = "local-one";
+    const timezone = "America/Chicago";
+    store.personalState.savePreferences(userId, {
+      ...store.personalState.preferences(userId),
+      mainBotId: botId,
+      checkIns: { enabled: true, everyHours: 2, timezone },
+    });
+    const routine = await runtime.saveRoutine({
+      botId,
+      name: "Check-ins",
+      schedule: "every 2h",
+      enabled: true,
+      timezone,
+      prompt: "Legacy prompt",
+    });
+    store.checkIns.track({ botId, jobId: routine.id, userId });
+    const checks: string[] = [];
+    driver.nextReply = (_, input) => {
+      checks.push(input.text);
+      return checks.length === 1 ? "The crew is waiting at the gate." : "[SILENT]";
+    };
+    const run = async (requestId: string, date: string) => {
+      vi.setSystemTime(new Date(date));
+      await runtime.experienceRequest({
+        operation: "run",
+        profile: botId,
+        routineId: routine.id,
+        requestId,
+        senderId: userId,
+      });
+      await vi.waitFor(() =>
+        expect(store.nativeRoutines.get(routine.id)?.lastStatus).not.toBe("running"),
+      );
+      return store.nativeRoutines.listRuns(routine.id)[0];
+    };
+    expect((await run("last-check", "2026-12-10T03:59:00Z")).delivered).toBe(true);
+    expect((await run("quiet-start", "2026-12-10T04:00:00Z")).status).toBe("suppressed");
+    expect((await run("quiet-end", "2026-12-10T12:59:00Z")).status).toBe("suppressed");
+    expect(checks).toHaveLength(1);
+    const undelivered = store.nativeRoutines.claimManual(routine.id, Date.now());
+    store.nativeRoutines.recordCompletion(
+      undelivered.run.id,
+      Date.now(),
+      "Private unsent text",
+      false,
+    );
+    await run("next-day", "2026-12-10T13:00:00Z");
+    expect(checks).toHaveLength(2);
+    expect(checks[1]).toContain("The crew is waiting at the gate.");
+    expect(checks[1]).not.toContain("Private unsent text");
+    expect(checks[1]).toContain("followUpAt");
+  });
+
   it("reads inclusive native windows in newest-first tie order and scopes output to the bot and routine", async () => {
     const { store, runtime } = await setup();
     const botId = "alice-main";

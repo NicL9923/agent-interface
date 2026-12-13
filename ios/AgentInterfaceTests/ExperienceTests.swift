@@ -220,3 +220,83 @@ extension ExperienceTests {
     reopened.discardRecording(); XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
   }
 }
+
+extension ExperienceTests {
+  func testTodayRefreshesDueTasksAtTheLocalDeadlineWithoutRecountingDecisions() throws {
+    let json = #"""
+    {"generatedAt":"2026-10-01T13:00:00Z","since":"2026-10-01T12:00:00Z",
+     "items":[{"botId":"b","botName":"Ranch","activity":{"state":"blocked"},"attention":[],"files":[]}],
+     "events":[{"id":"e","botId":"b","kind":"completed","title":"Done","occurredAt":"2026-10-01T12:30:00Z"},
+               {"id":"f","botId":"b","kind":"failed","title":"Failed","occurredAt":"2026-10-01T12:31:00Z"}],
+     "unavailableBots":[],"frontier":"42","hasMore":false,
+     "confirmations":[{"id":"c","botId":"b","title":"Send","summary":"Send email","status":"pending"}],
+     "learningProposals":[{"botId":"b","botName":"Ranch","revision":{"id":"r","name":"Pasture","target":"memory",
+        "action":"add","reason":"More context","next":{"text":"Gates"}}}],
+     "readyDrafts":[{"botId":"b","botName":"Ranch","messageId":"m","card":{"type":"email","id":"d","title":"Draft","body":"Check"}},
+                    {"botId":"b","botName":"Ranch","messageId":"m","card":{"type":"event","id":"v","title":"Visit","start":"2026-10-05T14:00:00Z"}}],
+     "tasks":[{"id":"working","botId":"b","title":"First","status":"working","followUpAt":"bad date"},
+              {"id":"work","botId":"b","title":"Second","status":"working","followUpAt":"2026-10-01T09:00:00-05:00"},
+              {"id":"review","botId":"b","title":"Third","status":"ready_for_review","followUpAt":"2026-10-01T13:00:00Z"},
+              {"id":"ask","botId":"b","title":"Fourth","status":"needs_input"},
+              {"id":"retry","botId":"b","title":"Fifth","status":"working","delivery":"failed"},
+              {"id":"done","botId":"b","title":"Sixth","status":"done","followUpAt":"2026-09-30T13:00:00Z"}]}
+    """#
+    let value = try JSONDecoder().decode(TodayOverview.self, from: Data(json.utf8))
+    let deadline = try XCTUnwrap(ServerDate.parse("2026-10-01T14:00:00Z"))
+    let before = TodayAgenda(value, now: deadline.addingTimeInterval(-1))
+    XCTAssertEqual(before.nextFollowUp, deadline)
+    XCTAssertEqual(before.decisionCount, 8)
+    XCTAssertEqual(before.completedCount, 1)
+    XCTAssertEqual(before.due.map(\.id), ["review"])
+    XCTAssertEqual(before.decisions.map(\.id), ["ask", "retry"])
+    XCTAssertEqual(before.remaining.map(\.id), ["working", "work"])
+    let at = TodayAgenda(value, now: deadline)
+    XCTAssertEqual(at.decisionCount, 8)
+    XCTAssertEqual(at.due.map(\.id), ["review", "work"])
+    XCTAssertEqual(at.remaining.map(\.id), ["working"])
+    XCTAssertNil(at.nextFollowUp)
+    var earlierWork = value
+    earlierWork.tasks?[1].followUpAt = "2026-10-01T12:00:00Z"
+    let due = TodayAgenda(earlierWork, now: deadline)
+    XCTAssertEqual(due.due.first?.id, "work")
+    XCTAssertEqual(due.firstDecision, .dueTask("review"))
+  }
+
+  func testBriefLeavesCardsInTheReviewQueueEvenWhenAFenceIsIncomplete() {
+    let text = "Before\r\n~~~agent-ui\r\n{\"cards\":[]}\r\n~~~\r\nAfter\r\n```agent-ui\r\n{"
+    let brief = TodayMorningBrief(botId: "b", botName: "Ranch", messageId: "m", text: text, createdAt: "2026-10-01T13:00:00Z")
+    XCTAssertEqual(brief.prose, "Before\nAfter")
+  }
+
+  func testFollowUpSendsOnlyCapturedRevisionAndAnAbsoluteDateOrNull() throws {
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.timeZone = try XCTUnwrap(TimeZone(identifier: "America/Chicago"))
+    let local = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 11, day: 27, hour: 9, minute: 15)))
+    func body(_ change: some Encodable) throws -> [String: Any] {
+      try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(change)) as? [String: Any])
+    }
+    let schedule = try body(TaskFollowUp(revision: 6, date: local))
+    XCTAssertEqual(Set(schedule.keys), ["revision", "followUpAt"])
+    XCTAssertEqual(schedule["revision"] as? Int, 6)
+    XCTAssertEqual(schedule["followUpAt"] as? String, "2026-11-27T15:15:00.000Z")
+    let clear = try body(TaskFollowUp(revision: 7, date: nil))
+    XCTAssertEqual(clear["revision"] as? Int, 7)
+    XCTAssertTrue(clear["followUpAt"] is NSNull)
+    XCTAssertNil(try body(TaskChange(revision: 8, title: "New title"))["followUpAt"])
+  }
+
+  @MainActor func testReviewRequiresSuccessAndSendsTheExactDraftIdentity() async throws {
+    let server = FakeServer(), api = server.api()
+    let id = TodayReadyDraft.ID(botId: "garden", messageId: "m:1", cardId: "event")
+    server.reply = .init(body: #"{"ok":false}"#)
+    do {
+      try await api.markReviewed(id)
+      XCTFail("Unconfirmed review must stay retryable")
+    } catch let error as APIError { XCTAssertTrue(error.message.contains("reviewed")) }
+    server.reply = .init(body: #"{"ok":true}"#)
+    try await api.markReviewed(id)
+    XCTAssertEqual(server.lastRequest?.url?.path, "/api/today/reviewed")
+    XCTAssertEqual(server.lastRequest?.httpMethod, "PUT")
+    XCTAssertEqual(try server.lastJSON() as? [String: String], ["botId": "garden", "messageId": "m:1", "cardId": "event"])
+  }
+}

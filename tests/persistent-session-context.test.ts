@@ -415,6 +415,46 @@ describe("Phase 2: frozen system prefix & per-turn delta context", () => {
     s1.emit({ type: "turn.completed", turnId: r3.runId!, text: "Anytime!" });
   });
 
+  it("recalls a buried project decision on a live turn without changing the saved request or restarting", async () => {
+    const { store, runtime, codex } = createEnv();
+    const bot = await createBot(runtime);
+    store.memory.updateSettings(bot.id, { autoApply: true });
+    for (const [key, content] of [
+      ["fence", "Use cedar posts for the orchard fence."],
+      ["camp", "Bring a spare lantern for the campsite."],
+      ["garden", "Plant the tomatoes after the last frost."],
+    ] as const) {
+      store.memory.proposeMemoryEdit(
+        bot.id,
+        { op: "add", key, content, kind: "memory" },
+        { origin: "learning", reason: "Member decision" },
+      );
+    }
+    store.memory.updateSettings(bot.id, { memoryCharBudget: 160 });
+    const first = await runtime.submit(submitReq(bot.id, "first", "Any plans?"));
+    await vi.waitFor(() => expect(codex.opened[0]?.turns.length).toBe(1));
+    const session = codex.opened[0]!;
+    expect(session.spec.systemPrompt).toContain("Plant the tomatoes");
+    expect(session.spec.systemPrompt).not.toContain("Use cedar posts");
+    session.emit({
+      type: "turn.completed",
+      turnId: first.runId!,
+      text: "We can plant after the frost.",
+    });
+    await vi.waitFor(() => expect(store.sessions.getSession(bot.id)).toBeDefined());
+    const text = "What did we choose for the orchard fence?";
+    await runtime.submit(submitReq(bot.id, "second", text));
+    await vi.waitFor(() => expect(session.turns.length).toBe(2));
+    expect(session.turns[1]!.text).toContain("Use cedar posts");
+    expect(session.turns[1]!.text).not.toContain("Plant the tomatoes");
+    expect(session.turns[1]!.text.endsWith(text)).toBe(true);
+    const users = store.transcripts
+      .listPage(bot.id, { limit: 10 })
+      .messages.filter((row) => row.role === "user");
+    expect(users.at(-1)?.text).toBe(text);
+    expect(codex.opened).toHaveLength(1);
+  });
+
   it("injects messages logged while a resumed session was inactive", async () => {
     const { dir, store, codex, runtime } = createEnv();
     const bot = await createBot(runtime);

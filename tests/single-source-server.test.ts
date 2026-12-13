@@ -82,7 +82,7 @@ describe("Task 1: retention and file-key rotation single-source invariants", () 
       .sort();
 
     // Every table with bot_id must be classified: hard-deleted, soft-deleted (removed_at),
-    // cascade-deleted via notification_events, or intentionally version-bumped.
+    // cascade-deleted with its source, or intentionally version-bumped.
     const hardDeleted = [
       "action_confirmations",
       "approval_attribution",
@@ -117,12 +117,14 @@ describe("Task 1: retention and file-key rotation single-source invariants", () 
       "routine_recipient_sets",
       "routine_trials",
       "submissions",
+      "today_backfill",
+      "today_reviewed",
       "transcript_messages",
       "transcript_sync",
       "turn_usage",
     ];
     const softDeleted = ["check_in_jobs", "morning_brief_jobs"];
-    const cascadeDeleted = ["run_settlements"];
+    const cascadeDeleted = ["run_settlements", "today_briefs", "today_cards", "today_pending"];
     const versionRetained = ["bot_conversation_versions"];
 
     expect(botIdTables).toEqual(
@@ -150,11 +152,19 @@ describe("Task 1: retention and file-key rotation single-source invariants", () 
       .prepare("INSERT INTO morning_brief_jobs(bot_id,job_id,user_id,created_at) VALUES(?,?,?,?)")
       .run("doomed", "job-mb", "ada", Date.now());
     store.checkIns.track({ botId: "doomed", jobId: "job-ci", userId: "ada" });
+    store.db
+      .prepare("INSERT INTO today_backfill(bot_id,through_seq) VALUES(?,?)")
+      .run("doomed", 100);
 
     const beforeVersion = store.queue.version("doomed");
     store.forgetBot("doomed");
 
-    for (const table of ["action_confirmations", "bot_shared_memory_prefs", "bot_queue"] as const) {
+    for (const table of [
+      "action_confirmations",
+      "bot_shared_memory_prefs",
+      "bot_queue",
+      "today_backfill",
+    ] as const) {
       const count = (
         store.db.prepare(`SELECT count(*) AS c FROM ${table} WHERE bot_id=?`).get("doomed") as {
           c: number;

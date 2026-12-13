@@ -334,6 +334,7 @@ export const assistantRoutes: Readonly<Record<string, BotScope>> = {
   "GET /api/submissions/:id": "none",
   "GET /api/files/:id": "file",
   "GET /api/today": "list",
+  "PUT /api/today/reviewed": "body",
   "PUT /api/today/seen": "none",
   // Optional botId narrows the search to one assistant; without it, only visible ones are searched.
   "GET /api/search": "query",

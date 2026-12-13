@@ -16,6 +16,7 @@ import { MacRepository } from "./store-macs.js";
 import { FileKeyRepository } from "./store-files.js";
 import { ManagedBotRepository } from "./store-bots.js";
 import { TranscriptRepository } from "./store-transcripts.js";
+import { ReviewRepository } from "./store-reviews.js";
 import { SecretRepository, type HeadnetVaultClient } from "./store-secrets.js";
 import { MemorySkillsRepository } from "./store-memory.js";
 import { NativeRoutineRepository } from "./store-native-routines.js";
@@ -62,6 +63,7 @@ export class Store {
   readonly files: FileKeyRepository;
   readonly managedBots: ManagedBotRepository;
   readonly transcripts: TranscriptRepository;
+  readonly reviews: ReviewRepository;
   readonly memory: MemorySkillsRepository;
   readonly nativeRoutines: NativeRoutineRepository;
   readonly nativeGroups: NativeGroupRepository;
@@ -101,7 +103,8 @@ export class Store {
       this.presentations,
       this.checkIns,
     );
-    this.transcripts = new TranscriptRepository(this.database);
+    this.reviews = new ReviewRepository(this.database);
+    this.transcripts = new TranscriptRepository(this.database, this.reviews);
     this.memory = new MemorySkillsRepository(this.database);
     this.nativeRoutines = new NativeRoutineRepository(this.database);
     this.confirmations = new ConfirmationRepository(this.database);

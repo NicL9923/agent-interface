@@ -276,6 +276,10 @@ export interface DirectRoute {
 
 export interface ApiRoutes {
   "GET /today": { query: { since?: string; pending?: "1" }; response: TodayOverview };
+  "PUT /today/reviewed": {
+    body: { botId: string; messageId: string; cardId: string };
+    response: Ok;
+  };
   "PUT /today/seen": { body: { seenAt: string; frontier: string }; response: Ok };
   "GET /search": {
     query: { q: string; botId?: string; cursor?: string };

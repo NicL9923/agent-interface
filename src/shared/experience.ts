@@ -27,6 +27,8 @@ export interface TodayReadyDraft {
   messageId: string;
   createdAt?: string;
   card: EmailCard | EventCard;
+  /** The latest earlier email explicitly named by this revision in the same chat. */
+  previous?: EmailCard;
 }
 export interface TodayItem {
   botId: string;

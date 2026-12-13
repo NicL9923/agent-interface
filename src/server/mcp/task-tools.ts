@@ -30,10 +30,28 @@ function optionalText(args: Record<string, unknown>, key: string, max: number): 
   return value;
 }
 
+const followUpAt = {
+  type: ["string", "null"],
+  format: "date-time",
+  description:
+    "Agreed time to revisit this task in ISO 8601 with seconds and Z or a UTC offset. Omit to leave unchanged or pass null to clear. This does not set an alarm.",
+};
+
+function followUpInput(args: Record<string, unknown>) {
+  if (
+    args.followUpAt === null ||
+    args.followUpAt === undefined ||
+    typeof args.followUpAt === "string"
+  )
+    return args.followUpAt;
+  throw new InvalidInput("Provide followUpAt as a zoned ISO timestamp or null.");
+}
+
 const definitions: readonly McpToolDefinition[] = [
   {
     name: "task_list",
-    description: "List this assistant's tracked tasks (open by default, or filtered by status).",
+    description:
+      "List this assistant's tracked tasks and the current UTC time (now). Defaults to open tasks, due follow-ups first.",
     inputSchema: {
       type: "object",
       properties: {
@@ -46,13 +64,14 @@ const definitions: readonly McpToolDefinition[] = [
   {
     name: "task_create",
     description:
-      "Create a tracked background task visible in Today. Use for multi-step work you are starting or waiting on.",
+      "Track a commitment or multi-step work in Today. Check task_list first and update a matching task instead of creating a duplicate.",
     inputSchema: {
       type: "object",
       properties: {
         title: { type: "string", minLength: 1, maxLength: 200 },
         notes: { type: "string", maxLength: 10_000 },
         status: { type: "string", enum: [...BOT_TASK_STATUSES] },
+        followUpAt,
       },
       required: ["title"],
       additionalProperties: false,
@@ -70,6 +89,7 @@ const definitions: readonly McpToolDefinition[] = [
         title: { type: "string", minLength: 1, maxLength: 200 },
         notes: { type: "string", maxLength: 10_000 },
         status: { type: "string", enum: [...TASK_STATUSES] },
+        followUpAt,
         summary: { type: "string", maxLength: 4_000 },
       },
       required: ["taskId", "revision"],
@@ -78,7 +98,10 @@ const definitions: readonly McpToolDefinition[] = [
   },
 ];
 
-export function createTaskMcpTools(tasks: TaskRepository): McpToolProvider {
+export function createTaskMcpTools(
+  tasks: TaskRepository,
+  sourceMessageId?: (botId: string, sessionKey: string) => string | undefined,
+): McpToolProvider {
   return {
     listTools: () => definitions,
     callTool(ctx: McpBotContext, name: string, args: Record<string, unknown>): McpToolResult {
@@ -89,8 +112,11 @@ export function createTaskMcpTools(tasks: TaskRepository): McpToolProvider {
           (typeof raw !== "string" || !TASK_STATUSES.includes(raw as TaskStatus))
         )
           throw new InvalidInput("Choose a valid task status filter.");
+        const now = Date.now();
         return textResult({
+          now: new Date(now).toISOString(),
           tasks: tasks.listForBots([ctx.botId], {
+            now,
             status: raw as TaskStatus | "open",
             forAssistant: true,
           }),
@@ -110,6 +136,10 @@ export function createTaskMcpTools(tasks: TaskRepository): McpToolProvider {
           title,
           notes,
           status,
+          followUpAt: followUpInput(args),
+          sourceMessageId: ctx.sessionKey
+            ? sourceMessageId?.(ctx.botId, ctx.sessionKey)
+            : undefined,
           createdBy: `bot:${ctx.botId}`,
         });
         return textResult({ task });
@@ -133,6 +163,7 @@ export function createTaskMcpTools(tasks: TaskRepository): McpToolProvider {
             title: optionalText(args, "title", 200),
             notes: optionalText(args, "notes", 10_000),
             status,
+            followUpAt: followUpInput(args),
             summary: optionalText(args, "summary", 4_000),
           },
           { id: `bot:${ctx.botId}`, allowComplete: false, expectedBotId: ctx.botId },

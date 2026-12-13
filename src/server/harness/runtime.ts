@@ -3,6 +3,7 @@ import { Conflict, InvalidInput, NotFound, assistantNotFoundMessage } from "../.
 import type { ManagedBotRecord } from "../../shared/harness.js";
 import {
   type Capability,
+  type ConversationListener,
   type FileRef,
   type HarnessOption,
   type RealtimeSessionInput,
@@ -65,9 +66,6 @@ const missingBot = () => new NotFound(assistantNotFoundMessage, "assistant_not_f
 const unsupported = () => new Conflict("This harness does not support that action.");
 const supported = (value: boolean, reason?: string): Capability =>
   reason !== undefined ? { supported: value, reason } : { supported: value };
-
-type Watch = NonNullable<Runtime["watch"]>;
-type WatchListener = Parameters<Watch>[1];
 
 export interface HarnessVoiceDelegate {
   liveVoice(): Promise<Capability>;
@@ -151,7 +149,7 @@ export function createHarnessRuntime({
   let defaultMcpServerProvider = defaultMcpServers;
   const logStage = createStageLogger(log, clock);
 
-  const watching = new Map<string, Set<WatchListener>>();
+  const watching = new Map<string, Set<ConversationListener>>();
   const turnFollowers = new Map<string, Set<() => void>>();
   const rosterWatchers = new Set<() => void>();
   const deleting = new Set<string>();
@@ -192,8 +190,8 @@ export function createHarnessRuntime({
     if (closed) throw new Conflict("The harness runtime is closed.", "closed");
   };
 
-  function changed(botId: string, kind?: "inflight" | "urgent", turnVersion?: string) {
-    for (const listener of watching.get(botId) ?? []) listener(kind, turnVersion);
+  function changed(botId: string, ...args: Parameters<ConversationListener>) {
+    for (const listener of watching.get(botId) ?? []) listener(...args);
   }
 
   function rosterChanged() {
@@ -593,8 +591,8 @@ export function createHarnessRuntime({
     answerRequest: submissions.answerRequest,
     stop: submissions.stop,
     watch(botId, listener) {
-      const listeners = watching.get(botId) ?? new Set<WatchListener>();
-      const entry: WatchListener = (...args) => listener(...args);
+      const listeners = watching.get(botId) ?? new Set<ConversationListener>();
+      const entry: ConversationListener = (...args) => listener(...args);
       watching.set(botId, listeners);
       listeners.add(entry);
       return () => {
@@ -724,6 +722,18 @@ export function createHarnessRuntime({
       return trackPreparation(botId, work());
     },
     recordArtifact: turnEngine.recordArtifact,
+    recordToolDispatch(botId: string, sessionKey: string) {
+      const turn = turnEngine.toolTurn(botId, sessionKey);
+      if (turn) turn.toolDispatched = true;
+    },
+    taskSourceMessageId: (botId: string, sessionKey: string) => {
+      // A routine or group can run alongside a direct chat. Only an unambiguous member turn
+      // in the calling session is evidence for the task.
+      const turn = turnEngine.toolTurn(botId, sessionKey);
+      if (!turn || !("messages" in turn) || turn.steering) return;
+      const prompts = turn.messages.filter((message) => message.role === "user");
+      if (prompts.length === 1 && prompts[0].sender) return prompts[0].id;
+    },
     start: submissions.start,
     close() {
       return (closing ??= (async () => {
@@ -764,6 +774,7 @@ export function createHarnessRuntime({
     retireCredentialSessions(credentialId: string): Promise<void>;
     deliverBotMessage(input: {
       sourceBotId: string;
+      sourceSessionKey?: string;
       targetBotId: string;
       message: string;
     }): Promise<void>;
@@ -782,6 +793,8 @@ export function createHarnessRuntime({
     setDefaultMcpServers(provider: (bot: ManagedBotRecord) => HarnessMcpServerSpec[]): void;
     workspaceDirFor(botId: string): Promise<string>;
     trackBotWork<T>(botId: string, work: () => Promise<T>): Promise<T>;
+    recordToolDispatch(botId: string, sessionKey: string): void;
+    taskSourceMessageId(botId: string, sessionKey: string): string | undefined;
     recordArtifact(input: {
       botId: string;
       sessionKey?: string;

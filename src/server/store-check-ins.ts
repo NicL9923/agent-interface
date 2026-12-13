@@ -52,6 +52,18 @@ export class CheckInRepository {
     if (!this.isCheckIn(event.botId, event.routineId) && event.checkIn !== true) return false;
     return event.kind !== "completed" || !event.body?.trim() || isSilentAnswer(event.body);
   }
+  /** A fresh scheduled session has no chat history. Compare against actual deliveries,
+   * skipping intervening quiet or failed runs and anything predating this check-in. */
+  recentAlerts(botId: string, jobId: string, userId: string, now: number) {
+    return this.db
+      .prepare(`SELECT r.started_at AS time, substr(r.output_text,1,600) AS text
+      FROM native_routine_runs r JOIN check_in_jobs c ON c.job_id=r.routine_id AND c.bot_id=r.bot_id
+      WHERE r.bot_id=? AND r.routine_id=? AND c.user_id=? AND c.removed_at IS NULL
+      AND r.started_at >= max(c.created_at,?) AND r.started_at <= ? AND r.delivered=1 AND r.status='completed'
+      ORDER BY r.started_at DESC,r.rowid DESC LIMIT 3`)
+      .all(botId, jobId, userId, now - 86400000, now) as { time: number; text: string }[];
+  }
+
   /** Managed morning brief routines currently active per member. */
   currentBriefs(): CheckInJob[] {
     return this.db

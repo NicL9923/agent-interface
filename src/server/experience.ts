@@ -18,18 +18,10 @@ import type {
   TodayLearningProposal,
   TodayMorningBrief,
   TodayOverview,
-  TodayReadyDraft,
 } from "../shared/experience.js";
-import {
-  replyCardsFromText,
-  validReplyCardState,
-  type EmailCard,
-  type EventCard,
-} from "../shared/reply-cards.js";
-import { MORNING_BRIEF_ROUTINE_NAME } from "../shared/main-assistant.js";
+import { replyCardsFromText, validReplyCardState } from "../shared/reply-cards.js";
 import { wireRevision } from "./memory-routes.js";
 import { routinePresets } from "../shared/routine-presets.js";
-import { parseCronDeliveryPrefix, stripCronDeliveryPrefix } from "../shared/routine-runs.js";
 import type { Store } from "./store.js";
 import { MEMORY_LIMITS } from "./store-memory.js";
 import { isConversationReply } from "../shared/message-origin.js";
@@ -40,6 +32,7 @@ import {
   redactAgents,
   Roster,
   routineById,
+  seenOn,
   visibleBots,
 } from "./bot-access.js";
 import { nameRequesters } from "./vault.js";
@@ -388,85 +381,25 @@ export async function installExperienceRoutes(
         revision: wireRevision(rev),
       })),
     );
-    const readyDrafts: TodayReadyDraft[] = items.flatMap((item) => {
-      const recentStored = store.transcripts
-        .listPage(item.botId, { limit: 16 })
-        .messages.filter((msg) => msg.role === "assistant" && msg.text)
-        .slice(-6)
-        .reverse();
-      const candidates = recentStored.length
-        ? recentStored
-        : item.latestMessage?.text
-          ? [item.latestMessage]
-          : [];
-      const seenCardIds = new Set<string>();
-      const drafts: TodayReadyDraft[] = [];
-      for (const msg of candidates) {
-        const cards = replyCardsFromText(msg.text).filter(
-          (card): card is EmailCard | EventCard => card.type === "email" || card.type === "event",
-        );
-        for (const card of cards) {
-          if (seenCardIds.has(card.id)) continue;
-          seenCardIds.add(card.id);
-          drafts.push({
-            botId: item.botId,
-            botName: item.botName,
-            messageId: msg.id,
-            ...(msg.createdAt ? { createdAt: msg.createdAt } : {}),
-            card,
-          });
-        }
-      }
-      return drafts;
-    });
+    const readyDrafts = store.reviews.ready(userId, namesById, redact);
     let morningBrief: TodayMorningBrief | undefined;
-    const mainBotId = store.personalState.preferences(userId).mainBotId;
+    const preferences = store.personalState.preferences(userId);
+    const { mainBotId } = preferences;
     if (mainBotId && ids.has(mainBotId)) {
-      const recentMain = store.transcripts.listPage(mainBotId, { limit: 30 }).messages;
-      const assistantMessages = [...recentMain]
-        .reverse()
-        .filter((msg) => msg.role === "assistant" && msg.text.trim());
       const briefJobIds = new Set(
         store.checkIns
           .currentBriefs()
           .filter((job) => job.botId === mainBotId && job.userId === userId)
           .map((job) => job.jobId),
       );
-      const briefNeedle = MORNING_BRIEF_ROUTINE_NAME.toLowerCase();
-      const normalizedLabel = (raw: string) =>
-        raw
-          .replace(/^\[bot:[^\]]+\]\s*/u, "")
-          .trim()
-          .toLowerCase();
-      const canonicalBrief =
-        briefJobIds.size > 0
-          ? assistantMessages.find(
-              (msg) => !!msg.origin?.routineId && briefJobIds.has(msg.origin.routineId),
-            )
-          : undefined;
-      const briefMessage =
-        canonicalBrief ??
-        assistantMessages.find((msg) => {
-          if (msg.origin?.routineId) return false;
-          const origin = msg.origin;
-          if (origin?.kind === "scheduled") {
-            const label = normalizedLabel(origin.title ?? origin.name ?? "");
-            if (label === briefNeedle) return true;
-          }
-          const deliveredName = parseCronDeliveryPrefix(msg.text.trimStart());
-          return !!deliveredName && normalizedLabel(deliveredName) === briefNeedle;
-        });
-      if (briefMessage) {
-        const cleanText = redact.text(stripCronDeliveryPrefix(briefMessage.text));
-        morningBrief = {
-          botId: mainBotId,
-          botName: namesById.get(mainBotId) ?? mainBotId,
-          messageId: briefMessage.id,
-          text: cleanText,
-          createdAt: briefMessage.createdAt ?? now.toISOString(),
-          cards: replyCardsFromText(cleanText),
-        };
-      }
+      morningBrief = store.reviews.brief(
+        mainBotId,
+        namesById.get(mainBotId) ?? mainBotId,
+        briefJobIds,
+        preferences.morningBrief?.timezone ?? preferences.notifications?.timezone ?? "UTC",
+        now,
+        redact,
+      );
     }
     const content = {
       since,
@@ -494,6 +427,28 @@ export async function installExperienceRoutes(
     reply.header("ETag", contentEtag([upcoming, content]));
     return { upcoming, generatedAt: now.toISOString(), ...content } satisfies TodayOverview;
   });
+  apiRoute(
+    app,
+    "PUT /today/reviewed",
+    {
+      body: z
+        .object({
+          botId: id,
+          messageId: messageIdSchema,
+          cardId: z.string().regex(/^[a-zA-Z0-9_-]{1,80}$/),
+        })
+        .strict(),
+    },
+    async (req, { botId, messageId, cardId }) => {
+      const userId = signedIn(req).id;
+      const bots = await runtime.listBots();
+      const redact = await redactAgents(store, roster, userId);
+      if (!seenOn(bots, store, userId)(botId)) throw assistantNotFoundError();
+      if (!store.reviews.review(userId, botId, messageId, cardId, redact))
+        throw httpError(404, "This review card is no longer available");
+      return { ok: true };
+    },
+  );
   apiRoute(
     app,
     "PUT /today/seen",

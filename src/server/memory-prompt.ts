@@ -22,42 +22,66 @@ export const oneLine = (text: string, max: number) => {
   return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
 };
 
-/**
- * Formats active memory entries as Markdown for a session's prompt, facts about the people first,
- * newest first within each part, cut to `budget`. A cut says how many entries were left out.
+/** Prefer exact topic matches only when the normal memory snapshot would be clipped.
+ * Preserve display order so a different question with the same facts doesn't resend them.
  */
+function selectFacts(
+  entries: readonly PromptMemoryEntry[],
+  room: number,
+  topic: string,
+  headings: boolean,
+) {
+  const rows = entries.map((entry) => ({ entry, line: entryLine(entry) }));
+  const heading = { user: "## About the people", memory: "## Notes" };
+  const pack = (candidates: typeof rows) => {
+    const kinds = new Set<MemoryKind>();
+    const kept = new Set<PromptMemoryEntry>();
+    let remaining = room;
+    for (const { entry, line } of candidates) {
+      const header = headings && !kinds.has(entry.kind) ? heading[entry.kind].length + 2 : 0;
+      const cost = line.length + 1 + header;
+      if (cost > remaining) continue;
+      kept.add(entry);
+      kinds.add(entry.kind);
+      remaining -= cost;
+    }
+    return kept;
+  };
+  let kept = pack(rows);
+  if (topic && kept.size < rows.length) {
+    const words = (text: string) => new Set(text.toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) ?? []);
+    const terms = words(topic.slice(0, 2_000));
+    const ranked = rows.map((row) => {
+      const tokens = words(row.entry.key + " " + row.entry.content);
+      let score = 0;
+      for (const token of tokens) if (terms.has(token)) score++;
+      return { ...row, score };
+    });
+    kept = pack(ranked.sort((a, b) => b.score - a.score));
+  }
+  const lines: string[] = [];
+  let kind: MemoryKind | undefined;
+  for (const { entry, line } of rows) {
+    if (!kept.has(entry)) continue;
+    if (headings && kind !== entry.kind)
+      lines.push((lines.length ? "\n" : "") + heading[entry.kind]);
+    lines.push(line);
+    kind = entry.kind;
+  }
+  return { lines, omitted: rows.length - kept.size };
+}
+
 export function formatMemoryMarkdown(
   entries: readonly PromptMemoryEntry[],
   budget: number,
+  topic = "",
 ): string {
-  const parts: [string, PromptMemoryEntry[]][] = [
-    ["## About the people", entries.filter((entry) => entry.kind === "user")],
-    ["## Notes", entries.filter((entry) => entry.kind === "memory")],
-  ];
-  // Leave room for the note that says entries were left out.
-  const room = Math.max(0, budget - 80);
-  const lines: string[] = [];
-  let used = 0;
-  let omitted = 0;
-  for (const [heading, group] of parts) {
-    if (!group.length) continue;
-    let headed = false;
-    for (const entry of group) {
-      const line = entryLine(entry);
-      const cost = line.length + 1 + (headed ? 0 : heading.length + 2);
-      if (omitted || used + cost > room) {
-        omitted++;
-        continue;
-      }
-      if (!headed) {
-        lines.push(lines.length ? `\n${heading}` : heading);
-        headed = true;
-      }
-      lines.push(line);
-      used += cost;
-    }
-  }
   if (!entries.length) return "_No memory yet._";
+  const ordered = [
+    ...entries.filter((e) => e.kind === "user"),
+    ...entries.filter((e) => e.kind === "memory"),
+  ];
+  const { lines, omitted } = selectFacts(ordered, budget - 80, topic, true);
   if (omitted)
     lines.push(
       `\n_${omitted} more ${omitted === 1 ? "entry" : "entries"} not shown. Use memory_search to find them._`,
@@ -87,19 +111,16 @@ export function formatSharedOwnerMemoryMarkdown(
   ownKeys: ReadonlySet<string>,
   siblingGroups: readonly (readonly PromptMemoryEntry[])[],
   charBudget = 4_000,
+  topic = "",
 ): string {
   const seenKeys = new Set<string>(ownKeys);
-  const lines: string[] = [];
-  let used = 0;
+  const eligible: PromptMemoryEntry[] = [];
   for (const group of siblingGroups) {
     for (const entry of group) {
       if (entry.kind !== "user" || seenKeys.has(entry.key)) continue;
       seenKeys.add(entry.key);
-      const line = entryLine(entry);
-      if (used + line.length + 1 > charBudget) return lines.join("\n");
-      lines.push(line);
-      used += line.length + 1;
+      eligible.push(entry);
     }
   }
-  return lines.join("\n");
+  return selectFacts(eligible, charBudget, topic, false).lines.join("\n");
 }

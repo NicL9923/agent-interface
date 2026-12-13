@@ -213,6 +213,25 @@ function nextSession(driver: FakeDriver, turnId: string | undefined) {
 }
 
 describe("native harness runtime", () => {
+  it("prioritizes the first visible reply once, after whitespace and withheld secret prefixes", async () => {
+    const { runtime, store, planner, codex } = await setup();
+    store.secrets.setSecret({ kind: "bot", id: planner.id }, "token", "secret-value", "sam");
+    const { runId } = await runtime.submit(submission(planner.id, "first-text"));
+    const session = await nextSession(codex, runId);
+    const prioritized: string[] = [];
+    const stop = runtime.watch(planner.id, (kind, _version, firstText) => {
+      if (kind === "inflight" && firstText)
+        prioritized.push(runtime.inflight(planner.id)!.message.text);
+    });
+    session.emit({ type: "reasoning.delta", turnId: runId!, delta: "Planning" });
+    for (const delta of ["\n", "secret-", "value Hi", " there"]) {
+      session.emit({ type: "text.delta", turnId: runId!, delta });
+    }
+    expect(prioritized).toEqual(["\n[REDACTED] Hi"]);
+    stop();
+    session.emit({ type: "turn.completed", turnId: runId! });
+  });
+
   it("shares one vault read across text and reasoning deltas until a secret changes", async () => {
     const { runtime, store, planner, codex } = await setup();
     const scope = { kind: "bot" as const, id: planner.id };

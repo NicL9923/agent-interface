@@ -170,6 +170,7 @@ export function createSubmissionController({
 
   async function deliverBotMessage(input: {
     sourceBotId: string;
+    sourceSessionKey?: string;
     targetBotId: string;
     message: string;
   }) {
@@ -183,7 +184,10 @@ export function createSubmissionController({
         `${target.name} is paused on an interrupted turn and cannot accept handoff messages right now.`,
       );
     }
-    const nextDepth = (turnEngine.active(input.sourceBotId)?.handoffDepth ?? 0) + 1;
+    const sourceTurn = turnEngine.toolTurn(input.sourceBotId, input.sourceSessionKey);
+    if (input.sourceSessionKey !== undefined && !sourceTurn)
+      throw new Conflict("The sending assistant's turn is no longer active.");
+    const nextDepth = sourceTurn && "handoffDepth" in sourceTurn ? sourceTurn.handoffDepth + 1 : 1;
     if (nextDepth > MAX_BOT_HANDOFF_HOPS) {
       throw new Conflict(
         "Bot-to-bot handoff limit reached. Let a household member step in before continuing.",
@@ -200,6 +204,8 @@ export function createSubmissionController({
       text,
       files: [],
     });
+    // Admission is durable even if the driver never reports the tool result.
+    if (sourceTurn) sourceTurn.toolDispatched = true;
     turnEngine.drain(target.id);
     changed(target.id);
     rosterChanged();

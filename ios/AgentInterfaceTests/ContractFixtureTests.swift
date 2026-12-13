@@ -437,13 +437,19 @@ private typealias Check = @MainActor (Data) throws -> Void
     "task-create": check(TrackedTaskResponse.self) {
       XCTAssertEqual($0.task.title, "Inventory pantry"); XCTAssertEqual($0.task.revision, 1)
     },
-    "task-update": check(TrackedTaskResponse.self) {
+    "task-follow-up": check(TrackedTaskResponse.self) {
       XCTAssertEqual($0.task.revision, 3)
+      XCTAssertEqual($0.task.followUpAt, "2026-10-02T14:30:00.000Z")
+      XCTAssertEqual($0.task.status, "ready_for_review")
+    },
+    "task-update": check(TrackedTaskResponse.self) {
+      XCTAssertEqual($0.task.revision, 4)
       XCTAssertEqual($0.task.status, "done"); XCTAssertEqual($0.task.botId, "household")
     },
     "tasks": check(TrackedTaskList.self) {
       let task = try XCTUnwrap($0.tasks.first)
-      XCTAssertEqual(task.revision, 2); XCTAssertEqual(task.replyLabel, "Request changes")
+      XCTAssertEqual(task.revision, 3); XCTAssertEqual(task.followUpAt, "2026-10-02T14:30:00.000Z")
+      XCTAssertEqual(task.replyLabel, "Request changes")
       XCTAssertEqual(task.botId, "household"); XCTAssertEqual(task.botName, "Household")
       XCTAssertEqual(task.title, "Compare grocery prices"); XCTAssertEqual(task.notes, "Check Market and Co-op weekly ads.")
       XCTAssertEqual(task.summary, "Co-op is $14 cheaper this week."); XCTAssertEqual(task.status, "ready_for_review")
@@ -463,9 +469,18 @@ private typealias Check = @MainActor (Data) throws -> Void
         "Updated the five dinners for this week.", "Checked the raised beds.", "We have basil and tomatoes ready.",
         "Dinner plan ready: Five dinners and a grocery list.",
       ])
+      let drafts = try XCTUnwrap(overview.readyDrafts)
+      XCTAssertEqual(drafts.map(\.card.type), ["email", "event"])
+      let email = try XCTUnwrap(drafts.first)
+      XCTAssertEqual(email.id, TodayReadyDraft.ID(botId: "garden", messageId: "garden-draft-1", cardId: "pickup2__revises__pickup"))
+      let changes = try XCTUnwrap(email.revisions[DraftDiff.key(email.messageId, email.card.id)]?.changes)
+      XCTAssertTrue(changes.body.contains(DiffPart(kind: .removed, text: "Friday?")))
+      XCTAssertTrue(changes.body.contains(DiffPart(kind: .added, text: "Saturday?")))
+      XCTAssertEqual(drafts.last?.card.start, "2026-10-03T10:00:00-05:00")
       XCTAssertEqual(overview.upcoming?.count, 1)
       XCTAssertEqual(overview.frontier, "4"); XCTAssertFalse(overview.hasMore)
     },
+    "today-reviewed": check(EmptyResponse.self) { XCTAssertEqual($0.ok, true) },
     "today-seen": check([String: Bool].self) { XCTAssertEqual($0["ok"], true) },
     "usage-accounts": check(UsageOverview.self) {
       XCTAssertEqual($0.accounts.map(\.provider), ["openai-codex"]); XCTAssertEqual($0.unavailableBots, [])
