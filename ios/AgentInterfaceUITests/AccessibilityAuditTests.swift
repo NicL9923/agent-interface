@@ -161,12 +161,25 @@ import XCTest
     let transcript = app.scrollViews["conversationTranscript"]
     let intro = transcript.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "I can help with everyday questions")).firstMatch
     XCTAssertTrue(intro.waitForFrame())
-    if intro.frame.minY < audience.frame.maxY {
-      transcript.swipeDown()
+    let composer = app.descendants(matching: .any)["composerArea"]
+    let jump = app.buttons["jumpToLatest"]
+    let top = max(transcript.frame.minY, audience.frame.maxY)
+    func bottom() -> CGFloat { jump.hasFrame ? jump.frame.minY : composer.frame.minY }
+    for _ in 0..<4 {
+      let available = bottom() - top
+      if intro.frame.minY >= top && intro.frame.maxY <= bottom() { break }
+      // Drag the margin and hold before lifting to avoid momentum. Leave room
+      // for Jump to latest, which appears as soon as we move away from the end.
+      let distance = top + available / 2 - intro.frame.midY
+      let step = min(abs(distance), available * 0.8)
+      let start = transcript.coordinate(withNormalizedOffset: .zero)
+        .withOffset(CGVector(dx: 8, dy: top - transcript.frame.minY + available * (distance > 0 ? 0.1 : 0.9)))
+      start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: distance > 0 ? step : -step)),
+        withVelocity: .slow, thenHoldForDuration: 0.25)
       intro.waitForStableFrame()
     }
-    XCTAssertGreaterThanOrEqual(intro.frame.minY, audience.frame.maxY)
-    XCTAssertLessThanOrEqual(intro.frame.maxY, app.descendants(matching: .any)["composerArea"].frame.minY)
+    XCTAssertGreaterThanOrEqual(intro.frame.minY, top)
+    XCTAssertLessThanOrEqual(intro.frame.maxY, bottom())
     try audit(app, screen: "chat")
     app.openBotProfile("Ranch hand")
     XCTAssertTrue(app.staticTexts["profileRole"].waitForExistence(timeout: 10))
