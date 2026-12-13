@@ -91,9 +91,14 @@ import XCTest
     XCTAssertEqual(store.additions.map(\.botId), ["trip"])
     XCTAssertEqual(store.additions.first?.text, "Change the trip")
     XCTAssertEqual(store.draft.text, "")
+    store.brainDumpDrafts["sage"] = BrainDumpDraft()
+    store.brainDumpDrafts["sage"]?.notes = "Personal notes"
     store.bootstrap?.preferences.mainBotId = "trip"
+    XCTAssertEqual(store.brainDumpDrafts["sage"]?.notes, "Personal notes")
+    XCTAssertNil(store.brainDumpDrafts["trip"])
     XCTAssertFalse(main.isCurrent(store))
     store.bootstrap?.user.id = "other"
+    XCTAssertTrue(store.brainDumpDrafts.isEmpty)
     XCTAssertFalse(store.addOutputDraft("Private notes", source: source))
     await source.open(store, messageId: "reply")
     XCTAssertEqual(store.selectedBotId, "shared")

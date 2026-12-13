@@ -105,8 +105,29 @@ const contentPrefixes = (user: string) => [
   `agent-interface:group-send:${user}:`,
   `agent-interface:form-reply:${user}:`,
 ];
+/** Brain dumps survive closing their sheet in this tab, and belong to one member. */
+export const brainDumpKey = (user: string, bot: string) =>
+  `wildbots:braindump:${encodeURIComponent(user)}:${encodeURIComponent(bot)}`;
+function brainDumpKeys(user: string) {
+  try {
+    const prefix = brainDumpKey(user, "");
+    return Object.keys(sessionStorage).filter((key) => key.startsWith(prefix));
+  } catch {
+    return [];
+  }
+}
+
+export function clearBrainDumps(user: string) {
+  try {
+    for (const key of brainDumpKeys(user)) sessionStorage.removeItem(key);
+  } catch {
+    /* Storage can be disabled between reads. */
+  }
+}
+
 /** Only local work without a confirmed server copy needs a sign-out warning. */
 export function hasUnsyncedContent(user: string) {
+  if (brainDumpKeys(user).length) return true;
   const prefixes = contentPrefixes(user);
   try {
     for (let index = 0; index < localStorage.length; index++) {
@@ -132,6 +153,7 @@ export function hasUnsyncedContent(user: string) {
 }
 /** Removes the records of `user` that hold their content. Every name includes the account, so no other member's go. */
 export function forgetAccountContent(user: string) {
+  clearBrainDumps(user);
   const prefixes = contentPrefixes(user),
     exact = groupCreateKey(user);
   try {

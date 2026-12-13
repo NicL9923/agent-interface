@@ -215,7 +215,9 @@ import XCTest
     app.buttons["groupSettings"].tapWhenReady()
     let personal = app.switches["groupMember.personal"].firstMatch
     if !personal.waitUntilHittable(timeout: 3) { app.swipeUp() }
-    personal.tapWhenReady()
+    // A SwiftUI Form can expose both the labelled row and its trailing switch.
+    (personal.switches.firstMatch.exists ? personal.switches.firstMatch : personal).tapWhenReady()
+    XCTAssertTrue(personal.wait(until: "value == %@", "0"), app.debugDescription)
     app.buttons["saveGroupSettings"].tapWhenReady()
     app.alerts.buttons["Keep private"].tapWhenReady()
     XCTAssertTrue(app.navigationBars["Group settings"].exists)

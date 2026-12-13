@@ -112,12 +112,17 @@ struct MainActionPresenter: View {
   let target: MainAssistantTarget
   @Binding var action: MainAction?
   @Environment(AppStore.self) private var store
-  @State private var draft = BrainDumpDraft()
+  private var draft: Binding<BrainDumpDraft> {
+    Binding(get: { store.brainDumpDrafts[target.botId] ?? BrainDumpDraft() }, set: { value in
+      guard target.isCurrent(store) else { return }
+      store.brainDumpDrafts[target.botId] = value.notes.isEmpty ? nil : value
+    })
+  }
   @State private var pendingOpen: String?
 
   var body: some View {
     Color.clear.sheet(item: $action, onDismiss: openResult) { choice in
-      MainActionEditor(action: choice, main: main, target: target, draft: $draft) { id in
+      MainActionEditor(action: choice, main: main, target: target, draft: draft) { id in
         pendingOpen = id
         action = nil
       }.appStore(store).coveringChat(store)
@@ -173,10 +178,11 @@ private struct MainActionEditor: View {
     if action == .channel { return "Create channel" }
     return draft.checkingDelivery ? "Check delivery" : "Triage with \(main.name)"
   }
+  private var voicePending: Bool { voice.state != .idle || voice.recording != nil }
   private var canSubmit: Bool {
     guard available, !busy else { return false }
     if action == .channel { return channel != nil }
-    return draft.request != nil && voice.state == .idle && voice.recording == nil
+    return draft.request != nil && !voicePending
   }
 
   var body: some View {
@@ -200,12 +206,12 @@ private struct MainActionEditor: View {
       .navigationTitle(action == .capture ? "Brain dump" : "New topic channel").navigationBarTitleDisplayMode(.inline)
       .toolbar {
         ToolbarItem(placement: .cancellationAction) {
-          Button("Cancel") { dismiss() }.disabled(busy).accessibilityIdentifier("cancelMainAction")
+          Button("Cancel") { dismiss() }.disabled(busy || voicePending).accessibilityIdentifier("cancelMainAction")
         }
       }
     }
-    .interactiveDismissDisabled(busy)
-    .onAppear {
+    .interactiveDismissDisabled(busy || voicePending)
+    .onAppear { [store] in
       focused = true
       guard action == .capture else { return }
       voice.api = store.api

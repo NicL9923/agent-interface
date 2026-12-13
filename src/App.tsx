@@ -63,6 +63,7 @@ import { Sidebar, type HomeGroups } from "./app/Sidebar";
 import { ChatHeader } from "./app/ChatHeader";
 import { Conversation } from "./app/Conversation";
 import { Composer, useOwnPrompts, useStopResponse, withTranscript } from "./app/Composer";
+import { mainEligible } from "./shared/main-assistant";
 import { chooseMain, saveCheckIns, saveMorningBrief } from "./app/main-assistant";
 import {
   findExchangeMatch,
@@ -1405,12 +1406,16 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
       {panel?.kind === "braindump" &&
         (() => {
           const main = boot.bots.find((bot) => bot.id === boot.preferences.mainBotId);
-          return main ? (
+          return main && mainEligible(main, boot.user.id) ? (
             <Loading>
               <BrainDumpDialog
+                key={main.id}
+                userId={boot.user.id}
+                closer={panelClose}
+                chatDictation={dictation}
                 main={main}
                 voiceSupported={typeof MediaRecorder !== "undefined"}
-                onClose={() => closePanels("braindump")}
+                onClose={() => sheetClosed("braindump")}
                 onSubmitted={(id) => {
                   closePanels("braindump");
                   selectBot(id);

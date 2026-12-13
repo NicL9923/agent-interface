@@ -415,11 +415,13 @@ struct InteractiveReplyCard: View {
               checks += 1
               var next = draft
               if next.checkedIds.contains(item.id) { next.checkedIds.removeAll { $0 == item.id } } else { next.checkedIds.append(item.id) }
-              save(next)
+              // A failed write leaves a local draft. Keep collecting edits for Retry.
+              if status == .failed { draft = next; pendingSave = next }
+              else { save(next) }
             } label: {
               Label(item.text ?? "", systemImage: draft.checkedIds.contains(item.id) ? "checkmark.circle.fill" : "circle")
                 .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).padding(.vertical, 2).contentShape(Rectangle())
-            }.buttonStyle(TactilePressButtonStyle(scale: 0.98, pressedOpacity: 0.8)).accessibilityIdentifier("checklist.\(card.id).\(item.id)").accessibilityValue(draft.checkedIds.contains(item.id) ? "Checked" : "Unchecked").disabled(!connected || status == .loading || status == .failed)
+            }.buttonStyle(TactilePressButtonStyle(scale: 0.98, pressedOpacity: 0.8)).accessibilityIdentifier("checklist.\(card.id).\(item.id)").accessibilityValue(draft.checkedIds.contains(item.id) ? "Checked" : "Unchecked").disabled(!connected || status == .loading || (status == .failed && pendingSave == nil))
           } else { itineraryItem(item) }
         }
         if ReplyCards.hasProgress(card: card, state: draft), store != nil {

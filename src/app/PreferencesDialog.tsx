@@ -525,7 +525,7 @@ export function PreferencesDialog({
           title={`${signOutLabel}?`}
           detail={
             warn
-              ? "Unsynced work on this browser will be cleared. Drafts, pending messages and form answers without another copy may be lost."
+              ? "Unsynced work on this browser will be cleared. Drafts, Brain dump notes, pending messages and form answers without another copy may be lost."
               : "You will need to sign in again to use this workspace."
           }
           error={signOutError}

@@ -11,7 +11,15 @@ import { ChannelCreateDialog } from "../src/components/ChannelCreateDialog";
 import { BotDetails } from "../src/app/BotDetails";
 import type { TodayOverview } from "../src/shared/experience";
 import { defaultPreferences, type Bootstrap, type Bot } from "../src/shared/types";
-import { advance, button, click, mountRoot, stubImmediateFrames, typeInto } from "./ui-harness";
+import {
+  advance,
+  button,
+  click,
+  mountRoot,
+  stubNativeDialogs,
+  stubImmediateFrames,
+  typeInto,
+} from "./ui-harness";
 
 vi.mock("../src/client-api", async (original) =>
   (await import("./helpers/request-mock")).withRequest(
@@ -29,17 +37,7 @@ let container: HTMLDivElement;
 beforeEach(() => {
   vi.mocked(api).mockReset();
   vi.mocked(write).mockReset();
-  for (const [name, open] of [
-    ["showModal", true],
-    ["close", false],
-  ] as const) {
-    Object.defineProperty(HTMLDialogElement.prototype, name, {
-      configurable: true,
-      value: function (this: HTMLDialogElement) {
-        this.open = open;
-      },
-    });
-  }
+  stubNativeDialogs();
   stubImmediateFrames();
   ({ container, root } = mountRoot());
 });
@@ -649,10 +647,14 @@ it("renders cross-assistant deliverables in OutputsPanel", async () => {
 });
 
 it("sends a structured brain dump prompt from BrainDumpDialog", async () => {
-  vi.mocked(write).mockResolvedValue({ status: "accepted" });
+  vi.mocked(write).mockImplementation(async (_, body) => ({
+    status: "accepted",
+    requestId: (body as { requestId: string }).requestId,
+  }));
   const onSubmitted = vi.fn();
   await render(
     createElement(BrainDumpDialog, {
+      userId: "one",
       main: mainBot,
       voiceSupported: false,
       onClose: vi.fn(),
@@ -668,6 +670,37 @@ it("sends a structured brain dump prompt from BrainDumpDialog", async () => {
       text: expect.stringContaining("[Brain dump triage]"),
     }),
   );
+  expect(onSubmitted).toHaveBeenCalledWith("sage");
+});
+
+it("checks the same Brain dump receipt after reopening without asking twice", async () => {
+  const onSubmitted = vi.fn();
+  const capture = () =>
+    render(
+      createElement(BrainDumpDialog, {
+        main: mainBot,
+        userId: "one",
+        voiceSupported: false,
+        onSubmitted,
+        onClose: vi.fn(),
+      }),
+    );
+  await capture();
+  await typeInto(container.querySelector("textarea")!, "Check the gate");
+  vi.mocked(write).mockImplementation(async (_, body) => ({
+    status: "uncertain",
+    requestId: (body as { requestId: string }).requestId,
+  }));
+  await click("Triage with Sage");
+  const id = (vi.mocked(write).mock.calls[0][1] as { requestId: string }).requestId;
+  expect(onSubmitted).not.toHaveBeenCalled();
+  await render(createElement("div"));
+  await capture();
+  expect(container.querySelector("textarea")!.value).toBe("Check the gate");
+  vi.mocked(api).mockResolvedValue({ requestId: id, status: "accepted" });
+  await click("Check delivery");
+  expect(vi.mocked(api).mock.calls.at(-1)?.[0]).toBe("/submissions/" + id);
+  expect(write).toHaveBeenCalledTimes(1);
   expect(onSubmitted).toHaveBeenCalledWith("sage");
 });
 

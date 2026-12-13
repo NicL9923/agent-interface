@@ -97,13 +97,18 @@ test.describe("Approval in a narrow chat", () => {
     await expect(details).toHaveAccessibleName(
       /Ranch Hand for the north and south pastures.*Only you/,
     );
-    const chip = header.locator(".model-chip");
+    // The lazy fallback has the same styling and is replaced when the picker loads.
+    const chip = header.getByRole("button", { name: /^Model: / });
     await expect(chip).toBeVisible();
     await expect(header.locator(".chat-audience")).toBeInViewport();
-    const audience = await header.locator(".chat-audience").boundingBox();
-    const model = await chip.boundingBox();
-    expect(audience!.width).toBeGreaterThan(40);
-    expect(audience!.x + audience!.width).toBeLessThanOrEqual(model!.x);
+    const audience = await header.locator(".chat-audience").evaluate((label) => {
+      const { width, right } = label.getBoundingClientRect();
+      return { width, right };
+    });
+    expect(audience.width).toBeGreaterThan(40);
+    expect(audience.right).toBeLessThanOrEqual(
+      await chip.evaluate((button) => button.getBoundingClientRect().left),
+    );
     expect(await header.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
     await details.click();
     await expect(page.getByRole("dialog").first()).toBeVisible();
@@ -116,6 +121,8 @@ test.describe("Approval in a narrow chat", () => {
     await page.emulateMedia({ reducedMotion: "reduce" });
     const decisions: unknown[] = [];
     await page.route(/\/api\/bots\/ranch\/conversation(\?|$)/, async (route) => {
+      // After the decision the normal fixture has no pending confirmation.
+      if (decisions.length) return route.continue();
       const headers = { ...route.request().headers() };
       delete headers["if-none-match"];
       const body = await (await route.fetch({ headers })).json();
@@ -162,6 +169,8 @@ test.describe("Approval in a narrow chat", () => {
     await expect(note).toHaveValue("Wait.\nWrong date.");
     expect(decisions).toEqual([]);
     await page.getByRole("button", { name: "Decline", exact: true }).click();
+    await expect(note).toHaveCount(0);
+    await page.unrouteAll({ behavior: "wait" });
     await expect
       .poll(() => decisions)
       .toEqual([{ decision: "declined", note: "Wait.\nWrong date." }]);

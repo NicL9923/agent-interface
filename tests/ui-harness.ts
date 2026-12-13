@@ -169,3 +169,17 @@ export function deferredReply<T>() {
   });
   return { promise, resolve };
 }
+
+export function stubNativeDialogs() {
+  for (const [name, open] of [
+    ["showModal", true],
+    ["close", false],
+  ] as const) {
+    Object.defineProperty(HTMLDialogElement.prototype, name, {
+      configurable: true,
+      value: function (this: HTMLDialogElement) {
+        this.open = open;
+      },
+    });
+  }
+}

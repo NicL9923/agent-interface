@@ -23,7 +23,7 @@ private struct SignOutSheet: View {
   @State private var savedWork = false
 
   private var unsynced: Bool {
-    savedWork || store.draft.dirty == true || !store.pendings.isEmpty || !store.additions.isEmpty ||
+    savedWork || !store.brainDumpDrafts.isEmpty || store.draft.dirty == true || !store.pendings.isEmpty || !store.additions.isEmpty ||
       !store.uploads.items.isEmpty || store.preferencesDraft != nil
   }
 
@@ -32,6 +32,9 @@ private struct SignOutSheet: View {
       VStack(alignment: .leading, spacing: 18) {
         Text("Sign out on this device? Your personal drafts stay saved for your next sign-in.")
           .font(.headline).accessibilityAddTraits(.isHeader)
+        if !store.brainDumpDrafts.isEmpty {
+          Text("Unsent Brain dump notes will be cleared when you sign out.")
+        }
         if unsynced {
           Text("Some work hasn’t synced. Review drafts, form answers, pending messages, uploads and settings before signing out.")
         }

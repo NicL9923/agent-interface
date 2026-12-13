@@ -1,5 +1,12 @@
 import { SESSION_MAX_AGE_MS } from "../shared/session";
-import { authEpochKey, localRead, localRemove, localSave, signInHintKey } from "./storage";
+import {
+  clearBrainDumps,
+  authEpochKey,
+  localRead,
+  localRemove,
+  localSave,
+  signInHintKey,
+} from "./storage";
 
 /**
  * Which account this browser acts for, shared across tabs via one record in localStorage.
@@ -180,6 +187,8 @@ export function accountStart(): AccountStart {
   const next = accountOf(record);
   const leftAccount = addressLeaves(addressFor, next);
   addressFor = next;
+  // Local storage is shared, but each tab must clear its own session drafts.
+  if (record?.signedOut && record.user) clearBrainDumps(record.user);
   const out = !!record?.signedOut && generation > 0;
   return { start: out ? "signed-out" : "bootstrap", leftAccount };
 }

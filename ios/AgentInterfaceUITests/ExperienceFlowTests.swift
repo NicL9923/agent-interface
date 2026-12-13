@@ -87,7 +87,7 @@ import XCTest
     XCTAssertTrue(app.buttons["Save paused routine"].wait(until: "enabled == true"))
     XCTAssertTrue(form.staticTexts["Paused · No runs scheduled"].waitForExistence(timeout: 5))
     XCTAssertTrue(form.staticTexts["Server timezone: America/Chicago"].exists)
-    toggle.tapWhenReady()
+    (toggle.switches.firstMatch.exists ? toggle.switches.firstMatch : toggle).tapWhenReady()
     XCTAssertTrue(app.buttons["Enable weekly routine"].wait(until: "enabled == true"))
     XCTAssertTrue(form.staticTexts["Next runs"].waitForExistence(timeout: 5))
     form.swipeUp()

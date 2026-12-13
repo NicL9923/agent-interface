@@ -714,6 +714,8 @@ describe("the record's other guards", () => {
       const tab = await openTab("/?bot=ranch");
       const key = "agent-interface:submission:one:home";
       data.set(key, JSON.stringify({ text: "Keep this" }));
+      const capture = "wildbots:braindump:one:sage";
+      sessionStorage.setItem(capture, "Unsent notes");
       holding = ["POST /auth/logout"];
       await signOutFrom(tab);
       if (ended) cookie = null;
@@ -725,6 +727,8 @@ describe("the record's other guards", () => {
       await advance(0);
       expect(calls.slice(before).map((item) => item.call)).toContain("GET /bootstrap?roster=lean");
       expect(data.has(key)).toBe(!ended);
+      expect(sessionStorage.getItem(capture)).toBe(ended ? null : "Unsent notes");
+      sessionStorage.removeItem(capture);
       if (ended) showsNothingOf(tab);
       else
         expect(

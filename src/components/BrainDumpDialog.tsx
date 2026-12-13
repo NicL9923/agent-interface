@@ -1,157 +1,112 @@
-import { useEffect, useId, useRef, useState } from "react";
-import { api, request } from "../client-api";
+import { useEffect, useId, useState, type RefObject } from "react";
+import { request } from "../client-api";
 import { buildBrainDumpPrompt, MAX_BRAIN_DUMP_TEXT } from "../shared/brain-dump";
 import type { Bot } from "../shared/types";
-import type { VoiceTranscript } from "../shared/voice";
+import { brainDumpKey } from "../app/storage";
+import { useCloseRequest, type SheetClose } from "../app/close-request";
+import { createDictation, useVoiceSlot, useDictationSession, type Dictation } from "./dictation";
+import { VoiceControls, DictationBanner } from "./VoiceControls";
 import { Icon } from "./Icon";
 import { Button } from "./ui/button";
 import { Dialog } from "./ui/dialog";
 import { FormMessage } from "./ui/form-message";
 import { Textarea } from "./ui/textarea";
 
-const draftStorageKey = (botId: string) => `wildbots:braindump:${botId}`;
+type Capture = { text: string; requestId?: string; checking?: boolean };
+
+function readCapture(key: string): Capture {
+  try {
+    const value: Capture | null = JSON.parse(sessionStorage.getItem(key) ?? "null");
+    if (value && typeof value.text === "string") return value;
+  } catch {
+    // Storage may be unavailable.
+  }
+  return { text: "" };
+}
 
 export function BrainDumpDialog({
   main,
+  userId,
   voiceSupported,
+  closer,
+  chatDictation,
   onClose,
   onSubmitted,
 }: {
   main: Bot;
+  userId: string;
   voiceSupported: boolean;
+  closer?: RefObject<SheetClose | null>;
+  chatDictation?: Dictation;
   onClose: () => void;
   onSubmitted: (botId: string) => void;
 }) {
   const titleId = useId();
   const fieldId = useId();
-  const [text, setText] = useState(() => {
-    try {
-      return sessionStorage.getItem(draftStorageKey(main.id)) ?? "";
-    } catch {
-      return "";
-    }
-  });
+  const key = brainDumpKey(userId, main.id);
+  const [capture, setCapture] = useState(() => readCapture(key));
+  const { text, checking } = capture;
   const [busy, setBusy] = useState(false);
-  const [recording, setRecording] = useState(false);
-  const [transcribing, setTranscribing] = useState(false);
   const [error, setError] = useState("");
-  const recorderRef = useRef<MediaRecorder | null>(null);
-  const streamRef = useRef<MediaStream | null>(null);
-  const abortedRef = useRef(false);
-  const chunksRef = useRef<Blob[]>([]);
+  const [voice] = useState(createDictation);
+  const slot = useVoiceSlot(voice, main.id);
+  const voicePending = slot.state !== "idle" || !!slot.recording;
+  const chatSession = useDictationSession(chatDictation);
+  const blocked = busy || voicePending;
+  useCloseRequest(closer, (onStay) => (blocked ? onStay() : onClose()));
+  useEffect(() => {
+    voice.configure({
+      deliver: (_, transcript) => {
+        setCapture((current) => ({
+          text: [current.text.trim(), transcript.trim()].filter(Boolean).join("\n\n"),
+        }));
+        return true;
+      },
+    });
+    return () => voice.dispose();
+  }, [voice]);
 
   useEffect(() => {
     try {
-      if (text) sessionStorage.setItem(draftStorageKey(main.id), text);
-      else sessionStorage.removeItem(draftStorageKey(main.id));
+      if (text) sessionStorage.setItem(key, JSON.stringify(capture));
+      else sessionStorage.removeItem(key);
     } catch {
       /* Storage unavailable. */
     }
-  }, [text, main.id]);
-
-  useEffect(
-    () => () => {
-      abortedRef.current = true;
-      if (recorderRef.current && recorderRef.current.state !== "inactive") {
-        try {
-          recorderRef.current.stop();
-        } catch {
-          /* Ignore recorder already stopped. */
-        }
-      }
-      recorderRef.current = null;
-      streamRef.current?.getTracks().forEach((track) => track.stop());
-      streamRef.current = null;
-    },
-    [],
-  );
-
-  async function toggleRecord() {
-    if (recording && recorderRef.current) {
-      recorderRef.current.stop();
-      setRecording(false);
-      return;
-    }
-    if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia) {
-      setError("Voice recording is not available in this browser.");
-      return;
-    }
-    setError("");
-    abortedRef.current = false;
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      if (abortedRef.current) {
-        stream.getTracks().forEach((track) => track.stop());
-        return;
-      }
-      streamRef.current = stream;
-      const mimeType =
-        typeof MediaRecorder !== "undefined" && typeof MediaRecorder.isTypeSupported === "function"
-          ? ["audio/webm;codecs=opus", "audio/webm", "audio/mp4"].find((type) =>
-              MediaRecorder.isTypeSupported(type),
-            )
-          : undefined;
-      const recorder = mimeType
-        ? new MediaRecorder(stream, { mimeType })
-        : new MediaRecorder(stream);
-      chunksRef.current = [];
-      recorder.ondataavailable = (event) => {
-        if (event.data.size > 0) chunksRef.current.push(event.data);
-      };
-      recorder.onstop = () => {
-        stream.getTracks().forEach((track) => track.stop());
-        if (streamRef.current === stream) streamRef.current = null;
-        if (abortedRef.current) return;
-        const blob = new Blob(chunksRef.current, { type: recorder.mimeType || "audio/webm" });
-        if (!blob.size) return;
-        setTranscribing(true);
-        const form = new FormData();
-        form.append("audio", blob, "recording");
-        void api<VoiceTranscript>(`/bots/${encodeURIComponent(main.id)}/voice/transcribe`, {
-          method: "POST",
-          body: form,
-        })
-          .then((result) => {
-            if (abortedRef.current) return;
-            if (result.text.trim()) {
-              setText((current) =>
-                current.trim() ? `${current.trim()}\n\n${result.text.trim()}` : result.text.trim(),
-              );
-            }
-          })
-          .catch((err: unknown) => {
-            if (!abortedRef.current)
-              setError(err instanceof Error ? err.message : "Could not transcribe voice note.");
-          })
-          .finally(() => {
-            if (!abortedRef.current) setTranscribing(false);
-          });
-      };
-      recorderRef.current = recorder;
-      recorder.start();
-      setRecording(true);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Microphone access was denied.");
-    }
-  }
+  }, [capture, text, key]);
 
   async function submit(event?: React.FormEvent) {
     event?.preventDefault();
     const trimmed = text.trim();
-    if (!trimmed || busy || recording || transcribing) return;
+    if (!trimmed || blocked || text.length > MAX_BRAIN_DUMP_TEXT) return;
     setBusy(true);
     setError("");
     try {
-      await request("POST /bots/:id/messages", {
-        params: { id: main.id },
-        body: {
-          requestId: crypto.randomUUID(),
-          text: buildBrainDumpPrompt(trimmed),
-          attachments: [],
-        },
-      });
+      const requestId = capture.requestId ?? crypto.randomUUID();
+      // Preserve the ID even when the network loses a successful response.
+      setCapture({ ...capture, requestId });
+      const receipt = checking
+        ? await request("GET /submissions/:id", { params: { id: requestId } })
+        : await request("POST /bots/:id/messages", {
+            params: { id: main.id },
+            body: { requestId, text: buildBrainDumpPrompt(trimmed), attachments: [] },
+          });
+      if (
+        receipt.requestId !== requestId ||
+        receipt.status !== "accepted" ||
+        receipt.turn === "none"
+      ) {
+        const rejected = receipt.requestId === requestId && receipt.status === "rejected";
+        setCapture(rejected ? { text } : { text, requestId, checking: true });
+        setError(
+          receipt.message ??
+            (rejected ? "The assistant declined this request." : "Could not confirm delivery."),
+        );
+        setBusy(false);
+        return;
+      }
       try {
-        sessionStorage.removeItem(draftStorageKey(main.id));
+        sessionStorage.removeItem(key);
       } catch {
         /* Storage unavailable. */
       }
@@ -167,12 +122,20 @@ export function BrainDumpDialog({
       className="settings-sheet brain-dump-dialog"
       aria-labelledby={titleId}
       initialFocus={`#${CSS.escape(fieldId)}`}
-      onCancel={onClose}
+      onCancel={(event) => {
+        event.preventDefault();
+        if (!blocked) onClose();
+      }}
       onClose={onClose}
     >
       <header className="sheet-header">
         <h2 id={titleId}>Brain dump to {main.name}</h2>
-        <Button className="sheet-close" aria-label="Close brain dump" onClick={onClose}>
+        <Button
+          className="sheet-close"
+          aria-label="Close brain dump"
+          disabled={blocked}
+          onClick={onClose}
+        >
           <Icon name="close" />
         </Button>
       </header>
@@ -190,10 +153,11 @@ export function BrainDumpDialog({
         <Textarea
           id={fieldId}
           rows={6}
+          disabled={busy}
           maxLength={MAX_BRAIN_DUMP_TEXT}
           value={text}
           placeholder="Reply to Sarah about Thursday, schedule the vet checkup, compare solar quotes…"
-          onChange={(event) => setText(event.target.value)}
+          onChange={(event) => setCapture({ text: event.target.value })}
           onKeyDown={(event) => {
             if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
               event.preventDefault();
@@ -201,20 +165,44 @@ export function BrainDumpDialog({
             }
           }}
         />
+        {checking && (
+          <p role="status">
+            Delivery is uncertain. Check the chat before editing. Changing the notes starts a new
+            request.
+          </p>
+        )}
         {error && <FormMessage tone="error">{error}</FormMessage>}
+        {text.length > MAX_BRAIN_DUMP_TEXT && (
+          <FormMessage tone="error">
+            Shorten your notes to 20,000 characters before sending.
+          </FormMessage>
+        )}
+        {voiceSupported &&
+          (chatSession && chatDictation ? (
+            <DictationBanner dictation={chatDictation} openChat={onSubmitted} />
+          ) : (
+            <VoiceControls
+              botId={main.id}
+              name={main.name}
+              avatar={main.avatar}
+              dictation={voice}
+              disabled={busy}
+            />
+          ))}
         <div className="brain-dump-actions flex flex-wrap justify-end gap-2">
-          {voiceSupported && (
-            <Button disabled={busy || transcribing} onClick={() => void toggleRecord()}>
-              <Icon name={recording ? "stop" : "mic"} size={16} />{" "}
-              {recording ? "Stop recording" : transcribing ? "Transcribing…" : "Dictate"}
-            </Button>
-          )}
           <Button
             type="submit"
             className="primary"
-            disabled={busy || recording || transcribing || !text.trim()}
+            disabled={blocked || !text.trim() || text.length > MAX_BRAIN_DUMP_TEXT}
           >
-            <Icon name="sparkle" size={16} /> {busy ? "Sending…" : `Triage with ${main.name}`}
+            <Icon name="sparkle" size={16} />{" "}
+            {checking
+              ? busy
+                ? "Checking…"
+                : "Check delivery"
+              : busy
+                ? "Sending…"
+                : `Triage with ${main.name}`}
           </Button>
         </div>
       </form>

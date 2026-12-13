@@ -64,7 +64,11 @@ import UIKit
     XCTAssertTrue(notes.waitForExistence(timeout: 10))
     XCTAssertEqual(notes.value as? String, "Call the vet")
     app.buttons["Dictate notes"].tapWhenReady()
-    app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Stop recording")).firstMatch.tapWhenReady()
+    let stop = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Stop recording")).firstMatch
+    XCTAssertTrue(stop.waitForExistence(timeout: 5))
+    XCTAssertFalse(app.buttons["cancelMainAction"].isEnabled)
+    XCTAssertFalse(app.buttons["submitMainAction"].isEnabled)
+    stop.tapWhenReady()
     XCTAssertTrue(notes.wait(until: "value CONTAINS %@", "check the north gate"))
     app.buttons["submitMainAction"].tapWhenReady()
     XCTAssertTrue(app.chatHeader("My assistant").waitForExistence(timeout: 10))
