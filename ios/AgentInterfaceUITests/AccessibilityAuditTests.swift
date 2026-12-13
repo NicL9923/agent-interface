@@ -156,6 +156,17 @@ import XCTest
     chat.name = "Chat audience at accessibility XL"
     chat.lifetime = .keepAlways
     add(chat)
+    // Chat opens at the bottom. At XL the intro's frame extends above the
+    // screen, so the contrast audit samples the toolbar instead of the text.
+    let transcript = app.scrollViews["conversationTranscript"]
+    let intro = transcript.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "I can help with everyday questions")).firstMatch
+    XCTAssertTrue(intro.waitForFrame())
+    if intro.frame.minY < audience.frame.maxY {
+      transcript.swipeDown()
+      intro.waitForStableFrame()
+    }
+    XCTAssertGreaterThanOrEqual(intro.frame.minY, audience.frame.maxY)
+    XCTAssertLessThanOrEqual(intro.frame.maxY, app.descendants(matching: .any)["composerArea"].frame.minY)
     try audit(app, screen: "chat")
     app.openBotProfile("Ranch hand")
     XCTAssertTrue(app.staticTexts["profileRole"].waitForExistence(timeout: 10))
