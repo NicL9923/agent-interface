@@ -2,6 +2,10 @@ import XCTest
 
 @MainActor final class AccessibilityAuditTests: XCTestCase {
   private func audit(_ app: XCUIApplication, screen: String) throws {
+    // Report every issue on this screen together. Keep navigation assertions fail-fast.
+    let previous = continueAfterFailure
+    continueAfterFailure = true
+    defer { continueAfterFailure = previous }
     var missingElementCounts: [String: Int] = [:]
     try app.performAccessibilityAudit { issue in
       let label = issue.element?.label ?? ""
@@ -39,10 +43,11 @@ import XCTest
            ("settings", .textClipped, "Chat style", _),
            ("settings", .dynamicType, "Bubbles", _),
            ("settings", .textClipped, "Bubbles", _): return true
-      // iOS 27 flags this system headline even when it grows from one line to two.
-      // testHomeSummaryAndTodayHeadingScaleWithDynamicType checks its rendered growth
+      // iOS 27 flags the system headline and timestamp even when both grow and wrap.
+      // testHomeSummaryAndTodayHeadingScaleWithDynamicType checks their rendered growth
       // and visibility after scrolling. Keep clipping and all other audits active.
-      case ("today", .dynamicType, "Since you were away", _):
+      case ("today", .dynamicType, "Since you were away", _),
+           ("today", .dynamicType, _, "todayRecapSince"):
         return ProcessInfo.processInfo.operatingSystemVersion.majorVersion == 27
       // #412: Today heading and notice scaling remain under investigation.
       case ("today", .dynamicType, "Today", _),
@@ -52,14 +57,16 @@ import XCTest
       case ("chat", .dynamicType, "Ranch hand", _), ("chat", .dynamicType, "Sep 30, 07:30", _): return true
       // #412: system toolbar Done still reports contrast and partial scaling.
       case ("details", .contrast, _, "closeBotProfile"), ("details", .dynamicType, _, "closeBotProfile"): return true
-      default: return false
+      default:
+        print("Accessibility audit", screen, issue.compactDescription, label, identifier)
+        return false
       }
     }
   }
 
   func testHomeSummaryAndTodayHeadingScaleWithDynamicType() throws {
     continueAfterFailure = false
-    func heights(_ size: String) -> (summary: CGFloat, heading: CGFloat) {
+    func heights(_ size: String) -> (summary: CGFloat, heading: CGFloat, timestamp: CGFloat) {
       let app = XCUIApplication()
       app.launchArguments += ["-UIPreferredContentSizeCategoryName", size]
       app.launchEnvironment["AGENT_INTERFACE_UI_FIXTURE"] = "1"
@@ -80,11 +87,16 @@ import XCTest
       let frame = heading.frame
       XCTAssertTrue(app.frame.contains(frame), "The full recap heading should be on screen at \(size): \(frame)")
       XCTAssertGreaterThanOrEqual(frame.minY, app.navigationBars.firstMatch.frame.maxY)
+      let timestamp = app.staticTexts["todayRecapSince"]
+      XCTAssertTrue(timestamp.waitForFrame())
+      let timeFrame = timestamp.frame
+      XCTAssertTrue(app.frame.contains(timeFrame))
+      XCTAssertGreaterThanOrEqual(timeFrame.minY, frame.maxY)
       let evidence = XCTAttachment(screenshot: app.screenshot())
       evidence.name = "Today recap at \(size)"
       evidence.lifetime = .keepAlways
       add(evidence)
-      return (summaryHeight, frame.height)
+      return (summaryHeight, frame.height, timeFrame.height)
     }
     let normal = heights("UICTContentSizeCategoryL")
     let largest = heights("UICTContentSizeCategoryAccessibilityXXXL")
@@ -92,6 +104,8 @@ import XCTest
     XCTAssertGreaterThan(largest.summary, normal.summary, "The shared assistant summary must grow with Dynamic Type")
     XCTAssertGreaterThan(normal.heading, 0)
     XCTAssertGreaterThan(largest.heading, normal.heading * 2.5, "The recap heading must grow beyond a two-line wrap")
+    XCTAssertGreaterThan(normal.timestamp, 0)
+    XCTAssertGreaterThan(largest.timestamp, normal.timestamp * 2.5, "The recap timestamp must grow beyond a two-line wrap")
   }
 
   func testLargeTextAccessibility() throws {

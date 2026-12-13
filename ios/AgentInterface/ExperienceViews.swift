@@ -245,6 +245,7 @@ struct TodayView: View {
             Text("Since \(When.format(value.since, inline: true))")
               .font(.caption).foregroundStyle(Palette.muted)
               .lineLimit(nil).fixedSize(horizontal: false, vertical: true)
+              .accessibilityIdentifier("todayRecapSince")
           }
           .accessibilityElement(children: .contain)
           .listRowSeparator(.hidden)
